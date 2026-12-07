@@ -1,0 +1,99 @@
+/* config.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// Build configuration: the version and where the installed data lives.
+//
+// Meson passes these to its `cargo build` as environment variables (see
+// src/meson.build), read here at compile time, so nothing in the source tree
+// is generated or rewritten by a build. A plain `cargo build` falls back to
+// the crate version and Meson's default prefix, `/usr/local`; such a binary
+// only runs if Kontofux was also installed there (the GResource bundle,
+// translations and the bank helper are loaded from these paths).
+
+/// The application id: GApplication's D-Bus name, and the name of the
+/// desktop file, AppStream metadata, icons and D-Bus service (`data/`,
+/// named after `application_id` in the top-level `meson.build`).
+pub const APP_ID: &str = "io.github.kontofux.Kontofux";
+
+/// The application id in dev mode (`--dev`), so that a dev instance never
+/// D-Bus-activates a running real one (see `main.rs`). Inside the Flatpak
+/// the sandbox may own it as well: it extends [`APP_ID`].
+pub const DEVEL_APP_ID: &str = "io.github.kontofux.Kontofux.Devel";
+
+/// Prefix of the GResource bundle (`resources/kontofux.gresource.xml`):
+/// [`APP_ID`] as a path. `#[template(resource = …)]` attributes need
+/// literals and spell it out.
+pub const RESOURCE_BASE_PATH: &str = "/io/github/kontofux/Kontofux";
+
+/// The application version.
+pub const VERSION: &str = match option_env!("KONTOFUX_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// The gettext text domain.
+pub const GETTEXT_PACKAGE: &str = "kontofux";
+
+/// Where the compiled translations are installed.
+pub const LOCALEDIR: &str = match option_env!("KONTOFUX_LOCALEDIR") {
+    Some(dir) => dir,
+    None => "/usr/local/share/locale",
+};
+
+/// Where the GResource bundle is installed.
+pub const PKGDATADIR: &str = match option_env!("KONTOFUX_PKGDATADIR") {
+    Some(dir) => dir,
+    None => "/usr/local/share/kontofux",
+};
+
+/// The bank helper executable (`kontofux-bank-helper`, installed to
+/// libexecdir), which runs the banking backend in its own process.
+pub const BANK_HELPER: &str = match option_env!("KONTOFUX_BANK_HELPER") {
+    Some(path) => path,
+    None => "/usr/local/libexec/kontofux-bank-helper",
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    fn read(path: &str) -> String {
+        std::fs::read_to_string(repo_root().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    #[test]
+    fn the_devel_id_extends_the_app_id() {
+        assert_eq!(DEVEL_APP_ID.strip_prefix(APP_ID), Some(".Devel"));
+        assert!(gtk::gio::Application::id_is_valid(APP_ID));
+        assert!(gtk::gio::Application::id_is_valid(DEVEL_APP_ID));
+    }
+
+    #[test]
+    fn the_resource_base_path_is_the_app_id_as_a_path() {
+        assert_eq!(RESOURCE_BASE_PATH, format!("/{}", APP_ID.replace('.', "/")));
+        let resources = read("crates/kontofux-gnome/resources/kontofux.gresource.xml");
+        assert!(resources.contains(&format!("prefix=\"{RESOURCE_BASE_PATH}\"")), "GResource prefix");
+    }
+
+    #[test]
+    fn meson_and_the_data_files_use_the_app_id() {
+        assert!(read("meson.build").contains(&format!("application_id = '{APP_ID}'")));
+        for suffix in [".desktop.in", ".metainfo.xml.in", ".gschema.xml", ".service.in"] {
+            let file = format!("data/{APP_ID}{suffix}");
+            assert!(repo_root().join(&file).is_file(), "missing {file}");
+        }
+        assert!(read(&format!("data/{APP_ID}.metainfo.xml.in")).contains(&format!("<id>{APP_ID}</id>")));
+        assert!(read(&format!("data/{APP_ID}.desktop.in")).contains(&format!("Icon={APP_ID}\n")));
+        assert!(read(&format!("data/{APP_ID}.service.in")).contains(&format!("Name={APP_ID}\n")));
+        assert!(read(&format!("{APP_ID}.json")).contains(&format!("\"id\" : \"{APP_ID}\"")));
+    }
+}

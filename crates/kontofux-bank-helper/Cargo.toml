@@ -1,0 +1,31 @@
+[package]
+name = "kontofux-bank-helper"
+description = "Kontofux's bank helper process: runs the banking backend behind the bank service protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The composition root of online banking (docs/architecture.md, "Bank
+# helper process"): the only place that picks a concrete backend adapter.
+# Installed to libexecdir and started by the app; not meant to be run by
+# hand.
+[[bin]]
+name = "kontofux-bank-helper"
+path = "src/main.rs"
+
+[dependencies]
+kontofux-banking = { path = "../kontofux-banking" }
+kontofux-banking-fints = { path = "../kontofux-banking-fints" }
+# Redirecting the standard file descriptors before the backend starts.
+libc.workspace = true
+log.workspace = true
+# Process hardening, Landlock and seccomp (src/sandbox.rs).
+kontofux-sandbox = { path = "../kontofux-sandbox" }
+
+[dev-dependencies]
+# Random names for the tests' temporary directories (already in the
+# lockfile through kontofux-core).
+getrandom.workspace = true
+kontofux-model = { path = "../kontofux-model" }

@@ -1,0 +1,1698 @@
+/* database.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::demo_data;
+use crate::reports::{default_categories, Budget, CategoryRule, ReportSettings, RuleCondition};
+use crate::sepa::normalize_iban;
+use crate::MAX_BALANCE_POINTS;
+use crate::{
+    Account, AccountGroup, AccountLink, AccountType, Attachment, BackendId, BackendState, BalancePeriod, BalancePoint,
+    BankConnection, Category, Currency, CurrencyFlow, Date, DismissedBooking, FinancialSummary, Money, MoneyError,
+    PaymentOrder, Transaction, TransactionSource,
+};
+use kontofux_model::money::CurrencyTotals;
+
+/// What deleting an account takes with it (see [`Database::remove_account`]
+/// and [`Database::account_deletion`]), for telling the user beforehand.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AccountDeletion {
+    pub transactions: usize,
+    /// Stored documents: bank statements and files attached to its
+    /// transactions.
+    pub documents: usize,
+    /// Linked to an account at a bank.
+    pub linked: bool,
+    pub payment_orders: usize,
+}
+
+/// The plaintext contents of a Kontofux database: the current schema's root
+/// type (see `crate::schema`). Part of the on-disk format, like every type
+/// in `crate::model`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Database {
+    pub account_groups: Vec<AccountGroup>,
+    pub transactions: Vec<Transaction>,
+    /// Changed only through the methods of `crate::reports` (like the three
+    /// fields after it).
+    pub(crate) categories: Vec<Category>,
+    pub(crate) category_rules: Vec<CategoryRule>,
+    pub(crate) budgets: Vec<Budget>,
+    pub(crate) report_settings: ReportSettings,
+    pub bank_connections: Vec<BankConnection>,
+    pub account_links: Vec<AccountLink>,
+    /// Changed only through the methods of `crate::payments`.
+    pub(crate) payment_orders: Vec<PaymentOrder>,
+    pub attachments: Vec<Attachment>,
+    /// Persistent data of the banking backends in use, at most one entry
+    /// per backend and login (see [`Self::set_backend_state`]).
+    pub backend_states: Vec<BackendState>,
+    /// Bank bookings the user deleted, so they don't come back (see
+    /// [`Self::remove_transaction`]); a bounded number per account, the
+    /// most recent bookings.
+    pub dismissed_bookings: Vec<DismissedBooking>,
+    /// The next id of each kind of entity.
+    pub next_ids: IdCounters,
+}
+
+/// For each kind of entity, one above the highest id ever handed out.
+/// Persisted, so that deleting the newest entity never makes its id
+/// available again: a reused id would silently inherit everything that
+/// still refers to the old one.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdCounters {
+    pub(crate) account: u64,
+    pub(crate) group: u64,
+    pub(crate) transaction: u64,
+    pub(crate) attachment: u64,
+    pub(crate) payment_order: u64,
+    pub(crate) bank_connection: u64,
+    pub(crate) category: u64,
+    pub(crate) rule: u64,
+    pub(crate) budget: u64,
+    pub(crate) other_account: u64,
+}
+
+/// The id to hand out next: above every id in `in_use` (also covers
+/// entities added without a counter, e.g. by tests) and never below
+/// `counter`. Ids near `u64::MAX` only come from a hand-made file; there
+/// the last id is reused rather than wrapping around to 0.
+fn next_free_id(counter: u64, in_use: impl Iterator<Item = u64>) -> u64 {
+    in_use.max().map_or(1, |max| max.saturating_add(1)).max(counter).max(1)
+}
+
+/// Hands out [`next_free_id`] and moves `counter` past it.
+pub(crate) fn allocate_id(counter: &mut u64, in_use: impl Iterator<Item = u64>) -> u64 {
+    let id = next_free_id(*counter, in_use);
+    *counter = id.saturating_add(1);
+    id
+}
+
+/// Why a group name was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupNameError {
+    UnknownGroup,
+    /// Empty or only whitespace.
+    Empty,
+    /// Another group has this name; groups are chosen by name, so names
+    /// must be unique.
+    Taken,
+}
+
+impl std::fmt::Display for GroupNameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            GroupNameError::UnknownGroup => "no such group",
+            GroupNameError::Empty => "the group name is empty",
+            GroupNameError::Taken => "another group has this name",
+        })
+    }
+}
+
+impl std::error::Error for GroupNameError {}
+
+/// Whether an amount is added to or removed from an account's balance.
+#[derive(Clone, Copy)]
+enum BalanceEffect {
+    Add,
+    Remove,
+}
+
+impl Database {
+    /// A freshly created database, pre-populated with starter accounts,
+    /// transactions and categories so a new user has something to explore.
+    /// Only ever used for development/demo runs (see `storage::create`'s
+    /// `demo_data_until` parameter) — a real user's brand new database
+    /// should not silently contain fake accounts and transactions.
+    ///
+    /// The demo history ends on `today`.
+    pub(crate) fn seeded(today: Date) -> Self {
+        let mut database = Database::empty();
+        database.account_groups = demo_data::seed_account_groups();
+        database.transactions = demo_data::seed_transactions(&database.categories, today);
+        demo_data::seed_budgets(&mut database);
+        // Valid by construction: a valid IBAN no account in Kontofux has.
+        let _ = database.add_other_account(
+            "Broker Depot",
+            demo_data::DEPOT_IBAN,
+            crate::reports::OtherAccountKind::Savings,
+        );
+        // The demo entities come with fixed ids: count them as handed out,
+        // or deleting the newest one would make its id available again.
+        database.next_ids.account = next_free_id(0, database.accounts().map(|a| a.id));
+        database.next_ids.group = next_free_id(0, database.account_groups.iter().map(|g| g.id));
+        database.next_ids.transaction = next_free_id(0, database.transactions.iter().map(|tx| tx.id));
+        database
+    }
+
+    /// A freshly created database for a real user: no accounts or
+    /// transactions yet, but still pre-populated with the default
+    /// [`Category`] tree — that's a genuinely useful template regardless
+    /// of who's using the app, not demo data standing in for real content.
+    pub fn empty() -> Self {
+        let categories = default_categories();
+        let next_ids =
+            IdCounters { category: next_free_id(0, categories.iter().map(|c| c.id)), ..IdCounters::default() };
+        Database { categories, next_ids, ..Database::default() }
+    }
+
+    pub(crate) fn accounts(&self) -> impl Iterator<Item = &Account> {
+        self.account_groups.iter().flat_map(|group| &group.accounts)
+    }
+
+    /// Every account's current balance, summed within each currency (sorted
+    /// by currency code). Never adds different currencies together — an
+    /// account holding USD and one holding EUR produce two separate totals,
+    /// not one meaningless sum.
+    ///
+    /// `account_ids` restricts this to the given accounts (e.g. every
+    /// account in one group); `None` includes every account, for the "show
+    /// everything" view.
+    pub fn total_balances(&self, account_ids: Option<&[u64]>) -> Result<Vec<Money>, MoneyError> {
+        self.balance_totals(account_ids)?.into_money()
+    }
+
+    fn balance_totals(&self, account_ids: Option<&[u64]>) -> Result<CurrencyTotals, MoneyError> {
+        let mut totals = CurrencyTotals::default();
+        for account in self.accounts().filter(|account| matches_filter(account.id, account_ids)) {
+            totals.add(account.balance)?;
+        }
+        Ok(totals)
+    }
+
+    /// Finds the account with the given IBAN, if any. Comparison ignores
+    /// whitespace and letter case, since humans and statement formats
+    /// disagree on how to write an IBAN out (spaced in groups of four vs.
+    /// the compact form every CAMT file actually uses).
+    pub fn account_by_iban(&self, iban: &str) -> Option<&Account> {
+        let target = normalize_iban(iban);
+        self.accounts().find(|account| account.iban.as_deref().map(normalize_iban).as_ref() == Some(&target))
+    }
+
+    /// Mutable counterpart to [`Self::account_by_iban`], for updating an
+    /// existing account (e.g. its balance) once a matching statement import
+    /// has located it.
+    pub fn account_by_iban_mut(&mut self, iban: &str) -> Option<&mut Account> {
+        let target = normalize_iban(iban);
+        self.account_groups
+            .iter_mut()
+            .flat_map(|group| &mut group.accounts)
+            .find(|account| account.iban.as_deref().map(normalize_iban).as_ref() == Some(&target))
+    }
+
+    /// Adds a new account to the group named `group_name`, creating that
+    /// group if it doesn't already exist. Groups are purely user-defined
+    /// labels, so any name is accepted. The account's currency is that of
+    /// `balance`. Returns the new account's id.
+    pub fn add_account(&mut self, group_name: &str, name: String, account_type: AccountType, balance: Money) -> u64 {
+        let id =
+            allocate_id(&mut self.next_ids.account, self.account_groups.iter().flat_map(|g| &g.accounts).map(|a| a.id));
+        let account = Account {
+            id,
+            name,
+            account_type,
+            balance,
+            available_balance: None,
+            owner: None,
+            iban: None,
+            bic: None,
+            account_number: None,
+            bank_code: None,
+            comment: None,
+            balance_date: None,
+        };
+
+        self.put_into_group(group_name, account);
+        id
+    }
+
+    /// Adds `account` to the group named `group_name`, creating it if
+    /// needed.
+    fn put_into_group(&mut self, group_name: &str, account: Account) {
+        match self.account_groups.iter_mut().find(|g| g.name == group_name) {
+            Some(group) => group.accounts.push(account),
+            None => {
+                let id = allocate_id(&mut self.next_ids.group, self.account_groups.iter().map(|g| g.id));
+                self.account_groups.push(AccountGroup { id, name: group_name.to_string(), accounts: vec![account] });
+            }
+        }
+    }
+
+    /// Finds the account with the given id, wherever it is.
+    pub fn account(&self, id: u64) -> Option<&Account> {
+        self.accounts().find(|a| a.id == id)
+    }
+
+    /// Finds the account with the given id, wherever it is, for in-place
+    /// editing (e.g. from an "Edit Account" dialog).
+    pub fn account_mut(&mut self, id: u64) -> Option<&mut Account> {
+        self.account_groups.iter_mut().flat_map(|group| &mut group.accounts).find(|a| a.id == id)
+    }
+
+    /// Renames the group with the given id to `new_name` (trimmed). Group
+    /// names stay unique, because [`Self::add_account`] and
+    /// [`Self::move_account_to_group`] choose the group by name: a name
+    /// another group has is refused. Changes nothing on error.
+    pub fn rename_group(&mut self, id: u64, new_name: &str) -> Result<(), GroupNameError> {
+        let name = new_name.trim();
+        if !self.account_groups.iter().any(|g| g.id == id) {
+            return Err(GroupNameError::UnknownGroup);
+        }
+        if name.is_empty() {
+            return Err(GroupNameError::Empty);
+        }
+        if self.account_groups.iter().any(|g| g.id != id && g.name == name) {
+            return Err(GroupNameError::Taken);
+        }
+        if let Some(group) = self.account_groups.iter_mut().find(|g| g.id == id) {
+            group.name = name.to_string();
+        }
+        Ok(())
+    }
+
+    /// Moves the account with `account_id` into the group named
+    /// `group_name`, creating that group if it doesn't already exist (as
+    /// [`Self::add_account`] does) and removing its old group if that
+    /// leaves it empty (as [`Self::remove_account`] does). A no-op, not an
+    /// error, if the account is already in that group.
+    ///
+    /// Returns whether an account with that id was found.
+    pub fn move_account_to_group(&mut self, account_id: u64, group_name: &str) -> bool {
+        let Some(old_group_idx) =
+            self.account_groups.iter().position(|group| group.accounts.iter().any(|a| a.id == account_id))
+        else {
+            return false;
+        };
+
+        if self.account_groups[old_group_idx].name == group_name {
+            return true;
+        }
+
+        let pos = self.account_groups[old_group_idx]
+            .accounts
+            .iter()
+            .position(|a| a.id == account_id)
+            .expect("old_group_idx was just located by this same condition");
+        let account = self.account_groups[old_group_idx].accounts.remove(pos);
+
+        if self.account_groups[old_group_idx].accounts.is_empty() {
+            self.account_groups.remove(old_group_idx);
+            self.prune_scope_periods();
+        }
+
+        self.put_into_group(group_name, account);
+        true
+    }
+
+    /// Removes the account with the given id, wherever it is. If it was the
+    /// last account in its group, the (now-empty) group is removed too,
+    /// since an empty group carries no information beyond its name.
+    ///
+    /// Its bank account link, if any, goes with it, and so do rules that
+    /// only apply to it.
+    ///
+    /// Returns whether an account with that id was found and removed.
+    pub fn remove_account(&mut self, id: u64) -> bool {
+        let Some(group_idx) =
+            self.account_groups.iter().position(|group| group.accounts.iter().any(|account| account.id == id))
+        else {
+            return false;
+        };
+
+        let group = &mut self.account_groups[group_idx];
+        let pos = group
+            .accounts
+            .iter()
+            .position(|account| account.id == id)
+            .expect("group_idx was just located by this same condition");
+        group.accounts.remove(pos);
+
+        if group.accounts.is_empty() {
+            self.account_groups.remove(group_idx);
+        }
+        self.account_links.retain(|link| link.account_id != id);
+        let removed: HashSet<u64> = self.transactions.iter().filter(|tx| tx.account_id == id).map(|tx| tx.id).collect();
+        self.transactions.retain(|tx| tx.account_id != id);
+        // Ids are not reused (`IdCounters`), but nothing may keep pointing
+        // at an account that no longer exists.
+        for tx in &mut self.transactions {
+            if tx.provenance.origin_account_id == Some(id) {
+                tx.provenance.origin_account_id = None;
+            }
+        }
+        // Their blobs become garbage, removed after the next unlock.
+        self.attachments.retain(|attachment| {
+            attachment.account_id != Some(id) && attachment.transaction_id.is_none_or(|tx| !removed.contains(&tx))
+        });
+        self.remove_payment_orders_of(id);
+        self.dismissed_bookings.retain(|dismissed| dismissed.account_id != id);
+        // A rule only for this account can never apply again.
+        self.category_rules.retain(|rule| !rule.conditions.contains(&RuleCondition::Account(id)));
+        self.prune_scope_periods();
+        true
+    }
+
+    /// What [`Self::remove_account`] would remove besides the account
+    /// itself; `None` for an unknown account.
+    pub fn account_deletion(&self, id: u64) -> Option<AccountDeletion> {
+        self.account(id)?;
+        let removed: HashSet<u64> = self.transactions.iter().filter(|tx| tx.account_id == id).map(|tx| tx.id).collect();
+        Some(AccountDeletion {
+            transactions: removed.len(),
+            documents: self
+                .attachments
+                .iter()
+                .filter(|a| a.account_id == Some(id) || a.transaction_id.is_some_and(|tx| removed.contains(&tx)))
+                .count(),
+            linked: self.account_links.iter().any(|link| link.account_id == id),
+            payment_orders: self.payment_orders.iter().filter(|order| order.account_id() == id).count(),
+        })
+    }
+
+    /// How many deleted bank and file bookings are remembered per account
+    /// (see [`Self::remove_transaction`]); accounts without any are left
+    /// out.
+    pub fn dismissed_booking_counts(&self) -> std::collections::HashMap<u64, usize> {
+        let mut counts = std::collections::HashMap::new();
+        for dismissed in &self.dismissed_bookings {
+            *counts.entry(dismissed.account_id).or_insert(0) += 1;
+        }
+        counts
+    }
+
+    /// Forgets the deleted bookings remembered for `account_id`, so the
+    /// next sync or import may bring them back. Returns how many there
+    /// were.
+    pub fn forget_dismissed_bookings(&mut self, account_id: u64) -> usize {
+        let before = self.dismissed_bookings.len();
+        self.dismissed_bookings.retain(|dismissed| dismissed.account_id != account_id);
+        before - self.dismissed_bookings.len()
+    }
+
+    /// Income and spending totals for the most recent month present in the
+    /// transaction history, but not after `today`'s month (a scheduled or
+    /// mistyped future entry must not take the overview over), split by
+    /// currency (see [`FinancialSummary`]).
+    /// Within each currency, income is the sum of positive amounts, spending
+    /// the (positive) sum of negative amounts.
+    ///
+    /// `account_ids` restricts this to the given accounts (e.g. every
+    /// account in one group); `None` includes every account. The "most
+    /// recent month" is also computed within that same restriction, so
+    /// filtering to an account whose latest activity was two months ago
+    /// shows that month, not whatever the globally-latest one happens to be.
+    pub fn financial_summary(&self, account_ids: Option<&[u64]>, today: Date) -> Result<FinancialSummary, MoneyError> {
+        let Some((year, month)) = self.latest_transaction_month(account_ids, today) else {
+            return Ok(FinancialSummary { period: None, by_currency: vec![] });
+        };
+
+        // (income, spending) per currency, both as positive i128 sums.
+        let mut flows: BTreeMap<Currency, (i128, i128)> = BTreeMap::new();
+        for tx in self.transactions.iter().filter(|tx| {
+            tx.booking_date.year() == year
+                && tx.booking_date.month() == month
+                && matches_filter(tx.account_id, account_ids)
+        }) {
+            let (income, spending) = flows.entry(tx.amount.currency()).or_insert((0, 0));
+            let minor = i128::from(tx.amount.minor());
+            let total = if minor < 0 { spending } else { income };
+            *total = total.checked_add(minor.abs()).ok_or(MoneyError::Overflow)?;
+        }
+
+        let by_currency = flows
+            .into_iter()
+            .map(|(currency, (income, spending))| {
+                Ok(CurrencyFlow {
+                    income: Money::from_minor_i128(income, currency)?,
+                    spending: Money::from_minor_i128(spending, currency)?,
+                })
+            })
+            .collect::<Result<_, MoneyError>>()?;
+        Ok(FinancialSummary { period: Some((year, month)), by_currency })
+    }
+
+    /// One data point per (currency, period) pair for *every* period
+    /// between the currency's earliest and latest transaction at the given
+    /// granularity — including periods with no transactions at all, whose
+    /// balance is simply carried over unchanged from the period before, so
+    /// a chart plotting this renders a flat line across any gap rather
+    /// than skipping straight over it. Currencies are never mixed: each
+    /// currency's series is reconstructed independently, starting from
+    /// that currency's own current total (see [`Self::total_balances`]).
+    /// At most the newest [`MAX_BALANCE_POINTS`] periods per currency.
+    ///
+    /// Only current account balances and individual transactions are
+    /// stored, not historical snapshots, so those balances are
+    /// reconstructed backwards from the current total: the most recent
+    /// period's end-balance is the current balance, and each earlier
+    /// period's end-balance is the next period's end-balance minus that
+    /// next period's transactions (zero, for a period with none).
+    ///
+    /// `account_ids` restricts this to the given accounts, same as
+    /// [`Self::financial_summary`].
+    pub fn balance_history(
+        &self,
+        account_ids: Option<&[u64]>,
+        period: BalancePeriod,
+    ) -> Result<Vec<BalancePoint>, MoneyError> {
+        let current_totals = self.balance_totals(account_ids)?;
+
+        let mut sums_by_currency: BTreeMap<Currency, BTreeMap<i64, i128>> = BTreeMap::new();
+        for tx in self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)) {
+            let sum = sums_by_currency
+                .entry(tx.amount.currency())
+                .or_default()
+                .entry(period_key(tx.booking_date, period))
+                .or_insert(0);
+            *sum = sum.checked_add(i128::from(tx.amount.minor())).ok_or(MoneyError::Overflow)?;
+        }
+
+        let mut result = Vec::new();
+        for (currency, period_sums) in sums_by_currency {
+            // Every currency in the map got there through a transaction,
+            // so there's always at least one key.
+            let (Some(&min_key), Some(&max_key)) = (period_sums.keys().next(), period_sums.keys().next_back()) else {
+                continue;
+            };
+
+            // Only the newest periods: one absurd date (e.g. year 999999)
+            // must not make this allocate and draw millions of points.
+            let first_key = min_key.max(max_key.saturating_sub(MAX_BALANCE_POINTS as i64 - 1));
+            let mut series = Vec::with_capacity(usize::try_from(max_key - first_key + 1).unwrap_or(0));
+            let mut running = current_totals.get(currency);
+            for key in (first_key..=max_key).rev() {
+                series.push(BalancePoint {
+                    period_start: period_start(key, period),
+                    balance: Money::from_minor_i128(running, currency)?,
+                });
+                let period_sum = period_sums.get(&key).copied().unwrap_or(0);
+                running = running.checked_sub(period_sum).ok_or(MoneyError::Overflow)?;
+            }
+            series.reverse();
+            result.extend(series);
+        }
+        Ok(result)
+    }
+
+    fn latest_transaction_month(&self, account_ids: Option<&[u64]>, today: Date) -> Option<(i32, u32)> {
+        let this_month = (today.year(), today.month());
+        self.transactions
+            .iter()
+            .filter(|tx| matches_filter(tx.account_id, account_ids))
+            .map(|tx| (tx.booking_date.year(), tx.booking_date.month()))
+            .filter(|month| *month <= this_month)
+            .max()
+    }
+
+    /// The transactions of the given accounts (`None`: all), newest booking
+    /// date first; entries of the same day keep their stored order. Borrows
+    /// instead of cloning, so building a view of a long history costs no
+    /// copies of the transactions.
+    pub fn transactions_newest_first(&self, account_ids: Option<&[u64]>) -> Vec<&Transaction> {
+        let mut transactions: Vec<&Transaction> =
+            self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)).collect();
+        transactions.sort_by_key(|tx| std::cmp::Reverse(tx.booking_date));
+        transactions
+    }
+
+    /// Finds the transaction with the given id.
+    pub fn transaction(&self, id: u64) -> Option<&Transaction> {
+        self.transactions.iter().find(|tx| tx.id == id)
+    }
+
+    /// Finds the transaction with the given id, for in-place editing (e.g.
+    /// from an "Edit Transaction" dialog).
+    pub fn transaction_mut(&mut self, id: u64) -> Option<&mut Transaction> {
+        self.transactions.iter_mut().find(|tx| tx.id == id)
+    }
+
+    /// Adds a manually-entered `transaction` to `account_id`, assigning it
+    /// a fresh id and adjusting the account's balance by its amount.
+    ///
+    /// Which transactions move the stored balance (here, in
+    /// [`Self::update_transaction`] and in [`Self::remove_transaction`]):
+    /// only booked, manually entered ones in the account's own currency.
+    /// The balance is the *booked* balance, so pending entries never move
+    /// it. A booking from a bank sync or statement file is already part of
+    /// the balance the bank or statement reported (or, without one, never
+    /// moved it when it was merged), so editing or deleting it — e.g. a
+    /// duplicate the user removes — leaves the bank-reported balance alone
+    /// until the next sync or import replaces it anyway. A foreign-currency
+    /// amount can't be converted without an exchange rate, so it is
+    /// recorded but leaves the balance unchanged.
+    ///
+    /// Returns the new transaction's id, or an error (and changes nothing)
+    /// if the balance would overflow.
+    pub fn add_transaction(&mut self, account_id: u64, mut transaction: Transaction) -> Result<u64, MoneyError> {
+        let mut staged = Vec::new();
+        if moves_balance(&transaction) {
+            self.stage_balance_change(&mut staged, account_id, transaction.amount, BalanceEffect::Add)?;
+        }
+
+        let id = self.next_transaction_id();
+        self.mark_transaction_ids_used(id);
+        transaction.id = id;
+        transaction.account_id = account_id;
+        self.transactions.push(transaction);
+        self.commit_balances(staged);
+        Ok(id)
+    }
+
+    /// Replaces the transaction with `id` with `transaction`, moving it to
+    /// `account_id` if that differs from its current account. Whichever
+    /// account(s) actually held it before and after are adjusted by
+    /// exactly the balance change this edit causes: the old amount is
+    /// backed out of the old account and the new amount added to the new
+    /// one — the same account, for a plain edit that doesn't move it
+    /// between accounts. Only transactions that move the balance count,
+    /// see [`Self::add_transaction`].
+    ///
+    /// Returns whether a transaction with that id was found, or an error
+    /// (and changes nothing) if a balance would overflow.
+    pub fn update_transaction(
+        &mut self,
+        id: u64,
+        account_id: u64,
+        mut transaction: Transaction,
+    ) -> Result<bool, MoneyError> {
+        let Some(index) = self.transactions.iter().position(|tx| tx.id == id) else {
+            return Ok(false);
+        };
+        let old = &self.transactions[index];
+
+        let mut staged = Vec::new();
+        if moves_balance(old) {
+            self.stage_balance_change(&mut staged, old.account_id, old.amount, BalanceEffect::Remove)?;
+        }
+        if moves_balance(&transaction) {
+            self.stage_balance_change(&mut staged, account_id, transaction.amount, BalanceEffect::Add)?;
+        }
+
+        transaction.id = id;
+        transaction.account_id = account_id;
+        self.transactions[index] = transaction;
+        self.commit_balances(staged);
+        Ok(true)
+    }
+
+    /// Removes the transaction with the given id, backing its amount back
+    /// out of its account's balance if it moved it (see
+    /// [`Self::add_transaction`]); its attachments go with it (their blobs
+    /// become garbage). A booking from a bank sync or statement file is
+    /// remembered as dismissed, so the next overlapping sync or re-import
+    /// doesn't bring it back (see `crate::sync`). Returns whether a
+    /// transaction with that id was found and removed, or an error (and
+    /// changes nothing) if the balance would overflow.
+    pub fn remove_transaction(&mut self, id: u64) -> Result<bool, MoneyError> {
+        let Some(index) = self.transactions.iter().position(|tx| tx.id == id) else {
+            return Ok(false);
+        };
+        let removed = &self.transactions[index];
+        let mut staged = Vec::new();
+        if moves_balance(removed) {
+            self.stage_balance_change(&mut staged, removed.account_id, removed.amount, BalanceEffect::Remove)?;
+        }
+
+        let removed = self.transactions.remove(index);
+        self.dismiss(&removed);
+        self.commit_balances(staged);
+        self.unmatch_payment_orders(|matched| matched == id);
+        self.attachments.retain(|attachment| attachment.transaction_id != Some(id));
+        Ok(true)
+    }
+
+    /// Marks the transactions with `ids` as reviewed or not (a batch edit
+    /// of the Transactions tab). Unknown ids are ignored. Returns how many
+    /// transactions changed.
+    pub fn set_transactions_reviewed(&mut self, ids: &HashSet<u64>, reviewed: bool) -> usize {
+        let mut changed = 0;
+        for tx in self.transactions.iter_mut().filter(|tx| ids.contains(&tx.id) && tx.checkmark != reviewed) {
+            tx.checkmark = reviewed;
+            changed += 1;
+        }
+        changed
+    }
+
+    /// Whether [`Self::set_transactions_reviewed`] with the same arguments
+    /// would change anything, so that a batch edit that wouldn't can be
+    /// skipped without touching (or copying) the database.
+    pub fn would_change_reviewed(&self, ids: &HashSet<u64>, reviewed: bool) -> bool {
+        self.transactions.iter().any(|tx| ids.contains(&tx.id) && tx.checkmark != reviewed)
+    }
+
+    /// Removes the transactions with `ids` at once, each the way
+    /// [`Self::remove_transaction`] does (balances, remembered deletions,
+    /// payment orders, attachments), in one pass over the history rather
+    /// than one per id. All or nothing: if a balance would overflow, an
+    /// error is returned and nothing changes. Unknown ids are ignored.
+    /// Returns how many transactions were removed.
+    pub fn remove_transactions(&mut self, ids: &HashSet<u64>) -> Result<usize, MoneyError> {
+        let mut staged = Vec::new();
+        for tx in self.transactions.iter().filter(|tx| ids.contains(&tx.id) && moves_balance(tx)) {
+            self.stage_balance_change(&mut staged, tx.account_id, tx.amount, BalanceEffect::Remove)?;
+        }
+        let (removed, kept): (Vec<Transaction>, Vec<Transaction>) =
+            std::mem::take(&mut self.transactions).into_iter().partition(|tx| ids.contains(&tx.id));
+        self.transactions = kept;
+        for tx in &removed {
+            self.dismiss(tx);
+        }
+        self.commit_balances(staged);
+        let removed_ids: HashSet<u64> = removed.iter().map(|tx| tx.id).collect();
+        self.unmatch_payment_orders(|id| removed_ids.contains(&id));
+        self.attachments.retain(|attachment| attachment.transaction_id.is_none_or(|id| !removed_ids.contains(&id)));
+        Ok(removed.len())
+    }
+
+    /// Computes (without applying) `account_id`'s balance after `effect`
+    /// of `amount`, on top of any change already in `staged`. Nothing is
+    /// staged for unknown accounts or foreign-currency amounts.
+    fn stage_balance_change(
+        &self,
+        staged: &mut Vec<(u64, Money)>,
+        account_id: u64,
+        amount: Money,
+        effect: BalanceEffect,
+    ) -> Result<(), MoneyError> {
+        let current = match staged.iter().find(|(id, _)| *id == account_id) {
+            Some((_, balance)) => *balance,
+            None => match self.account(account_id) {
+                Some(account) => account.balance,
+                None => return Ok(()),
+            },
+        };
+        if current.currency() != amount.currency() {
+            return Ok(());
+        }
+        let updated = match effect {
+            BalanceEffect::Add => current.checked_add(amount)?,
+            BalanceEffect::Remove => current.checked_sub(amount)?,
+        };
+        match staged.iter_mut().find(|(id, _)| *id == account_id) {
+            Some(entry) => entry.1 = updated,
+            None => staged.push((account_id, updated)),
+        }
+        Ok(())
+    }
+
+    fn commit_balances(&mut self, staged: Vec<(u64, Money)>) {
+        for (account_id, balance) in staged {
+            if let Some(account) = self.account_mut(account_id) {
+                account.balance = balance;
+            }
+        }
+    }
+
+    /// The stored state of `backend` for `login`, if it has saved any.
+    pub fn backend_state(&self, backend: &BackendId, login: &str) -> Option<&BackendState> {
+        self.backend_states.iter().find(|state| state.backend == *backend && state.login == login)
+    }
+
+    /// Stores `state`, replacing any earlier state of the same backend and
+    /// login.
+    pub fn set_backend_state(&mut self, state: BackendState) {
+        let same = |existing: &&mut BackendState| existing.backend == state.backend && existing.login == state.login;
+        match self.backend_states.iter_mut().find(same) {
+            Some(existing) => *existing = state,
+            None => self.backend_states.push(state),
+        }
+    }
+
+    /// Removes the state of `backend` for `login`; whether there was one.
+    pub fn remove_backend_state(&mut self, backend: &BackendId, login: &str) -> bool {
+        let before = self.backend_states.len();
+        self.backend_states.retain(|state| state.backend != *backend || state.login != login);
+        self.backend_states.len() != before
+    }
+
+    /// The id the next new transaction gets; see
+    /// [`Self::mark_transaction_ids_used`].
+    pub(crate) fn next_transaction_id(&self) -> u64 {
+        next_free_id(self.next_ids.transaction, self.transactions.iter().map(|tx| tx.id))
+    }
+
+    /// Records that every transaction id up to and including `last` has
+    /// been handed out.
+    pub(crate) fn mark_transaction_ids_used(&mut self, last: u64) {
+        self.next_ids.transaction = self.next_ids.transaction.max(last.saturating_add(1));
+    }
+}
+
+/// Whether `tx` moves its account's stored balance; see
+/// [`Database::add_transaction`].
+fn moves_balance(tx: &Transaction) -> bool {
+    tx.status.is_booked() && tx.provenance.source == TransactionSource::Manual
+}
+
+/// Whether `account_id` passes an optional account-id filter: every id
+/// passes `None` (the "show everything" case), otherwise only ids present
+/// in the given slice do.
+fn matches_filter(account_id: u64, account_ids: Option<&[u64]>) -> bool {
+    account_ids.is_none_or(|ids| ids.contains(&account_id))
+}
+
+/// A sortable integer identifying which `period`-sized bucket `date` falls
+/// into — two dates in the same bucket always produce the same key, and
+/// keys sort in the same chronological order as the dates themselves.
+/// Paired with [`period_start`], which turns a key back into the date that
+/// bucket starts on.
+fn period_key(date: Date, period: BalancePeriod) -> i64 {
+    match period {
+        BalancePeriod::Day => date.day_number(),
+        BalancePeriod::Week => (date.week_start().day_number() - FIRST_MONDAY).div_euclid(7),
+        BalancePeriod::Month => i64::from(date.year()) * 12 + i64::from(date.month()) - 1,
+        BalancePeriod::Quarter => i64::from(date.year()) * 4 + (i64::from(date.month()) - 1) / 3,
+        BalancePeriod::Year => i64::from(date.year()),
+    }
+}
+
+/// Day number of 1970-01-05, a Monday: weeks are counted from there, so
+/// consecutive weeks have consecutive keys.
+const FIRST_MONDAY: i64 = 4;
+
+/// Inverse of [`period_key`]: the first date covered by the bucket `key`
+/// identifies. Keys come from valid dates, so the date always exists; the
+/// fallback only keeps this total.
+fn period_start(key: i64, period: BalancePeriod) -> Date {
+    let first_of = |year: i64, month: i64| {
+        i32::try_from(year).ok().and_then(|year| Date::new(year, month as u32, 1)).unwrap_or(Date::MIN)
+    };
+    match period {
+        BalancePeriod::Day => Date::from_day_number(key),
+        BalancePeriod::Week => Date::from_day_number(key.saturating_mul(7).saturating_add(FIRST_MONDAY)),
+        BalancePeriod::Month => first_of(key.div_euclid(12), key.rem_euclid(12) + 1),
+        BalancePeriod::Quarter => first_of(key.div_euclid(4), key.rem_euclid(4) * 3 + 1),
+        BalancePeriod::Year => first_of(key, 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::DEMO_DAY;
+    use crate::{AttachmentKind, BlobId, Timestamp};
+
+    /// "Today" for the financial summary tests: after every test month.
+    const SUMMARY_DAY: Date = Date::new(2026, 12, 31).unwrap();
+
+    fn eur(minor: i64) -> Money {
+        Money::from_minor(minor, Currency::EUR)
+    }
+
+    fn usd(minor: i64) -> Money {
+        Money::from_minor(minor, Currency::new("USD").unwrap())
+    }
+
+    fn tx(amount: Money, (year, month, day): (i32, u32, u32)) -> Transaction {
+        Transaction { amount, booking_date: Date::new(year, month, day).unwrap(), ..Transaction::default() }
+    }
+
+    fn named_tx(counterparty: &str, amount: Money, date: (i32, u32, u32)) -> Transaction {
+        Transaction { counterparty: counterparty.to_string(), ..tx(amount, date) }
+    }
+
+    fn backend_state(backend: &str, login: &str, format: u32) -> BackendState {
+        BackendState {
+            backend: BackendId::new(backend).unwrap(),
+            login: login.into(),
+            format,
+            data: vec![format as u8],
+            captured_at: crate::Timestamp(i64::from(format)),
+        }
+    }
+
+    #[test]
+    fn set_backend_state_keeps_one_state_per_backend_and_login() {
+        let backend = |id| BackendId::new(id).unwrap();
+        let mut database = Database::default();
+
+        database.set_backend_state(backend_state("first", "a", 1));
+        database.set_backend_state(backend_state("first", "b", 1));
+        database.set_backend_state(backend_state("second", "a", 1));
+        database.set_backend_state(backend_state("first", "a", 2));
+
+        assert_eq!(
+            database.backend_states,
+            vec![backend_state("first", "a", 2), backend_state("first", "b", 1), backend_state("second", "a", 1)]
+        );
+        assert_eq!(database.backend_state(&backend("first"), "b"), Some(&backend_state("first", "b", 1)));
+        assert_eq!(database.backend_state(&backend("second"), "b"), None);
+        assert_eq!(database.backend_state(&backend("third"), "a"), None);
+    }
+
+    #[test]
+    fn removing_a_connection_removes_the_state_of_its_login() {
+        let backend = BackendId::new("first").unwrap();
+        let mut database = Database::default();
+        let kind = crate::ConnectionKind::FinTsPinTan(crate::FinTsPinTan {
+            bank_code: "12030000".into(),
+            bic: None,
+            server_url: "https://fints.invalid/".into(),
+            user_id: "user".into(),
+            customer_id: None,
+            tan_method: None,
+            tan_medium: None,
+        });
+        let id = database.add_bank_connection("Bank".into(), kind, backend.clone(), Some("a".into()));
+        database.set_backend_state(backend_state("first", "a", 1));
+        database.set_backend_state(backend_state("first", "b", 1));
+        database.set_backend_state(backend_state("second", "a", 1));
+
+        database.remove_bank_connection(id);
+
+        assert_eq!(database.backend_states, vec![backend_state("first", "b", 1), backend_state("second", "a", 1)]);
+    }
+
+    #[test]
+    fn a_state_is_removed_by_backend_and_login() {
+        let mut database = Database::default();
+        database.set_backend_state(backend_state("first", "a", 1));
+        database.set_backend_state(backend_state("first", "b", 1));
+
+        assert!(database.remove_backend_state(&BackendId::new("first").unwrap(), "a"));
+        assert!(!database.remove_backend_state(&BackendId::new("first").unwrap(), "a"), "already gone");
+        assert_eq!(database.backend_states, vec![backend_state("first", "b", 1)]);
+    }
+
+    #[test]
+    fn total_balances_sums_every_account_across_every_group_within_its_own_currency() {
+        let database = Database::seeded(DEMO_DAY);
+        // All seeded accounts are EUR: 2345.67 + 1230.00 + 8000.00 + 1200.00 - 432.10.
+        assert_eq!(database.total_balances(None), Ok(vec![eur(1_234_357)]));
+    }
+
+    #[test]
+    fn total_balances_never_merges_different_currencies() {
+        let mut database = Database::default();
+        database.add_account("Euro", "Girokonto".to_string(), AccountType::Checking, eur(10_000));
+        database.add_account("Dollar", "US Checking".to_string(), AccountType::Checking, usd(5_000));
+
+        assert_eq!(database.total_balances(None), Ok(vec![eur(10_000), usd(5_000)]));
+    }
+
+    #[test]
+    fn total_balances_restricts_to_the_given_account_ids() {
+        let database = Database::seeded(DEMO_DAY);
+        let main_balance = database.account(1).unwrap().balance;
+
+        assert_eq!(database.total_balances(Some(&[1])), Ok(vec![main_balance]));
+    }
+
+    #[test]
+    fn total_balances_reports_overflow_instead_of_wrapping() {
+        let mut database = Database::default();
+        database.add_account("A", "A".to_string(), AccountType::Checking, eur(i64::MAX));
+        database.add_account("A", "B".to_string(), AccountType::Checking, eur(1));
+
+        assert_eq!(database.total_balances(None), Err(MoneyError::Overflow));
+    }
+
+    #[test]
+    fn account_by_iban_finds_the_matching_account() {
+        let database = Database::seeded(DEMO_DAY);
+        assert_eq!(database.account_by_iban("DE00100000000012340001").unwrap().id, 1);
+    }
+
+    #[test]
+    fn account_by_iban_ignores_spacing_and_case() {
+        let database = Database::seeded(DEMO_DAY);
+        assert_eq!(database.account_by_iban(" de00 1000 0000 0012 3400 01 ").unwrap().id, 1);
+    }
+
+    #[test]
+    fn account_by_iban_returns_none_when_unknown() {
+        let database = Database::seeded(DEMO_DAY);
+        assert!(database.account_by_iban("DE00999999999999999999").is_none());
+    }
+
+    #[test]
+    fn account_by_iban_mut_allows_updating_the_matched_account() {
+        let mut database = Database::seeded(DEMO_DAY);
+
+        database.account_by_iban_mut("DE00100000000012340001").unwrap().balance = eur(100);
+
+        assert_eq!(database.account_by_iban("DE00100000000012340001").unwrap().balance, eur(100));
+    }
+
+    #[test]
+    fn add_account_creates_a_new_group_when_none_matches() {
+        let mut database = Database::default();
+
+        let id = database.add_account("Investments", "Broker".to_string(), AccountType::Investment, eur(50_000));
+
+        assert_eq!(database.account_groups.len(), 1);
+        let group = &database.account_groups[0];
+        assert_eq!(group.name, "Investments");
+        assert_eq!(group.accounts.len(), 1);
+        assert_eq!(group.accounts[0].id, id);
+        assert_eq!(group.accounts[0].name, "Broker");
+        assert_eq!(group.accounts[0].account_type, AccountType::Investment);
+        assert_eq!(group.accounts[0].balance, eur(50_000));
+        assert_eq!(group.accounts[0].currency(), Currency::EUR);
+    }
+
+    #[test]
+    fn add_account_assigns_group_ids_higher_than_any_existing_group() {
+        let mut database = Database::default();
+        database.add_account("First", "A".to_string(), AccountType::Checking, eur(0));
+        let first_group_id = database.account_groups[0].id;
+
+        database.add_account("Second", "B".to_string(), AccountType::Checking, eur(0));
+        let second_group_id = database.account_groups.iter().find(|g| g.name == "Second").unwrap().id;
+
+        assert!(second_group_id > first_group_id);
+    }
+
+    #[test]
+    fn add_account_appends_to_an_existing_group() {
+        let mut database = Database::seeded(DEMO_DAY);
+        let before = database.account_groups.len();
+
+        database.add_account("Checking Accounts", "New Checking".to_string(), AccountType::Checking, eur(0));
+
+        assert_eq!(database.account_groups.len(), before);
+        let group = database.account_groups.iter().find(|g| g.name == "Checking Accounts").unwrap();
+        assert!(group.accounts.iter().any(|a| a.name == "New Checking"));
+    }
+
+    #[test]
+    fn add_account_assigns_ids_higher_than_any_existing_account() {
+        let mut database = Database::seeded(DEMO_DAY);
+        let max_existing = database.accounts().map(|a| a.id).max().unwrap();
+
+        let id = database.add_account("Savings", "New Savings".to_string(), AccountType::Savings, eur(0));
+
+        assert!(id > max_existing);
+    }
+
+    #[test]
+    fn remove_account_removes_only_the_matching_account() {
+        let mut database = Database::seeded(DEMO_DAY);
+        let total_accounts_before = database.accounts().count();
+
+        assert!(database.remove_account(1)); // "Main Account"
+
+        assert_eq!(database.accounts().count(), total_accounts_before - 1);
+        assert!(database.accounts().all(|a| a.id != 1));
+    }
+
+    #[test]
+    fn remove_account_drops_the_group_once_it_is_empty() {
+        let mut database = Database::default();
+        let id = database.add_account("Solo Group", "Only Account".to_string(), AccountType::Cash, eur(0));
+
+        database.remove_account(id);
+
+        assert!(database.account_groups.is_empty());
+    }
+
+    #[test]
+    fn remove_account_keeps_the_group_if_other_accounts_remain() {
+        let mut database = Database::seeded(DEMO_DAY);
+
+        // "Main Account" (id 1) and "Joint Account" (id 2) both live in
+        // "Checking Accounts"; removing one should leave the group in place.
+        database.remove_account(1);
+
+        assert!(database.account_groups.iter().any(|g| g.name == "Checking Accounts"));
+    }
+
+    #[test]
+    fn remove_account_removes_its_transactions_and_forgets_their_origin() {
+        let mut database = Database::seeded(DEMO_DAY);
+        assert!(database.transactions.iter().any(|tx| tx.account_id == 1));
+        let moved = database.transactions.iter().position(|tx| tx.account_id == 2).unwrap();
+        database.transactions[moved].provenance.origin_account_id = Some(1);
+
+        database.remove_account(1);
+
+        assert!(database.transactions.iter().all(|tx| tx.account_id != 1));
+        assert_eq!(database.transactions[moved].provenance.origin_account_id, None, "moved away before: stays");
+    }
+
+    #[test]
+    fn remove_account_returns_false_for_an_unknown_id() {
+        let mut database = Database::seeded(DEMO_DAY);
+        assert!(!database.remove_account(999_999));
+    }
+
+    #[test]
+    fn account_mut_allows_editing_an_existing_account_in_place() {
+        let mut database = Database::seeded(DEMO_DAY);
+
+        database.account_mut(1).unwrap().name = "Renamed".to_string();
+
+        assert_eq!(database.account(1).unwrap().name, "Renamed");
+    }
+
+    #[test]
+    fn account_lookup_returns_none_for_an_unknown_id() {
+        let mut database = Database::seeded(DEMO_DAY);
+        assert!(database.account(999_999).is_none());
+        assert!(database.account_mut(999_999).is_none());
+    }
+
+    #[test]
+    fn rename_group_renames_the_matching_group() {
+        let mut database = Database::seeded(DEMO_DAY);
+        let group_id = database.account_groups[0].id;
+
+        assert_eq!(database.rename_group(group_id, "  Renamed Group "), Ok(()));
+
+        assert_eq!(database.account_groups[0].name, "Renamed Group");
+    }
+
+    #[test]
+    fn rename_group_refuses_an_unknown_id() {
+        let mut database = Database::seeded(DEMO_DAY);
+        assert_eq!(database.rename_group(999_999, "X"), Err(GroupNameError::UnknownGroup));
+    }
+
+    #[test]
+    fn rename_group_refuses_a_name_another_group_has_and_empty_names() {
+        let mut database = Database::default();
+        let daily = database.add_account("Daily", "Giro".to_string(), AccountType::Checking, eur(0));
+        let savings = database.add_account("Savings", "Box".to_string(), AccountType::Savings, eur(0));
+        let savings_group = database.account_groups[1].id;
+        let before = database.clone();
+
+        assert_eq!(database.rename_group(savings_group, "Daily"), Err(GroupNameError::Taken));
+        assert_eq!(database.rename_group(savings_group, " Daily "), Err(GroupNameError::Taken));
+        assert_eq!(database.rename_group(savings_group, "  "), Err(GroupNameError::Empty));
+        assert_eq!(database, before, "nothing changed");
+
+        // Its own name is fine, and so the groups stay distinguishable.
+        assert_eq!(database.rename_group(savings_group, "Savings"), Ok(()));
+        assert!(database.move_account_to_group(daily, "Savings"));
+        assert_eq!(database.account_groups.len(), 1);
+        assert!(database.account_groups[0].accounts.iter().any(|a| a.id == savings));
+    }
+
+    #[test]
+    fn ids_are_not_reused_after_deleting_the_newest_entity() {
+        let mut database = Database::default();
+        database.add_account("A", "First".to_string(), AccountType::Cash, eur(0));
+        let newest = database.add_account("B", "Second".to_string(), AccountType::Cash, eur(0));
+        let newest_group = database.account_groups[1].id;
+        let first_tx = database.add_transaction(newest, tx(eur(1), (2026, 5, 1))).unwrap();
+        let newest_tx = database.add_transaction(newest, tx(eur(2), (2026, 5, 2))).unwrap();
+        database.remove_transaction(newest_tx).unwrap();
+        database.remove_account(newest);
+
+        let account = database.add_account("C", "Third".to_string(), AccountType::Cash, eur(0));
+        let transaction = database.add_transaction(account, tx(eur(3), (2026, 5, 3))).unwrap();
+
+        assert!(account > newest);
+        assert!(database.account_groups.iter().all(|g| g.id > newest_group || g.name == "A"));
+        assert!(transaction > newest_tx && newest_tx > first_tx);
+    }
+
+    #[test]
+    fn demo_ids_are_not_reused_after_deleting_the_newest_demo_entity() {
+        let mut database = Database::seeded(DEMO_DAY);
+        let newest_account = database.accounts().map(|a| a.id).max().unwrap();
+        let newest_tx = database.transactions.iter().map(|tx| tx.id).max().unwrap();
+        database.remove_transaction(newest_tx).unwrap();
+        database.remove_account(newest_account);
+
+        let account = database.add_account("New", "Account".to_string(), AccountType::Cash, eur(0));
+        let transaction = database.add_transaction(account, tx(eur(1), (2026, 5, 1))).unwrap();
+
+        assert!(account > newest_account);
+        assert!(transaction > newest_tx);
+    }
+
+    #[test]
+    fn removing_a_transaction_removes_its_attachments() {
+        let mut database = Database::default();
+        let account = database.add_account("A", "Giro".to_string(), AccountType::Checking, eur(0));
+        let id = database.add_transaction(account, tx(eur(1), (2026, 5, 1))).unwrap();
+        let receipt = |id, transaction_id| Attachment {
+            id,
+            kind: AttachmentKind::Receipt,
+            account_id: None,
+            transaction_id,
+            file_name: "receipt.pdf".into(),
+            media_type: "application/pdf".into(),
+            size: 1,
+            content_hash: [0; 32],
+            blob_id: BlobId([id as u8; 16]),
+            blob_key: crate::BlobKey::from_bytes(&[0; 32]),
+            statement: None,
+            created_at: Timestamp(0),
+        };
+        database.attachments.push(receipt(1, Some(id)));
+        database.attachments.push(receipt(2, None));
+
+        database.remove_transaction(id).unwrap();
+
+        assert_eq!(database.attachments.iter().map(|a| a.id).collect::<Vec<_>>(), [2]);
+
+        // Several at once: only theirs go.
+        let (a, b, c) = (
+            database.add_transaction(account, tx(eur(1), (2026, 5, 2))).unwrap(),
+            database.add_transaction(account, tx(eur(1), (2026, 5, 3))).unwrap(),
+            database.add_transaction(account, tx(eur(1), (2026, 5, 4))).unwrap(),
+        );
+        database.attachments.extend([receipt(3, Some(a)), receipt(4, Some(b)), receipt(5, Some(c))]);
+        database.remove_transactions(&[a, c].into()).unwrap();
+        assert_eq!(database.attachments.iter().map(|a| a.id).collect::<Vec<_>>(), [2, 4]);
+    }
+
+    #[test]
+    fn restoring_a_snapshot_after_removing_an_account_brings_its_attachments_back() {
+        let mut database = Database::default();
+        let account = database.add_account("A", "Giro".to_string(), AccountType::Checking, eur(0));
+        let id = database.add_transaction(account, tx(eur(1), (2026, 5, 1))).unwrap();
+        database.attachments.push(Attachment {
+            id: 1,
+            kind: AttachmentKind::Receipt,
+            account_id: None,
+            transaction_id: Some(id),
+            file_name: "receipt.pdf".into(),
+            media_type: "application/pdf".into(),
+            size: 1,
+            content_hash: [0; 32],
+            blob_id: BlobId([7; 16]),
+            blob_key: crate::BlobKey::from_bytes(&[0; 32]),
+            statement: None,
+            created_at: Timestamp(0),
+        });
+        // The app's undo keeps the version from before the change.
+        let before = database.clone();
+
+        database.remove_account(account);
+        assert!(database.referenced_blobs().is_empty(), "the blob is garbage now");
+        let restored = before;
+
+        assert!(restored.referenced_blobs().contains(&BlobId([7; 16])), "collected garbage would lose it");
+        assert_eq!(restored.transaction(id).map(|tx| tx.account_id), Some(account));
+    }
+
+    #[test]
+    fn move_account_to_group_relocates_the_account_and_drops_the_now_empty_old_group() {
+        let mut database = Database::default();
+        let id = database.add_account("Old Group", "Solo Account".to_string(), AccountType::Cash, eur(0));
+
+        assert!(database.move_account_to_group(id, "New Group"));
+
+        assert!(database.account_groups.iter().all(|g| g.name != "Old Group"));
+        let new_group = database.account_groups.iter().find(|g| g.name == "New Group").unwrap();
+        assert!(new_group.accounts.iter().any(|a| a.id == id));
+    }
+
+    #[test]
+    fn move_account_to_group_keeps_the_old_group_if_other_accounts_remain() {
+        let mut database = Database::seeded(DEMO_DAY);
+
+        database.move_account_to_group(1, "Elsewhere");
+
+        assert!(database.account_groups.iter().any(|g| g.name == "Checking Accounts"));
+    }
+
+    #[test]
+    fn move_account_to_group_returns_false_for_an_unknown_account() {
+        let mut database = Database::seeded(DEMO_DAY);
+        assert!(!database.move_account_to_group(999_999, "Somewhere"));
+    }
+
+    #[test]
+    fn transactions_newest_first_filters_to_the_given_accounts() {
+        let database = Database::seeded(DEMO_DAY);
+
+        let all = database.transactions_newest_first(None);
+        let just_main = database.transactions_newest_first(Some(&[1]));
+
+        assert!(!just_main.is_empty());
+        assert!(just_main.len() < all.len());
+        assert!(just_main.iter().all(|tx| tx.account_id == 1));
+    }
+
+    #[test]
+    fn financial_summary_is_empty_when_there_are_no_transactions() {
+        let summary = Database::default().financial_summary(None, SUMMARY_DAY).unwrap();
+
+        assert!(summary.by_currency.is_empty());
+        assert_eq!(summary.period, None);
+    }
+
+    #[test]
+    fn financial_summary_only_counts_the_most_recent_month() {
+        let database = Database {
+            transactions: vec![
+                named_tx("Old Employer", eur(100_000), (2026, 4, 1)),
+                named_tx("Employer", eur(200_000), (2026, 5, 1)),
+                named_tx("Landlord", eur(-50_000), (2026, 5, 2)),
+            ],
+            ..Database::default()
+        };
+
+        let summary = database.financial_summary(None, SUMMARY_DAY).unwrap();
+
+        assert_eq!(summary.period, Some((2026, 5)));
+        assert_eq!(summary.by_currency, vec![CurrencyFlow { income: eur(200_000), spending: eur(50_000) }]);
+    }
+
+    #[test]
+    fn financial_summary_restricted_to_an_account_uses_that_accounts_own_latest_month() {
+        let database = Database {
+            transactions: vec![
+                Transaction { account_id: 1, ..tx(eur(100_000), (2026, 5, 1)) },
+                Transaction { account_id: 2, ..tx(eur(200_000), (2026, 6, 1)) },
+            ],
+            ..Database::default()
+        };
+
+        // Globally, June is the latest month (account 2's transaction) —
+        // but restricted to account 1, May is the latest *it* has.
+        let summary = database.financial_summary(Some(&[1]), SUMMARY_DAY).unwrap();
+
+        assert_eq!(summary.period, Some((2026, 5)));
+        assert_eq!(summary.by_currency, vec![CurrencyFlow { income: eur(100_000), spending: eur(0) }]);
+    }
+
+    #[test]
+    fn financial_summary_never_merges_different_currencies_in_the_same_month() {
+        let database = Database {
+            transactions: vec![tx(eur(100_000), (2026, 5, 1)), tx(usd(20_000), (2026, 5, 2))],
+            ..Database::default()
+        };
+
+        let by_currency = database.financial_summary(None, SUMMARY_DAY).unwrap().by_currency;
+
+        assert_eq!(
+            by_currency,
+            vec![
+                CurrencyFlow { income: eur(100_000), spending: eur(0) },
+                CurrencyFlow { income: usd(20_000), spending: usd(0) },
+            ]
+        );
+    }
+
+    #[test]
+    fn balance_history_ends_on_the_current_total_balance() {
+        let database = Database::seeded(DEMO_DAY);
+        let balances = database.balance_history(None, BalancePeriod::Month).unwrap();
+        let totals = database.total_balances(None).unwrap();
+
+        assert_eq!(balances.last().map(|b| b.balance), Some(totals[0]));
+    }
+
+    #[test]
+    fn balance_history_has_one_point_per_month_between_earliest_and_latest_transaction() {
+        let database = Database {
+            transactions: vec![
+                tx(eur(10_000), (2026, 3, 1)),
+                tx(eur(-5_000), (2026, 4, 1)),
+                tx(eur(2_500), (2026, 4, 15)),
+            ],
+            ..Database::default()
+        };
+
+        let balances = database.balance_history(None, BalancePeriod::Month).unwrap();
+
+        assert_eq!(balances.len(), 2);
+        assert_eq!(balances[0].period_start, Date::new(2026, 3, 1).unwrap());
+        assert_eq!(balances[1].period_start, Date::new(2026, 4, 1).unwrap());
+        // Ending balance is 0 (no accounts); April's transactions net to
+        // -25, so March's end-balance must be 25 higher than April's.
+        assert_eq!(balances[1].balance, eur(0));
+        assert_eq!(balances[0].balance, eur(2_500));
+    }
+
+    #[test]
+    fn balance_history_fills_a_gap_period_with_a_flat_carried_over_balance() {
+        let database = Database {
+            // February has no transactions at all.
+            transactions: vec![tx(eur(1_000), (2026, 1, 15)), tx(eur(3_000), (2026, 3, 15))],
+            ..Database::default()
+        };
+
+        let balances = database.balance_history(None, BalancePeriod::Month).unwrap();
+
+        assert_eq!(balances.len(), 3);
+        assert_eq!(balances[1].period_start, Date::new(2026, 2, 1).unwrap());
+        assert_eq!(balances[2].balance, eur(0));
+        assert_eq!(balances[1].balance, balances[0].balance);
+        assert_eq!(balances[0].balance, eur(-3_000));
+    }
+
+    #[test]
+    fn balance_history_groups_by_the_requested_period() {
+        let database = Database {
+            transactions: vec![
+                tx(eur(1_000), (2026, 1, 5)),
+                tx(eur(2_000), (2026, 2, 10)),
+                tx(eur(3_000), (2027, 1, 1)),
+            ],
+            ..Database::default()
+        };
+
+        // January and February 2026 fall in the same quarter; the three
+        // gap quarters before 2027's Q1 are filled in flat.
+        let quarters = database.balance_history(None, BalancePeriod::Quarter).unwrap();
+        let starts: Vec<(i32, u32)> =
+            quarters.iter().map(|q| (q.period_start.year(), q.period_start.month())).collect();
+        assert_eq!(starts, vec![(2026, 1), (2026, 4), (2026, 7), (2026, 10), (2027, 1)]);
+        assert!(quarters[1..4].iter().all(|q| q.balance == quarters[0].balance));
+
+        let years = database.balance_history(None, BalancePeriod::Year).unwrap();
+        assert_eq!(years.len(), 2);
+        assert_eq!(years[0].period_start, Date::new(2026, 1, 1).unwrap());
+        assert_eq!(years[0].balance, eur(-3_000));
+        assert_eq!(years[1].balance, eur(0));
+    }
+
+    #[test]
+    fn balance_history_daily_and_weekly_grouping_agree_on_a_single_transaction() {
+        let database = Database { transactions: vec![tx(eur(4_200), (2026, 5, 6))], ..Database::default() };
+
+        let daily = database.balance_history(None, BalancePeriod::Day).unwrap();
+        assert_eq!(daily.len(), 1);
+        assert_eq!(daily[0].period_start, Date::new(2026, 5, 6).unwrap());
+
+        // 2026-05-04 is the Monday of that week.
+        let weekly = database.balance_history(None, BalancePeriod::Week).unwrap();
+        assert_eq!(weekly.len(), 1);
+        assert_eq!(weekly[0].period_start, Date::new(2026, 5, 4).unwrap());
+    }
+
+    #[test]
+    fn weekly_balance_history_has_one_point_per_week() {
+        let mut database = Database::default();
+        let account = database.add_account("A", "Giro".to_string(), AccountType::Checking, eur(0));
+        database.add_transaction(account, tx(eur(100), (2026, 5, 6))).unwrap();
+        database.add_transaction(account, tx(eur(50), (2026, 5, 21))).unwrap();
+
+        let weekly = database.balance_history(None, BalancePeriod::Week).unwrap();
+
+        let starts: Vec<Date> = weekly.iter().map(|point| point.period_start).collect();
+        let monday = |day| Date::new(2026, 5, day).unwrap();
+        assert_eq!(starts, [monday(4), monday(11), monday(18)]);
+        let balances: Vec<Money> = weekly.iter().map(|point| point.balance).collect();
+        assert_eq!(balances, [eur(100), eur(100), eur(150)]);
+    }
+
+    #[test]
+    fn balance_history_is_bounded_whatever_the_dates() {
+        let mut database = Database::default();
+        let account = database.add_account("A", "Giro".to_string(), AccountType::Checking, eur(0));
+        for date in [(1900, 1, 1), (2026, 5, 6), (9999, 12, 31)] {
+            database.add_transaction(account, tx(eur(1), date)).unwrap();
+        }
+
+        for period in [BalancePeriod::Day, BalancePeriod::Week, BalancePeriod::Month, BalancePeriod::Quarter] {
+            let history = database.balance_history(None, period).unwrap();
+            assert_eq!(history.len(), MAX_BALANCE_POINTS, "{period:?}");
+            assert_eq!(history.last().unwrap().balance, eur(3), "{period:?}: ends at the current balance");
+        }
+        let yearly = database.balance_history(None, BalancePeriod::Year).unwrap();
+        assert_eq!(yearly.len(), MAX_BALANCE_POINTS);
+        assert_eq!(yearly.last().unwrap().period_start, Date::new(9999, 1, 1).unwrap());
+    }
+
+    #[test]
+    fn balance_history_keeps_each_currency_in_its_own_series() {
+        let mut database = Database::default();
+        let usd_account = database.add_account("A", "Dollar".to_string(), AccountType::Checking, usd(1_000));
+        database.add_transaction(usd_account, tx(usd(300), (2026, 5, 1))).unwrap();
+        database.transactions.push(tx(eur(500), (2026, 5, 2)));
+
+        let history = database.balance_history(None, BalancePeriod::Month).unwrap();
+
+        let balances: Vec<Money> = history.iter().map(|b| b.balance).collect();
+        assert_eq!(balances, vec![eur(0), usd(1_300)]);
+    }
+
+    #[test]
+    fn transactions_newest_first_sorts_by_date_and_keeps_the_order_within_a_day() {
+        let database = Database {
+            transactions: vec![
+                named_tx("A", eur(10_000), (2026, 3, 1)),
+                named_tx("B", eur(-5_000), (2026, 4, 15)),
+                named_tx("C", eur(2_500), (2026, 4, 15)),
+                named_tx("D", eur(2_500), (2026, 4, 1)),
+            ],
+            ..Database::default()
+        };
+
+        let order: Vec<&str> =
+            database.transactions_newest_first(None).iter().map(|tx| tx.counterparty.as_str()).collect();
+
+        assert_eq!(order, ["B", "C", "D", "A"]);
+    }
+
+    #[test]
+    fn financial_summary_ignores_months_after_today() {
+        let database = Database {
+            transactions: vec![
+                named_tx("Employer", eur(200_000), (2026, 5, 1)),
+                named_tx("Scheduled", eur(-50_000), (2027, 1, 2)),
+            ],
+            ..Database::default()
+        };
+
+        let summary = database.financial_summary(None, Date::new(2026, 6, 10).unwrap()).unwrap();
+
+        assert_eq!(summary.period, Some((2026, 5)));
+        assert_eq!(summary.by_currency, vec![CurrencyFlow { income: eur(200_000), spending: eur(0) }]);
+    }
+
+    #[test]
+    fn account_deletion_counts_what_goes_with_the_account() {
+        let mut database = Database::default();
+        let giro = database.add_account("Bank", "Giro".into(), AccountType::Checking, eur(0));
+        let other = database.add_account("Bank", "Other".into(), AccountType::Checking, eur(0));
+        database.add_transaction(giro, tx(eur(100), (2026, 5, 1))).unwrap();
+        database.add_transaction(giro, tx(eur(200), (2026, 5, 2))).unwrap();
+        database.add_transaction(other, tx(eur(300), (2026, 5, 3))).unwrap();
+
+        let deletion = database.account_deletion(giro).unwrap();
+
+        assert_eq!(deletion, AccountDeletion { transactions: 2, documents: 0, linked: false, payment_orders: 0 });
+        assert_eq!(database.account_deletion(999), None);
+    }
+
+    #[test]
+    fn forgetting_dismissed_bookings_affects_only_that_account() {
+        let mut database = Database::default();
+        let dismissed = |account_id| crate::DismissedBooking {
+            account_id,
+            booking_date: Date::new(2026, 5, 1).unwrap(),
+            amount: eur(100),
+            booked: true,
+            bank_ref: Some("REF".into()),
+            fingerprint: None,
+            source: TransactionSource::BankSync { connection_id: 1 },
+            cross_keys: Vec::new(),
+        };
+        database.dismissed_bookings = vec![dismissed(1), dismissed(1), dismissed(2)];
+
+        assert_eq!(database.dismissed_booking_counts().get(&1), Some(&2));
+        assert_eq!(database.forget_dismissed_bookings(1), 2);
+        assert_eq!(database.forget_dismissed_bookings(1), 0);
+        assert_eq!(database.dismissed_bookings.len(), 1);
+        assert_eq!(database.dismissed_booking_counts().get(&1), None);
+    }
+
+    #[test]
+    fn add_transaction_assigns_an_id_and_increases_the_account_balance() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(10_000));
+
+        let id = database.add_transaction(account_id, tx(eur(2_500), (2026, 5, 1))).unwrap();
+
+        assert_eq!(database.transaction(id).unwrap().account_id, account_id);
+        assert_eq!(database.account(account_id).unwrap().balance, eur(12_500));
+    }
+
+    #[test]
+    fn add_transaction_assigns_ids_higher_than_any_existing_transaction() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(0));
+        database.transactions.push(Transaction { id: 7, account_id, ..Transaction::default() });
+
+        assert_eq!(database.add_transaction(account_id, Transaction::default()), Ok(8));
+    }
+
+    #[test]
+    fn add_transaction_in_a_foreign_currency_leaves_the_balance_alone() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(10_000));
+
+        database.add_transaction(account_id, tx(usd(2_500), (2026, 5, 1))).unwrap();
+
+        assert_eq!(database.account(account_id).unwrap().balance, eur(10_000));
+        assert_eq!(database.transactions.len(), 1);
+    }
+
+    #[test]
+    fn add_transaction_that_would_overflow_the_balance_changes_nothing() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(i64::MAX));
+
+        let result = database.add_transaction(account_id, tx(eur(1), (2026, 5, 1)));
+
+        assert_eq!(result, Err(MoneyError::Overflow));
+        assert!(database.transactions.is_empty());
+        assert_eq!(database.account(account_id).unwrap().balance, eur(i64::MAX));
+    }
+
+    #[test]
+    fn update_transaction_adjusts_the_balance_by_the_amount_difference() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(10_000));
+        let id = database.add_transaction(account_id, tx(eur(2_500), (2026, 5, 1))).unwrap();
+
+        assert_eq!(database.update_transaction(id, account_id, tx(eur(4_000), (2026, 5, 1))), Ok(true));
+
+        assert_eq!(database.account(account_id).unwrap().balance, eur(14_000));
+    }
+
+    #[test]
+    fn update_transaction_moves_balance_between_accounts_when_the_account_changes() {
+        let mut database = Database::default();
+        let checking = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(10_000));
+        let savings = database.add_account("Personal", "Savings".to_string(), AccountType::Savings, eur(5_000));
+        let id = database.add_transaction(checking, tx(eur(2_500), (2026, 5, 1))).unwrap();
+
+        database.update_transaction(id, savings, tx(eur(2_500), (2026, 5, 1))).unwrap();
+
+        assert_eq!(database.transaction(id).unwrap().account_id, savings);
+        assert_eq!(database.account(checking).unwrap().balance, eur(10_000));
+        assert_eq!(database.account(savings).unwrap().balance, eur(7_500));
+    }
+
+    #[test]
+    fn update_transaction_that_would_overflow_changes_nothing() {
+        let mut database = Database::default();
+        let checking = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(0));
+        let full = database.add_account("Personal", "Full".to_string(), AccountType::Savings, eur(i64::MAX));
+        let id = database.add_transaction(checking, tx(eur(2_500), (2026, 5, 1))).unwrap();
+
+        let result = database.update_transaction(id, full, tx(eur(2_500), (2026, 5, 1)));
+
+        assert_eq!(result, Err(MoneyError::Overflow));
+        assert_eq!(database.transaction(id).unwrap().account_id, checking);
+        assert_eq!(database.account(checking).unwrap().balance, eur(2_500));
+        assert_eq!(database.account(full).unwrap().balance, eur(i64::MAX));
+    }
+
+    #[test]
+    fn update_transaction_returns_false_for_an_unknown_id() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(0));
+
+        assert_eq!(database.update_transaction(999_999, account_id, Transaction::default()), Ok(false));
+    }
+
+    #[test]
+    fn remove_transaction_decreases_the_account_balance() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(10_000));
+        let id = database.add_transaction(account_id, tx(eur(2_500), (2026, 5, 1))).unwrap();
+
+        assert_eq!(database.remove_transaction(id), Ok(true));
+
+        assert_eq!(database.account(account_id).unwrap().balance, eur(10_000));
+        assert!(database.transaction(id).is_none());
+    }
+
+    #[test]
+    fn remove_transaction_returns_false_for_an_unknown_id() {
+        assert_eq!(Database::default().remove_transaction(999_999), Ok(false));
+    }
+
+    #[test]
+    fn a_batch_marks_only_the_given_transactions_as_reviewed() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(0));
+        let ids: Vec<u64> =
+            (1..=3).map(|day| database.add_transaction(account_id, tx(eur(100), (2026, 5, day))).unwrap()).collect();
+        database.transaction_mut(ids[1]).unwrap().checkmark = true;
+
+        let changed = database.set_transactions_reviewed(&[ids[0], ids[1], 999_999].into(), true);
+
+        assert_eq!(changed, 1, "the second one already was, the unknown id is ignored");
+        let reviewed: Vec<bool> = ids.iter().map(|id| database.transaction(*id).unwrap().checkmark).collect();
+        assert_eq!(reviewed, [true, true, false]);
+        assert_eq!(database.set_transactions_reviewed(&[ids[0]].into(), false), 1);
+    }
+
+    #[test]
+    fn a_reviewed_batch_that_changes_nothing_is_recognised_beforehand() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(0));
+        let ids: Vec<u64> =
+            (1..=2).map(|day| database.add_transaction(account_id, tx(eur(100), (2026, 5, day))).unwrap()).collect();
+        database.transaction_mut(ids[0]).unwrap().checkmark = true;
+
+        assert!(!database.would_change_reviewed(&[ids[0], 999_999].into(), true), "already reviewed");
+        assert!(!database.would_change_reviewed(&[ids[1]].into(), false), "already unreviewed");
+        assert!(!database.would_change_reviewed(&HashSet::new(), true), "nothing selected");
+        assert!(database.would_change_reviewed(&[ids[0], ids[1]].into(), true), "the second one changes");
+        assert!(database.would_change_reviewed(&[ids[0], ids[1]].into(), false), "the first one changes");
+    }
+
+    #[test]
+    fn removing_several_transactions_backs_out_every_amount_at_once() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(10_000));
+        let a = database.add_transaction(account_id, tx(eur(2_500), (2026, 5, 1))).unwrap();
+        let b = database.add_transaction(account_id, tx(eur(-1_000), (2026, 5, 2))).unwrap();
+        let c = database.add_transaction(account_id, tx(eur(300), (2026, 5, 3))).unwrap();
+
+        assert_eq!(database.remove_transactions(&[a, b, 999_999].into()), Ok(2));
+
+        assert_eq!(database.account(account_id).unwrap().balance, eur(10_000 + 300));
+        assert!(database.transaction(a).is_none() && database.transaction(b).is_none());
+        assert!(database.transaction(c).is_some());
+    }
+
+    #[test]
+    fn removing_several_transactions_changes_nothing_when_a_balance_would_overflow() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(0));
+        let a = database.add_transaction(account_id, tx(eur(-5), (2026, 5, 1))).unwrap();
+        let b = database.add_transaction(account_id, tx(eur(-7), (2026, 5, 2))).unwrap();
+        // Backing out -12 from a full balance can't be stored.
+        database.account_mut(account_id).unwrap().balance = eur(i64::MAX - 6);
+        let before = database.clone();
+
+        assert_eq!(database.remove_transactions(&[a, b].into()), Err(MoneyError::Overflow));
+
+        assert_eq!(database, before);
+    }
+
+    #[test]
+    fn transaction_mut_allows_editing_an_existing_transaction_in_place() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(0));
+        let id = database.add_transaction(account_id, Transaction::default()).unwrap();
+
+        database.transaction_mut(id).unwrap().counterparty = "Renamed".to_string();
+
+        assert_eq!(database.transaction(id).unwrap().counterparty, "Renamed");
+        assert!(database.transaction_mut(999_999).is_none());
+    }
+}

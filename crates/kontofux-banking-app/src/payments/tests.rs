@@ -1,0 +1,484 @@
+/* tests.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+use kontofux_core::{
+    generate_end_to_end_reference, AccountType, BackendId, BankAccount, ConnectionKind, Currency, Date, FinTsPinTan,
+    HeldPayment, HeldStandingOrder, HeldTransfer, LinkDecision, Money, NotSentReason, PayeeVerification, PaymentDraft,
+    PaymentRules, StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension,
+};
+
+use super::*;
+use kontofux_banking::{BankError, BankErrorKind, InstantStatus, OrderKind, OrderResult, OrderSummary, Validate};
+
+const NOW: Timestamp = Timestamp(1_794_830_400);
+const TODAY: Date = Date::new(2026, 11, 16).unwrap();
+
+fn eur(minor: i64) -> Money {
+    Money::from_minor(minor, Currency::EUR)
+}
+
+/// A database with a linked account (1) and an unlinked one (2).
+fn database() -> Database {
+    let mut db = Database::default();
+    let kind = ConnectionKind::FinTsPinTan(FinTsPinTan {
+        bank_code: "12030000".into(),
+        bic: None,
+        server_url: "https://fints.example.com/".into(),
+        user_id: "login".into(),
+        customer_id: None,
+        tan_method: None,
+        tan_medium: None,
+    });
+    let connection = db.add_bank_connection("Bank".into(), kind, BackendId::new("fake").unwrap(), Some("7".into()));
+    let linked = db.add_account("Bank", "Giro".into(), AccountType::Checking, eur(0));
+    db.add_account("Cash", "Wallet".into(), AccountType::Cash, eur(0));
+    let remote = BankAccount {
+        backend_ref: Some("11".into()),
+        iban: Some("DE89370400440532013000".into()),
+        currency: Some(Currency::EUR),
+        ..BankAccount::default()
+    };
+    db.link_bank_accounts(connection, &[(remote, LinkDecision::Link(linked))]).unwrap();
+    db
+}
+
+fn validated(kind: PaymentOrderKind) -> PaymentOrder {
+    validated_for(1, kind)
+}
+
+fn validated_for(account_id: u64, kind: PaymentOrderKind) -> PaymentOrder {
+    let draft = PaymentDraft {
+        account_id,
+        kind,
+        payee_name: "Erika Mustermann".into(),
+        payee_iban: "DE02120300000000202051".into(),
+        payee_bic: None,
+        amount: eur(12_345),
+        purpose: "Rechnung 4711".into(),
+        end_to_end_reference: None,
+        requested_execution_date: None,
+    };
+    let rules = PaymentRules { today: TODAY, instant_transfers: true, dated_transfers: true };
+    PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, NOW).unwrap()
+}
+
+fn schedule() -> StandingOrderSchedule {
+    StandingOrderSchedule {
+        period: StandingOrderPeriod::Monthly,
+        cycle: 1,
+        execution_day: 1,
+        first_execution: Some(Date::new(2026, 12, 1).unwrap()),
+        last_execution: None,
+    }
+}
+
+fn held_payment() -> HeldPayment {
+    HeldPayment {
+        payee_name: "Hausverwaltung".into(),
+        payee_iban: "DE02120300000000202051".into(),
+        payee_bic: None,
+        amount: eur(75_000),
+        purpose: "Miete".into(),
+        end_to_end_reference: None,
+    }
+}
+
+fn held_standing_order() -> HeldStandingOrder {
+    HeldStandingOrder { backend_ref: "STO-9".into(), payment: held_payment(), schedule: schedule() }
+}
+
+fn held_transfer() -> HeldTransfer {
+    HeldTransfer {
+        backend_ref: "CSE-9".into(),
+        payment: held_payment(),
+        execution_date: Date::new(2026, 12, 1).unwrap(),
+    }
+}
+
+/// The end-to-end reference a backend sends for `order`: none where the
+/// bank listed a held order without one.
+fn sent_end_to_end_reference(order: &PaymentOrder) -> Option<String> {
+    Some(order.end_to_end_reference())
+        .filter(|reference| *reference != kontofux_core::sepa::NOT_PROVIDED)
+        .map(Into::into)
+}
+
+/// The prepared order a backend writes for `request`, converting nothing.
+fn prepared_for(request: &OrderRequest, order: &PaymentOrder) -> PreparedOrder {
+    PreparedOrder {
+        summary: OrderSummary {
+            kind: request.kind(),
+            account_iban: Some("DE89370400440532013000".into()),
+            ordering_name: "Max Mustermann".into(),
+            payee_name: order.payee_name().into(),
+            payee_iban: order.payee_iban().into(),
+            payee_bic: order.payee_bic().map(Into::into),
+            amount: order.amount(),
+            purpose: order.purpose().into(),
+            end_to_end_reference: sent_end_to_end_reference(order),
+        },
+        conversions: vec![],
+        recipe: vec![1, 2, 3],
+    }
+}
+
+#[test]
+fn only_linked_accounts_have_a_target() {
+    let db = database();
+    let target = target(&db, 1).unwrap();
+    assert_eq!(target.account.backend_ref.as_deref(), Some("11"));
+    assert_eq!(target.connection.backend_ref.as_deref(), Some("7"));
+    assert_eq!(super::target(&db, 2), Err(TargetError::NotLinked));
+    assert_eq!(super::target(&db, 9), Err(TargetError::UnknownAccount));
+}
+
+#[test]
+fn a_transfer_maps_field_by_field_and_validates() {
+    let mut db = database();
+    let mut order = validated(PaymentOrderKind::Transfer);
+    let Request::PrepareOrder { order: request, .. } = prepare_request(&mut db, &mut order).unwrap() else {
+        panic!("a transfer is prepared")
+    };
+    let OrderRequest::Transfer(payment) = &request else { panic!("{request:?}") };
+    assert_ne!(order.id(), 0, "the order's id is reserved");
+    assert_eq!(payment.order_ref, order.id());
+    assert_eq!(payment.kind, PaymentKind::Standard);
+    assert_eq!(payment.payee_name, order.payee_name());
+    assert_eq!(payment.payee_iban, order.payee_iban());
+    assert_eq!(payment.amount, eur(12_345));
+    assert_eq!(payment.purpose, order.purpose());
+    assert_eq!(payment.end_to_end_reference, order.end_to_end_reference());
+    assert_eq!(payment.account.backend_ref.as_deref(), Some("11"));
+    request.validate().unwrap();
+    let target = target(&db, 1).unwrap();
+    let instant = order_request(&validated(PaymentOrderKind::InstantTransfer), &target);
+    assert!(matches!(instant, OrderRequest::Transfer(PaymentRequest { kind: PaymentKind::Instant, .. })));
+}
+
+#[test]
+fn a_dated_transfer_is_scheduled_for_its_date() {
+    let draft = PaymentDraft {
+        account_id: 1,
+        kind: PaymentOrderKind::Transfer,
+        payee_name: "Erika Mustermann".into(),
+        payee_iban: "DE02120300000000202051".into(),
+        payee_bic: None,
+        amount: eur(100),
+        purpose: "Miete".into(),
+        end_to_end_reference: None,
+        requested_execution_date: Some(Date::new(2026, 12, 1).unwrap()),
+    };
+    let rules = PaymentRules { today: TODAY, instant_transfers: true, dated_transfers: true };
+    let order = PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, NOW).unwrap();
+    let request = order_request(&order, &target(&database(), 1).unwrap());
+    let OrderRequest::Transfer(payment) = request else { panic!("{request:?}") };
+    assert_eq!(payment.kind, PaymentKind::Scheduled(Date::new(2026, 12, 1).unwrap()));
+}
+
+#[test]
+fn standing_orders_and_actions_on_held_orders_are_prepared_like_transfers() {
+    let mut db = database();
+    let target = target(&db, 1).unwrap();
+    let mut new = validated(PaymentOrderKind::StandingOrder(schedule()));
+    let Request::PrepareOrder { order: OrderRequest::StandingOrder(created), .. } =
+        prepare_request(&mut db, &mut new).unwrap()
+    else {
+        panic!("a standing order is prepared")
+    };
+    assert_eq!((created.order_ref, created.schedule.clone()), (new.id(), schedule()));
+    assert_eq!(created.end_to_end_reference, new.end_to_end_reference());
+
+    let from = Date::new(2026, 12, 1);
+    let change = validated(PaymentOrderKind::StandingOrderChange {
+        held: held_standing_order(),
+        schedule: schedule(),
+        effective: from,
+    });
+    let OrderRequest::ChangeStandingOrder { held, order, effective } = order_request(&change, &target) else {
+        panic!()
+    };
+    assert_eq!((held.backend_ref.as_str(), order.amount), ("STO-9", eur(12_345)), "the new amount, the held order");
+    assert_eq!(effective, from, "from the day the user chose");
+
+    let now_and_then = |kind| PaymentOrder::for_held_order(1, kind, TODAY, NOW).unwrap();
+    let suspension = StandingOrderSuspension::Executions(3);
+    let suspend = now_and_then(PaymentOrderKind::StandingOrderSuspension { held: held_standing_order(), suspension });
+    assert!(matches!(
+        order_request(&suspend, &target),
+        OrderRequest::SuspendStandingOrder { suspension: StandingOrderSuspension::Executions(3), .. }
+    ));
+    let delete = now_and_then(PaymentOrderKind::StandingOrderDeletion { held: held_standing_order(), effective: from });
+    let OrderRequest::DeleteStandingOrder { held, account, effective, .. } = order_request(&delete, &target) else {
+        panic!()
+    };
+    assert_eq!((held.backend_ref.as_str(), account.backend_ref.as_deref()), ("STO-9", Some("11")));
+    assert_eq!(effective, from);
+
+    let rules = PaymentRules { today: TODAY, instant_transfers: false, dated_transfers: true };
+    let draft = PaymentDraft {
+        account_id: 1,
+        kind: PaymentOrderKind::ScheduledTransferChange { held: held_transfer() },
+        payee_name: "Hausverwaltung".into(),
+        payee_iban: "DE02120300000000202051".into(),
+        payee_bic: None,
+        amount: eur(80_000),
+        purpose: "Miete".into(),
+        end_to_end_reference: None,
+        requested_execution_date: Some(Date::new(2026, 12, 3).unwrap()),
+    };
+    let later = PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, NOW).unwrap();
+    let OrderRequest::ChangeScheduled { order, .. } = order_request(&later, &target) else { panic!() };
+    assert_eq!(order.kind, PaymentKind::Scheduled(Date::new(2026, 12, 3).unwrap()));
+    let gone = now_and_then(PaymentOrderKind::ScheduledTransferDeletion { held: held_transfer() });
+    assert!(matches!(order_request(&gone, &target), OrderRequest::DeleteScheduled { .. }));
+
+    for order in [new, change, suspend, delete, later, gone] {
+        order_request(&order, &target).validate().unwrap();
+    }
+}
+
+#[test]
+fn a_deletion_is_stored_first_and_sent_as_reviewed() {
+    let mut db = database();
+    let mut order = PaymentOrder::for_held_order(
+        1,
+        PaymentOrderKind::StandingOrderDeletion { held: held_standing_order(), effective: None },
+        TODAY,
+        NOW,
+    )
+    .unwrap();
+    let Request::PrepareOrder { order: request, .. } = prepare_request(&mut db, &mut order).unwrap() else { panic!() };
+    let prepared = prepared_for(&request, &order);
+    assert_eq!(check_prepared(&db, &order, &prepared), Ok(()));
+    let (id, sending) = begin_sending(&mut db, order, prepared.clone(), NOW).unwrap();
+    assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Sending);
+    assert!(matches!(sending, Request::SubmitOrder { order: OrderRequest::DeleteStandingOrder { .. }, .. }));
+    let recorded = finish_sending(&mut db, id, result(id, PaymentOutcome::Accepted), NOW).unwrap();
+    assert_eq!(recorded.state, PaymentOrderState::Accepted);
+}
+
+/// A validated transfer with its id reserved, and the backend's prepared
+/// order of it.
+fn reviewed(db: &mut Database) -> (PaymentOrder, PreparedOrder) {
+    let mut order = validated(PaymentOrderKind::Transfer);
+    prepare_request(db, &mut order).unwrap();
+    let prepared = PreparedOrder {
+        summary: OrderSummary {
+            kind: OrderKind::Transfer(PaymentKind::Standard),
+            account_iban: Some("DE89370400440532013000".into()),
+            ordering_name: "Max Mustermann".into(),
+            payee_name: order.payee_name().into(),
+            payee_iban: order.payee_iban().into(),
+            payee_bic: order.payee_bic().map(Into::into),
+            amount: order.amount(),
+            purpose: order.purpose().into(),
+            end_to_end_reference: sent_end_to_end_reference(&order),
+        },
+        conversions: vec![],
+        recipe: vec![1, 2, 3],
+    };
+    (order, prepared)
+}
+
+#[test]
+fn sending_stores_the_order_first_and_only_once() {
+    let mut db = database();
+    let (order, prepared) = reviewed(&mut db);
+    assert_eq!(check_prepared(&db, &order, &prepared), Ok(()));
+    let (id, request) = begin_sending(&mut db, order.clone(), prepared.clone(), NOW).unwrap();
+    assert_eq!(id, order.id(), "under the id the backend knows");
+    assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Sending);
+    let Request::SubmitOrder { order: OrderRequest::Transfer(payment), prepared: sent, .. } = request else {
+        panic!("{request:?}")
+    };
+    assert_eq!(payment.order_ref, id);
+    assert_eq!((payment.payee_iban.as_str(), payment.amount), (order.payee_iban(), order.amount()));
+    assert_eq!(sent, prepared, "the prepared order the user reviewed");
+
+    // The stored order can't be sent again.
+    let stored = db.payment_order(id).unwrap().clone();
+    assert_eq!(
+        begin_sending(&mut db, stored, prepared.clone(), NOW),
+        Err(BeginError::Order(PaymentOrderError::NotValidated))
+    );
+    assert_eq!(
+        begin_sending(&mut db, order, prepared.clone(), NOW),
+        Err(BeginError::Order(PaymentOrderError::IdTaken))
+    );
+    let unlinked = validated_for(2, PaymentOrderKind::Transfer);
+    assert_eq!(begin_sending(&mut db, unlinked, prepared, NOW), Err(BeginError::Target(TargetError::NotLinked)));
+    assert_eq!(db.payment_orders().count(), 1);
+}
+
+#[test]
+fn a_transfer_is_only_sent_as_the_prepared_order_that_describes_it() {
+    let mut db = database();
+    let (order, prepared) = reviewed(&mut db);
+    let other =
+        PreparedOrder { summary: OrderSummary { amount: eur(1), ..prepared.summary.clone() }, ..prepared.clone() };
+    assert_eq!(check_prepared(&db, &order, &other), Err(BeginError::NotReviewed("the amount")));
+    assert_eq!(begin_sending(&mut db, order.clone(), other, NOW), Err(BeginError::NotReviewed("the amount")));
+    let standing = PreparedOrder {
+        summary: OrderSummary { kind: OrderKind::StandingOrder(schedule()), ..prepared.summary.clone() },
+        ..prepared.clone()
+    };
+    assert!(matches!(begin_sending(&mut db, order, standing, NOW), Err(BeginError::NotReviewed(_))));
+    // Without an id reserved, nothing the backend recorded could name it.
+    let unreserved = validated(PaymentOrderKind::Transfer);
+    assert!(matches!(begin_sending(&mut db, unreserved, prepared, NOW), Err(BeginError::NotReviewed(_))));
+    assert_eq!(db.payment_orders().count(), 0, "nothing stored");
+}
+
+fn result(id: u64, outcome: PaymentOutcome) -> Delivery {
+    Delivery::Answered(Response::Order(OrderResult {
+        order_ref: id,
+        outcome,
+        payee_verification: Some(PayeeVerification::Match),
+        payee_warning_accepted: false,
+        instant_status: None,
+    }))
+}
+
+fn sent(db: &mut Database) -> u64 {
+    let (order, prepared) = reviewed(db);
+    begin_sending(db, order, prepared, NOW).unwrap().0
+}
+
+#[test]
+fn the_backends_answer_decides_the_state() {
+    for (outcome, state) in [
+        (PaymentOutcome::Accepted, PaymentOrderState::Accepted),
+        (
+            PaymentOutcome::Rejected { reason: Some("9210".into()) },
+            PaymentOrderState::Rejected { reason: Some("9210".into()) },
+        ),
+        (PaymentOutcome::Cancelled, PaymentOrderState::Cancelled),
+        (
+            PaymentOutcome::NotSent(
+                BankError::new(BankErrorKind::BadCredentials, "9942").with_bank_message("PIN falsch"),
+            ),
+            PaymentOrderState::NotSent {
+                reason: NotSentReason::BadCredentials,
+                bank_message: Some("PIN falsch".into()),
+            },
+        ),
+        (
+            PaymentOutcome::NotSent(BankError::new(BankErrorKind::Network, "unreachable")),
+            PaymentOrderState::NotSent { reason: NotSentReason::Network, bank_message: None },
+        ),
+        (
+            PaymentOutcome::NotSent(BankError::new(BankErrorKind::Stale, "parameters changed")),
+            PaymentOrderState::NotSent { reason: NotSentReason::Stale, bank_message: None },
+        ),
+        (PaymentOutcome::Unknown, PaymentOrderState::Unknown),
+    ] {
+        let mut db = database();
+        let id = sent(&mut db);
+        let recorded = finish_sending(&mut db, id, result(id, outcome), NOW).unwrap();
+        assert_eq!(recorded.state, state);
+        let order = db.payment_order(id).unwrap();
+        assert_eq!(*order.state(), state);
+        assert_eq!(order.payee_verification(), Some(&PayeeVerification::Match));
+    }
+}
+
+#[test]
+fn anything_but_a_fitting_answer_leaves_the_outcome_unknown() {
+    for delivery in
+        [Delivery::Failed, result(999, PaymentOutcome::Accepted), Delivery::Answered(Response::StandingOrders(vec![]))]
+    {
+        let mut db = database();
+        let id = sent(&mut db);
+        assert_eq!(
+            finish_sending(&mut db, id, delivery.clone(), NOW).unwrap().state,
+            PaymentOrderState::Unknown,
+            "{delivery:?}"
+        );
+    }
+}
+
+#[test]
+fn an_answer_lost_after_the_backend_recorded_the_acceptance_is_accepted() {
+    // The helper died after the bank accepted the order and the state
+    // came back (with the login report), but before the response.
+    let mut db = database();
+    let id = sent(&mut db);
+    let connection = target(&db, 1).unwrap().connection_id;
+    let accepted = kontofux_core::TrackedOrder {
+        entry: "1".into(),
+        order_ref: Some(id),
+        status: kontofux_core::TrackedStatus::Accepted,
+        recorded_at: NOW,
+    };
+    crate::orders::apply_report(&mut db, connection, vec![accepted], Some(id), NOW);
+
+    let recorded = finish_sending(&mut db, id, Delivery::Failed, NOW).unwrap();
+
+    assert_eq!(recorded.state, PaymentOrderState::Accepted);
+    assert_eq!(crate::orders::settled_orders(&db, &BackendId::new("fake").unwrap(), "7"), ["1"]);
+}
+
+#[test]
+fn a_request_that_never_started_was_not_sent() {
+    let mut db = database();
+    let id = sent(&mut db);
+    assert_eq!(
+        finish_sending(&mut db, id, Delivery::NotStarted, NOW).unwrap().state,
+        PaymentOrderState::NotSent { reason: NotSentReason::NotStarted, bank_message: None }
+    );
+}
+
+#[test]
+fn every_error_kind_has_a_not_sent_reason() {
+    assert_eq!(not_sent_reason(BankErrorKind::AccessBlocked), NotSentReason::AccessBlocked);
+    assert_eq!(not_sent_reason(BankErrorKind::InvalidRequest), NotSentReason::Refused);
+    assert_eq!(not_sent_reason(BankErrorKind::Busy), NotSentReason::NotStarted);
+    assert_eq!(not_sent_reason(BankErrorKind::Protocol), NotSentReason::Other);
+    assert_eq!(not_sent_reason(BankErrorKind::OrdersUnsettled), NotSentReason::OrdersUnsettled);
+}
+
+#[test]
+fn a_standing_order_records_the_outcome_and_the_payee_decision() {
+    let mut db = database();
+    let mut order = validated(PaymentOrderKind::StandingOrder(schedule()));
+    let Request::PrepareOrder { order: request, .. } = prepare_request(&mut db, &mut order).unwrap() else { panic!() };
+    let prepared = prepared_for(&request, &order);
+    let (id, _) = begin_sending(&mut db, order, prepared, NOW).unwrap();
+    let delivery = Delivery::Answered(Response::Order(OrderResult {
+        order_ref: id,
+        outcome: PaymentOutcome::Accepted,
+        payee_verification: Some(PayeeVerification::NoMatch),
+        payee_warning_accepted: true,
+        instant_status: None,
+    }));
+    finish_sending(&mut db, id, delivery, NOW).unwrap();
+    let order = db.payment_order(id).unwrap();
+    assert_eq!(*order.state(), PaymentOrderState::Accepted);
+    assert!(order.payee_warning_accepted());
+}
+
+#[test]
+fn a_failed_instant_transfer_is_recorded_as_such() {
+    let mut db = database();
+    let id = sent(&mut db);
+    let Delivery::Answered(Response::Order(mut answer)) = result(id, PaymentOutcome::Accepted) else { unreachable!() };
+    answer.instant_status = Some(InstantStatus::Failed);
+
+    let recorded = finish_sending(&mut db, id, Delivery::Answered(Response::Order(answer)), NOW).unwrap();
+
+    assert_eq!(recorded.instant_status, Some(InstantStatus::Failed));
+    assert_eq!(db.payment_order(id).unwrap().instant_status(), Some(InstantStatus::Failed));
+}
+
+#[test]
+fn an_outcome_is_recorded_once() {
+    let mut db = database();
+    let id = sent(&mut db);
+    finish_sending(&mut db, id, Delivery::Failed, NOW).unwrap();
+    assert!(finish_sending(&mut db, id, result(id, PaymentOutcome::Accepted), NOW).is_err());
+    assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Unknown);
+}

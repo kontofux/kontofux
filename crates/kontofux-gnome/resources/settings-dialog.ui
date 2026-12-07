@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="Adw" version="1.0"/>
+  <!-- AdwPreferencesDialog: its pages switch with a view switcher that
+       adapts to narrow windows. -->
+  <template class="KontofuxSettingsDialog" parent="AdwPreferencesDialog">
+    <property name="title" translatable="yes">Preferences</property>
+    <child>
+      <object class="AdwPreferencesPage">
+        <property name="name">general</property>
+        <property name="title" translatable="yes">General</property>
+        <property name="icon-name">preferences-system-symbolic</property>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Privacy</property>
+            <property name="description" translatable="yes">Locking closes the database and asks for the password again. Kontofux also locks when the screen locks or the computer suspends, but never in the middle of talking to your bank.</property>
+            <child>
+              <object class="AdwComboRow" id="auto_lock_row">
+                <property name="use-markup">False</property>
+                <property name="title" translatable="yes">Lock Automatically</property>
+                <property name="subtitle" translatable="yes">After Kontofux has not been used for</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Appearance</property>
+            <child>
+              <object class="AdwSwitchRow" id="color_palette_row">
+                <property name="use-markup">False</property>
+                <property name="title" translatable="yes">Colours for Red-Green Colour Blindness</property>
+                <property name="subtitle" translatable="yes">Negative amounts and limits passed in orange-red, income in blue</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="AdwPreferencesPage">
+        <property name="name">localization</property>
+        <property name="title" translatable="yes">Localization</property>
+        <property name="icon-name">preferences-desktop-locale-symbolic</property>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Localization</property>
+            <child>
+              <object class="AdwComboRow" id="language_row">
+                <property name="use-markup">False</property>
+                <property name="title" translatable="yes">Language</property>
+                <property name="subtitle" translatable="yes">Takes effect after restarting Kontofux</property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwComboRow" id="number_format_row">
+                <property name="use-markup">False</property>
+                <property name="title" translatable="yes">Number Format</property>
+                <property name="subtitle" translatable="yes">How amounts are shown and typed</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="AdwPreferencesPage">
+        <property name="name">banking</property>
+        <property name="title" translatable="yes">Online Banking</property>
+        <property name="icon-name">network-server-symbolic</property>
+        <child>
+          <object class="AdwPreferencesGroup" id="banking_group">
+            <property name="title" translatable="yes">Banking Backend</property>
+            <property name="description" translatable="yes">Kontofux connects to banks through this component.</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">FinTS Registration</property>
+            <property name="description" translatable="yes">Banks only admit finance software that is registered for FinTS with the German banking industry (Deutsche Kreditwirtschaft). Enter Kontofux’s product registration number here; without one, most banks refuse the connection.</property>
+            <child>
+              <object class="AdwEntryRow" id="fints_product_id_row">
+                <property name="use-markup">False</property>
+                <property name="title" translatable="yes">Product Registration Number</property>
+                <property name="show-apply-button">true</property>
+                <property name="input-purpose">alpha</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+  </template>
+</interface>

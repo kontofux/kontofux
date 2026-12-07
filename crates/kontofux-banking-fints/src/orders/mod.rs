@@ -1,0 +1,445 @@
+/* orders/mod.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! Orders in two steps (docs/architecture.md, "Payments"): [`prepare`]
+//! lets the library check an order and write it as it would be sent,
+//! offline; [`submit`] sends exactly the order the user reviewed.
+//!
+//! Orders are transfers (standard, instant, on a later date), standing
+//! orders, and actions on the orders the bank holds (`held`): changing,
+//! suspending or deleting a standing order, changing or deleting a
+//! transfer on a later date, the held order named as the bank listed it.
+//! The bank's rules are applied before the review: lead days, the rhythms
+//! and days it allows, what a change of a standing order may touch.
+//!
+//! The prepared order travels through the app as the library's bytes
+//! (`PreparedOrder::to_bytes`). Before sending, they are read back
+//! and held to what the user reviewed and to the order the app stored
+//! ([`kontofux_banking::PreparedOrder::check_describes`]): anything else is
+//! never sent. The library's summary is everything its document sends
+//! (the payee's BIC and the end-to-end reference included), so nothing of
+//! the bytes is taken on trust. The library refuses an order prepared under other bank
+//! parameters (`Stale`: review again).
+//!
+//! The library writes the order's intent to its record before the order
+//! leaves; the store makes that write durable in the app first (a refused
+//! checkpoint sends nothing). What became of the order follows the
+//! library's fate of it, and the record has the last word: an order the
+//! record holds as in doubt is never reported as failed or not sent
+//! (`settled_outcome`). An accepted instant transfer is asked about until
+//! it is final, for a bounded time (`instant`).
+
+mod convert;
+mod held;
+mod instant;
+
+use kontofux_banking::types::ConnectionRef;
+use kontofux_banking::{
+    BankError, BankErrorKind, FieldConversion, Operation, OrderField, OrderKind, OrderRequest, OrderResult,
+    OrderSummary, PaymentKind, PaymentOutcome, PreparedOrder,
+};
+use kontofux_fints_banking::ops::{
+    CreateStandingOrder, CreditTransfer, DeleteScheduledTransfer, DeleteStandingOrder, ModifyScheduledTransfer,
+    ModifyStandingOrder, Operation as Call, ScheduledTransfer, SuspendStandingOrder,
+};
+use kontofux_fints_banking::{Field, OrderId, OrderKind as BankKind, OrderReceipt, Request, Speed};
+use kontofux_model::TrackedStatus;
+
+use crate::access::Connector;
+use crate::challenge::{payee, Failure};
+use crate::errors::{bank_error, order_outcome};
+use crate::login::LoginOperation;
+use crate::mapping;
+use crate::store::Checkpoints;
+use crate::tracked;
+use crate::{held_ref, identity};
+
+pub use convert::{bank_schedule, invalid, listed_schedule, ListedSchedule};
+use convert::{order_ref, transfer_of, Payee};
+
+/// The library's prepared order of `O`.
+type BankPrepared<O> = kontofux_fints_banking::PreparedOrder<O>;
+
+/// Prepares `order` for review: checked and written as it would be sent.
+/// Nothing is sent and nothing asked.
+///
+/// # Errors
+///
+/// Why the order can't be sent as it is: the bank doesn't offer it for the
+/// account ([`BankErrorKind::Unsupported`]), a field, the date or a change
+/// breaks the bank's rules ([`BankErrorKind::InvalidRequest`] with the
+/// problem), the record holds too many unsettled orders
+/// ([`BankErrorKind::OrdersUnsettled`]), or the login isn't set up.
+pub fn prepare<C: Connector>(
+    connector: &C,
+    op: &Operation,
+    connection: &ConnectionRef,
+    order: &OrderRequest,
+) -> Result<PreparedOrder, BankError> {
+    let mut login = LoginOperation::open(connector, op, connection, Checkpoints::Unavailable)?;
+    let prepared = prepare_in(&mut login, order);
+    login.finish();
+    prepared
+}
+
+fn prepare_in<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    order: &OrderRequest,
+) -> Result<PreparedOrder, BankError> {
+    let account = identity::resolve_account(login.bank.known_accounts(), order.account())?.clone();
+    let bank = &mut login.bank;
+    let refused = |error: kontofux_fints_banking::Error| bank_error(&error);
+    let prepared = match order {
+        OrderRequest::Transfer(payment) => {
+            let transfer = transfer_of(&Payee::of_payment(payment))?;
+            match payment.kind {
+                PaymentKind::Standard => {
+                    neutral(&bank.prepare_transfer(&account, &transfer, Speed::Standard).map_err(refused)?)
+                }
+                PaymentKind::Instant => {
+                    neutral(&bank.prepare_transfer(&account, &transfer, Speed::Instant).map_err(refused)?)
+                }
+                PaymentKind::Scheduled(date) => {
+                    let date = mapping::bank_date(date).ok_or_else(|| invalid("the execution date"))?;
+                    neutral(&bank.prepare_scheduled_transfer(&account, &transfer, date).map_err(refused)?)
+                }
+            }
+        }
+        OrderRequest::StandingOrder(standing) => {
+            let transfer = transfer_of(&Payee::of_standing_order(standing))?;
+            let schedule = bank_schedule(&standing.schedule)?;
+            neutral(&bank.prepare_standing_order(&account, &transfer, schedule).map_err(refused)?)
+        }
+        OrderRequest::ChangeStandingOrder { held: on, order: changed, effective } => {
+            neutral(&held::change_standing_order(bank, &account, on, changed, *effective)?)
+        }
+        OrderRequest::SuspendStandingOrder { order_ref, held: on, suspension, .. } => {
+            neutral(&held::suspend_standing_order(bank, &account, on, *suspension, *order_ref)?)
+        }
+        OrderRequest::DeleteStandingOrder { order_ref, held: on, effective, .. } => {
+            neutral(&held::delete_standing_order(bank, &account, on, *effective, *order_ref)?)
+        }
+        OrderRequest::ChangeScheduled { held: on, order: changed } => {
+            let PaymentKind::Scheduled(date) = changed.kind else { return Err(invalid("the execution date")) };
+            neutral(&held::change_scheduled(bank, &account, on, &Payee::of_payment(changed), date)?)
+        }
+        OrderRequest::DeleteScheduled { order_ref, held: on, .. } => {
+            neutral(&held::delete_scheduled(bank, &account, on, *order_ref)?)
+        }
+    }?;
+    prepared
+        .check_describes(order)
+        .map_err(|what| BankError::new(BankErrorKind::Backend, format!("the prepared order doesn't keep {what}")))?;
+    Ok(prepared)
+}
+
+/// Sends the order the user reviewed. Every outcome that is known comes
+/// back as the result; see the module documentation.
+pub fn submit<C: Connector>(
+    connector: &C,
+    op: &Operation,
+    connection: &ConnectionRef,
+    order: &OrderRequest,
+    prepared: &PreparedOrder,
+) -> OrderResult {
+    let not_sent = |error| result(order.order_ref(), PaymentOutcome::NotSent(error));
+    let reviewed = match Reviewed::read(order, prepared) {
+        Ok(reviewed) => reviewed,
+        Err(error) => return not_sent(error),
+    };
+    let mut login = match LoginOperation::open(connector, op, connection, Checkpoints::Available) {
+        Ok(login) => login,
+        Err(error) => return not_sent(error),
+    };
+    let result = send(&mut login, order, reviewed);
+    login.finish();
+    result
+}
+
+/// The library's prepared order, read back from what the user reviewed.
+enum Reviewed {
+    Now(BankPrepared<CreditTransfer>),
+    Dated(BankPrepared<ScheduledTransfer>),
+    Standing(BankPrepared<CreateStandingOrder>),
+    ChangeStanding(BankPrepared<ModifyStandingOrder>),
+    ChangeScheduled(BankPrepared<ModifyScheduledTransfer>),
+    SuspendStanding(BankPrepared<SuspendStandingOrder>),
+    DeleteStanding(BankPrepared<DeleteStandingOrder>),
+    DeleteScheduled(BankPrepared<DeleteScheduledTransfer>),
+}
+
+impl Reviewed {
+    /// Reads `prepared`'s bytes and holds them to what was reviewed and to
+    /// `order`.
+    fn read(order: &OrderRequest, prepared: &PreparedOrder) -> Result<Self, BankError> {
+        prepared.check_describes(order).map_err(mismatch)?;
+        Ok(match order {
+            OrderRequest::Transfer(payment) => match payment.kind {
+                PaymentKind::Standard | PaymentKind::Instant => Self::Now(read_as(order, prepared)?),
+                PaymentKind::Scheduled(_) => Self::Dated(read_as(order, prepared)?),
+            },
+            OrderRequest::StandingOrder(_) => Self::Standing(read_as(order, prepared)?),
+            OrderRequest::ChangeStandingOrder { .. } => Self::ChangeStanding(read_as(order, prepared)?),
+            OrderRequest::ChangeScheduled { .. } => Self::ChangeScheduled(read_as(order, prepared)?),
+            OrderRequest::SuspendStandingOrder { .. } => Self::SuspendStanding(read_as(order, prepared)?),
+            OrderRequest::DeleteStandingOrder { .. } => Self::DeleteStanding(read_as(order, prepared)?),
+            OrderRequest::DeleteScheduled { .. } => Self::DeleteScheduled(read_as(order, prepared)?),
+        })
+    }
+}
+
+/// The library's prepared order of `O` in `prepared`'s bytes, if it is
+/// what was reviewed and belongs to `order`: recorded under its reference
+/// and, for an order on a held order, acting on that one. (The summary
+/// shows neither: two identical standing orders look the same.)
+fn read_as<O: Prepared>(order: &OrderRequest, prepared: &PreparedOrder) -> Result<BankPrepared<O>, BankError> {
+    let unreadable = |_| BankError::new(BankErrorKind::Stale, "the reviewed order can't be read; review it again");
+    let read = BankPrepared::<O>::from_bytes(&prepared.recipe).map_err(unreadable)?;
+    let shown = neutral(&read)?;
+    if shown.summary != prepared.summary || shown.conversions != prepared.conversions {
+        return Err(mismatch("what was reviewed"));
+    }
+    if read.order().reference() != Some(&order_ref(order.order_ref())?) {
+        return Err(mismatch("its reference"));
+    }
+    let held = held_backend_ref(order)
+        .map(|reference| held_ref::order_id(reference).ok_or_else(|| mismatch("the held order")));
+    if held.transpose()?.as_deref() != O::held_id(read.order()).map(OrderId::as_str) {
+        return Err(mismatch("the held order"));
+    }
+    Ok(read)
+}
+
+/// The reference of the held order `order` acts on, if it acts on one.
+fn held_backend_ref(order: &OrderRequest) -> Option<&str> {
+    match order {
+        OrderRequest::ChangeStandingOrder { held, .. }
+        | OrderRequest::SuspendStandingOrder { held, .. }
+        | OrderRequest::DeleteStandingOrder { held, .. } => Some(&held.backend_ref),
+        OrderRequest::ChangeScheduled { held, .. } | OrderRequest::DeleteScheduled { held, .. } => {
+            Some(&held.backend_ref)
+        }
+        OrderRequest::Transfer(_) | OrderRequest::StandingOrder(_) => None,
+    }
+}
+
+fn mismatch(what: &str) -> BankError {
+    BankError::new(BankErrorKind::InvalidRequest, format!("the reviewed order doesn't match the order: {what}"))
+}
+
+/// Logs in and submits `reviewed`.
+fn send<C: Connector>(login: &mut LoginOperation<'_, C>, order: &OrderRequest, reviewed: Reviewed) -> OrderResult {
+    let order_ref = order.order_ref();
+    if let Err(failure) = login.log_in() {
+        // Nothing of the order left: the login's failure says why.
+        return result(order_ref, order_outcome(&failure));
+    }
+    let submitted = match reviewed {
+        Reviewed::Now(prepared) => submit_order(login, prepared),
+        Reviewed::Dated(prepared) => submit_order(login, prepared),
+        Reviewed::Standing(prepared) => submit_order(login, prepared),
+        Reviewed::ChangeStanding(prepared) => submit_order(login, prepared),
+        Reviewed::ChangeScheduled(prepared) => submit_order(login, prepared),
+        Reviewed::SuspendStanding(prepared) => submit_order(login, prepared),
+        Reviewed::DeleteStanding(prepared) => submit_order(login, prepared),
+        Reviewed::DeleteScheduled(prepared) => submit_order(login, prepared),
+    };
+    let outcome = match &submitted {
+        Ok(_) => PaymentOutcome::Accepted,
+        Err(failure) => order_outcome(failure),
+    };
+    let outcome = settled_outcome(login, order_ref, outcome);
+    let receipt = submitted.ok();
+    let instant_status = match (&receipt, order, &outcome) {
+        (Some(receipt), OrderRequest::Transfer(payment), PaymentOutcome::Accepted)
+            if payment.kind == PaymentKind::Instant =>
+        {
+            Some(instant::status(login, payment, receipt))
+        }
+        _ => None,
+    };
+    let note = login.payee();
+    let payee_verification =
+        note.result.clone().or_else(|| receipt.as_ref().and_then(OrderReceipt::payee).and_then(payee::result_of));
+    OrderResult { order_ref, outcome, payee_verification, payee_warning_accepted: note.confirmed, instant_status }
+}
+
+fn submit_order<C: Connector, O: Request<Value = OrderReceipt> + Call>(
+    login: &mut LoginOperation<'_, C>,
+    order: BankPrepared<O>,
+) -> Result<OrderReceipt, Failure> {
+    login.session().run(move |bank, credentials| bank.submit(credentials, order)).map(|reply| reply.into_value())
+}
+
+/// `outcome` as the library's record has it, where the record holds the
+/// order: accepted, or in doubt (never reported as failed). A challenge of
+/// the order still pending (the operation stopped before answering it) is
+/// given up first, so the record says what that means for the order.
+fn settled_outcome<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    order_ref: u64,
+    outcome: PaymentOutcome,
+) -> PaymentOutcome {
+    if login.bank.pending_challenge().is_some() {
+        if let Err(error) = login.bank.discard_challenge() {
+            let detail = crate::errors::bank_error(&error).detail;
+            log::warn!("a pending challenge of the order could not be given up: {detail}");
+            return PaymentOutcome::Unknown;
+        }
+    }
+    match tracked::status_of(&login.bank, order_ref) {
+        Some(TrackedStatus::Accepted) => PaymentOutcome::Accepted,
+        Some(TrackedStatus::InDoubt(_)) => PaymentOutcome::Unknown,
+        None => outcome,
+    }
+}
+
+fn result(order_ref: u64, outcome: PaymentOutcome) -> OrderResult {
+    OrderResult { order_ref, outcome, payee_verification: None, payee_warning_accepted: false, instant_status: None }
+}
+
+/// A kind of order the library prepares, and what it does as the app's
+/// [`OrderKind`].
+trait Prepared: Request<Value = OrderReceipt> + Call + Sized {
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind>;
+
+    /// The bank's id of the held order the order acts on, if it acts on one.
+    fn held_id(_order: &Self) -> Option<&OrderId> {
+        None
+    }
+}
+
+impl Prepared for CreditTransfer {
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
+        match prepared.summary().kind() {
+            BankKind::Transfer => Some(OrderKind::Transfer(PaymentKind::Standard)),
+            BankKind::InstantTransfer => Some(OrderKind::Transfer(PaymentKind::Instant)),
+            _ => None,
+        }
+    }
+}
+
+impl Prepared for ScheduledTransfer {
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
+        let date = prepared.summary().execution_date().and_then(mapping::date)?;
+        Some(OrderKind::Transfer(PaymentKind::Scheduled(date)))
+    }
+}
+
+impl Prepared for CreateStandingOrder {
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
+        exact_schedule(prepared.order().schedule()).map(OrderKind::StandingOrder)
+    }
+}
+
+impl Prepared for ModifyStandingOrder {
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
+        let schedule = exact_schedule(prepared.order().schedule())?;
+        Some(OrderKind::ChangeStandingOrder { schedule, effective: effective_date(prepared)? })
+    }
+
+    fn held_id(order: &Self) -> Option<&OrderId> {
+        order.order().order_id()
+    }
+}
+
+impl Prepared for ModifyScheduledTransfer {
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
+        prepared.summary().execution_date().and_then(mapping::date).map(OrderKind::ChangeScheduled)
+    }
+
+    fn held_id(order: &Self) -> Option<&OrderId> {
+        order.transfer().order_id()
+    }
+}
+
+impl Prepared for SuspendStandingOrder {
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
+        prepared.summary().suspension().and_then(held::neutral_suspension).map(OrderKind::SuspendStandingOrder)
+    }
+
+    fn held_id(order: &Self) -> Option<&OrderId> {
+        order.order().order_id()
+    }
+}
+
+impl Prepared for DeleteStandingOrder {
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
+        Some(OrderKind::DeleteStandingOrder { effective: effective_date(prepared)? })
+    }
+
+    fn held_id(order: &Self) -> Option<&OrderId> {
+        order.order().order_id()
+    }
+}
+
+impl Prepared for DeleteScheduledTransfer {
+    fn kind(_: &BankPrepared<Self>) -> Option<OrderKind> {
+        Some(OrderKind::DeleteScheduled)
+    }
+
+    fn held_id(order: &Self) -> Option<&OrderId> {
+        order.transfer().order_id()
+    }
+}
+
+/// The date a prepared change or deletion of a standing order applies
+/// from: `Some(None)` for its next execution or at once, `None` for a date
+/// the app can't represent.
+fn effective_date<O: Call>(prepared: &BankPrepared<O>) -> Option<Option<kontofux_model::Date>> {
+    match prepared.summary().effective_date() {
+        None => Some(None),
+        Some(date) => mapping::date(date).map(Some),
+    }
+}
+
+/// The app's form of a schedule the library wrote, if it is exactly that.
+fn exact_schedule(
+    schedule: &kontofux_fints_banking::ops::StandingOrderSchedule,
+) -> Option<kontofux_model::StandingOrderSchedule> {
+    listed_schedule(schedule).filter(|listed| listed.exact).map(|listed| listed.schedule)
+}
+
+/// The app's form of the library's prepared order.
+fn neutral<O: Prepared>(prepared: &BankPrepared<O>) -> Result<PreparedOrder, BankError> {
+    let unexpected = |what: &str| BankError::new(BankErrorKind::Backend, format!("the prepared order has {what}"));
+    let summary = prepared.summary();
+    let [payment] = summary.payments() else { return Err(unexpected("not one payment")) };
+    let kind = O::kind(prepared).ok_or_else(|| unexpected("another kind, date or schedule"))?;
+    let conversions = prepared
+        .conversions()
+        .iter()
+        .map(|conversion| {
+            let field = match conversion.field() {
+                Field::OrderingName => OrderField::OrderingName,
+                Field::PayeeName => OrderField::PayeeName,
+                Field::Purpose => OrderField::Purpose,
+                _ => return Err(unexpected("a conversion of another field")),
+            };
+            Ok(FieldConversion {
+                field,
+                original: conversion.original().to_owned(),
+                sent: conversion.sent().to_owned(),
+            })
+        })
+        .collect::<Result<Vec<_>, BankError>>()?;
+    Ok(PreparedOrder {
+        summary: OrderSummary {
+            kind,
+            account_iban: summary.account().iban().map(|iban| iban.as_str().to_owned()),
+            ordering_name: summary.ordering_name().to_owned(),
+            payee_name: payment.name().to_owned(),
+            payee_iban: payment.iban().as_str().to_owned(),
+            payee_bic: payment.bic().map(|bic| bic.as_str().to_owned()),
+            amount: mapping::money(payment.amount()).ok_or_else(|| unexpected("an amount out of range"))?,
+            purpose: payment.purpose().unwrap_or_default().to_owned(),
+            end_to_end_reference: payment.end_to_end_id().map(str::to_owned),
+        },
+        conversions,
+        recipe: prepared.to_bytes(),
+    })
+}

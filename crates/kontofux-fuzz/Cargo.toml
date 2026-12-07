@@ -1,0 +1,13 @@
+[package]
+name = "kontofux-fuzz"
+description = "Deterministic mutation testing of Kontofux's untrusted-input parsers (test-only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Test support only: other crates use it from `[dev-dependencies]`. It has
+# no dependencies on purpose, so it builds offline and adds nothing to the
+# app (see docs/threat-model.md, "Testing the parsers").
+[dependencies]

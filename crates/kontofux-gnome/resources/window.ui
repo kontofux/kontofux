@@ -1,0 +1,805 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="Adw" version="1.0"/>
+  <template class="KontofuxWindow" parent="AdwApplicationWindow">
+    <property name="title" translatable="yes">Kontofux</property>
+    <property name="default-width">1100</property>
+    <property name="default-height">700</property>
+    <!-- GNOME's smallest (phone) size; see window_state.rs. -->
+    <property name="width-request">360</property>
+    <property name="height-request">294</property>
+    <!-- Narrow: the account sidebar overlays the content (shown with the
+         header's sidebar button), the view switcher moves to the bottom
+         (see KontofuxWindow::update_adaptive_chrome), and the summary
+         cards stack. -->
+    <child>
+      <object class="AdwBreakpoint">
+        <condition>max-width: 640sp</condition>
+        <setter object="split_view" property="collapsed">True</setter>
+        <setter object="split_view" property="show-sidebar">False</setter>
+        <setter object="summary_cards" property="orientation">vertical</setter>
+        <setter object="overview_box" property="margin-start">12</setter>
+        <setter object="overview_box" property="margin-end">12</setter>
+        <setter object="overview_box" property="margin-top">12</setter>
+        <setter object="chart_header" property="orientation">vertical</setter>
+      </object>
+    </child>
+    <property name="content">
+      <object class="AdwToolbarView">
+        <child type="top">
+          <object class="AdwHeaderBar">
+            <child type="title">
+              <object class="AdwViewSwitcher" id="view_switcher">
+                <property name="policy">wide</property>
+                <property name="visible">False</property>
+              </object>
+            </child>
+            <child type="start">
+              <!-- Shown while the sidebar is collapsed; see
+                   KontofuxWindow::update_adaptive_chrome. -->
+              <object class="GtkToggleButton" id="sidebar_button">
+                <property name="icon-name">sidebar-show-symbolic</property>
+                <property name="tooltip-text" translatable="yes">Show Accounts</property>
+                <property name="visible">False</property>
+              </object>
+            </child>
+            <child type="start">
+              <!-- Shown once an account is linked to a bank; see
+                   KontofuxWindow::refresh_sidebar. -->
+              <object class="GtkButton" id="sync_button">
+                <property name="icon-name">view-refresh-symbolic</property>
+                <property name="tooltip-text" translatable="yes">Synchronize All Accounts</property>
+                <property name="action-name">win.synchronize</property>
+                <property name="visible">False</property>
+              </object>
+            </child>
+            <child type="end">
+              <object class="GtkMenuButton">
+                <property name="primary">True</property>
+                <property name="icon-name">open-menu-symbolic</property>
+                <property name="tooltip-text" translatable="yes">Main Menu</property>
+                <property name="menu-model">primary_menu</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child type="bottom">
+          <!-- The view switcher of narrow windows. -->
+          <object class="AdwViewSwitcherBar" id="switcher_bar">
+            <property name="stack">view_stack</property>
+          </object>
+        </child>
+        <child type="top">
+          <!-- Revealed while the latest changes could not be written to
+               disk; the title names the cause, see
+               KontofuxWindow::set_save_failure. -->
+          <object class="AdwBanner" id="save_error_banner">
+            <property name="use-markup">False</property>
+            <property name="title" translatable="yes">Your latest changes could not be saved</property>
+            <property name="button-label" translatable="yes">Try Again</property>
+          </object>
+        </child>
+        <child type="top">
+          <!-- Revealed when an automatic lock was refused because changes
+               could not be saved, until dismissed: the user may have been
+               away. A banner, not a toast, so other toasts still show. -->
+          <object class="AdwBanner" id="lock_refused_banner">
+            <property name="use-markup">False</property>
+            <property name="title" translatable="yes">Kontofux did not lock because your latest changes could not be saved</property>
+            <property name="button-label" translatable="yes">Dismiss</property>
+          </object>
+        </child>
+        <property name="content">
+          <object class="AdwToastOverlay" id="toast_overlay">
+            <property name="child">
+          <object class="GtkStack" id="stack">
+
+            <!-- Login page -->
+            <child>
+              <object class="GtkStackPage">
+                <property name="name">login</property>
+                <property name="child">
+                  <object class="GtkBox">
+                    <property name="orientation">vertical</property>
+                    <property name="valign">center</property>
+                    <child>
+                      <object class="AdwClamp">
+                        <property name="maximum-size">360</property>
+                        <property name="child">
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">18</property>
+                            <property name="margin-start">24</property>
+                            <property name="margin-end">24</property>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">Enter your password to unlock the database</property>
+                                <property name="wrap">True</property>
+                                <property name="justify">center</property>
+                                <style>
+                                  <class name="title-4"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="orientation">horizontal</property>
+                                <property name="spacing">8</property>
+                                <child>
+                                  <object class="GtkPasswordEntry" id="password_entry">
+                                    <property name="placeholder-text" translatable="yes">Password</property>
+                                    <property name="show-peek-icon">True</property>
+                                    <property name="hexpand">True</property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkButton" id="login_button">
+                                    <property name="label" translatable="yes">Unlock</property>
+                                    <style>
+                                      <class name="suggested-action"/>
+                                    </style>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel" id="login_error_label">
+                                <property name="visible">False</property>
+                                <property name="wrap">True</property>
+                                <property name="justify">center</property>
+                                <style>
+                                  <class name="error"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <!-- Shown when the database file is damaged
+                                   and a backup exists; see
+                                   unlock_page.rs. -->
+                              <object class="GtkButton" id="restore_backup_button">
+                                <property name="label" translatable="yes">_Restore Backup…</property>
+                                <property name="use-underline">True</property>
+                                <property name="halign">center</property>
+                                <property name="visible">False</property>
+                                <style>
+                                  <class name="pill"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <!-- Shown when the database file is damaged;
+                                   see unlock_page.rs. -->
+                              <object class="GtkButton" id="show_database_button">
+                                <property name="label" translatable="yes">Show in _Files</property>
+                                <property name="use-underline">True</property>
+                                <property name="halign">center</property>
+                                <property name="visible">False</property>
+                                <style>
+                                  <class name="flat"/>
+                                </style>
+                              </object>
+                            </child>
+                          </object>
+                        </property>
+                      </object>
+                    </child>
+                  </object>
+                </property>
+              </object>
+            </child>
+
+            <!-- First-run setup page: choose a password for a new database -->
+            <child>
+              <object class="GtkStackPage">
+                <property name="name">setup</property>
+                <property name="child">
+                  <object class="GtkBox">
+                    <property name="orientation">vertical</property>
+                    <property name="valign">center</property>
+                    <child>
+                      <object class="AdwClamp">
+                        <property name="maximum-size">360</property>
+                        <property name="child">
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">18</property>
+                            <property name="margin-start">24</property>
+                            <property name="margin-end">24</property>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">Choose a password to protect your new database</property>
+                                <property name="wrap">True</property>
+                                <property name="justify">center</property>
+                                <style>
+                                  <class name="title-4"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="orientation">vertical</property>
+                                <property name="spacing">8</property>
+                                <child>
+                                  <object class="GtkPasswordEntry" id="setup_password_entry">
+                                    <property name="placeholder-text" translatable="yes">Password</property>
+                                    <property name="show-peek-icon">True</property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <!-- Filled in by `unlock_page::show_strength`. -->
+                                  <object class="GtkLevelBar" id="setup_strength_bar">
+                                    <property name="visible">False</property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel" id="setup_strength_label">
+                                    <property name="visible">False</property>
+                                    <property name="xalign">0</property>
+                                    <style>
+                                      <class name="caption"/>
+                                      <class name="dim-label"/>
+                                    </style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkPasswordEntry" id="setup_confirm_entry">
+                                    <property name="placeholder-text" translatable="yes">Confirm Password</property>
+                                    <property name="show-peek-icon">True</property>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">There is no way to recover a forgotten password, and without it your data can't be opened. Keep it somewhere safe.</property>
+                                <property name="wrap">True</property>
+                                <property name="justify">center</property>
+                                <style>
+                                  <class name="dim-label"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel" id="setup_error_label">
+                                <property name="visible">False</property>
+                                <property name="wrap">True</property>
+                                <property name="justify">center</property>
+                                <style>
+                                  <class name="error"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkButton" id="setup_button">
+                                <property name="label" translatable="yes">Create Database</property>
+                                <property name="halign">center</property>
+                                <style>
+                                  <class name="suggested-action"/>
+                                </style>
+                              </object>
+                            </child>
+                          </object>
+                        </property>
+                      </object>
+                    </child>
+                  </object>
+                </property>
+              </object>
+            </child>
+
+            <!-- Main page -->
+            <child>
+              <object class="GtkStackPage">
+                <property name="name">main</property>
+                <property name="child">
+                  <object class="AdwOverlaySplitView" id="split_view">
+                    <property name="min-sidebar-width">220</property>
+                    <property name="max-sidebar-width">280</property>
+                    <property name="sidebar">
+                      <object class="GtkBox">
+                        <property name="orientation">vertical</property>
+                        <child>
+                          <object class="GtkBox">
+                            <property name="orientation">horizontal</property>
+                            <property name="margin-start">12</property>
+                            <property name="margin-end">6</property>
+                            <property name="margin-top">6</property>
+                            <property name="margin-bottom">6</property>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">Accounts</property>
+                                <property name="halign">start</property>
+                                <property name="hexpand">True</property>
+                                <style>
+                                  <class name="heading"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkButton" id="add_account_button">
+                                <property name="icon-name">list-add-symbolic</property>
+                                <property name="tooltip-text" translatable="yes">Add Account</property>
+                                <style>
+                                  <class name="flat"/>
+                                </style>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkScrolledWindow">
+                            <property name="hscrollbar-policy">never</property>
+                            <property name="vscrollbar-policy">automatic</property>
+                            <property name="vexpand">True</property>
+                            <property name="child">
+                              <object class="GtkListBox" id="account_list">
+                                <property name="selection-mode">single</property>
+                                <style>
+                                  <class name="navigation-sidebar"/>
+                                </style>
+                              </object>
+                            </property>
+                          </object>
+                        </child>
+                      </object>
+                    </property>
+                    <property name="content">
+                      <!-- The views, or how to start while there are no accounts. -->
+                      <object class="GtkStack" id="content_stack">
+                        <child>
+                          <object class="GtkStackPage">
+                            <property name="name">views</property>
+                            <property name="child">
+                              <object class="AdwViewStack" id="view_stack">
+
+                                <!-- Overview tab -->
+                                <child>
+                                  <object class="AdwViewStackPage">
+                                    <property name="name">overview</property>
+                                    <property name="title" translatable="yes">Overview</property>
+                                    <property name="icon-name">go-home-symbolic</property>
+                                    <property name="child">
+                                      <object class="GtkScrolledWindow">
+                                        <property name="hscrollbar-policy">never</property>
+                                        <property name="child">
+                                          <object class="GtkBox" id="overview_box">
+                                            <property name="orientation">vertical</property>
+                                            <property name="spacing">16</property>
+                                            <property name="margin-start">24</property>
+                                            <property name="margin-end">24</property>
+                                            <property name="margin-top">24</property>
+                                            <property name="margin-bottom">24</property>
+
+                                            <!-- Top row: income/spending + total balance -->
+                                            <child>
+                                              <object class="GtkBox" id="summary_cards">
+                                                <property name="orientation">horizontal</property>
+                                                <property name="spacing">16</property>
+                                                <property name="homogeneous">True</property>
+
+                                                <!-- Income / Spending card -->
+                                                <child>
+                                                  <object class="GtkFrame">
+                                                    <style>
+                                                      <class name="card"/>
+                                                    </style>
+                                                    <property name="child">
+                                                      <object class="GtkBox">
+                                                        <property name="orientation">vertical</property>
+                                                        <property name="spacing">16</property>
+                                                        <property name="margin-start">20</property>
+                                                        <property name="margin-end">20</property>
+                                                        <property name="margin-top">20</property>
+                                                        <property name="margin-bottom">20</property>
+                                                        <child>
+                                                          <object class="GtkLabel" id="period_label">
+                                                            <property name="label">—</property>
+                                                            <property name="halign">start</property>
+                                                            <style>
+                                                              <class name="caption-heading"/>
+                                                            </style>
+                                                          </object>
+                                                        </child>
+                                                        <child>
+                                                          <object class="GtkBox">
+                                                            <property name="orientation">horizontal</property>
+                                                            <property name="homogeneous">True</property>
+                                                            <property name="spacing">16</property>
+                                                            <!-- Income -->
+                                                            <child>
+                                                              <object class="GtkBox">
+                                                                <property name="orientation">vertical</property>
+                                                                <property name="spacing">4</property>
+                                                                <child>
+                                                                  <object class="GtkLabel">
+                                                                    <property name="label" translatable="yes">Income</property>
+                                                                    <property name="halign">start</property>
+                                                                    <style>
+                                                                      <class name="caption"/>
+                                                                    </style>
+                                                                  </object>
+                                                                </child>
+                                                                <child>
+                                                                  <object class="GtkLabel" id="income_label">
+                                                                    <property name="label">—</property>
+                                                                    <property name="halign">start</property>
+                                                                    <style>
+                                                                      <class name="title-2"/>
+                                                                    </style>
+                                                                  </object>
+                                                                </child>
+                                                              </object>
+                                                            </child>
+                                                            <!-- Spending -->
+                                                            <child>
+                                                              <object class="GtkBox">
+                                                                <property name="orientation">vertical</property>
+                                                                <property name="spacing">4</property>
+                                                                <child>
+                                                                  <object class="GtkLabel">
+                                                                    <property name="label" translatable="yes">Spending</property>
+                                                                    <property name="halign">start</property>
+                                                                    <style>
+                                                                      <class name="caption"/>
+                                                                    </style>
+                                                                  </object>
+                                                                </child>
+                                                                <child>
+                                                                  <object class="GtkLabel" id="spending_label">
+                                                                    <property name="label">—</property>
+                                                                    <property name="halign">start</property>
+                                                                    <style>
+                                                                      <class name="title-2"/>
+                                                                    </style>
+                                                                  </object>
+                                                                </child>
+                                                              </object>
+                                                            </child>
+                                                          </object>
+                                                        </child>
+                                                      </object>
+                                                    </property>
+                                                  </object>
+                                                </child>
+
+                                                <!-- Total Balance card -->
+                                                <child>
+                                                  <object class="GtkFrame">
+                                                    <style>
+                                                      <class name="card"/>
+                                                    </style>
+                                                    <property name="child">
+                                                      <object class="GtkBox">
+                                                        <property name="orientation">vertical</property>
+                                                        <property name="spacing">8</property>
+                                                        <property name="margin-start">20</property>
+                                                        <property name="margin-end">20</property>
+                                                        <property name="margin-top">20</property>
+                                                        <property name="margin-bottom">20</property>
+                                                        <property name="valign">center</property>
+                                                        <property name="vexpand">True</property>
+                                                        <child>
+                                                          <object class="GtkLabel">
+                                                            <property name="label" translatable="yes">Total Balance</property>
+                                                            <property name="halign">center</property>
+                                                            <style>
+                                                              <class name="caption-heading"/>
+                                                            </style>
+                                                          </object>
+                                                        </child>
+                                                        <child>
+                                                          <!-- One label per currency (see overview.rs). -->
+                                                          <object class="GtkBox" id="total_balance_box">
+                                                            <property name="orientation">vertical</property>
+                                                            <property name="halign">center</property>
+                                                          </object>
+                                                        </child>
+                                                      </object>
+                                                    </property>
+                                                  </object>
+                                                </child>
+                                              </object>
+                                            </child>
+
+                                            <!-- Chart card (full width) -->
+                                            <child>
+                                              <object class="GtkFrame">
+                                                <property name="vexpand">True</property>
+                                                <style>
+                                                  <class name="card"/>
+                                                </style>
+                                                <property name="child">
+                                                  <object class="GtkBox">
+                                                    <property name="orientation">vertical</property>
+                                                    <property name="spacing">8</property>
+                                                    <property name="margin-start">20</property>
+                                                    <property name="margin-end">20</property>
+                                                    <property name="margin-top">20</property>
+                                                    <property name="margin-bottom">20</property>
+                                                    <child>
+                                                      <object class="GtkBox" id="chart_header">
+                                                        <property name="orientation">horizontal</property>
+                                                        <property name="spacing">8</property>
+                                                        <child>
+                                                          <object class="GtkLabel">
+                                                            <property name="label" translatable="yes">Financial Development</property>
+                                                            <property name="halign">start</property>
+                                                            <property name="hexpand">True</property>
+                                                            <style>
+                                                              <class name="caption-heading"/>
+                                                            </style>
+                                                          </object>
+                                                        </child>
+                                                        <child>
+                                                          <object class="AdwToggleGroup" id="period_toggle_group">
+                                                            <property name="valign">center</property>
+                                                            <property name="can-shrink">True</property>
+                                                            <property name="active-name">month</property>
+                                                            <child>
+                                                              <object class="AdwToggle">
+                                                                <property name="name">day</property>
+                                                                <property name="label" translatable="yes">Day</property>
+                                                              </object>
+                                                            </child>
+                                                            <child>
+                                                              <object class="AdwToggle">
+                                                                <property name="name">week</property>
+                                                                <property name="label" translatable="yes">Week</property>
+                                                              </object>
+                                                            </child>
+                                                            <child>
+                                                              <object class="AdwToggle">
+                                                                <property name="name">month</property>
+                                                                <property name="label" translatable="yes">Month</property>
+                                                              </object>
+                                                            </child>
+                                                            <child>
+                                                              <object class="AdwToggle">
+                                                                <property name="name">quarter</property>
+                                                                <property name="label" translatable="yes">Quarter</property>
+                                                              </object>
+                                                            </child>
+                                                            <child>
+                                                              <object class="AdwToggle">
+                                                                <property name="name">year</property>
+                                                                <property name="label" translatable="yes">Year</property>
+                                                              </object>
+                                                            </child>
+                                                          </object>
+                                                        </child>
+                                                      </object>
+                                                    </child>
+                                                    <child>
+                                                      <!-- The chart, or why there is none. -->
+                                                      <object class="GtkStack" id="chart_stack">
+                                                        <property name="vexpand">True</property>
+                                                        <child>
+                                                          <object class="GtkStackPage">
+                                                            <property name="name">chart</property>
+                                                            <property name="child">
+                                                              <object class="GtkBox">
+                                                                <property name="orientation">horizontal</property>
+                                                                <property name="spacing">0</property>
+                                                                <property name="vexpand">True</property>
+                                                                <property name="height-request">160</property>
+                                                                <child>
+                                                                  <!-- Y-axis value labels, kept outside the
+                                                                       ScrolledWindow so they stay on screen
+                                                                       no matter how far the plot is scrolled. -->
+                                                                  <object class="GtkDrawingArea" id="balance_chart_axis">
+                                                                        <!-- The plot describes the chart. -->
+                                                                        <property name="accessible-role">presentation</property>
+                                                                    <property name="vexpand">True</property>
+                                                                  </object>
+                                                                </child>
+                                                                <child>
+                                                                  <object class="GtkScrolledWindow" id="balance_chart_scroller">
+                                                                    <property name="hscrollbar-policy">automatic</property>
+                                                                    <property name="vscrollbar-policy">never</property>
+                                                                    <property name="hexpand">True</property>
+                                                                    <property name="vexpand">True</property>
+                                                                    <property name="child">
+                                                                      <object class="GtkDrawingArea" id="balance_chart">
+                                                                        <property name="accessible-role">img</property>
+                                                                        <accessibility>
+                                                                          <property name="label" translatable="yes">Balance chart</property>
+                                                                        </accessibility>
+                                                                        <property name="hexpand">True</property>
+                                                                        <property name="vexpand">True</property>
+                                                                      </object>
+                                                                    </property>
+                                                                  </object>
+                                                                </child>
+                                                              </object>
+                                                            </property>
+                                                          </object>
+                                                        </child>
+                                                        <child>
+                                                          <object class="GtkStackPage">
+                                                            <property name="name">empty</property>
+                                                            <property name="child">
+                                                              <object class="GtkLabel">
+                                                                <property name="label" translatable="yes">Your balance’s development shows here once there are transactions in at least two periods.</property>
+                                                                <property name="wrap">True</property>
+                                                                <property name="justify">center</property>
+                                                                <property name="valign">center</property>
+                                                                <style>
+                                                                  <class name="dim-label"/>
+                                                                </style>
+                                                              </object>
+                                                            </property>
+                                                          </object>
+                                                        </child>
+                                                      </object>
+                                                    </child>
+                                                  </object>
+                                                </property>
+                                              </object>
+                                            </child>
+
+                                          </object>
+                                        </property>
+                                      </object>
+                                    </property>
+                                  </object>
+                                </child>
+
+                                <!-- Transactions tab -->
+                                <child>
+                                  <object class="AdwViewStackPage">
+                                    <property name="name">transactions</property>
+                                    <property name="title" translatable="yes">Transactions</property>
+                                    <property name="icon-name">document-open-recent-symbolic</property>
+                                    <property name="child">
+                                      <object class="GtkBox" id="transactions_box">
+                                        <property name="orientation">vertical</property>
+                                      </object>
+                                    </property>
+                                  </object>
+                                </child>
+
+                                <!-- Reports tab (see reports_view.rs) -->
+                                <child>
+                                  <object class="AdwViewStackPage">
+                                    <property name="name">reports</property>
+                                    <property name="title" translatable="yes">Reports</property>
+                                    <property name="icon-name">reports-symbolic</property>
+                                    <property name="child">
+                                      <object class="KontofuxReportsView" id="reports_view"/>
+                                    </property>
+                                  </object>
+                                </child>
+
+                              </object>
+                            </property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkStackPage">
+                            <property name="name">no-accounts</property>
+                            <property name="child">
+                              <object class="AdwStatusPage">
+                                <property name="icon-name">accessories-calculator-symbolic</property>
+                                <property name="title" translatable="yes">No Accounts Yet</property>
+                                <property name="description" translatable="yes">Connect your bank to fetch your accounts and transactions, add an account to keep by hand, or import bank statement files.</property>
+                                <property name="child">
+                                  <object class="GtkBox">
+                                    <property name="orientation">vertical</property>
+                                    <property name="spacing">12</property>
+                                    <property name="halign">center</property>
+                                    <child>
+                                      <object class="GtkButton">
+                                        <property name="label" translatable="yes">_Connect Your Bank…</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="action-name">win.add-bank-connection</property>
+                                        <style>
+                                          <class name="pill"/>
+                                          <class name="suggested-action"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkButton">
+                                        <property name="label" translatable="yes">_Add Account…</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="action-name">win.add-account</property>
+                                        <style>
+                                          <class name="pill"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkButton">
+                                        <property name="label" translatable="yes">_Import Bank Statements…</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="action-name">win.import-statements</property>
+                                        <style>
+                                          <class name="pill"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </property>
+                              </object>
+                            </property>
+                          </object>
+                        </child>
+                      </object>
+                    </property>
+                  </object>
+                </property>
+              </object>
+            </child>
+
+          </object>
+            </property>
+          </object>
+        </property>
+      </object>
+    </property>
+  </template>
+
+  <menu id="primary_menu">
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Import Bank Statements…</attribute>
+        <attribute name="action">win.import-statements</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Fetch Electronic Statements</attribute>
+        <attribute name="action">win.fetch-statements</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_New Transfer…</attribute>
+        <attribute name="action">win.new-transfer</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Payment Orders</attribute>
+        <attribute name="action">win.payment-orders</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Bank Connections</attribute>
+        <attribute name="action">win.bank-connections</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Add Bank Connection…</attribute>
+        <attribute name="action">win.add-bank-connection</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Find Transactions</attribute>
+        <attribute name="action">win.find</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Change Password…</attribute>
+        <attribute name="action">win.change-password</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Lock</attribute>
+        <attribute name="action">win.lock</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Preferences</attribute>
+        <attribute name="action">app.preferences</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Keyboard Shortcuts</attribute>
+        <attribute name="action">app.shortcuts</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_About Kontofux</attribute>
+        <attribute name="action">app.about</attribute>
+      </item>
+    </section>
+  </menu>
+</interface>

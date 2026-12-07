@@ -1,0 +1,521 @@
+/* model.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// The persisted domain model — the types that make up the current database
+// schema (see `schema` for the version number).
+//
+// **Every type in this file is part of the on-disk format.** The database is
+// encoded with postcard, which is positional: adding, removing, reordering or
+// retyping a field, or reordering enum variants, makes existing files
+// undecodable. The format guard test in `storage` fails on any such change;
+// what to do then (before and after the first release) is described in
+// `docs/architecture.md`, "Schema versioning and migration policy".
+// Categories, rules and report settings are persisted types too; they live
+// in `crate::reports::model` under the same rule.
+//
+// The model is independent of the banking backend that talks to banks:
+// backend-specific identifiers and data are opaque strings/bytes tagged with
+// a [`BackendId`], never backend types.
+
+use serde::{Deserialize, Serialize};
+
+// Value types the bank helper shares (kontofux-model); persisted here like
+// the rest, so the rule above applies to them as well.
+pub use kontofux_model::{
+    AccountServices, AccountType, Availability, BackendId, BackendIdError, BackendState, ConnectionKind, Date,
+    DoubtReason, FinTsPinTan, FinTsTanMethod, HeldPayment, HeldStandingOrder, HeldTransfer, InstantStatus, LeadDays,
+    PayeeVerification, StandingOrderChangeRules, StandingOrderPart, StandingOrderPeriod, StandingOrderSchedule,
+    StandingOrderSuspension, Timestamp, TrackedOrder, TrackedStatus,
+};
+
+use crate::crypto::BlobKey;
+use crate::fingerprint::{FingerprintKey, TransactionFingerprint};
+use crate::login_pin::PinStorage;
+use crate::{BookingStatus, Currency, Money};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: u64,
+    pub name: String,
+    pub account_type: AccountType,
+    /// Booked balance — the settled total after all finally-booked
+    /// transactions, same as a bank statement's closing booked balance.
+    /// Its currency is the account's currency (see [`Self::currency`]).
+    pub balance: Money,
+    /// Balance including not-yet-booked holds (e.g. a pending card
+    /// authorization), where the bank reports one distinctly from `balance`.
+    /// `None` when no such distinction is known (manually entered accounts,
+    /// or accounts/account types where banks don't normally report it).
+    /// Always in the same currency as `balance`.
+    pub available_balance: Option<Money>,
+
+    /// Account holder name, where known (e.g. from a bank sync or import);
+    /// `None` for accounts the user just typed a name and balance for.
+    pub owner: Option<String>,
+    pub iban: Option<String>,
+    /// BIC/SWIFT code of the account-holding bank.
+    pub bic: Option<String>,
+    /// Legacy local account number ("Kontonummer"), distinct from the IBAN.
+    /// Pre-SEPA German accounts and card numbers are the main source of
+    /// this; anything opened after IBANs became mandatory has `iban`
+    /// instead and leaves this `None`.
+    pub account_number: Option<String>,
+    /// Legacy bank sort code ("Bankleitzahl"/BLZ), distinct from the BIC.
+    pub bank_code: Option<String>,
+    /// Freeform user note about the account.
+    pub comment: Option<String>,
+    /// Date `balance` is known to be accurate as of. `None` until an
+    /// import or bank sync establishes one.
+    pub balance_date: Option<Date>,
+}
+
+impl Account {
+    /// The account's currency, i.e. that of its balance.
+    pub fn currency(&self) -> Currency {
+        self.balance.currency()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountGroup {
+    pub id: u64,
+    pub name: String,
+    pub accounts: Vec<Account>,
+}
+
+/// One set of online-banking credentials — a FinTS login, for example —
+/// which can grant access to several [`Account`]s at once (see
+/// [`AccountLink`]).
+///
+/// Holds the login PIN only if the user asked for it to be remembered
+/// ([`PinStorage`], off by default); TANs are never stored. Otherwise PINs
+/// are only cached for the duration of one bank operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BankConnection {
+    pub id: u64,
+    /// User-facing label, typically the bank's name.
+    pub name: String,
+    pub kind: ConnectionKind,
+    /// The banking backend that set up this connection and serves it.
+    pub backend: BackendId,
+    /// The backend's own reference to its record of this login (e.g. its
+    /// user id). Opaque to everything but that backend, and only meaningful
+    /// together with the backend's [`BackendState`].
+    pub backend_ref: Option<String>,
+    /// When transactions/balances were last fetched successfully.
+    pub last_sync: Option<Timestamp>,
+    /// Whether the login PIN is remembered, and the PIN once the bank
+    /// accepted it.
+    pub pin: PinStorage,
+    /// The orders the backend keeps track of for the login, as it last
+    /// reported them: accepted by the bank, or in doubt (see
+    /// `kontofux_banking_app::orders`).
+    pub tracked_orders: Vec<TrackedOrder>,
+    /// The entries of [`Self::tracked_orders`] the app has taken note of:
+    /// sent with the next request on the login, so the backend settles
+    /// them, until a report no longer lists them.
+    pub settled_orders: Vec<String>,
+}
+
+/// Links a Kontofux [`Account`] to an account reachable through a
+/// [`BankConnection`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountLink {
+    pub account_id: u64,
+    pub connection_id: u64,
+    /// The connection backend's own reference to the bank account. Opaque
+    /// and possibly only stable within the backend's [`BackendState`], so
+    /// the identifying fields below are kept as a fallback.
+    pub backend_ref: Option<String>,
+    pub iban: Option<String>,
+    pub account_number: Option<String>,
+    pub sub_account_id: Option<String>,
+    /// When balances or transactions of this account were last fetched
+    /// successfully (see [`crate::Database::apply_sync_batch`]).
+    pub last_sync: Option<Timestamp>,
+    /// The last day covered by the most recent successful transaction
+    /// fetch; the next sync continues from shortly before it.
+    pub synced_through: Option<Date>,
+    /// What the bank offers this account, as the backend last reported it;
+    /// `None` until it did (everything is tried then).
+    pub services: Option<AccountServices>,
+}
+
+/// File formats a transaction can have been imported from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImportFormat {
+    /// ISO 20022 camt.052/053/054.
+    Camt,
+    /// SWIFT MT940/MT942.
+    Mt940,
+}
+
+/// Where a [`Transaction`] came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransactionSource {
+    /// Entered by hand (also demo data).
+    #[default]
+    Manual,
+    FileImport(ImportFormat),
+    /// Fetched through the [`BankConnection`] with this id.
+    BankSync {
+        connection_id: u64,
+    },
+}
+
+/// Bookkeeping about a transaction's origin, used to recognise it when it
+/// is imported or synced again. Not shown as transaction data.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransactionProvenance {
+    pub source: TransactionSource,
+    /// The source's own stable reference for this booking, and the primary
+    /// duplicate-detection key: for CAMT the `AcctSvcrRef`, falling back to
+    /// `NtryRef`; entries split out of a batch booking get `#<index>`
+    /// appended. For bank sync, the bank's booking reference.
+    pub bank_ref: Option<String>,
+    /// An additional identifier assigned by the source system that is not
+    /// the bank's booking reference (e.g. a FinTS institute-assigned id).
+    pub external_id: Option<String>,
+    /// Content fingerprint, the duplicate-detection key when `bank_ref` is
+    /// missing. Set for every imported or synced transaction.
+    pub fingerprint: Option<TransactionFingerprint>,
+    /// The account whose statement or sync brought this transaction in.
+    /// Stays when the user moves the transaction to another account, so the
+    /// source's next data for that account still recognises it.
+    pub origin_account_id: Option<u64>,
+}
+
+/// A booking from a bank sync or statement file that the user deleted.
+/// Remembered so that the next overlapping sync or re-import doesn't bring
+/// it back (see `crate::sync`); matched like a stored booking: by bank
+/// reference or fingerprint, only against entries of the same status, and
+/// (if booked) by its cross-source keys against bookings from the other
+/// source (a deleted bank booking doesn't come back from a statement file,
+/// nor the other way round).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DismissedBooking {
+    /// The account whose data brought the booking in (its
+    /// `origin_account_id`).
+    pub account_id: u64,
+    pub booking_date: Date,
+    pub amount: Money,
+    pub booked: bool,
+    pub bank_ref: Option<String>,
+    pub fingerprint: Option<TransactionFingerprint>,
+    /// Where the booking came from (a bank sync or a file).
+    pub source: TransactionSource,
+    /// What identifies it across sources besides its date and amount (see
+    /// `crate::sync`): end-to-end reference, purpose text, counterparty
+    /// IBAN, mandate.
+    pub cross_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transaction {
+    pub id: u64,
+    /// The [`Account`] this transaction happened on.
+    pub account_id: u64,
+
+    pub counterparty: String,
+    pub purpose: String,
+    /// Signed amount (negative = money leaving the account). Normally in
+    /// the owning account's currency; can differ for a foreign-currency
+    /// transaction on an account that settles in a different one.
+    pub amount: Money,
+
+    pub booking_date: Date,
+    /// Value date ("Wertstellungsdatum"), if the source reported one
+    /// separately from the booking date.
+    pub value_date: Option<Date>,
+    /// Whether the bank has finally booked this transaction, or still shows
+    /// it as a provisional (pending or future) entry.
+    pub status: BookingStatus,
+
+    /// IBAN of the counterparty, where known.
+    pub counterparty_iban: Option<String>,
+    /// BIC of the counterparty's bank, where known.
+    pub counterparty_bic: Option<String>,
+
+    /// The [`crate::Category`] the user chose for this transaction; `None`
+    /// leaves it to the rules (see `crate::reports`). Rule results are
+    /// never stored here.
+    pub category_id: Option<u64>,
+    /// The user's decision whether this moved money between their own
+    /// accounts; `None` leaves it to detection (see `crate::reports`).
+    pub transfer: Option<crate::reports::TransferMark>,
+    /// Freeform user note, distinct from `purpose` (which is bank-supplied
+    /// remittance text).
+    pub comment: Option<String>,
+    /// User-toggled "reviewed/reconciled" marker.
+    pub checkmark: bool,
+
+    /// SEPA mandate reference ("Mandatsreferenz"), for direct debits.
+    pub mandate_reference: Option<String>,
+    /// SEPA creditor identifier ("Gläubiger-ID"), for direct debits.
+    pub creditor_id: Option<String>,
+    /// SEPA end-to-end reference.
+    pub end_to_end_reference: Option<String>,
+    /// The ordering party's own reference ("Kundenreferenz"), where the
+    /// bank reports one apart from the end-to-end reference.
+    pub customer_reference: Option<String>,
+    /// SEPA purpose code ("Verwendungszweckschlüssel"), e.g. "SALA", "GDDS".
+    pub purpose_code: Option<String>,
+    /// Bank transaction type code ("Geschäftsvorfallcode"/GVC).
+    pub transaction_code: Option<String>,
+    /// SWIFT booking key ("Buchungsschlüssel").
+    pub booking_key: Option<String>,
+    /// Human-readable booking type, e.g. "Überweisung", "Lastschrift",
+    /// "Kartenzahlung".
+    pub booking_text: Option<String>,
+    /// "Textschlüsselergänzung" — a further qualifier on `booking_key`.
+    pub text_key_extension: Option<String>,
+    /// "Primanota" reference number some German banks attach.
+    pub primanota_number: Option<String>,
+    /// Reference grouping this transaction with others from the same
+    /// batch booking (e.g. a collective SEPA direct debit run).
+    pub batch_reference: Option<String>,
+    /// Reason a direct debit or transfer was returned/reversed, if any.
+    pub return_reason: Option<String>,
+
+    pub provenance: TransactionProvenance,
+}
+
+impl Transaction {
+    /// The current fingerprint scheme's key for this transaction's content.
+    pub fn fingerprint_key(&self) -> FingerprintKey {
+        FingerprintKey::compute(self.booking_date, self.amount, &self.counterparty, &self.purpose)
+    }
+}
+
+impl Default for Transaction {
+    /// All identity/amount/date fields are placeholders — every real
+    /// caller overrides them explicitly. This exists so callers can use
+    /// `..Transaction::default()` to fill in the many optional bank/SEPA
+    /// fields that most transactions simply don't have.
+    fn default() -> Self {
+        Transaction {
+            id: 0,
+            account_id: 0,
+            counterparty: String::new(),
+            purpose: String::new(),
+            amount: Money::zero(Currency::EUR),
+            booking_date: Date::new(1970, 1, 1).unwrap(),
+            value_date: None,
+            status: BookingStatus::Booked,
+            counterparty_iban: None,
+            counterparty_bic: None,
+            category_id: None,
+            transfer: None,
+            comment: None,
+            checkmark: false,
+            mandate_reference: None,
+            creditor_id: None,
+            end_to_end_reference: None,
+            customer_reference: None,
+            purpose_code: None,
+            transaction_code: None,
+            booking_key: None,
+            booking_text: None,
+            text_key_extension: None,
+            primanota_number: None,
+            batch_reference: None,
+            return_reason: None,
+            provenance: TransactionProvenance::default(),
+        }
+    }
+}
+
+/// What kind of outgoing payment a [`PaymentOrder`] is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaymentOrderKind {
+    /// A single SEPA credit transfer.
+    Transfer,
+    /// A single SEPA instant credit transfer.
+    InstantTransfer,
+    /// A new SEPA standing order.
+    StandingOrder(StandingOrderSchedule),
+    /// A change of the standing order the bank listed as `held`: the
+    /// order's payee, amount and texts are the new ones, executed on
+    /// `schedule`, from the next execution or from the one on `effective`
+    /// on.
+    StandingOrderChange { held: HeldStandingOrder, schedule: StandingOrderSchedule, effective: Option<Date> },
+    /// Skipping executions of the standing order the bank listed as
+    /// `held`; the order's payee, amount and texts are the listed ones.
+    StandingOrderSuspension { held: HeldStandingOrder, suspension: StandingOrderSuspension },
+    /// Deleting the standing order the bank listed as `held`, at once or
+    /// from the execution on `effective` on; the order's payee, amount and
+    /// texts are the listed ones.
+    StandingOrderDeletion { held: HeldStandingOrder, effective: Option<Date> },
+    /// A change of the transfer on a later date the bank listed as `held`:
+    /// the order's payee, amount, texts and execution date are the new
+    /// ones.
+    ScheduledTransferChange { held: HeldTransfer },
+    /// Deleting the transfer on a later date the bank listed as `held`;
+    /// the order's payee, amount, texts and execution date are the listed
+    /// ones.
+    ScheduledTransferDeletion { held: HeldTransfer },
+}
+
+/// Lifecycle of a [`PaymentOrder`] (see `payments` for the allowed
+/// transitions). An order is stored as `Sending` *before* it is sent, so
+/// that a crash mid-send leaves a visible record that must be reconciled
+/// instead of being retried blindly. Every state but `Unknown` (and the
+/// transient `Sending`) is a statement of fact; whenever Kontofux can't
+/// tell, the state is `Unknown`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaymentOrderState {
+    /// Being entered; not checked yet.
+    Draft,
+    /// Passed Kontofux's and the bank's checks; ready to be reviewed and
+    /// sent.
+    Validated,
+    /// Handed to the bank; the outcome isn't known yet.
+    Sending,
+    /// The bank accepted the order (or a booking showed it was executed).
+    Accepted,
+    /// The bank refused it; nothing was executed. `reason` is the bank's
+    /// message, if it gave one.
+    Rejected { reason: Option<String> },
+    /// It never reached the bank (see [`NotSentReason`]); nothing was
+    /// executed. `bank_message` is what the bank said, if anything (e.g.
+    /// about a refused login).
+    NotSent { reason: NotSentReason, bank_message: Option<String> },
+    /// The outcome is not known (e.g. the connection dropped after
+    /// sending). Never retried automatically; resolved by a later sync
+    /// showing the booking, or by the user.
+    Unknown,
+    /// The user stopped it before authorizing it, or found after an
+    /// unknown outcome that it wasn't executed; nothing was executed.
+    Cancelled,
+}
+
+/// Why a [`PaymentOrder`] never reached the bank
+/// ([`PaymentOrderState::NotSent`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotSentReason {
+    /// Kontofux couldn't hand it to the banking backend: another bank
+    /// operation was running, online banking wasn't available, or the
+    /// database couldn't be saved first.
+    NotStarted,
+    /// The bank couldn't be reached.
+    Network,
+    /// The connection to the bank wasn't secure (e.g. its certificate was
+    /// refused).
+    Security,
+    /// The bank refused the login: wrong PIN or login name.
+    BadCredentials,
+    /// The bank has blocked the login (e.g. after too many wrong PINs).
+    AccessBlocked,
+    /// The bank, or its rules for the account checked before sending,
+    /// refused it (e.g. a purpose too long, a service not offered).
+    Refused,
+    /// The user stopped it before it was sent.
+    Cancelled,
+    /// The bank's parameters changed since the order was reviewed: it was
+    /// not sent, and has to be reviewed again.
+    Stale,
+    /// The banking backend keeps track of as many unsettled orders as it
+    /// can; orders in doubt have to be checked first.
+    OrdersUnsettled,
+    /// Any other failure before anything was sent.
+    Other,
+}
+
+/// One step in a [`PaymentOrder`]'s history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentOrderEvent {
+    pub at: Timestamp,
+    pub state: PaymentOrderState,
+}
+
+pub use crate::payments::PaymentOrder;
+
+/// Random identifier of an encrypted attachment blob stored outside the
+/// database file (see `attachments::BlobStore`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BlobId(pub [u8; 16]);
+
+impl BlobId {
+    /// The id as 32 lowercase hex digits (the blob's file name stem).
+    pub fn to_hex(self) -> String {
+        self.0.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Parses [`Self::to_hex`]'s form; `None` for anything else.
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let bytes = text.as_bytes();
+        if bytes.len() != 32 || !bytes.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b)) {
+            return None;
+        }
+        let mut id = [0u8; 16];
+        for (i, pair) in bytes.chunks(2).enumerate() {
+            let pair = std::str::from_utf8(pair).ok()?;
+            id[i] = u8::from_str_radix(pair, 16).ok()?;
+        }
+        Some(Self(id))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AttachmentKind {
+    /// A bank statement document (e.g. a FinTS electronic statement PDF).
+    BankStatement,
+    Receipt,
+    Other,
+}
+
+/// Metadata of an electronic bank statement attachment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatementInfo {
+    pub year: Option<i32>,
+    pub number: Option<u32>,
+    pub period_start: Option<Date>,
+    pub period_end: Option<Date>,
+    /// Whether the user has opened or exported it (new statements are
+    /// highlighted until then).
+    pub viewed: bool,
+}
+
+/// A document attached to an account or transaction. The content lives in
+/// an encrypted blob identified by `blob_id`; only metadata and the blob's
+/// key are stored here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: u64,
+    pub kind: AttachmentKind,
+    pub account_id: Option<u64>,
+    pub transaction_id: Option<u64>,
+    /// Display file name. Untrusted when bank-supplied: never used as a
+    /// filesystem path.
+    pub file_name: String,
+    pub media_type: String,
+    /// Plaintext size in bytes.
+    pub size: u64,
+    /// BLAKE2s-256 of the plaintext: checked when the blob is read, and
+    /// recognises a document that is already stored.
+    pub content_hash: [u8; 32],
+    pub blob_id: BlobId,
+    /// The blob's own encryption key: kept only here, inside the
+    /// encrypted database, so a blob is readable exactly as long as the
+    /// database refers to it, whatever the database's password.
+    pub blob_key: BlobKey,
+    pub statement: Option<StatementInfo>,
+    pub created_at: Timestamp,
+}

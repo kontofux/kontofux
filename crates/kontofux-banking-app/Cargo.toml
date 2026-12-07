@@ -1,0 +1,18 @@
+[package]
+name = "kontofux-banking-app"
+description = "The app side of Kontofux's online banking: plans bank requests from the database and applies their results"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# App only (see docs/architecture.md, "Crates"): the bank helper and the
+# backends must never depend on this crate, which links the database.
+[dependencies]
+kontofux-banking = { path = "../kontofux-banking" }
+kontofux-core = { path = "../kontofux-core" }
+
+[dev-dependencies]
+# Mutation tests of applying what the helper sent (tests/robustness.rs).
+kontofux-fuzz = { path = "../kontofux-fuzz" }

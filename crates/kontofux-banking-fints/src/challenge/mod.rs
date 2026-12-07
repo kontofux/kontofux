@@ -1,0 +1,164 @@
+/* challenge/mod.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! The library's challenges as the app's prompts (docs/architecture.md,
+//! "Challenges").
+//!
+//! A call to the bank either finishes or returns a challenge as a value;
+//! [`Session::run`] answers each one through the operation and resumes the call
+//! until it finishes, all within the operation (a challenge never outlives
+//! the helper run):
+//!
+//! - a TAN (`tan`): the bank's text with the chipTAN flicker code or the
+//!   decoded photoTAN image, the TAN medium and a payee check that needs no
+//!   confirmation;
+//! - an approval on another device (`decoupled`): an open prompt while
+//!   the adapter asks the bank on its schedule, with "Check Now" and
+//!   "Cancel";
+//! - a Verification of Payee (`payee`): a result still being computed is
+//!   asked for again by itself, any other is the user's to confirm.
+//!
+//! A prompt the user declines cancels the challenge, which tells the
+//! library: nothing is sent for a TAN or a payee check, and a decoupled
+//! approval of an order becomes an order in doubt. A kind of challenge this
+//! adapter doesn't know is cancelled the same way. The bank's messages to
+//! the user come along as [`Event::BankMessage`].
+
+mod decoupled;
+pub(crate) mod payee;
+mod tan;
+
+use std::time::Duration;
+
+use kontofux_banking::{BankError, Event, Operation};
+use kontofux_fints_banking::blocking::{Bank, Stepped, Store, Transport};
+use kontofux_fints_banking::ops::Operation as Call;
+use kontofux_fints_banking::{Challenge, Credentials, Error, Reply, Request, Resume, Step};
+use kontofux_model::PayeeVerification;
+
+use crate::credentials::Pins;
+
+/// The longest wait a bank's answer may ask for before it is asked again
+/// (an approval's status, a payee check still being computed); a longer
+/// one is taken as this. Banks ask for seconds: this only keeps a broken
+/// or hostile answer from stalling the operation.
+const MAX_WAIT: Duration = Duration::from_secs(120);
+
+/// The shortest wait before the bank is asked again, whatever it asked
+/// for (also none, or "Check Now" at once): a bank answering without a
+/// wait isn't asked in a tight loop.
+const MIN_WAIT: Duration = Duration::from_secs(1);
+
+/// The wait a bank asked for, within [`MIN_WAIT`] and [`MAX_WAIT`].
+fn bounded_wait(wait: Duration) -> Duration {
+    wait.clamp(MIN_WAIT, MAX_WAIT)
+}
+
+/// Why a call to the bank didn't finish.
+#[derive(Debug)]
+pub enum Failure {
+    /// The library's error (the order's fate included).
+    Bank(Error),
+    /// The operation stopped before the call: the PIN prompt was declined,
+    /// or the PIN was refused earlier.
+    Stopped(BankError),
+}
+
+impl From<BankError> for Failure {
+    fn from(error: BankError) -> Self {
+        Self::Stopped(error)
+    }
+}
+
+/// What the bank said about the payee of an order, and what the user
+/// decided about it, during an operation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PayeeNote {
+    /// The latest result of the Verification of Payee.
+    pub result: Option<PayeeVerification>,
+    /// The user confirmed the bank's payee warning.
+    pub confirmed: bool,
+}
+
+/// The bank access of one operation, with what answering challenges needs.
+pub struct Session<'a, 'p, T, S> {
+    pub bank: &'a mut Bank<T, S>,
+    pub pins: &'a mut Pins<'p>,
+    pub op: &'p Operation,
+    pub payee: &'a mut PayeeNote,
+}
+
+impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
+    /// The session of `bank` in `op`.
+    pub fn new(bank: &'a mut Bank<T, S>, pins: &'a mut Pins<'p>, op: &'p Operation, payee: &'a mut PayeeNote) -> Self {
+        Self { bank, pins, op, payee }
+    }
+
+    /// Runs `call` with the login's credentials (asked now, if they weren't
+    /// yet) and answers its challenges until it finishes.
+    ///
+    /// # Errors
+    ///
+    /// See [`Failure`].
+    pub fn run<O: Request + Call>(
+        &mut self,
+        call: impl FnOnce(&mut Bank<T, S>, &Credentials) -> Stepped<O::Value, O>,
+    ) -> Result<Reply<O::Value>, Failure> {
+        let credentials = self.pins.credentials()?;
+        let mut step = call(self.bank, credentials);
+        self.pins.note(&step);
+        loop {
+            match step.map_err(Failure::Bank)? {
+                Step::Done(reply) => {
+                    self.report_messages(&reply);
+                    return Ok(reply);
+                }
+                Step::Challenge(challenge) => step = self.answer(challenge)?,
+            }
+        }
+    }
+
+    /// Answers `challenge` and resumes the call with the answer.
+    fn answer<O: Request + Call>(&mut self, challenge: Challenge<O>) -> Result<Stepped<O::Value, O>, Failure> {
+        if challenge.not_sent().is_some() {
+            // The answer never reached the bank: nothing is lost.
+            self.op.emit(Event::AnswerNotDelivered);
+        }
+        match challenge {
+            Challenge::Tan(challenge) => tan::answer(self, challenge),
+            Challenge::Decoupled(challenge) => decoupled::approve(self, challenge),
+            Challenge::Payee(challenge) => payee::confirm(self, challenge),
+            other => {
+                log::warn!("a kind of challenge this backend doesn't know; cancelled");
+                self.resume(other.cancel())
+            }
+        }
+    }
+
+    /// Resumes the call with `resume`.
+    fn resume<O: Request + Call>(&mut self, resume: Resume<O>) -> Result<Stepped<O::Value, O>, Failure> {
+        let credentials = self.pins.credentials()?;
+        let step = self.bank.resume(credentials, resume);
+        self.pins.note(&step);
+        Ok(step)
+    }
+
+    /// Takes note of the bank's result of a payee check.
+    fn note_payee(&mut self, check: &kontofux_fints_banking::PayeeCheck) {
+        if let Some(result) = payee::result_of(check) {
+            self.payee.result = Some(result);
+        }
+    }
+
+    /// Passes the bank's messages to the user on.
+    fn report_messages<V>(&self, reply: &Reply<V>) {
+        for message in reply.bank_messages() {
+            let (subject, text) = (message.subject().to_owned(), message.text().to_owned());
+            self.op.emit(Event::BankMessage { subject, text });
+        }
+    }
+}

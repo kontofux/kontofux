@@ -1,0 +1,82 @@
+[workspace]
+members = [
+    "crates/kontofux-model",
+    "crates/kontofux-core",
+    "crates/kontofux-gnome",
+    "crates/kontofux-banking",
+    "crates/kontofux-banking-app",
+    "crates/kontofux-banking-fints",
+    "crates/kontofux-bank-helper",
+    "crates/kontofux-fuzz",
+    "crates/kontofux-sandbox",
+]
+# Dependency versions are chosen to suit `rust-version`, like the library's.
+resolver = "3"
+
+# Inherited by every crate (`<key>.workspace = true`).
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+# The oldest Rust that builds Kontofux (the kontofux-fints library needs
+# 1.85; 1.89 is kept so newer standard library APIs stay usable). Clippy's
+# `incompatible_msrv` lint flags newer standard library APIs.
+rust-version = "1.89"
+license = "GPL-3.0-or-later"
+# An application, not a library: no crate is ever uploaded to crates.io.
+publish = false
+
+# Versions shared by several crates, so they can't drift apart.
+[workspace.dependencies]
+getrandom = "0.4.3"
+# TAN image decoding in the bank helper (kontofux-banking's feature `decode`).
+png = "0.18.1"
+zune-jpeg = "0.5.15"
+libc = "0.2.186"
+log = "0.4"
+pkg-config = "0.3"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde = "1.0.228"
+zeroize = "1.9.0"
+
+# The kontofux-fints library (docs/building.md, docs/architecture.md §9), from the
+# sibling checkout `../kontofux-fints`. Only kontofux-banking-fints uses it
+# (the testkit as a dev-dependency). To take it from elsewhere, change only
+# these lines, keeping the crate names and features (the build scripts and CI
+# follow; then refresh Cargo.lock, and see docs/building.md for deny.toml and
+# what crates.io needs of the library first):
+#   git:       kontofux-fints-banking = { git = "https://github.com/kontofux/kontofux-fints.git", tag = "vX.Y.Z", features = ["directory"] }
+#              (likewise -http, -formats and -testkit with the same git and tag)
+#   crates.io: kontofux-fints-banking = { version = "X.Y", features = ["directory"] }
+kontofux-fints-banking = { path = "../kontofux-fints/crates/kontofux-fints-banking", features = ["directory"] }
+kontofux-fints-http = { path = "../kontofux-fints/crates/kontofux-fints-http" }
+kontofux-fints-formats = { path = "../kontofux-fints/crates/kontofux-fints-formats" }
+kontofux-fints-testkit = { path = "../kontofux-fints/crates/kontofux-fints-testkit" }
+
+# Release builds (meson with any build type but `debug`, the Flatpak,
+# distribution packages). Overflow checks stay on: amounts are integers and
+# a silent wrap-around would be a wrong balance, not a crash. Panics unwind
+# (the default, kept on purpose): the bank service turns a backend panic
+# into an error response (kontofux-banking's service.rs).
+[profile.release]
+overflow-checks = true
+lto = "thin"
+codegen-units = 1
+# Enough for backtraces and profiling; distributions split it off.
+debug = "line-tables-only"
+
+# The database KDF (Argon2id, 64 MiB) and AEAD are unusably slow without
+# optimisation: unoptimised, a single unlock takes seconds, which makes the
+# test suite (which opens the committed fixture databases) and `--dev` runs
+# crawl. Optimising just these dependencies keeps debug builds of our own
+# code fully debuggable.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.chacha20]
+opt-level = 3
+
+[profile.dev.package.poly1305]
+opt-level = 3

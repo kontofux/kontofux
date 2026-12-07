@@ -1,0 +1,30 @@
+[package]
+name = "kontofux-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Categorisation (src/reports/rules.rs): one automaton over every rule text,
+# so categorising doesn't slow down as rules are added.
+aho-corasick = "1.1.4"
+# Only `hash_password_into_with_memory` (crypto.rs): without the default
+# features there is no PHC string support and no second generation of the
+# RustCrypto base crates (password-hash, rand_core 0.6, getrandom 0.2).
+argon2 = { version = "0.5.3", default-features = false, features = ["zeroize"] }
+blake2 = "0.10.6"
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
+getrandom = { workspace = true, features = ["std"] }
+kontofux-model = { path = "../kontofux-model" }
+# renameat2(RENAME_NOREPLACE) for publishing new files (fs_atomic.rs).
+libc.workspace = true
+postcard.workspace = true
+quick-xml = { version = "0.41.0", features = ["serialize"] }
+serde = { workspace = true, features = ["derive"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+# Mutation tests of the parsers (src/robustness.rs).
+kontofux-fuzz = { path = "../kontofux-fuzz" }

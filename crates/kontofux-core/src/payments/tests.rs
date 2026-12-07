@@ -1,0 +1,819 @@
+/* tests.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+use super::*;
+use crate::model::{
+    AccountType, HeldStandingOrder, HeldTransfer, NotSentReason, StandingOrderPeriod, StandingOrderSuspension,
+    Transaction,
+};
+use kontofux_model::money::Currency;
+use kontofux_model::BookingStatus;
+
+fn d(year: i32, month: u32, day: u32) -> Date {
+    Date::new(year, month, day).unwrap()
+}
+
+fn eur(minor: i64) -> Money {
+    Money::from_minor(minor, Currency::EUR)
+}
+
+const TODAY: Date = Date::new(2026, 11, 16).unwrap();
+/// 2026-11-16 12:00 UTC.
+const NOW: Timestamp = Timestamp(1_794_830_400);
+
+fn rules() -> PaymentRules {
+    PaymentRules { today: TODAY, instant_transfers: false, dated_transfers: false }
+}
+
+fn draft() -> PaymentDraft {
+    PaymentDraft {
+        account_id: 1,
+        kind: PaymentOrderKind::Transfer,
+        payee_name: " Erika Mustermann ".into(),
+        payee_iban: "de02 1203 0000 0000 2020 51".into(),
+        payee_bic: Some(" ".into()),
+        amount: eur(12_345),
+        purpose: "Rechnung 4711".into(),
+        end_to_end_reference: None,
+        requested_execution_date: None,
+    }
+}
+
+fn validate(draft: &PaymentDraft, rules: PaymentRules) -> Result<PaymentOrder, Vec<PaymentProblem>> {
+    PaymentOrder::validate_draft(draft, rules, || "KFXGENERATED".into(), NOW)
+}
+
+#[test]
+fn a_valid_draft_becomes_a_normalized_validated_order() {
+    let order = validate(&draft(), rules()).unwrap();
+    assert_eq!(*order.state(), PaymentOrderState::Validated);
+    assert_eq!(order.payee_name, "Erika Mustermann");
+    assert_eq!(order.payee_iban, "DE02120300000000202051");
+    assert_eq!(order.payee_bic, None, "an empty BIC means none");
+    assert_eq!(order.end_to_end_reference, "KFXGENERATED");
+    let states: Vec<_> = order.history().iter().map(|event| event.state.clone()).collect();
+    assert_eq!(states, [PaymentOrderState::Draft, PaymentOrderState::Validated]);
+    assert_eq!(order.id, 0, "ids are assigned when the order is stored");
+}
+
+#[test]
+fn a_chosen_reference_and_bic_are_kept_normalized() {
+    let draft = PaymentDraft {
+        payee_bic: Some("byladem1001".into()),
+        end_to_end_reference: Some(" INV-4711 ".into()),
+        ..draft()
+    };
+    let order = validate(&draft, rules()).unwrap();
+    assert_eq!(order.payee_bic.as_deref(), Some("BYLADEM1001"));
+    assert_eq!(order.end_to_end_reference, "INV-4711");
+}
+
+#[test]
+fn every_problem_is_reported_by_field() {
+    let draft = PaymentDraft {
+        payee_name: "".into(),
+        payee_iban: "DE02120300000000202052".into(),
+        payee_bic: Some("XYZ".into()),
+        amount: eur(0),
+        purpose: "Café".into(),
+        end_to_end_reference: Some("/x".into()),
+        ..draft()
+    };
+    let problems = validate(&draft, rules()).unwrap_err();
+    assert_eq!(
+        problems,
+        [
+            PaymentProblem::PayeeName(TextError::Empty),
+            PaymentProblem::PayeeIban(IbanError::Checksum),
+            PaymentProblem::PayeeBic(BicError::Malformed),
+            PaymentProblem::Amount(AmountError::NotPositive),
+            PaymentProblem::Purpose(TextError::InvalidCharacter('é')),
+            PaymentProblem::EndToEndReference(TextError::Reserved),
+        ]
+    );
+}
+
+#[test]
+fn instant_and_dated_transfers_need_the_connection_to_offer_them() {
+    let instant = PaymentDraft { kind: PaymentOrderKind::InstantTransfer, ..draft() };
+    assert_eq!(validate(&instant, rules()).unwrap_err(), [PaymentProblem::InstantUnavailable]);
+    assert!(validate(&instant, PaymentRules { instant_transfers: true, ..rules() }).is_ok());
+
+    let dated = PaymentDraft { requested_execution_date: Some(d(2026, 12, 1)), ..draft() };
+    assert_eq!(validate(&dated, rules()).unwrap_err(), [PaymentProblem::DatedUnavailable]);
+    let allowed = PaymentRules { dated_transfers: true, ..rules() };
+    assert_eq!(validate(&dated, allowed).unwrap().requested_execution_date(), Some(d(2026, 12, 1)));
+
+    let today = PaymentDraft { requested_execution_date: Some(TODAY), ..draft() };
+    assert_eq!(validate(&today, allowed).unwrap_err(), [PaymentProblem::ExecutionDate(DateError::NotInFuture)]);
+    let instant_dated = PaymentDraft { requested_execution_date: Some(d(2026, 12, 1)), ..instant };
+    let everything = PaymentRules { instant_transfers: true, dated_transfers: true, ..rules() };
+    assert_eq!(validate(&instant_dated, everything).unwrap_err(), [PaymentProblem::DateNotAllowed]);
+}
+
+fn held_standing_order(backend_ref: &str) -> HeldStandingOrder {
+    HeldStandingOrder {
+        backend_ref: backend_ref.into(),
+        payment: HeldPayment {
+            payee_name: "Hausverwaltung".into(),
+            payee_iban: "DE02120300000000202051".into(),
+            payee_bic: None,
+            amount: eur(75_000),
+            purpose: "Miete".into(),
+            end_to_end_reference: Some("KFX-STO".into()),
+        },
+        schedule: schedule(Some(d(2026, 1, 1))),
+    }
+}
+
+fn held_transfer(backend_ref: &str) -> HeldTransfer {
+    HeldTransfer {
+        backend_ref: backend_ref.into(),
+        payment: held_standing_order(backend_ref).payment,
+        execution_date: d(2026, 12, 1),
+    }
+}
+
+fn schedule(first: Option<Date>) -> StandingOrderSchedule {
+    StandingOrderSchedule {
+        period: StandingOrderPeriod::Monthly,
+        cycle: 1,
+        execution_day: 1,
+        first_execution: first,
+        last_execution: None,
+    }
+}
+
+#[test]
+fn standing_orders_are_checked_by_their_schedule() {
+    let new = PaymentDraft { kind: PaymentOrderKind::StandingOrder(schedule(Some(d(2026, 12, 1)))), ..draft() };
+    assert!(validate(&new, rules()).is_ok());
+    let unstarted = PaymentDraft { kind: PaymentOrderKind::StandingOrder(schedule(None)), ..draft() };
+    assert_eq!(
+        validate(&unstarted, rules()).unwrap_err(),
+        [PaymentProblem::Schedule(ScheduleError::MissingFirstExecution)]
+    );
+    let change = PaymentDraft {
+        kind: PaymentOrderKind::StandingOrderChange {
+            held: held_standing_order("STO-1"),
+            schedule: schedule(Some(d(2020, 1, 1))),
+            effective: None,
+        },
+        ..draft()
+    };
+    assert!(validate(&change, rules()).is_ok(), "a running order keeps its past start");
+    let dated = PaymentDraft { requested_execution_date: Some(d(2026, 12, 1)), ..new };
+    assert_eq!(validate(&dated, rules()).unwrap_err(), [PaymentProblem::DateNotAllowed]);
+}
+
+#[test]
+fn generated_references_are_unique_and_valid() {
+    let a = generate_end_to_end_reference();
+    let b = generate_end_to_end_reference();
+    assert_ne!(a, b);
+    assert_eq!(a.len(), 27);
+    assert_eq!(sepa::validate_end_to_end_reference(&a).as_deref(), Ok(a.as_str()));
+}
+
+// -- Lifecycle ---------------------------------------------------------------
+
+fn rejected() -> PaymentOrderState {
+    PaymentOrderState::Rejected { reason: None }
+}
+
+fn not_sent() -> PaymentOrderState {
+    PaymentOrderState::NotSent { reason: NotSentReason::Network, bank_message: None }
+}
+
+#[test]
+fn the_lifecycle_allows_exactly_the_documented_transitions() {
+    use PaymentOrderState::*;
+    let states = [Draft, Validated, Sending, Accepted, rejected(), not_sent(), Unknown, Cancelled];
+    let allowed = [
+        (Draft, Validated),
+        (Draft, Cancelled),
+        (Validated, Draft),
+        (Validated, Sending),
+        (Validated, Cancelled),
+        (Sending, Accepted),
+        (Sending, rejected()),
+        (Sending, not_sent()),
+        (Sending, Unknown),
+        (Sending, Cancelled),
+        (Unknown, Accepted),
+        (Unknown, Cancelled),
+        // Only a booking proves these (see `reconcile_payment_orders`).
+        (rejected(), Accepted),
+        (not_sent(), Accepted),
+        (Cancelled, Accepted),
+    ];
+    for from in &states {
+        for to in &states {
+            let expected = allowed.contains(&(from.clone(), to.clone()));
+            assert_eq!(from.can_become(to), expected, "{from:?} -> {to:?}");
+        }
+    }
+}
+
+#[test]
+fn nothing_ever_goes_back_to_sending() {
+    use PaymentOrderState::*;
+    for from in [Draft, Sending, Accepted, rejected(), not_sent(), Unknown, Cancelled] {
+        assert!(!from.can_become(&Sending), "{from:?}");
+    }
+}
+
+#[test]
+fn final_and_open_states() {
+    use PaymentOrderState::*;
+    assert!(Accepted.is_final() && rejected().is_final() && not_sent().is_final() && Cancelled.is_final());
+    assert!(!Unknown.is_final() && !Sending.is_final() && !Validated.is_final());
+    assert!(Sending.is_open() && Unknown.is_open() && !Accepted.is_open() && !Validated.is_open());
+}
+
+#[test]
+fn transitions_are_recorded_and_refused_ones_change_nothing() {
+    let mut order = validate(&draft(), rules()).unwrap();
+    order.transition(PaymentOrderState::Sending, Timestamp(NOW.0 + 5)).unwrap();
+    let before = order.clone();
+    let error = order.transition(PaymentOrderState::Validated, Timestamp(NOW.0 + 6)).unwrap_err();
+    assert_eq!(
+        error,
+        PaymentOrderError::InvalidTransition { from: PaymentOrderState::Sending, to: PaymentOrderState::Validated }
+    );
+    assert_eq!(order, before);
+    assert_eq!(
+        order.history().last(),
+        Some(&PaymentOrderEvent { at: Timestamp(NOW.0 + 5), state: PaymentOrderState::Sending })
+    );
+}
+
+#[test]
+fn an_order_without_history_is_not_decoded() {
+    let order = validate(&draft(), rules()).unwrap();
+    let encoded = postcard::to_allocvec(&order).unwrap();
+    assert_eq!(postcard::from_bytes::<PaymentOrder>(&encoded).unwrap(), order);
+    let empty = PaymentOrder { history: Vec::new(), ..order };
+    let encoded = postcard::to_allocvec(&empty).unwrap();
+    assert!(postcard::from_bytes::<PaymentOrder>(&encoded).is_err());
+}
+
+// -- Stored orders -----------------------------------------------------------
+
+fn database() -> Database {
+    let mut db = Database::empty();
+    db.add_account("Bank", "Checking".into(), AccountType::Checking, eur(100_000));
+    db
+}
+
+/// A validated order, ready to be stored.
+fn checked(draft: &PaymentDraft) -> PaymentOrder {
+    PaymentOrder::validate_draft(draft, rules(), generate_end_to_end_reference, NOW).unwrap()
+}
+
+fn outcome(state: PaymentOrderState) -> PaymentOutcome {
+    PaymentOutcome { state, payee_verification: None, payee_warning_accepted: false, instant_status: None }
+}
+
+#[test]
+fn an_order_is_stored_under_the_id_reserved_for_it() {
+    let mut db = database();
+    let mut reviewed = checked(&draft());
+    let id = db.reserve_payment_order_id(&mut reviewed).unwrap();
+    assert_eq!(db.reserve_payment_order_id(&mut reviewed), Ok(id), "kept once reserved");
+    // An order validated meanwhile gets its own id.
+    let other = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    assert_ne!(other, id);
+
+    assert_eq!(db.add_payment_order(reviewed.clone(), NOW), Ok(id));
+    assert_eq!(db.payment_order(id).unwrap().id(), id);
+    assert_eq!(db.add_payment_order(reviewed, NOW), Err(PaymentOrderError::IdTaken), "never stored twice");
+}
+
+#[test]
+fn only_a_validated_order_gets_an_id_reserved() {
+    let mut db = database();
+    let mut sent = checked(&draft());
+    sent.transition(PaymentOrderState::Sending, NOW).unwrap();
+    assert_eq!(db.reserve_payment_order_id(&mut sent), Err(PaymentOrderError::NotValidated));
+    assert_eq!(sent.id(), 0);
+}
+
+#[test]
+fn only_validated_orders_are_stored_and_become_sending() {
+    let mut db = database();
+    let mut sent = checked(&draft());
+    sent.transition(PaymentOrderState::Sending, NOW).unwrap();
+    assert_eq!(db.add_payment_order(sent, NOW), Err(PaymentOrderError::NotValidated));
+    let unknown_account = PaymentDraft { account_id: 99, ..draft() };
+    assert_eq!(db.add_payment_order(checked(&unknown_account), NOW), Err(PaymentOrderError::UnknownAccount(99)));
+    let id = db.add_payment_order(checked(&draft()), Timestamp(NOW.0 + 3)).unwrap();
+    assert_eq!(id, 1);
+    let stored = db.payment_order(id).unwrap();
+    assert_eq!(*stored.state(), PaymentOrderState::Sending);
+    assert_eq!(stored.history().last().unwrap().at, Timestamp(NOW.0 + 3));
+}
+
+#[test]
+fn a_generated_reference_is_never_stored_twice() {
+    let mut db = database();
+    let order = checked(&draft());
+    db.add_payment_order(order.clone(), NOW).unwrap();
+    assert_eq!(db.add_payment_order(order, NOW), Err(PaymentOrderError::DuplicateReference));
+    // A reference the user chose (an invoice number) may repeat.
+    let chosen = PaymentDraft { end_to_end_reference: Some("INV-1".into()), ..draft() };
+    db.add_payment_order(checked(&chosen), NOW).unwrap();
+    db.add_payment_order(checked(&chosen), NOW).unwrap();
+}
+
+#[test]
+fn changes_of_a_standing_order_keep_its_generated_reference() {
+    let mut db = database();
+    let created =
+        checked(&PaymentDraft { kind: PaymentOrderKind::StandingOrder(schedule(Some(d(2026, 12, 1)))), ..draft() });
+    let reference = created.end_to_end_reference().to_owned();
+    db.add_payment_order(created, NOW).unwrap();
+    // The bank's standing order carries the reference; editing it does too.
+    let change = |backend_ref: &str| {
+        checked(&PaymentDraft {
+            kind: PaymentOrderKind::StandingOrderChange {
+                held: held_standing_order(backend_ref),
+                schedule: schedule(None),
+                effective: None,
+            },
+            end_to_end_reference: Some(reference.clone()),
+            ..draft()
+        })
+    };
+    db.add_payment_order(change("STO-1"), NOW).unwrap();
+    db.add_payment_order(change("STO-1"), NOW).unwrap();
+    // Another bank standing order with it, or a new order, is refused.
+    assert_eq!(db.add_payment_order(change("STO-2"), NOW), Err(PaymentOrderError::DuplicateReference));
+    let transfer = checked(&PaymentDraft { end_to_end_reference: Some(reference.clone()), ..draft() });
+    assert_eq!(db.add_payment_order(transfer, NOW), Err(PaymentOrderError::DuplicateReference));
+    let created_again = checked(&PaymentDraft {
+        kind: PaymentOrderKind::StandingOrder(schedule(Some(d(2026, 12, 1)))),
+        end_to_end_reference: Some(reference),
+        ..draft()
+    });
+    assert_eq!(db.add_payment_order(created_again, NOW), Err(PaymentOrderError::DuplicateReference));
+}
+
+#[test]
+fn a_changed_transfer_on_a_later_date_needs_its_new_date() {
+    let kind = PaymentOrderKind::ScheduledTransferChange { held: held_transfer("CSE-1") };
+    let undated = PaymentDraft { kind: kind.clone(), ..draft() };
+    assert_eq!(validate(&undated, rules()).unwrap_err(), [PaymentProblem::DateRequired]);
+    let past = PaymentDraft { kind: kind.clone(), requested_execution_date: Some(TODAY), ..draft() };
+    assert_eq!(validate(&past, rules()).unwrap_err(), [PaymentProblem::ExecutionDate(DateError::NotInFuture)]);
+    let later = PaymentDraft { kind, requested_execution_date: Some(d(2026, 12, 2)), ..draft() };
+    assert_eq!(validate(&later, rules()).unwrap().requested_execution_date(), Some(d(2026, 12, 2)));
+}
+
+#[test]
+fn suspensions_and_deletions_show_the_held_order_and_arent_entered() {
+    let held = held_standing_order("STO-1");
+    let deletion = PaymentOrder::for_held_order(
+        1,
+        PaymentOrderKind::StandingOrderDeletion { held: held.clone(), effective: None },
+        TODAY,
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(*deletion.state(), PaymentOrderState::Validated);
+    assert_eq!((deletion.payee_name(), deletion.amount()), ("Hausverwaltung", eur(75_000)));
+    assert_eq!(deletion.end_to_end_reference(), "KFX-STO");
+    assert_eq!(deletion.schedule(), Some(&held.schedule));
+    assert!(!deletion.pays() && !deletion.is_transfer());
+
+    let dated = PaymentOrder::for_held_order(
+        1,
+        PaymentOrderKind::ScheduledTransferDeletion { held: held_transfer("CSE-1") },
+        TODAY,
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(dated.requested_execution_date(), Some(d(2026, 12, 1)));
+
+    let never = PaymentOrderKind::StandingOrderSuspension {
+        held: held.clone(),
+        suspension: StandingOrderSuspension::Executions(0),
+    };
+    assert_eq!(PaymentOrder::for_held_order(1, never, TODAY, NOW).unwrap_err(), PaymentProblem::NotEntered);
+    assert_eq!(
+        PaymentOrder::for_held_order(1, PaymentOrderKind::Transfer, TODAY, NOW).unwrap_err(),
+        PaymentProblem::NotEntered
+    );
+    let entered = PaymentDraft { kind: PaymentOrderKind::StandingOrderDeletion { held, effective: None }, ..draft() };
+    assert_eq!(validate(&entered, rules()).unwrap_err(), [PaymentProblem::NotEntered]);
+}
+
+#[test]
+fn a_dated_deletion_or_change_of_a_standing_order_applies_from_a_later_day() {
+    let held = held_standing_order("STO-1");
+    let deletion = |effective| PaymentOrderKind::StandingOrderDeletion { held: held.clone(), effective };
+    let later = PaymentOrder::for_held_order(1, deletion(Some(d(2026, 12, 1))), TODAY, NOW).unwrap();
+    assert_eq!(later.kind, deletion(Some(d(2026, 12, 1))));
+    assert_eq!(
+        PaymentOrder::for_held_order(1, deletion(Some(TODAY)), TODAY, NOW).unwrap_err(),
+        PaymentProblem::ExecutionDate(DateError::NotInFuture)
+    );
+
+    let change = |effective| PaymentOrderKind::StandingOrderChange {
+        held: held.clone(),
+        schedule: held.schedule.clone(),
+        effective,
+    };
+    let today = PaymentDraft { kind: change(Some(TODAY)), ..draft() };
+    assert_eq!(validate(&today, rules()).unwrap_err(), [PaymentProblem::ExecutionDate(DateError::NotInFuture)]);
+    let later = PaymentDraft { kind: change(Some(d(2026, 12, 1))), ..draft() };
+    assert!(validate(&later, rules()).is_ok());
+}
+
+#[test]
+fn actions_on_an_order_the_bank_holds_keep_its_reference() {
+    let mut db = database();
+    let dated_draft = PaymentDraft { requested_execution_date: Some(d(2026, 12, 1)), ..draft() };
+    let dated_rules = PaymentRules { dated_transfers: true, ..rules() };
+    let dated_order =
+        || PaymentOrder::validate_draft(&dated_draft, dated_rules, generate_end_to_end_reference, NOW).unwrap();
+    let dated = dated_order();
+    let reference = dated.end_to_end_reference().to_owned();
+    db.add_payment_order(dated, NOW).unwrap();
+    let mut held = held_transfer("CSE-1");
+    held.payment.end_to_end_reference = Some(reference.clone());
+    let delete = |held: HeldTransfer| {
+        PaymentOrder::for_held_order(1, PaymentOrderKind::ScheduledTransferDeletion { held }, TODAY, NOW).unwrap()
+    };
+    db.add_payment_order(delete(held.clone()), NOW).unwrap();
+    db.add_payment_order(delete(held.clone()), NOW).unwrap();
+    // A deletion doesn't pay: it is no double payment of the transfer.
+    let again = dated_order();
+    assert!(db.similar_orders(&again, NOW).iter().all(|order| order.pays()));
+    held.backend_ref = "CSE-2".into();
+    assert_eq!(db.add_payment_order(delete(held), NOW), Err(PaymentOrderError::DuplicateReference));
+}
+
+#[test]
+fn outcomes_are_recorded_once_with_their_details() {
+    let mut db = database();
+    let id = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    let accepted = PaymentOutcome {
+        state: PaymentOrderState::Accepted,
+        payee_verification: Some(PayeeVerification::CloseMatch { suggested_name: Some("Erika M.".into()) }),
+        payee_warning_accepted: true,
+        instant_status: None,
+    };
+    db.record_payment_outcome(id, accepted.clone(), Timestamp(NOW.0 + 60)).unwrap();
+    let order = db.payment_order(id).unwrap();
+    assert_eq!(*order.state(), PaymentOrderState::Accepted);
+    assert!(order.payee_warning_accepted());
+    assert!(matches!(order.payee_verification(), Some(PayeeVerification::CloseMatch { .. })));
+    assert!(db.record_payment_outcome(id, accepted, Timestamp(NOW.0 + 61)).is_err(), "only once");
+    assert_eq!(db.record_payment_outcome(99, outcome(rejected()), NOW), Err(PaymentOrderError::UnknownOrder(99)));
+}
+
+#[test]
+fn an_order_that_never_reached_the_bank_says_why() {
+    let mut db = database();
+    let id = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    let state = PaymentOrderState::NotSent {
+        reason: NotSentReason::BadCredentials,
+        bank_message: Some("9942 PIN falsch".into()),
+    };
+    db.record_payment_outcome(id, outcome(state.clone()), NOW).unwrap();
+    assert_eq!(*db.payment_order(id).unwrap().state(), state);
+    assert!(state.is_final() && !state.is_open());
+}
+
+#[test]
+fn orders_left_sending_become_unknown_after_a_restart() {
+    let mut db = database();
+    let open = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    let done = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    db.record_payment_outcome(done, outcome(PaymentOrderState::Accepted), NOW).unwrap();
+
+    assert_eq!(db.recover_interrupted_payments(Timestamp(NOW.0 + 100)), [open]);
+    assert_eq!(*db.payment_order(open).unwrap().state(), PaymentOrderState::Unknown);
+    assert_eq!(*db.payment_order(done).unwrap().state(), PaymentOrderState::Accepted);
+    assert!(db.recover_interrupted_payments(Timestamp(NOW.0 + 200)).is_empty());
+}
+
+#[test]
+fn the_user_resolves_unknown_outcomes_only() {
+    let mut db = database();
+    let id = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    assert!(db.resolve_unknown_payment(id, true, NOW).is_err(), "still sending");
+    db.record_payment_outcome(id, outcome(PaymentOrderState::Unknown), NOW).unwrap();
+    db.resolve_unknown_payment(id, false, NOW).unwrap();
+    assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Cancelled);
+    assert!(db.resolve_unknown_payment(id, true, NOW).is_err(), "final");
+}
+
+#[test]
+fn only_finished_orders_can_be_removed() {
+    let mut db = database();
+    let id = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    assert_eq!(db.remove_payment_order(id), Err(PaymentOrderError::StillOpen));
+    db.record_payment_outcome(id, outcome(PaymentOrderState::Unknown), NOW).unwrap();
+    assert_eq!(db.remove_payment_order(id), Err(PaymentOrderError::StillOpen));
+    db.resolve_unknown_payment(id, true, NOW).unwrap();
+    db.remove_payment_order(id).unwrap();
+    assert!(db.payment_order(id).is_none());
+}
+
+#[test]
+fn orders_are_listed_newest_first_and_go_with_their_account() {
+    let mut db = database();
+    let first = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    let second = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    let ids: Vec<u64> = db.payment_orders().map(PaymentOrder::id).collect();
+    assert_eq!(ids, [second, first]);
+    assert!(db.remove_account(1));
+    assert_eq!(db.payment_orders().count(), 0);
+}
+
+// -- Reconciliation ----------------------------------------------------------
+
+fn matched(ids: &[u64]) -> Reconciliation {
+    Reconciliation { matched: ids.to_vec(), executed_despite: Vec::new() }
+}
+
+fn booking(reference: Option<&str>, minor: i64, date: Date, status: BookingStatus) -> Transaction {
+    Transaction {
+        amount: eur(minor),
+        booking_date: date,
+        status,
+        end_to_end_reference: reference.map(Into::into),
+        ..Transaction::default()
+    }
+}
+
+/// A database with one sent order in `state`; returns it and the order's
+/// id and reference.
+fn sent(state: PaymentOrderState) -> (Database, u64, String) {
+    let mut db = database();
+    let id = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    if state != PaymentOrderState::Sending {
+        db.record_payment_outcome(id, outcome(state), NOW).unwrap();
+    }
+    let reference = db.payment_order(id).unwrap().end_to_end_reference().to_owned();
+    (db, id, reference)
+}
+
+#[test]
+fn a_booking_with_the_reference_and_amount_resolves_an_unknown_outcome() {
+    let (mut db, id, reference) = sent(PaymentOrderState::Unknown);
+    let tx = db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+
+    assert_eq!(db.reconcile_payment_orders(1, Timestamp(NOW.0 + 86_400)), matched(&[id]));
+    let order = db.payment_order(id).unwrap();
+    assert_eq!(*order.state(), PaymentOrderState::Accepted);
+    assert_eq!(order.matched_transaction_id(), Some(tx));
+    assert_eq!(order.executed_despite(), None, "an unknown outcome is no contradiction");
+    assert_eq!(db.reconcile_payment_orders(1, NOW), Reconciliation::default(), "matched once");
+}
+
+#[test]
+fn accepted_orders_get_their_booking_too() {
+    let (mut db, id, reference) = sent(PaymentOrderState::Accepted);
+    let tx = db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 16), BookingStatus::Booked)).unwrap();
+    assert_eq!(db.reconcile_payment_orders(1, NOW), matched(&[id]));
+    assert_eq!(db.payment_order(id).unwrap().matched_transaction_id(), Some(tx));
+    assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Accepted);
+}
+
+#[test]
+fn bookings_that_dont_fit_exactly_are_not_matched() {
+    for (reference, minor, date, status) in [
+        (None, -12_345, d(2026, 11, 17), BookingStatus::Booked),
+        (Some("KFXOTHER"), -12_345, d(2026, 11, 17), BookingStatus::Booked),
+        (Some("*"), 12_345, d(2026, 11, 17), BookingStatus::Booked),
+        (Some("*"), -12_346, d(2026, 11, 17), BookingStatus::Booked),
+        (Some("*"), -12_345, d(2026, 11, 14), BookingStatus::Booked),
+        (Some("*"), -12_345, d(2026, 11, 17), BookingStatus::Pending),
+        (Some("*"), -12_345, d(2026, 11, 17), BookingStatus::Future),
+    ] {
+        let (mut db, id, own) = sent(PaymentOrderState::Unknown);
+        let reference = reference.map(|r| if r == "*" { own.as_str() } else { r });
+        db.add_transaction(1, booking(reference, minor, date, status)).unwrap();
+        assert_eq!(
+            db.reconcile_payment_orders(1, NOW),
+            Reconciliation::default(),
+            "{reference:?} {minor} {date:?} {status:?}"
+        );
+        assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Unknown);
+    }
+}
+
+#[test]
+fn an_ambiguous_match_is_left_alone() {
+    let (mut db, id, reference) = sent(PaymentOrderState::Unknown);
+    db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 18), BookingStatus::Booked)).unwrap();
+    assert_eq!(db.reconcile_payment_orders(1, NOW), Reconciliation::default());
+    assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Unknown);
+}
+
+#[test]
+fn orders_still_sending_are_never_matched() {
+    let (mut db, id, reference) = sent(PaymentOrderState::Sending);
+    db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    assert_eq!(db.reconcile_payment_orders(1, NOW), Reconciliation::default());
+    assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Sending);
+}
+
+#[test]
+fn a_booking_proves_an_order_recorded_as_not_executed_was_executed() {
+    for state in [rejected(), not_sent(), PaymentOrderState::Cancelled] {
+        let (mut db, id, reference) = sent(state.clone());
+        let tx =
+            db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+        let later = Timestamp(NOW.0 + 86_400);
+        assert_eq!(
+            db.reconcile_payment_orders(1, later),
+            Reconciliation { matched: vec![id], executed_despite: vec![id] },
+            "{state:?}"
+        );
+        let order = db.payment_order(id).unwrap();
+        assert_eq!(*order.state(), PaymentOrderState::Accepted);
+        assert_eq!(order.matched_transaction_id(), Some(tx));
+        assert_eq!(order.executed_despite(), Some(&state));
+        assert_eq!(order.history().last().unwrap().at, later);
+    }
+}
+
+#[test]
+fn a_user_resolution_is_corrected_by_the_booking() {
+    let (mut db, id, reference) = sent(PaymentOrderState::Unknown);
+    db.resolve_unknown_payment(id, false, NOW).unwrap();
+    db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    assert_eq!(db.reconcile_payment_orders(1, NOW).executed_despite, [id]);
+    assert_eq!(db.payment_order(id).unwrap().executed_despite(), Some(&PaymentOrderState::Cancelled));
+}
+
+#[test]
+fn unsuccessful_orders_with_a_chosen_reference_are_not_matched() {
+    // The user's own reference may belong to another payment.
+    let mut db = database();
+    let chosen = PaymentDraft { end_to_end_reference: Some("INV-1".into()), ..draft() };
+    let id = db.add_payment_order(checked(&chosen), NOW).unwrap();
+    db.record_payment_outcome(id, outcome(rejected()), NOW).unwrap();
+    db.add_transaction(1, booking(Some("INV-1"), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    assert_eq!(db.reconcile_payment_orders(1, NOW), Reconciliation::default());
+    assert_eq!(*db.payment_order(id).unwrap().state(), rejected());
+}
+
+#[test]
+fn a_chosen_reference_starting_like_a_generated_one_is_still_the_users() {
+    // "KFX-…" was typed, not generated: a booking with it may be another
+    // payment the user made with the same reference.
+    for typed in ["KFX-INV-1", "KFX0123456789ABCDEF01234", "KFX0123456789abcdef012345"] {
+        assert!(!is_generated_reference(typed), "{typed}");
+        let mut db = database();
+        let chosen = PaymentDraft { end_to_end_reference: Some(typed.into()), ..draft() };
+        let id = db.add_payment_order(checked(&chosen), NOW).unwrap();
+        db.record_payment_outcome(id, outcome(rejected()), NOW).unwrap();
+        db.add_transaction(1, booking(Some(typed), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+        assert_eq!(db.reconcile_payment_orders(1, NOW), Reconciliation::default(), "{typed}");
+        assert_eq!(*db.payment_order(id).unwrap().state(), rejected());
+    }
+    assert!(is_generated_reference(&generate_end_to_end_reference()));
+}
+
+#[test]
+fn two_orders_with_the_same_chosen_reference_claim_different_bookings() {
+    let mut db = database();
+    let chosen = PaymentDraft { end_to_end_reference: Some("INV-1".into()), ..draft() };
+    let first = db.add_payment_order(checked(&chosen), NOW).unwrap();
+    let second = db.add_payment_order(checked(&chosen), NOW).unwrap();
+    for id in [first, second] {
+        db.record_payment_outcome(id, outcome(PaymentOrderState::Accepted), NOW).unwrap();
+    }
+    db.add_transaction(1, booking(Some("INV-1"), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    // Both orders fit the one booking: the first takes it, the second has
+    // nothing left.
+    assert_eq!(db.reconcile_payment_orders(1, NOW).matched.len(), 1);
+    db.add_transaction(1, booking(Some("INV-1"), -12_345, d(2026, 11, 18), BookingStatus::Booked)).unwrap();
+    assert_eq!(db.reconcile_payment_orders(1, NOW).matched.len(), 1);
+    let matched: Vec<_> = db.payment_orders().map(PaymentOrder::matched_transaction_id).collect();
+    assert!(matched.iter().all(Option::is_some) && matched[0] != matched[1]);
+}
+
+#[test]
+fn a_retry_with_the_same_chosen_reference_gets_the_booking() {
+    // First attempt: outcome unknown; the user sent it again, accepted.
+    let mut db = database();
+    let chosen = PaymentDraft { end_to_end_reference: Some("INV-1".into()), ..draft() };
+    let first = db.add_payment_order(checked(&chosen), NOW).unwrap();
+    db.record_payment_outcome(first, outcome(PaymentOrderState::Unknown), NOW).unwrap();
+    let retry = db.add_payment_order(checked(&chosen), NOW).unwrap();
+    db.record_payment_outcome(retry, outcome(PaymentOrderState::Accepted), NOW).unwrap();
+    db.add_transaction(1, booking(Some("INV-1"), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+
+    assert_eq!(db.reconcile_payment_orders(1, NOW), matched(&[retry]));
+    assert_eq!(*db.payment_order(first).unwrap().state(), PaymentOrderState::Unknown, "left to the user");
+    // A second booking: the unknown one may be matched now that no other
+    // open order shares its reference.
+    db.add_transaction(1, booking(Some("INV-1"), -12_345, d(2026, 11, 18), BookingStatus::Booked)).unwrap();
+    assert_eq!(db.reconcile_payment_orders(1, NOW), matched(&[first]));
+}
+
+#[test]
+fn an_unknown_order_with_its_own_chosen_reference_is_resolved() {
+    let mut db = database();
+    let chosen = PaymentDraft { end_to_end_reference: Some("INV-1".into()), ..draft() };
+    let id = db.add_payment_order(checked(&chosen), NOW).unwrap();
+    db.record_payment_outcome(id, outcome(PaymentOrderState::Unknown), NOW).unwrap();
+    // Another order with the same reference but another amount is no rival.
+    let other = PaymentDraft { amount: eur(1), ..chosen };
+    let other = db.add_payment_order(checked(&other), NOW).unwrap();
+    db.record_payment_outcome(other, outcome(PaymentOrderState::Unknown), NOW).unwrap();
+    db.add_transaction(1, booking(Some("INV-1"), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    assert_eq!(db.reconcile_payment_orders(1, NOW), matched(&[id]));
+}
+
+#[test]
+fn similar_open_or_recent_orders_are_found() {
+    let mut db = database();
+    let unknown = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    db.record_payment_outcome(unknown, outcome(PaymentOrderState::Unknown), NOW).unwrap();
+    let accepted = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    db.record_payment_outcome(accepted, outcome(PaymentOrderState::Accepted), NOW).unwrap();
+    let refused = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    db.record_payment_outcome(refused, outcome(rejected()), NOW).unwrap();
+    let sending = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    let elsewhere = PaymentDraft { payee_iban: "DE89370400440532013000".into(), ..draft() };
+    db.add_payment_order(checked(&elsewhere), NOW).unwrap();
+    db.add_payment_order(checked(&PaymentDraft { amount: eur(12_346), ..draft() }), NOW).unwrap();
+
+    let new = checked(&draft());
+    let ids = |now| db.similar_orders(&new, now).into_iter().map(PaymentOrder::id).collect::<Vec<_>>();
+    assert_eq!(ids(Timestamp(NOW.0 + 3_600)), [sending, accepted, unknown]);
+    // A day later, the accepted one is no longer worth a reminder; open
+    // ones always are.
+    assert_eq!(ids(Timestamp(NOW.0 + 86_401)), [sending, unknown]);
+}
+
+/// Regression: an instant transfer the bank accepted but whose execution
+/// failed was kept as plain `Accepted`, so the reminder of similar orders
+/// (and "Payment Orders") treated money that never moved as paid.
+#[test]
+fn a_failed_instant_transfer_is_kept_as_such_and_never_counts_as_paid() {
+    let mut db = database();
+    let failed = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    let instant = |status| PaymentOutcome { instant_status: Some(status), ..outcome(PaymentOrderState::Accepted) };
+    db.record_payment_outcome(failed, instant(InstantStatus::Failed), NOW).unwrap();
+    let in_process = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    db.record_payment_outcome(in_process, instant(InstantStatus::InProcess), NOW).unwrap();
+
+    assert_eq!(db.payment_order(failed).unwrap().instant_status(), Some(InstantStatus::Failed));
+    let new = checked(&draft());
+    let similar: Vec<u64> = db.similar_orders(&new, NOW).into_iter().map(PaymentOrder::id).collect();
+    assert_eq!(similar, [in_process], "a failed one moved no money");
+}
+
+#[test]
+fn removing_the_booking_forgets_the_match() {
+    let (mut db, id, reference) = sent(PaymentOrderState::Accepted);
+    let tx = db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    db.reconcile_payment_orders(1, NOW);
+    db.remove_transaction(tx).unwrap();
+    assert_eq!(db.payment_order(id).unwrap().matched_transaction_id(), None);
+}
+
+#[test]
+fn removing_the_booking_with_others_forgets_the_match() {
+    let (mut db, id, reference) = sent(PaymentOrderState::Accepted);
+    let other = db.add_transaction(1, booking(None, -100, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    let tx = db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    db.reconcile_payment_orders(1, NOW);
+    db.remove_transactions(&[other].into()).unwrap();
+    assert_eq!(db.payment_order(id).unwrap().matched_transaction_id(), Some(tx), "another booking went");
+
+    db.remove_transactions(&[other, tx].into()).unwrap();
+    assert_eq!(db.payment_order(id).unwrap().matched_transaction_id(), None);
+}
+
+#[test]
+fn the_backends_record_settles_what_the_app_left_open() {
+    let mut db = database();
+    let sending = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    let in_doubt = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    let refused = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    db.record_payment_outcome(refused, outcome(rejected()), NOW).unwrap();
+
+    assert_eq!(db.confirm_payment_accepted(sending, NOW), Ok(true));
+    assert_eq!(db.confirm_payment_accepted(sending, NOW), Ok(false), "accepted stays accepted");
+    db.record_payment_in_doubt(in_doubt, NOW).unwrap();
+    assert_eq!(*db.payment_order(in_doubt).unwrap().state(), PaymentOrderState::Unknown);
+    assert!(db.record_payment_in_doubt(in_doubt, NOW).is_err(), "only an order being sent");
+    assert_eq!(db.confirm_payment_accepted(in_doubt, NOW), Ok(true));
+    assert_eq!(db.confirm_payment_accepted(refused, NOW), Ok(true));
+    assert!(db.payment_order(refused).unwrap().executed_despite().is_some(), "the user is warned");
+    assert_eq!(db.confirm_payment_accepted(99, NOW), Err(PaymentOrderError::UnknownOrder(99)));
+}

@@ -1,0 +1,379 @@
+# Kontofux threat model
+
+What Kontofux protects, against whom, where the trust boundaries are, how
+each threat is met, and what remains. Design details are in
+`docs/architecture.md`; this document explains *why* they are as they are.
+Keep it current when a boundary or a mitigation changes.
+
+## 1. Scope
+
+Kontofux is a single-user desktop app (GTK4/libadwaita) that keeps a
+person's finances in an encrypted database and talks to their banks over
+FinTS (PIN/TAN) through the kontofux-fints library (Rust; TLS by rustls with
+aws-lc). It runs as a native package or as a Flatpak. Online banking runs in
+a separate process, the bank helper.
+
+Out of scope: an attacker who already runs code as the user *outside* any
+sandbox (they can read the screen, log keystrokes and attach to the app),
+the operating system and kernel themselves, the bank's servers, and the
+user's TAN device.
+
+## 2. Assets
+
+| Asset | Where it lives | Why it matters |
+|---|---|---|
+| Online banking PIN | typed into the app, sent to the helper, to the library, to the bank | access to the accounts |
+| Remembered PIN (only if the user turns on "Remember PIN" for a connection; off by default) | inside the encrypted database on the connection; in the app's memory while unlocked; sent to the helper only as the answer to that connection's PIN prompt | access to the accounts without the user typing anything |
+| TANs, decoupled approvals | typed / confirmed in the app, sent to the helper | authorise payments |
+| Database password and data key | typed into the app; key in memory while unlocked (locking drops it with the decrypted data: on demand, after the configured inactivity, when the screen locks and before a suspend, but never during bank activity or with unsaved changes) | decrypt everything below |
+| Financial data (accounts, transactions, payment orders, e-statements) | encrypted database and attachment blobs on disk; decrypted in the app's memory | privacy |
+| Library state per login (access state: FinTS system id, bank and user parameters, TAN method, account list; a pending challenge; the order record: orders about to be sent and accepted ones) | one record per login inside the encrypted database; sent to the helper with a request on that login and held there in memory only, returned as bytes (durably at checkpoints before an order leaves) | needed to talk to the bank; reveals bank relationships; the order record keeps a payment from being sent twice |
+| Payment integrity | payment orders in the database; requests to the helper | a wrong payee, amount or a payment sent twice costs money |
+| The user's other files | home directory | a compromised helper must not reach them |
+
+## 3. Attackers
+
+1. **A malicious or compromised bank server, or a network attacker** able
+   to get past TLS (e.g. a mis-issued certificate): sends crafted FinTS
+   responses, e-statements, TAN challenges (flicker codes, images) and
+   texts.
+2. **A crafted statement file** (CAMT, MT940/MT942) the user imports, e.g.
+   from a phishing mail.
+3. **A local attacker with file access but not running as the user**
+   (stolen laptop, backup, cloud sync of the home directory): sees the
+   database file, attachment blobs and `settings.xml`.
+4. **Another process of the same user** that is *sandboxed* (another
+   Flatpak app) or otherwise limited.
+5. **The supply chain**: a malicious or vulnerable Rust crate or C library
+   (aws-lc, glibc).
+6. **The user's own mistakes**: a wrong IBAN, a payee whose name doesn't
+   match, a payment retried after an unclear outcome.
+
+## 4. Components and trust boundaries
+
+```
+ ┌──────────────── user session (Flatpak sandbox when installed as Flatpak) ───────────────┐
+ │                                                                                          │
+ │  kontofux (GTK app)            frames over pipes             kontofux-bank-helper        │
+ │  ─ decrypted database   ◄══════ (B2: validated both ═══════► ─ kontofux-fints (Rust),   │
+ │  ─ data key                      ways, length-limited)          rustls + aws-lc (C/asm)  │
+ │  ─ dialogs (PIN, TAN,                                         ─ no files, state in RAM   │
+ │    VoP warning)          statement files (B1) ──────────────► ─ Landlock + seccomp       │
+ │      │  ▲                                                       sandbox                  │
+ │  B4  │  │                                                            │ B3: FinTS over    │
+ │      ▼  │                                                            │     TLS           │
+ │  database.kfxdb, blobs, settings.xml                                 ▼                   │
+ └──────────────────────────────────────────────────────────────────── bank server ─────────┘
+```
+
+- **B1 – files the user opens**: statement files (CAMT 052/053/054,
+  MT940/MT942). The app reads the file and sends its bytes to a helper
+  started offline (no network at all, no backend state, no prompts), which
+  parses it with the library's formats crate; the app never parses a
+  statement file itself.
+- **B2 – app ↔ helper**: each side treats the other as untrusted. The
+  helper is the more exposed one (it parses bank data and files and runs
+  TLS), so the app must survive a compromised helper with at most a failed
+  operation.
+- **B3 – helper ↔ bank**: TLS 1.2/1.3 by rustls (aws-lc) with the
+  platform's certificate verifier and the system's trusted certificates; no
+  proxy, no redirects; everything the bank sends is untrusted.
+- **B4 – disk**: the database and blobs are encrypted and authenticated;
+  `settings.xml` is plain and holds nothing secret.
+
+## 5. Threats and mitigations
+
+### Bank and network (attacker 1)
+
+| Threat | Mitigation |
+|---|---|
+| A bug in the FinTS parsing (Rust) or memory corruption in aws-lc (C/assembly) triggered by a crafted response | Parsed only in the helper process, one per operation, sandboxed (§6): it can read only system libraries, resolver configuration and trust stores, write nothing, connect only to the bank's server and DNS, start no programs, trace or signal no other process, and use no risky kernel interfaces. It only sees the state of the login in use. |
+| Crafted data crossing to the app (huge or malformed messages) | Frames: `u32` length ≤ 64 MiB, refused before reading; the payload buffer grows with the data actually received; only messages whose size is a byte string (backend state, a statement document) may exceed 8 MiB, anything else larger is refused before decoding, so a frame of tiny transactions can't decode into gigabytes (≤ about 250 MiB, tested); postcard decoding allocates only for lengths the payload can back, trailing bytes refused; every message validated (lengths, counts, ranges, shown text plain). Mutation-tested (§7). |
+| A taken-over helper asking the user for secrets | The protocol has no prompt for any secret but a login's PIN, and no free-text, question or choice prompt a helper could word itself: it can't ask for "your Kontofux password" in a dialog of Kontofux's. Every dialog (PIN, TAN, approval, payee check) has Kontofux's own heading and instructions; the backend's text only appears below them as its message. The app accepts prompts only during requests that may ask the user (never during a file import, a capabilities query, a bank lookup or other offline steps), one at a time, a payee warning only while an order is sent, and a PIN prompt (and the bank's verdict on a PIN) only for the login of the request's own connection; anything else ends the session. The PIN dialog names the connection from the app's own data. What the backend reports during an operation (lists it left part of, an answer that didn't reach the bank) are typed events the app words itself; only the bank's own text is shown as given. |
+| A taken-over helper persisting a backend state of its choosing | The app accepts a returned state only from a request it sent the state with (`Request::uses_backend_state`); one from a file import or a capabilities query ends the session as a protocol violation. |
+| A taken-over helper reaching the app's files | It can't read or write anything outside its read allow list (§6): not the database, the decrypted documents, the user's files or temporary directories. |
+| A taken-over helper sending data elsewhere | TCP only to the request's bank server port, 443 and DNS (Landlock ABI 4); requests that never talk to the bank (file import, capabilities, bank lookup, preparing an order, reading a login, choosing a TAN method) run in a helper without any socket. |
+| Crafted TAN challenge (flicker code, image) | Flicker codes parsed and re-encoded by Kontofux's own parser (checksums, lengths). Images are decoded in the helper, in its sandbox, by pure-Rust decoders (`png`, `zune-jpeg`; PNG and JPEG only, sniffed from the data; at most 2048 px per side and 1 Mpx, checked from the header before decoding, the decoders held to that size, a decoder panic counts as a rejection); the app gets raw RGBA pixels of the declared size and runs no image decoder on bank data. Mutation-tested. |
+| Bank text used for spoofing (markup, fake dialogs) | Bank text is always shown as plain text (`use_markup` off), never as markup or a link, and never as a dialog's heading or button: those are Kontofux's own. Names (a TAN medium, the account holder of a payee check, a message's subject) are single lines of ≤ 256 bytes, messages ≤ 8 KiB and 64 lines; neither may contain control characters or invisible formatting (bidirectional overrides, zero-width characters, line separators): the helper's operation makes text so, the app refuses anything else. |
+| Bank text in the journal | The bank's words (which can name accounts, payees or amounts) reach the user only: an error's log detail names the failure and the bank's return codes, never its text (`kontofux-banking-fints/src/errors.rs`); the bank dialogue is logged only as the library's redacted trace, and only when named (`bank_trace`). |
+| Forged or flooding log lines from the helper | Error details are single lines; forwarded records can't use the app's own targets (`kontofux::…`), have control and invisible formatting characters replaced, and are limited to 200 lines a second. |
+| Huge or numerous e-statements | ≤ 16 MiB each (one frame each), ≤ 256 MiB and ≤ 4096 per checkpoint, ≤ 1 GiB per request, ≤ 256 checkpoints per request, checked by the helper and again by the app while collecting them; blobs encrypted on arrival; what is left out is reported to the user. |
+| TLS downgrade or certificate problems | rustls (TLS 1.2 and 1.3 only) with the platform verifier and the system's trusted certificates, read from the system's PEM files; a trust-store override (`SSL_CERT_FILE`, `SSL_CERT_DIR`) makes the helper refuse to run, and the app never passes one. Kontofux never offers "accept anyway". Dev mode trusts only the local demo bank's certificate authority and only loopback servers. |
+
+### Statement files (attacker 2)
+
+| Threat | Mitigation |
+|---|---|
+| Parser crash, hang or memory exhaustion | Files ≤ 16 MiB. Parsed in a helper started offline (no network, no backend state, no prompts) with the library's formats crate (CAMT with `quick-xml`: no DTDs, no entity expansion; MT94x), mapped by the same code as synchronised statements; results validated like any other message. Mutation-tested (§7); the library fuzzes its readers too. |
+| Misleading imports (wrong account, duplicates) | Account matching by IBAN / bank code + account number; preview before import; duplicate detection. |
+
+### Disk (attacker 3)
+
+| Threat | Mitigation |
+|---|---|
+| Reading the database | Argon2id (64 MiB, t=3, p=4) wraps a random data key; XChaCha20-Poly1305 with the header as associated data. |
+| Getting a remembered PIN from the database file | Stored only inside the encrypted database (never in `settings.xml`, a keyring or a separate file), so it is exactly as safe as the database password: a weak password guessed offline reveals the PIN too. That is the risk the user accepts by turning "Remember PIN" on (off by default, per connection); the switch says so, and the user is responsible for a strong password. Changing the password creates a new data key, so remembered PINs stay protected by the new password, and the old password together with an old copy of the file opens nothing written afterwards. The backup file next to the database is replaced on a password change and when a PIN is forgotten. |
+| Tampering with the database or blobs | Authenticated encryption; blobs bound to their id; content hash checked on read. |
+| A crafted database header causing huge allocations | KDF parameters bounded (≤ 1 GiB, t ≤ 10, p ≤ 16) before use. |
+| Crafted `settings.xml` | Read only up to 64 KiB, parsed with `quick-xml`, values clamped; nothing secret in it. Mutation-tested. |
+| Crafted library state (inside the database) | Only ever sent to the helper of a request on its own login, which hands it to the library as bytes (the library validates and bounds it); ≤ 32 MiB per frame. |
+| Interrupted writes | Atomic replace (temp file, fsync, rename). |
+| Decrypted documents opened in a viewer | Copies in a private directory under `$XDG_RUNTIME_DIR` (tmpfs), which the bank helper can't read, each removed two minutes after it was written (time for the viewer to load it), and any left at quit and start; removal only from a verified private directory opened without following symlinks, unlinking relative to it. |
+
+### Other local processes (attacker 4)
+
+| Threat | Mitigation |
+|---|---|
+| Reading the helper's memory or files | Helper non-dumpable (no `ptrace`, no `/proc/<pid>/mem` by other processes of the user); it writes no files, so nothing of an operation is left on disk. |
+| Core dumps with secrets | `RLIMIT_CORE` = 0 in both processes (systemd-coredump honours it); the helper is also non-dumpable. |
+| A compromised helper attacking the app | The app validates everything (B2); Landlock forbids the helper from tracing the app (also with `kernel.yama.ptrace_scope` = 0) and, from Linux 6.12, from signalling it; seccomp refuses `ptrace` and `process_vm_*`. |
+| Inherited file descriptors | The helper closes every descriptor but its three channels first thing. |
+
+### Supply chain (attacker 5)
+
+| Threat | Mitigation |
+|---|---|
+| Vulnerable or malicious crates | Few, widely used dependencies; versions pinned in `Cargo.lock`, built with `--locked`; `cargo deny check` in CI (`deny.toml`; RustSec advisories weekly and before every release, the rest on every change): advisories (incl. unmaintained, yanked), licenses compatible with GPL-3.0-or-later, crates.io only (the kontofux-fints library is a path dependency, pinned to a commit in the Flatpak), no second TLS stack or crypto provider (OpenSSL, native-tls, ring banned), duplicates reported. Third-party GitHub Actions are pinned to commit ids. The library, rustls and aws-lc are linked into the helper only (`crates/kontofux-bank-helper/tests/dependencies.rs`). The Flatpak builds offline from the locked, checksummed crates. |
+| Vulnerable C code | aws-lc (compiled from the locked `aws-lc-sys` sources) runs in the sandboxed helper only; glibc's resolver and name service modules come with distribution / Flatpak runtime updates (GTK in the app is outside this model). |
+
+### User mistakes (attacker 6)
+
+| Threat | Mitigation |
+|---|---|
+| Wrong payee or IBAN | IBAN checksum, SEPA rules, bank check before sending, Verification of Payee: a mismatch is shown as a warning with the bank's message, sending anyway is an explicit, destructive choice without a default. |
+| A payment sent twice | Stored as "sending" and saved *before* it is sent; an outcome that isn't certain is "unknown" and never retried automatically; reconciled with booked transactions. |
+| A login blocked by a remembered PIN that is no longer right (changed at the bank) | A typed PIN is stored only after the bank accepted it (the backend reports the bank's verdict after the first answer that used it, or the operation succeeds). The backend asks for the PIN once per operation and never retries one the bank refused; the stored PIN is sent at most once per operation and only to a prompt that names exactly its connection's login (a repeated prompt is never answered automatically). If the bank rejects it (wrong PIN, access blocked, or the prompt coming again) it is deleted at once, the user is told and asked; it is never sent again. TANs are never stored. |
+| A remembered PIN going to the wrong connection | Matched by backend, backend reference and login (bank code, login name, customer id); a prompt for any other login, or one the backend can't attribute, is asked interactively. Removing a connection removes its PIN. |
+
+## 6. The helper's sandbox
+
+Applied in `kontofux-bank-helper` (`src/sandbox.rs`, whose module
+documentation lists what the helper legitimately needs once restricted) with
+`kontofux-sandbox`, before the first request is read and before any thread
+starts. The helper derives nothing itself: the app starts it with
+`--protocol`, either `--offline` (the request never talks to the bank) or
+the bank server's explicit port (`--connect-port`), in dev mode the demo
+bank's certificate (`--demo-bank`, read before the sandbox applies), an
+allow-listed environment (locale, time zone, `KONTOFUX_LOG`,
+`KONTOFUX_BANK_HELPER_SANDBOX`) and `/` as working directory, so no tokens,
+bus, agent or p11-kit addresses, paths, `SSLKEYLOGFILE` or `LD_*` switches
+reach it. Whether a request talks to the bank is decided in one place
+(`Request::contacts_bank` in `kontofux-banking`).
+
+| Measure | Effect | Without kernel support |
+|---|---|---|
+| Close inherited descriptors | only the three protocol/log channels | — (always) |
+| `setsid` | own session and process group: no controlling terminal | — (always) |
+| `PR_SET_NO_NEW_PRIVS` | exec can't gain privileges; required for the rest | — (always) |
+| `PR_SET_DUMPABLE` = 0 | no core dumps, no `ptrace`/`/proc/<pid>/mem` by other processes of the user | — (always) |
+| `RLIMIT_CORE` 0, `RLIMIT_NOFILE` 1024, `RLIMIT_FSIZE` 256 MiB, `RLIMIT_DATA` 4 GiB | no core files; a runaway helper can't exhaust the system | — (always) |
+| Refusing a trust-store override | the helper doesn't run with `SSL_CERT_FILE` or `SSL_CERT_DIR` set: only the system's certificates are trusted | — (always) |
+| Landlock (ABI ≥ 2, Linux 5.19) | reads: only an allow list, where it exists: `/usr`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/app` (the Flatpak), `/etc/ld.so.cache`, the resolver files (`/etc/resolv.conf`, `hosts`, `nsswitch.conf`, `gai.conf`, `host.conf`, `services`, `/run/systemd/resolve`) and the trust stores (`/etc/ssl/certs`, `/etc/ssl/cert.pem`, `/etc/ssl/ca-bundle.pem`, `/etc/pki/tls/certs`, `/etc/pki/tls/cacert.pem`, `/etc/pki/ca-trust/extracted`, `/etc/ca-certificates`: what the platform verifier probes, never the private keys beside them; `/usr/share/ca-certificates` and `/usr/share/pki` are inside `/usr`), plus `/dev/urandom`; writes: nothing but `/dev/null`; nothing executable; no tracing of processes outside; ABI 4: TCP connects only to 443, 53 and the bank server URL's explicit port (in dev mode only the demo bank's port; offline none), no TCP bind; ABI 6: no signals to, no abstract sockets of outside processes | reported; see below |
+| seccomp filter (x86_64, aarch64) | `EPERM` for `execve`/`execveat`, `fork`/`vfork`, `clone` without `CLONE_THREAD` (`clone3`: `ENOSYS`), `ptrace`, `process_vm_*`, `process_madvise`, `kcmp`, `pidfd_getfd`, `pidfd_send_signal`, `tkill`, signals and `prlimit64` to other processes, `bpf`, `perf_event_open`, `userfaultfd`, `io_uring_*`, keyrings, `memfd_secret`, SysV IPC and POSIX message queues, `personality` changes, module and kexec calls, namespaces and mounts, `fanotify_init`, handle-based opens, path-based `truncate`/`chmod`/`chown`/xattr/timestamps, `listen`/`accept`, `ioctl` `TIOCSTI`/`TIOCLINUX`, descriptor owners that receive signals (`fcntl` `F_SETOWN`/`F_SETOWN_EX`, `ioctl` `FIOSETOWN`/`SIOCSPGRP`), clock and system administration; `socket()`: offline no socket at all, otherwise only `AF_INET`/`AF_INET6`/route netlink (`EAFNOSUPPORT` otherwise), `AF_UNIX` only where name resolution needs it (below); `socketpair()` only for stream and seqpacket sockets (a datagram one could send to any datagram socket); foreign-ABI (32-bit, x32) calls refused | reported; see below |
+
+Why reading is an allow list: the helper runs Rust code, aws-lc and glibc's
+resolver, whose file accesses are few and known (libraries for the name
+service modules glibc loads on demand, the resolver configuration, the PEM
+trust store the platform verifier reads); everything else, including the
+user's files, `/proc`, `/sys`, `/home`, temporary directories and devices,
+stays out of reach. The helper's tests apply the real policy and check that
+`localhost` resolves, the trust store loads wherever the unrestricted
+process could load it, nothing outside the list can be read and nothing
+written, and offline no socket can be created. Why seccomp is mostly a deny
+list: the exact system calls of glibc and aws-lc vary between versions.
+
+**Unix sockets.** Neither Landlock (up to ABI 6) nor seccomp can tell one
+socket path from another, and a pathname Unix socket reaches the session
+bus (and through it the systemd user manager or the Flatpak portal's
+`Spawn`), key agents and display servers. So the helper refuses `AF_UNIX`
+unless host names on this system resolve only through a socket (an
+`nsswitch.conf` `hosts:` line without a reachable `dns` entry), which it
+checks before restricting itself; offline it never allows sockets. Name
+service modules treat the refused socket as a daemon that isn't running:
+nscd and nss-resolve (`resolve [!UNAVAIL=return] dns`) fall back to
+glibc's DNS client. The helper never needs a socket for the user account
+(it looks none up) or for certificates (it reads PEM files, not a p11-kit
+server).
+
+**What the app is told.** The helper reports what applied in its `Ready`
+message (`SandboxReport`: Landlock ABI with network and scoping, seccomp
+with the reasons for Unix sockets, or "turned off"). The app logs it,
+shows it in About Kontofux → Troubleshooting, and acts on it:
+
+- Landlock and seccomp enforced: nothing to tell.
+- One of them missing (e.g. Landlock on Ubuntu 22.04's 5.15 kernel, or a
+  container that blocks it), or the sandbox turned off: the operation runs
+  and a toast says once per run that online banking runs with reduced
+  protection.
+- Neither (no Landlock and no seccomp, not turned off on purpose): the
+  operation fails before any request is sent, with a message saying that
+  this system can't isolate the bank helper. This is a deliberate fail-closed
+  choice: a helper that parses bank data and files in C without any
+  isolation would have the user's files and the network; such systems are
+  rare (seccomp has been in every distribution kernel for a decade), and
+  `KONTOFUX_BANK_HELPER_SANDBOX=off` remains as an explicit, visible opt-out.
+
+**Flatpak.** Inside the Flatpak sandbox the helper's sandbox applies in
+addition (Landlock and seccomp filters stack). If Flatpak's own filter
+refuses the Landlock or seccomp calls, the helper reports it and runs with
+the Flatpak sandbox only. In the Flatpak the trust store is the runtime's
+PEM bundle, not the host's p11-kit server, so the helper needs no Unix
+socket there (certificates an administrator added only to the host's store
+aren't trusted inside the Flatpak). The Flatpak gets no filesystem permission (only
+network, display and GPU access): files to import and statements to save
+come through the file chooser / document portal, one file at a time, and
+statements are handed to the PDF viewer through the OpenURI portal.
+
+**Troubleshooting.** `KONTOFUX_BANK_HELPER_SANDBOX=off` in the app's
+environment skips Landlock and seccomp (logged as a warning, reported to
+the app, which says so once per run) for systems where the helper needs
+something the sandbox denies (e.g. libraries or trusted certificates outside
+the allow list). The process hardening above it always applies.
+
+**The app.** The GTK app only disables core dumps. It stays dumpable: a
+non-dumpable process's `/proc/<pid>` entries belong to root, and the desktop
+portals identify Flatpak apps through `/proc/<pid>/root` (file chooser,
+opening documents). It is not Landlocked: it needs the user's files for
+imports and exports through the file chooser.
+
+## 7. Testing the parsers
+
+`cargo fuzz` (libFuzzer) can't be built in the offline development setup,
+so every parser of untrusted input has mutation tests in the normal test
+suite (`robustness` modules/tests; harness `crates/kontofux-fuzz`): a seeded
+byte mutator (bit flips, boundary values, varints claiming huge lengths,
+insertions, deletions, repeated chunks, dictionary tokens, splicing) and,
+for XML, a generator that changes values inside valid documents. A target
+fails on a panic, on one input taking more than 2 s, or on a single
+allocation above its limit (measured by a tracking global allocator).
+
+| Target | Test |
+|---|---|
+| Synchronised batches merged into a database | `kontofux-core` `robustness::sync_batches_*` |
+| `settings.xml` | `kontofux-core` `robustness::settings_*`, `oversized_settings_*` |
+| Sealed databases, attachment blobs | `kontofux-core` `robustness::sealed_databases_*`, `attachment_blobs_*` |
+| Frames and messages, both directions; client session | `kontofux-banking` `tests/robustness.rs` |
+| Imported statements applied to a database | `kontofux-banking-app` `tests/robustness.rs` |
+| Handshake, forwarded log lines, flicker codes, TAN image headers and decoding, whole service sessions | `kontofux-banking` `tests/robustness.rs` |
+| Statement files (CAMT, MT94x) through the library's readers and the adapter's mapping; listed order documents | `kontofux-banking-fints` `tests/robustness.rs` |
+
+They run in about a second each. `KONTOFUX_FUZZ_ITERATIONS` and
+`KONTOFUX_FUZZ_SEED` allow longer and different runs (docs/development.md, "Checks").
+Findings fixed in milestone 8: frame readers allocated the announced
+length before any data arrived (now they grow with the data);
+`settings.xml` was read whole whatever its size (now ≤ 64 KiB).
+
+The library fuzzes its own parsers (FinTS messages, the formats crate) in
+its repository; aws-lc is contained by the sandbox.
+
+## 8. Secrets in memory
+
+Wiped when no longer needed (`zeroize`):
+
+- PIN, password, TAN: read from the GTK entry's own buffer straight into
+  wiped memory (`secure_text.rs`, no `GString` copy, also not while
+  validating as the user types); the entry is emptied (GTK wipes its old
+  buffer; `GtkPasswordEntry` keeps its text in non-pageable memory). The
+  same for the current and new password of a password change, which the
+  key derivation worker drops right after wrapping the new data key.
+- Frames: encoded into one exactly sized buffer (no reallocation copies),
+  received into growing buffers whose old parts are wiped, wiped after
+  writing or decoding. Decoded secrets live in `Secret`.
+- The data key, the key-encryption key (boxed, so moves leave no copies;
+  the AEAD crate's `zeroize` feature wipes the cipher's key copy), the
+  attachment keys and Argon2's working memory.
+- The encoded database before encryption (exactly sized) and the decrypted
+  plaintext before decoding; decrypted attachments.
+- PINs held for one operation in the helper (`Secret`, and the library's own
+  wiped credentials).
+- A remembered PIN (`LoginSecret`): every copy (the connection in the
+  database model, the setup assistant's, the answer sent to the helper)
+  lives in wiped memory; `Debug` prints `<redacted>`; it is never logged
+  and never shown again in the UI (the switch only says whether one is
+  stored). Decoded into an exactly sized buffer.
+
+Not wiped, by design or out of reach (residual):
+
+- The decoded database model (accounts, transactions) in the app while it
+  is unlocked: ordinary data structures, as in any app showing this data.
+  A remembered PIN is part of it while the database is unlocked (wiped
+  when dropped, but present in memory for as long as the app runs
+  unlocked).
+- Copies inside GTK and accessibility (input methods, AT-SPI), and TLS
+  buffers with the PIN inside rustls: the helper exits after each
+  operation, which returns its memory to the kernel.
+- Swap: memory isn't locked (`mlock`); use encrypted swap.
+- A secret that fails to decode half-way (a malformed frame) is dropped by
+  the decoder without wiping.
+- The library state (`BackendState`, the login's record: bank parameters,
+  system id, account lists, order intents; no PIN, TAN or key) in the app,
+  in the decrypted database model like the rest of it, and in the helper
+  while it encodes it for the protocol: the record is not a credential.
+
+## 9. Residual risks
+
+- The helper's parsers of bank data and aws-lc are the largest attack
+  surface; the sandbox limits but doesn't remove it (a compromised helper
+  can still reach the bank's server port and DNS, read the files of its
+  allow list, lie about the operation it runs — e.g. report a payment as
+  rejected that was sent — and see the PIN and TANs of that operation).
+- Without Landlock (Linux < 5.19, or disabled) or seccomp the helper runs
+  with reduced protection (the user is told); on such systems with
+  `kernel.yama.ptrace_scope` = 0 and without Landlock a compromised helper
+  could trace the app (the app is dumpable, see §6). With neither, online
+  banking refuses to run.
+- Where the system resolves host names only through a socket (see §6), a
+  compromised helper of a request that talks to the bank can still connect
+  to any pathname Unix socket it can name: the session bus
+  (natively the systemd user manager, in the Flatpak the filtering proxy
+  with the `Spawn` portal), key agents, the display server. Closing that
+  needs a mount namespace (bubblewrap natively, `flatpak-spawn --sandbox`
+  in the Flatpak) or a future Landlock right for Unix socket paths.
+- Landlock below ABI 4 (Linux < 6.7) leaves TCP unrestricted; below ABI 6
+  (Linux < 6.12) signals and abstract sockets are only restricted by the
+  seccomp filter (signals) or not at all (abstract sockets, where Unix
+  sockets are allowed). UDP is never restricted by Landlock.
+- The read allow list contains all of `/usr` (and `/app` in the Flatpak):
+  world-readable system files there stay readable. The resolver files may
+  be replaced on the host while a helper runs (Landlock rules hold the
+  files as they were when the helper started); such a lookup then fails for
+  that one operation.
+- A peer can make the other side buffer one frame of up to 64 MiB (the
+  frame limit), but only by actually sending that much, and decode a
+  message of up to 8 MiB into about 30 times that in the worst case
+  (minimal transactions): claimed lengths
+  inside a message never allocate more than the payload can back
+  (tested with huge varint lengths at every position of every message).
+- Bank-dependent paths (real FinTS dialogs, VoP, decoupled TAN) are tested
+  against fakes only.
+- Payment outcomes reported by the backend are trusted; "unknown" (the
+  library's "in doubt", kept in its order record until settled) covers every
+  uncertain case, but a compromised helper could misreport.
+- A remembered PIN (user's choice): anyone who learns the database
+  password, or reads the unlocked app's memory, gets the PIN too and can
+  sign in to online banking with it (payments still need a TAN). Whether
+  the helper reports a PIN as accepted or rejected is trusted (it judges by
+  the bank's result codes); a compromised helper could make the app delete
+  a stored PIN (harmless) or keep one the bank rejected (it is still sent
+  at most once per operation).
+
+## 10. What users should know
+
+- Choose a strong database password: the database file is only as safe as
+  the password if someone copies it.
+- Kontofux asks for the online banking PIN once per operation, unless
+  you turn on "Remember PIN" for a connection (in the PIN dialog or the
+  connection's details). A remembered PIN is kept in the encrypted
+  database and is only as safe as your database password: use a strong
+  one. Turning the switch off deletes the PIN. If your bank rejects a
+  remembered PIN, Kontofux deletes it and asks you again; it never retries
+  it on its own. TANs are never stored.
+- Check the payee and amount on the TAN device or in the banking app
+  before confirming; that confirmation is what the bank executes.
+- A payee-verification warning means the bank thinks the name doesn't
+  match the account; "Send Anyway" moves the risk to you.
+- A payment with an unknown outcome is never sent again automatically:
+  check the account (or the next synchronisation) before sending it anew.
+- Keep the system (or the Flatpak runtime) and Kontofux updated: the
+  trusted certificates, glibc and the kernel (Landlock, seccomp) are part
+  of the protection.

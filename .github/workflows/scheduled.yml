@@ -1,0 +1,86 @@
+# Weekly checks of main that need no change to fail: new RustSec advisories,
+# and the mutation tests with a new seed and more inputs (the regular runs
+# replay the same inputs every time). They never block a pull request.
+name: Scheduled checks
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scheduled
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same as in ci.yml.
+  RUST_TOOLCHAIN: "1.95.0"
+
+jobs:
+  advisories:
+    name: RustSec advisories (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out kontofux-fints
+        run: build-aux/fetch-kontofux-fints.sh
+
+      - name: Install Rust and cargo-deny
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          build-aux/ci/install-cargo-deny.sh "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Check
+        run: cargo deny check advisories
+
+  # The `robustness` tests (harness in crates/kontofux-fuzz) with the week's
+  # seed and 30,000 inputs per campaign. A failure prints the
+  # KONTOFUX_FUZZ_SEED that reproduces it locally.
+  mutation:
+    name: Mutation tests (new seed)
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    # A few minutes of mutation tests plus the build; a hang (an input that
+    # makes a target loop) must not hold a runner for hours.
+    timeout-minutes: 60
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config python3 \
+            meson ninja-build gettext desktop-file-utils appstream \
+            libglib2.0-dev libglib2.0-bin libgtk-4-dev libadwaita-1-dev
+
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain "$RUST_TOOLCHAIN"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out kontofux-fints
+        run: build-aux/fetch-kontofux-fints.sh
+
+      - name: Test with the week's seed
+        run: |
+          KONTOFUX_FUZZ_SEED="$(date -u +%Y%m%d)"
+          export KONTOFUX_FUZZ_SEED
+          echo "KONTOFUX_FUZZ_SEED=$KONTOFUX_FUZZ_SEED"
+          cargo test --workspace --locked
+        env:
+          KONTOFUX_FUZZ_ITERATIONS: "30000"
+          KONTOFUX_TEST_REQUIRE_SANDBOX: "1"

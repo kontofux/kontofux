@@ -1,0 +1,564 @@
+/* demo_data.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// Seed content for a database created in dev mode, so there are example
+// accounts and a realistic history to explore (reports need months of it).
+// Used only by `Database::seeded`; plain starter data, not a demo/fixture
+// layer the UI reads directly. The default categories are in
+// `reports::builtin`.
+
+use crate::reports::BuiltinCategory;
+use crate::BookingStatus;
+use crate::{Account, AccountGroup, AccountType, Category, Currency, Database, Date, Money, Transaction};
+
+/// The fake-but-plausible bank behind every seeded account, so IBAN/BIC
+/// fields have something to show without pointing at a real institution.
+const DEMO_BIC: &str = "DEMODEFFXXX";
+
+/// An amount in euro cents, e.g. `eur(320_000)` for 3,200.00 €.
+fn eur(minor: i64) -> Money {
+    Money::from_minor(minor, Currency::EUR)
+}
+
+pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
+    vec![
+        AccountGroup {
+            id: 1,
+            name: "Checking Accounts".to_string(),
+            accounts: vec![
+                // A pending card hold makes available_balance dip below the
+                // booked balance, demonstrating the two aren't always equal.
+                Account {
+                    owner: Some(HOLDER.to_string()),
+                    ..account(
+                        1,
+                        "Main Account",
+                        AccountType::Checking,
+                        eur(234_567),
+                        Some(eur(220_000)),
+                        "DE00100000000012340001",
+                    )
+                },
+                account(
+                    2,
+                    "Joint Account",
+                    AccountType::Checking,
+                    eur(123_000),
+                    Some(eur(123_000)),
+                    "DE00100000000012340002",
+                ),
+            ],
+        },
+        AccountGroup {
+            id: 2,
+            name: "Savings".to_string(),
+            accounts: vec![
+                // Banks don't typically report a separate available balance
+                // for savings accounts, so it's left unknown rather than
+                // guessed at.
+                account(3, "Emergency Fund", AccountType::Savings, eur(800_000), None, "DE00100000000012340003"),
+                account(4, "Holiday Savings", AccountType::Savings, eur(120_000), None, "DE00100000000012340004"),
+            ],
+        },
+        AccountGroup {
+            id: 3,
+            name: "Credit Cards".to_string(),
+            accounts: vec![Account {
+                id: 5,
+                name: "Visa".to_string(),
+                account_type: AccountType::CreditCard,
+                balance: eur(-43_210),
+                // Available credit needs a credit-limit field this app
+                // doesn't model yet, so this is left unknown rather than
+                // conflated with the checking-account meaning of "available".
+                available_balance: None,
+                owner: None,
+                iban: None,
+                bic: None,
+                // Credit cards are identified by card number, not IBAN.
+                account_number: Some("•••• •••• •••• 4321".to_string()),
+                bank_code: None,
+                comment: None,
+                balance_date: None,
+            }],
+        },
+    ]
+}
+
+/// A seeded checking/savings account with a fake IBAN at [`DEMO_BIC`] and no
+/// other identifying details yet (as if the user typed name/balance in by
+/// hand and hasn't imported a statement for it) — and no bank connection,
+/// since a manually entered account has no live FinTS/HBCI login behind it.
+fn account(
+    id: u64,
+    name: &str,
+    account_type: AccountType,
+    balance: Money,
+    available_balance: Option<Money>,
+    iban: &str,
+) -> Account {
+    Account {
+        id,
+        name: name.to_string(),
+        account_type,
+        balance,
+        available_balance,
+        owner: None,
+        iban: Some(iban.to_string()),
+        bic: Some(DEMO_BIC.to_string()),
+        account_number: None,
+        bank_code: None,
+        comment: None,
+        balance_date: None,
+    }
+}
+
+/// The demo accounts' IBANs, for transfers between them.
+const MAIN_IBAN: &str = "DE00100000000012340001";
+const EMERGENCY_FUND_IBAN: &str = "DE00100000000012340003";
+const MAIN_ACCOUNT: u64 = 1;
+const JOINT_ACCOUNT: u64 = 2;
+const EMERGENCY_FUND: u64 = 3;
+const VISA: u64 = 5;
+/// The holder of the main account.
+const HOLDER: &str = "Alex Example";
+/// A depot outside Kontofux (an "other account" of the user's), with a
+/// valid IBAN at a made-up bank code.
+pub(crate) const DEPOT_IBAN: &str = "DE37123456780000004200";
+/// The holder's account at another bank, unknown to Kontofux: payments
+/// from it are suggested as transfers.
+const ELSEWHERE_IBAN: &str = "DE10123456780000004201";
+
+/// How many months of history the demo has.
+const DEMO_MONTHS: u32 = 14;
+
+/// About 14 months of everyday banking up to `today`: salary on the last
+/// banking day (with a raise and a Christmas bonus), rent, utilities,
+/// subscriptions, weekly groceries, card spending settled monthly from the
+/// main account, savings transfers between the user's own accounts, a few
+/// transactions the user categorised by hand, a few no rule knows and a
+/// pending card payment. Categories come from the built-in rules unless
+/// noted (`categories` resolves the keys of the hand-picked ones).
+pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Transaction> {
+    let mut demo = Demo { transactions: Vec::new(), today };
+    let category = |key: BuiltinCategory| categories.iter().find(|c| c.builtin == Some(key)).map(|c| c.id);
+    let first_month = month_index(today) - i64::from(DEMO_MONTHS - 1);
+    let mut card_spending_last_month = 0;
+    for index in first_month..=month_index(today) {
+        let (year, month) = (index.div_euclid(12) as i32, index.rem_euclid(12) as u32 + 1);
+        let day = |day: u32| Date::new(year, month, day.min(days_in(year, month))).expect("clamped to the month");
+        let seed = |salt: u64| (index as u64).wrapping_mul(1_000_003).wrapping_add(salt);
+        let raised = index - first_month >= 7;
+
+        // Income.
+        let pay_day = last_business_day(year, month);
+        demo.push(Transaction {
+            counterparty_iban: Some("DE97500105170000000001".to_string()),
+            transaction_code: Some("153".to_string()),
+            purpose_code: Some("SALA".to_string()),
+            booking_text: Some("Lohn, Gehalt, Rente".to_string()),
+            ..tx(
+                MAIN_ACCOUNT,
+                "ACME Software GmbH",
+                &format!("LOHN/GEHALT {month:02}/{year}"),
+                eur(if raised { 338_250 } else { 328_417 }),
+                pay_day,
+            )
+        });
+        if month == 11 {
+            demo.push(Transaction {
+                counterparty_iban: Some("DE97500105170000000001".to_string()),
+                transaction_code: Some("153".to_string()),
+                ..tx(MAIN_ACCOUNT, "ACME Software GmbH", "Weihnachtsgeld", eur(150_000), pay_day)
+            });
+        }
+        demo.push(Transaction {
+            counterparty_iban: Some("DE16500105170000000004".to_string()),
+            ..tx(JOINT_ACCOUNT, "Alex Partner", "Haushaltskasse", eur(40_000), day(1))
+        });
+        demo.push(tx(EMERGENCY_FUND, "Demo Bank", "Zinsen", eur(380 + jitter(seed(1), 0, 60)), day(31)));
+
+        // Housing and fixed costs.
+        demo.push(Transaction {
+            counterparty_iban: Some("DE70500105170000000002".to_string()),
+            booking_text: Some("Dauerauftrag".to_string()),
+            ..tx(MAIN_ACCOUNT, "Hausverwaltung Schmidt", "Miete Musterstr. 12, Whg. 4", eur(-95_000), day(3))
+        });
+        demo.push(direct_debit(
+            tx(MAIN_ACCOUNT, "Stadtwerke Musterstadt", "Abschlag Strom und Gas", eur(-7_800), day(15)),
+            "DE09ZZZ00000000001",
+            "STW-4711-0815",
+        ));
+        demo.push(direct_debit(
+            tx(MAIN_ACCOUNT, "Telekom Deutschland GmbH", "Festnetz und Internet", eur(-3_995), day(10)),
+            "DE79ZZZ00000000002",
+            "TK-1234567",
+        ));
+        demo.push(direct_debit(
+            // A price rise five months ago ("was 10,99 €").
+            tx(
+                MAIN_ACCOUNT,
+                "Spotify AB",
+                "Spotify Premium",
+                eur(if index - first_month >= 9 { -1_199 } else { -1_099 }),
+                day(4),
+            ),
+            "DE52ZZZ00000000003",
+            "SPOT-77CE",
+        ));
+        demo.push(direct_debit(
+            tx(MAIN_ACCOUNT, "FitX Deutschland GmbH", "Mitgliedsbeitrag", eur(-2_499), day(1)),
+            "DE95ZZZ00000000005",
+            "FITX-1182",
+        ));
+        if month % 3 == 1 {
+            demo.push(direct_debit(
+                tx(MAIN_ACCOUNT, "HUK-COBURG", "Kfz-Versicherung", eur(-18_750), day(1)),
+                "DE25ZZZ00000000004",
+                "HUK-KFZ-4471",
+            ));
+            demo.push(tx(
+                MAIN_ACCOUNT,
+                "ARD ZDF Deutschlandradio Beitragsservice",
+                "Rundfunkbeitrag",
+                eur(-5_508),
+                day(15),
+            ));
+        }
+
+        // Savings: between the user's own accounts.
+        demo.push(Transaction {
+            counterparty_iban: Some(EMERGENCY_FUND_IBAN.to_string()),
+            ..tx(MAIN_ACCOUNT, "Emergency Fund", "Sparen", eur(-20_000), day(2))
+        });
+        demo.push(Transaction {
+            counterparty_iban: Some(MAIN_IBAN.to_string()),
+            ..tx(EMERGENCY_FUND, "Main Account", "Sparen", eur(20_000), day(2))
+        });
+
+        // Household money to the joint account (neither side names the
+        // other: pair matching finds it), a savings plan to the depot
+        // outside Kontofux, and now and then money back from the
+        // holder's account elsewhere (a suggested transfer).
+        demo.push(tx(MAIN_ACCOUNT, "Joint Account", "Haushaltsgeld", eur(-30_000), day(1)));
+        demo.push(tx(JOINT_ACCOUNT, HOLDER, "Haushaltsgeld", eur(30_000), day(2)));
+        demo.push(Transaction {
+            counterparty_iban: Some(DEPOT_IBAN.to_string()),
+            ..tx(MAIN_ACCOUNT, "Broker Depot", "Sparplan ETF", eur(-15_000), day(4))
+        });
+        if month % 4 == 0 {
+            demo.push(Transaction {
+                counterparty_iban: Some(ELSEWHERE_IBAN.to_string()),
+                ..tx(MAIN_ACCOUNT, HOLDER, "Rueckzahlung", eur(25_000), day(18))
+            });
+        }
+
+        // Everyday spending.
+        for (week, store) in ["REWE Markt GmbH", "EDEKA Center", "ALDI SUED", "LIDL Dienstleistung"].iter().enumerate()
+        {
+            let week = week as u32;
+            demo.push(Transaction {
+                booking_text: Some("Kartenzahlung".to_string()),
+                ..tx(
+                    MAIN_ACCOUNT,
+                    store,
+                    "Kartenzahlung girocard",
+                    eur(-jitter(seed(10 + u64::from(week)), 3_500, 9_500)),
+                    day(5 + 7 * week),
+                )
+            });
+        }
+        demo.push(Transaction {
+            booking_text: Some("Kartenzahlung".to_string()),
+            ..tx(
+                MAIN_ACCOUNT,
+                "dm-drogerie markt",
+                "Kartenzahlung girocard",
+                eur(-jitter(seed(20), 900, 3_200)),
+                day(12),
+            )
+        });
+        demo.push(tx(JOINT_ACCOUNT, "Wochenmarkt", "Obst und Gemuese", eur(-jitter(seed(21), 1_500, 3_000)), day(18)));
+        demo.push(Transaction {
+            transaction_code: Some("083".to_string()),
+            booking_text: Some("Bargeldauszahlung".to_string()),
+            ..tx(MAIN_ACCOUNT, "Geldautomat Hauptstr.", "GA 1234 Musterstadt", eur(-10_000), day(9))
+        });
+
+        let mut card_spending = 0;
+        let mut card = |demo: &mut Demo, counterparty: &str, purpose: &str, minor: i64, date: Date| {
+            if demo.push(tx(VISA, counterparty, purpose, eur(-minor), date)) {
+                card_spending += minor;
+            }
+        };
+        card(&mut demo, "NETFLIX.COM", "Netflix Monthly", 1_399, day(8));
+        card(&mut demo, "ARAL Station 1234", "Tanken", jitter(seed(30), 5_500, 7_800), day(6));
+        card(&mut demo, "ARAL Station 1234", "Tanken", jitter(seed(31), 5_500, 7_800), day(20));
+        card(&mut demo, "Restaurant Da Mario", "Abendessen", jitter(seed(32), 3_500, 8_500), day(14));
+        card(&mut demo, "Lieferando.de", "Bestellung", jitter(seed(33), 1_800, 3_600), day(25));
+        if month % 2 == 0 {
+            card(&mut demo, "AMAZON EU S.A R.L.", "AMZN Mktp DE", jitter(seed(34), 1_900, 8_900), day(17));
+        }
+        if month == 7 {
+            card(&mut demo, "Booking.com", "Hotel Ostsee", 42_000, day(11));
+            card(&mut demo, "Lufthansa", "Flug MUC-HAM", 31_000, day(11));
+        }
+
+        // The card bill of last month, from the main account; the card
+        // account sees it as a transfer from the main account.
+        if card_spending_last_month > 0 {
+            demo.push(tx(
+                MAIN_ACCOUNT,
+                "Demo Bank Kreditkarten",
+                "Kreditkartenabrechnung",
+                eur(-card_spending_last_month),
+                day(22),
+            ));
+            demo.push(Transaction {
+                counterparty_iban: Some(MAIN_IBAN.to_string()),
+                ..tx(VISA, "Main Account", "Ausgleich Kreditkarte", eur(card_spending_last_month), day(22))
+            });
+        }
+        card_spending_last_month = card_spending;
+
+        // What no rule knows: one the user categorised by hand, one left
+        // without a category.
+        demo.push(Transaction {
+            category_id: category(BuiltinCategory::EatingOut),
+            comment: Some("Dinner split".to_string()),
+            ..tx(JOINT_ACCOUNT, "Petra Müller", "Essen Freitag", eur(2_250), day(16))
+        });
+        if month % 3 == 0 {
+            demo.push(tx(
+                MAIN_ACCOUNT,
+                "Buchhandlung am Markt",
+                "Buecher",
+                eur(-jitter(seed(40), 1_500, 4_500)),
+                day(19),
+            ));
+        }
+    }
+
+    // A card payment the bank hasn't booked yet.
+    demo.push(Transaction { status: BookingStatus::Pending, ..tx(VISA, "SHELL 4711", "Tanken", eur(-5_410), today) });
+
+    let mut transactions = demo.transactions;
+    transactions.sort_by_key(|tx| tx.booking_date);
+    for (id, tx) in (1..).zip(&mut transactions) {
+        tx.id = id;
+        // Older entries are marked as reviewed.
+        tx.checkmark = tx.status.is_booked() && tx.booking_date.days_until(today) > 30;
+    }
+    transactions
+}
+
+/// Collects the demo transactions, leaving out any after `today`.
+struct Demo {
+    transactions: Vec<Transaction>,
+    today: Date,
+}
+
+impl Demo {
+    /// Adds `tx` unless it lies after today; whether it was added.
+    fn push(&mut self, tx: Transaction) -> bool {
+        let keep = tx.booking_date <= self.today;
+        if keep {
+            self.transactions.push(tx);
+        }
+        keep
+    }
+}
+
+/// A transaction with just the fields every transaction has; see
+/// `Transaction::default` for what the many optional bank/SEPA fields fall
+/// back to. Ids are numbered once all are made.
+/// Two budgets from the start of the demo history: groceries (now and
+/// then over) and eating out with rollover.
+pub(crate) fn seed_budgets(database: &mut Database) {
+    let Some(from) = database.transactions.iter().map(|tx| tx.booking_date).min() else { return };
+    let key = |database: &Database, key| database.categories().iter().find(|c| c.builtin == Some(key)).map(|c| c.id);
+    for (category, minor, rollover) in
+        [(BuiltinCategory::Groceries, 30_000, false), (BuiltinCategory::EatingOut, 10_000, true)]
+    {
+        if let Some(id) = key(database, category) {
+            // Valid by construction: spending categories, positive amounts.
+            let _ = database.set_budget(id, eur(minor), from, rollover);
+        }
+    }
+}
+
+fn tx(account_id: u64, counterparty: &str, purpose: &str, amount: Money, date: Date) -> Transaction {
+    Transaction {
+        account_id,
+        counterparty: counterparty.to_string(),
+        purpose: purpose.to_string(),
+        amount,
+        booking_date: date,
+        ..Transaction::default()
+    }
+}
+
+fn direct_debit(tx: Transaction, creditor_id: &str, mandate: &str) -> Transaction {
+    Transaction {
+        booking_text: Some("Lastschrift".to_string()),
+        creditor_id: Some(creditor_id.to_string()),
+        mandate_reference: Some(mandate.to_string()),
+        ..tx
+    }
+}
+
+/// Months since year 0 (`year * 12 + month - 1`).
+fn month_index(date: Date) -> i64 {
+    i64::from(date.year()) * 12 + i64::from(date.month()) - 1
+}
+
+fn days_in(year: i32, month: u32) -> u32 {
+    Date::new(year, month, 1).map_or(28, Date::days_in_month)
+}
+
+/// The month's last SEPA business day.
+fn last_business_day(year: i32, month: u32) -> Date {
+    let mut date = Date::new(year, month, days_in(year, month)).expect("a real day");
+    while !date.is_sepa_business_day() {
+        date = date.add_days(-1);
+    }
+    date
+}
+
+/// A deterministic amount in `min..=max` for `seed`, so the demo varies
+/// from month to month but is the same on every run.
+fn jitter(seed: u64, min: i64, max: i64) -> i64 {
+    let mixed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407) >> 33;
+    min + (mixed % (max - min + 1) as u64) as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reports::{default_categories, AssignmentSource, Categoriser};
+    use crate::test_util::DEMO_DAY;
+    use crate::Database;
+
+    #[test]
+    fn every_seed_transaction_references_a_real_seeded_account() {
+        let account_ids: Vec<u64> = seed_account_groups().iter().flat_map(|g| &g.accounts).map(|a| a.id).collect();
+
+        for transaction in seed_transactions(&default_categories(), DEMO_DAY) {
+            assert!(account_ids.contains(&transaction.account_id), "{transaction:?}");
+        }
+    }
+
+    #[test]
+    fn seed_transactions_have_unique_ids_and_end_today() {
+        let transactions = seed_transactions(&default_categories(), DEMO_DAY);
+        let mut ids: Vec<u64> = transactions.iter().map(|tx| tx.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), transactions.len());
+
+        let first = transactions.iter().map(|tx| tx.booking_date).min().unwrap();
+        let last = transactions.iter().map(|tx| tx.booking_date).max().unwrap();
+        assert_eq!(last, DEMO_DAY);
+        assert_eq!(first, Date::new(2025, 4, 1).unwrap(), "14 months");
+    }
+
+    #[test]
+    fn the_demo_shows_every_kind_of_categorisation() {
+        let database = Database::seeded(DEMO_DAY);
+        let categoriser = Categoriser::new(&database);
+        let sources: Vec<AssignmentSource> =
+            database.transactions.iter().map(|tx| categoriser.categorise(tx).source).collect();
+
+        assert!(sources.iter().any(|source| matches!(source, AssignmentSource::Manual { .. })));
+        assert!(sources.contains(&AssignmentSource::OwnTransfer));
+        assert!(database.transactions.iter().any(|tx| categoriser.categorise(tx).transfer.map(|t| t.counterpart)
+            == Some(crate::reports::TransferCounterpart::Account(EMERGENCY_FUND))));
+        assert!(sources.contains(&AssignmentSource::Builtin("salary-gvc-153")));
+        assert!(sources.contains(&AssignmentSource::Builtin("card-kreditkartenabrechnung")));
+        assert!(sources.contains(&AssignmentSource::Builtin("supermarket-rewe")));
+        assert!(sources.contains(&AssignmentSource::Uncategorised));
+        // With pair matching (all transactions at once), as reports see it.
+        let analysis = crate::reports::Analysis::build(&database, DEMO_DAY);
+        let uncategorised = database
+            .transactions
+            .iter()
+            .filter(|tx| analysis.assignment(tx.id).unwrap().source == AssignmentSource::Uncategorised)
+            .count();
+        assert!(uncategorised * 10 < sources.len(), "most demo transactions have a category: {uncategorised}");
+    }
+
+    #[test]
+    fn the_demo_shows_every_kind_of_transfer() {
+        let database = Database::seeded(DEMO_DAY);
+        let analysis = crate::reports::Analysis::build(&database, DEMO_DAY);
+        let found: Vec<crate::reports::Transfer> =
+            database.transactions.iter().filter_map(|tx| analysis.assignment(tx.id)?.transfer).collect();
+
+        use crate::reports::{TransferCounterpart, TransferFound};
+        assert!(found
+            .iter()
+            .any(|t| t.found == TransferFound::Pair && t.counterpart == TransferCounterpart::Account(JOINT_ACCOUNT)));
+        assert!(found.iter().any(|t| matches!(t.counterpart, TransferCounterpart::OtherAccount(_))));
+        assert!(
+            found.iter().any(|t| t.found == TransferFound::Pair && t.counterpart == TransferCounterpart::Account(VISA)),
+            "the card bill"
+        );
+        let suggestions = analysis.transfer_suggestions();
+        assert_eq!(suggestions.len(), 1, "{suggestions:?}");
+        assert_eq!(suggestions[0].reason, crate::reports::SuggestionReason::OwnName);
+    }
+
+    #[test]
+    fn the_demo_has_budgets() {
+        let database = Database::seeded(DEMO_DAY);
+        assert_eq!(database.budgets().len(), 2);
+        assert!(database.budgets().iter().any(|budget| budget.rollover));
+    }
+
+    #[test]
+    fn the_demo_shows_fixed_costs_a_price_change_and_a_forecast() {
+        let analysis = crate::reports::Analysis::build(&Database::seeded(DEMO_DAY), DEMO_DAY);
+        let recurring = analysis.recurring(crate::reports::ReportScope::All).unwrap();
+        let names: Vec<&str> = recurring.series.iter().map(|s| s.name.as_str()).collect();
+
+        for expected in ["Hausverwaltung Schmidt", "Spotify AB", "NETFLIX.COM", "HUK-COBURG", "ACME Software GmbH"] {
+            assert!(names.contains(&expected), "{expected} in {names:?}");
+        }
+        assert!(recurring.series.iter().any(|s| s.price_change.is_some()));
+        let forecast = analysis.forecast(crate::reports::ReportScope::All).unwrap().unwrap();
+        assert!(forecast.projection.is_some_and(|p| p.per_day.is_some()));
+    }
+
+    #[test]
+    fn salary_comes_on_the_last_banking_day() {
+        assert_eq!(last_business_day(2026, 5), Date::new(2026, 5, 29).unwrap());
+        // 31 Jan 2026 is a Saturday.
+        assert_eq!(last_business_day(2026, 1), Date::new(2026, 1, 30).unwrap());
+    }
+
+    #[test]
+    fn every_seed_account_group_has_a_unique_id() {
+        let mut ids: Vec<u64> = seed_account_groups().iter().map(|g| g.id).collect();
+        let before = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), before, "seed account groups must have unique ids");
+    }
+}

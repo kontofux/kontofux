@@ -1,0 +1,98 @@
+/* dependencies.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! The crate graph follows the process boundary (docs/architecture.md,
+//! "Crates" and §10): the bank helper, which parses
+//! bank data and must be assumed compromisable, links no code that opens,
+//! decrypts or writes the user's database, and the app and the neutral
+//! crates link no banking library, TLS stack or backend. Checked on the
+//! resolved graph of normal (linked) dependencies, so a new path through any
+//! crate is caught too.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::Command;
+
+/// Names of the crates `package` links (normal dependencies, transitively,
+/// for the host target), from `cargo tree`.
+fn linked_crates(package: &str) -> BTreeSet<String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into());
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let output = Command::new(cargo)
+        .args(["tree", "--offline", "--locked", "--edges", "normal", "--prefix", "none", "--format", "{p}"])
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .args(["--package", package])
+        .output()
+        .expect("cargo tree runs");
+    assert!(output.status.success(), "cargo tree failed: {}", String::from_utf8_lossy(&output.stderr));
+    let tree = String::from_utf8(output.stdout).expect("cargo tree prints UTF-8");
+    let crates: BTreeSet<String> =
+        tree.lines().filter_map(|line| line.split_whitespace().next()).map(str::to_owned).collect();
+    assert!(crates.contains(package), "{package} not in its own tree: {tree}");
+    crates
+}
+
+fn assert_not_linked(package: &str, forbidden: impl Fn(&str) -> bool) {
+    let crates = linked_crates(package);
+    let found: Vec<_> = crates.iter().filter(|name| forbidden(name)).collect();
+    assert!(found.is_empty(), "{package} links {found:?}");
+}
+
+/// Whether `name` is a crate of the banking library: every crate of its
+/// family (`kontofux-fints`, `-banking`, `-types`, `-banks`, `-keys`, …),
+/// whether or not it pulls in the others.
+fn is_banking_library(name: &str) -> bool {
+    name == "kontofux-fints" || name.starts_with("kontofux-fints-")
+}
+
+/// The database, its cryptography and the app's banking side stay out of
+/// the helper and of everything a banking backend is built from.
+#[test]
+fn the_helper_links_no_storage_or_cryptography() {
+    let storage = ["kontofux-core", "kontofux-banking-app", "argon2", "blake2", "chacha20poly1305"];
+    for package in ["kontofux-bank-helper", "kontofux-banking-fints", "kontofux-banking", "kontofux-model"] {
+        assert_not_linked(package, |name| storage.contains(&name));
+    }
+}
+
+/// The banking library, its TLS stack, the backend and the decoders of TAN
+/// images are linked only into the helper: the app and the neutral crates
+/// stay backend-neutral, and the app decodes no image from a bank.
+#[test]
+fn the_app_links_no_banking_library() {
+    let banking = [
+        "kontofux-banking-fints",
+        "kontofux-bank-helper",
+        "rustls",
+        "rustls-platform-verifier",
+        "rustls-native-certs",
+        "rustls-webpki",
+        "aws-lc-rs",
+        "aws-lc-sys",
+        "png",
+        "zune-jpeg",
+    ];
+    for package in ["kontofux-gnome", "kontofux-core", "kontofux-banking", "kontofux-banking-app", "kontofux-model"] {
+        assert_not_linked(package, |name| is_banking_library(name) || banking.contains(&name));
+    }
+}
+
+/// The check itself sees through crate boundaries: the app links the
+/// database through `kontofux-core` and the helper links the library's TLS
+/// stack through the backend.
+#[test]
+fn the_dependency_check_finds_transitive_crates() {
+    assert!(linked_crates("kontofux-gnome").contains("argon2"));
+    let helper = linked_crates("kontofux-bank-helper");
+    assert!(helper.contains("kontofux-fints-banking") && helper.contains("rustls"));
+    // Leaves of the library's family that pull in nothing of it are caught
+    // by their name.
+    assert!(helper.contains("kontofux-fints-types") && is_banking_library("kontofux-fints-types"));
+    assert!(!is_banking_library("kontofux-banking-fints"), "the adapter is listed by its own name");
+    assert!(helper.contains("png") && helper.contains("zune-jpeg"), "the helper decodes TAN images");
+}

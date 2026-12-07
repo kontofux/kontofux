@@ -1,0 +1,411 @@
+/* remembered_pin/tests.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+use kontofux_core::{FinTsPinTan, FinTsTanMethod};
+
+use super::*;
+use kontofux_banking::prompt::TanPrompt;
+use kontofux_banking::protocol::SetupRequest;
+use kontofux_banking::types::{ConnectionRef, FetchRequest, StatementsRequest};
+
+const LOGIN: &str = "7";
+
+fn pin(text: &str) -> LoginSecret {
+    LoginSecret::new(text.to_owned()).unwrap()
+}
+
+fn pin_prompt(login: Option<&str>) -> Prompt {
+    Prompt::Secret(SecretPrompt {
+        text: "Enter the PIN".into(),
+        min_len: 4,
+        max_len: 20,
+        numeric: false,
+        login: login.map(Into::into),
+    })
+}
+
+fn ours() -> Prompt {
+    pin_prompt(Some(LOGIN))
+}
+
+fn typed(text: &str) -> Answer {
+    Answer::Secret(Secret::new(text.into()))
+}
+
+fn stored(text: &str) -> PinKeeper {
+    PinKeeper::new(LOGIN.into(), PinStorage::Stored(pin(text)))
+}
+
+fn verdict(accepted: bool) -> Event {
+    Event::PinChecked { login: LOGIN.into(), accepted }
+}
+
+fn answered_with(action: PinPrompt) -> String {
+    match action {
+        PinPrompt::Answer(Answer::Secret(secret)) => secret.expose().to_owned(),
+        other => panic!("expected an automatic answer, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_stored_pin_answers_this_logins_prompt_once() {
+    let mut keeper = stored("12345");
+    assert_eq!(answered_with(keeper.on_prompt(&ours())), "12345");
+    keeper.on_event(&verdict(true));
+    keeper.finish(Ok(()));
+    assert!(keeper.take_changes().is_empty());
+    assert_eq!(keeper.storage().stored(), Some(&pin("12345")));
+    assert!(!keeper.rejection_untold());
+}
+
+#[test]
+fn other_prompts_are_never_answered_from_the_stored_pin() {
+    let mut keeper = stored("12345");
+    let tan = Prompt::Tan(TanPrompt {
+        text: "Enter the TAN".into(),
+        challenge: kontofux_banking::prompt::TanChallenge::Text,
+        medium: None,
+        payee_check: None,
+        min_len: 6,
+        max_len: 6,
+        numeric: true,
+    });
+    for prompt in [tan, pin_prompt(None), pin_prompt(Some("8")), pin_prompt(Some(""))] {
+        assert_eq!(keeper.on_prompt(&prompt), PinPrompt::NotThisLogin, "{prompt:?}");
+    }
+    // Still unused: this login's prompt gets it.
+    assert_eq!(answered_with(keeper.on_prompt(&ours())), "12345");
+}
+
+#[test]
+fn a_rejected_stored_pin_is_deleted_reported_and_not_sent_again() {
+    let mut keeper = stored("12345");
+    answered_with(keeper.on_prompt(&ours()));
+    keeper.on_event(&verdict(false));
+    assert_eq!(keeper.take_changes(), [PinChange::StoredRejected]);
+    assert_eq!(keeper.storage(), &PinStorage::Pending);
+    assert!(keeper.rejection_untold());
+
+    // The backend asks again: the user is asked (and told), remembering
+    // stays checked.
+    assert_eq!(keeper.on_prompt(&ours()), PinPrompt::Ask { remember: true, stored_rejected: true });
+    assert!(!keeper.rejection_untold());
+    // And once more: no repeated notice.
+    assert_eq!(keeper.on_prompt(&ours()), PinPrompt::Ask { remember: true, stored_rejected: false });
+}
+
+#[test]
+fn being_asked_again_after_the_stored_pin_counts_as_rejection() {
+    let mut keeper = stored("12345");
+    answered_with(keeper.on_prompt(&ours()));
+    assert_eq!(keeper.on_prompt(&ours()), PinPrompt::Ask { remember: true, stored_rejected: true });
+    assert_eq!(keeper.take_changes(), [PinChange::StoredRejected]);
+}
+
+#[test]
+fn failing_for_a_wrong_or_blocked_login_deletes_the_stored_pin() {
+    for kind in [BankErrorKind::BadCredentials, BankErrorKind::AccessBlocked] {
+        let mut keeper = stored("12345");
+        answered_with(keeper.on_prompt(&ours()));
+        keeper.finish(Err(kind));
+        assert_eq!(keeper.take_changes(), [PinChange::StoredRejected], "{kind:?}");
+        assert!(keeper.rejection_untold());
+    }
+}
+
+#[test]
+fn a_blocked_login_deletes_even_an_accepted_pin_but_a_later_credentials_error_does_not() {
+    let mut keeper = stored("12345");
+    answered_with(keeper.on_prompt(&ours()));
+    keeper.on_event(&verdict(true));
+    keeper.finish(Err(BankErrorKind::BadCredentials));
+    assert!(keeper.take_changes().is_empty());
+
+    let mut keeper = stored("12345");
+    answered_with(keeper.on_prompt(&ours()));
+    keeper.on_event(&verdict(true));
+    keeper.finish(Err(BankErrorKind::AccessBlocked));
+    assert_eq!(keeper.take_changes(), [PinChange::StoredRejected]);
+}
+
+#[test]
+fn other_failures_keep_the_stored_pin() {
+    for kind in [BankErrorKind::Network, BankErrorKind::Cancelled, BankErrorKind::Rejected, BankErrorKind::TimedOut] {
+        let mut keeper = stored("12345");
+        answered_with(keeper.on_prompt(&ours()));
+        keeper.finish(Err(kind));
+        assert!(keeper.take_changes().is_empty(), "{kind:?}");
+        assert_eq!(keeper.storage().stored(), Some(&pin("12345")));
+    }
+}
+
+#[test]
+fn an_unsent_stored_pin_is_not_blamed_for_a_failure() {
+    let mut keeper = stored("12345");
+    keeper.finish(Err(BankErrorKind::BadCredentials));
+    keeper.on_event(&verdict(false));
+    assert!(keeper.take_changes().is_empty());
+}
+
+#[test]
+fn a_typed_pin_is_stored_once_the_bank_accepts_it() {
+    let mut keeper = PinKeeper::new(LOGIN.into(), PinStorage::Off);
+    assert_eq!(keeper.on_prompt(&ours()), PinPrompt::Ask { remember: false, stored_rejected: false });
+    keeper.on_answer(&ours(), &typed("4711"), true);
+    assert_eq!(keeper.take_changes(), [PinChange::Remember]);
+    assert_eq!(keeper.storage(), &PinStorage::Pending);
+
+    keeper.on_event(&verdict(true));
+    assert_eq!(keeper.take_changes(), [PinChange::Accepted(pin("4711"))]);
+    keeper.finish(Ok(()));
+    assert!(keeper.take_changes().is_empty());
+    assert_eq!(keeper.storage().stored(), Some(&pin("4711")));
+}
+
+#[test]
+fn a_successful_operation_counts_as_acceptance() {
+    let mut keeper = PinKeeper::new(LOGIN.into(), PinStorage::Pending);
+    assert_eq!(keeper.on_prompt(&ours()), PinPrompt::Ask { remember: true, stored_rejected: false });
+    keeper.on_answer(&ours(), &typed("4711"), true);
+    assert!(keeper.take_changes().is_empty());
+    keeper.finish(Ok(()));
+    assert_eq!(keeper.take_changes(), [PinChange::Accepted(pin("4711"))]);
+}
+
+#[test]
+fn a_typed_pin_the_bank_rejects_is_never_stored() {
+    let mut keeper = PinKeeper::new(LOGIN.into(), PinStorage::Pending);
+    keeper.on_prompt(&ours());
+    keeper.on_answer(&ours(), &typed("0000"), true);
+    keeper.on_event(&verdict(false));
+    keeper.finish(Ok(()));
+    assert!(keeper.take_changes().is_empty());
+    assert_eq!(keeper.storage(), &PinStorage::Pending);
+
+    for kind in [BankErrorKind::BadCredentials, BankErrorKind::Network, BankErrorKind::Cancelled] {
+        let mut keeper = PinKeeper::new(LOGIN.into(), PinStorage::Pending);
+        keeper.on_prompt(&ours());
+        keeper.on_answer(&ours(), &typed("0000"), true);
+        keeper.finish(Err(kind));
+        assert!(keeper.take_changes().is_empty(), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_typed_pin_stored_and_then_refused_in_the_same_operation_is_deleted() {
+    // Accepted for the first message, then the bank refused or blocked the
+    // login (e.g. 9931): like a stored PIN, it is never sent automatically.
+    let mut keeper = PinKeeper::new(LOGIN.into(), PinStorage::Pending);
+    keeper.on_prompt(&ours());
+    keeper.on_answer(&ours(), &typed("4711"), true);
+    keeper.on_event(&verdict(true));
+    assert_eq!(keeper.take_changes(), [PinChange::Accepted(pin("4711"))]);
+    keeper.on_event(&verdict(false));
+    assert_eq!(keeper.take_changes(), [PinChange::StoredRejected]);
+    assert_eq!(keeper.storage(), &PinStorage::Pending);
+
+    // A later credentials error doesn't undo the bank's acceptance; a
+    // blocked login does.
+    for (kind, deleted) in [(BankErrorKind::BadCredentials, false), (BankErrorKind::AccessBlocked, true)] {
+        let mut keeper = PinKeeper::new(LOGIN.into(), PinStorage::Pending);
+        keeper.on_prompt(&ours());
+        keeper.on_answer(&ours(), &typed("4711"), true);
+        keeper.on_event(&verdict(true));
+        keeper.take_changes();
+        keeper.finish(Err(kind));
+        assert_eq!(keeper.storage().stored().is_none(), deleted, "{kind:?}");
+    }
+}
+
+#[test]
+fn only_the_pin_typed_last_is_stored() {
+    let mut keeper = PinKeeper::new(LOGIN.into(), PinStorage::Pending);
+    keeper.on_prompt(&ours());
+    keeper.on_answer(&ours(), &typed("0000"), true);
+    // Asked again without a verdict: the first one is not stored.
+    keeper.on_prompt(&ours());
+    keeper.on_answer(&ours(), &typed("4711"), true);
+    keeper.finish(Ok(()));
+    assert_eq!(keeper.take_changes(), [PinChange::Accepted(pin("4711"))]);
+}
+
+#[test]
+fn a_new_pin_replaces_a_rejected_stored_one() {
+    let mut keeper = stored("12345");
+    answered_with(keeper.on_prompt(&ours()));
+    keeper.on_event(&verdict(false));
+    keeper.on_prompt(&ours());
+    keeper.on_answer(&ours(), &typed("54321"), true);
+    keeper.on_event(&verdict(true));
+    keeper.finish(Ok(()));
+    assert_eq!(keeper.take_changes(), [PinChange::StoredRejected, PinChange::Accepted(pin("54321"))]);
+}
+
+#[test]
+fn unchecking_remember_forgets_the_pin() {
+    let mut keeper = PinKeeper::new(LOGIN.into(), PinStorage::Pending);
+    keeper.on_prompt(&ours());
+    keeper.on_answer(&ours(), &typed("4711"), false);
+    keeper.on_event(&verdict(true));
+    keeper.finish(Ok(()));
+    assert_eq!(keeper.take_changes(), [PinChange::Forget]);
+    assert_eq!(keeper.storage(), &PinStorage::Off);
+}
+
+#[test]
+fn answers_to_other_prompts_and_cancellations_change_nothing() {
+    let mut keeper = PinKeeper::new(LOGIN.into(), PinStorage::Pending);
+    keeper.on_answer(&pin_prompt(Some("8")), &typed("4711"), true);
+    keeper.on_answer(&ours(), &Answer::Cancel, false);
+    keeper.finish(Ok(()));
+    assert!(keeper.take_changes().is_empty());
+    assert_eq!(keeper.storage(), &PinStorage::Pending);
+}
+
+#[test]
+fn verdicts_on_other_logins_are_ignored() {
+    let mut keeper = stored("12345");
+    answered_with(keeper.on_prompt(&ours()));
+    keeper.on_event(&Event::PinChecked { login: "8".into(), accepted: false });
+    keeper
+        .on_event(&Event::Log { severity: kontofux_banking::prompt::Severity::Error, text: "9942 PIN falsch".into() });
+    assert!(keeper.take_changes().is_empty());
+}
+
+fn kind(user: &str, method: u32) -> ConnectionKind {
+    ConnectionKind::FinTsPinTan(FinTsPinTan {
+        bank_code: "12030000".into(),
+        bic: None,
+        server_url: "https://fints.example.com/".into(),
+        user_id: user.into(),
+        customer_id: None,
+        tan_method: Some(FinTsTanMethod { function: method, name: None }),
+        tan_medium: None,
+    })
+}
+
+fn backend() -> BackendId {
+    BackendId::new("fake").unwrap()
+}
+
+fn fetch(connection: ConnectionRef) -> Request {
+    Request::FetchAccountData { connection, fetch: FetchRequest { accounts: vec![] } }
+}
+
+#[test]
+fn requests_find_the_keeper_of_exactly_their_connection() {
+    let mut db = Database::default();
+    let first = db.add_bank_connection("A".into(), kind("alice", 921), backend(), Some("1".into()));
+    let second = db.add_bank_connection("B".into(), kind("bob", 921), backend(), Some("2".into()));
+    db.change_pin_storage(first, PinChange::Remember);
+    db.change_pin_storage(first, PinChange::Accepted(pin("1111")));
+    db.change_pin_storage(second, PinChange::Remember);
+    db.change_pin_storage(second, PinChange::Accepted(pin("2222")));
+
+    // The TAN method may differ (it's what some requests change).
+    let request = fetch(ConnectionRef { kind: kind("bob", 942), backend_ref: Some("2".into()) });
+    let (id, mut keeper) = PinKeeper::for_request(&db, &backend(), &request).unwrap();
+    assert_eq!(id, second);
+    // Only the backend's prompt for login "2" gets bob's PIN; login "1"'s
+    // prompt in bob's operation is asked.
+    assert_eq!(keeper.on_prompt(&pin_prompt(Some("1"))), PinPrompt::NotThisLogin);
+    assert_eq!(answered_with(keeper.on_prompt(&pin_prompt(Some("2")))), "2222");
+
+    let setup = Request::Setup(SetupRequest::RefreshAccounts {
+        connection: ConnectionRef { kind: kind("alice", 921), backend_ref: Some("1".into()) },
+    });
+    assert_eq!(PinKeeper::for_request(&db, &backend(), &setup).unwrap().0, first);
+}
+
+#[test]
+fn requests_without_a_matching_connection_get_no_keeper() {
+    let mut db = Database::default();
+    db.add_bank_connection("A".into(), kind("alice", 921), backend(), Some("1".into()));
+    let other_backend = BackendId::new("other").unwrap();
+    let statements = Request::FetchStatements {
+        connection: ConnectionRef { kind: kind("alice", 921), backend_ref: Some("1".into()) },
+        request: StatementsRequest { accounts: vec![] },
+    };
+    let cases = [
+        // Another backend's login with the same reference.
+        (other_backend.clone(), statements.clone()),
+        // Same reference, different login (a stale reference).
+        (backend(), fetch(ConnectionRef { kind: kind("mallory", 921), backend_ref: Some("1".into()) })),
+        // No or an empty reference, or a login no connection has (setup).
+        (backend(), fetch(ConnectionRef { kind: kind("alice", 921), backend_ref: None })),
+        (backend(), fetch(ConnectionRef { kind: kind("alice", 921), backend_ref: Some(String::new()) })),
+        (backend(), fetch(ConnectionRef { kind: kind("alice", 921), backend_ref: Some("9".into()) })),
+        // Requests without a connection.
+        (backend(), Request::Capabilities),
+        (backend(), Request::Setup(SetupRequest::LookupBank { country: "de".into(), bank_code: "12030000".into() })),
+    ];
+    for (backend, request) in cases {
+        assert!(PinKeeper::for_request(&db, &backend, &request).is_none(), "{request:?}");
+    }
+    assert!(PinKeeper::for_request(&db, &backend(), &statements).is_some());
+}
+
+#[test]
+fn a_stored_pin_that_doesnt_fit_the_prompt_is_dropped_not_sent() {
+    for prompt in [
+        // Longer than allowed, shorter than required, not only digits.
+        SecretPrompt { max_len: 4, ..secret(&ours()) },
+        SecretPrompt { min_len: 6, ..secret(&ours()) },
+        SecretPrompt { numeric: true, ..secret(&ours()) },
+    ] {
+        let mut keeper = stored("1234a");
+        let action = keeper.on_prompt(&Prompt::Secret(prompt.clone()));
+        assert_eq!(action, PinPrompt::Ask { remember: true, stored_rejected: true }, "{prompt:?}");
+        assert_eq!(keeper.take_changes(), [PinChange::StoredRejected]);
+        assert_eq!(keeper.storage().stored(), None);
+        // Asked again (the typed PIN was wrong): nothing stored to send.
+        assert_eq!(keeper.on_prompt(&ours()), PinPrompt::Ask { remember: true, stored_rejected: false });
+    }
+}
+
+fn secret(prompt: &Prompt) -> SecretPrompt {
+    let Prompt::Secret(prompt) = prompt else { panic!("{prompt:?}") };
+    prompt.clone()
+}
+
+#[test]
+fn a_payment_not_sent_for_a_refused_login_counts_as_a_failed_login() {
+    let payment = |outcome| {
+        Ok(Response::Order(kontofux_banking::OrderResult {
+            order_ref: 1,
+            outcome,
+            payee_verification: None,
+            payee_warning_accepted: false,
+            instant_status: None,
+        }))
+    };
+    let refused = PaymentOutcome::NotSent(BankError::new(BankErrorKind::AccessBlocked, "9931"));
+    assert_eq!(login_outcome(&payment(refused)), Err(BankErrorKind::AccessBlocked));
+    assert_eq!(login_outcome(&payment(PaymentOutcome::Accepted)), Ok(()));
+    assert_eq!(login_outcome(&payment(PaymentOutcome::Rejected { reason: None })), Ok(()));
+    assert!(login_outcome(&payment(PaymentOutcome::Unknown)).is_err(), "not a success");
+    let wrong_pin = PaymentOutcome::NotSent(BankError::new(BankErrorKind::BadCredentials, "9942"));
+    assert_eq!(login_outcome(&payment(wrong_pin)), Err(BankErrorKind::BadCredentials));
+    assert_eq!(login_outcome(&Ok(Response::StandingOrders(vec![]))), Ok(()));
+    assert_eq!(login_outcome(&Err(BankError::cancelled())), Err(BankErrorKind::Cancelled));
+
+    // The stored PIN goes; a PIN typed with "Remember PIN" isn't stored.
+    let mut keeper = stored("12345");
+    answered_with(keeper.on_prompt(&ours()));
+    keeper.finish(login_outcome(&payment(PaymentOutcome::NotSent(BankError::new(
+        BankErrorKind::BadCredentials,
+        "9942",
+    )))));
+    assert_eq!(keeper.take_changes(), [PinChange::StoredRejected]);
+    let mut keeper = PinKeeper::new(LOGIN.into(), PinStorage::Pending);
+    keeper.on_prompt(&ours());
+    keeper.on_answer(&ours(), &typed("54321"), true);
+    keeper.take_changes();
+    keeper.finish(login_outcome(&payment(PaymentOutcome::Unknown)));
+    assert!(keeper.take_changes().is_empty());
+    assert_eq!(keeper.storage().stored(), None);
+}

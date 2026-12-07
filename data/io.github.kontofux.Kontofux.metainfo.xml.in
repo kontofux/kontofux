@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 Niklas Hoffmann -->
+<component type="desktop-application">
+  <id>io.github.kontofux.Kontofux</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Kontofux</name>
+  <summary>Keep track of your bank accounts</summary>
+  <description>
+    <p>
+      Kontofux brings the accounts of your banks together in one place and
+      keeps them encrypted on your computer. It talks to German banks
+      directly via FinTS, so there is no service in between that sees your
+      data.
+    </p>
+    <ul>
+      <li>Fetch balances and transactions of all your accounts at once</li>
+      <li>Send SEPA transfers and manage standing orders, with the bank’s payee verification</li>
+      <li>Approve with the TAN procedure your bank offers: app, text message, photoTAN or chipTAN</li>
+      <li>Download electronic statements and keep them encrypted with your data</li>
+      <li>Import CAMT and MT940 statement files without creating duplicates</li>
+      <li>See income, spending and the development of your balance at a glance</li>
+    </ul>
+    <p>
+      Your PIN is only stored if you ask for it, then inside the encrypted
+      database, and the online banking runs in a separate, restricted helper
+      process.
+    </p>
+  </description>
+
+  <developer id="io.github.kontofux">
+    <name translate="no">The Kontofux contributors</name>
+  </developer>
+
+  <url type="homepage">https://github.com/kontofux/kontofux</url>
+  <url type="bugtracker">https://github.com/kontofux/kontofux/issues</url>
+  <url type="vcs-browser">https://github.com/kontofux/kontofux</url>
+  <url type="help">https://github.com/kontofux/kontofux/blob/main/docs/user-guide.md</url>
+  <url type="contribute">https://github.com/kontofux/kontofux/blob/main/CONTRIBUTING.md</url>
+
+  <!-- Flathub requires screenshots: see docs/flathub.md, "Screenshots". -->
+
+  <translation type="gettext">kontofux</translation>
+  <launchable type="desktop-id">io.github.kontofux.Kontofux.desktop</launchable>
+  <!-- No violence, no in-app purchases, no sharing with third parties: the
+       app only talks to the user's own banks. -->
+  <content_rating type="oars-1.1" />
+
+  <categories>
+    <category>Office</category>
+    <category>Finance</category>
+  </categories>
+  <keywords>
+    <keyword>bank</keyword>
+    <keyword>banking</keyword>
+    <keyword>finance</keyword>
+    <keyword>money</keyword>
+    <keyword>FinTS</keyword>
+    <keyword>HBCI</keyword>
+    <keyword>SEPA</keyword>
+  </keywords>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#a4c8f0</color>
+    <color type="primary" scheme_preference="dark">#1c4b82</color>
+  </branding>
+
+  <releases>
+    <release version="0.1.0" date="2026-11-16" type="development">
+      <description translate="no">
+        <p>First development version.</p>
+      </description>
+    </release>
+  </releases>
+</component>

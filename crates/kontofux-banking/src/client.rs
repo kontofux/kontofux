@@ -1,0 +1,1453 @@
+/* client.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! The client's side of the protocol, without I/O.
+//!
+//! [`ClientSession`] checks that the service's messages arrive in a valid
+//! order and refer to the running request and to prompts that were
+//! actually asked, and that the response is the kind the request expects
+//! ([`Request::expected_response`]); the app only does the I/O
+//! (asynchronously, on its main loop) and the UI. Every violation ends the
+//! session: the app then stops the helper.
+//!
+//! Backend states are held to the request's login ([`StateGuard`]): a
+//! helper can't replace another login's state. Checkpoints come only during
+//! requests that [may checkpoint](Request::may_checkpoint), with increasing
+//! ids, and never while a prompt is open.
+//!
+//! What the app knows itself it doesn't take from the helper: whether the
+//! user accepted the bank's payee warning during a payment is what the user
+//! answered here ([`ClientSession::answer`]), whatever the result says.
+//!
+//! Prompts are held to what an honest service does: one at a time (the
+//! service waits for each answer), only during requests that may ask the
+//! user ([`Request::may_prompt`]), a payee warning only while an order is
+//! sent, and a PIN prompt naming a login only for the request's own
+//! connection (likewise the bank's verdict on a PIN). So a helper taken over
+//! e.g. by an imported file can't put a PIN dialog in front of the user
+//! during an offline request or stack dialogs.
+
+use std::fmt;
+
+use kontofux_model::{BackendId, BackendState};
+
+use crate::error::BankError;
+use crate::prompt::{Answer, DecoupledPrompt, Event, Prompt, TanPrompt};
+use crate::protocol::{
+    CheckpointId, ClientMessage, ExpectedResponse, Handshake, HandshakeReply, PromptId, Request, RequestId, Response,
+    ServiceMessage, StateGuard, StateLogin, PROTOCOL_VERSION,
+};
+use crate::sandbox::SandboxReport;
+use crate::types::{ClientInfo, LoginReport, RemoteTransaction, Statement};
+use crate::validate::{self, Validate};
+
+/// Why the client gave up on a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientError {
+    /// The service's handshake reply was malformed.
+    BadHandshake,
+    /// The service speaks another protocol version (the installation is
+    /// inconsistent: app and helper come from different builds).
+    VersionMismatch { service: u32 },
+    /// The service broke the protocol.
+    Protocol(&'static str),
+    /// A request can't be started now (not ready, or one is running).
+    NotReady,
+    /// The request needs backend state of another backend.
+    WrongBackend,
+    /// The state given for the request is not the state of its login.
+    WrongLogin,
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ClientError::BadHandshake => f.write_str("malformed handshake reply from the bank helper"),
+            ClientError::VersionMismatch { service } => {
+                write!(f, "the bank helper speaks protocol version {service}, the app {PROTOCOL_VERSION}")
+            }
+            ClientError::Protocol(problem) => write!(f, "protocol violation by the bank helper: {problem}"),
+            ClientError::NotReady => f.write_str("the bank helper session can't take a request now"),
+            ClientError::WrongBackend => f.write_str("the backend state belongs to another backend"),
+            ClientError::WrongLogin => f.write_str("the backend state belongs to another login"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+/// What a valid service message means for the app.
+// Messages are built once and moved, never stored in bulk: boxing the
+// large variants would only add allocations.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClientEvent {
+    /// The service is ready; requests can be sent.
+    Ready(BackendId),
+    Event(Event),
+    /// Ask the user, then pass the answer to [`ClientSession::answer`].
+    Prompt {
+        id: PromptId,
+        prompt: Prompt,
+    },
+    /// Stop asking: the prompt no longer accepts an answer (it expired or
+    /// the backend closed it).
+    PromptClosed(PromptId),
+    /// Part of the response (a document, transactions, the backend state)
+    /// arrived and is kept until the response is complete; nothing to do.
+    Received,
+    /// Store `state` (if any; the latest the request returned),
+    /// `statements` (documents of the request's accounts, by index) and
+    /// everything else the request returned so far durably, then answer
+    /// with [`ClientSession::checkpoint_done`]. The backend waits for it:
+    /// it acknowledges the documents to the bank only once they are stored.
+    Checkpoint {
+        id: CheckpointId,
+        state: Option<BackendState>,
+        statements: Vec<(u32, Statement)>,
+    },
+    /// The request finished. Store `state` (if any) before anything else,
+    /// and keep the backend's `report` on the request's login (if any).
+    Finished {
+        outcome: Result<Response, BankError>,
+        state: Option<BackendState>,
+        report: Option<LoginReport>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Handshake,
+    AwaitingReady,
+    Idle,
+    Running(Running),
+    Failed,
+}
+
+/// The running request and what it may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Running {
+    id: RequestId,
+    /// The response that answers it.
+    expects: ExpectedResponse,
+    /// Whether it may ask the user ([`Request::may_prompt`]).
+    may_prompt: bool,
+    /// Whether it sends an order ([`Request::sends_order`]), the only
+    /// time the bank's payee warning can come up.
+    sends_order: bool,
+    /// Whether it may checkpoint ([`Request::may_checkpoint`]).
+    may_checkpoint: bool,
+    /// Whether it carries an existing login's state, the only requests
+    /// with a login report ([`ServiceMessage::LoginReport`]).
+    may_report: bool,
+}
+
+/// The request a service message belongs to (`None` for `Ready`).
+fn request_of(message: &ServiceMessage) -> Option<RequestId> {
+    match message {
+        ServiceMessage::Ready { .. } => None,
+        ServiceMessage::Event { request, .. }
+        | ServiceMessage::Prompt { request, .. }
+        | ServiceMessage::PromptClosed { request, .. }
+        | ServiceMessage::Statement { request, .. }
+        | ServiceMessage::Transactions { request, .. }
+        | ServiceMessage::State { request, .. }
+        | ServiceMessage::LoginReport { request, .. }
+        | ServiceMessage::Checkpoint { request, .. }
+        | ServiceMessage::Response { request, .. } => Some(*request),
+    }
+}
+
+/// Statement documents received for the running request's next checkpoint
+/// (see [`ServiceMessage::Statement`]).
+#[derive(Debug, Default)]
+struct Documents {
+    /// How many accounts the request fetches statements for; 0 for other
+    /// requests, which get none.
+    accounts: usize,
+    received: Vec<(u32, Statement)>,
+    /// The size of `received`.
+    bytes: usize,
+    /// The size of every document of the request so far.
+    total: usize,
+}
+
+impl Documents {
+    fn for_request(request: &Request) -> Self {
+        let accounts = match request {
+            Request::FetchStatements { request, .. } => request.accounts.len(),
+            _ => 0,
+        };
+        Self { accounts, ..Self::default() }
+    }
+
+    /// Keeps `statement` for the next checkpoint, unless it belongs to no
+    /// account of the request or would exceed what one checkpoint or one
+    /// request stores.
+    fn add(&mut self, account: u32, statement: Statement) -> Result<(), ClientError> {
+        if account as usize >= self.accounts {
+            return Err(ClientError::Protocol("a statement document for no account"));
+        }
+        let bytes = self.bytes.saturating_add(statement.data.len());
+        let total = self.total.saturating_add(statement.data.len());
+        if bytes > validate::MAX_STATEMENT_BYTES_PER_CHECKPOINT
+            || total > validate::MAX_STATEMENT_BYTES_PER_REQUEST
+            || self.received.len() >= validate::MAX_STATEMENTS_PER_CHECKPOINT
+        {
+            return Err(ClientError::Protocol("too many statement documents"));
+        }
+        self.bytes = bytes;
+        self.total = total;
+        self.received.push((account, statement));
+        Ok(())
+    }
+
+    /// The documents for the checkpoint that came.
+    fn take(&mut self) -> Vec<(u32, Statement)> {
+        self.bytes = 0;
+        std::mem::take(&mut self.received)
+    }
+}
+
+/// Transactions received ahead of the running request's response (see
+/// [`ServiceMessage::Transactions`]).
+#[derive(Debug, Default)]
+struct Transactions {
+    received: Vec<(u32, Vec<RemoteTransaction>)>,
+    count: usize,
+}
+
+impl Transactions {
+    /// Keeps `batch`, unless that would exceed what one response may carry.
+    fn add(&mut self, account: u32, batch: Vec<RemoteTransaction>) -> Result<(), ClientError> {
+        let count = self.count.saturating_add(batch.len());
+        if count > validate::MAX_TRANSACTIONS_TOTAL {
+            return Err(ClientError::Protocol("too many transactions"));
+        }
+        self.count = count;
+        self.received.push((account, batch));
+        Ok(())
+    }
+
+    /// Puts the transactions back into the response they belong to. An
+    /// error response drops them: the service sends one in place of a
+    /// response it couldn't send.
+    fn merge_into(self, outcome: &mut Result<Response, BankError>) -> Result<(), ClientError> {
+        if self.received.is_empty() {
+            return Ok(());
+        }
+        let Ok(response) = outcome else {
+            return Ok(());
+        };
+        for (account, batch) in self.received {
+            let list = match &mut *response {
+                Response::AccountData(results) => results
+                    .get_mut(account as usize)
+                    .and_then(|result| result.outcome.as_mut().ok())
+                    .and_then(|data| data.transactions.as_mut()),
+                Response::Imported(file) => {
+                    file.accounts.get_mut(account as usize).and_then(|account| account.data.transactions.as_mut())
+                }
+                _ => return Err(ClientError::Protocol("transactions without an account data or import response")),
+            };
+            match list {
+                Some(list) => list.extend(batch),
+                None => return Err(ClientError::Protocol("transactions for no account")),
+            }
+        }
+        response.validate().map_err(|_| ClientError::Protocol("invalid response with its transactions"))
+    }
+}
+
+/// The state of one connection to the bank service.
+#[derive(Debug)]
+pub struct ClientSession {
+    phase: Phase,
+    backend: Option<BackendId>,
+    sandbox: Option<SandboxReport>,
+    last_request: u64,
+    last_prompt: u64,
+    /// The prompt waiting for an answer, if any (never more than one).
+    open_prompt: Option<PromptId>,
+    /// The open prompt is the bank's payee warning.
+    payee_prompt_open: bool,
+    /// The user answered a payee warning of the running request with
+    /// "send anyway".
+    payee_warning_approved: bool,
+    /// The running request's connection's login (its backend reference),
+    /// the only one a PIN prompt or verdict may name.
+    login: Option<String>,
+    documents: Documents,
+    transactions: Transactions,
+    /// Which login's states the running request may return.
+    state_guard: StateGuard,
+    /// The running request's latest backend state not yet handed to the
+    /// app.
+    state: Option<BackendState>,
+    /// The running request's login report, once received.
+    report: Option<LoginReport>,
+    /// The running request's last checkpoint (0 before the first).
+    last_checkpoint: u32,
+    /// The checkpoint waiting for the app's answer, if any.
+    open_checkpoint: Option<CheckpointId>,
+}
+
+impl Default for ClientSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClientSession {
+    pub fn new() -> Self {
+        Self {
+            phase: Phase::Handshake,
+            backend: None,
+            sandbox: None,
+            last_request: 0,
+            last_prompt: 0,
+            open_prompt: None,
+            payee_prompt_open: false,
+            payee_warning_approved: false,
+            login: None,
+            documents: Documents::default(),
+            transactions: Transactions::default(),
+            state_guard: StateGuard::for_request(&Request::Capabilities),
+            state: None,
+            report: None,
+            last_checkpoint: 0,
+            open_checkpoint: None,
+        }
+    }
+
+    /// The payload of the first frame to send.
+    pub fn handshake() -> Vec<u8> {
+        Handshake::current().encode()
+    }
+
+    /// The backend announced by the service, once ready.
+    pub fn backend(&self) -> Option<&BackendId> {
+        self.backend.as_ref()
+    }
+
+    /// The sandbox the service reported, once ready.
+    pub fn sandbox(&self) -> Option<&SandboxReport> {
+        self.sandbox.as_ref()
+    }
+
+    /// Whether a request is running.
+    pub fn is_running(&self) -> bool {
+        matches!(self.phase, Phase::Running(_))
+    }
+
+    /// Whether `prompt` still waits for an answer.
+    pub fn is_prompt_open(&self, prompt: PromptId) -> bool {
+        self.open_prompt == Some(prompt)
+    }
+
+    fn close_prompt(&mut self) {
+        self.open_prompt = None;
+        self.payee_prompt_open = false;
+    }
+
+    /// Forgets everything about the running request.
+    fn end_request(&mut self) {
+        self.close_prompt();
+        self.login = None;
+        self.documents = Documents::default();
+        self.transactions = Transactions::default();
+        self.state_guard = StateGuard::for_request(&Request::Capabilities);
+        self.state = None;
+        self.report = None;
+        self.last_checkpoint = 0;
+        self.open_checkpoint = None;
+    }
+
+    fn fail<T>(&mut self, error: ClientError) -> Result<T, ClientError> {
+        self.phase = Phase::Failed;
+        self.end_request();
+        Err(error)
+    }
+
+    /// Why `prompt` can't be asked now, if it can't (see the module
+    /// documentation).
+    fn refuse_prompt(&self, prompt: &Prompt, may_prompt: bool, sends_order: bool) -> Option<&'static str> {
+        if !may_prompt {
+            return Some("a prompt during a request that never asks the user");
+        }
+        if self.open_prompt.is_some() {
+            return Some("a prompt while another one is open");
+        }
+        match prompt {
+            Prompt::PayeeVerification(_) if !sends_order => Some("a payee warning during a request sending no order"),
+            Prompt::Tan(TanPrompt { payee_check: Some(_), .. })
+            | Prompt::Decoupled(DecoupledPrompt { payee_check: Some(_), .. })
+                if !sends_order =>
+            {
+                Some("a payee check during a request sending no order")
+            }
+            Prompt::Secret(secret) => match &secret.login {
+                Some(login) if Some(login) != self.login.as_ref() => Some("a PIN prompt for another login"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Checks the service's handshake reply (the payload of its first
+    /// frame).
+    pub fn receive_handshake(&mut self, payload: &[u8]) -> Result<(), ClientError> {
+        if self.phase != Phase::Handshake {
+            return self.fail(ClientError::Protocol("second handshake"));
+        }
+        match HandshakeReply::decode(payload) {
+            None => self.fail(ClientError::BadHandshake),
+            Some(reply) if !reply.accepted || reply.version != PROTOCOL_VERSION => {
+                self.fail(ClientError::VersionMismatch { service: reply.version })
+            }
+            Some(_) => {
+                self.phase = Phase::AwaitingReady;
+                Ok(())
+            }
+        }
+    }
+
+    /// Checks a (decoded, validated) service message against the session.
+    pub fn receive(&mut self, message: ServiceMessage) -> Result<ClientEvent, ClientError> {
+        let handled = match (self.phase, message) {
+            (Phase::AwaitingReady, ServiceMessage::Ready { backend, sandbox }) => {
+                self.backend = Some(backend.clone());
+                self.sandbox = Some(sandbox);
+                self.phase = Phase::Idle;
+                Ok(ClientEvent::Ready(backend))
+            }
+            (Phase::Failed, _) => return Err(ClientError::NotReady),
+            (Phase::Running(running), message) if request_of(&message) == Some(running.id) => {
+                self.receive_running(running, message)
+            }
+            _ => Err(ClientError::Protocol("unexpected message")),
+        };
+        handled.or_else(|error| self.fail(error))
+    }
+
+    /// A message for the running request (see [`ClientSession::receive`]).
+    fn receive_running(&mut self, running: Running, message: ServiceMessage) -> Result<ClientEvent, ClientError> {
+        match message {
+            ServiceMessage::Event { event, .. } => self.event(event),
+            ServiceMessage::Prompt { prompt, body, .. } => self.prompt(running, prompt, body),
+            ServiceMessage::PromptClosed { prompt, .. } => self.prompt_closed(prompt),
+            ServiceMessage::Statement { account, statement, .. } => {
+                self.documents.add(account, statement).map(|()| ClientEvent::Received)
+            }
+            ServiceMessage::Transactions { account, transactions, .. } => {
+                self.transactions.add(account, transactions).map(|()| ClientEvent::Received)
+            }
+            ServiceMessage::State { state, .. } => self.state(state),
+            ServiceMessage::LoginReport { report, .. } => self.login_report(running, report),
+            ServiceMessage::Checkpoint { id, .. } => self.checkpoint(running, id),
+            ServiceMessage::Response { outcome, .. } => self.response(running, outcome),
+            ServiceMessage::Ready { .. } => Err(ClientError::Protocol("unexpected message")),
+        }
+    }
+
+    fn event(&self, event: Event) -> Result<ClientEvent, ClientError> {
+        if let Event::PinChecked { login, .. } = &event {
+            if Some(login) != self.login.as_ref() {
+                return Err(ClientError::Protocol("a PIN verdict for another login"));
+            }
+        }
+        Ok(ClientEvent::Event(event))
+    }
+
+    fn prompt(&mut self, running: Running, prompt: PromptId, body: Prompt) -> Result<ClientEvent, ClientError> {
+        if prompt.0 <= self.last_prompt {
+            return Err(ClientError::Protocol("prompt ids must increase"));
+        }
+        if let Some(problem) = self.refuse_prompt(&body, running.may_prompt, running.sends_order) {
+            return Err(ClientError::Protocol(problem));
+        }
+        self.last_prompt = prompt.0;
+        self.open_prompt = Some(prompt);
+        self.payee_prompt_open = matches!(body, Prompt::PayeeVerification(_));
+        Ok(ClientEvent::Prompt { id: prompt, prompt: body })
+    }
+
+    fn prompt_closed(&mut self, prompt: PromptId) -> Result<ClientEvent, ClientError> {
+        if prompt.0 > self.last_prompt {
+            return Err(ClientError::Protocol("closing of an unknown prompt"));
+        }
+        // It may have been answered meanwhile; that's fine.
+        if self.open_prompt == Some(prompt) {
+            self.close_prompt();
+        }
+        Ok(ClientEvent::PromptClosed(prompt))
+    }
+
+    fn state(&mut self, state: BackendState) -> Result<ClientEvent, ClientError> {
+        // A request can only return the state of its own login: storing
+        // another would let e.g. a helper taken over by an imported file
+        // replace a real login's state.
+        self.state_guard.admit(&state.login).map_err(ClientError::Protocol)?;
+        if Some(&state.backend) != self.backend.as_ref() {
+            return Err(ClientError::Protocol("state of another backend"));
+        }
+        // The latest replaces the earlier ones.
+        self.state = Some(state);
+        Ok(ClientEvent::Received)
+    }
+
+    fn login_report(&mut self, running: Running, report: LoginReport) -> Result<ClientEvent, ClientError> {
+        if !running.may_report {
+            return Err(ClientError::Protocol("a login report from a request without a login"));
+        }
+        if self.report.is_some() {
+            return Err(ClientError::Protocol("a second login report"));
+        }
+        self.report = Some(report);
+        Ok(ClientEvent::Received)
+    }
+
+    fn checkpoint(&mut self, running: Running, id: CheckpointId) -> Result<ClientEvent, ClientError> {
+        if !running.may_checkpoint {
+            return Err(ClientError::Protocol("a checkpoint during a request that never checkpoints"));
+        }
+        if self.open_prompt.is_some() {
+            return Err(ClientError::Protocol("a checkpoint while a prompt is open"));
+        }
+        if id.0 <= self.last_checkpoint {
+            return Err(ClientError::Protocol("checkpoint ids must increase"));
+        }
+        self.last_checkpoint = id.0;
+        self.open_checkpoint = Some(id);
+        Ok(ClientEvent::Checkpoint { id, state: self.state.take(), statements: self.documents.take() })
+    }
+
+    fn response(
+        &mut self,
+        running: Running,
+        mut outcome: Result<Response, BankError>,
+    ) -> Result<ClientEvent, ClientError> {
+        if outcome.as_ref().is_ok_and(|response| !running.expects.accepts(response)) {
+            return Err(ClientError::Protocol("a response that doesn't answer the request"));
+        }
+        if !self.documents.received.is_empty() {
+            return Err(ClientError::Protocol("statement documents no checkpoint stored"));
+        }
+        std::mem::take(&mut self.transactions).merge_into(&mut outcome)?;
+        if let Ok(response) = &mut outcome {
+            self.record_payee_decision(response);
+        }
+        let (state, report) = (self.state.take(), self.report.take());
+        self.phase = Phase::Idle;
+        self.end_request();
+        Ok(ClientEvent::Finished { outcome, state, report })
+    }
+
+    /// Starts `request` with the backend's `state` on behalf of `client`;
+    /// returns the message to send.
+    pub fn start(
+        &mut self,
+        request: Request,
+        state: Option<BackendState>,
+        settled: Vec<String>,
+        client: ClientInfo,
+    ) -> Result<ClientMessage, ClientError> {
+        if self.phase != Phase::Idle {
+            return Err(ClientError::NotReady);
+        }
+        if let Some(state) = &state {
+            if Some(&state.backend) != self.backend.as_ref() {
+                return Err(ClientError::WrongBackend);
+            }
+            if request.state_login() != StateLogin::Existing(state.login.as_str()) {
+                return Err(ClientError::WrongLogin);
+            }
+        }
+        self.last_request += 1;
+        let id = RequestId(self.last_request);
+        self.phase = Phase::Running(Running {
+            id,
+            expects: request.expected_response(),
+            may_prompt: request.may_prompt(),
+            sends_order: request.sends_order(),
+            may_checkpoint: request.may_checkpoint(),
+            may_report: matches!(request.state_login(), StateLogin::Existing(_)),
+        });
+        self.end_request();
+        self.state_guard = StateGuard::for_request(&request);
+        self.documents = Documents::for_request(&request);
+        self.login = request.connection().and_then(|connection| connection.backend_ref.clone());
+        self.payee_warning_approved = false;
+        Ok(ClientMessage::Request { id, state, settled, client, request })
+    }
+
+    /// The message carrying the answer to an open prompt; `None` if the
+    /// prompt is no longer open (expired, or the request finished), in
+    /// which case nothing must be sent.
+    pub fn answer(&mut self, prompt: PromptId, answer: Answer) -> Option<ClientMessage> {
+        if self.open_prompt != Some(prompt) {
+            return None;
+        }
+        if self.payee_prompt_open && matches!(answer, Answer::Approved) {
+            self.payee_warning_approved = true;
+        }
+        self.close_prompt();
+        Some(ClientMessage::Answer { prompt, answer })
+    }
+
+    /// The message answering checkpoint `id`: `stored` says whether the
+    /// app stored everything it got so far durably. `None` if the
+    /// checkpoint is no longer open (the request finished, or a later one
+    /// replaced it after the service gave up waiting), in which case nothing
+    /// must be sent.
+    pub fn checkpoint_done(&mut self, id: CheckpointId, stored: bool) -> Option<ClientMessage> {
+        let Phase::Running(Running { id: request, .. }) = self.phase else {
+            return None;
+        };
+        if self.open_checkpoint != Some(id) {
+            return None;
+        }
+        self.open_checkpoint = None;
+        Some(ClientMessage::CheckpointDone { request, id, stored })
+    }
+
+    /// Puts into an order's result whether the user accepted the bank's
+    /// payee warning, as they answered it here: the app's evidence of that
+    /// decision never comes from the helper.
+    fn record_payee_decision(&self, response: &mut Response) {
+        let reported = match response {
+            Response::Order(result) => &mut result.payee_warning_accepted,
+            _ => return,
+        };
+        if *reported != self.payee_warning_approved {
+            log::warn!(
+                "the bank helper reported the payee warning as {}accepted, but the user's answer says otherwise",
+                if *reported { "" } else { "not " }
+            );
+        }
+        *reported = self.payee_warning_approved;
+    }
+
+    /// The message cancelling the running request, if one is running.
+    pub fn cancel(&self) -> Option<ClientMessage> {
+        match self.phase {
+            Phase::Running(Running { id, .. }) => Some(ClientMessage::Cancel { request: id }),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kontofux_model::{PayeeVerification, Timestamp};
+
+    use super::*;
+    use crate::error::BankErrorKind;
+    use crate::prompt::Severity;
+    use crate::protocol::{SetupRequest, SetupResponse};
+    use crate::types::{AccountStatements, AccountStatementsResult};
+    use kontofux_model::BookingStatus;
+
+    fn backend() -> BackendId {
+        BackendId::new("fake").unwrap()
+    }
+
+    fn ready() -> ClientSession {
+        let mut session = ClientSession::new();
+        let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
+        session.receive_handshake(&reply).unwrap();
+        assert_eq!(session.sandbox(), None);
+        let ready = ServiceMessage::Ready { backend: backend(), sandbox: SandboxReport::TurnedOff };
+        assert_eq!(session.receive(ready), Ok(ClientEvent::Ready(backend())));
+        assert_eq!(session.sandbox(), Some(&SandboxReport::TurnedOff));
+        session
+    }
+
+    fn prompt() -> Prompt {
+        Prompt::Decoupled(decoupled_prompt())
+    }
+
+    /// A request that may prompt and uses the backend state.
+    fn running() -> (ClientSession, RequestId) {
+        running_request(refresh_accounts())
+    }
+
+    /// A request with the connection's login.
+    fn refresh_accounts() -> Request {
+        Request::Setup(SetupRequest::RefreshAccounts { connection: connection() })
+    }
+
+    fn running_request(request: Request) -> (ClientSession, RequestId) {
+        let mut session = ready();
+        let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap()
+        else {
+            panic!("not a request")
+        };
+        (session, id)
+    }
+
+    fn connection() -> crate::types::ConnectionRef {
+        crate::types::ConnectionRef {
+            kind: kontofux_model::ConnectionKind::FinTsPinTan(kontofux_model::FinTsPinTan {
+                bank_code: "12030000".into(),
+                bic: None,
+                server_url: "https://fints.example.com/".into(),
+                user_id: "login".into(),
+                customer_id: None,
+                tan_method: None,
+                tan_medium: None,
+            }),
+            backend_ref: Some("1".into()),
+        }
+    }
+
+    /// A statements request for two accounts.
+    fn fetching_statements() -> (ClientSession, RequestId) {
+        let accounts = vec![crate::types::AccountRef::default(); 2];
+        let request = crate::types::StatementsRequest { accounts };
+        running_request(Request::FetchStatements { connection: connection(), request })
+    }
+
+    fn payment(order_ref: u64) -> crate::orders::OrderRequest {
+        crate::orders::OrderRequest::Transfer(crate::orders::PaymentRequest {
+            order_ref,
+            account: crate::types::AccountRef::default(),
+            kind: crate::orders::PaymentKind::Standard,
+            payee_name: "Erika".into(),
+            payee_iban: "DE02120300000000202051".into(),
+            payee_bic: None,
+            amount: kontofux_model::Money::from_minor(100, kontofux_model::Currency::EUR),
+            purpose: "Rent".into(),
+            end_to_end_reference: "KFX1".into(),
+        })
+    }
+
+    fn prepared() -> crate::orders::PreparedOrder {
+        crate::orders::PreparedOrder {
+            summary: crate::orders::OrderSummary {
+                kind: crate::orders::OrderKind::Transfer(crate::orders::PaymentKind::Standard),
+                account_iban: None,
+                ordering_name: "Max".into(),
+                payee_name: "Erika".into(),
+                payee_iban: "DE02120300000000202051".into(),
+                payee_bic: None,
+                amount: kontofux_model::Money::from_minor(100, kontofux_model::Currency::EUR),
+                purpose: "Rent".into(),
+                end_to_end_reference: None,
+            },
+            conversions: vec![],
+            recipe: vec![1],
+        }
+    }
+
+    fn submitting(order_ref: u64) -> Request {
+        Request::SubmitOrder { connection: connection(), order: payment(order_ref), prepared: prepared() }
+    }
+
+    fn payment_result(order_ref: u64, payee_warning_accepted: bool) -> Result<Response, BankError> {
+        Ok(Response::Order(crate::orders::OrderResult {
+            order_ref,
+            outcome: crate::orders::PaymentOutcome::Accepted,
+            payee_verification: None,
+            payee_warning_accepted,
+            instant_status: None,
+        }))
+    }
+
+    fn payee_prompt() -> Prompt {
+        Prompt::PayeeVerification(crate::prompt::PayeeVerificationPrompt {
+            bank_message: String::new(),
+            check: crate::prompt::PayeeCheck { result: None, detail: String::new() },
+        })
+    }
+
+    #[test]
+    fn a_response_must_answer_its_request() {
+        let (mut session, id) = running();
+        let wrong = ServiceMessage::Response { request: id, outcome: Ok(Response::StandingOrders(vec![])) };
+        assert_eq!(session.receive(wrong), Err(ClientError::Protocol("a response that doesn't answer the request")));
+
+        let sending = || running_request(submitting(5));
+        let (mut session, id) = sending();
+        let other_order = ServiceMessage::Response { request: id, outcome: payment_result(6, false) };
+        assert!(matches!(session.receive(other_order), Err(ClientError::Protocol(_))));
+        let (mut session, id) = sending();
+        let ours = ServiceMessage::Response { request: id, outcome: payment_result(5, false) };
+        assert!(matches!(session.receive(ours), Ok(ClientEvent::Finished { outcome: Ok(_), .. })));
+        // Errors answer any request.
+        let (mut session, id) = sending();
+        let error = ServiceMessage::Response { request: id, outcome: Err(BankError::cancelled()) };
+        assert!(matches!(session.receive(error), Ok(ClientEvent::Finished { outcome: Err(_), .. })));
+    }
+
+    #[test]
+    fn every_request_expects_its_own_response() {
+        let setup = |request| Request::Setup(request);
+        assert!(setup(SetupRequest::ListTanMedia { connection: connection() })
+            .accepts(&Response::Setup(crate::SetupResponse::TanMedia(vec![]))));
+        assert!(!setup(SetupRequest::ActivateLogin { connection: connection() })
+            .accepts(&Response::Setup(crate::SetupResponse::TanMedia(vec![]))));
+        assert!(Request::Capabilities.accepts(&Response::Capabilities(crate::types::Capabilities {
+            backend: backend(),
+            backend_name: String::new(),
+            components: vec![],
+            protocols: vec![],
+            verification_of_payee: false,
+            operations: crate::types::SupportedOperations::default(),
+            tan_kinds: crate::types::SupportedTanKinds::default(),
+        })));
+        let prepare = Request::PrepareOrder { connection: connection(), order: payment(1) };
+        assert!(prepare.accepts(&Response::Prepared(prepared())));
+        assert!(!prepare.accepts(&payment_result(1, false).unwrap()));
+    }
+
+    /// Runs a payment whose single prompt (a payee warning, if `warned`)
+    /// gets `answer`; returns whether the result says the warning was
+    /// accepted, given what the helper claimed.
+    fn recorded_payee_decision(warned: bool, answer: Answer, claimed: bool) -> bool {
+        let (mut session, id) = running_request(submitting(5));
+        if warned {
+            session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: payee_prompt() }).unwrap();
+            session.answer(PromptId(1), answer).unwrap();
+        }
+        let response = ServiceMessage::Response { request: id, outcome: payment_result(5, claimed) };
+        let Ok(ClientEvent::Finished { outcome: Ok(Response::Order(result)), .. }) = session.receive(response) else {
+            panic!("not finished")
+        };
+        result.payee_warning_accepted
+    }
+
+    #[test]
+    fn whether_the_payee_warning_was_accepted_is_what_the_user_answered() {
+        assert!(recorded_payee_decision(true, Answer::Approved, true));
+        assert!(recorded_payee_decision(true, Answer::Approved, false), "the user did accept it");
+        assert!(!recorded_payee_decision(true, Answer::Cancel, true));
+        assert!(!recorded_payee_decision(false, Answer::Cancel, true), "no warning was shown");
+        // Approving another kind of prompt doesn't count.
+        let (mut session, id) = running_request(submitting(5));
+        session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: prompt() }).unwrap();
+        session.answer(PromptId(1), Answer::CheckNow).unwrap();
+        let response = ServiceMessage::Response { request: id, outcome: payment_result(5, true) };
+        let Ok(ClientEvent::Finished { outcome: Ok(Response::Order(result)), .. }) = session.receive(response) else {
+            panic!("not finished")
+        };
+        assert!(!result.payee_warning_accepted);
+    }
+
+    #[test]
+    fn handshake_mismatches_are_reported() {
+        let mut session = ClientSession::new();
+        let reply = HandshakeReply { version: PROTOCOL_VERSION + 1, accepted: false }.encode();
+        assert_eq!(
+            session.receive_handshake(&reply),
+            Err(ClientError::VersionMismatch { service: PROTOCOL_VERSION + 1 })
+        );
+        assert_eq!(ClientSession::new().receive_handshake(b"nonsense"), Err(ClientError::BadHandshake));
+    }
+
+    #[test]
+    fn messages_before_ready_are_violations() {
+        let mut session = ClientSession::new();
+        let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
+        session.receive_handshake(&reply).unwrap();
+        let event = ServiceMessage::Event {
+            request: RequestId(1),
+            event: Event::Log { severity: Severity::Info, text: "x".into() },
+        };
+        assert!(matches!(session.receive(event), Err(ClientError::Protocol(_))));
+        assert_eq!(
+            session.receive(ServiceMessage::Ready { backend: backend(), sandbox: SandboxReport::TurnedOff }),
+            Err(ClientError::NotReady)
+        );
+    }
+
+    #[test]
+    fn a_request_runs_until_its_response() {
+        let (mut session, id) = running();
+        assert!(session.is_running());
+        assert_eq!(
+            session.start(Request::Capabilities, None, vec![], ClientInfo::default()),
+            Err(ClientError::NotReady)
+        );
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: Err(BankError::cancelled()) });
+        assert!(
+            matches!(finished, Ok(ClientEvent::Finished { outcome: Err(e), .. }) if e.kind == BankErrorKind::Cancelled)
+        );
+        assert!(!session.is_running());
+        assert!(session.start(Request::Capabilities, None, vec![], ClientInfo::default()).is_ok());
+    }
+
+    #[test]
+    fn messages_for_other_requests_are_violations() {
+        let (mut session, id) = running();
+        let stray = ServiceMessage::Response { request: RequestId(id.0 + 1), outcome: Err(BankError::cancelled()) };
+        assert!(matches!(session.receive(stray), Err(ClientError::Protocol(_))));
+        // The session is dead now.
+        assert_eq!(
+            session.start(Request::Capabilities, None, vec![], ClientInfo::default()),
+            Err(ClientError::NotReady)
+        );
+    }
+
+    #[test]
+    fn prompts_are_answered_once_and_not_after_expiry() {
+        let (mut session, id) = running();
+        session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: prompt() }).unwrap();
+
+        assert!(session.is_prompt_open(PromptId(1)));
+        assert!(session.answer(PromptId(1), Answer::CheckNow).is_some());
+        assert!(!session.is_prompt_open(PromptId(1)));
+        assert!(session.answer(PromptId(1), Answer::CheckNow).is_none(), "only once");
+
+        session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(2), body: prompt() }).unwrap();
+        session.receive(ServiceMessage::PromptClosed { request: id, prompt: PromptId(2) }).unwrap();
+        assert!(session.answer(PromptId(2), Answer::CheckNow).is_none(), "expired");
+        assert!(session.answer(PromptId(7), Answer::CheckNow).is_none(), "never asked");
+    }
+
+    /// Regression: any request accepted prompts, any number at once.
+    #[test]
+    fn only_one_prompt_is_open_at_a_time() {
+        let (mut session, id) = running();
+        session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: prompt() }).unwrap();
+        let second = ServiceMessage::Prompt { request: id, prompt: PromptId(2), body: prompt() };
+        assert_eq!(session.receive(second), Err(ClientError::Protocol("a prompt while another one is open")));
+        assert!(session.answer(PromptId(1), Answer::CheckNow).is_none(), "the session is dead");
+    }
+
+    /// Regression: a helper parsing an imported file (or answering any
+    /// other offline request) could ask for a PIN or TAN.
+    #[test]
+    fn offline_requests_get_no_prompts() {
+        let import = Request::ImportFile(crate::types::ImportFileRequest {
+            format: Some(crate::types::FileFormat::Mt940),
+            data: b":20:x".to_vec(),
+        });
+        let read = Request::Setup(SetupRequest::ReadLogin { connection: connection() });
+        for request in [import, Request::Capabilities, read] {
+            let (mut session, id) = running_request(request);
+            let pin = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: pin_prompt(Some("1")) };
+            assert!(matches!(session.receive(pin), Err(ClientError::Protocol(_))));
+        }
+    }
+
+    fn pin_prompt(login: Option<&str>) -> Prompt {
+        Prompt::Secret(crate::prompt::SecretPrompt {
+            text: String::new(),
+            min_len: 0,
+            max_len: 8,
+            numeric: false,
+            login: login.map(str::to_owned),
+        })
+    }
+
+    /// Regression: a PIN prompt (or the bank's verdict on a PIN) could name
+    /// any login, not just the one of the request's connection.
+    #[test]
+    fn pins_belong_to_the_requests_own_login() {
+        for (login, accepted) in [(Some("1"), true), (None, true), (Some("2"), false)] {
+            let (mut session, id) = running();
+            let prompt = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: pin_prompt(login) };
+            assert_eq!(session.receive(prompt).is_ok(), accepted, "{login:?}");
+        }
+        let verdict = |login: &str| ServiceMessage::Event {
+            request: RequestId(1),
+            event: Event::PinChecked { login: login.into(), accepted: true },
+        };
+        assert!(running().0.receive(verdict("1")).is_ok());
+        assert!(matches!(running().0.receive(verdict("2")), Err(ClientError::Protocol(_))));
+        // A request without a connection has no login at all.
+        let (mut session, _) = running_request(Request::Capabilities);
+        assert!(matches!(session.receive(verdict("1")), Err(ClientError::Protocol(_))));
+    }
+
+    #[test]
+    fn payee_warnings_come_only_with_orders() {
+        let (mut session, id) = running();
+        let warning = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: payee_prompt() };
+        assert!(matches!(session.receive(warning), Err(ClientError::Protocol(_))));
+    }
+
+    fn decoupled_prompt() -> DecoupledPrompt {
+        DecoupledPrompt {
+            text: "In your app".into(),
+            polls_left: None,
+            automatic: true,
+            retry: false,
+            payee_check: None,
+        }
+    }
+
+    #[test]
+    fn payee_checks_beside_a_challenge_come_only_with_orders() {
+        let check =
+            || Some(crate::prompt::PayeeCheck { result: Some(PayeeVerification::Match), detail: String::new() });
+        let tan = Prompt::Tan(TanPrompt {
+            text: "Bitte TAN".into(),
+            challenge: crate::prompt::TanChallenge::Text,
+            medium: None,
+            payee_check: check(),
+            min_len: 1,
+            max_len: 6,
+            numeric: true,
+        });
+        let approval = Prompt::Decoupled(DecoupledPrompt { payee_check: check(), ..decoupled_prompt() });
+        for body in [tan, approval] {
+            let (mut session, id) = running();
+            let prompt = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: body.clone() };
+            assert!(matches!(session.receive(prompt), Err(ClientError::Protocol(_))), "{body:?}");
+            let (mut session, id) = sending();
+            let prompt = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body };
+            assert!(session.receive(prompt).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_backend_may_close_an_open_prompt() {
+        let (mut session, id) = running();
+        session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: prompt() }).unwrap();
+        assert_eq!(
+            session.receive(ServiceMessage::PromptClosed { request: id, prompt: PromptId(1) }),
+            Ok(ClientEvent::PromptClosed(PromptId(1)))
+        );
+        assert!(session.answer(PromptId(1), Answer::CheckNow).is_none(), "closed");
+        let unknown = ServiceMessage::PromptClosed { request: id, prompt: PromptId(5) };
+        assert!(matches!(session.receive(unknown), Err(ClientError::Protocol(_))));
+    }
+
+    #[test]
+    fn prompts_close_when_the_request_finishes() {
+        let (mut session, id) = running();
+        session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: prompt() }).unwrap();
+        session.receive(ServiceMessage::Response { request: id, outcome: Err(BankError::cancelled()) }).unwrap();
+        assert!(session.answer(PromptId(1), Answer::CheckNow).is_none());
+    }
+
+    #[test]
+    fn prompt_ids_must_increase() {
+        let (mut session, id) = running();
+        session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(2), body: prompt() }).unwrap();
+        let repeated = ServiceMessage::Prompt { request: id, prompt: PromptId(2), body: prompt() };
+        assert!(matches!(session.receive(repeated), Err(ClientError::Protocol(_))));
+    }
+
+    /// A state of the login `login` ("1" is the login of [`running`]).
+    fn login_state(login: &str, data: &[u8]) -> BackendState {
+        BackendState {
+            backend: backend(),
+            login: login.into(),
+            format: 1,
+            data: data.to_vec(),
+            captured_at: Timestamp(0),
+        }
+    }
+
+    #[test]
+    fn state_must_belong_to_the_announced_backend() {
+        let other = BackendState { backend: BackendId::new("other").unwrap(), ..login_state("1", &[]) };
+        let mut session = ready();
+        let request = refresh_accounts();
+        assert_eq!(
+            session.start(request, Some(other.clone()), vec![], ClientInfo::default()),
+            Err(ClientError::WrongBackend)
+        );
+
+        let (mut session, id) = running();
+        let state = ServiceMessage::State { request: id, state: other };
+        assert!(matches!(session.receive(state), Err(ClientError::Protocol(_))));
+    }
+
+    #[test]
+    fn a_request_gets_only_the_state_of_its_own_login() {
+        let mut session = ready();
+        let own = refresh_accounts();
+        assert_eq!(
+            session.start(own, Some(login_state("2", &[])), vec![], ClientInfo::default()),
+            Err(ClientError::WrongLogin)
+        );
+        assert_eq!(
+            session.start(Request::Capabilities, Some(login_state("1", &[])), vec![], ClientInfo::default()),
+            Err(ClientError::WrongLogin)
+        );
+        let message =
+            session.start(refresh_accounts(), Some(login_state("1", &[1])), vec![], ClientInfo::default()).unwrap();
+        assert!(matches!(message, ClientMessage::Request { state: Some(state), .. } if state.login == "1"));
+    }
+
+    #[test]
+    fn stateless_requests_must_not_return_state() {
+        let mut session = ready();
+        let ClientMessage::Request { id, .. } =
+            session.start(Request::Capabilities, None, vec![], ClientInfo::default()).unwrap()
+        else {
+            panic!("not a request")
+        };
+
+        let state = ServiceMessage::State { request: id, state: login_state("1", &[1]) };
+        assert!(matches!(session.receive(state), Err(ClientError::Protocol(_))));
+        // The session is dead now.
+        assert_eq!(
+            session.start(Request::Capabilities, None, vec![], ClientInfo::default()),
+            Err(ClientError::NotReady)
+        );
+    }
+
+    #[test]
+    fn a_request_returns_only_states_of_its_own_login() {
+        let (mut session, id) = running();
+        let foreign = ServiceMessage::State { request: id, state: login_state("2", &[1]) };
+        assert_eq!(session.receive(foreign), Err(ClientError::Protocol("the backend state of another login")));
+
+        // A new login: whichever it is, but always the same one.
+        let create = Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind });
+        let (mut session, id) = running_request(create);
+        session.receive(ServiceMessage::State { request: id, state: login_state("9", &[1]) }).unwrap();
+        session.receive(ServiceMessage::State { request: id, state: login_state("9", &[2]) }).unwrap();
+        let second = ServiceMessage::State { request: id, state: login_state("8", &[1]) };
+        assert_eq!(session.receive(second), Err(ClientError::Protocol("backend states of two new logins")));
+    }
+
+    #[test]
+    fn the_latest_state_of_a_request_is_the_one_kept() {
+        let (mut session, id) = running();
+        for data in [[1], [2]] {
+            let state = ServiceMessage::State { request: id, state: login_state("1", &data) };
+            assert_eq!(session.receive(state), Ok(ClientEvent::Received));
+        }
+        let response = ServiceMessage::Response { request: id, outcome: Err(BankError::cancelled()) };
+
+        assert!(matches!(
+            session.receive(response),
+            Ok(ClientEvent::Finished { state: Some(received), .. }) if received == login_state("1", &[2])
+        ));
+    }
+
+    fn report() -> crate::types::LoginReport {
+        crate::types::LoginReport::default()
+    }
+
+    #[test]
+    fn the_login_report_comes_with_the_response() {
+        let (mut session, id) = running();
+        let message = ServiceMessage::LoginReport { request: id, report: report() };
+        assert_eq!(session.receive(message), Ok(ClientEvent::Received));
+        let response = ServiceMessage::Response { request: id, outcome: Err(BankError::cancelled()) };
+
+        let finished = session.receive(response);
+
+        assert!(matches!(finished, Ok(ClientEvent::Finished { report: Some(received), .. }) if received == report()));
+    }
+
+    #[test]
+    fn a_login_report_is_refused_without_a_login_and_twice() {
+        let lookup = Request::Setup(SetupRequest::LookupBank { country: "de".into(), bank_code: "12030000".into() });
+        let create = Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind });
+        for request in [lookup, create] {
+            let (mut session, id) = running_request(request);
+            let message = ServiceMessage::LoginReport { request: id, report: report() };
+            assert!(matches!(session.receive(message), Err(ClientError::Protocol(_))));
+        }
+        let (mut session, id) = running();
+        session.receive(ServiceMessage::LoginReport { request: id, report: report() }).unwrap();
+        let second = session.receive(ServiceMessage::LoginReport { request: id, report: report() });
+        assert_eq!(second, Err(ClientError::Protocol("a second login report")));
+    }
+
+    /// A request that may checkpoint (it sends an order).
+    fn sending() -> (ClientSession, RequestId) {
+        running_request(submitting(5))
+    }
+
+    fn checkpoint(request: RequestId, id: u32) -> ServiceMessage {
+        ServiceMessage::Checkpoint { request, id: CheckpointId(id) }
+    }
+
+    #[test]
+    fn a_checkpoint_hands_over_the_state_received_so_far() {
+        let (mut session, id) = sending();
+        session.receive(ServiceMessage::State { request: id, state: login_state("1", &[1]) }).unwrap();
+
+        let event = session.receive(checkpoint(id, 1)).unwrap();
+
+        let state = Some(login_state("1", &[1]));
+        assert_eq!(event, ClientEvent::Checkpoint { id: CheckpointId(1), state, statements: vec![] });
+        assert_eq!(
+            session.checkpoint_done(CheckpointId(1), true),
+            Some(ClientMessage::CheckpointDone { request: id, id: CheckpointId(1), stored: true })
+        );
+        assert_eq!(session.checkpoint_done(CheckpointId(1), true), None, "answered once");
+        // Nothing new since: the next checkpoint and the response carry no state.
+        assert_eq!(
+            session.receive(checkpoint(id, 2)),
+            Ok(ClientEvent::Checkpoint { id: CheckpointId(2), state: None, statements: vec![] })
+        );
+        let response = ServiceMessage::Response { request: id, outcome: Err(BankError::cancelled()) };
+        assert!(matches!(session.receive(response), Ok(ClientEvent::Finished { state: None, .. })));
+        assert_eq!(session.checkpoint_done(CheckpointId(2), true), None, "the request is over");
+    }
+
+    #[test]
+    fn only_requests_that_may_checkpoint_do() {
+        let (mut session, id) = running();
+        assert_eq!(
+            session.receive(checkpoint(id, 1)),
+            Err(ClientError::Protocol("a checkpoint during a request that never checkpoints"))
+        );
+        let (mut session, id) = fetching_statements();
+        assert!(matches!(session.receive(checkpoint(id, 1)), Ok(ClientEvent::Checkpoint { .. })));
+    }
+
+    #[test]
+    fn checkpoint_ids_must_increase() {
+        let (mut session, id) = sending();
+        session.receive(checkpoint(id, 2)).unwrap();
+        assert_eq!(session.receive(checkpoint(id, 2)), Err(ClientError::Protocol("checkpoint ids must increase")));
+        let (mut session, id) = sending();
+        session.receive(checkpoint(id, 2)).unwrap();
+        assert!(session.receive(checkpoint(id, 1)).is_err());
+    }
+
+    #[test]
+    fn no_checkpoint_while_a_prompt_is_open() {
+        // The status requests of an approval need no checkpoint either: the
+        // backend's record holds the approval until they are answered.
+        for body in [payee_prompt(), prompt()] {
+            let (mut session, id) = sending();
+            session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(1), body }).unwrap();
+            assert_eq!(
+                session.receive(checkpoint(id, 1)),
+                Err(ClientError::Protocol("a checkpoint while a prompt is open"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_later_checkpoint_replaces_one_the_service_gave_up_on() {
+        let (mut session, id) = sending();
+        session.receive(checkpoint(id, 1)).unwrap();
+        session.receive(checkpoint(id, 2)).unwrap();
+        assert_eq!(session.checkpoint_done(CheckpointId(1), true), None);
+        assert!(session.checkpoint_done(CheckpointId(2), false).is_some());
+    }
+
+    fn statement(byte: u8) -> Statement {
+        Statement {
+            backend_ref: None,
+            media_type: "application/pdf".into(),
+            data: vec![byte; 4],
+            year: None,
+            number: None,
+            period_start: None,
+            period_end: None,
+        }
+    }
+
+    fn statements_response(accounts: usize) -> Result<Response, BankError> {
+        let result = AccountStatementsResult {
+            account: crate::types::AccountRef::default(),
+            outcome: Ok(AccountStatements::default()),
+        };
+        Ok(Response::Statements(vec![result; accounts]))
+    }
+
+    fn document(id: RequestId, account: u32, byte: u8) -> ServiceMessage {
+        ServiceMessage::Statement { request: id, account, statement: statement(byte) }
+    }
+
+    #[test]
+    fn statement_documents_go_to_the_app_with_the_checkpoint_that_stores_them() {
+        let (mut session, id) = fetching_statements();
+        for (account, byte) in [(1, 1), (0, 2)] {
+            assert_eq!(session.receive(document(id, account, byte)), Ok(ClientEvent::Received));
+        }
+        let Ok(ClientEvent::Checkpoint { statements, .. }) = session.receive(checkpoint(id, 1)) else {
+            panic!("no checkpoint");
+        };
+        assert_eq!(statements, [(1, statement(1)), (0, statement(2))]);
+        session.checkpoint_done(CheckpointId(1), true).unwrap();
+
+        session.receive(document(id, 1, 3)).unwrap();
+        let Ok(ClientEvent::Checkpoint { statements, .. }) = session.receive(checkpoint(id, 2)) else {
+            panic!("no checkpoint");
+        };
+        assert_eq!(statements, [(1, statement(3))], "each document once");
+        session.checkpoint_done(CheckpointId(2), true).unwrap();
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: statements_response(2) });
+        assert!(matches!(finished, Ok(ClientEvent::Finished { outcome: Ok(Response::Statements(_)), .. })));
+    }
+
+    #[test]
+    fn statement_documents_belong_to_an_account_of_a_statements_request_and_a_checkpoint() {
+        let (mut session, id) = fetching_statements();
+        assert!(matches!(session.receive(document(id, 2, 1)), Err(ClientError::Protocol(_))), "no third account");
+
+        let (mut session, id) = sending();
+        assert!(
+            matches!(session.receive(document(id, 0, 1)), Err(ClientError::Protocol(_))),
+            "not a statements request"
+        );
+
+        let (mut session, id) = fetching_statements();
+        session.receive(document(id, 0, 1)).unwrap();
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: statements_response(2) });
+        assert!(matches!(finished, Err(ClientError::Protocol(_))), "never stored by a checkpoint");
+    }
+
+    #[test]
+    fn statement_documents_of_one_checkpoint_are_bounded() {
+        let (mut session, id) = fetching_statements();
+        let big = Statement { data: vec![0; validate::MAX_DOCUMENT_LEN], ..statement(0) };
+        let fits = validate::MAX_STATEMENT_BYTES_PER_CHECKPOINT / validate::MAX_DOCUMENT_LEN;
+        let message = || ServiceMessage::Statement { request: id, account: 0, statement: big.clone() };
+        for _ in 0..fits {
+            assert_eq!(session.receive(message()), Ok(ClientEvent::Received));
+        }
+        assert!(matches!(session.receive(message()), Err(ClientError::Protocol(_))));
+    }
+
+    /// Regression: only one checkpoint's documents were bounded, so a helper
+    /// taken over could have the app store 64 GiB in one request.
+    #[test]
+    fn statement_documents_of_one_request_are_bounded_in_total() {
+        let (mut session, id) = fetching_statements();
+        let big = Statement { data: vec![0; validate::MAX_DOCUMENT_LEN], ..statement(0) };
+        let message = || ServiceMessage::Statement { request: id, account: 0, statement: big.clone() };
+        let fits = validate::MAX_STATEMENT_BYTES_PER_REQUEST / validate::MAX_DOCUMENT_LEN;
+        for checkpoint_id in 1..=u32::try_from(fits).unwrap() {
+            assert_eq!(session.receive(message()), Ok(ClientEvent::Received));
+            session.receive(checkpoint(id, checkpoint_id)).unwrap();
+            session.checkpoint_done(CheckpointId(checkpoint_id), true).unwrap();
+        }
+        assert_eq!(session.receive(message()), Err(ClientError::Protocol("too many statement documents")));
+    }
+
+    fn remote_transaction(bank_ref: &str) -> RemoteTransaction {
+        let day = kontofux_model::Date::new(2026, 5, 4).unwrap();
+        RemoteTransaction {
+            booking_date: day,
+            value_date: None,
+            amount: kontofux_model::Money::from_minor(-100, kontofux_model::Currency::EUR),
+            status: BookingStatus::Booked,
+            counterparty_name: None,
+            counterparty_iban: None,
+            counterparty_bic: None,
+            purpose: "Miete".into(),
+            end_to_end_reference: None,
+            customer_reference: None,
+            mandate_reference: None,
+            creditor_id: None,
+            purpose_code: None,
+            transaction_code: None,
+            booking_key: None,
+            booking_text: None,
+            text_key_extension: None,
+            primanota_number: None,
+            batch_reference: None,
+            return_reason: None,
+            bank_ref: Some(bank_ref.into()),
+            external_id: None,
+        }
+    }
+
+    /// A running fetch, and its response: account 0 with an (empty)
+    /// transaction list, account 1 failed, account 2 without a list.
+    fn fetching_account_data() -> (ClientSession, RequestId, Result<Response, BankError>) {
+        let account = crate::types::AccountRef::default();
+        let fetch = crate::types::AccountFetch { account: account.clone(), balances: true, transactions: None };
+        let request = Request::FetchAccountData {
+            connection: connection(),
+            fetch: crate::types::FetchRequest { accounts: vec![fetch] },
+        };
+        let (session, id) = running_request(request);
+        let data = |transactions| crate::types::AccountData {
+            booked_balance: None,
+            available_balance: None,
+            transactions,
+            read_range: None,
+            incomplete: false,
+            skipped_entries: 0,
+        };
+        let result = |outcome| crate::types::AccountFetchResult { account: account.clone(), outcome };
+        let response = Response::AccountData(vec![
+            result(Ok(data(Some(Vec::new())))),
+            result(Err(BankError::cancelled())),
+            result(Ok(data(None))),
+        ]);
+        (session, id, Ok(response))
+    }
+
+    #[test]
+    fn transactions_are_put_back_into_their_account_in_order() {
+        let (mut session, id, response) = fetching_account_data();
+        for batch in [vec![remote_transaction("1"), remote_transaction("2")], vec![remote_transaction("3")]] {
+            let message = ServiceMessage::Transactions { request: id, account: 0, transactions: batch };
+            assert_eq!(session.receive(message), Ok(ClientEvent::Received));
+        }
+        let Ok(ClientEvent::Finished { outcome: Ok(Response::AccountData(results)), .. }) =
+            session.receive(ServiceMessage::Response { request: id, outcome: response })
+        else {
+            panic!("not finished")
+        };
+        let refs: Vec<_> = results[0]
+            .outcome
+            .as_ref()
+            .unwrap()
+            .transactions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|t| t.bank_ref.clone().unwrap())
+            .collect();
+        assert_eq!(refs, ["1", "2", "3"]);
+    }
+
+    #[test]
+    fn transactions_must_belong_to_an_account_with_a_list() {
+        for account in [1, 2, 3] {
+            let (mut session, id, response) = fetching_account_data();
+            let batch = vec![remote_transaction("1")];
+            session.receive(ServiceMessage::Transactions { request: id, account, transactions: batch }).unwrap();
+            let finished = session.receive(ServiceMessage::Response { request: id, outcome: response });
+            assert_eq!(finished, Err(ClientError::Protocol("transactions for no account")), "{account}");
+        }
+        // Nor to a response without accounts.
+        let (mut session, id) = running();
+        let batch = vec![remote_transaction("1")];
+        session.receive(ServiceMessage::Transactions { request: id, account: 0, transactions: batch }).unwrap();
+        let finished = session.receive(ServiceMessage::Response {
+            request: id,
+            outcome: Ok(Response::Setup(SetupResponse::Accounts(vec![]))),
+        });
+        assert!(matches!(finished, Err(ClientError::Protocol(_))));
+    }
+
+    /// The service sends an error in place of a response it couldn't send,
+    /// after the transactions: they are dropped with it.
+    #[test]
+    fn transactions_ahead_of_an_error_are_dropped() {
+        let (mut session, id, _) = fetching_account_data();
+        let batch = vec![remote_transaction("1")];
+        session.receive(ServiceMessage::Transactions { request: id, account: 0, transactions: batch }).unwrap();
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: Err(BankError::cancelled()) });
+        assert!(matches!(finished, Ok(ClientEvent::Finished { outcome: Err(_), .. })));
+    }
+
+    #[test]
+    fn transactions_are_bounded_in_total() {
+        let mut transactions = Transactions { received: Vec::new(), count: validate::MAX_TRANSACTIONS_TOTAL - 1 };
+        assert!(transactions.add(0, vec![remote_transaction("1"); 2]).is_err());
+        assert!(transactions.add(0, vec![remote_transaction("1")]).is_ok());
+        assert!(transactions.add(0, vec![remote_transaction("2")]).is_err());
+    }
+
+    #[test]
+    fn cancel_names_the_running_request() {
+        let (session, id) = running();
+        assert_eq!(session.cancel(), Some(ClientMessage::Cancel { request: id }));
+        assert_eq!(ready().cancel(), None);
+    }
+}

@@ -1,0 +1,621 @@
+/* analysis.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// The analysis snapshot (design: docs/architecture.md, "Reports engine"): built
+// once per database state and day by one pass over the transactions plus
+// sorts, then queried many times (`aggregate`) without the database.
+//
+// It holds every transaction as a compact row sorted by day (amount,
+// account, effective category, own-transfer counterpart: transfers between
+// the user's accounts are found here, see `reports::transfers`), the category
+// tree with each category's role, the accounts' types and balances, the
+// salary detection, the periods of every report cycle in use (all
+// accounts', and those of groups and accounts with their own), the
+// budgets, the uncategorised transactions grouped by payee and the
+// recurring payments.
+// Holds no reference to the database, so the GUI can build it on a worker
+// thread and share it.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::model::{Budget, BuiltinCategory, CategoryRole, OtherAccountKind, PeriodMode};
+use super::periods::{self, NextSalary, Period};
+use super::recurring::{self, Detected, Occurrence};
+use super::rules::{self, Assignment, AssignmentSource, Categoriser};
+use super::salary::{self, Payment, SalaryAnalysis, Signals};
+use super::scope::ReportScope;
+use super::transfers::{
+    group_suggestions, match_pairs, PairCandidate, PairContext, SuggestionMember, SuggestionSigns, Transfer,
+    TransferCounterpart, TransferFound, TransferSuggestion,
+};
+use super::uncategorised::{Collected, Collector, Member};
+use crate::{AccountType, Currency, Database, Date, Money};
+
+/// No index (no category, no own-transfer counterpart).
+pub(super) const NONE: u32 = u32::MAX;
+
+/// The other side of a row that moved money between the user's accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Counterpart {
+    /// Not such a transfer.
+    None,
+    /// An account in Kontofux, by index into `Analysis::accounts`.
+    Account(u32),
+    /// An account outside Kontofux, by index into
+    /// `Analysis::other_accounts`.
+    Other(u32),
+    /// The user marked it a transfer; the other account isn't known.
+    Unknown,
+}
+
+impl Counterpart {
+    /// The index of the account in Kontofux on the other side, or
+    /// [`NONE`].
+    pub(super) fn account(self) -> u32 {
+        match self {
+            Counterpart::Account(index) => index,
+            _ => NONE,
+        }
+    }
+
+    pub(super) fn is_transfer(self) -> bool {
+        self != Counterpart::None
+    }
+}
+
+/// One transaction as reports see it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Row {
+    pub transaction: u64,
+    /// Minor units of `currency`, signed.
+    pub amount: i64,
+    /// The booking date, at most the analysis day: entries the bank dates
+    /// later (pending card payments, a booking for Monday) are money
+    /// already committed and count in the current period.
+    pub day: Date,
+    /// Index into `Analysis::accounts`.
+    pub account: u32,
+    /// Index into `Analysis::categories`, or [`NONE`].
+    pub category: u32,
+    /// For a transfer between own accounts, the other side.
+    pub counterpart: Counterpart,
+    pub currency: Currency,
+    pub pending: bool,
+    /// Index into `Analysis::recurring` of the series it belongs to, or
+    /// [`NONE`].
+    pub series: u32,
+    /// A payment of the salary that starts periods.
+    pub salary: bool,
+}
+
+/// What reports need of a known account.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct AccountInfo {
+    pub account_type: AccountType,
+    /// Its booked balance, in its currency.
+    pub balance: Money,
+}
+
+/// A category as reports see it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CategoryNode {
+    pub id: u64,
+    /// Index of the top-level category, `None` for a top-level one (or a
+    /// child whose parent no longer exists).
+    pub parent: Option<u32>,
+    /// The top-level category's role.
+    pub role: CategoryRole,
+    pub builtin: Option<BuiltinCategory>,
+}
+
+/// The periods of one report cycle.
+#[derive(Debug)]
+pub(super) struct ScopePlan {
+    pub mode: PeriodMode,
+    /// Oldest first; the last is the current one (never empty).
+    pub periods: Vec<Period>,
+    /// In salary mode with a salary: when the next one is due.
+    pub next_salary: Option<NextSalary>,
+}
+
+/// Everything reports need from one database state, as of one day. See
+/// the module documentation; queries are in `reports::aggregate`.
+#[derive(Debug)]
+pub struct Analysis {
+    pub(super) today: Date,
+    /// Sorted by (day, transaction id).
+    pub(super) rows: Vec<Row>,
+    pub(super) assignments: HashMap<u64, Assignment>,
+    pub(super) categories: Vec<CategoryNode>,
+    pub(super) category_index: HashMap<u64, u32>,
+    /// Account ids by index (accounts first, then ids only transactions
+    /// name).
+    pub(super) accounts: Vec<u64>,
+    /// Per account index: how many transactions in each currency.
+    pub(super) currency_counts: Vec<BTreeMap<Currency, usize>>,
+    /// Per account index: the day of its earliest transaction, if any.
+    pub(super) account_earliest: Vec<Option<Date>>,
+    /// Per account index: its type and balance, if it is a known account.
+    pub(super) account_info: Vec<Option<AccountInfo>>,
+    /// Per account index: its group, if it is a known account.
+    pub(super) account_groups: Vec<Option<u64>>,
+    /// The earliest booking date of any transaction (`today` without).
+    pub(super) earliest: Date,
+    pub(super) salary: SalaryAnalysis,
+    /// One per report cycle in use; the first is that of all accounts.
+    pub(super) plans: Vec<ScopePlan>,
+    /// Per account index: the index of its plan in `plans`.
+    pub(super) account_plans: Vec<u32>,
+    /// By group id: the index of its plan in `plans`.
+    pub(super) group_plans: HashMap<u64, u32>,
+    pub(super) budgets: Vec<Budget>,
+    /// Transactions without a category, by payee.
+    pub(super) uncategorised: Vec<Collected>,
+    /// Transactions without a category nor a payee.
+    pub(super) uncategorised_ungrouped: Vec<Member>,
+    /// The user's accounts outside Kontofux: id and kind, by index.
+    pub(super) other_accounts: Vec<(u64, OtherAccountKind)>,
+    /// Transactions that may be transfers, by payee.
+    pub(super) transfer_suggestions: Vec<TransferSuggestion>,
+    /// The recurring payments over all accounts, sorted (see
+    /// `RecurringReport::series`).
+    pub(super) recurring: Vec<Detected>,
+    /// By transaction id: the index of its series in `recurring`.
+    pub(super) series_of: HashMap<u64, u32>,
+}
+
+impl Analysis {
+    /// Analyses `database` as of `today`: categorises every transaction,
+    /// detects the salary and lays out the periods.
+    pub fn build(database: &Database, today: Date) -> Analysis {
+        let categoriser = Categoriser::new(database);
+
+        let category_index: HashMap<u64, u32> =
+            database.categories.iter().enumerate().map(|(index, c)| (c.id, index as u32)).collect();
+        let categories: Vec<CategoryNode> = database
+            .categories
+            .iter()
+            .map(|category| {
+                let parent = category
+                    .parent_id
+                    .and_then(|id| category_index.get(&id).copied())
+                    .filter(|&index| database.categories[index as usize].parent_id.is_none());
+                let role = parent.map_or(category.role, |index| database.categories[index as usize].role);
+                CategoryNode { id: category.id, parent, role, builtin: category.builtin }
+            })
+            .collect();
+
+        let mut accounts: Vec<u64> = Vec::new();
+        let mut account_info: Vec<Option<AccountInfo>> = Vec::new();
+        let mut account_groups: Vec<Option<u64>> = Vec::new();
+        let mut account_index: HashMap<u64, u32> = HashMap::new();
+        for group in &database.account_groups {
+            for account in &group.accounts {
+                account_index.entry(account.id).or_insert_with(|| {
+                    accounts.push(account.id);
+                    account_info
+                        .push(Some(AccountInfo { account_type: account.account_type, balance: account.balance }));
+                    account_groups.push(Some(group.id));
+                    (accounts.len() - 1) as u32
+                });
+            }
+        }
+        let mut index_of = |id: u64| {
+            *account_index.entry(id).or_insert_with(|| {
+                accounts.push(id);
+                account_info.push(None);
+                (accounts.len() - 1) as u32
+            })
+        };
+
+        let mut signs = SuggestionSigns::new(database);
+        let assigned = assign(database, &categoriser, &mut signs);
+        let other_accounts: Vec<(u64, OtherAccountKind)> =
+            database.report_settings.other_accounts.iter().map(|other| (other.id, other.kind)).collect();
+        let other_index: HashMap<u64, u32> =
+            other_accounts.iter().enumerate().map(|(index, &(id, _))| (id, index as u32)).collect();
+        let tracked: HashSet<u64> = database.accounts().map(|account| account.id).collect();
+        let mut suggestions = Vec::new();
+
+        let mut assignments = HashMap::with_capacity(database.transactions.len());
+        let mut rows = Vec::with_capacity(database.transactions.len());
+        let mut uncategorised = Collector::default();
+        let mut occurrences = Vec::new();
+        let recurring_window =
+            today.add_days(-recurring::LONG_LOOKBACK_DAYS)..=today.add_days(recurring::LOOKAHEAD_DAYS);
+        let rule_specificity: HashMap<u64, u32> = database
+            .category_rules
+            .iter()
+            .map(|rule| (rule.id, rules::user_rule_specificity(&rule.conditions)))
+            .collect();
+        for (tx, &assignment) in database.transactions.iter().zip(&assigned) {
+            assignments.insert(tx.id, assignment);
+            let counterpart = match assignment.transfer.map(|transfer| transfer.counterpart) {
+                None => Counterpart::None,
+                Some(TransferCounterpart::Account(id)) => Counterpart::Account(index_of(id)),
+                Some(TransferCounterpart::OtherAccount(id)) => {
+                    other_index.get(&id).map_or(Counterpart::Unknown, |&index| Counterpart::Other(index))
+                }
+                Some(TransferCounterpart::Unknown) => Counterpart::Unknown,
+            };
+            if !counterpart.is_transfer() && tracked.contains(&tx.account_id) {
+                if let Some((reason, key)) = signs.of(tx) {
+                    suggestions.push(SuggestionMember {
+                        transaction: tx.id,
+                        reason,
+                        key,
+                        name: tx.counterparty.trim().chars().take(salary::MAX_PAYER_NAME_LEN).collect(),
+                        date: tx.booking_date,
+                        amount: tx.amount,
+                    });
+                }
+            }
+            let account = index_of(tx.account_id);
+            let day = tx.booking_date.min(today);
+            // What a rule for a group of uncategorised ones could take over.
+            match assignment.source {
+                AssignmentSource::Uncategorised => {
+                    uncategorised.add(tx, account, day);
+                    uncategorised.add_automatic(tx, 0);
+                }
+                AssignmentSource::Builtin(_) => uncategorised.add_automatic(tx, 0),
+                AssignmentSource::Rule(id) => {
+                    uncategorised.add_automatic(tx, rule_specificity.get(&id).copied().unwrap_or(0));
+                }
+                AssignmentSource::Manual { .. } | AssignmentSource::OwnTransfer => {}
+            }
+            let category = assignment.category_id.and_then(|id| category_index.get(&id).copied()).unwrap_or(NONE);
+            // Recurring payments: not of excluded categories (a card
+            // statement), but transfers between own accounts (savings).
+            let excluded = category != NONE && categories[category as usize].role == CategoryRole::Excluded;
+            if recurring_window.contains(&tx.booking_date) && (counterpart.is_transfer() || !excluded) {
+                occurrences.extend(Occurrence::new(tx, account, counterpart, assignment.category_id));
+            }
+            rows.push(Row {
+                transaction: tx.id,
+                amount: tx.amount.minor(),
+                day,
+                account,
+                category,
+                counterpart,
+                currency: tx.amount.currency(),
+                pending: !tx.status.is_booked(),
+                series: NONE,
+                salary: false,
+            });
+        }
+        rows.sort_unstable_by_key(|row| (row.day, row.transaction));
+
+        account_groups.resize(accounts.len(), None);
+        let (uncategorised, uncategorised_ungrouped) = uncategorised.finish();
+        let mut currency_counts = vec![BTreeMap::new(); accounts.len()];
+        let mut account_earliest: Vec<Option<Date>> = vec![None; accounts.len()];
+        for row in &rows {
+            *currency_counts[row.account as usize].entry(row.currency).or_insert(0) += 1;
+            // Rows are by day: the first one of an account is its earliest.
+            account_earliest[row.account as usize].get_or_insert(row.day);
+        }
+
+        let mut analysis = Analysis {
+            today,
+            earliest: rows.first().map_or(today, |row| row.day),
+            rows,
+            assignments,
+            categories,
+            category_index,
+            accounts,
+            currency_counts,
+            account_earliest,
+            account_info,
+            account_groups,
+            salary: SalaryAnalysis::default(),
+            plans: Vec::new(),
+            account_plans: Vec::new(),
+            group_plans: HashMap::new(),
+            budgets: database.budgets.clone(),
+            uncategorised,
+            uncategorised_ungrouped,
+            other_accounts,
+            transfer_suggestions: group_suggestions(suggestions),
+            recurring: Vec::new(),
+            series_of: HashMap::new(),
+        };
+
+        let currency = analysis.report_currency(ReportScope::All);
+        let payments = analysis.salary_payments(database, currency);
+        analysis.salary = salary::detect(&payments, &database.report_settings.salary, today, currency);
+        let anchor = analysis
+            .salary
+            .anchor
+            .as_ref()
+            .and_then(|anchor| Some((anchor, analysis.salary.candidates.get(anchor.candidate)?.pay_day)));
+        // One plan per report cycle in use: every scope's periods follow
+        // the one global salary, whichever account it arrives on.
+        let mut plans: Vec<ScopePlan> = Vec::new();
+        let mut plan_of = |mode: PeriodMode| -> u32 {
+            if let Some(index) = plans.iter().position(|plan| plan.mode == mode) {
+                return index as u32;
+            }
+            let plan = periods::build(mode, anchor, analysis.earliest, today);
+            plans.push(ScopePlan { mode, periods: plan.periods, next_salary: plan.next_salary });
+            (plans.len() - 1) as u32
+        };
+        plan_of(database.scope_period_mode(ReportScope::All).mode);
+        let account_plans: Vec<u32> = analysis
+            .accounts
+            .iter()
+            .map(|&id| plan_of(database.scope_period_mode(ReportScope::Account(id)).mode))
+            .collect();
+        let group_plans: HashMap<u64, u32> = database
+            .account_groups
+            .iter()
+            .map(|group| (group.id, plan_of(database.scope_period_mode(ReportScope::Group(group.id)).mode)))
+            .collect();
+        analysis.plans = plans;
+        analysis.account_plans = account_plans;
+        analysis.group_plans = group_plans;
+        analysis.add_recurring(occurrences, database);
+        analysis
+    }
+
+    /// Detects the recurring payments among `occurrences` and marks the
+    /// rows of salaries and series.
+    fn add_recurring(&mut self, occurrences: Vec<Occurrence>, database: &Database) {
+        let salary: HashSet<u64> = self
+            .salary
+            .anchor
+            .as_ref()
+            .map(|anchor| anchor.payments.iter().map(|p| p.transaction).collect())
+            .unwrap_or_default();
+        let settings = &database.report_settings;
+        self.recurring =
+            recurring::detect(occurrences, &settings.recurring, &settings.manual_recurring, self.today, &salary);
+        let mut series_of: HashMap<u64, u32> = HashMap::new();
+        for (index, detected) in self.recurring.iter_mut().enumerate() {
+            detected.series.account = self.accounts[detected.account as usize];
+            for &transaction in &detected.series.transactions {
+                series_of.insert(transaction, index as u32);
+            }
+        }
+        for row in &mut self.rows {
+            row.series = series_of.get(&row.transaction).copied().unwrap_or(NONE);
+            row.salary = salary.contains(&row.transaction);
+        }
+        self.series_of = series_of;
+    }
+
+    /// The incoming payments salary detection looks at (see
+    /// `reports::salary`), by date: in `currency`, on checking accounts
+    /// (any account if there is none), not between own accounts, and not
+    /// filed under a category other than income.
+    fn salary_payments(&self, database: &Database, currency: Currency) -> Vec<Payment> {
+        let has_checking = database.accounts().any(|a| a.account_type == AccountType::Checking);
+        let eligible_accounts: Vec<u64> = database
+            .accounts()
+            .filter(|a| !has_checking || a.account_type == AccountType::Checking)
+            .map(|a| a.id)
+            .collect();
+        let mut payments: Vec<Payment> = database
+            .transactions
+            .iter()
+            .filter(|tx| tx.amount.minor() > 0 && tx.amount.currency() == currency)
+            .filter(|tx| !has_checking || eligible_accounts.contains(&tx.account_id))
+            .filter_map(|tx| {
+                let assignment = self.assignments.get(&tx.id)?;
+                if assignment.transfer.is_some() {
+                    return None;
+                }
+                let node = assignment.category_id.and_then(|id| self.category_index.get(&id)).map(|&i| self.node(i));
+                if node.is_some_and(|node| node.role != CategoryRole::Income) {
+                    return None;
+                }
+                let key = node.and_then(|node| node.builtin);
+                let by_user = matches!(assignment.source, AssignmentSource::Manual { .. } | AssignmentSource::Rule(_));
+                Payment::new(tx, self.today, Signals::of(tx, key, by_user))
+            })
+            .collect();
+        payments.sort_by_key(|p| (p.date, p.transaction));
+        payments
+    }
+
+    pub(super) fn node(&self, index: u32) -> &CategoryNode {
+        &self.categories[index as usize]
+    }
+
+    /// The day the analysis was made for.
+    pub fn today(&self) -> Date {
+        self.today
+    }
+
+    /// The periods `scope` follows (see `reports::scope`); an unknown
+    /// group or account follows all accounts.
+    pub(super) fn plan(&self, scope: ReportScope) -> &ScopePlan {
+        let index = match scope {
+            ReportScope::All => None,
+            ReportScope::Group(id) => self.group_plans.get(&id).copied(),
+            ReportScope::Account(id) => {
+                self.accounts.iter().position(|&a| a == id).and_then(|index| self.account_plans.get(index).copied())
+            }
+        };
+        &self.plans[index.unwrap_or(0) as usize]
+    }
+
+    /// How the periods of `scope` are laid out.
+    pub fn period_mode(&self, scope: ReportScope) -> PeriodMode {
+        self.plan(scope).mode
+    }
+
+    /// The report periods of `scope`, oldest first; the last is the
+    /// current one (never empty).
+    pub fn periods(&self, scope: ReportScope) -> &[Period] {
+        &self.plan(scope).periods
+    }
+
+    /// The index of the current period of `scope` (holding today).
+    pub fn current_period(&self, scope: ReportScope) -> usize {
+        self.plan(scope).periods.len().saturating_sub(1)
+    }
+
+    /// The index of the period of `scope` holding `date`, if any.
+    pub fn period_containing(&self, scope: ReportScope, date: Date) -> Option<usize> {
+        let periods = self.periods(scope);
+        let index = periods.partition_point(|period| period.end < date);
+        periods.get(index).filter(|period| period.contains(date)).map(|_| index)
+    }
+
+    /// Salary detection's result (also outside salary mode, for the user
+    /// to choose a salary).
+    pub fn salary(&self) -> &SalaryAnalysis {
+        &self.salary
+    }
+
+    /// When `scope` follows salary periods and there is a salary: when
+    /// the next one is due.
+    pub fn next_salary(&self, scope: ReportScope) -> Option<NextSalary> {
+        self.plan(scope).next_salary
+    }
+
+    /// Which category transaction `id` counts under, and why, and whether
+    /// it moved money between the user's accounts.
+    pub fn assignment(&self, id: u64) -> Option<Assignment> {
+        self.assignments.get(&id).copied()
+    }
+
+    /// Transactions that may be transfers between the user's accounts
+    /// (the counterparty is named like an account holder, or the text
+    /// says so), by payee, the most recent first: never automatic, the
+    /// user confirms or rejects them. Leaves out transactions the user
+    /// marked and payees the user rejected.
+    pub fn transfer_suggestions(&self) -> &[TransferSuggestion] {
+        &self.transfer_suggestions
+    }
+
+    /// Whether money moved to or from `counterpart` is saved: a savings or
+    /// investment account in Kontofux, or an account outside it the user
+    /// keeps savings on.
+    pub(super) fn is_savings(&self, counterpart: Counterpart) -> bool {
+        match counterpart {
+            Counterpart::Account(index) => self.account_info[index as usize]
+                .is_some_and(|info| matches!(info.account_type, AccountType::Savings | AccountType::Investment)),
+            Counterpart::Other(index) => self.other_accounts[index as usize].1 == OtherAccountKind::Savings,
+            Counterpart::None | Counterpart::Unknown => false,
+        }
+    }
+
+    /// `counterpart` as the public type.
+    pub(super) fn public_counterpart(&self, counterpart: Counterpart) -> TransferCounterpart {
+        match counterpart {
+            Counterpart::Account(index) => TransferCounterpart::Account(self.accounts[index as usize]),
+            Counterpart::Other(index) => TransferCounterpart::OtherAccount(self.other_accounts[index as usize].0),
+            Counterpart::None | Counterpart::Unknown => TransferCounterpart::Unknown,
+        }
+    }
+
+    /// The currency reports for `scope` use: the one most of its
+    /// transactions are in (on a tie euro, then the first code), else that
+    /// of most of its accounts, else euro.
+    pub fn report_currency(&self, scope: ReportScope) -> Currency {
+        let mask = self.scope_mask(scope);
+        let mut counts: BTreeMap<Currency, usize> = BTreeMap::new();
+        for (index, per_currency) in self.currency_counts.iter().enumerate() {
+            if mask[index] {
+                for (&currency, &count) in per_currency {
+                    *counts.entry(currency).or_insert(0) += count;
+                }
+            }
+        }
+        if counts.is_empty() {
+            for (index, info) in self.account_info.iter().enumerate() {
+                if let Some(info) = info.filter(|_| mask[index]) {
+                    *counts.entry(info.balance.currency()).or_insert(0) += 1;
+                }
+            }
+        }
+        counts
+            .into_iter()
+            .max_by_key(|&(currency, count)| (count, currency == Currency::EUR, std::cmp::Reverse(currency)))
+            .map_or(Currency::EUR, |(currency, _)| currency)
+    }
+
+    /// How many transactions `scope` has, in any currency: none means
+    /// there is nothing to report.
+    pub fn transaction_count(&self, scope: ReportScope) -> usize {
+        let mask = self.scope_mask(scope);
+        self.currency_counts
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| mask[index])
+            .map(|(_, per_currency)| per_currency.values().sum::<usize>())
+            .sum()
+    }
+
+    /// Per account index: whether it is in `scope`.
+    pub(super) fn scope_mask(&self, scope: ReportScope) -> Vec<bool> {
+        match scope {
+            ReportScope::All => vec![true; self.accounts.len()],
+            ReportScope::Group(id) => self.account_groups.iter().map(|&group| group == Some(id)).collect(),
+            ReportScope::Account(id) => self.accounts.iter().map(|&account| account == id).collect(),
+        }
+    }
+
+    /// The rows booked from `start` to `end`, inclusive.
+    pub(super) fn rows_between(&self, start: Date, end: Date) -> &[Row] {
+        let from = self.rows.partition_point(|row| row.day < start);
+        let to = self.rows.partition_point(|row| row.day <= end);
+        &self.rows[from..to.max(from)]
+    }
+}
+
+/// Every transaction's assignment, in database order, with transfers found
+/// by pair matching (see `reports::transfers`) on top of those the user
+/// marked or their IBAN shows.
+fn assign(database: &Database, categoriser: &Categoriser, signs: &mut SuggestionSigns) -> Vec<Assignment> {
+    let mut assigned: Vec<Assignment> = database.transactions.iter().map(|tx| categoriser.categorise(tx)).collect();
+    let context = PairContext::new(database);
+    let ibans = categoriser.own_ibans();
+    // Categories counting as neither income nor spending (a card
+    // statement), children by their top-level category's role.
+    let roles: HashMap<u64, (Option<u64>, CategoryRole)> =
+        database.categories.iter().map(|c| (c.id, (c.parent_id, c.role))).collect();
+    let excluded = |id: u64| {
+        let (parent, role) = roles.get(&id).copied().unwrap_or((None, CategoryRole::Spending));
+        parent.and_then(|parent| roles.get(&parent)).map_or(role, |&(_, role)| role) == CategoryRole::Excluded
+    };
+    let (positions, candidates): (Vec<usize>, Vec<PairCandidate>) = database
+        .transactions
+        .iter()
+        .enumerate()
+        .filter_map(|(position, tx)| {
+            let assignment = &assigned[position];
+            let is_excluded = assignment.category_id.is_some_and(excluded);
+            PairCandidate::of(tx, assignment.transfer.as_ref(), is_excluded, ibans, &context, signs)
+                .map(|c| (position, c))
+        })
+        .unzip();
+    for (out, incoming) in match_pairs(&candidates, ibans) {
+        let (out, incoming) = (positions[out], positions[incoming]);
+        for (own, other) in [(out, incoming), (incoming, out)] {
+            let found = assigned[own].transfer.map_or(TransferFound::Pair, |transfer| transfer.found);
+            let counterpart = TransferCounterpart::Account(database.transactions[other].account_id);
+            assigned[own] = categoriser.as_transfer(assigned[own], Transfer { counterpart, found });
+        }
+    }
+    assigned
+}

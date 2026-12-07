@@ -1,0 +1,418 @@
+/* statements.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! Electronic statements, backend-neutral: which linked accounts to ask
+//! ([`plan`]), the request for one connection ([`StatementPlan::request`]),
+//! and what to do with what arrives.
+//!
+//! The backend hands the documents over with checkpoints, before it
+//! acknowledges them to the bank; the app stores each batch durably before
+//! answering ([`kontofux_banking::client::ClientEvent::Checkpoint`]). So a
+//! document counts as delivered at the bank only once the app has it, and
+//! one it couldn't store comes again with the next fetch. For a batch:
+//! [`pair`] gives each document its account and hashes it (without the
+//! database, so it can run on a worker thread), [`receive`] drops the ones
+//! the database already has (by content alone: banks may number two
+//! documents alike), and the app encrypts each new one into a blob
+//! and records it with [`kontofux_core::Database::add_statement`]. The
+//! response then says per account what failed and what stays at the bank
+//! ([`outcomes`]).
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use kontofux_core::{content_hash, Database, Date, NewStatement, StatementInfo};
+
+use crate::sync::account_ref;
+use kontofux_banking::error::{BankError, BankErrorKind};
+use kontofux_banking::protocol::Request;
+use kontofux_banking::types::{
+    AccountRef, AccountStatements, AccountStatementsResult, ConnectionRef, Statement, StatementsRequest,
+    SupportedOperations,
+};
+
+/// Which accounts to fetch statements for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatementScope {
+    /// Every linked account.
+    All,
+    /// One linked account.
+    Account(u64),
+}
+
+/// One account to fetch statements for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedStatements {
+    pub account_id: u64,
+    pub account: AccountRef,
+}
+
+/// What to fetch through one connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatementPlan {
+    pub connection_id: u64,
+    pub connection: ConnectionRef,
+    pub accounts: Vec<PlannedStatements>,
+}
+
+impl StatementPlan {
+    /// The bank service request for this plan.
+    pub fn request(&self) -> Request {
+        Request::FetchStatements {
+            connection: self.connection.clone(),
+            request: StatementsRequest { accounts: self.accounts.iter().map(|a| a.account.clone()).collect() },
+        }
+    }
+}
+
+/// One plan per connection with linked accounts in `scope`; empty if the
+/// backend can't fetch statements.
+pub fn plan(database: &Database, scope: StatementScope, operations: SupportedOperations) -> Vec<StatementPlan> {
+    if !operations.statements {
+        return Vec::new();
+    }
+    database
+        .bank_connections
+        .iter()
+        .filter_map(|connection| {
+            let accounts: Vec<PlannedStatements> = database
+                .account_links_of(connection.id)
+                .filter(|link| database.account(link.account_id).is_some())
+                .filter(|link| match scope {
+                    StatementScope::All => true,
+                    StatementScope::Account(id) => link.account_id == id,
+                })
+                .map(|link| PlannedStatements { account_id: link.account_id, account: account_ref(connection, link) })
+                .collect();
+            (!accounts.is_empty()).then(|| StatementPlan {
+                connection_id: connection.id,
+                connection: ConnectionRef {
+                    kind: connection.kind.clone(),
+                    backend_ref: connection.backend_ref.clone(),
+                },
+                accounts,
+            })
+        })
+        .collect()
+}
+
+/// A statement the database doesn't have yet, ready to be stored.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReceivedStatement {
+    pub statement: NewStatement,
+    /// The document (plaintext; encrypt it into a blob).
+    pub data: Vec<u8>,
+}
+
+impl fmt::Debug for ReceivedStatement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReceivedStatement").field("statement", &self.statement).field("len", &self.data.len()).finish()
+    }
+}
+
+/// The documents of one checkpoint, each with its account and hashed:
+/// everything [`receive`] needs besides the database. Made by [`pair`],
+/// which hashes up to a checkpoint's limit of documents (hundreds of MiB),
+/// so it is `Send` and the app makes it on a worker thread.
+pub struct PairedStatements {
+    /// Each document with its account and [`content_hash`].
+    documents: Vec<(u64, [u8; 32], Statement)>,
+}
+
+impl fmt::Debug for PairedStatements {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairedStatements").field("documents", &self.documents.len()).finish()
+    }
+}
+
+/// Gives each document of a checkpoint the account of `plan` its index
+/// names (a protocol error if it names none) and hashes it. Needs no
+/// database; see [`PairedStatements`].
+pub fn pair(plan: &StatementPlan, documents: Vec<(u32, Statement)>) -> Result<PairedStatements, BankError> {
+    let documents = documents
+        .into_iter()
+        .map(|(index, statement)| {
+            let planned = plan.accounts.get(index as usize).ok_or_else(|| {
+                BankError::new(BankErrorKind::Protocol, "a statement for an account that wasn't requested")
+            })?;
+            Ok((planned.account_id, content_hash(&statement.data), statement))
+        })
+        .collect::<Result<_, BankError>>()?;
+    Ok(PairedStatements { documents })
+}
+
+/// What arrived at one checkpoint.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReceivedStatements {
+    pub new: Vec<ReceivedStatement>,
+    /// Documents the database already had (or that arrived twice).
+    pub known: usize,
+}
+
+/// Keeps only the statements the database doesn't have yet: those with
+/// content it holds for the account, or that arrived twice, are known.
+/// Each new one gets a file name no other statement of its account has.
+/// Cheap: the hashing was done by [`pair`].
+pub fn receive(database: &Database, paired: PairedStatements, received_on: Date) -> ReceivedStatements {
+    let mut received = ReceivedStatements::default();
+    let mut seen = HashSet::new();
+    // The file names in use, per account, once it has a new statement.
+    let mut names: HashMap<u64, HashSet<String>> = HashMap::new();
+    for (account_id, hash, statement) in paired.documents {
+        if database.find_statement(account_id, &hash).is_some() || !seen.insert((account_id, hash)) {
+            received.known += 1;
+            continue;
+        }
+        let mut new = new_statement(account_id, statement, received_on);
+        let taken = names.entry(account_id).or_insert_with(|| {
+            database.statements_of(account_id).iter().map(|stored| stored.file_name.clone()).collect()
+        });
+        new.statement.file_name = unique_file_name(&new.statement.file_name, |name| taken.contains(name));
+        taken.insert(new.statement.file_name.clone());
+        received.new.push(new);
+    }
+    received
+}
+
+/// `name`, or with "-2", "-3", … before its extension, whichever is not
+/// `taken` first.
+fn unique_file_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(name) {
+        return name.to_owned();
+    }
+    let (stem, extension) =
+        name.rsplit_once('.').map_or((name, String::new()), |(stem, ext)| (stem, format!(".{ext}")));
+    let mut n: u64 = 2;
+    loop {
+        let candidate = format!("{stem}-{n}{extension}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn new_statement(account_id: u64, statement: Statement, received_on: Date) -> ReceivedStatement {
+    let info = StatementInfo {
+        year: statement.year,
+        number: statement.number,
+        period_start: statement.period_start,
+        period_end: statement.period_end,
+        viewed: false,
+    };
+    ReceivedStatement {
+        statement: NewStatement {
+            account_id,
+            file_name: file_name(&info, received_on),
+            media_type: statement.media_type,
+            info,
+        },
+        data: statement.data,
+    }
+}
+
+/// The result for one planned account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountStatementsOutcome {
+    pub account_id: u64,
+    pub result: Result<AccountStatements, BankError>,
+}
+
+/// The backend's per-account results paired with the plan's accounts: a
+/// protocol error if they don't answer them one by one.
+pub fn outcomes(
+    plan: &StatementPlan,
+    results: Vec<AccountStatementsResult>,
+) -> Result<Vec<AccountStatementsOutcome>, BankError> {
+    if results.len() != plan.accounts.len()
+        || results.iter().zip(&plan.accounts).any(|(result, planned)| result.account != planned.account)
+    {
+        return Err(BankError::new(BankErrorKind::Protocol, "the statements don't match the accounts requested"));
+    }
+    Ok(results
+        .into_iter()
+        .zip(&plan.accounts)
+        .map(|(result, planned)| AccountStatementsOutcome { account_id: planned.account_id, result: result.outcome })
+        .collect())
+}
+
+/// A file name for a statement: by number and year if known, else by the
+/// end of its period, else by the day it arrived. ASCII only.
+pub fn file_name(info: &StatementInfo, received_on: Date) -> String {
+    let date = |d: Date| format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day());
+    match (info.year, info.number, info.period_end) {
+        (Some(year), Some(number), _) => format!("statement-{year:04}-{number:03}.pdf"),
+        (_, _, Some(end)) => format!("statement-{}.pdf", date(end)),
+        _ => format!("statement-received-{}.pdf", date(received_on)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kontofux_core::{
+        AccountType, BackendId, BankAccount, BlobId, BlobKey, ConnectionKind, Currency, FinTsPinTan, LinkDecision,
+        Money, StoredBlob, Timestamp,
+    };
+
+    use super::*;
+
+    const TODAY: Date = Date::new(2026, 6, 2).unwrap();
+
+    fn setup() -> (Database, u64, u64) {
+        let mut db = Database::default();
+        let kind = ConnectionKind::FinTsPinTan(FinTsPinTan {
+            bank_code: "12030000".into(),
+            bic: None,
+            server_url: "https://fints.example.com/".into(),
+            user_id: "login".into(),
+            customer_id: None,
+            tan_method: None,
+            tan_medium: None,
+        });
+        let connection = db.add_bank_connection("Bank".into(), kind, BackendId::new("fake").unwrap(), Some("1".into()));
+        let giro = db.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        let savings = db.add_account("Bank", "Savings".into(), AccountType::Savings, Money::zero(Currency::EUR));
+        let remote =
+            |r: &str| BankAccount { backend_ref: Some(r.into()), currency: Some(Currency::EUR), ..Default::default() };
+        db.link_bank_accounts(
+            connection,
+            &[(remote("10"), LinkDecision::Link(giro)), (remote("11"), LinkDecision::Link(savings))],
+        )
+        .unwrap();
+        (db, giro, savings)
+    }
+
+    fn statements_on() -> SupportedOperations {
+        SupportedOperations { statements: true, ..SupportedOperations::default() }
+    }
+
+    fn document(content: &[u8], year: Option<i32>, number: Option<u32>) -> Statement {
+        Statement {
+            backend_ref: None,
+            media_type: "application/pdf".into(),
+            data: content.to_vec(),
+            year,
+            number,
+            period_start: None,
+            period_end: None,
+        }
+    }
+
+    #[test]
+    fn plans_cover_the_linked_accounts() {
+        let (db, giro, savings) = setup();
+        let plans = plan(&db, StatementScope::All, statements_on());
+        assert_eq!(plans.len(), 1);
+        let ids: Vec<u64> = plans[0].accounts.iter().map(|a| a.account_id).collect();
+        assert_eq!(ids, [giro, savings]);
+        assert_eq!(plans[0].accounts[0].account.backend_ref.as_deref(), Some("10"));
+        assert!(matches!(plans[0].request(), Request::FetchStatements { request, .. } if request.accounts.len() == 2));
+
+        assert_eq!(plan(&db, StatementScope::Account(savings), statements_on())[0].accounts.len(), 1);
+        assert!(plan(&db, StatementScope::Account(999), statements_on()).is_empty());
+        assert!(plan(&db, StatementScope::All, SupportedOperations::default()).is_empty());
+    }
+
+    #[test]
+    fn known_and_repeated_documents_are_dropped_by_content() {
+        let (mut db, giro, savings) = setup();
+        let stored = StoredBlob {
+            id: BlobId([1; 16]),
+            key: BlobKey::from_bytes(&[1; 32]),
+            size: 3,
+            content_hash: content_hash(b"old"),
+        };
+        let info = StatementInfo { year: Some(2026), number: Some(4), ..StatementInfo::default() };
+        let new =
+            NewStatement { account_id: giro, file_name: "a.pdf".into(), media_type: "application/pdf".into(), info };
+        db.add_statement(new, stored, Timestamp(1)).unwrap();
+        let plan = plan(&db, StatementScope::All, statements_on()).remove(0);
+        let documents = vec![
+            (0, document(b"old", None, None)),
+            (0, document(b"may", Some(2026), Some(5))),
+            (0, document(b"may", None, None)),
+            (1, document(b"savings", Some(2026), Some(4))),
+        ];
+
+        let received = receive(&db, pair(&plan, documents).unwrap(), TODAY);
+
+        assert_eq!((received.new.len(), received.known), (2, 2));
+        let may = &received.new[0];
+        assert_eq!((may.statement.account_id, may.data.as_slice()), (giro, &b"may"[..]));
+        assert_eq!(may.statement.file_name, "statement-2026-005.pdf");
+        assert!(!may.statement.info.viewed);
+        assert_eq!(received.new[1].statement.account_id, savings);
+        assert!(!format!("{may:?}").contains("may\""), "Debug hides the document");
+    }
+
+    /// Regression: a document with a stored statement's (or an earlier
+    /// one's) year and number was dropped as known whatever its content,
+    /// and then acknowledged to the bank: lost on both sides.
+    #[test]
+    fn a_document_numbered_like_another_is_kept_under_a_name_of_its_own() {
+        let (mut db, giro, _) = setup();
+        let stored = StoredBlob {
+            id: BlobId([1; 16]),
+            key: BlobKey::from_bytes(&[1; 32]),
+            size: 3,
+            content_hash: content_hash(b"old"),
+        };
+        let info = StatementInfo { year: Some(2026), number: Some(4), ..StatementInfo::default() };
+        let file_name = "statement-2026-004.pdf".to_owned();
+        let new = NewStatement { account_id: giro, file_name, media_type: "application/pdf".into(), info };
+        db.add_statement(new, stored, Timestamp(1)).unwrap();
+        let plan = plan(&db, StatementScope::All, statements_on()).remove(0);
+        let documents =
+            vec![(0, document(b"corrected", Some(2026), Some(4))), (0, document(b"another", Some(2026), Some(4)))];
+
+        let received = receive(&db, pair(&plan, documents).unwrap(), TODAY);
+
+        assert_eq!(received.known, 0);
+        let names: Vec<&str> = received.new.iter().map(|new| new.statement.file_name.as_str()).collect();
+        assert_eq!(names, ["statement-2026-004-2.pdf", "statement-2026-004-3.pdf"]);
+    }
+
+    #[test]
+    fn documents_belong_to_a_planned_account() {
+        let (db, ..) = setup();
+        let plan = plan(&db, StatementScope::All, statements_on()).remove(0);
+        assert_eq!(pair(&plan, vec![(2, document(b"x", None, None))]).unwrap_err().kind, BankErrorKind::Protocol);
+    }
+
+    #[test]
+    fn pairing_is_independent_of_the_database_and_can_move_to_a_worker() {
+        fn assert_send<T: Send + 'static>() {}
+        assert_send::<PairedStatements>();
+        assert_send::<StatementPlan>();
+    }
+
+    #[test]
+    fn results_must_answer_the_plan() {
+        let (db, giro, _) = setup();
+        let plan = plan(&db, StatementScope::All, statements_on()).remove(0);
+        let result = |account: AccountRef, left_at_bank| AccountStatementsResult {
+            account,
+            outcome: Ok(AccountStatements { left_at_bank }),
+        };
+        let answered = plan.accounts.iter().map(|a| result(a.account.clone(), 1)).collect();
+        let paired = outcomes(&plan, answered).unwrap();
+        assert_eq!((paired[0].account_id, paired[0].result.clone()), (giro, Ok(AccountStatements { left_at_bank: 1 })));
+        let reversed = plan.accounts.iter().rev().map(|a| result(a.account.clone(), 0)).collect();
+        assert_eq!(outcomes(&plan, reversed).unwrap_err().kind, BankErrorKind::Protocol);
+        let short = vec![result(plan.accounts[0].account.clone(), 0)];
+        assert!(outcomes(&plan, short).is_err());
+    }
+
+    #[test]
+    fn file_names_use_what_is_known() {
+        let info = |year, number, end| StatementInfo { year, number, period_end: end, ..StatementInfo::default() };
+        let may = Some(Date::new(2026, 5, 31).unwrap());
+        assert_eq!(file_name(&info(Some(2026), Some(5), may), TODAY), "statement-2026-005.pdf");
+        assert_eq!(file_name(&info(Some(2026), None, may), TODAY), "statement-2026-05-31.pdf");
+        assert_eq!(file_name(&info(None, None, None), TODAY), "statement-received-2026-06-02.pdf");
+    }
+}

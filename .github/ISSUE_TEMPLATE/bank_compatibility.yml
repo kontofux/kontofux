@@ -1,0 +1,52 @@
+name: Bank compatibility report
+description: Tell us how Kontofux works (or doesn't) with your bank.
+labels: ["bank compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never post credentials or account data**: no PINs, TANs, passwords, user IDs or bank logins, no account numbers or IBANs, no balances or transactions, and no unredacted logs or bank traces.
+        Name the bank and what happened; that is enough. If a maintainer needs a trace, they will ask and explain how to redact it.
+  - type: input
+    id: bank
+    attributes:
+      label: Bank
+      description: The bank's name and its bank code (BLZ), not your account.
+    validations:
+      required: true
+  - type: input
+    id: tan
+    attributes:
+      label: TAN procedure
+      placeholder: e.g. pushTAN, photoTAN, chipTAN optical, SMS
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What worked
+      options:
+        - label: Setting up the connection
+        - label: Synchronising balances and transactions
+        - label: Electronic statements
+        - label: Transfers
+        - label: Standing orders
+  - type: textarea
+    id: problems
+    attributes:
+      label: What didn't work
+      description: The error message Kontofux showed and what you did before it.
+  - type: input
+    id: version
+    attributes:
+      label: Kontofux version
+      description: From the About dialog, or the commit you built.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: This report contains no credentials, account data or unredacted logs or traces.
+          required: true

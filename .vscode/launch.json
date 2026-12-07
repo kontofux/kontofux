@@ -1,0 +1,27 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      // Development run: isolated `kontofux_dev` data with demo content
+      // (docs/development.md, "Dev mode"). Keep `--dev` here.
+      "name": "Run Kontofux",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/_install/bin/kontofux",
+      "args": ["--dev"],
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "build"
+    },
+    {
+      // Opens YOUR REAL database and settings. Only for deliberate manual
+      // use; never by tests, scripts or other tooling.
+      "name": "Run Kontofux (REAL DATA)",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/_install/bin/kontofux",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "build"
+    }
+  ]
+}

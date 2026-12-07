@@ -1,0 +1,128 @@
+/* main.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! `kontofux-bank-helper`: Kontofux's bank helper process.
+//!
+//! The app starts it (from libexecdir) for each bank operation and talks to
+//! it over its standard input and output with the protocol of
+//! `kontofux-banking`. It is the composition root of online banking: the
+//! only place that picks the concrete banking backend. Replacing the
+//! backend means replacing the adapter constructed in [`main`].
+//!
+//! Running the banking library in its own process keeps a crash, a hang or
+//! a memory blow-up inside it, a blocking network call (stopped by killing
+//! the process), the parsers of untrusted bank data and files, and TLS away
+//! from the app, which holds the decrypted database. The process is
+//! sandboxed before it reads its first request (see [`sandbox`]), and
+//! reports what the sandbox enforces in its `Ready` message.
+
+mod args;
+mod fds;
+mod logging;
+mod sandbox;
+
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use std::process::ExitCode;
+
+use kontofux_banking::sandbox::SandboxReport;
+use kontofux_banking::service::{serve, ServiceConfig};
+use kontofux_banking_fints::demo::MAX_CA_LEN;
+use kontofux_banking_fints::{DemoBank, FintsBackend, HttpsConnector};
+
+use crate::args::{Args, USAGE};
+
+/// Exit codes (besides success).
+const EXIT_USAGE: u8 = 2;
+const EXIT_SETUP: u8 = 3;
+const EXIT_SESSION: u8 = 4;
+
+fn main() -> ExitCode {
+    if fds::is_terminal(libc::STDIN_FILENO) || fds::is_terminal(libc::STDOUT_FILENO) {
+        eprintln!("kontofux-bank-helper is started by Kontofux and can't be used on a terminal.\n{USAGE}");
+        return ExitCode::from(EXIT_USAGE);
+    }
+    // Nothing but the three standard channels may reach the banking
+    // library.
+    if let Err(e) = kontofux_sandbox::close_inherited_fds(&[]) {
+        eprintln!("kontofux-bank-helper: {e}");
+        return ExitCode::from(EXIT_SETUP);
+    }
+    // First of all, so nothing can write into the protocol stream.
+    let channels = match fds::take_over() {
+        Ok(channels) => channels,
+        Err(e) => {
+            eprintln!("kontofux-bank-helper: can't set up its file descriptors: {e}");
+            return ExitCode::from(EXIT_SETUP);
+        }
+    };
+    logging::init(channels.log);
+    if let Err(e) = sandbox::harden_process() {
+        log::error!("{e}");
+        return ExitCode::from(EXIT_SETUP);
+    }
+
+    let args = match Args::parse(std::env::args_os().skip(1)) {
+        Ok(args) => args,
+        Err(e) => {
+            log::error!("{e}; {USAGE}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+
+    if let Some(name) = sandbox::trust_store_override(|name| std::env::var_os(name).is_some()) {
+        log::error!("refusing to run with {name} set: only the system's trusted certificates are used");
+        return ExitCode::from(EXIT_SETUP);
+    }
+
+    // Before the sandbox, which hides where the certificate may be.
+    let connector = match &args.demo_bank {
+        None => HttpsConnector::Banks,
+        Some(path) => match demo_bank(path) {
+            Ok(demo_bank) => HttpsConnector::Demo(demo_bank),
+            Err(e) => {
+                log::error!("can't use the demo bank's certificate: {e}");
+                return ExitCode::from(EXIT_SETUP);
+            }
+        },
+    };
+    let backend = FintsBackend::new(connector);
+
+    let sandbox = if sandbox::disabled_by(std::env::var(sandbox::SANDBOX_ENV_VAR).ok().as_deref()) {
+        log::warn!("sandbox: Landlock and seccomp turned off by {}", sandbox::SANDBOX_ENV_VAR);
+        SandboxReport::TurnedOff
+    } else {
+        let reach = args.reach();
+        let unix_sockets_for = sandbox::unix_socket_needs(&reach);
+        match sandbox::restrict(&reach, unix_sockets_for) {
+            Ok(report) => report,
+            Err(e) => {
+                log::error!("{e}");
+                return ExitCode::from(EXIT_SETUP);
+            }
+        }
+    };
+
+    let config = ServiceConfig { sandbox, ..ServiceConfig::default() };
+    match serve(backend, channels.input, channels.output, config) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            log::error!("bank service stopped: {e}");
+            ExitCode::from(EXIT_SESSION)
+        }
+    }
+}
+
+/// The demo bank of the certificate authority at `path` (bounded read).
+fn demo_bank(path: &Path) -> Result<DemoBank, String> {
+    let mut ca = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(MAX_CA_LEN as u64 + 1).read_to_end(&mut ca))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    DemoBank::new(ca).map_err(|e| e.to_string())
+}

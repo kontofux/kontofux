@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- From kontofux-fints-formats, tests/vectors/camt/camt054_v02.xml.
+     Synthetic camt.054.001.02: the collection file of notification-v08.camt.xml in version 02 spelling (BIC, plain status, parties without Pty, transaction amounts in AmtDtls/TxAmt). -->
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.02">
+  <BkToCstmrDbtCdtNtfctn>
+    <GrpHdr>
+      <MsgId>CAMT054-2026-11-19</MsgId>
+      <CreDtTm>2026-11-19T18:00:00</CreDtTm>
+    </GrpHdr>
+    <Ntfctn>
+      <Id>NTFCTN-2026-11-19</Id>
+      <ElctrncSeqNb>3</ElctrncSeqNb>
+      <CreDtTm>2026-11-19T18:00:00</CreDtTm>
+      <Acct>
+        <Id>
+          <IBAN>DE89370400440532013000</IBAN>
+        </Id>
+        <Ccy>EUR</Ccy>
+        <Ownr>
+          <Nm>Muster Verein e.V.</Nm>
+        </Ownr>
+        <Svcr>
+          <FinInstnId>
+            <BIC>COBADEFFXXX</BIC>
+          </FinInstnId>
+        </Svcr>
+      </Acct>
+      <Ntry>
+        <Amt Ccy="EUR">75.00</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <Sts>BOOK</Sts>
+        <BookgDt>
+          <Dt>2026-11-19</Dt>
+        </BookgDt>
+        <ValDt>
+          <Dt>2026-11-19</Dt>
+        </ValDt>
+        <AcctSvcrRef>BANKREF-0054</AcctSvcrRef>
+        <BkTxCd>
+          <Domn>
+            <Cd>PMNT</Cd>
+            <Fmly>
+              <Cd>IDDT</Cd>
+              <SubFmlyCd>ESDD</SubFmlyCd>
+            </Fmly>
+          </Domn>
+          <Prtry>
+            <Cd>NDDT+192+9248</Cd>
+            <Issr>DK</Issr>
+          </Prtry>
+        </BkTxCd>
+        <NtryDtls>
+          <Btch>
+            <PmtInfId>BEITRAG-2026-11</PmtInfId>
+            <NbOfTxs>2</NbOfTxs>
+            <TtlAmt Ccy="EUR">75.00</TtlAmt>
+            <CdtDbtInd>CRDT</CdtDbtInd>
+          </Btch>
+          <TxDtls>
+            <Refs>
+              <EndToEndId>BEITRAG-0001</EndToEndId>
+              <MndtId>MITGLIED-0001</MndtId>
+            </Refs>
+            <AmtDtls>
+              <TxAmt>
+                <Amt Ccy="EUR">30.00</Amt>
+              </TxAmt>
+            </AmtDtls>
+            <RltdPties>
+              <Dbtr>
+                <Nm>Erika Mustermann</Nm>
+              </Dbtr>
+              <DbtrAcct>
+                <Id>
+                  <IBAN>DE17123456780000000001</IBAN>
+                </Id>
+              </DbtrAcct>
+              <Cdtr>
+                <Nm>Muster Verein e.V.</Nm>
+                <Id>
+                  <PrvtId>
+                    <Othr>
+                      <Id>DE98ZZZ09999999999</Id>
+                      <SchmeNm>
+                        <Prtry>SEPA</Prtry>
+                      </SchmeNm>
+                    </Othr>
+                  </PrvtId>
+                </Id>
+              </Cdtr>
+            </RltdPties>
+            <RltdAgts>
+              <DbtrAgt>
+                <FinInstnId>
+                  <BIC>BANKDEFFXXX</BIC>
+                </FinInstnId>
+              </DbtrAgt>
+            </RltdAgts>
+            <RmtInf>
+              <Ustrd>Mitgliedsbeitrag November 2026</Ustrd>
+            </RmtInf>
+          </TxDtls>
+          <TxDtls>
+            <Refs>
+              <EndToEndId>BEITRAG-0002</EndToEndId>
+              <MndtId>MITGLIED-0002</MndtId>
+            </Refs>
+            <AmtDtls>
+              <TxAmt>
+                <Amt Ccy="EUR">45.00</Amt>
+              </TxAmt>
+            </AmtDtls>
+            <RltdPties>
+              <Dbtr>
+                <Nm>Max Mustermann</Nm>
+              </Dbtr>
+              <DbtrAcct>
+                <Id>
+                  <IBAN>DE87123456780000000002</IBAN>
+                </Id>
+              </DbtrAcct>
+              <Cdtr>
+                <Nm>Muster Verein e.V.</Nm>
+                <Id>
+                  <PrvtId>
+                    <Othr>
+                      <Id>DE98ZZZ09999999999</Id>
+                      <SchmeNm>
+                        <Prtry>SEPA</Prtry>
+                      </SchmeNm>
+                    </Othr>
+                  </PrvtId>
+                </Id>
+              </Cdtr>
+            </RltdPties>
+            <RltdAgts>
+              <DbtrAgt>
+                <FinInstnId>
+                  <BIC>BANKDEFFXXX</BIC>
+                </FinInstnId>
+              </DbtrAgt>
+            </RltdAgts>
+            <RmtInf>
+              <Ustrd>Mitgliedsbeitrag November 2026</Ustrd>
+            </RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+      <AddtlNtfctnInf>Sammlerauflösung</AddtlNtfctnInf>
+    </Ntfctn>
+  </BkToCstmrDbtCdtNtfctn>
+</Document>

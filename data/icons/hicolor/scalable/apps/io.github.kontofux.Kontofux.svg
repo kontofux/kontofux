@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Kontofux</title>
+  <path d="M25.36 54.34L18.92 15.7Q18 9.26 24.44 12.02L58.48 32.26Z" fill="#ff7800" stroke="#ff7800" stroke-width="1.84" stroke-linejoin="round"/>
+  <path d="M102.64 54.34L109.08 15.7Q110 9.26 103.56 12.02L69.52 32.26Z" fill="#ff7800" stroke="#ff7800" stroke-width="1.84" stroke-linejoin="round"/>
+  <path d="M29.96 46.06L26.74 24.9L46.52 35.48Z" fill="#ffe2c4" stroke="#ffe2c4" stroke-width="1.84" stroke-linejoin="round"/>
+  <path d="M98.04 46.06L101.26 24.9L81.48 35.48Z" fill="#ffe2c4" stroke="#ffe2c4" stroke-width="1.84" stroke-linejoin="round"/>
+  <path d="M20.48 24.9L18.92 15.7Q18 9.26 24.44 12.02L34.56 18Z" fill="#3d3846" stroke="#3d3846" stroke-width="1.84" stroke-linejoin="round"/>
+  <path d="M107.52 24.9L109.08 15.7Q110 9.26 103.56 12.02L93.44 18Z" fill="#3d3846" stroke="#3d3846" stroke-width="1.84" stroke-linejoin="round"/>
+  <path d="M64 30.42C47.44 30.42 32.72 37.78 25.36 52.5L11.56 59.86L22.6 65.38L13.4 75.5L29.04 78.26L29.04 91.14L98.96 91.14L98.96 78.26L114.6 75.5L105.4 65.38L116.44 59.86L102.64 52.5C95.28 37.78 80.56 30.42 64 30.42Z" fill="#ff7800" stroke="#ff7800" stroke-width="2.76" stroke-linejoin="round"/>
+  <path d="M20.76 69.06C26.28 61.7 35.48 61.7 42.84 66.3C49.28 70.9 52.96 80.1 53.88 91.14L30.88 91.14C30.88 82.86 27.2 75.5 20.76 69.06Z" fill="#ffffff"/>
+  <path d="M107.24 69.06C101.72 61.7 92.52 61.7 85.16 66.3C78.72 70.9 75.04 80.1 74.12 91.14L97.12 91.14C97.12 82.86 100.8 75.5 107.24 69.06Z" fill="#ffffff"/>
+  <path d="M38.24 55.26C41.92 49.28 51.12 50.2 54.8 58.02C50.2 63.08 41.92 62.16 38.24 55.26Z" fill="#241f31"/>
+  <path d="M89.76 55.26C86.08 49.28 76.88 50.2 73.2 58.02C77.8 63.08 86.08 62.16 89.76 55.26Z" fill="#241f31"/>
+  <ellipse cx="47.9" cy="54.8" rx="1.66" ry="1.66" fill="#ffffff"/>
+  <ellipse cx="82.86" cy="54.8" rx="1.66" ry="1.66" fill="#ffffff"/>
+  <ellipse cx="64" cy="72.74" rx="5.98" ry="4.42" fill="#241f31"/>
+  <rect x="12.48" y="80.1" width="103.04" height="38.64" rx="9.2" fill="#1a5fb4"/>
+  <rect x="12.48" y="76.42" width="103.04" height="38.64" rx="9.2" fill="#3584e4"/>
+  <rect x="21.68" y="76.42" width="84.64" height="1.84" rx="0.92" fill="#62a0ea"/>
+  <rect x="12.48" y="85.62" width="103.04" height="7.36" fill="#1c71d8"/>
+  <rect x="23.52" y="98.5" width="14.72" height="10.12" rx="2.76" fill="#f8e45c"/>
+  <rect x="47.44" y="101.72" width="23.92" height="4.6" rx="2.3" fill="#99c1f1"/>
+  <rect x="76.88" y="101.72" width="25.76" height="4.6" rx="2.3" fill="#99c1f1"/>
+  <ellipse cx="34.56" cy="77.34" rx="9.2" ry="5.98" fill="#3d3846"/>
+  <ellipse cx="93.44" cy="77.34" rx="9.2" ry="5.98" fill="#3d3846"/>
+  <path d="M31.8 75.04L31.8 79.64M37.32 75.04L37.32 79.64M90.68 75.04L90.68 79.64M96.2 75.04L96.2 79.64" stroke="#77767b" stroke-width="1.29" stroke-linecap="round" fill="none"/>
+</svg>

@@ -1,0 +1,31 @@
+[package]
+name = "kontofux-banking-fints"
+description = "kontofux-fints backend for Kontofux: implements kontofux-banking's BankBackend with the kontofux-fints library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The only crate that knows the kontofux-fints library (docs/architecture.md
+# §9, §10). Nothing but the bank helper depends on it. Only the library's
+# stable application API is used (tier 1); tests/tier.rs checks it.
+[dependencies]
+# The versioned encoding of a login's reference (identity.rs).
+base64ct = { version = "1.8.3", features = ["alloc"] }
+kontofux-banking = { path = "../kontofux-banking", features = ["decode"] }
+kontofux-fints-banking.workspace = true
+kontofux-fints-http.workspace = true
+# Reads statement files (import.rs) with the readers the library reads
+# synced statements with.
+kontofux-fints-formats.workspace = true
+kontofux-model = { path = "../kontofux-model" }
+log.workspace = true
+postcard.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+kontofux-banking = { path = "../kontofux-banking", features = ["testing"] }
+# Mutation tests of the readers of bank data (tests/robustness.rs).
+kontofux-fuzz = { path = "../kontofux-fuzz" }
+kontofux-fints-testkit.workspace = true

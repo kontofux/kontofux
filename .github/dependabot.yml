@@ -1,0 +1,16 @@
+# Keeps the pinned GitHub Actions current. Cargo is not covered:
+# Cargo.toml takes the kontofux-fints library from the sibling checkout
+# ../kontofux-fints, which Dependabot can't resolve. Crate updates are made
+# by hand (`cargo update`), and the weekly RustSec check
+# (.github/workflows/scheduled.yml) reports vulnerable crates.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "CI"

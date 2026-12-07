@@ -1,0 +1,420 @@
+/* orders/tests.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+use kontofux_model::{
+    Currency, HeldPayment, HeldStandingOrder, HeldTransfer, StandingOrderPeriod, StandingOrderSchedule,
+};
+
+use super::*;
+use crate::validate::{Validate, MAX_HELD_REF_LEN};
+
+fn payment(minor: i64) -> PaymentRequest {
+    PaymentRequest {
+        order_ref: 1,
+        account: AccountRef { iban: Some("DE89370400440532013000".into()), ..AccountRef::default() },
+        kind: PaymentKind::Standard,
+        payee_name: "Jürgen Müller".into(),
+        payee_iban: "DE02120300000000202051".into(),
+        payee_bic: None,
+        amount: Money::from_minor(minor, Currency::EUR),
+        purpose: "Miete März".into(),
+        end_to_end_reference: "E2E".into(),
+    }
+}
+
+fn prepared(payment: &PaymentRequest) -> PreparedOrder {
+    PreparedOrder {
+        summary: OrderSummary {
+            kind: OrderKind::Transfer(payment.kind),
+            account_iban: payment.account.iban.clone(),
+            ordering_name: "Erika Mustermann".into(),
+            payee_name: payment.payee_name.clone(),
+            payee_iban: payment.payee_iban.clone(),
+            payee_bic: payment.payee_bic.clone(),
+            amount: payment.amount,
+            purpose: "Miete Maerz".into(),
+            end_to_end_reference: Some(payment.end_to_end_reference.clone()),
+        },
+        conversions: vec![FieldConversion {
+            field: OrderField::Purpose,
+            original: payment.purpose.clone(),
+            sent: "Miete Maerz".into(),
+        }],
+        recipe: vec![1, 2, 3],
+    }
+}
+
+fn schedule(day: u8) -> StandingOrderSchedule {
+    StandingOrderSchedule {
+        period: StandingOrderPeriod::Monthly,
+        cycle: 1,
+        execution_day: day,
+        first_execution: Date::new(2026, 12, u32::from(day)),
+        last_execution: None,
+    }
+}
+
+fn standing_order() -> StandingOrderRequest {
+    let payment = payment(75_000);
+    StandingOrderRequest {
+        order_ref: 2,
+        account: payment.account,
+        payee_name: "Hausverwaltung".into(),
+        payee_iban: payment.payee_iban,
+        payee_bic: None,
+        amount: payment.amount,
+        purpose: "Miete".into(),
+        end_to_end_reference: "KFX-STO".into(),
+        schedule: schedule(1),
+    }
+}
+
+fn held_payment() -> HeldPayment {
+    HeldPayment {
+        payee_name: "Hausverwaltung".into(),
+        payee_iban: "DE02120300000000202051".into(),
+        payee_bic: None,
+        amount: Money::from_minor(75_000, Currency::EUR),
+        purpose: "Miete".into(),
+        end_to_end_reference: Some("KFX-STO".into()),
+    }
+}
+
+fn held_standing_order() -> HeldStandingOrder {
+    HeldStandingOrder { backend_ref: "STO-1".into(), payment: held_payment(), schedule: schedule(1) }
+}
+
+fn held_transfer() -> HeldTransfer {
+    HeldTransfer {
+        backend_ref: "CSE-1".into(),
+        payment: held_payment(),
+        execution_date: Date::new(2026, 12, 10).unwrap(),
+    }
+}
+
+/// The prepared order of `order` as a backend writes it, converting
+/// nothing.
+fn prepared_as_written(order: &OrderRequest) -> PreparedOrder {
+    let held = |p: &HeldPayment| {
+        (
+            p.payee_name.clone(),
+            p.payee_iban.clone(),
+            p.payee_bic.clone(),
+            p.amount,
+            p.purpose.clone(),
+            p.end_to_end_reference.clone(),
+        )
+    };
+    let (payee_name, payee_iban, payee_bic, amount, purpose, end_to_end_reference) = match order {
+        OrderRequest::Transfer(p) | OrderRequest::ChangeScheduled { order: p, .. } => (
+            p.payee_name.clone(),
+            p.payee_iban.clone(),
+            p.payee_bic.clone(),
+            p.amount,
+            p.purpose.clone(),
+            Some(p.end_to_end_reference.clone()),
+        ),
+        OrderRequest::StandingOrder(o) | OrderRequest::ChangeStandingOrder { order: o, .. } => (
+            o.payee_name.clone(),
+            o.payee_iban.clone(),
+            o.payee_bic.clone(),
+            o.amount,
+            o.purpose.clone(),
+            Some(o.end_to_end_reference.clone()),
+        ),
+        OrderRequest::SuspendStandingOrder { held: h, .. } | OrderRequest::DeleteStandingOrder { held: h, .. } => {
+            held(&h.payment)
+        }
+        OrderRequest::DeleteScheduled { held: h, .. } => held(&h.payment),
+    };
+    PreparedOrder {
+        summary: OrderSummary {
+            kind: order.kind(),
+            account_iban: order.account().iban.clone(),
+            ordering_name: "Erika Mustermann".into(),
+            payee_name,
+            payee_iban,
+            payee_bic,
+            amount,
+            purpose,
+            end_to_end_reference,
+        },
+        conversions: vec![],
+        recipe: vec![1],
+    }
+}
+
+fn every_kind() -> Vec<OrderRequest> {
+    let account = payment(1).account;
+    vec![
+        OrderRequest::Transfer(payment(1_250)),
+        OrderRequest::StandingOrder(standing_order()),
+        OrderRequest::ChangeStandingOrder { held: held_standing_order(), order: standing_order(), effective: None },
+        OrderRequest::ChangeStandingOrder {
+            held: held_standing_order(),
+            order: standing_order(),
+            effective: Date::new(2026, 12, 15),
+        },
+        OrderRequest::SuspendStandingOrder {
+            order_ref: 3,
+            account: account.clone(),
+            held: held_standing_order(),
+            suspension: StandingOrderSuspension::Executions(2),
+        },
+        OrderRequest::DeleteStandingOrder {
+            order_ref: 4,
+            account: account.clone(),
+            held: held_standing_order(),
+            effective: None,
+        },
+        OrderRequest::DeleteStandingOrder {
+            order_ref: 4,
+            account: account.clone(),
+            held: held_standing_order(),
+            effective: Date::new(2026, 12, 15),
+        },
+        OrderRequest::ChangeScheduled {
+            held: held_transfer(),
+            order: PaymentRequest { kind: PaymentKind::Scheduled(Date::new(2026, 12, 12).unwrap()), ..payment(1_250) },
+        },
+        OrderRequest::DeleteScheduled { order_ref: 5, account, held: held_transfer() },
+    ]
+}
+
+#[test]
+fn payments_need_a_positive_euro_amount() {
+    assert!(payment(100).validate().is_ok());
+    assert!(payment(0).validate().is_err());
+    assert!(payment(-100).validate().is_err());
+    let usd = PaymentRequest { amount: Money::from_minor(100, Currency::new("USD").unwrap()), ..payment(1) };
+    assert!(usd.validate().is_err());
+}
+
+#[test]
+fn payments_are_held_to_the_sepa_rules_in_the_service_too() {
+    let bad = [
+        PaymentRequest { payee_iban: "DE02120300000000202052".into(), ..payment(1) },
+        PaymentRequest { payee_iban: "DE02 1203 0000 0000 2020 51".into(), ..payment(1) },
+        PaymentRequest { payee_name: "".into(), ..payment(1) },
+        PaymentRequest { payee_name: " Erika".into(), ..payment(1) },
+        PaymentRequest { payee_name: "Café".into(), ..payment(1) },
+        PaymentRequest { payee_bic: Some("XYZ".into()), ..payment(1) },
+        PaymentRequest { purpose: "x".repeat(141), ..payment(1) },
+        PaymentRequest { end_to_end_reference: "".into(), ..payment(1) },
+        PaymentRequest { end_to_end_reference: "A B".into(), ..payment(1) },
+    ];
+    for request in bad {
+        assert!(request.validate().is_err(), "{request:?}");
+    }
+    assert!(PaymentRequest { payee_bic: Some("BYLADEM1001".into()), ..payment(1) }.validate().is_ok());
+}
+
+#[test]
+fn every_kind_of_order_is_valid_and_described_by_its_prepared_order() {
+    for order in every_kind() {
+        assert_eq!(order.validate(), Ok(()), "{order:?}");
+        let prepared = prepared_as_written(&order);
+        assert_eq!(prepared.validate(), Ok(()), "{prepared:?}");
+        assert_eq!(prepared.check_describes(&order), Ok(()), "{order:?}");
+    }
+}
+
+#[test]
+fn a_prepared_order_of_one_kind_never_describes_another() {
+    let orders = every_kind();
+    for (index, order) in orders.iter().enumerate() {
+        for (other_index, other) in orders.iter().enumerate().filter(|(i, _)| *i != index) {
+            assert_eq!(
+                prepared_as_written(other).check_describes(order),
+                Err("the kind of order, its date or schedule"),
+                "{other_index} describes {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn new_and_changed_standing_orders_follow_the_sepa_rules_but_listed_ones_need_not() {
+    let no_start = StandingOrderRequest {
+        schedule: StandingOrderSchedule { first_execution: None, ..schedule(1) },
+        ..standing_order()
+    };
+    assert!(OrderRequest::StandingOrder(no_start.clone()).validate().is_err(), "a new order needs its start");
+    let change = OrderRequest::ChangeStandingOrder { held: held_standing_order(), order: no_start, effective: None };
+    assert!(change.validate().is_ok(), "a change keeps what the bank has");
+    let odd_name = StandingOrderRequest { payee_name: "Café".into(), ..standing_order() };
+    assert!(OrderRequest::StandingOrder(odd_name).validate().is_err());
+
+    // What the bank lists may break the rules for new orders; deleting it
+    // must still be possible.
+    let mut odd = held_standing_order();
+    odd.payment.payee_name = "Café".into();
+    let account = payment(1).account;
+    let delete =
+        |held| OrderRequest::DeleteStandingOrder { order_ref: 1, account: account.clone(), held, effective: None };
+    assert!(delete(odd.clone()).validate().is_ok());
+    let unnamed = HeldStandingOrder { backend_ref: String::new(), ..odd.clone() };
+    assert!(delete(unnamed).validate().is_err());
+    let listed_whole = HeldStandingOrder { backend_ref: "r".repeat(MAX_HELD_REF_LEN), ..odd.clone() };
+    assert!(delete(listed_whole).validate().is_ok(), "a reference may carry the order as listed");
+    let too_long = HeldStandingOrder { backend_ref: "r".repeat(MAX_HELD_REF_LEN + 1), ..odd };
+    assert!(delete(too_long).validate().is_err());
+}
+
+#[test]
+fn suspensions_skip_a_bounded_number_of_executions_and_scheduled_changes_keep_a_date() {
+    let account = payment(1).account;
+    let suspend = |suspension| OrderRequest::SuspendStandingOrder {
+        order_ref: 1,
+        account: account.clone(),
+        held: held_standing_order(),
+        suspension,
+    };
+    assert!(suspend(StandingOrderSuspension::Executions(0)).validate().is_err());
+    assert!(suspend(StandingOrderSuspension::Executions(100)).validate().is_err());
+    assert!(suspend(StandingOrderSuspension::Until(Date::new(2027, 3, 1).unwrap())).validate().is_ok());
+
+    let undated = OrderRequest::ChangeScheduled { held: held_transfer(), order: payment(1) };
+    assert!(undated.validate().is_err(), "a scheduled transfer keeps a date");
+}
+
+#[test]
+fn a_prepared_order_describes_the_order_with_its_conversions() {
+    let order = OrderRequest::Transfer(payment(1_250));
+    assert_eq!(prepared(&payment(1_250)).check_describes(&order), Ok(()));
+    // Without a conversion, the purpose is sent as written.
+    let mut as_written = prepared(&payment(1_250));
+    as_written.conversions.clear();
+    as_written.summary.purpose = "Miete März".into();
+    assert_eq!(as_written.check_describes(&order), Ok(()));
+}
+
+#[test]
+fn a_prepared_order_that_sends_anything_else_is_refused() {
+    let order = OrderRequest::Transfer(payment(1_250));
+    let base = || prepared(&payment(1_250));
+    let mut cases: Vec<(PreparedOrder, &str)> = Vec::new();
+    let mut other = base();
+    other.summary.amount = Money::from_minor(1_251, Currency::EUR);
+    cases.push((other, "the amount"));
+    let mut other = base();
+    other.summary.payee_iban = "DE89370400440532013000".into();
+    cases.push((other, "the payee's IBAN"));
+    let mut other = base();
+    other.summary.payee_bic = Some("BYLADEM1001".into());
+    cases.push((other, "the payee's BIC"));
+    let mut other = base();
+    other.summary.end_to_end_reference = Some("OTHER".into());
+    cases.push((other, "the end-to-end reference"));
+    let mut other = base();
+    other.summary.end_to_end_reference = None;
+    cases.push((other, "the end-to-end reference"));
+    let mut other = base();
+    other.summary.kind = OrderKind::Transfer(PaymentKind::Instant);
+    cases.push((other, "the kind of order, its date or schedule"));
+    let mut other = base();
+    other.summary.account_iban = Some("DE02120300000000202051".into());
+    cases.push((other, "the account the order is for"));
+    let mut other = base();
+    other.summary.payee_name = "Mallory".into();
+    cases.push((other, "the payee's name"));
+    let mut other = base();
+    other.summary.purpose = "Something else".into();
+    cases.push((other, "the purpose"));
+    let mut other = base();
+    other.conversions[0].original = "Miete Mai".into();
+    cases.push((other, "the purpose"));
+    let mut other = base();
+    other.conversions.clear();
+    cases.push((other, "the purpose"));
+    let mut other = base();
+    other.conversions.push(other.conversions[0].clone());
+    cases.push((other, "a text converted twice"));
+    let mut other = base();
+    other.conversions.push(FieldConversion {
+        field: OrderField::OrderingName,
+        original: "Erika".into(),
+        sent: "Erika".into(),
+    });
+    cases.push((other, "a conversion that changes nothing"));
+    let mut other = base();
+    other.conversions.push(FieldConversion {
+        field: OrderField::OrderingName,
+        original: "Ärika".into(),
+        sent: "Aerika".into(),
+    });
+    cases.push((other, "the account holder's name"));
+    for (prepared, what) in cases {
+        assert_eq!(prepared.check_describes(&order), Err(what), "{prepared:?}");
+    }
+}
+
+#[test]
+fn a_prepared_standing_order_keeps_its_schedule_and_a_deletion_its_order() {
+    let order = OrderRequest::StandingOrder(standing_order());
+    let mut other_day = prepared_as_written(&order);
+    other_day.summary.kind = OrderKind::StandingOrder(schedule(15));
+    assert_eq!(other_day.check_describes(&order), Err("the kind of order, its date or schedule"));
+
+    let account = payment(1).account;
+    let deletion =
+        OrderRequest::DeleteStandingOrder { order_ref: 4, account, held: held_standing_order(), effective: None };
+    let mut other_date = prepared_as_written(&deletion);
+    other_date.summary.kind = OrderKind::DeleteStandingOrder { effective: Date::new(2026, 12, 15) };
+    assert_eq!(other_date.check_describes(&deletion), Err("the kind of order, its date or schedule"));
+    let mut other_amount = prepared_as_written(&deletion);
+    other_amount.summary.amount = Money::from_minor(1, Currency::EUR);
+    assert_eq!(other_amount.check_describes(&deletion), Err("the amount"));
+    let mut converted = prepared_as_written(&deletion);
+    converted.conversions.push(FieldConversion {
+        field: OrderField::Purpose,
+        original: "Miete".into(),
+        sent: "Miet".into(),
+    });
+    converted.summary.purpose = "Miet".into();
+    assert_eq!(converted.check_describes(&deletion), Err("a conversion of an order that sends no payment"));
+}
+
+#[test]
+fn a_scheduled_transfer_must_keep_its_date() {
+    let dated = |day| PaymentRequest { kind: PaymentKind::Scheduled(Date::new(2026, 12, day).unwrap()), ..payment(1) };
+    let order = OrderRequest::Transfer(dated(10));
+    assert_eq!(prepared(&dated(10)).check_describes(&order), Ok(()));
+    assert!(prepared(&dated(11)).check_describes(&order).is_err());
+}
+
+#[test]
+fn prepared_orders_are_bounded_and_debug_hides_the_recipe() {
+    let mut order = prepared(&payment(1));
+    assert!(order.validate().is_ok());
+    order.recipe = vec![0xAB; 4];
+    assert!(!format!("{order:?}").contains("171"), "the recipe's bytes are not printed");
+    order.recipe = vec![0; MAX_RECIPE_LEN + 1];
+    assert!(order.validate().is_err());
+    order.recipe = Vec::new();
+    assert!(order.validate().is_err(), "a payment comes with the backend's prepared order");
+
+    let deletion =
+        OrderRequest::DeleteScheduled { order_ref: 1, account: AccountRef::default(), held: held_transfer() };
+    let mut prepared = prepared_as_written(&deletion);
+    assert!(prepared.validate().is_ok());
+    prepared.recipe = Vec::new();
+    assert!(prepared.validate().is_err(), "a deletion comes with the backend's prepared order too");
+}
+
+#[test]
+fn only_an_accepted_order_has_an_instant_status() {
+    let result = |outcome| OrderResult {
+        order_ref: 1,
+        outcome,
+        payee_verification: None,
+        payee_warning_accepted: false,
+        instant_status: Some(InstantStatus::InProcess),
+    };
+    assert!(result(PaymentOutcome::Accepted).validate().is_ok());
+    assert!(result(PaymentOutcome::Unknown).validate().is_err());
+}

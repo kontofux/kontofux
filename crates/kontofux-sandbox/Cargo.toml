@@ -1,0 +1,15 @@
+[package]
+name = "kontofux-sandbox"
+description = "Process hardening for Kontofux on Linux: core dumps, resource limits, Landlock, seccomp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Linux only. Raw system calls through libc instead of the landlock/seccomp
+# crates, which aren't available offline (see docs/threat-model.md); the
+# unsafe code is small and documented in each module.
+[dependencies]
+libc.workspace = true
+log.workspace = true

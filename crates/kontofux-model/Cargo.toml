@@ -1,0 +1,16 @@
+[package]
+name = "kontofux-model"
+description = "Kontofux's value types and input rules, shared by the app and the bank helper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Shared by both processes, so deliberately small: no cryptography, no file
+# access, no database (see src/lib.rs and docs/architecture.md, "Crates").
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+postcard.workspace = true

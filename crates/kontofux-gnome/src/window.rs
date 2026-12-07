@@ -1,0 +1,1472 @@
+/* window.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// The main window: a template with the password and setup pages
+// (`crate::unlock_page`), the account sidebar (`crate::accounts`), the
+// Overview (`crate::overview`), the Transactions tab
+// (`crate::transactions`) and the Reports tab (`crate::reports`). This file
+// wires them together: actions, the dialogs that change accounts, groups
+// and transactions, how a change is shown, and closing.
+//
+// Every change goes through `KontofuxApplication::mutate` (or its
+// variants), which saves it and calls `database_changed` on every window;
+// a window then refreshes only the views the change touched (see
+// `crate::change`).
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use adw::subclass::prelude::*;
+use gettextrs::{gettext, ngettext};
+use gtk::{gio, glib};
+use kontofux_banking_app::sync::SyncScope;
+use kontofux_core::{GroupNameError, MoneyError};
+
+use crate::account_dialog::{AccountDraft, KontofuxAccountDialog};
+use crate::accounts;
+use crate::application::{KontofuxApplication, LockTrigger, UndoOutcome, UndoToken};
+use crate::change::{Change, Views};
+use crate::edit_group_dialog::KontofuxEditGroupDialog;
+use crate::lifecycle::{close_after_save, close_decision, CloseAction, CloseState, PendingClose};
+use crate::plain_text;
+use crate::reports_view::{DrillDown, KontofuxReportsView};
+use crate::saver::SaveFailure;
+use crate::transaction_dialog::{AccountChoice, KontofuxTransactionDialog, TransactionDraft};
+use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
+
+/// Window actions that need the unlocked database.
+const SESSION_ACTIONS: &[&str] = &[
+    "import-statements",
+    "bank-connections",
+    "add-bank-connection",
+    "synchronize",
+    "fetch-statements",
+    "new-transfer",
+    "payment-orders",
+    "change-password",
+    "lock",
+    "find",
+    "add-account",
+    "report-period",
+    "choose-salary",
+    "confirm-salary",
+    "categories",
+];
+
+mod imp {
+    use super::*;
+
+    #[derive(Debug, Default, gtk::CompositeTemplate)]
+    #[template(resource = "/io/github/kontofux/Kontofux/window.ui")]
+    pub struct KontofuxWindow {
+        #[template_child]
+        pub stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub toast_overlay: TemplateChild<adw::ToastOverlay>,
+        #[template_child]
+        pub save_error_banner: TemplateChild<adw::Banner>,
+        #[template_child]
+        pub lock_refused_banner: TemplateChild<adw::Banner>,
+        #[template_child]
+        pub password_entry: TemplateChild<gtk::PasswordEntry>,
+        #[template_child]
+        pub login_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub login_error_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub restore_backup_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub show_database_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub setup_password_entry: TemplateChild<gtk::PasswordEntry>,
+        #[template_child]
+        pub setup_strength_bar: TemplateChild<gtk::LevelBar>,
+        #[template_child]
+        pub setup_strength_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub setup_confirm_entry: TemplateChild<gtk::PasswordEntry>,
+        #[template_child]
+        pub setup_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub setup_error_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub view_switcher: TemplateChild<adw::ViewSwitcher>,
+        #[template_child]
+        pub switcher_bar: TemplateChild<adw::ViewSwitcherBar>,
+        #[template_child]
+        pub split_view: TemplateChild<adw::OverlaySplitView>,
+        #[template_child]
+        pub sidebar_button: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub sync_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub view_stack: TemplateChild<adw::ViewStack>,
+        #[template_child]
+        pub content_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub chart_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub add_account_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub account_list: TemplateChild<gtk::ListBox>,
+        #[template_child]
+        pub period_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub income_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub spending_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub total_balance_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub balance_chart_axis: TemplateChild<gtk::DrawingArea>,
+        #[template_child]
+        pub balance_chart_scroller: TemplateChild<gtk::ScrolledWindow>,
+        #[template_child]
+        pub balance_chart: TemplateChild<gtk::DrawingArea>,
+        #[template_child]
+        pub period_toggle_group: TemplateChild<adw::ToggleGroup>,
+        #[template_child]
+        pub transactions_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub reports_view: TemplateChild<KontofuxReportsView>,
+
+        /// What the account sidebar is currently scoped to — drives both
+        /// the Overview summary/chart and the Transactions tab.
+        pub(crate) selected_filter: Cell<accounts::AccountFilter>,
+
+        /// True while `refresh_sidebar` rebuilds the account sidebar, so
+        /// the selections that removing and restoring rows emit don't each
+        /// refresh the view.
+        pub(crate) rebuilding_sidebar: Cell<bool>,
+
+        /// Which granularity the balance chart is grouped at.
+        pub(crate) selected_period: Cell<kontofux_core::BalancePeriod>,
+
+        /// The balance chart shows (and keeps showing) its newest data;
+        /// cleared when the user scrolls away from the end.
+        pub(crate) chart_follows_end: Cell<bool>,
+        /// Set while the window itself moves the chart's scroll position.
+        pub(crate) chart_scrolling: Cell<bool>,
+        /// A scroll to the chart's end waits for the layout to finish.
+        pub(crate) chart_scroll_pending: Cell<bool>,
+
+        /// The Transactions tab's content, built once.
+        pub(crate) transactions_view: OnceCell<Rc<TransactionsView>>,
+        /// Whether the Transactions tab must catch up with the data before
+        /// it is next shown (it is updated only while visible).
+        pub(crate) transactions_dirty: Cell<bool>,
+        /// Whether that update should scroll to the top (a different
+        /// account selection).
+        pub(crate) transactions_scroll_to_top: Cell<bool>,
+        /// Whether the Reports tab must catch up before it is next shown.
+        pub(crate) reports_dirty: Cell<bool>,
+        /// The Reports figure whose transactions the Transactions tab shows
+        /// alone, if any.
+        pub(crate) drill_down: RefCell<Option<DrillDown>>,
+        /// The open "Categorise Transactions" dialog, refreshed with each
+        /// new analysis.
+        pub(crate) categorise: RefCell<std::rc::Weak<crate::categorise_dialog::Categorise>>,
+        /// The open "Transfers Between Your Accounts" dialog, refreshed
+        /// with each new analysis.
+        pub(crate) transfers: RefCell<std::rc::Weak<crate::transfers_dialog::Transfers>>,
+
+        /// What a close request waits for (see `crate::lifecycle`).
+        pub(crate) pending_close: Cell<PendingClose>,
+        /// Set once the user explicitly chose to close despite changes
+        /// that could not be saved.
+        pub(crate) discard_unsaved: Cell<bool>,
+        /// Whether the "cancel the bank operation?" question is showing.
+        pub(crate) bank_close_question_open: Cell<bool>,
+        /// Where the window's size is remembered (see `crate::window_state`).
+        pub(crate) window_settings: OnceCell<gio::Settings>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for KontofuxWindow {
+        const NAME: &'static str = "KontofuxWindow";
+        type Type = super::KontofuxWindow;
+        type ParentType = adw::ApplicationWindow;
+
+        fn class_init(klass: &mut Self::Class) {
+            KontofuxReportsView::ensure_type();
+            klass.bind_template();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for KontofuxWindow {
+        fn constructed(&self) {
+            self.parent_constructed();
+            let obj = self.obj();
+
+            obj.setup_gactions();
+            if let Some(settings) = crate::window_state::settings() {
+                crate::window_state::restore(&settings, &*obj);
+                let _ = self.window_settings.set(settings);
+            }
+            self.view_switcher.set_stack(Some(&*self.view_stack));
+            self.split_view
+                .bind_property("show-sidebar", &*self.sidebar_button, "active")
+                .bidirectional()
+                .sync_create()
+                .build();
+            let win = obj.downgrade();
+            self.split_view.connect_collapsed_notify(move |_| {
+                if let Some(win) = win.upgrade() {
+                    win.update_adaptive_chrome();
+                }
+            });
+            self.transactions_dirty.set(true);
+            let view = obj.build_transactions_view();
+            self.transactions_box.append(view.widget());
+            let _ = self.transactions_view.set(view);
+
+            // Selecting a sidebar row — "All Accounts", a group, or a
+            // single account — stores the choice and re-renders the
+            // overview and the transactions, not the sidebar itself.
+            let win = obj.downgrade();
+            accounts::connect_selection_changed(&self.account_list, move |filter| {
+                let Some(win) = win.upgrade() else { return };
+                if win.imp().rebuilding_sidebar.get() || win.imp().selected_filter.replace(filter) == filter {
+                    return;
+                }
+                win.refresh_selection();
+                // A narrow window shows what was chosen.
+                if win.imp().split_view.is_collapsed() {
+                    win.imp().split_view.set_show_sidebar(false);
+                }
+            });
+
+            // The Transactions tab catches up once it is shown.
+            let win = obj.downgrade();
+            self.view_stack.connect_visible_child_name_notify(move |_| {
+                if let Some(win) = win.upgrade() {
+                    win.update_transactions_if_needed();
+                    win.update_reports_if_needed();
+                    win.update_period_actions();
+                }
+            });
+            self.reports_dirty.set(true);
+            obj.setup_reports();
+
+            // Dev-mode runs work against demo data in an isolated
+            // `kontofux_dev` directory (see `dev_mode`/`paths`), not a
+            // real user's data — the title says so.
+            if crate::dev_mode::is_dev_mode() {
+                let base_title = obj.title().map(|t| t.to_string()).unwrap_or_default();
+                obj.set_title(Some(&format!("DEMO — {base_title}")));
+            }
+
+            obj.setup_unlock_pages();
+
+            // The "application" property can't be read this early in
+            // construction, so what needs the application waits for the
+            // next main-loop iteration: user activity counts against the
+            // inactivity lock, and a window created while the database is
+            // unlocked (e.g. the app was activated again while a pending
+            // save kept it running) shows it right away.
+            let win = obj.downgrade();
+            glib::idle_add_local_once(move || {
+                let Some(win) = win.upgrade() else {
+                    return;
+                };
+                let app = win.app();
+                crate::auto_lock::watch_activity(&win, &app);
+                if app.session().is_some() {
+                    win.show_main_view();
+                } else {
+                    win.set_session_actions_enabled(false);
+                }
+                win.set_save_failure(app.saver().failure());
+            });
+
+            self.lock_refused_banner.connect_button_clicked(|banner| banner.set_revealed(false));
+            let win = obj.downgrade();
+            self.save_error_banner.connect_button_clicked(move |_| {
+                if let Some(win) = win.upgrade() {
+                    let app = win.app();
+                    app.saver().retry(&app);
+                }
+            });
+
+            let win = obj.downgrade();
+            self.add_account_button.connect_clicked(move |_| {
+                if let Some(w) = win.upgrade() {
+                    w.open_add_account_dialog();
+                }
+            });
+
+            let win = obj.downgrade();
+            self.period_toggle_group.connect_active_name_notify(move |group| {
+                if let Some(w) = win.upgrade() {
+                    if let Some(period) = crate::overview::period_from_toggle_name(group.active_name().as_deref()) {
+                        w.imp().selected_period.set(period);
+                        w.refresh_chart();
+                    }
+                }
+            });
+            obj.setup_chart_scrolling();
+        }
+    }
+
+    impl WidgetImpl for KontofuxWindow {}
+
+    impl WindowImpl for KontofuxWindow {
+        fn close_request(&self) -> glib::Propagation {
+            if self.obj().handle_close_request() {
+                if let Some(settings) = self.window_settings.get() {
+                    crate::window_state::store(settings, &*self.obj());
+                }
+                self.parent_close_request()
+            } else {
+                glib::Propagation::Stop
+            }
+        }
+    }
+    impl ApplicationWindowImpl for KontofuxWindow {}
+    impl AdwApplicationWindowImpl for KontofuxWindow {}
+}
+
+glib::wrapper! {
+    pub struct KontofuxWindow(ObjectSubclass<imp::KontofuxWindow>)
+        @extends gtk::Widget, gtk::Window, gtk::ApplicationWindow, adw::ApplicationWindow,
+        @implements gio::ActionGroup, gio::ActionMap;
+}
+
+impl KontofuxWindow {
+    pub fn new<P: IsA<gtk::Application>>(application: &P) -> Self {
+        glib::Object::builder().property("application", application).build()
+    }
+
+    /// The `KontofuxApplication` that owns this window, which is also where
+    /// the unlocked-database session lives (see `crate::session::Session`).
+    pub(crate) fn app(&self) -> KontofuxApplication {
+        self.application().and_downcast::<KontofuxApplication>().expect("window must belong to a KontofuxApplication")
+    }
+
+    fn setup_gactions(&self) {
+        let import_action = gio::ActionEntry::builder("import-statements")
+            .activate(move |win: &Self, _, _| crate::import_dialog::present(win))
+            .build();
+        let bank_connections_action = gio::ActionEntry::builder("bank-connections")
+            .activate(move |win: &Self, _, _| crate::bank_connections::present(&win.app(), win))
+            .build();
+        let add_bank_connection_action = gio::ActionEntry::builder("add-bank-connection")
+            .activate(move |win: &Self, _, _| {
+                crate::bank_setup::present(&win.app(), win);
+            })
+            .build();
+        let synchronize_action = gio::ActionEntry::builder("synchronize")
+            .activate(move |win: &Self, _, _| win.synchronize(SyncScope::All))
+            .build();
+        let fetch_statements_action = gio::ActionEntry::builder("fetch-statements")
+            .activate(move |win: &Self, _, _| {
+                let window = win.clone();
+                glib::spawn_future_local(async move {
+                    let scope = kontofux_banking_app::statements::StatementScope::All;
+                    if let Some(message) = crate::statements_view::fetch_new_statements(&window, scope).await {
+                        window.show_toast(&message);
+                    }
+                });
+            })
+            .build();
+        let new_transfer_action = gio::ActionEntry::builder("new-transfer")
+            .activate(move |win: &Self, _, _| crate::payment_dialog::present_transfer(win, None))
+            .build();
+        let payment_orders_action = gio::ActionEntry::builder("payment-orders")
+            .activate(move |win: &Self, _, _| crate::payment_orders_view::present(win))
+            .build();
+        let change_password_action = gio::ActionEntry::builder("change-password")
+            .activate(move |win: &Self, _, _| crate::password_dialog::present(win))
+            .build();
+        let lock_action = gio::ActionEntry::builder("lock")
+            .activate(move |win: &Self, _, _| win.app().request_lock(LockTrigger::User))
+            .build();
+        let add_account_action = gio::ActionEntry::builder("add-account")
+            .activate(move |win: &Self, _, _| win.open_add_account_dialog())
+            .build();
+        let find_action = gio::ActionEntry::builder("find")
+            .activate(move |win: &Self, _, _| {
+                win.imp().view_stack.set_visible_child_name("transactions");
+                win.transactions_view().start_search();
+            })
+            .build();
+        self.add_action_entries([
+            import_action,
+            bank_connections_action,
+            add_bank_connection_action,
+            synchronize_action,
+            fetch_statements_action,
+            new_transfer_action,
+            payment_orders_action,
+            change_password_action,
+            lock_action,
+            find_action,
+            add_account_action,
+        ]);
+    }
+
+    /// Shows the view switcher in the header (wide) or at the bottom
+    /// (narrow) and the sidebar button (narrow), all only on the main view.
+    pub(crate) fn update_adaptive_chrome(&self) {
+        let imp = self.imp();
+        let main = imp.stack.visible_child_name().as_deref() == Some("main")
+            && imp.content_stack.visible_child_name().as_deref() == Some("views");
+        let narrow = imp.split_view.is_collapsed();
+        imp.view_switcher.set_visible(main && !narrow);
+        imp.switcher_bar.set_reveal(main && narrow);
+        imp.sidebar_button.set_visible(main && narrow);
+    }
+
+    /// Enables the actions that need the unlocked database, or disables
+    /// them while it is locked.
+    pub(crate) fn set_session_actions_enabled(&self, enabled: bool) {
+        for name in SESSION_ACTIONS {
+            if let Some(action) = self.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                action.set_enabled(enabled);
+            }
+        }
+    }
+
+    /// Synchronizes the accounts in `scope` with their banks; see
+    /// `crate::bank_sync`.
+    pub(crate) fn synchronize(&self, scope: SyncScope) {
+        let window = self.clone();
+        glib::spawn_future_local(async move {
+            crate::bank_sync::synchronize(&window, scope, None).await;
+        });
+    }
+
+    pub(crate) fn transactions_view(&self) -> &Rc<TransactionsView> {
+        self.imp().transactions_view.get().expect("built in constructed")
+    }
+
+    fn build_transactions_view(&self) -> Rc<TransactionsView> {
+        let weak = self.downgrade();
+        let on_create_requested = Box::new(move || {
+            if let Some(win) = weak.upgrade() {
+                win.open_create_transaction_dialog();
+            }
+        });
+        let weak = self.downgrade();
+        let on_edit_requested = Box::new(move |id| {
+            if let Some(win) = weak.upgrade() {
+                win.open_edit_transaction_dialog(id);
+            }
+        });
+        let weak = self.downgrade();
+        let on_delete_requested = Box::new(move |id| {
+            if let Some(win) = weak.upgrade() {
+                win.delete_transaction(id);
+            }
+        });
+        let weak = self.downgrade();
+        let on_reviewed_changed = Box::new(move |id, reviewed| {
+            if let Some(win) = weak.upgrade() {
+                win.app().mutate(Change::TransactionMarks, |db| {
+                    if let Some(tx) = db.transaction_mut(id) {
+                        tx.checkmark = reviewed;
+                    }
+                });
+            }
+        });
+        let weak = self.downgrade();
+        let on_batch_edit = Box::new(move |ids, edit| {
+            if let Some(win) = weak.upgrade() {
+                win.batch_edit_transactions(ids, edit);
+            }
+        });
+        let weak = self.downgrade();
+        let on_category_requested = Box::new(move |id| {
+            if let Some(win) = weak.upgrade() {
+                crate::category_picker::present(&win, id);
+            }
+        });
+        let weak = self.downgrade();
+        let on_recurring_requested = Box::new(move |id| {
+            if let Some(win) = weak.upgrade() {
+                crate::recurring_dialog::present(&win, &[id]);
+            }
+        });
+        let weak = self.downgrade();
+        let on_transfer_changed = Box::new(move |id, transfer: bool| {
+            if let Some(win) = weak.upgrade() {
+                win.set_transfer_marks(std::iter::once(id).collect(), transfer);
+            }
+        });
+        let weak = self.downgrade();
+        let on_selection_cleared = Box::new(move || {
+            if let Some(win) = weak.upgrade() {
+                win.imp().drill_down.take();
+            }
+        });
+        let weak = self.downgrade();
+        let details = Box::new(move |id| {
+            let Some(win) = weak.upgrade() else {
+                return Vec::new();
+            };
+            let app = win.app();
+            let session = app.session();
+            session
+                .as_ref()
+                .and_then(|session| session.database.transaction(id).map(transactions::transaction_details))
+                .unwrap_or_default()
+        });
+        TransactionsView::new(TransactionsCallbacks {
+            on_create_requested,
+            on_edit_requested,
+            on_delete_requested,
+            on_reviewed_changed,
+            on_batch_edit,
+            on_category_requested,
+            on_recurring_requested,
+            on_transfer_changed,
+            on_selection_cleared,
+            details,
+        })
+    }
+
+    /// Shows what `change` touched (called by the application after every
+    /// change to the database).
+    pub(crate) fn database_changed(&self, change: Change) {
+        self.refresh(change.views());
+    }
+
+    /// Re-renders everything so it picks up a just-changed setting (e.g.
+    /// number formatting).
+    pub(crate) fn refresh_for_settings_change(&self) {
+        self.refresh(Views::ALL);
+    }
+
+    /// Refreshes `views` from the session. A no-op while locked.
+    pub(crate) fn refresh(&self, views: Views) {
+        if self.app().session().is_none() {
+            return;
+        }
+        let selection_changed = views.sidebar && self.refresh_sidebar();
+        if selection_changed {
+            self.refresh_selection();
+            return;
+        }
+        if views.overview {
+            self.refresh_overview();
+        }
+        if views.transactions {
+            self.imp().transactions_dirty.set(true);
+            self.update_transactions_if_needed();
+        }
+        if views.reports {
+            self.imp().reports_dirty.set(true);
+            self.update_reports_if_needed();
+        }
+    }
+
+    /// The sidebar's selection changed: the overview and the transactions
+    /// show the new scope, the list from its top.
+    fn refresh_selection(&self) {
+        let imp = self.imp();
+        self.refresh_overview();
+        imp.transactions_dirty.set(true);
+        imp.transactions_scroll_to_top.set(true);
+        self.apply_drill_down();
+        self.update_transactions_if_needed();
+        imp.reports_dirty.set(true);
+        self.update_reports_if_needed();
+    }
+
+    /// Rebuilds the account sidebar. Returns whether the selection had to
+    /// change (the selected account or group is gone).
+    fn refresh_sidebar(&self) -> bool {
+        let imp = self.imp();
+        let app = self.app();
+        let session_ref = app.session();
+        let Some(session) = session_ref.as_ref() else {
+            return false;
+        };
+        let database = &session.database;
+
+        // Removing and restoring rows emits `row-selected`; ignored here.
+        imp.rebuilding_sidebar.set(true);
+        while let Some(child) = imp.account_list.first_child() {
+            imp.account_list.remove(&child);
+        }
+        let marks = accounts::AccountMarks {
+            last_syncs: database.account_links.iter().map(|link| (link.account_id, link.last_sync)).collect(),
+            statement_counts: database.statement_counts(),
+            dismissed_counts: database.dismissed_booking_counts(),
+            services: database
+                .account_links
+                .iter()
+                .filter_map(|link| Some((link.account_id, link.services?)))
+                .collect(),
+        };
+        imp.sync_button.set_visible(!marks.last_syncs.is_empty());
+        let has_accounts = database.account_groups.iter().any(|group| !group.accounts.is_empty());
+        imp.content_stack.set_visible_child_name(if has_accounts { "views" } else { "no-accounts" });
+        let previous = imp.selected_filter.get();
+        let resolved = accounts::populate(
+            &imp.account_list,
+            &database.account_groups,
+            app.settings(),
+            previous,
+            &marks,
+            self.sidebar_callbacks(),
+        );
+        imp.rebuilding_sidebar.set(false);
+        imp.selected_filter.set(resolved);
+        drop(session_ref);
+        self.update_adaptive_chrome();
+        resolved != previous
+    }
+
+    fn sidebar_callbacks(&self) -> accounts::AccountsCallbacks {
+        fn on<A: 'static>(win: &KontofuxWindow, f: impl Fn(&KontofuxWindow, A) + 'static) -> Box<dyn Fn(A)> {
+            let weak = win.downgrade();
+            Box::new(move |argument| {
+                if let Some(win) = weak.upgrade() {
+                    f(&win, argument);
+                }
+            })
+        }
+        let on_delete = on(self, |win, (id, name)| win.confirm_delete_account(id, name));
+        let on_edit_group = on(self, |win, (id, name)| win.open_edit_group_dialog(id, name));
+        let on_forget = on(self, |win, (id, name)| win.confirm_forget_dismissed(id, name));
+        accounts::AccountsCallbacks {
+            on_delete_requested: Box::new(move |id, name| on_delete((id, name))),
+            on_edit_requested: on(self, |win, id| win.open_edit_account_dialog(id)),
+            on_edit_group_requested: Box::new(move |id, name| on_edit_group((id, name))),
+            on_sync_requested: on(self, |win, id| win.synchronize(SyncScope::Account(id))),
+            on_statements_requested: on(self, crate::statements_view::present),
+            on_transfer_requested: on(self, |win, id| crate::payment_dialog::present_transfer(win, Some(id))),
+            on_standing_orders_requested: on(self, crate::standing_orders_view::present),
+            on_scheduled_transfers_requested: on(self, crate::scheduled_transfers_view::present),
+            on_forget_dismissed_requested: Box::new(move |id, name| on_forget((id, name))),
+        }
+    }
+
+    /// Which account ids `imp.selected_filter`'s current scope covers, for
+    /// passing to `Database`'s filtering methods: `None` for "All Accounts"
+    /// (no restriction), the account itself for a single-account selection,
+    /// or every account belonging to a selected group.
+    pub(crate) fn selected_account_ids(&self, database: &kontofux_core::Database) -> Option<Vec<u64>> {
+        match self.imp().selected_filter.get() {
+            accounts::AccountFilter::All => None,
+            accounts::AccountFilter::Account(id) => Some(vec![id]),
+            accounts::AccountFilter::Group(id) => Some(
+                database
+                    .account_groups
+                    .iter()
+                    .find(|g| g.id == id)
+                    .map(|g| g.accounts.iter().map(|a| a.id).collect())
+                    .unwrap_or_default(),
+            ),
+        }
+    }
+
+    /// The sidebar's selection as reports see it: it decides their
+    /// accounts and report cycle.
+    pub(crate) fn selected_report_scope(&self) -> kontofux_core::reports::ReportScope {
+        use kontofux_core::reports::ReportScope;
+        match self.imp().selected_filter.get() {
+            accounts::AccountFilter::All => ReportScope::All,
+            accounts::AccountFilter::Account(id) => ReportScope::Account(id),
+            accounts::AccountFilter::Group(id) => ReportScope::Group(id),
+        }
+    }
+
+    /// Brings the Transactions tab up to date with the session, if it is
+    /// stale and actually visible.
+    pub(crate) fn update_transactions_if_needed(&self) {
+        let imp = self.imp();
+        if !imp.transactions_dirty.get() || imp.view_stack.visible_child_name().as_deref() != Some("transactions") {
+            return;
+        }
+        let app = self.app();
+        let session_ref = app.session();
+        let Some(session) = session_ref.as_ref() else {
+            return;
+        };
+        let database = &session.database;
+        let account_ids = self.selected_account_ids(database);
+        let transactions = database.transactions_newest_first(account_ids.as_deref());
+        let analysis = app.analysis();
+        self.transactions_view().update(
+            &transactions,
+            &crate::transaction_rows::RowNames::of(database),
+            analysis.as_deref(),
+            app.settings(),
+            imp.transactions_scroll_to_top.replace(false),
+        );
+        imp.transactions_dirty.set(false);
+    }
+
+    /// Forgets everything the window shows of the database and shows the
+    /// password page (the database is locking). Open dialogs close.
+    pub(crate) fn show_locked(&self) {
+        let imp = self.imp();
+        // Each round closes the topmost dialog; bounded in case one
+        // refuses to go.
+        for _ in 0..32 {
+            let Some(dialog) = self.visible_dialog() else {
+                break;
+            };
+            dialog.force_close();
+            if self.visible_dialog().as_ref() == Some(&dialog) {
+                log::warn!("A dialog did not close when the database locked");
+                break;
+            }
+        }
+        imp.toast_overlay.dismiss_all();
+        imp.rebuilding_sidebar.set(true);
+        while let Some(child) = imp.account_list.first_child() {
+            imp.account_list.remove(&child);
+        }
+        imp.rebuilding_sidebar.set(false);
+        imp.selected_filter.set(accounts::AccountFilter::All);
+        self.transactions_view().clear();
+        imp.transactions_dirty.set(true);
+        imp.drill_down.take();
+        imp.reports_view.clear();
+        imp.reports_dirty.set(true);
+        self.update_period_actions();
+        self.clear_overview();
+        self.set_save_failure(None);
+        self.show_locked_page();
+    }
+
+    /// Opens the "New Account" dialog, offering the currently known group
+    /// names to pick from.
+    fn open_add_account_dialog(&self) {
+        let app = self.app();
+        let session_ref = app.session();
+        let Some(session) = session_ref.as_ref() else {
+            return;
+        };
+        let existing_groups: Vec<String> = session.database.account_groups.iter().map(|g| g.name.clone()).collect();
+        drop(session_ref);
+
+        let dialog = KontofuxAccountDialog::new_for_create(&existing_groups, app.settings().number_format());
+        let weak_win = self.downgrade();
+        dialog.connect_submit(move |draft| {
+            if let Some(win) = weak_win.upgrade() {
+                win.app().mutate(Change::Ledger, |db| {
+                    let id = db.add_account(&draft.group, draft.name.clone(), draft.account_type, draft.balance);
+                    apply_account_draft_extras(db, id, &draft);
+                });
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    /// Opens the "Edit Account" dialog pre-filled with the account's
+    /// current values. A no-op if the account or its group can no longer
+    /// be found.
+    fn open_edit_account_dialog(&self, id: u64) {
+        let app = self.app();
+        let session_ref = app.session();
+        let Some(session) = session_ref.as_ref() else {
+            return;
+        };
+        let database = &session.database;
+
+        let Some(current_group) = database.account_groups.iter().find(|g| g.accounts.iter().any(|a| a.id == id)) else {
+            return;
+        };
+        let Some(account) = current_group.accounts.iter().find(|a| a.id == id) else {
+            return;
+        };
+        let existing_groups: Vec<String> = database.account_groups.iter().map(|g| g.name.clone()).collect();
+
+        let dialog = KontofuxAccountDialog::new_for_edit(
+            account,
+            &current_group.name,
+            &existing_groups,
+            app.settings().number_format(),
+        );
+        drop(session_ref);
+
+        let weak_win = self.downgrade();
+        dialog.connect_submit(move |draft| {
+            if let Some(win) = weak_win.upgrade() {
+                win.app().mutate(Change::Ledger, |db| {
+                    db.move_account_to_group(id, &draft.group);
+                    if let Some(account) = db.account_mut(id) {
+                        account.name = draft.name.clone();
+                        account.account_type = draft.account_type;
+                        account.balance = draft.balance;
+                    }
+                    apply_account_draft_extras(db, id, &draft);
+                });
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    /// Opens the "New Transaction" dialog, pre-selecting the account the
+    /// sidebar is currently scoped to (only when it's scoped to exactly
+    /// one). A no-op if no database is unlocked.
+    fn open_create_transaction_dialog(&self) {
+        let app = self.app();
+        let session_ref = app.session();
+        let Some(session) = session_ref.as_ref() else {
+            return;
+        };
+        let database = &session.database;
+        let accounts = account_options(database);
+
+        let preselected_account_id = match self.imp().selected_filter.get() {
+            accounts::AccountFilter::Account(id) => Some(id),
+            _ => None,
+        };
+        let categories = database.categories().to_vec();
+        let number_format = app.settings().number_format();
+        drop(session_ref);
+
+        let dialog =
+            KontofuxTransactionDialog::new_for_create(&accounts, preselected_account_id, &categories, number_format);
+        let weak_win = self.downgrade();
+        dialog.connect_submit(move |draft| {
+            if let Some(win) = weak_win.upgrade() {
+                let result = win.app().try_mutate(Change::Ledger, |db| {
+                    db.add_transaction(
+                        draft.account_id,
+                        apply_transaction_draft(kontofux_core::Transaction::default(), &draft),
+                    )
+                });
+                win.report_refusal(result);
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    /// Opens the "Edit Transaction" dialog pre-filled with the
+    /// transaction's current values. A no-op if it can no longer be found.
+    fn open_edit_transaction_dialog(&self, id: u64) {
+        let app = self.app();
+        let session_ref = app.session();
+        let Some(session) = session_ref.as_ref() else {
+            return;
+        };
+        let database = &session.database;
+        let Some(transaction) = database.transaction(id) else {
+            return;
+        };
+        let accounts = account_options(database);
+        let automatic = crate::reports::automatic_category(app.analysis().as_deref(), id)
+            .and_then(|category| crate::categories::full_names(database.categories()).remove(&category));
+
+        let dialog = KontofuxTransactionDialog::new_for_edit(
+            transaction,
+            &accounts,
+            database.categories(),
+            automatic.as_deref(),
+            app.settings().number_format(),
+        );
+        drop(session_ref);
+
+        let weak_win = self.downgrade();
+        dialog.connect_submit(move |draft| {
+            if let Some(win) = weak_win.upgrade() {
+                // Applied on top of the stored transaction, so everything
+                // the dialog doesn't show (bank/SEPA references, provenance
+                // used for duplicate detection) is kept.
+                let result = win.app().try_mutate(Change::Ledger, |db| {
+                    let Some(existing) = db.transaction(id).cloned() else {
+                        return Ok(false);
+                    };
+                    db.update_transaction(id, draft.account_id, apply_transaction_draft(existing, &draft))
+                });
+                win.report_refusal(result);
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    /// Deletes a transaction right away; a toast offers to undo it.
+    fn delete_transaction(&self, id: u64) {
+        let app = self.app();
+        let label = {
+            let session = app.session();
+            let Some(transaction) = session.as_ref().and_then(|session| session.database.transaction(id)) else {
+                return;
+            };
+            transaction.counterparty.clone()
+        };
+        let result = app.mutate_with_undo(Change::Ledger, |db| db.remove_transaction(id));
+        match result {
+            Some(Ok((_, token))) => {
+                let message = if label.is_empty() {
+                    gettext("Transaction deleted")
+                } else {
+                    gettext("“{name}” deleted").replace("{name}", &label)
+                };
+                self.show_undo_toast(&message, token);
+            }
+            Some(Err(error)) => self.show_toast(&money_error_message(error)),
+            None => {}
+        }
+    }
+
+    /// Performs `edit` on the transactions `ids` selected on the
+    /// Transactions tab, as one change the user can undo.
+    fn batch_edit_transactions(&self, ids: HashSet<u64>, edit: BatchEdit) {
+        match edit {
+            BatchEdit::Reviewed(reviewed) => {
+                // Nothing to change: no copy of the database, no undo
+                // point replacing the previous one, no "0 marked" toast.
+                let would_change =
+                    self.app().session().as_ref().map(|session| session.database.would_change_reviewed(&ids, reviewed));
+                if would_change == Some(false) {
+                    self.show_toast(&if reviewed {
+                        gettext("The selected transactions are already marked as reviewed")
+                    } else {
+                        gettext("The selected transactions are already marked as unreviewed")
+                    });
+                    return;
+                }
+                let result = self.app().mutate_with_undo(Change::TransactionMarks, |db| {
+                    Ok::<_, std::convert::Infallible>(db.set_transactions_reviewed(&ids, reviewed))
+                });
+                if let Some(Ok((changed, token))) = result {
+                    let n = u32::try_from(changed).unwrap_or(u32::MAX);
+                    let message = if reviewed {
+                        ngettext("{n} transaction marked as reviewed", "{n} transactions marked as reviewed", n)
+                    } else {
+                        ngettext("{n} transaction marked as unreviewed", "{n} transactions marked as unreviewed", n)
+                    };
+                    self.show_undo_toast(&message.replace("{n}", &changed.to_string()), token);
+                }
+            }
+            BatchEdit::Category => crate::category_picker::present_batch(self, ids),
+            BatchEdit::Recurring => {
+                let ids: Vec<u64> = ids.into_iter().collect();
+                crate::recurring_dialog::present(self, &ids);
+            }
+            BatchEdit::Transfer(transfer) => self.set_transfer_marks(ids, transfer),
+            BatchEdit::Delete => self.confirm_delete_transactions(ids),
+        }
+    }
+
+    /// Asks before deleting the transactions `ids`; a toast offers to undo
+    /// it.
+    fn confirm_delete_transactions(&self, ids: HashSet<u64>) {
+        let n = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        let heading =
+            ngettext("Delete {n} Transaction?", "Delete {n} Transactions?", n).replace("{n}", &ids.len().to_string());
+        let dialog = adw::AlertDialog::new(
+            Some(&heading),
+            Some(&gettext(
+                "Bookings from your bank don’t come back with the next synchronization. You can undo this right afterwards.",
+            )),
+        );
+        dialog.set_heading_use_markup(false);
+        dialog.add_response("cancel", &gettext("_Cancel"));
+        dialog.add_response("delete", &gettext("_Delete"));
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let weak = self.downgrade();
+        dialog.connect_response(Some("delete"), move |_, _| {
+            let Some(win) = weak.upgrade() else { return };
+            match win.app().mutate_with_undo(Change::Ledger, |db| db.remove_transactions(&ids)) {
+                Some(Ok((removed, token))) => {
+                    let n = u32::try_from(removed).unwrap_or(u32::MAX);
+                    let message = ngettext("{n} transaction deleted", "{n} transactions deleted", n)
+                        .replace("{n}", &removed.to_string());
+                    win.show_undo_toast(&message, token);
+                }
+                Some(Err(error)) => win.show_toast(&money_error_message(error)),
+                None => {}
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    /// Explains why a change was refused (the database is then unchanged).
+    fn report_refusal<T>(&self, result: Option<Result<T, MoneyError>>) {
+        if let Some(Err(error)) = result {
+            self.show_toast(&money_error_message(error));
+        }
+    }
+
+    pub(crate) fn show_toast(&self, message: &str) {
+        let toast = plain_text::toast(message);
+        self.add_toast(toast);
+    }
+
+    pub(crate) fn add_toast(&self, toast: adw::Toast) {
+        self.imp().toast_overlay.add_toast(toast);
+    }
+
+    /// Says until dismissed that an automatic lock was refused (the user
+    /// may have been away); see `KontofuxApplication::request_lock`.
+    pub(crate) fn show_lock_refused(&self) {
+        self.imp().lock_refused_banner.set_revealed(true);
+    }
+
+    /// Shows `message` with an "Undo" button for the change `token` names.
+    pub(crate) fn show_undo_toast(&self, message: &str, token: UndoToken) {
+        let toast = self.undo_toast(message, token);
+        self.imp().toast_overlay.add_toast(toast);
+    }
+
+    /// A toast showing `message` with an "Undo" button for the change
+    /// `token` names, for any toast overlay (e.g. a dialog's).
+    pub(crate) fn undo_toast(&self, message: &str, token: UndoToken) -> adw::Toast {
+        let toast = plain_text::toast_builder().title(message).button_label(gettext("_Undo")).build();
+        let weak = self.downgrade();
+        toast.connect_button_clicked(move |_| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            match win.app().undo(token) {
+                UndoOutcome::Restored | UndoOutcome::Gone => {}
+                UndoOutcome::Outdated => {
+                    win.show_toast(&gettext("Can't undo: other changes were made since"));
+                }
+            }
+        });
+        let weak = self.downgrade();
+        toast.connect_dismissed(move |_| {
+            if let Some(win) = weak.upgrade() {
+                win.app().forget_undo(token);
+            }
+        });
+        toast
+    }
+
+    /// Opens the "Edit Group" (rename) dialog pre-filled with the group's
+    /// current name.
+    fn open_edit_group_dialog(&self, id: u64, current_name: String) {
+        let dialog = KontofuxEditGroupDialog::new(&current_name);
+        let weak_win = self.downgrade();
+        dialog.connect_save(move |new_name| match weak_win.upgrade() {
+            Some(win) => win.rename_group(id, &new_name),
+            None => Ok(()),
+        });
+        dialog.present(Some(self));
+    }
+
+    /// Renames the group; the error message for the dialog if the name is
+    /// refused.
+    fn rename_group(&self, id: u64, new_name: &str) -> Result<(), String> {
+        match self.app().try_mutate(Change::Ledger, |db| db.rename_group(id, new_name)) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(GroupNameError::Taken)) => Err(gettext("A group with this name already exists.")),
+            Some(Err(GroupNameError::Empty)) => Err(gettext("Please enter a group name.")),
+            // The group or the session is gone: nothing left to rename.
+            Some(Err(GroupNameError::UnknownGroup)) | None => Ok(()),
+        }
+    }
+
+    /// Asks before deleting an account, naming everything that goes with
+    /// it; a toast then offers to undo it.
+    fn confirm_delete_account(&self, id: u64, name: String) {
+        let deletion = {
+            let app = self.app();
+            let session = app.session();
+            let Some(deletion) = session.as_ref().and_then(|session| session.database.account_deletion(id)) else {
+                return;
+            };
+            deletion
+        };
+        let dialog =
+            adw::AlertDialog::new(Some(&gettext("Delete Account?")), Some(&account_deletion_text(&name, &deletion)));
+        dialog.add_response("cancel", &gettext("_Cancel"));
+        dialog.add_response("delete", &gettext("_Delete"));
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+
+        let weak_win = self.downgrade();
+        dialog.connect_response(Some("delete"), move |_, _| {
+            let Some(win) = weak_win.upgrade() else {
+                return;
+            };
+            let deleted =
+                win.app().mutate_with_undo(Change::Ledger, |db| if db.remove_account(id) { Ok(()) } else { Err(()) });
+            if let Some(Ok(((), token))) = deleted {
+                win.show_undo_toast(&gettext("“{name}” deleted").replace("{name}", &name), token);
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    /// Asks before letting the deleted bank and file bookings of an
+    /// account come back with the next sync or import.
+    fn confirm_forget_dismissed(&self, id: u64, name: String) {
+        let count = {
+            let app = self.app();
+            let session = app.session();
+            session.as_ref().and_then(|s| s.database.dismissed_booking_counts().get(&id).copied()).unwrap_or(0)
+        };
+        if count == 0 {
+            return;
+        }
+        let n = u32::try_from(count).unwrap_or(u32::MAX);
+        let body = ngettext(
+            "Kontofux keeps {n} transaction you deleted from “{name}” from being imported again from your bank or a statement file. If you allow it again, the next synchronization or import may bring it back.\n\nKontofux remembers up to {max} deleted transactions per account; beyond that, the oldest are forgotten.",
+            "Kontofux keeps {n} transactions you deleted from “{name}” from being imported again from your bank or a statement file. If you allow them again, the next synchronization or import may bring them back.\n\nKontofux remembers up to {max} deleted transactions per account; beyond that, the oldest are forgotten.",
+            n,
+        )
+        .replace("{n}", &count.to_string())
+        .replace("{name}", &name)
+        .replace("{max}", &kontofux_core::MAX_DISMISSED_PER_ACCOUNT.to_string());
+        let dialog = adw::AlertDialog::new(Some(&gettext("Allow Deleted Transactions Again?")), Some(&body));
+        dialog.add_response("cancel", &gettext("_Cancel"));
+        dialog.add_response("allow", &gettext("_Allow Again"));
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let weak_win = self.downgrade();
+        dialog.connect_response(Some("allow"), move |_, _| {
+            if let Some(win) = weak_win.upgrade() {
+                win.app().mutate(Change::Sidebar, |db| db.forget_dismissed_bookings(id));
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    /// Shows or hides the "changes could not be saved" banner, with the
+    /// cause in its title.
+    pub(crate) fn set_save_failure(&self, failure: Option<SaveFailure>) {
+        let banner = &self.imp().save_error_banner;
+        if let Some(failure) = failure {
+            banner.set_title(&failure.message());
+        } else {
+            // Saved after all: nothing keeps the database from locking.
+            self.imp().lock_refused_banner.set_revealed(false);
+        }
+        banner.set_revealed(failure.is_some());
+    }
+
+    /// Decides a close request (see `crate::lifecycle`); `true` lets the
+    /// window close.
+    fn handle_close_request(&self) -> bool {
+        let imp = self.imp();
+        let Some(app) = self.application().and_downcast::<KontofuxApplication>() else {
+            return true;
+        };
+        let service = app.bank_service();
+        let state = CloseState {
+            pending: imp.pending_close.get(),
+            discard_unsaved: imp.discard_unsaved.get(),
+            bank_question_open: imp.bank_close_question_open.get(),
+            bank_busy: service.is_busy(),
+            bank_stops_silently: service.can_stop_silently(),
+            save_busy: app.saver().is_busy(),
+            unsaved_changes: app.saver().has_unsaved_changes(),
+            dialog_visible: self.visible_dialog().is_some(),
+        };
+        match close_decision(state) {
+            CloseAction::Close => return true,
+            CloseAction::StopBankOperation => {
+                imp.pending_close.set(PendingClose::BankOperation);
+                service.cancel();
+            }
+            CloseAction::AskToCancelBankOperation => self.confirm_cancel_bank_operation(),
+            CloseAction::WaitForSave => imp.pending_close.set(PendingClose::Save),
+            CloseAction::AskAboutUnsavedChanges => self.confirm_close_with_unsaved_changes(),
+            CloseAction::Refuse => {}
+        }
+        false
+    }
+
+    /// Completes a close that was postponed for a bank operation.
+    pub(crate) fn close_if_waiting_for_bank_operation(&self) {
+        let imp = self.imp();
+        if imp.pending_close.get() == PendingClose::BankOperation {
+            imp.pending_close.set(PendingClose::Nothing);
+            self.close();
+        }
+    }
+
+    fn confirm_cancel_bank_operation(&self) {
+        let body = if self.app().bank_service().is_sending_order() {
+            gettext(
+                "Kontofux is still sending an order to your bank, which may already have received it. If you close Kontofux now, it can't tell whether the order will be carried out: check your account before you send it again.",
+            )
+        } else {
+            gettext(
+                "Kontofux is still communicating with your bank. If you close it now, the operation is cancelled and may remain incomplete.",
+            )
+        };
+        let dialog = adw::AlertDialog::new(Some(&gettext("Cancel the Bank Operation?")), Some(&body));
+        dialog.add_response("keep", &gettext("_Keep Running"));
+        dialog.add_response("cancel-operation", &gettext("_Cancel Operation and Close"));
+        dialog.set_response_appearance("cancel-operation", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("keep"));
+        dialog.set_close_response("keep");
+        self.imp().bank_close_question_open.set(true);
+
+        let weak_win = self.downgrade();
+        dialog.connect_response(None, move |_, response| {
+            let Some(win) = weak_win.upgrade() else {
+                return;
+            };
+            win.imp().bank_close_question_open.set(false);
+            if response == "cancel-operation" {
+                let app = win.app();
+                if app.bank_service().is_busy() {
+                    win.imp().pending_close.set(PendingClose::BankOperation);
+                    app.bank_service().cancel();
+                } else {
+                    win.close();
+                }
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    /// Completes a close that was postponed for a running save, or — if
+    /// that save failed — asks the user what to do instead of silently
+    /// losing the changes.
+    pub(crate) fn close_if_waiting_for_save(&self, save_succeeded: bool) {
+        let imp = self.imp();
+        if imp.pending_close.get() != PendingClose::Save {
+            return;
+        }
+        imp.pending_close.set(PendingClose::Nothing);
+        match close_after_save(save_succeeded, self.visible_dialog().is_some()) {
+            CloseAction::Close => self.close(),
+            CloseAction::AskAboutUnsavedChanges => self.confirm_close_with_unsaved_changes(),
+            _ => {}
+        }
+    }
+
+    fn confirm_close_with_unsaved_changes(&self) {
+        let cause = self.app().saver().failure().unwrap_or(SaveFailure::Other).message();
+        let body =
+            gettext("{cause}. If you close Kontofux now, your latest changes will be lost.").replace("{cause}", &cause);
+        let dialog = adw::AlertDialog::new(Some(&gettext("Unsaved Changes")), Some(&body));
+        dialog.add_response("cancel", &gettext("_Cancel"));
+        dialog.add_response("discard", &gettext("Close _Without Saving"));
+        dialog.add_response("retry", &gettext("_Try Again"));
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("retry"));
+        dialog.set_close_response("cancel");
+
+        let weak_win = self.downgrade();
+        dialog.connect_response(None, move |_, response| {
+            let Some(win) = weak_win.upgrade() else {
+                return;
+            };
+            match response {
+                "retry" => {
+                    win.imp().pending_close.set(PendingClose::Save);
+                    let app = win.app();
+                    app.saver().retry(&app);
+                }
+                "discard" => {
+                    win.imp().discard_unsaved.set(true);
+                    win.close();
+                }
+                _ => {}
+            }
+        });
+        dialog.present(Some(self));
+    }
+}
+
+/// The body of the "Delete Account?" question: what goes with the account.
+fn account_deletion_text(name: &str, deletion: &kontofux_core::AccountDeletion) -> String {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let mut parts = Vec::new();
+    if deletion.transactions > 0 {
+        parts.push(
+            ngettext("{n} transaction", "{n} transactions", count(deletion.transactions))
+                .replace("{n}", &deletion.transactions.to_string()),
+        );
+    }
+    if deletion.documents > 0 {
+        parts.push(
+            ngettext(
+                "{n} stored document, such as a bank statement",
+                "{n} stored documents, such as bank statements",
+                count(deletion.documents),
+            )
+            .replace("{n}", &deletion.documents.to_string()),
+        );
+    }
+    if deletion.linked {
+        parts.push(gettext("its link to the bank account"));
+    }
+    if deletion.payment_orders > 0 {
+        parts.push(
+            ngettext("{n} payment order", "{n} payment orders", count(deletion.payment_orders))
+                .replace("{n}", &deletion.payment_orders.to_string()),
+        );
+    }
+    if parts.is_empty() {
+        return gettext("“{name}” will be deleted. You can undo this right afterwards.").replace("{name}", name);
+    }
+    let list: String = parts.iter().map(|part| format!("\n• {part}")).collect();
+    // Translators: {list} is a bulleted list, one item per line, e.g.
+    // "• 4213 transactions".
+    gettext("“{name}” will be deleted together with:{list}\n\nYou can undo this right afterwards.")
+        .replace("{name}", name)
+        .replace("{list}", &list)
+}
+
+/// Copies every field on `draft` beyond name/type/balance/group (which
+/// `add_account`/`move_account_to_group` already handle) onto the account
+/// with `id`. Shared by both the create and edit flows: a freshly created
+/// account starts with these all `None`/default, so overwriting them
+/// unconditionally is correct in both cases.
+fn apply_account_draft_extras(db: &mut kontofux_core::Database, id: u64, draft: &AccountDraft) {
+    let Some(account) = db.account_mut(id) else {
+        return;
+    };
+    account.available_balance = draft.available_balance;
+    account.owner = draft.owner.clone();
+    account.iban = draft.iban.clone();
+    account.bic = draft.bic.clone();
+    account.account_number = draft.account_number.clone();
+    account.bank_code = draft.bank_code.clone();
+    account.comment = draft.comment.clone();
+    account.balance_date = draft.balance_date;
+}
+
+/// Every account across every group — the account picker every
+/// transaction dialog offers.
+fn account_options(database: &kontofux_core::Database) -> Vec<AccountChoice> {
+    database
+        .account_groups
+        .iter()
+        .flat_map(|group| {
+            group.accounts.iter().map(|account| AccountChoice {
+                id: account.id,
+                label: format!("{} ({})", account.name, group.name),
+                currency: account.currency(),
+            })
+        })
+        .collect()
+}
+
+/// Overwrites the fields a transaction dialog edits on `base` — a fresh
+/// `Transaction::default()` for a new one, the stored transaction for an
+/// edit, so fields the dialog doesn't show survive. `id`/`account_id` are
+/// assigned by `Database::add_transaction`/`update_transaction`.
+fn apply_transaction_draft(base: kontofux_core::Transaction, draft: &TransactionDraft) -> kontofux_core::Transaction {
+    kontofux_core::Transaction {
+        status: base.status.with_booked(draft.booked),
+        counterparty: draft.counterparty.clone(),
+        purpose: draft.purpose.clone(),
+        amount: draft.amount,
+        booking_date: draft.booking_date,
+        value_date: draft.value_date,
+        checkmark: draft.checkmark,
+        category_id: draft.category_id,
+        comment: draft.comment.clone(),
+        ..base
+    }
+}
+
+/// Why a change to the database was refused.
+fn money_error_message(error: MoneyError) -> String {
+    match error {
+        MoneyError::Overflow => gettext("This amount is too large."),
+        MoneyError::CurrencyMismatch { .. } => gettext("Amounts in different currencies can’t be combined."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kontofux_core::{AccountDeletion, Money};
+
+    #[test]
+    fn apply_transaction_draft_keeps_fields_the_dialog_does_not_edit() {
+        let existing = kontofux_core::Transaction {
+            id: 7,
+            mandate_reference: Some("MNDT".to_string()),
+            provenance: kontofux_core::TransactionProvenance {
+                bank_ref: Some("ASR-1".to_string()),
+                ..Default::default()
+            },
+            ..kontofux_core::Transaction::default()
+        };
+        let draft = TransactionDraft {
+            account_id: 1,
+            booking_date: kontofux_core::Date::new(2026, 5, 1).unwrap(),
+            value_date: None,
+            counterparty: "New".to_string(),
+            purpose: "Edited".to_string(),
+            amount: Money::from_minor(-500, kontofux_core::Currency::EUR),
+            category_id: None,
+            comment: None,
+            booked: true,
+            checkmark: true,
+        };
+
+        let edited = apply_transaction_draft(existing, &draft);
+
+        assert_eq!(edited.counterparty, "New");
+        assert_eq!(edited.amount, draft.amount);
+        assert_eq!(edited.mandate_reference.as_deref(), Some("MNDT"));
+        assert_eq!(edited.provenance.bank_ref.as_deref(), Some("ASR-1"));
+    }
+
+    #[test]
+    fn apply_transaction_draft_keeps_a_future_entry_future_until_it_is_booked() {
+        let future = kontofux_core::Transaction {
+            status: kontofux_core::BookingStatus::Future,
+            ..kontofux_core::Transaction::default()
+        };
+        let draft = |booked| TransactionDraft {
+            account_id: 1,
+            booking_date: kontofux_core::Date::new(2026, 5, 1).unwrap(),
+            value_date: None,
+            counterparty: "Insurance".to_string(),
+            purpose: String::new(),
+            amount: Money::from_minor(-500, kontofux_core::Currency::EUR),
+            category_id: None,
+            comment: None,
+            booked,
+            checkmark: false,
+        };
+
+        assert_eq!(apply_transaction_draft(future.clone(), &draft(false)).status, kontofux_core::BookingStatus::Future);
+        assert_eq!(apply_transaction_draft(future, &draft(true)).status, kontofux_core::BookingStatus::Booked);
+    }
+
+    #[test]
+    fn deleting_an_account_names_what_goes_with_it() {
+        let everything = AccountDeletion { transactions: 4213, documents: 36, linked: true, payment_orders: 1 };
+
+        let text = account_deletion_text("Giro", &everything);
+
+        assert!(text.starts_with("“Giro” will be deleted together with:"), "{text}");
+        for part in
+            ["• 4213 transactions", "• 36 stored documents", "• its link to the bank account", "• 1 payment order"]
+        {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        assert_eq!(
+            account_deletion_text("Cash", &AccountDeletion::default()),
+            "“Cash” will be deleted. You can undo this right afterwards."
+        );
+    }
+}

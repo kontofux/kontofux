@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="Adw" version="1.0"/>
+  <template class="KontofuxTransactionDialog" parent="AdwDialog">
+    <property name="title" translatable="yes">New Transaction</property>
+    <property name="content-width">420</property>
+    <property name="child">
+      <object class="AdwToolbarView">
+        <child type="top">
+          <object class="AdwHeaderBar">
+            <property name="show-start-title-buttons">False</property>
+            <property name="show-end-title-buttons">False</property>
+            <child type="start">
+              <object class="GtkButton" id="cancel_button">
+                <property name="label" translatable="yes">Cancel</property>
+              </object>
+            </child>
+            <child type="end">
+              <object class="GtkButton" id="submit_button">
+                <property name="label" translatable="yes">Add</property>
+                <style>
+                  <class name="suggested-action"/>
+                </style>
+              </object>
+            </child>
+          </object>
+        </child>
+        <property name="content">
+          <object class="GtkScrolledWindow">
+            <property name="hscrollbar-policy">never</property>
+            <property name="propagate-natural-height">True</property>
+            <property name="child">
+              <object class="GtkBox">
+                <property name="orientation">vertical</property>
+                <property name="spacing">12</property>
+                <property name="margin-start">12</property>
+                <property name="margin-end">12</property>
+                <property name="margin-top">12</property>
+                <property name="margin-bottom">18</property>
+
+                <child>
+                  <object class="AdwPreferencesGroup">
+                    <property name="title" translatable="yes">Account</property>
+                    <child>
+                      <object class="AdwComboRow" id="account_row">
+                        <property name="use-markup">False</property>
+                        <property name="title" translatable="yes">Account</property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+
+                <child>
+                  <object class="AdwPreferencesGroup">
+                    <property name="title" translatable="yes">Transaction</property>
+                    <child>
+                      <object class="AdwEntryRow" id="counterparty_row">
+                        <property name="use-markup">False</property>
+                        <property name="title" translatable="yes">Counterparty</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="AdwEntryRow" id="purpose_row">
+                        <property name="use-markup">False</property>
+                        <property name="title" translatable="yes">Purpose</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="AdwEntryRow" id="amount_row">
+                        <property name="use-markup">False</property>
+                        <property name="title" translatable="yes">Amount</property>
+                        <child type="suffix">
+                          <object class="GtkLabel" id="currency_label">
+                            <property name="valign">center</property>
+                            <style>
+                              <class name="dim-label"/>
+                            </style>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="AdwEntryRow" id="date_row">
+                        <property name="use-markup">False</property>
+                        <property name="title" translatable="yes">Booking Date</property>
+                        <child type="suffix">
+                          <object class="GtkButton" id="date_picker_button">
+                            <property name="valign">center</property>
+                            <property name="icon-name">x-office-calendar-symbolic</property>
+                            <property name="tooltip-text" translatable="yes">Choose Date…</property>
+                            <style>
+                              <class name="flat"/>
+                            </style>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="AdwEntryRow" id="value_date_row">
+                        <property name="use-markup">False</property>
+                        <property name="title" translatable="yes">Value Date</property>
+                        <child type="suffix">
+                          <object class="GtkButton" id="value_date_picker_button">
+                            <property name="valign">center</property>
+                            <property name="icon-name">x-office-calendar-symbolic</property>
+                            <property name="tooltip-text" translatable="yes">Choose Date…</property>
+                            <style>
+                              <class name="flat"/>
+                            </style>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="AdwComboRow" id="category_row">
+                        <property name="use-markup">False</property>
+                        <property name="title" translatable="yes">Category</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="AdwEntryRow" id="comment_row">
+                        <property name="use-markup">False</property>
+                        <property name="title" translatable="yes">Comment</property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+
+                <child>
+                  <object class="AdwPreferencesGroup">
+                    <property name="title" translatable="yes">Status</property>
+                    <child>
+                      <object class="AdwSwitchRow" id="booked_row">
+                        <property name="use-markup">False</property>
+                        <property name="title" translatable="yes">Booked</property>
+                        <property name="subtitle" translatable="yes">Off for a planned or pending transaction</property>
+                        <property name="active">True</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="AdwSwitchRow" id="reviewed_row">
+                        <property name="use-markup">False</property>
+                        <property name="title" translatable="yes">Reviewed</property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+
+                <child>
+                  <object class="GtkLabel" id="error_label">
+                    <property name="visible">False</property>
+                    <property name="wrap">True</property>
+                    <property name="halign">start</property>
+                    <property name="margin-start">6</property>
+                    <style>
+                      <class name="error"/>
+                      <class name="caption"/>
+                    </style>
+                  </object>
+                </child>
+              </object>
+            </property>
+          </object>
+        </property>
+      </object>
+    </property>
+  </template>
+</interface>

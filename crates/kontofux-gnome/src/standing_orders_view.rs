@@ -1,0 +1,391 @@
+/* standing_orders_view.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// "Standing Orders" of an account: the ones the bank holds, fetched on
+// request, and new ones, changes, suspensions and deletions — each
+// prepared, reviewed and sent like a transfer (`crate::held_orders`).
+// Offered only where the bank offers standing orders for the account;
+// changes only where it lets them change, and only the parts it lets
+// change (the bank's change rules are applied again before the review).
+// Where the bank allows it, a change or deletion may apply from a later
+// execution instead of the next one (the bank checks its lead days).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gettextrs::gettext;
+use gtk::glib;
+use kontofux_banking::{Request, Response, StandingOrder};
+use kontofux_core::{
+    AccountServices, HeldStandingOrder, PaymentOrder, PaymentOrderKind, PaymentRules, StandingOrderSuspension,
+    Timestamp, MAX_SUSPENDED_EXECUTIONS,
+};
+
+use crate::held_orders::{self, row_button, HeldOrdersView, ViewTexts};
+use crate::payment_dialog::{confirm_no_double_payment, PaymentFeature};
+use crate::payment_form::{
+    format_amount, problem_text, problems_label, schedule_text, show_form_problems, show_problems, validate_input,
+    DateRow, PayeeFields, PayeeValues, ScheduleFields,
+};
+use crate::plain_text;
+use crate::KontofuxWindow;
+
+/// Opens the standing orders of `account_id`.
+pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
+    let window = window.clone();
+    glib::spawn_future_local(async move {
+        let Some(opened) = held_orders::open(
+            &window,
+            account_id,
+            PaymentFeature::StandingOrders,
+            |services| services.standing_orders.is_usable(),
+            &gettext("Your bank doesn't offer standing orders for this account."),
+        )
+        .await
+        else {
+            return;
+        };
+        let base = HeldOrdersView::new(&window, opened, account_id, texts());
+        let view = Rc::new(View { base: Rc::clone(&base), orders: RefCell::default() });
+        let new = view.may_change().then(|| {
+            row_button("list-add-symbolic", &gettext("New Standing Order"), Rc::downgrade(&view), (), |view, ()| {
+                view.open_form(None)
+            })
+        });
+        let weak = Rc::downgrade(&view);
+        let fetch = move || {
+            if let Some(view) = weak.upgrade() {
+                glib::spawn_future_local(async move { view.fetch().await });
+            }
+        };
+        base.present(&window, new, fetch, view);
+    });
+}
+
+fn texts() -> ViewTexts {
+    ViewTexts {
+        // Translators: dialog title, e.g. "Standing Orders – Girokonto".
+        title: gettext("Standing Orders – {account}"),
+        intro: gettext(
+            "Kontofux shows the standing orders your bank has for this account. Fetching them may ask for your PIN and a TAN.",
+        ),
+        fetch: gettext("_Fetch Standing Orders"),
+        empty_title: gettext("No Standing Orders"),
+        empty: gettext("Your bank has no standing orders for this account."),
+        not_listed: gettext("Your bank doesn't list standing orders for this account."),
+        fetch_failed: gettext("Could Not Fetch Standing Orders"),
+    }
+}
+
+/// What the bank lets change in the account's standing orders: whether
+/// anything (and new orders), by backend and bank.
+fn changes_offered(base: &HeldOrdersView) -> bool {
+    base.capabilities.operations.standing_order_changes
+        && base.services.as_ref().is_none_or(|services: &AccountServices| services.standing_order_changes.is_usable())
+}
+
+/// The optional date a change or deletion applies from, for a form.
+fn effective_date_group(
+    title: &str,
+    description: &str,
+    row_title: &str,
+    empty: &str,
+) -> (adw::PreferencesGroup, Rc<DateRow>) {
+    let group = plain_text::preferences_group(title, description);
+    let row = DateRow::new(row_title, None, empty, true);
+    group.add(&row.row);
+    (group, row)
+}
+
+struct View {
+    base: Rc<HeldOrdersView>,
+    orders: RefCell<Vec<StandingOrder>>,
+}
+
+impl View {
+    fn may_change(&self) -> bool {
+        changes_offered(&self.base)
+    }
+
+    /// The bank's services for the account, where it reported them.
+    fn services(&self) -> Option<&AccountServices> {
+        self.base.services.as_ref()
+    }
+
+    async fn fetch(self: Rc<Self>) {
+        let request = Request::ListStandingOrders {
+            connection: self.base.target.connection.clone(),
+            account: self.base.target.account.clone(),
+        };
+        match self.base.fetch(request).await {
+            Some(Response::StandingOrders(orders)) => {
+                self.orders.replace(orders);
+                self.refresh();
+            }
+            Some(_) => self
+                .base
+                .show_fetch_failure(&crate::bank_service::BankFailure::Interrupted("unexpected response".into())),
+            None => {}
+        }
+    }
+
+    fn refresh(self: &Rc<Self>) {
+        let Some(app) = self.base.app.upgrade() else { return };
+        let rows = self.orders.borrow().iter().map(|order| self.row(&app, order)).collect();
+        self.base.show_rows(rows);
+    }
+
+    fn row(self: &Rc<Self>, app: &crate::application::KontofuxApplication, order: &StandingOrder) -> adw::ActionRow {
+        let mut subtitle = format!("{} · {}", format_amount(app, order.payment.amount), schedule_text(&order.schedule));
+        if order.suspended {
+            subtitle = format!("{subtitle} · {}", gettext("Suspended"));
+        }
+        let row = plain_text::action_row(&order.payment.payee_name, &subtitle);
+        row.set_subtitle_lines(2);
+        if order.held().is_none() {
+            return row;
+        }
+        let weak = Rc::downgrade(self);
+        if self.may_change() && order.change.is_usable() {
+            row.add_suffix(&row_button(
+                "document-edit-symbolic",
+                &gettext("Change"),
+                weak.clone(),
+                order.clone(),
+                |view, order| view.open_form(Some(order)),
+            ));
+        }
+        if order.suspend.is_usable() {
+            row.add_suffix(&row_button(
+                "media-playback-pause-symbolic",
+                &gettext("Suspend"),
+                weak.clone(),
+                order.clone(),
+                |view, order| view.open_suspension(order),
+            ));
+        }
+        if order.delete.is_usable() {
+            row.add_suffix(&row_button(
+                "user-trash-symbolic",
+                &gettext("Delete"),
+                weak,
+                order.clone(),
+                |view, order| view.delete(order),
+            ));
+        }
+        row
+    }
+
+    // -- Create and change ----------------------------------------------------
+
+    fn open_form(self: &Rc<Self>, existing: Option<StandingOrder>) {
+        let Some(app) = self.base.app.upgrade() else { return };
+        let values = existing
+            .as_ref()
+            .map(|order| PayeeValues {
+                name: order.payment.payee_name.clone(),
+                iban: order.payment.payee_iban.clone(),
+                bic: order.payment.payee_bic.clone(),
+                amount: Some(order.payment.amount),
+                purpose: order.payment.purpose.clone(),
+                reference: order.payment.end_to_end_reference.clone(),
+            })
+            .unwrap_or_default();
+        let fields = PayeeFields::new(&app, values);
+        let schedule = ScheduleFields::new(existing.as_ref().map(|order| &order.schedule));
+        if existing.is_some() {
+            if let Some(rules) = self.base.services.as_ref().and_then(|services| services.standing_order_change_rules) {
+                fields.restrict(&rules);
+                schedule.restrict(&rules);
+            }
+        }
+        let problems = problems_label();
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        content.append(&problems);
+        for group in fields.groups() {
+            content.append(&group);
+        }
+        content.append(&schedule.group());
+        let held = existing.and_then(|order| order.held());
+        let dated =
+            held.is_some() && self.services().is_some_and(|services| services.standing_order_dated_changes.is_some());
+        let from = dated.then(|| {
+            let (group, row) = effective_date_group(
+                &gettext("Applies From"),
+                &gettext("Your bank can apply the change from a later execution. Leave the date empty to change the standing order from its next execution."),
+                &gettext("From Execution On"),
+                &gettext("Next Execution"),
+            );
+            content.append(&group);
+            row
+        });
+        let title = if held.is_some() { gettext("Change Standing Order") } else { gettext("New Standing Order") };
+        let weak = Rc::downgrade(self);
+        self.base.push_form(&title, &content, move || {
+            let (weak, fields, schedule, problems, held) =
+                (weak.clone(), Rc::clone(&fields), Rc::clone(&schedule), problems.clone(), held.clone());
+            let effective = from.as_ref().and_then(|row| row.date());
+            async move {
+                if let Some(view) = weak.upgrade() {
+                    view.review_form(&fields, &schedule, &problems, held, effective).await;
+                }
+            }
+        });
+    }
+
+    async fn review_form(
+        self: &Rc<Self>,
+        fields: &PayeeFields,
+        schedule: &ScheduleFields,
+        problems: &gtk::Label,
+        held: Option<HeldStandingOrder>,
+        effective: Option<kontofux_core::Date>,
+    ) {
+        let Some(app) = self.base.app.upgrade() else { return };
+        let schedule_value = schedule.schedule();
+        let (kind, heading) = match held {
+            Some(held) => (
+                PaymentOrderKind::StandingOrderChange { held, schedule: schedule_value, effective },
+                gettext("Standing Order Not Changed"),
+            ),
+            None => (PaymentOrderKind::StandingOrder(schedule_value), gettext("Standing Order Not Possible")),
+        };
+        let rules = PaymentRules { today: crate::dates::today(), instant_transfers: false, dated_transfers: false };
+        let validated = validate_input(
+            fields.input(),
+            kind,
+            self.base.account_id,
+            None,
+            rules,
+            fields.number_format(),
+            Timestamp::now(),
+        );
+        let order = match validated {
+            Ok(order) => order,
+            Err(found) => {
+                show_form_problems(problems, fields, Some(schedule), &found);
+                return;
+            }
+        };
+        show_problems(problems, &[]);
+        if !confirm_no_double_payment(&app, &self.base.dialog, &order).await {
+            return;
+        }
+        self.base.review(order, &heading).await;
+    }
+
+    // -- Suspend and delete -----------------------------------------------------
+
+    fn open_suspension(self: &Rc<Self>, order: StandingOrder) {
+        let Some(held) = order.held() else { return };
+        let how = plain_text::combo_row(&gettext("Skip"));
+        how.set_model(Some(&gtk::StringList::new(&[&gettext("Next Executions"), &gettext("Until a Date")])));
+        let count = plain_text::spin_row(&gettext("Executions"), 1.0, f64::from(MAX_SUSPENDED_EXECUTIONS), 1.0);
+        count.set_value(1.0);
+        let until = DateRow::new(&gettext("Last Skipped Execution"), None, &gettext("Choose a Date"), false);
+        until.row.set_visible(false);
+        let (count_row, until_row) = (count.downgrade(), until.row.downgrade());
+        how.connect_selected_notify(move |how| {
+            let by_date = how.selected() == 1;
+            if let (Some(count), Some(until)) = (count_row.upgrade(), until_row.upgrade()) {
+                count.set_visible(!by_date);
+                until.set_visible(by_date);
+            }
+        });
+        let group = plain_text::preferences_group(
+            &gettext("Suspension"),
+            &gettext("Your bank skips these executions of the standing order and executes it again afterwards."),
+        );
+        group.add(&how);
+        group.add(&count);
+        group.add(&until.row);
+        let problems = problems_label();
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        content.append(&problems);
+        content.append(&group);
+        let weak = Rc::downgrade(self);
+        self.base.push_form(&gettext("Suspend Standing Order"), &content, move || {
+            let (weak, held, how, count, until, problems) =
+                (weak.clone(), held.clone(), how.clone(), count.clone(), Rc::clone(&until), problems.clone());
+            async move {
+                let Some(view) = weak.upgrade() else { return };
+                let suspension = if how.selected() == 1 {
+                    match until.date() {
+                        Some(date) => StandingOrderSuspension::Until(date),
+                        None => {
+                            show_problems(&problems, &[gettext("Choose the last execution to skip.")]);
+                            return;
+                        }
+                    }
+                } else {
+                    StandingOrderSuspension::Executions(count.value().round().clamp(1.0, 99.0) as u8)
+                };
+                show_problems(&problems, &[]);
+                let kind = PaymentOrderKind::StandingOrderSuspension { held, suspension };
+                view.review_action(kind, &gettext("Standing Order Not Suspended")).await;
+            }
+        });
+    }
+
+    fn delete(self: &Rc<Self>, order: StandingOrder) {
+        let Some(held) = order.held() else { return };
+        if self.services().is_none_or(|services| services.standing_order_dated_deletions.is_none()) {
+            let view = Rc::clone(self);
+            glib::spawn_future_local(async move { view.review_deletion(held, None, None).await });
+            return;
+        }
+        let (group, from) = effective_date_group(
+            &gettext("Deletion"),
+            &gettext("Your bank can delete the standing order from a later execution on: it is executed for the last time before that date. Leave the date empty to delete it at once."),
+            &gettext("No Executions From"),
+            &gettext("At Once"),
+        );
+        let problems = problems_label();
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        content.append(&problems);
+        content.append(&group);
+        let weak = Rc::downgrade(self);
+        self.base.push_form(&gettext("Delete Standing Order"), &content, move || {
+            let (weak, held, effective, problems) = (weak.clone(), held.clone(), from.date(), problems.clone());
+            async move {
+                if let Some(view) = weak.upgrade() {
+                    view.review_deletion(held, effective, Some(&problems)).await;
+                }
+            }
+        });
+    }
+
+    async fn review_deletion(
+        self: &Rc<Self>,
+        held: HeldStandingOrder,
+        effective: Option<kontofux_core::Date>,
+        problems: Option<&gtk::Label>,
+    ) {
+        let kind = PaymentOrderKind::StandingOrderDeletion { held, effective };
+        match PaymentOrder::for_held_order(self.base.account_id, kind, crate::dates::today(), Timestamp::now()) {
+            Ok(order) => {
+                if let Some(problems) = problems {
+                    show_problems(problems, &[]);
+                }
+                self.base.review(order, &gettext("Standing Order Not Deleted")).await;
+            }
+            Err(problem) => match problems {
+                Some(problems) => show_problems(problems, &[problem_text(problem)]),
+                None => log::error!("A deletion could not be made: {problem:?}"),
+            },
+        }
+    }
+
+    /// Reviews the suspension `kind`.
+    async fn review_action(self: &Rc<Self>, kind: PaymentOrderKind, heading: &str) {
+        match PaymentOrder::for_held_order(self.base.account_id, kind, crate::dates::today(), Timestamp::now()) {
+            Ok(order) => self.base.review(order, heading).await,
+            Err(problem) => log::error!("A suspension could not be made: {problem:?}"),
+        }
+    }
+}

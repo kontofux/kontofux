@@ -1,0 +1,451 @@
+/* import/statement.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! Applying an imported account statement to the database: its
+//! transactions, merged like a sync's, and its closing balance.
+
+use crate::{Database, Date, Money, Timestamp, Transaction};
+
+/// One account statement of an imported file, as the banking backend read
+/// it (camt, MT940, MT942): a file may hold several, of several accounts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedStatement {
+    /// The account's IBAN, if the file gave one — the primary key
+    /// [`Database::match_import_account`] matches against. `None` if the
+    /// account was identified some other way (a proprietary bank-internal
+    /// id, which this doesn't attempt to match against anything).
+    pub iban: Option<String>,
+    /// ISO 4217 currency code the account reported itself as, if given.
+    pub currency: Option<String>,
+    /// The account holder name, if the file gave one — mainly useful as a
+    /// hint when *creating* a new account for a statement nothing matched.
+    pub account_name: Option<String>,
+    pub bic: Option<String>,
+    /// National bank code and account number, for files that identify the
+    /// account that way (MT940 `:25:`); see [`Database::match_import_account`].
+    pub bank_code: Option<String>,
+    pub account_number: Option<String>,
+    pub closing_balance: Option<Money>,
+    /// The day `closing_balance` refers to, if the file said.
+    pub closing_balance_date: Option<Date>,
+    /// Closing *available* balance, if the file distinguished one from
+    /// the closing booked balance (`closing_balance`) — see
+    /// [`crate::Account::available_balance`].
+    pub closing_available_balance: Option<Money>,
+    /// The transactions, ready to import via
+    /// [`Database::import_transactions`]. `id` and `account_id` are
+    /// placeholders (`0`) — both are only meaningful once a transaction
+    /// has actually been assigned to a real account, which is that
+    /// method's job. Each carries its provenance (the entry's bank
+    /// reference where the file had one); the import numbers identical
+    /// bookings like a sync does.
+    pub transactions: Vec<Transaction>,
+    /// Entries of the file that were not imported: unreadable ones and ones
+    /// the app can't hold exactly (an amount, a missing date).
+    pub skipped_entries: usize,
+}
+
+/// The result of [`Database::import_transactions`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImportSummary {
+    /// Entries not seen before.
+    pub imported: usize,
+    /// Entries that replaced a pending entry stored earlier (it has been
+    /// booked meanwhile); the user's changes moved to them.
+    pub replaced_pending: usize,
+    /// Transactions already present (matched by bank reference or
+    /// fingerprint) and therefore left alone — not an error, just what
+    /// makes importing the same statement twice harmless. Includes entries
+    /// the user deleted after an earlier import or sync.
+    pub skipped_duplicates: usize,
+    /// Entries of the file that couldn't be imported (see
+    /// [`ParsedStatement::skipped_entries`]).
+    pub skipped_entries: usize,
+    /// Sent payment orders whose booking arrived with this statement (see
+    /// [`Database::reconcile_payment_orders`]).
+    pub reconciled_payments: usize,
+    /// Of those, orders that were recorded as not executed: the booking
+    /// shows they were (see [`crate::PaymentOrder::executed_despite`]).
+    pub payments_executed_despite: usize,
+    /// Whether the account's balance was set from the statement's closing
+    /// balance. `false` if the statement had none, reported it in a
+    /// different currency than the account's (never converted), the
+    /// account already has a balance of a later date, or the account's
+    /// balance has a date and the statement's has none.
+    pub balance_updated: bool,
+}
+
+impl Database {
+    /// Imports `statement`'s transactions into the account `account_id` —
+    /// chosen by the caller, either from [`Self::match_import_account`]'s
+    /// suggestion or picked by the user when that wasn't conclusive.
+    ///
+    /// Transactions already present in that account are skipped rather
+    /// than duplicated, so importing the same (or an overlapping) statement
+    /// twice is harmless — see [`ImportSummary`]. Duplicates are recognised
+    /// exactly as in a bank sync (by bank reference, else by fingerprint
+    /// *and occurrence index*, so identical bookings on the same day are
+    /// neither merged nor duplicated), and a booking replaces the pending
+    /// entry a bank sync stored for it; see [`Database::apply_sync_batch`].
+    ///
+    /// Also updates `account_id`'s balance (and available balance, if the
+    /// statement distinguished one) from the statement's closing balance,
+    /// when it reported one in the account's currency: a statement's
+    /// closing balance is the authoritative figure as of that date, more
+    /// trustworthy than whatever the account happened to show before —
+    /// unless the account's balance is of a later date. A date after
+    /// `today` (the import day), the statement's or the account's, is not
+    /// believed and counts as missing, so one absurd date can't freeze the
+    /// balance; only a closing date of tomorrow (the bank's day in another
+    /// time zone) counts as today. Without a closing date, the balance is only taken if the
+    /// account's has no date either; a believable date is never erased.
+    ///
+    /// Finally, sent payment orders whose booking the statement brought are
+    /// reconciled ([`Database::reconcile_payment_orders`], at `now`).
+    pub fn import_transactions(
+        &mut self,
+        statement: &ParsedStatement,
+        account_id: u64,
+        today: Date,
+        now: Timestamp,
+    ) -> ImportSummary {
+        let merged = self.merge_transactions(account_id, statement.transactions.clone(), None);
+
+        let mut balance_updated = false;
+        if let Some(account) = self.account_mut(account_id) {
+            let currency = account.currency();
+            // A stored date later than the import day is not believed
+            // either (it can only come from bad data).
+            let known_date = account.balance_date.filter(|date| *date <= today);
+            // The bank's day may already be tomorrow (another time zone):
+            // that is today's balance, as a sync treats it.
+            let new_date =
+                statement.closing_balance_date.filter(|date| *date <= today.add_days(1)).map(|date| date.min(today));
+            let current = match (known_date, new_date) {
+                (Some(known), Some(new)) => known <= new,
+                (Some(_), None) => false,
+                (None, _) => true,
+            };
+            if let Some(balance) = statement.closing_balance.filter(|b| b.currency() == currency && current) {
+                account.balance = balance;
+                account.balance_date = new_date.or(known_date);
+                balance_updated = true;
+            }
+            if let Some(available) = statement.closing_available_balance.filter(|b| b.currency() == currency && current)
+            {
+                account.available_balance = Some(available);
+            }
+        }
+
+        let reconciled = self.reconcile_payment_orders(account_id, now);
+        ImportSummary {
+            imported: merged.inserted - merged.successors,
+            replaced_pending: merged.successors,
+            skipped_duplicates: merged.duplicates,
+            skipped_entries: statement.skipped_entries,
+            reconciled_payments: reconciled.matched.len(),
+            payments_executed_despite: reconciled.executed_despite.len(),
+            balance_updated,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BookingStatus;
+    use crate::{AccountType, Currency, ImportFormat, TransactionProvenance, TransactionSource};
+
+    /// The day imports in these tests happen.
+    const IMPORT_DAY: Date = Date::new(2026, 11, 16).unwrap();
+    const IBAN: &str = "DE89370400440532013000";
+
+    fn eur(minor: i64) -> Money {
+        Money::from_minor(minor, Currency::EUR)
+    }
+
+    fn day(month: u32, day: u32) -> Date {
+        Date::new(2026, month, day).unwrap()
+    }
+
+    fn booking(day: Date, minor: i64, counterparty: &str, purpose: &str, bank_ref: Option<&str>) -> Transaction {
+        Transaction {
+            booking_date: day,
+            amount: eur(minor),
+            counterparty: counterparty.into(),
+            purpose: purpose.into(),
+            provenance: imported(bank_ref),
+            ..Transaction::default()
+        }
+    }
+
+    /// The provenance the app gives what a file brought (`kontofux-banking-app`'s
+    /// `import::to_parsed_statements`).
+    fn imported(bank_ref: Option<&str>) -> TransactionProvenance {
+        TransactionProvenance {
+            bank_ref: bank_ref.map(Into::into),
+            source: TransactionSource::FileImport(ImportFormat::Camt),
+            ..TransactionProvenance::default()
+        }
+    }
+
+    fn salary() -> Transaction {
+        booking(day(5, 1), 320_000, "Employer GmbH", "Salary May 2026", Some("ASR-SALARY-05"))
+    }
+
+    fn rent() -> Transaction {
+        booking(day(5, 2), -85_099, "Landlord Properties", "Rent May 2026", Some("ASR-RENT-05"))
+    }
+
+    fn coffee() -> Transaction {
+        booking(day(5, 3), -420, "Coffee  Shop", "Card payment", None)
+    }
+
+    /// A statement of the salary and the rent, closing on 31 May.
+    fn statement() -> ParsedStatement {
+        ParsedStatement {
+            iban: Some(IBAN.into()),
+            currency: Some("EUR".into()),
+            closing_balance: Some(eur(334_901)),
+            closing_balance_date: Some(day(5, 31)),
+            closing_available_balance: Some(eur(320_000)),
+            transactions: vec![salary(), rent()],
+            ..ParsedStatement::default()
+        }
+    }
+
+    /// A statement with two identical bookings that have no reference.
+    fn two_coffees() -> ParsedStatement {
+        ParsedStatement { transactions: vec![salary(), coffee(), coffee()], ..statement() }
+    }
+
+    fn database_with_account() -> (Database, u64) {
+        let mut db = Database::default();
+        let id = db.add_account("Checking", "Main".to_string(), AccountType::Checking, eur(0));
+        db.account_mut(id).unwrap().iban = Some(IBAN.to_string());
+        (db, id)
+    }
+
+    fn import(db: &mut Database, id: u64, statement: &ParsedStatement) -> ImportSummary {
+        db.import_transactions(statement, id, IMPORT_DAY, Timestamp(0))
+    }
+
+    fn coffees(db: &Database) -> usize {
+        db.transactions.iter().filter(|t| t.counterparty == "Coffee  Shop").count()
+    }
+
+    #[test]
+    fn the_transactions_go_to_the_target_account() {
+        let (mut db, id) = database_with_account();
+
+        let summary = import(&mut db, id, &statement());
+
+        assert_eq!(summary, ImportSummary { imported: 2, balance_updated: true, ..ImportSummary::default() });
+        assert!(db.transactions.iter().all(|tx| tx.account_id == id));
+        let mut ids: Vec<u64> = db.transactions.iter().map(|tx| tx.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 2]);
+        assert!(db.transactions.iter().all(|tx| tx.provenance.fingerprint.is_some()), "numbered like a sync");
+    }
+
+    #[test]
+    fn the_closing_balance_becomes_the_accounts() {
+        let (mut db, id) = database_with_account();
+
+        import(&mut db, id, &statement());
+
+        let account = db.account(id).unwrap();
+        assert_eq!((account.balance, account.balance_date), (eur(334_901), Some(day(5, 31))));
+        assert_eq!(account.available_balance, Some(eur(320_000)));
+    }
+
+    #[test]
+    fn a_balance_in_another_currency_is_never_converted() {
+        let mut db = Database::default();
+        let usd = Money::from_minor(500, Currency::new("USD").unwrap());
+        let id = db.add_account("Checking", "Dollars".to_string(), AccountType::Checking, usd);
+
+        let summary = import(&mut db, id, &statement());
+
+        assert_eq!(summary.imported, 2);
+        assert!(!summary.balance_updated);
+        let account = db.account(id).unwrap();
+        assert_eq!((account.balance, account.available_balance), (usd, None));
+    }
+
+    #[test]
+    fn importing_the_same_statement_twice_is_harmless() {
+        let (mut db, id) = database_with_account();
+
+        let first = import(&mut db, id, &statement());
+        let second = import(&mut db, id, &statement());
+
+        assert_eq!(first, ImportSummary { imported: 2, balance_updated: true, ..ImportSummary::default() });
+        assert_eq!(second, ImportSummary { skipped_duplicates: 2, balance_updated: true, ..ImportSummary::default() });
+        assert_eq!(db.transactions.len(), 2);
+    }
+
+    #[test]
+    fn identical_bookings_without_references_are_neither_merged_nor_duplicated() {
+        let (mut db, id) = database_with_account();
+
+        let first = import(&mut db, id, &two_coffees());
+        assert_eq!(first.imported, 3);
+        assert_eq!(coffees(&db), 2, "two identical coffees in one statement are two bookings");
+
+        let second = import(&mut db, id, &two_coffees());
+        assert_eq!((second.imported, second.skipped_duplicates), (0, 3));
+        assert_eq!(coffees(&db), 2);
+    }
+
+    #[test]
+    fn a_later_statement_with_an_extra_identical_booking_imports_only_that_one() {
+        let (mut db, id) = database_with_account();
+        import(&mut db, id, &two_coffees());
+
+        let three = ParsedStatement { transactions: vec![salary(), coffee(), coffee(), coffee()], ..statement() };
+        let summary = import(&mut db, id, &three);
+
+        assert_eq!((summary.imported, summary.skipped_duplicates), (1, 3));
+        assert_eq!(coffees(&db), 3);
+    }
+
+    #[test]
+    fn entries_the_file_couldnt_give_are_counted() {
+        let (mut db, id) = database_with_account();
+        let statement = ParsedStatement { skipped_entries: 1, ..statement() };
+        assert_eq!(import(&mut db, id, &statement).skipped_entries, 1);
+    }
+
+    fn with_balance_date(db: &mut Database, id: u64, date: Option<Date>) {
+        db.account_mut(id).unwrap().balance_date = date;
+    }
+
+    fn closing_on(date: Option<Date>) -> ParsedStatement {
+        ParsedStatement { closing_balance_date: date, ..statement() }
+    }
+
+    #[test]
+    fn a_closing_date_after_the_import_day_is_not_believed() {
+        let (mut db, id) = database_with_account();
+        with_balance_date(&mut db, id, Some(day(5, 15)));
+
+        let summary = import(&mut db, id, &closing_on(Date::new(9999, 12, 31)));
+
+        assert!(!summary.balance_updated, "no date counts as no date, and the account has one");
+        assert_eq!(db.account(id).unwrap().balance_date, Some(day(5, 15)));
+        // So the next real statement still updates it (no frozen balance).
+        assert!(import(&mut db, id, &statement()).balance_updated);
+        assert_eq!(db.account(id).unwrap().balance_date, Some(day(5, 31)));
+    }
+
+    #[test]
+    fn a_closing_date_of_tomorrow_is_the_bank_day_in_another_time_zone() {
+        let (mut db, id) = database_with_account();
+        with_balance_date(&mut db, id, Some(IMPORT_DAY));
+
+        let summary = import(&mut db, id, &closing_on(Some(IMPORT_DAY.add_days(1))));
+
+        assert!(summary.balance_updated);
+        assert_eq!(db.account(id).unwrap().balance_date, Some(IMPORT_DAY));
+    }
+
+    #[test]
+    fn a_stored_balance_date_in_the_future_does_not_freeze_the_balance() {
+        let (mut db, id) = database_with_account();
+        with_balance_date(&mut db, id, Some(Date::MAX));
+
+        assert!(import(&mut db, id, &statement()).balance_updated);
+        assert_eq!(db.account(id).unwrap().balance_date, Some(day(5, 31)));
+    }
+
+    #[test]
+    fn a_statement_without_closing_date_never_replaces_a_dated_balance() {
+        let (mut db, id) = database_with_account();
+        with_balance_date(&mut db, id, Some(day(4, 1)));
+
+        let summary = import(&mut db, id, &closing_on(None));
+
+        assert!(!summary.balance_updated);
+        let account = db.account(id).unwrap();
+        assert_eq!((account.balance, account.balance_date), (eur(0), Some(day(4, 1))));
+
+        // Without a date on either side, the statement's balance is taken.
+        let (mut db, id) = database_with_account();
+        assert!(import(&mut db, id, &closing_on(None)).balance_updated);
+        let account = db.account(id).unwrap();
+        assert_eq!((account.balance, account.balance_date), (eur(334_901), None));
+    }
+
+    #[test]
+    fn a_pending_entry_is_replaced_by_its_booking() {
+        let (mut db, id) = database_with_account();
+        // The intraday report: the rent is still pending, dated the day it
+        // was submitted, with the bank's provisional reference.
+        let pending_rent = Transaction {
+            status: BookingStatus::Pending,
+            booking_date: day(4, 30),
+            provenance: imported(Some("PRELIM-77")),
+            ..rent()
+        };
+        let report = ParsedStatement {
+            transactions: vec![Transaction { status: BookingStatus::Pending, ..salary() }, pending_rent],
+            ..statement()
+        };
+        assert_eq!(import(&mut db, id, &report).imported, 2);
+        let rent_id = db.transactions.iter().find(|t| t.amount == eur(-85_099)).unwrap().id;
+        db.transaction_mut(rent_id).unwrap().comment = Some("May rent".into());
+
+        let second = import(&mut db, id, &statement());
+
+        assert_eq!((second.imported, second.replaced_pending), (0, 2));
+        assert_eq!(db.transactions.len(), 2, "no pending duplicate stays");
+        assert!(db.transactions.iter().all(|t| t.status.is_booked()));
+        let booked_rent = db.transactions.iter().find(|t| t.amount == eur(-85_099)).unwrap();
+        assert_eq!(booked_rent.comment.as_deref(), Some("May rent"));
+        assert_eq!(booked_rent.booking_date, day(5, 2));
+    }
+
+    /// Imports `statement` twice: the second import finds nothing new,
+    /// replaces nothing and keeps every entry as it was (its id included).
+    fn assert_imports_once(statement: &ParsedStatement) {
+        let (mut db, id) = database_with_account();
+        let first = import(&mut db, id, statement);
+        assert_eq!(first.imported, statement.transactions.len());
+        let before = db.transactions.clone();
+
+        let second = import(&mut db, id, statement);
+
+        let skipped = statement.transactions.len();
+        assert_eq!(
+            second,
+            ImportSummary { skipped_duplicates: skipped, balance_updated: true, ..ImportSummary::default() },
+            "nothing new, nothing replaced"
+        );
+        assert_eq!(db.transactions, before, "the same entries");
+    }
+
+    #[test]
+    fn a_pending_entry_next_to_the_booking_that_supersedes_it_imports_once() {
+        // The rent booked, and the same rent still listed as pending under
+        // the same reference: two entries of the statement, kept as such.
+        assert_imports_once(&ParsedStatement {
+            transactions: vec![salary(), rent(), Transaction { status: BookingStatus::Pending, ..rent() }],
+            ..statement()
+        });
+    }
+
+    #[test]
+    fn a_pending_entry_next_to_an_identical_booking_imports_once() {
+        // Two coffees of the same day and shop, one booked, one pending: no
+        // references, so only their content tells them apart.
+        assert_imports_once(&ParsedStatement {
+            transactions: vec![salary(), coffee(), Transaction { status: BookingStatus::Pending, ..coffee() }],
+            ..statement()
+        });
+    }
+}

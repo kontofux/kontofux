@@ -1,0 +1,6 @@
+{
+  "terminal.integrated.env.linux": {
+    "PATH": "${env:HOME}/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:${env:PATH}",
+    "PKG_CONFIG_PATH": "/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig:/usr/lib/pkgconfig"
+  }
+}

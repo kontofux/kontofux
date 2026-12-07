@@ -1,0 +1,229 @@
+/* validate.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! Strict validation of protocol messages.
+//!
+//! Both ends of the protocol treat the other as untrusted: every decoded
+//! message is checked against these limits before it is used, and messages
+//! are checked before they are sent, so a bug on one side shows up as a
+//! clear error instead of as surprising data on the other.
+
+use std::fmt;
+
+use kontofux_model::{BackendState, Currency, Money};
+
+use crate::display;
+
+/// Largest encoded frame, in bytes (length prefix not included). Only
+/// messages whose size is a byte string (backend state, a document, a file
+/// to import) may be this large; every other message must fit in
+/// [`MAX_MESSAGE_LEN`] (see [`crate::framing`]).
+pub const MAX_FRAME_LEN: usize = 64 << 20;
+/// Largest encoded frame of a message that consists of many small parts
+/// (e.g. transactions), which decode into several times their encoded
+/// size.
+pub const MAX_MESSAGE_LEN: usize = 8 << 20;
+/// Largest backend state blob, in bytes.
+pub const MAX_STATE_LEN: usize = 32 << 20;
+/// Largest encoded TAN image the helper decodes, in bytes.
+pub const MAX_IMAGE_LEN: usize = 8 << 20;
+/// Largest document (e.g. an e-statement PDF), in bytes.
+pub const MAX_DOCUMENT_LEN: usize = 16 << 20;
+/// Largest total size of the documents the app stores at one checkpoint.
+/// They travel in frames of their own ahead of it
+/// ([`crate::protocol::ServiceMessage::Statement`]), so this bounds memory,
+/// not a frame.
+pub const MAX_STATEMENT_BYTES_PER_CHECKPOINT: usize = 256 << 20;
+/// Largest total size of the documents of one request, over all its
+/// checkpoints: years of statements of several accounts fit many times, a
+/// helper taken over can't fill the disk.
+pub const MAX_STATEMENT_BYTES_PER_REQUEST: usize = 1 << 30;
+/// Most statements the app stores at one checkpoint.
+pub const MAX_STATEMENTS_PER_CHECKPOINT: usize = 4096;
+/// Largest statement file sent for parsing ([`crate::ImportFileRequest`]).
+pub const MAX_IMPORT_FILE_LEN: usize = kontofux_model::MAX_IMPORT_FILE_LEN;
+/// Longest title, label or short identifier, in bytes.
+pub const MAX_SHORT_TEXT: usize = 1024;
+/// Longest message text (prompt text, purpose, bank messages), in bytes.
+pub const MAX_LONG_TEXT: usize = 64 << 10;
+/// Longest secret (PIN, password, TAN), in bytes.
+pub const MAX_SECRET_LEN: usize = 1024;
+/// Most entries in one list of a message (e.g. the transactions of one
+/// account in one fetch).
+pub const MAX_ITEMS: usize = 100_000;
+/// Most transactions in one frame
+/// ([`crate::protocol::ServiceMessage::Transactions`]).
+pub const MAX_TRANSACTIONS_PER_FRAME: usize = 10_000;
+/// Most transactions in one response, over all its accounts. They travel in
+/// frames of their own ahead of it, so this bounds memory, not a frame.
+pub const MAX_TRANSACTIONS_TOTAL: usize = 200_000;
+/// Most entries of a short list (the accounts of a request, TAN media,
+/// conversions).
+pub const MAX_CHOICES: usize = 256;
+/// Most orders a bank may list as held for one account (standing orders,
+/// transfers on a later date).
+pub const MAX_HELD_ORDERS: usize = 1_000;
+/// Longest backend reference of a held order, in bytes: it may carry the
+/// order as the bank listed it (a single payment is a few KiB). With
+/// [`MAX_HELD_ORDERS`] a listing stays well within a frame.
+pub const MAX_HELD_REF_LEN: usize = 16 << 10;
+
+/// A message that broke one of the protocol's rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationError {
+    /// The offending field, e.g. `"prompt.title"`.
+    pub field: &'static str,
+    /// What is wrong with it.
+    pub problem: &'static str,
+}
+
+impl fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid {}: {}", self.field, self.problem)
+    }
+}
+
+impl std::error::Error for ValidationError {}
+
+pub(crate) type Result = std::result::Result<(), ValidationError>;
+
+/// Implemented by every type that crosses the protocol.
+pub trait Validate {
+    /// Checks the protocol's limits and invariants.
+    fn validate(&self) -> Result;
+}
+
+pub(crate) fn fail(field: &'static str, problem: &'static str) -> Result {
+    Err(ValidationError { field, problem })
+}
+
+pub(crate) fn ensure(condition: bool, field: &'static str, problem: &'static str) -> Result {
+    if condition {
+        Ok(())
+    } else {
+        fail(field, problem)
+    }
+}
+
+/// Text of at most `max` bytes without NUL characters (which no display or
+/// C library downstream handles consistently).
+pub(crate) fn text(field: &'static str, value: &str, max: usize) -> Result {
+    ensure(value.len() <= max, field, "too long")?;
+    ensure(!value.contains('\0'), field, "contains a NUL character")
+}
+
+pub(crate) fn short(field: &'static str, value: &str) -> Result {
+    text(field, value, MAX_SHORT_TEXT)
+}
+
+/// A backend's reference: short text, never empty.
+pub(crate) fn reference(field: &'static str, value: &str) -> Result {
+    ensure(!value.is_empty(), field, "empty")?;
+    short(field, value)
+}
+
+pub(crate) fn long(field: &'static str, value: &str) -> Result {
+    text(field, value, MAX_LONG_TEXT)
+}
+
+/// Text shown as one line (a heading, label, choice or name): see
+/// [`crate::display`].
+pub(crate) fn line(field: &'static str, value: &str) -> Result {
+    line_within(field, value, display::MAX_LINE)
+}
+
+/// [`line()`] with another length limit.
+pub(crate) fn line_within(field: &'static str, value: &str, max: usize) -> Result {
+    ensure(value.len() <= max, field, "too long")?;
+    ensure(display::is_line(value, max), field, "contains a line break, control or invisible formatting character")
+}
+
+pub(crate) fn opt_line(field: &'static str, value: &Option<String>) -> Result {
+    value.as_deref().map_or(Ok(()), |value| line(field, value))
+}
+
+/// Text shown as a message (a prompt's or the bank's text, a notice): see
+/// [`crate::display`].
+pub(crate) fn message(field: &'static str, value: &str) -> Result {
+    ensure(value.len() <= display::MAX_MESSAGE, field, "too long")?;
+    ensure(
+        display::is_message(value, display::MAX_MESSAGE),
+        field,
+        "contains a control or invisible formatting character, or too many lines",
+    )
+}
+
+pub(crate) fn opt_message(field: &'static str, value: &Option<String>) -> Result {
+    value.as_deref().map_or(Ok(()), |value| message(field, value))
+}
+
+/// A backend's reference of a held order: bounded by
+/// [`MAX_HELD_REF_LEN`], never empty.
+pub(crate) fn held_ref(field: &'static str, value: &str) -> Result {
+    text(field, value, MAX_HELD_REF_LEN)?;
+    ensure(!value.is_empty(), field, "empty")
+}
+
+pub(crate) fn opt_short(field: &'static str, value: &Option<String>) -> Result {
+    value.as_deref().map_or(Ok(()), |value| short(field, value))
+}
+
+pub(crate) fn opt_long(field: &'static str, value: &Option<String>) -> Result {
+    value.as_deref().map_or(Ok(()), |value| long(field, value))
+}
+
+/// A list of at most `max` items, each valid.
+pub(crate) fn items<T: Validate>(field: &'static str, values: &[T], max: usize) -> Result {
+    ensure(values.len() <= max, field, "too many entries")?;
+    values.iter().try_for_each(Validate::validate)
+}
+
+/// Amounts are exact by construction; only the currency needs checking,
+/// which `Currency`'s deserialisation already enforces. Kept as a hook so
+/// every amount in the protocol goes through one place.
+pub(crate) fn money(field: &'static str, value: &Money) -> Result {
+    currency(field, &value.currency())
+}
+
+pub(crate) fn currency(field: &'static str, value: &Currency) -> Result {
+    ensure(Currency::new(value.as_str()).as_ref() == Ok(value), field, "invalid currency")
+}
+
+pub(crate) fn state(field: &'static str, value: &BackendState) -> Result {
+    ensure(!value.login.is_empty(), field, "backend state of no login")?;
+    short(field, &value.login)?;
+    ensure(value.data.len() <= MAX_STATE_LEN, field, "backend state too large")
+}
+
+pub(crate) fn opt_state(field: &'static str, value: &Option<BackendState>) -> Result {
+    value.as_ref().map_or(Ok(()), |value| state(field, value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_limits() {
+        assert!(short("t", &"a".repeat(MAX_SHORT_TEXT)).is_ok());
+        assert_eq!(short("t", &"a".repeat(MAX_SHORT_TEXT + 1)), fail("t", "too long"));
+        assert!(short("t", "a\0b").is_err());
+    }
+
+    #[test]
+    fn shown_text_must_be_plain() {
+        assert!(line("t", "PIN for Bank A").is_ok());
+        for bad in ["two\nlines", "tab\there", "rlo\u{202E}", "zero\u{200B}width", "nul\0"] {
+            assert!(line("t", bad).is_err(), "{bad:?}");
+        }
+        assert!(line("t", &"a".repeat(display::MAX_LINE + 1)).is_err());
+        assert!(message("t", "line one\nline two").is_ok());
+        assert!(message("t", "carriage\rreturn").is_err());
+        assert!(message("t", "isolate\u{2067}").is_err());
+        assert!(message("t", &"a".repeat(display::MAX_MESSAGE + 1)).is_err());
+    }
+}

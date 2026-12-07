@@ -1,0 +1,51 @@
+name: Bug report
+description: Something in Kontofux doesn't work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never post PINs, TANs, passwords, bank logins, account numbers, IBANs or unredacted logs or traces.**
+        Remove anything personal before you paste output. Security problems are reported privately (see SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. …
+        2. …
+  - type: input
+    id: version
+    attributes:
+      label: Kontofux version
+      description: From the About dialog, or the commit you built.
+    validations:
+      required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: Installation
+      options:
+        - Flatpak built from this repository
+        - Native build (Meson)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution and desktop
+      placeholder: e.g. Debian 13, GNOME 48
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log messages (redacted)
+      description: Only messages you have checked for personal data. See docs/development.md, "Logging".
+      render: text

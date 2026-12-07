@@ -1,0 +1,209 @@
+/* fingerprint.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// Content fingerprints for recognising a transaction that is imported or
+// synced again, used for duplicate detection whenever the source supplied no
+// stable reference of its own (see `TransactionProvenance::bank_ref`).
+//
+// Fingerprints are persisted, so the algorithm of a scheme is frozen
+// forever: changing what is hashed or how text is normalised would make
+// every stored fingerprint stop matching, and re-imports would duplicate
+// transactions. Any change needs a new `FingerprintScheme` variant (and, if
+// stored fingerprints should follow, a schema migration recomputing them).
+//
+// Scheme `V1` ("fp1"):
+//   BLAKE2s-256 over a length-prefixed, domain-separated encoding of
+//     - the booking date as "YYYY-MM-DD",
+//     - the amount as little-endian i64 minor units,
+//     - the currency code,
+//     - the counterparty and the purpose, each trimmed with every run of
+//       whitespace collapsed to one space (exports of the same booking
+//       differ in line wrapping), case preserved;
+//   truncated to 128 bits. A cryptographic hash (instead of e.g. FNV) means
+//   a counterparty can't craft remittance text that collides with another
+//   booking and gets it hidden as a "duplicate".
+//
+// Identical bookings (two 4.20 EUR coffees on the same day) have identical
+// content, so a fingerprint alone would merge them. Each fingerprint
+// therefore carries an occurrence index: the n-th booking with the same
+// content within one statement/sync batch gets occurrence n. Re-importing
+// an overlapping statement then matches occurrence by occurrence, so
+// identical bookings are neither merged nor duplicated.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use blake2::{Blake2s256, Digest};
+use serde::{Deserialize, Serialize};
+
+use crate::{Date, Money};
+
+/// Which fingerprint algorithm produced a [`FingerprintKey`]. Keys of
+/// different schemes never match each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum FingerprintScheme {
+    /// See the module documentation.
+    V1,
+}
+
+/// The content-derived part of a fingerprint.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FingerprintKey {
+    pub scheme: FingerprintScheme,
+    pub digest: [u8; 16],
+}
+
+/// A [`FingerprintKey`] plus the occurrence index that keeps identical
+/// bookings within one batch apart. See the module documentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TransactionFingerprint {
+    pub key: FingerprintKey,
+    pub occurrence: u32,
+}
+
+/// Domain separation tag for scheme V1.
+const V1_DOMAIN: &[u8] = b"kontofux transaction fingerprint v1\0";
+
+impl FingerprintKey {
+    /// Computes the current scheme's key for a booking.
+    pub fn compute(booking_date: Date, amount: Money, counterparty: &str, purpose: &str) -> Self {
+        let mut hasher = Blake2s256::new();
+        hasher.update(V1_DOMAIN);
+        let date = format!("{:04}-{:02}-{:02}", booking_date.year(), booking_date.month(), booking_date.day());
+        update_field(&mut hasher, date.as_bytes());
+        update_field(&mut hasher, &amount.minor().to_le_bytes());
+        update_field(&mut hasher, amount.currency().as_str().as_bytes());
+        update_field(&mut hasher, normalize_text(counterparty).as_bytes());
+        update_field(&mut hasher, normalize_text(purpose).as_bytes());
+        let hash = hasher.finalize();
+
+        let mut digest = [0u8; 16];
+        digest.copy_from_slice(&hash[..16]);
+        FingerprintKey { scheme: FingerprintScheme::V1, digest }
+    }
+}
+
+impl fmt::Debug for FingerprintKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl fmt::Display for FingerprintKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.scheme {
+            FingerprintScheme::V1 => f.write_str("fp1:")?,
+        }
+        self.digest.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl fmt::Display for TransactionFingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}#{}", self.key, self.occurrence)
+    }
+}
+
+/// Assigns occurrence indices to a batch of keys in order: the first key
+/// with given content gets 0, the next identical one 1, and so on.
+#[derive(Debug, Default)]
+pub(crate) struct OccurrenceCounter(HashMap<FingerprintKey, u32>);
+
+impl OccurrenceCounter {
+    pub(crate) fn next(&mut self, key: FingerprintKey) -> TransactionFingerprint {
+        let count = self.0.entry(key).or_insert(0);
+        let occurrence = *count;
+        *count = count.saturating_add(1);
+        TransactionFingerprint { key, occurrence }
+    }
+}
+
+fn update_field(hasher: &mut Blake2s256, bytes: &[u8]) {
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
+fn normalize_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Currency;
+
+    fn date(day: u32) -> Date {
+        Date::new(2026, 5, day).unwrap()
+    }
+
+    fn eur(minor: i64) -> Money {
+        Money::from_minor(minor, Currency::EUR)
+    }
+
+    #[test]
+    fn v1_is_frozen() {
+        // A change here means stored fingerprints no longer match: never
+        // update this value, add a new scheme instead.
+        let key = FingerprintKey::compute(date(3), eur(-420), "Coffee Shop", "Card payment");
+        assert_eq!(key.to_string(), "fp1:ae451944d965021c58951cd0af063c74");
+    }
+
+    #[test]
+    fn whitespace_differences_do_not_change_the_key() {
+        let a = FingerprintKey::compute(date(3), eur(-420), "Coffee  Shop", "Card\npayment ");
+        let b = FingerprintKey::compute(date(3), eur(-420), " Coffee Shop", "Card payment");
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn every_hashed_field_changes_the_key() {
+        let base = FingerprintKey::compute(date(3), eur(-420), "Coffee Shop", "Card payment");
+        let usd = Money::from_minor(-420, Currency::new("USD").unwrap());
+        for other in [
+            FingerprintKey::compute(date(4), eur(-420), "Coffee Shop", "Card payment"),
+            FingerprintKey::compute(date(3), eur(-421), "Coffee Shop", "Card payment"),
+            FingerprintKey::compute(date(3), usd, "Coffee Shop", "Card payment"),
+            FingerprintKey::compute(date(3), eur(-420), "coffee shop", "Card payment"),
+            FingerprintKey::compute(date(3), eur(-420), "Coffee Shop", "Card payment 2"),
+        ] {
+            assert_ne!(base, other);
+        }
+    }
+
+    #[test]
+    fn fields_cannot_be_shifted_into_each_other() {
+        let a = FingerprintKey::compute(date(3), eur(1), "AB", "C");
+        let b = FingerprintKey::compute(date(3), eur(1), "A", "BC");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn occurrence_counter_numbers_identical_keys_in_order() {
+        let coffee = FingerprintKey::compute(date(3), eur(-420), "Coffee Shop", "");
+        let rent = FingerprintKey::compute(date(3), eur(-85_000), "Landlord", "");
+        let mut counter = OccurrenceCounter::default();
+
+        let occurrences: Vec<u32> =
+            [coffee, rent, coffee, coffee].into_iter().map(|key| counter.next(key).occurrence).collect();
+
+        assert_eq!(occurrences, vec![0, 0, 1, 2]);
+    }
+}

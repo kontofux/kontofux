@@ -1,0 +1,390 @@
+# Using Kontofux
+
+How to set up and use Kontofux's main features. For what Kontofux can and
+can't do, see the [README](../README.md#features).
+
+## Your database
+
+On the first start Kontofux asks for a password and creates an encrypted
+database. Everything Kontofux knows — accounts, transactions, categories,
+bank connections, stored statements — is kept inside it (statements as
+encrypted files next to it). Without the password the data can't be read,
+and it can't be recovered either: choose a strong password you won't
+forget. It can be changed later under main menu → **Change Password…**.
+
+Accounts can be added by hand (**Add Account** on the overview), sorted into
+groups, and filled with transactions manually, from statement files or by
+bank synchronization. Transactions can be given a category and a comment
+(see [Reports](#reports)). A new database comes with a list of common
+categories (salary, rent, groceries, mobility, …); subcategories are shown
+with their category, as in "Groceries › Supermarket". The overview shows the total balance, income and spending of the current
+month (or the latest month with transactions before it), and the
+development of your balance over a day, week, month, quarter or year.
+
+Every account, group and transaction has a menu: the **⋮** button on its
+row, a right-click, a long press, or the Menu key / Shift+F10. On the
+Transactions tab, **Search** (Ctrl+F) finds transactions by counterparty,
+purpose, IBAN, comment, category or amount; the filter button narrows the
+list to unreviewed or pending entries and changes the order. A dot in the
+accent colour at the start of a row marks a transaction you haven't
+reviewed yet; **Reviewed** in its menu (or Ctrl+M) changes that. Pending transactions — announced by
+the bank but not booked yet — are striped and say **Pending**. Negative
+amounts and spending are shown in red (red text means nothing else; warnings
+are badges, see Reports). With red-green colour blindness, turn on
+Preferences → General → **Colours for Red-Green Colour Blindness**: negative
+amounts and passed limits then show in orange-red, income in blue, and
+category colours change to ones that stay apart; it applies at once.
+
+To change several transactions at once, select them: Ctrl+click (or
+Alt+click) selects or deselects one, Shift+click selects everything from the
+last one to the clicked one, and from the keyboard Ctrl+Space, Shift+Up/Down
+and Ctrl+A do the same. On a touch screen, the **Select** button shows a
+check box on every row; a tap then selects. The bar at the bottom marks the
+selected transactions as reviewed or unreviewed, sets their category or
+deletes them (after asking), and so does the menu of any selected
+transaction (right-click or its ⋮ button), headed by how many transactions
+it acts on. Ctrl+M marks the selection as reviewed (or unreviewed, if all
+already are) and Delete deletes it (after asking), wherever the keyboard
+focus is on the Transactions tab, except while typing in a text field. Each can be undone with
+**Undo** (marking
+transactions that already are reviewed, or unreviewed, changes nothing and
+keeps the previous **Undo**). Escape ends
+the selection. Only transactions you can see stay selected: a search, a
+filter or a collapsed month drops the hidden ones.
+
+Deleting a transaction or an account, and importing a statement file, can be
+undone with **Undo** in the message that follows, as long as nothing else
+changed meanwhile. Deleting an account also deletes its transactions,
+stored statements, bank link and payment orders; Kontofux lists them before
+it asks.
+
+## Reports
+
+The **Reports** tab shows where your money went, one period at a time, for
+the account or group selected in the sidebar (all accounts by default). It
+counts pending transactions. Everything it computes stays in your encrypted
+database.
+Until your accounts have transactions it says "No Reports Yet".
+
+**Periods.** By default a period runs from one salary to the next: Kontofux
+finds your salary among regular incomes and asks you to confirm it (or to
+choose another payer, or none, under **Choose Salary…**). If the salary is
+late, a note says when it was expected; the period stays open until it
+arrives. Use the arrows (or Alt+Left and Alt+Right) for earlier periods; the
+menu next to them switches to calendar months or periods starting on a fixed
+day of the month. Its first section names whose periods it sets: all
+accounts, the group or the account selected in the sidebar. So your checking
+account can run from salary to salary while a credit card follows calendar
+months. An account follows its group, and a group follows all accounts, until
+you choose something else for it; **Same as …** makes it follow again. Salary
+periods always start when your salary arrives, also for an account it isn't
+paid into (a credit card set to salary periods shows what you spent with it
+since your salary). Budgets, trends, averages and the forecast use the
+periods of the selection shown: a group uses its periods also for accounts in
+it that have periods of their own.
+
+**Warnings.** What needs a look carries a badge with an icon and words: amber
+with a triangle when a limit comes close (a budget 90 % used, or spent faster
+than the period allows), red with a round sign when it is passed (a budget
+exceeded, more spent than earned, or the balance expected below zero before
+your next salary, "Short by 8 € until your salary"). In the current period,
+**Needs Attention** at the top lists the three most urgent; selecting one
+moves to its budget, the forecast or the spending by category.
+
+**Summary.** Income is all money that came in, spending all money that went
+out (never below zero, shown in red), and what is left over is the
+difference: for a single account, exactly how its balance changed, and in
+red with its minus sign when it went down. Each is compared with the
+average of earlier periods. A note says what income and spending include
+besides your income and purchases: refunds, and money moved from or to
+savings or your other accounts. The savings rate looks only at what you
+really earned and spent: refunds lower the spending they belong to, and
+moving money between your accounts is neither. So moving 500 € from your
+checking account to savings doesn't lower your savings rate, and a large
+refund doesn't count as income there. In the current salary period a
+sentence says when your last salary arrived, how much you spent since then
+and what is left, and how that compares with what you usually spent by this
+day.
+
+**Transfers between your accounts.** Money you move between your own
+accounts is neither income nor spending where both accounts are counted:
+with **All Accounts** every such move cancels out. For one account (or a
+group) a move to an account outside it shows as its own line, **To Savings
+and Investments** (a savings or investment account, or one you keep savings
+on) or **To Your Other Accounts**, and money coming back as **From …**, so
+you never seem to have received more than you did. Kontofux finds such
+transfers by itself when the counterparty's IBAN is one of your accounts, or
+when an opposite booking of the same amount is on another of your accounts
+in Kontofux within five days (bank holidays and weekends delay bookings) and
+nothing else fits; if two bookings could fit, it doesn't guess. Money from
+someone else's account (a friend paying you back) is never taken for the
+other side of such a pair unless the booking it would pair with names your
+account or you marked it as a transfer, and an equal amount alone is never
+enough: one of the two bookings must also name one of your accounts (its
+IBAN, account number or name), say it is a transfer ("Umbuchung"), be named
+like you, or be a card statement paid to your card account. Accounts you
+have outside Kontofux (a depot, an account at another bank) can be added
+under **Transfers Between Your Accounts…** in the Reports menu (**Your Other
+Accounts**), saying whether you keep savings there. Transactions named like an
+account holder or described as a transfer ("Umbuchung", "Übertrag") are only
+suggested there (and in a hint on the Reports tab): **Yes** marks them as
+transfers (with an IBAN, it adds the account, so later ones are found too),
+**No** means Kontofux won't suggest that payee again. In the transaction
+list, a transfer shows a transfer icon and its other account ("To
+“Tagesgeld”"); **Transfer Between My Accounts** in its menu or details, or
+**Mark as Transfer Between My Accounts** / **Mark as Not a Transfer** for a
+selection, decides it yourself, and your decision always wins. After marking
+a transaction to or from an IBAN that isn't yours yet, **Always…** offers to
+add it to your other accounts.
+
+**Forecast** (current period). What your checking, credit card and cash
+accounts are expected to hold when the period ends (before your next salary,
+in salary periods), with a likely range, and about how much you can spend
+per day until then. It starts from today's balance (pending transactions
+included), takes off the regular payments still due before the period ends
+(listed under **Still Due**: a payment already booked, also one your bank
+shows ahead of its date, isn't counted again), and the everyday spending of
+your last six periods: the usual amount gives the expected balance, cheaper
+and more expensive periods the range. The chart shows the balance so far,
+the expected balance as a dashed line in the shaded range and dots where
+payments are due. With less than two complete periods of history only the
+payments still due are shown, and while your salary is late there is no
+forecast until it arrives. The per-day amount is never below zero, and money
+still to come in (in calendar months, for example, your salary at the end of
+the month) only counts from the day it arrives.
+
+**Budgets** set a limit per period for a category (and its subcategories):
+**Add Budget…** suggests what you usually spent, and **Carry Over** adds
+what is left of a period to the next one (or takes overspending from it).
+A refund gives budget back in the period it arrives, also when the purchase
+was in an earlier one; what a budget used never goes below zero. Without
+**Carry Over** a refund larger than that period's spending is lost there;
+with it, the refund counts in full ("120 € refunded") and carries on. Each
+budget shows what you spent of it and what is left or how much you are over;
+its bar is grey up to the limit, amber when nearly used up, and red with a
+mark at the limit when exceeded, and a badge warns when it is nearly used up,
+spent faster than the period allows, or exceeded. A new amount applies
+from the current period on; earlier periods keep theirs. If a budget's
+category stops counting as spending (under **Categories and Rules…**), the
+budget is paused: it says so and can be removed, and it comes back as it was
+if the category counts as spending again.
+
+**By category.** Spending lists your purchases by category, then money moved
+to savings and to your other accounts; income lists income by category,
+**Refunded Spending** (money back in spending categories, by category) and
+money moved from savings or your other accounts. Each line is compared with
+the average of earlier periods; select one to see its transactions on the
+Transactions tab (**Show All** there shows every transaction again). A category's menu also shows its trend over all periods
+and sets a budget. The **Income and Spending** chart shows every period;
+select a bar to view that period. **Category Trend** shows one category over
+all periods with its average and, if it has one, its budget.
+
+**Fixed Costs and Subscriptions.** Payments that repeat (rent, insurance,
+subscriptions, phone bills) are found in the last two years, yearly and
+half-yearly ones in the last four: how often they
+come, when the next one is due, the expected amount (whether it varies, and
+"was …" after a recent price change) and about how much they add up to per
+month. Regular income, payments that may have ended (the next one is late)
+and ended ones are grouped below. A payment's menu shows its transactions,
+changes it (**Change…**), or tells Kontofux that it **Has Ended** or is **Not
+Recurring** (both can be undone; an ended one can be marked **Still Active**
+again, and a new payment brings it back by itself). The forecast relies only
+on payments Kontofux is sure about: a yearly payment once it came three times,
+or twice by the same direct debit mandate.
+
+**Mark as Recurring.** If Kontofux hasn't recognised a regular payment (a new
+contract, a yearly fee paid once so far), choose **Mark as Recurring…** in the
+transaction's menu, its details, or for several selected payments of one
+counterparty. Pick how often it repeats, confirm the expected amount and the
+next payment: the forecast, "Still due" and the fixed costs count on it at
+once. Later payments of the same counterparty within about 15 % of the amount
+belong to it; if Kontofux finds the payment by itself as well, your settings
+win. **Remove Mark** in its menu in the fixed costs takes the mark back (with
+undo).
+
+**Categories.** Kontofux categorises transactions automatically (shown dimmed in the
+transaction list). To change one, choose **Change Category…** in its menu; if
+the transaction has a counterparty, IBAN or mandate, Kontofux offers
+**Always…** to create a rule for similar transactions; **Automatic** in the
+category list goes back to what the rules give. **Categorise Transactions…**
+in the Reports menu (or the hint shown when many transactions have no
+category) groups the transactions without a category by payee:
+choosing a category for a group saves a rule, so later ones get it too. If
+that rule would also change transactions outside the group, the rule editor
+opens first so you can check it.
+**Categories and Rules…** lets you add, rename, recolour and delete
+categories, decide what a category counts as (spending, income, savings or
+not counted), and edit your rules or switch off built-in ones.
+
+## Locking
+
+Main menu → **Lock** (Ctrl+L) closes the database and asks for the password
+again. Kontofux also locks by itself when the screen locks, before the
+computer suspends, and after it hasn't been used for a while (15 minutes
+unless changed under Preferences → General). It never locks in the middle
+of talking to your bank, such as sending a payment, but once that has
+finished. If your latest changes could not be saved, it tries once more
+before locking; if that fails too, it stays unlocked and tells you so.
+
+## Adding a bank
+
+Kontofux connects to German banks via FinTS with PIN/TAN. Open the main
+menu → **Add Bank Connection…**, enter your bank code (Bankleitzahl) or IBAN,
+your bank's FinTS server address (your bank publishes it, usually on its
+website; Kontofux doesn't know banks' addresses yet), your online banking
+login name (and customer ID if your bank uses one), and connect: your bank
+asks for your PIN and usually a TAN. Then choose your TAN method (and, where
+your bank asks for one, your TAN device) and decide for each account whether
+to add it, link it to an existing account, or leave it out. Connections are
+managed (TAN method, account list, removal) under **Bank Connections**.
+Removing a connection keeps your accounts and transactions.
+
+Your PIN is asked for each time unless you check **Remember PIN** in the PIN
+dialog (or turn it on in the connection's details): then it is kept inside
+the encrypted database, so it is only as safe as your database password,
+and stored only once your bank has accepted it. If your bank rejects a
+remembered PIN, Kontofux deletes it and asks again; TANs are never stored.
+
+Before you connect, enter a FinTS product registration number (see below):
+most banks refuse finance software without one.
+
+## FinTS product registration
+
+Since August 2019 banks only admit FinTS software that is registered with
+the German banking industry (Deutsche Kreditwirtschaft). Every program sends
+its registration number with each connection. Kontofux doesn't come with a
+number yet, and banks refuse unregistered software (*9078 Software nicht als
+FinTS-Produkt registriert*): without a number Kontofux doesn't contact the
+bank at all, says so and offers to open Preferences.
+
+To get a number:
+
+- Fill in the registration form from
+  [fints.org](https://www.fints.org/de/hersteller/produktregistrierung) and
+  e-mail it to registrierung@hbci-zka.de. Registration is currently free.
+- Register the application as such (category *PC-/MacOS-Software*). Numbers
+  of the category *FinTS-Bibliothek/Kernel* may only be used for internal
+  tests.
+- A number is issued once per product, not per version (Kontofux sends its
+  version separately); it usually arrives within 10–15 working days.
+
+Enter it under Preferences → Online Banking → **Product Registration
+Number** and apply it with the check mark button; it is used from the next
+connection on. If you open Add Bank Connection without a number, the
+assistant reminds you, but lets you try anyway: some banks may still accept
+the connection.
+
+## Synchronizing accounts
+
+To fetch balances and transactions, press the **Synchronize** button in the
+header bar (Ctrl+R): all linked accounts are updated, the first time with the
+last 90 days. Single accounts can be synchronized from their context menu,
+and **Bank Connections** → a connection → **Fetch Older Transactions…** gets
+older history (most banks ask for a TAN for that; a bank keeps only a
+limited history, and Kontofux tells you when it sent less). Transactions
+already in Kontofux are recognised and not added twice; your categories and
+comments stay. Transactions your bank hasn't booked yet are marked
+**Pending**, or **Future** when the bank has them on its books for a later
+date; they are replaced by the booking once it arrives and don't count
+towards the balance. If the bank didn't send everything, Kontofux adds the
+booked transactions it got and says so. Messages your bank sends you are
+shown after the operation. A transaction from your bank or a statement file that you delete stays
+deleted: the next synchronization or import of the same period doesn't bring
+it back. Deleting or editing such a transaction doesn't change the account
+balance, which is the one your bank reported. Kontofux remembers up to 1000
+deleted transactions per account (the oldest are forgotten beyond that); the
+account's menu → **Allow Deleted Transactions Again…** forgets them, so that
+the next synchronization or import may bring them back.
+
+## TAN procedures
+
+- TANs by text message or from an app: type the TAN.
+- pushTAN / decoupled approval in your banking app: approve there; Kontofux
+  notices the approval by itself (**Check Now** asks the bank at once).
+- photoTAN and QR codes: shown in the dialog (zoomable).
+- chipTAN with a flicker code: size and speed adjustable and remembered; the
+  start code and the details for manual entry are always shown too.
+- chipTAN manual: the details to type into your TAN generator are shown.
+
+chipTAN USB (a TAN generator connected by cable) is not supported.
+
+## Electronic statements
+
+**Fetch Electronic Statements** in the main menu, or an account's context
+menu → **Statements** → **Fetch New**, downloads the PDF statements your bank
+offers. They are stored encrypted next to the database, and only once they
+are stored are they acknowledged to a bank that requires that; a statement
+Kontofux can't keep stays waiting in your online banking. New ones are
+marked until you open them.
+**Open** shows a statement in your PDF viewer (from a temporary decrypted
+copy that is removed two minutes later, or when Kontofux quits); **Save
+As…** stores a decrypted copy where you choose.
+
+## Importing statement files
+
+Main menu → **Import Bank Statements…** reads CAMT (XML: camt.052 account
+reports, camt.053 statements and camt.054 notifications, such as the
+itemisation of a direct debit collection), MT940 and MT942 files. Kontofux
+recognises the format (asking only when it can't) and the account (asking when that
+isn't clear), shows what is new, and skips entries it already has — also
+those that came in through a bank sync. Several statements of the same
+account in one file (e.g. one per day) take one choice; **New Account**
+creates a single account for them.
+
+## Transfers and standing orders
+
+Main menu → **New Transfer…**, or an account's context menu → **New
+Transfer…** / **Standing Orders** / **Scheduled Transfers**. Where your bank
+offers them, a transfer can be an instant transfer or be executed on a
+chosen date; standing orders can be created, changed (also from a later
+execution on), suspended for a number of executions or until a date, and
+deleted; transfers scheduled for a later date can be changed or deleted.
+Kontofux checks the details (IBAN, characters SEPA allows, your bank's
+limits and lead times) and has the order written exactly as your bank will
+get it before showing everything for review: if a character had to be
+replaced (e.g. "ü" is sent as "ue"), the review lists it under **Sent
+Differently**. Nothing is sent until you press **Send Transfer** (or the
+button of the order), and exactly what you reviewed is sent. If your bank's
+Verification of Payee reports that the name doesn't match the account, you
+decide whether to cancel or send anyway — "Send Anyway" moves the risk of a
+wrong payee to you.
+
+Sent orders are listed under **Payment Orders**. If Kontofux can't tell
+whether the bank received a transfer (e.g. the connection dropped), it says
+so and never sends it again by itself: check with your bank, then mark the
+order there. Kontofux keeps track of such orders until you have checked them,
+and learns by itself when the bank turns out to have accepted one; an order
+it can't match to one of its own is listed with **Dismiss**. The next
+synchronization (or statement import) recognises the booking by its
+end-to-end reference. Before you review a transfer to the same IBAN with
+the same amount as one whose outcome is open or that was sent in the last
+24 hours, Kontofux reminds you of it. Should an order Kontofux recorded as
+not executed turn up on your account after all, it warns you: check for a
+double payment.
+
+Always check payee and amount on your TAN device or in your banking app
+before confirming: that confirmation is what the bank executes. Kontofux
+shows the payment you are authorising in its TAN and approval dialogs for
+comparison.
+
+## Where your data is
+
+- Native installation: `~/.local/share/kontofux/`
+- Flatpak: `~/.var/app/io.github.kontofux.Kontofux/data/kontofux/`
+
+`database.kfxdb` (the encrypted database), `database.kfxdb.bak` (the
+version from before your last session, as protection against damage),
+`attachments/` (encrypted statements) and `settings.xml` (preferences, not
+secret). Back up the directory to back up Kontofux; the backup is as safe as
+your password. If `database.kfxdb` is ever damaged, the password page
+offers **Restore Backup…**: it puts the backup in its place and keeps the
+damaged file as `database.kfxdb.damaged`. Changes made after the backup was
+written are not in it.
+
+## Trying Kontofux with demo data
+
+Start Kontofux with `--dev` (Flatpak: `flatpak run io.github.kontofux.Kontofux
+--dev`) to get a separate database filled with demo accounts and
+transactions. It never touches your real data, and its window title starts
+with "DEMO". Online banking in this mode talks to no real bank, only to a
+demo bank on the same computer (for developers, see `docs/development.md`).

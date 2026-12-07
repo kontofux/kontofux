@@ -1,0 +1,1841 @@
+# Kontofux architecture
+
+Design reference for developers working on Kontofux. It describes how the
+pieces fit together, the rules that keep user data safe, and the
+architecture of online banking. Keep it current: when you change something
+described here, update this file in the same change.
+
+Read [CONTRIBUTING.md](../CONTRIBUTING.md) first — above all, never run or
+test anything against a real user's data directory.
+
+## 1. Crate layout
+
+```
+kontofux (app)                              kontofux-bank-helper (separate process)
+kontofux-gnome                              composition root: serve(adapter)
+  │   │                                            │                │
+  │   └──► kontofux-banking-app ──► kontofux-core  │                │
+  │        (sync, payments, statements,  │         │                │
+  │         import, remembered PINs)     │         │                │
+  │                 │                    │         │                │
+  └─────────────────┴──► kontofux-banking ◄────────┘                ▼
+                         (backend-neutral: BankBackend,   kontofux-banking-fints
+                          protocol, service, client,      (adapter: the only crate
+                          order rules)         ◄───────── that knows the library)
+                                 │                                  │
+                                 ▼                                  ▼
+                          kontofux-model ◄──────────────  kontofux-fints-banking, -http, -formats
+                          (value types, SEPA/FinTS        (the kontofux-fints library,
+                           rules; kontofux-core            ../kontofux-fints)
+                           builds on it too)
+```
+
+| Crate | Responsibility |
+|-------|----------------|
+| `kontofux-model` | The value types both processes share: exact money and currencies, dates, a bank connection's identity and settings (`BackendId`, `ConnectionKind`, `BackendState`, …), standing order schedules, the SEPA and FinTS input rules, shared limits. No cryptography, no file access, no database. |
+| `kontofux-core` | Domain model, the encrypted database file (format, encryption, versioning), the merge of synced and imported statements, payment orders, settings; builds on `kontofux-model` and re-exports it. No UI, no C dependencies, no banking-backend names or types; everything is unit-testable. |
+| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary): windows, dialogs, the session, the background saver, i18n, dev mode and app-data paths, and the client side of online banking (starts the bank helper, prompt and progress dialogs). Depends on `kontofux-banking` and `kontofux-banking-app` only — never on an adapter. |
+| `kontofux-banking` | Backend-neutral online banking (§9, §10): the `BankBackend` trait and neutral data types, Kontofux's prompt/event model (the `Operation` records what the user answered), the protocol and its framing, the service loop (helper side), the client session logic (app side), the capability model, log forwarding, image decoding for the helper (feature `decode`), and the rules every backend shares: what was reviewed is what is sent (`PreparedOrder::check_describes`), flicker codes (`hhd`). Depends on `kontofux-model`, not on `kontofux-core`. |
+| `kontofux-banking-app` | The app's side of online banking, on the database: planning and applying sync, payments and their orders, the backend's tracked orders, electronic statements, imported statement files, login states, account services, remembered PINs. App only. |
+| `kontofux-banking-fints` | Implements `BankBackend` with the kontofux-fints library: the library's state per login as `BackendState`, challenges as prompts, prepared and submitted orders, the order record, statement mapping (sync and file import), the HTTPS connector (dev mode: the demo bank only). |
+| `kontofux-bank-helper` | The bank helper executable (installed to libexecdir): parses its arguments, takes over its standard descriptors, sandboxes itself, runs the service loop with the kontofux-fints adapter. The only place that picks a backend. |
+| `kontofux-sandbox` | Linux process hardening shared by both programs: no core dumps (app and helper); for the helper also non-dumpable, no new privileges, resource limits, closing inherited descriptors, Landlock and a seccomp deny list (raw system calls through `libc`). |
+| `kontofux-fuzz` | Test-only: deterministic mutation harness (seeded mutator, XML value generator, allocation-tracking global allocator) for the `robustness` tests of every untrusted-input parser. No dependencies. |
+
+Dependency direction always points towards `kontofux-model`. Core never
+depends on GTK, gettext, a banking backend or the filesystem layout of the
+app (paths are passed in). The crate graph follows the process boundary: the
+app and the helper share only `kontofux-banking` and `kontofux-model`; the
+helper links no code that derives keys or opens, decrypts or writes the
+database (`kontofux-core`, `kontofux-banking-app`, argon2, chacha20poly1305),
+and the kontofux-fints library, rustls and aws-lc are linked into the helper
+alone. A test checks
+both on the resolved dependency graph
+(`crates/kontofux-bank-helper/tests/dependencies.rs`).
+
+## 2. Data model (schema 1)
+
+The whole database is one in-memory value, `kontofux_core::Database`, loaded
+at unlock and saved as a whole. Types live in `crates/kontofux-core/src/model.rs`
+(plus `Database` in `database.rs`, and categories, rules and report settings in
+`reports/model.rs`).
+
+| Collection | Type | Notes |
+|------------|------|-------|
+| `account_groups` | `AccountGroup { id, name, accounts: Vec<Account> }` | User-defined grouping; empty groups are removed. |
+| — | `Account` | `balance: Money` (its currency *is* the account currency), `available_balance: Option<Money>` (same currency), IBAN/BIC/local account number and bank code, `balance_date`. |
+| `transactions` | `Transaction` | `amount: Money` (signed), dates, `status: BookingStatus` (`Booked`, or provisional: `Pending`, `Future`), SEPA/bank fields, user fields (category, transfer mark `TransferMark::{Transfer \| NotTransfer}`, comment, checkmark), `provenance`. |
+| `categories` | `Category { id, parent_id, builtin, name, role, color }` | At most two levels. Default categories carry a `BuiltinCategory` key and `name: None` (the UI shows the translated label until the user renames them). `role` (Spending, Income, Saving, Excluded) is set on top-level categories; children copy it. Types in `reports/model.rs`. |
+| `category_rules` | `CategoryRule { id, category_id, conditions, enabled }` | The user's categorisation rules: 1–8 `RuleCondition`s (IBAN, creditor id, mandate, transaction code, counterparty is/contains, purpose/text contains, direction, amount range, account), at least one identifying. |
+| `budgets` | `Budget { id, category_id, limits, rollover }` | One per spending category: the amount per report period over time (`BudgetLimit { from, amount }`, sorted, a period's limit is the last starting by its end) and whether what is left carries over. |
+| `report_settings` | `ReportSettings` | Period mode of all accounts (salary, calendar month, fixed day) and those of groups and accounts with their own (`ScopePeriod { owner: PeriodOwner::{Group \| Account}, mode }`), salary choice, switched-off built-in rules, decisions about recurring payments (`RecurringOverride { key: SeriesKey { payee, direction, amount }, decision: NotRecurring \| Ended { last } }`), payments marked as recurring (`ManualRecurring { key, cadence, next, transaction }`), the user's accounts outside Kontofux (`OtherAccount { id, name, iban, kind: Savings \| Everyday }`, at most 100, unique IBANs no account in Kontofux has) and payees rejected as own accounts (`rejected_transfers: Vec<PayeeKey>`, IBAN or name keys, at most 1,000). |
+| `bank_connections` | `BankConnection` | One online-banking login: `kind: ConnectionKind`, `backend: BackendId`, `backend_ref`, `last_sync`, `pin: PinStorage` (`Off` by default, `Pending`, or `Stored(LoginSecret)` — the login PIN, only if the user turned on "Remember PIN"; see §9 "Remembered PINs"). Never holds a TAN. |
+| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`). |
+| `payment_orders` | `PaymentOrder` | Outgoing transfers and standing orders (new or changed) with an explicit state machine (`Draft ⇄ Validated → Sending → Accepted/Rejected/NotSent/Unknown/Cancelled`, `Unknown → Accepted/Cancelled`, a booking proving `Rejected/NotSent/Cancelled → Accepted`) and its history (whose last entry is the state; fields private, made only by validation), the unique end-to-end reference, the backend's reserved job reference (`backend_ref`), the Verification-of-Payee result, whether the user sent despite the payee warning, and the booking it was matched with. See §9 "Payments". |
+| `attachments` | `Attachment` | Metadata of encrypted documents (e-statements: `StatementInfo` with year/number/period, `acknowledged`, `viewed`); size + BLAKE2s-256 `content_hash`; content in a separate encrypted blob (`BlobId`, see §5 "Attachment blobs"). |
+| `backend_states` | `Vec<BackendState>` | Persistent data of the banking backend, one per login (`(backend, login)`, `Database::set_backend_state`), kept only inside the encrypted database. `Debug` never prints the content. |
+| `dismissed_bookings` | `DismissedBooking` | Bank or file bookings the user deleted (origin account, date, amount, status, `bank_ref`, fingerprint), so an overlapping sync or re-import doesn't bring them back; at most 1000 per account (newest booking dates), removed with the account. See §9 "Sync and duplicate detection". |
+
+Every `Date` (`date.rs`) is a real day between 1900-01-01 and 9999-12-31:
+its fields are private, `Date::new` checks them, and decoding (database,
+IPC) checks again (`#[serde(try_from)]`, same encoding as a plain
+`{year, month, day}`). Statement files and bank data (in the helper) and
+typed dates
+(`Date::parse_input`: `YYYY-MM-DD` or `DD.MM.YYYY`) all go through it.
+
+`payment_orders` stays empty until milestone 7.
+
+### Categorisation
+
+`Transaction::category_id` holds only the user's own choice. Which category
+a transaction counts under is computed, never stored
+(`kontofux_core::reports::Categoriser`, `reports/rules.rs`), so past and
+future transactions always agree with the current rules. The first that
+applies: the user's choice (if that category exists); a transfer between the
+user's own accounts (see "Transfers between own accounts" below) → "Own
+Accounts"; the user's enabled rules, most specific first (IBAN,
+creditor id, mandate 100 each; counterparty is 50; texts and codes 20;
+direction, amount, account 10; the newer rule on a tie); the built-in rules
+(`reports/builtin.rs`: about 270 merchant, booking-code and keyword rules shipped in
+code, each switchable off, targeting `BuiltinCategory` keys, so they stop
+applying when the user deletes that category; card statements only while a
+credit card account exists); else none. Texts are compared normalised
+(`reports/text.rs`: lower case, umlauts as ae/oe/ue/ss, punctuation as one
+space, transaction texts capped at 512 bytes) and "contains" matches whole
+words only. `Categoriser::new` compiles all rules once — identifiers into hash
+maps, all texts into one Aho-Corasick automaton (`aho-corasick`), each rule
+indexed under one identifying condition — so a transaction costs O(text
+length) whatever the number of rules (100,000 transactions with 500 rules: well
+under 100 ms in a release build). `suggest_rule` proposes a rule from a
+transaction (creditor id + mandate, else IBAN, else the counterparty name) and
+`Database::matching_count` previews one.
+
+Categories, rules, budgets and report settings change only through validating
+`Database` methods (`reports/edit.rs`: `add_category`, `update_category`,
+`set_category_role`, `delete_category`, `set_transaction_category`,
+`add_rule`, `update_rule`, `remove_rule`, `set_budget`, `remove_budget`,
+`set_period_mode`, `set_salary_choice`, `set_builtin_rule_enabled`), which
+check everything first and change nothing on error (`ReportDataError`):
+names 1–60 characters, unique among siblings; at most 1,000 categories, 5,000
+rules and 1,000 budgets; valid IBANs, creditor ids and mandates; texts of
+2–100 letters or digits; payer keys as `PayerKey::new` makes them, at most 100
+rejected payers; budgets above zero, for spending categories. Deleting a
+category moves the user's choices to a chosen category, else its parent, else
+back to automatic, and removes its rules and budgets. A manual choice's
+assignment also records what the rules would give
+(`AssignmentSource::Manual { automatic }`), which "Automatic" goes back to. The engine still copes with whatever a file holds
+(dangling ids, rules out of bounds never apply).
+
+### Transfers between own accounts
+
+`reports/transfers.rs` decides whether a transaction only moved money
+between the user's accounts (`Assignment::transfer: Option<Transfer {
+counterpart: Account(id) | OtherAccount(id) | Unknown, found: Iban | Pair |
+Marked }>`), independent of its category. The first that applies: the user's
+mark (`Transaction::transfer`, "Transfer Between My Accounts" / "Not a
+Transfer", per transaction or for a selection; carried to a pending entry's
+booked successor like the category); the counterparty IBAN is that of
+another account in Kontofux (or a bank link; sub-accounts may share one) or
+of an `OtherAccount`; pair matching (in `Analysis::build`, it needs all
+transactions): an opposite booking of the same amount and currency on another
+account in Kontofux at most `PAIR_WINDOW_DAYS` (5) days apart, if each is the
+other's only fitting booking (an IBAN pointing elsewhere rules out an account
+whose IBAN is known; one pointing to an own account must pair on it; money
+in from an IBAN that isn't the user's pairs only with money out already
+known to be a transfer by its IBAN or mark; amount and date alone never
+pair: one side needs a counterparty IBAN, a mark, a transfer text or holder
+name, another own account's IBAN, number or name in its texts, or to be a
+card statement paid to a credit card account; interchangeable bookings
+anchored by IBAN pair in date order; a booking marked "Not a Transfer"
+never pairs). Bookings are bucketed by
+currency and amount and searched by date, so this is about linear (100,000
+bookings with 30,000 transfers in well under a second unoptimised). Found
+transfers get "Own Accounts" unless the user chose a category. Weaker signs
+(the counterparty named like an account holder, `Account::owner`, as sorted
+words; "Umbuchung", "Übertrag" … in the purpose or booking text; no direct
+debits) are only suggestions (`Analysis::transfer_suggestions`, grouped by
+payee key, without rejected payees), which the user confirms (marks, or adds
+the IBAN as an `OtherAccount`) or rejects (`Database::set_transfer_rejected`).
+Mutators: `set_transfer_marks`, `add_other_account`, `update_other_account`,
+`remove_other_account`, `set_transfer_rejected`, `is_own_iban`.
+
+### Reports engine
+
+`kontofux_core::reports::Analysis::build(&Database, today)` (`reports/analysis.rs`)
+is the snapshot all report figures come from: pure, deterministic, no I/O or
+clock (the day is passed in), holding no reference to the database, so the
+GUI can build it on a worker thread and share it. One pass categorises every
+transaction into a compact row (day, amount, account, effective category,
+own-transfer counterpart, pending) sorted by day (entries dated after today
+count on today), then:
+
+- **Salary** (`reports/salary.rs`): incoming payments of the last 18 months
+  (report currency, checking accounts, no own transfers, nothing filed under a
+  non-income category) grouped by payer (IBAN and name without legal form,
+  merged transitively, so an employer changing banks stays one payer); per
+  cycle of payments ≤ 10 days apart one main payment (closest to the typical
+  amount; small and off-cycle payments are extras, so bonuses never start a
+  period); regular (gaps 20–45 days, breaks over 75 days ignored, median
+  27–35, at about the same day of the month), stable (0.7–1.5 of the
+  typical amount) and scored by signals (GVC 153/053, SALA/PENS, salary words,
+  the user's own Salary choice) and share of regular income. The anchor is the
+  confirmed payer (`SalaryChoice::Confirmed`), else the best eligible one not
+  rejected, still paying (≤ 70 days) first, searching older 18-month windows
+  if needed so a long leave keeps past periods; benefits like Kindergeld, refunds, rent,
+  maintenance and interest never anchor automatically. A fitted `PayDay` rule
+  (day of month moved to a banking day, n-th banking day from the start or
+  end, else approximate) predicts the next salary.
+- **Periods** (`reports/periods.rs`): from salary to salary (booking dates,
+  pending counts; an estimated start at the pay day of a salary still
+  missing 20 days later, kept once it arrives, and pay-day dates before the
+  first one; an earlier employer's
+  salaries before the current one's first), else calendar months or a fixed
+  start day; at most 600, the newest. Each report cycle in use has its own
+  plan (`ScopePlan`): a query's `ReportScope` (`All`, `Group(id)`,
+  `Account(id)`, the sidebar's selection) decides its accounts and its cycle
+  (`reports/scope.rs`: an account's own, else its group's, else all
+  accounts'; `Database::scope_period_mode`). Salary periods follow the one
+  global salary on whichever account it arrives.
+- **Aggregation** (`reports/aggregate.rs`): queries per scope (`ReportScope`)
+  in the scope's most common currency (others listed, never converted):
+  `period_report`, `trend`, `category_trend`, `drill_down`. Income is all
+  money in and spending all money out (gross by direction, never negative),
+  so left over is the scope's balance change; a transfer between two
+  accounts in the scope is ignored, one to or from an account outside it is
+  money moved (`moved_in`, `moved_out`). Lines per direction
+  (`CategoryLine { kind: LineKind, … }`): purchases per category; money in of
+  spending categories as `Refunds` (children per category); saving
+  categories and transfers to savings or investment accounts (or
+  `OtherAccountKind::Savings`) as `Savings`; other moves as `OtherAccounts`
+  (children per account). `saved` (real income less real spending: refunds
+  lower spending, moves are neither) gives the savings rate over real
+  income and the "more spent than earned" warning; the pace compares
+  purchases. Averages over up to 6 previous complete periods (starting on or
+  after the scope's earliest transaction). Sums are `i128` and overflow is a
+  `MoneyError`. Reports binary-search the
+  rows of a period: 100,000 transactions build in about 50 ms and query in
+  about 1 ms in a release build.
+- **Budgets** (`reports/budgets.rs`): `budgets(scope, index)` per report
+  period, whatever the period mode (a period's limit is the last one starting
+  by its end, so changing modes keeps the current period's budget); spent is
+  the money out of the category and its children less refunds in the same
+  period, never below zero; with rollover a refund beyond the spending adds
+  to what is available (`credited`) and what is left (or overspent) carries
+  from the first period with a limit on; the
+  current period is "above pace" when the share used exceeds the share of
+  days passed by more than 10 points. `budget_suggestion` is the median of up
+  to 6 complete periods, rounded up to 10. A budget whose category no longer
+  counts as spending (its role changed) is paused: left out of `budgets` and
+  `category_trend`, listed by `paused_budgets` for removal, and resumed
+  unchanged if the role changes back.
+- **Recurring payments** (`reports/recurring.rs`): the last 24 months of all
+  accounts, for half-yearly and yearly series still paid in them the last 4
+  years (a second pass over payees with older payments, replacing the shorter
+  view of the same payments if it has the same cadence; plus entries dated up to 45 days ahead, with
+  their own dates),
+  both directions, own transfers included (for the forecast; never listed),
+  excluded categories (card statements) left out. Grouped by payee (creditor
+  id + mandate, IBAN, else name key), currency and direction; a group is one
+  series or, failing that, split into amount clusters (within 15 % or two
+  units of the cluster median: a subscription among one-off purchases), and
+  a cluster that isn't one into clusters of one amount (within 2 %, at most
+  one other payment to the payee per gap). The
+  cadence is the template (weekly … yearly) covering ≥ 70 % of the gaps (a
+  double gap is a missed payment); amounts are fixed (within 2 %, or so
+  after a price change, also one shown by a single on-time payment) or, for
+  mandates and IBANs at monthly or longer
+  cadences (half-yearly and yearly: mandates only, standing out among the
+  payee's other payments) and three or more
+  payments, variable (coefficient of variation ≤ 40 %). Next date by the
+  cadence (on the typical day of about a year's payments, clamped; yearly on
+  the latest payment's day), status by lateness
+  (possibly ended after half a cadence, at least 5 days; ended after 2.5),
+  confidence 0–100 from payments, regularity, amount kind and key strength
+  (two payments: at most 40, a fixed yearly direct debit just enough for
+  the forecast).
+  `RecurringOverride`s apply to the payee's series nearest in amount.
+  `ManualRecurring` series (marked by the user) take the payee's payments
+  within 15 % or two units of their amount and merge with the detected series
+  of the same key (the user's cadence, amount and next date win; confidence
+  100); `Analysis::recurring_proposal` prefills the dialog.
+  `recurring(scope)` lists them with monthly totals; `series_transactions`
+  resolves a series key for drill-downs.
+- **Forecast** (`reports/forecast.rs`): current period only, over the scope's
+  checking, credit card and cash accounts: booked balances plus pending
+  entries, the payments of reliable series (active, confidence ≥ 60) still
+  due by the period's end (a booked one moved its series' next date, so
+  nothing counts twice; the salary of salary periods and transfers among
+  these accounts left out), and everyday money out (net, without reliable
+  series and salaries) of up to 6 complete periods scaled to the days left:
+  median expected, quartiles as the range. `per_day` (checking accounts
+  only) is the most that can be spent per day, today included, without the
+  balance plus the payments due by then dropping below zero on any day
+  (money coming in later isn't spendable before it arrives), never
+  negative. Fewer than two complete periods: payments due
+  only; an overdue salary: no projection. Daily balances so far are traced
+  back from now, like `balance_history`.
+- **Uncategorised groups** (`reports/uncategorised.rs`): transactions without
+  a category, collected while building and grouped by the key `suggest_rule`
+  uses (creditor id + mandate, IBAN, normalised name), so one rule per group
+  categorises it; `uncategorised_groups(scope, limit)` orders them by count.
+
+### Reports in the GNOME app
+
+- **Analysis service** (`kontofux-gnome/src/analysis.rs`, owned by the
+  application): unlocking and every change whose `Change::views()` include
+  `reports` (`Ledger`, `Categorisation`, `ReportSettings`) ask for a rebuild.
+  The first request starts a 150 ms timer, later ones join it; at most one
+  `Analysis::build` runs, in `gio::spawn_blocking` on an `Arc` clone of the
+  database (one extra copy at most if the database changes meanwhile, as with
+  saves), and requests during it start one follow-up. Builds are keyed by the
+  saver's generation and a session epoch: a result is published only for the
+  open session and if nothing newer was published (`AnalysisState`, a GTK-free
+  state machine with unit tests). Locking drops the analysis and ignores a
+  build still running. A published `Arc<Analysis>` refreshes every window
+  (`KontofuxWindow::analysis_changed`); the analysis is rebuilt when the
+  Reports tab shows after midnight.
+- **Transactions tab**: rows show the effective category: the user's choice
+  from the database (so it shows at once), else the analysis's assignment
+  (dimmed, with why in a tooltip and in the details). A transfer between the
+  user's accounts shows a transfer icon (`transfer-symbolic`, drawn for
+  Kontofux) and its other account instead (`TransferLabel`, names from
+  `RowNames`); its menu ("Transfer Between My Accounts", a stateful
+  action), details and the selection's batch edits set the mark
+  (`KontofuxWindow::set_transfer_marks`, with undo, or **Always…** to add a
+  shared IBAN as an account outside Kontofux). "Change Category…"
+  opens a searchable picker (`category_picker.rs`, a `GtkListView`); a choice
+  that differs from the rules' offers **Always…**, a rule prefilled from
+  `suggest_rule` (`rule_dialog.rs`, preview from `matching_count` on a
+  worker). A Reports figure's transactions show here alone
+  (`RowFilter::selection`, ids from `Analysis::drill_down`, resolved again for
+  every new analysis and sidebar scope) under a banner with **Show All**.
+- **Reports tab** (`reports_view.rs`, template `reports-view.ui`, an
+  `AdwBreakpointBin`; window glue in `reports.rs`): the selected period's
+  report, budgets and (current period) forecast are queried on a worker (a
+  counter drops superseded answers) and rendered only while the tab shows;
+  the income trend, the category trends and the recurring payments don't
+  depend on the period and are kept per analysis and scope (`QueryCache`, at
+  most 8 category trends). Rows offer their actions in menus
+  (`win.edit-budget`, `win.remove-budget`, `win.categorise`,
+  `reports.show-trend`, and per recurring payment "Change…", "Not Recurring"
+  or "Remove Mark", "Has Ended", "Still Active", which the window records
+  with undo); the menu's period section ("Periods of …") is built for the
+  sidebar's scope (`reports::period_menu`); "Mark as Recurring…"
+  (`recurring_dialog.rs`) comes from a transaction's menu, its details or the
+  selection bar; budgets are
+  edited in `budget_dialog.rs`, uncategorised groups get rules in
+  `categorise_dialog.rs` (refreshed from every new analysis). A drill-down
+  targets a period's selection or a recurring payment's transactions
+  (`DrillTarget`). Words and numbers are pure functions in `report_text.rs`,
+  the charts' geometry in `report_charts.rs` and `forecast_chart.rs`,
+  colours in `chart_style.rs`; spending is drawn in the colour of negative
+  amounts. Warnings: core decides them where it computes the figures
+  (`BudgetPace::{Near, AbovePace, Over}` with `BUDGET_NEAR_PERMILLE`,
+  `Forecast::shortfall`, `AlertLevel`) and `reports::needs_attention` picks at
+  most three for "Needs Attention"; the view shows them as badges
+  (`style::badge`, texts in `report_text`) and budget bars
+  (`chart_style::budget_bar`), and rows lead to their targets. Colours that
+  carry meaning come from one place, `palette.rs` (GTK-free, contrast and
+  colour-blindness tests): the standard palette is libadwaita's; the
+  red-green-safe one (`Settings::color_palette`) is loaded by `style.rs` as a
+  CSS provider replacing libadwaita's error, destructive, warning and success
+  colours (rebuilt on dark and high-contrast changes), `ChartStyle` draws
+  with the same colours, and drawn widgets registered with
+  `style::redraw_on_palette_change` redraw when it changes. Categories and rules are managed in `categories_dialog.rs` (the
+  categories page changes only the rows that changed; menu popovers are
+  created on first use, see `context_menu.rs`), the salary choice in
+  `salary_dialog.rs`, accounts outside Kontofux and the transfer
+  suggestions in `transfers_dialog.rs` (Reports menu "Transfers Between Your
+  Accounts…", and a hint on the tab while there are suggestions; refreshed
+  from every new analysis). Nothing of this is stored outside the
+  encrypted database.
+
+### Backend neutrality
+
+The model knows *protocols*, not *implementations*:
+
+- `ConnectionKind` names the protocol and carries its settings. Today there
+  is one variant, `FinTsPinTan(FinTsPinTan { bank_code, bic, server_url,
+  user_id, customer_id, tan_method: Option<FinTsTanMethod { function, name }>,
+  tan_medium })` — FinTS concepts that every
+  FinTS implementation shares. Other kinds (EBICS, OFX, a PSD2 API, …) are
+  new variants appended at the end.
+- `BackendId` names the implementation that set up and serves a connection
+  (validated: 1–32 ASCII lowercase letters, digits, `-`, `_`, starting with a
+  letter; persisted, so a backend's id never changes).
+- `backend_ref: Option<String>` (connection, account link, payment order) is
+  an opaque reference owned by that backend — e.g. its user, account or job
+  id. Nothing outside the backend's adapter parses or constructs it.
+- `BackendState { backend, login, format, data, captured_at }` is the
+  backend's opaque persistent state of one login (`login` = the login's
+  `backend_ref`; for FinTS e.g. bank parameter data, system id, account
+  lists, the order record), versioned by the backend itself through
+  `format`.
+
+### Transaction provenance and duplicate detection
+
+`TransactionProvenance { source, bank_ref, external_id, fingerprint,
+origin_account_id }`:
+
+- `source`: `Manual`, `FileImport(Camt | Mt940)`, `BankSync { connection_id }`.
+- `bank_ref`: the source's own stable reference, the **primary** dedup key.
+  CAMT: `AcctSvcrRef`, falling back to `NtryRef` unless that is a short
+  number (an entry number within the statement); entries split out of a batch
+  get `#<index>` appended. These strings are stored, so their format must stay
+  stable.
+- `external_id`: another source-assigned id that is not the booking reference
+  (e.g. a FinTS institute-assigned id), for bank sync.
+- `fingerprint`: `TransactionFingerprint { key, occurrence }`, the dedup key
+  when `bank_ref` is missing. Set for every imported/synced transaction.
+- `origin_account_id`: the account whose statement or sync brought the
+  transaction in. It stays when the user moves the transaction to another
+  account, so that account's next data still recognises it (and the moved
+  transaction doesn't count as the new account's own booking). Cleared
+  when the origin account is deleted (account ids are reused).
+
+Fingerprint scheme **fp1** (`fingerprint.rs`, frozen): BLAKE2s-256 over a
+domain-separated, length-prefixed encoding of booking date, amount (minor
+units), currency, counterparty and purpose (whitespace-normalised, case kept),
+truncated to 128 bits. A cryptographic hash prevents crafted remittance text
+from colliding with another booking. `occurrence` numbers identical bookings
+within one statement/sync batch (two 4.20 € coffees on the same day are 0 and
+1), so overlapping re-imports match occurrence by occurrence: identical
+bookings are neither merged nor duplicated. Never change fp1; add a new
+`FingerprintScheme` variant instead.
+
+Bank sync and file import share one merge path (`kontofux-core/src/sync.rs`);
+see §9 "Sync and duplicate detection" for the rules. User edits keep
+provenance (the GTK edit flow applies the dialog draft on top of the stored
+transaction), so a re-sync still recognises an edited transaction.
+
+## 3. Money
+
+`Money { minor: i64, currency: Currency }` (`money.rs`) — an integer count of
+the currency's minor unit. No floating point anywhere in stored data or
+arithmetic.
+
+- `Currency`: exactly three ASCII uppercase letters. Non-ISO codes are accepted
+  and use exponent 2.
+- **ISO 4217 exponent table** (`EXPONENT_EXCEPTIONS`): codes whose exponent is
+  not 2 (JPY 0, KWD 3, CLF 4, …). It is part of the on-disk format: changing an
+  entry or adding a non-2 code rescales stored amounts (after the first release
+  this needs a migration, §6).
+- Arithmetic is checked: `checked_add/sub/neg/abs` fail on currency mismatch or
+  `i64` overflow. Aggregates (`total_balances`, `financial_summary`,
+  `balance_history`) accumulate in `i128` per currency and range-check once;
+  they return `Result<_, MoneyError>`. Currencies are never mixed.
+- Balance maintenance: only amounts in the account's currency move its balance
+  (a foreign-currency transaction can't be converted without a rate and is
+  recorded without touching the balance). Mutations stage all balance changes
+  first and apply nothing if any would overflow.
+- Parsing: `Money::parse_decimal` (machine format, `.` only, e.g. CAMT; no
+  exponent notation, no digit grouping, surplus zeros accepted) and
+  `NumberFormat::parse_amount` (user input, in the configured number format).
+  Extra precision is **rejected**, never rounded (`1.005` EUR is an error).
+  User input takes the configured decimal separator, the other of `,`/`.` (or
+  a space/apostrophe) as correctly placed thousands grouping even when the
+  display grouping is off, and the other convention only where the configured
+  one can't read the text (`1,234.56` or `12.5` with a decimal comma). A lone
+  separator before exactly three digits follows the configured convention
+  (`1.000` is one thousand with a decimal comma); surplus zeros are accepted
+  only if no other reading gives a different amount, so `1.000` with a
+  decimal period is refused for EUR instead of guessed, and never after the
+  other convention's lone decimal separator (`1.0000` with a decimal comma
+  may be a mistyped `10.000`).
+- Display: `NumberFormat::format_amount` (exact, exponent-many decimals; via
+  `Settings::number_format`/`format_money`), also used to re-render amount
+  fields once the user is done with them (`kontofux-gnome`'s `amount_entry`).
+  The format never touches stored data. `Money::to_major_f64` exists only for
+  inherently approximate presentation (chart geometry).
+- External amounts (amounts reported by a banking backend) must be converted
+  exactly to minor units, never via `f64`; non-representable values are
+  rejected/flagged.
+
+## 4. Database file format
+
+One file, `database.kfxdb`, in the app-data directory (`paths.rs`:
+`$XDG_DATA_HOME/kontofux`, `kontofux_dev` with `--dev`). Written atomically
+(§7). Layout of envelope version 1 (`crypto.rs`, all integers little-endian):
+
+```
+offset len
+0      4   magic "KFX1"
+4      1   envelope version = 1
+5      1   KDF algorithm (1 = Argon2id v0x13)
+6      12  Argon2 m_cost KiB, t_cost, p_cost (u32 each)
+18     16  salt
+34     24  key-wrap nonce
+58     48  wrapped data key = XChaCha20-Poly1305(KEK, data key, AAD = bytes 0..34)
+106    16  header check = first 16 bytes of BLAKE2s-256(bytes 0..106)
+122    4   schema version of the payload
+126    24  payload nonce
+150    ..  XChaCha20-Poly1305(data key, postcard(Database), AAD = bytes 0..150)
+```
+
+The header check is unkeyed: it protects against nothing deliberate (the AEAD
+tags do), but damage to the key block is reported as
+`Corrupted(Header)` instead of a wrong password, and damaged KDF parameters
+are never used.
+
+Files next to `database.kfxdb` (`storage.rs`):
+
+- `database.kfxdb.lock`: `flock`ed (exclusive, non-blocking) while a session
+  has the database open (`DatabaseFile`); a second Kontofux process gets
+  `DatabaseError::Locked` before any key derivation. Never deleted.
+- `database.kfxdb.bak`: the previous generation. The first save of a session
+  copies the version the session started from there. When a save changes the
+  key block (password change, KDF upgrade) or the remembered PINs, the backup
+  is deleted *before* the new file is published and replaced by a copy of it
+  afterwards, so it never keeps an old password or a forgotten PIN alive; a
+  crash in between leaves no backup, never a stale one. To use it, rename it
+  to `database.kfxdb` while Kontofux is closed.
+- Leftover `.database.kfxdb.tmp-*` and `.database.kfxdb.bak.tmp-*` files of
+  interrupted saves (complete old copies) are deleted after the next
+  successful unlock, under the lock.
+- A save refuses (`ChangedOnDisk`) to overwrite a file whose payload nonce
+  differs from the one this session read or last wrote (restored or synced
+  from outside while the app runs).
+
+The schema version sits in the authenticated header, *outside* the postcard
+encoding, so a reader knows which types to decode before decoding. Envelope
+versions above 1 and schema versions above the current one are refused with
+`DatabaseError::UnsupportedVersion` before any key derivation.
+
+## 5. Encryption and keys
+
+- **Data key**: 32 random bytes generated when a database is created and on
+  every password change. Encrypts only the payload.
+- **KEK**: Argon2id(password, salt) with the header's parameters; only wraps the
+  data key. Recommended parameters for new files: m = 64 MiB, t = 3, p = 4.
+  A file with weaker parameters is re-wrapped (same data key, same password,
+  one more Argon2 run) right after a successful unlock and saved; a password
+  change never lowers them either. Argon2's working memory is ours and wiped.
+- **Bounds**: parameters read from a file must satisfy m ≤ 1 GiB, t ≤ 10,
+  p ≤ 16 (and Argon2's minimums); otherwise the file is reported as damaged
+  *before* any derivation, so a crafted file can't exhaust memory/CPU.
+- **Unlock** runs Argon2 once (worker thread) and yields `DatabaseKey` — data
+  key in wiped-on-drop heap memory (boxed, so moving the key moves a pointer;
+  the AEAD crate's `zeroize` feature wipes the cipher's own key copy) plus the
+  unchanged wrapped-key header block. The
+  session keeps only `Arc<DatabaseKey>`; the password is dropped (zeroized) in
+  the worker right after unlocking, and the GTK entries are cleared as soon as
+  their text is read.
+- **Save** never runs Argon2: it re-encrypts the payload with the cached data
+  key and a **fresh random 24-byte nonce** (safe with XChaCha20 for any
+  realistic number of saves), reusing the key block unchanged.
+- **Errors are typed** (`DatabaseError`): a failed key unwrap is
+  `WrongPassword`; a payload failing authentication after a successful unwrap
+  is `Corrupted(Payload)`; bad encodings are `Corrupted(Encoding)`; newer
+  envelope/schema versions are `UnsupportedVersion` (checked before the KDF);
+  a damaged key block is `Corrupted(Header)`; another process holding the
+  lock is `Locked`; failures of our own key derivation or encryption are
+  `KeyDerivation` / `Encryption`; I/O errors carry the action. The login page
+  shows a specific message per case.
+- **Password change** (main menu → Change Password…,
+  `kontofux_core::change_password`) proves the current password by unwrapping
+  the key block, then generates a **new data key** and wraps it under the new
+  password (fresh salt and nonce, KDF parameters at least the recommended
+  ones). Someone with the old password and an old copy of the file therefore
+  opens nothing written afterwards. Nothing is written by that call: the app
+  puts the new key into the session and saves; the save replaces the file
+  atomically (before it the file opens only with the old password, after it
+  only with the new one) and replaces the backup. If saving fails the dialog
+  says the old password still applies. Attachment blobs need no
+  re-encryption: each has its own key, kept in the database.
+
+### Attachment blobs
+
+Documents (e-statements) are not inside the database file: every save
+rewrites the whole database, and years of PDFs would make each save slow
+and large. Each document is a file `<app data dir>/attachments/<blob id
+hex>.kfxblob` (`attachments.rs`, `BlobStore`):
+
+```
+"KFXB" | version 1 | 24-byte random nonce | XChaCha20-Poly1305(blob key, plaintext)
+AAD = "KFXB" | version | nonce | 16-byte blob id
+```
+
+- Each blob has its own random 32-byte key (`BlobKey`), stored only in its
+  `Attachment` record inside the encrypted database: a blob opens exactly as
+  long as the database refers to it, whatever the database's password. The
+  separate magic means a database ciphertext can never be passed off as a
+  blob or vice versa; the id in the AAD means a blob renamed to another id
+  doesn't open.
+- Random 128-bit ids, written atomically with no-clobber publish
+  (`fs_atomic::write_new_atomically`), 0600 in a 0700 directory; at most
+  64 MiB (`MAX_ATTACHMENT_LEN`).
+- Integrity: AEAD tag, then plaintext size and BLAKE2s-256 hash compared
+  with the `Attachment` (`BlobStore::read`).
+- Ordering: the blob is written (worker thread) *before* its `Attachment` is
+  added and the database saved; a crash in between leaves an unreferenced
+  blob. `BlobStore::collect_garbage(referenced, now)` runs on a worker thread
+  after unlocking and deletes unreferenced blobs older than 7 days and
+  leftover temp files older than a day (regular files named like blobs only,
+  never through a symlink); younger ones may belong to a statement being
+  stored right now, or to a database file older than its blobs (restored on
+  its own, or synced late). Missing blobs are logged. Removing an account or
+  a transaction removes its attachments; their blobs go a week later.
+- Viewing: the blob is decrypted on a worker thread into a 0600 file with a
+  random name in `$XDG_RUNTIME_DIR/kontofux[_dev]/documents` (0700,
+  memory-backed, outside the bank helper's directory) and opened with
+  `gtk::FileLauncher` (OpenURI portal); those copies are removed when the app
+  quits and at the next start (not right after launching: the viewer opens
+  the file asynchronously and may reload it), and only from a real private
+  directory, never through a symlink. "Save As…" writes a plain copy where the user chooses.
+
+## 6. Schema versioning and migration policy
+
+`schema/mod.rs` owns `CURRENT_VERSION` (1) and the encoding; `crypto.rs` owns
+the envelope version (1).
+
+postcard is positional: **adding, removing, reordering or retyping any field of
+any type in `model.rs`/`Database`, or reordering enum variants, changes the
+format.** The format guard `current_format_fixture_decodes_to_the_sample`
+(`storage.rs`) opens the committed `tests/fixtures/db-v1-sample.kfxdb` and
+compares it with `schema::tests::sample_database()`, which covers every
+persisted type and variant; `decode` also rejects trailing bytes and unknown
+versions. So a format change can't slip through unnoticed.
+
+**Status: unreleased.** No database written by a released build exists, so
+there is no migration code and no legacy reader. Until the first release the
+format changes in place: keep both versions at 1, extend `sample_database()`
+for new types/variants and regenerate the guard fixture
+(`tests/fixtures/README.md`).
+
+**From the first release on**, every format change follows this procedure:
+
+1. Never edit or regenerate a released version's fixture.
+2. Copy the current types into a frozen module `schema/vN.rs` (self-contained,
+   `Deserialize` only, never edited again).
+3. Change `model.rs`, bump `CURRENT_VERSION` (or the envelope version for a
+   layout change), write `vN::migrate` (pure, explicit field by field) and
+   dispatch on the header's version in `schema::decode`.
+4. Test the migration against the committed fixtures of every older version,
+   plus unit tests for edge cases; add the new version's sample fixture.
+5. At runtime, keep a byte-identical backup of the original file before the
+   migrated database is first saved, and never drop data silently: values
+   that can't be represented are reported to the user.
+6. Update this document and `tests/fixtures/README.md`.
+
+## 7. Saving model
+
+- All persistence goes through the application-owned `Saver`
+  (`kontofux-gnome/src/saver.rs`). Every change goes through
+  `KontofuxApplication::mutate` (`try_mutate` for changes that may be
+  refused, `mutate_with_undo` for ones an "Undo" toast can revert): it applies
+  the change, tells the saver and refreshes in every window only the views the
+  change touched (`change.rs`: `Change` → sidebar, overview, transaction list).
+  Nothing else writes the session database, so no change can miss its save or
+  its refresh.
+- The session holds the database in an `Arc`; a change only counts a
+  generation up, and a save reads the current version (an `Arc` clone) when it
+  starts. A mutation copies the database (`Arc::make_mut`) only while a save
+  still reads the previous version: at most one copy per save on the UI
+  thread, none per change.
+- At most one save runs at a time (`gio::spawn_blocking`); changes arriving
+  meanwhile are coalesced — one follow-up save writes the newest version. The
+  scheduling rules (`SaverState`: generations, waiters for `flush`, failures)
+  are GTK-free and unit-tested.
+- While a save is running or pending the application is held
+  (`gio::Application::hold`), so the process can't exit with data in flight.
+- Failures reveal an `AdwBanner` naming the cause (disk full, no permission,
+  read-only, file replaced outside Kontofux) with "Try Again" until a later
+  save succeeds; failed saves are retried with growing delays (5 s doubling to
+  5 min), except when the file was replaced outside Kontofux.
+- Closing a window (or `app.quit`, which closes all windows instead of stopping
+  the main loop) waits for a running save; if the newest changes failed to save,
+  an alert offers Try Again / Close Without Saving / Cancel. The decisions are
+  pure functions in `lifecycle.rs` with table tests.
+- Locking (`KontofuxApplication::request_lock`; the Lock action, inactivity,
+  screen lock, suspend — `auto_lock.rs`) waits for bank activity (a running
+  operation or an `UnlockHold` of a sync, payment or statement fetch) and the
+  running save; changes that could not be saved are saved once more first,
+  and if that fails too the lock is refused (an automatic one with a toast
+  that stays until dismissed). It closes
+  dialogs, clears every view, drops the session (key and decrypted data) and
+  removes opened document copies.
+- The plain settings file is written the same way off the main thread
+  (`SettingsSaver`: one write at a time, newest settings next, app held
+  meanwhile; a failure is logged and shown as a toast, and the settings apply
+  for this run). `KontofuxApplication::update_settings` changes the cached
+  settings and submits them; Preferences and the flicker code size/speed use
+  it.
+- Files are written atomically (`fs_atomic.rs`): uniquely named temp file
+  (pid + 64 random bits) in the same directory, fsync, rename (no-clobber
+  creation: `renameat2(RENAME_NOREPLACE)`, else a hard link), directory fsync
+  (a failure is reported); 0600 files. A directory the write creates is 0700
+  from the start; an existing one is left as it is. Paths without a directory
+  part are refused.
+- An unreadable settings file is moved to `settings.xml.broken` before
+  defaults are used; if it can't be read at all (I/O error), changed settings
+  are not written in that run. Missing or unknown values fall back to their
+  defaults one by one.
+
+## 8. UI conventions (summary)
+
+GTK4 + libadwaita widgets and HIG; long work (KDF, file parsing, saves) off the
+main thread; all text (user, bank and helper data, file names,
+translations) shown as plain text, never as Pango markup: libadwaita's rows,
+toasts and banners are created only through `plain_text.rs`, which builds
+them with `use-markup` off and sets a row's texts only afterwards (given to
+the builder, a subtitle would still be parsed as markup while the row is
+constructed), and the texts libadwaita always parses as markup (preferences
+group titles and descriptions, preferences and status page descriptions) go
+through its escaping setters. Tests in that module scan the crate's sources
+and `.ui` files (rows and banners there have `use-markup` False) so new code
+can't bypass it, and check the static `.ui` texts and their translations:
+always-markup ones must parse, row texts must read the same as markup;
+all user-facing strings via gettext, listed in `po/POTFILES.in` (a test checks
+that every file with translatable strings is listed and that no translatable
+literal uses a `\`-continued line, which xgettext would mangle), German in
+`po/de.po`; amounts formatted via `Settings::format_money`. Negative amounts
+and spending figures are red everywhere (`style::mark_negative`, the theme's
+error colour; in charts `ChartStyle::negative`), never colour alone: the minus
+sign or the figure's name says it too. The app's few own style classes are in
+`style.rs` (theme colour variables only).
+
+The Transactions tab keeps a selection for batch edits by transaction id
+(`transaction_rows::RowSelection`, GTK-free and tested), not by list position,
+so it survives every incremental refresh; rows bind by an O(1) lookup, and
+filtering, collapsing or deleting prunes it in one pass (a batch edit never
+reaches a hidden row). Each batch edit is one `mutate_with_undo` with a
+one-pass `Database` method (`set_transactions_reviewed`,
+`set_transactions_category`, `remove_transactions`). Its entry points are the
+selection bar's actions, the menu of a transaction that is one of several
+selected (`RowSelection::menu_acts_on_selection`: its menu button swaps in
+`selection_menu`, the bar's `transactions.*` actions under a "3 Selected
+Transactions" heading, each time it opens) and the keys
+(`transactions::key_command`): a focused row handles them first, the tab's
+root the rest, so they work with the focus anywhere on the tab except in a
+text field or a popover (`focus_keeps_keys`); a selecting click moves the
+focus to its row, as clicks on list items do.
+
+The balance chart (`chart.rs`, `overview.rs`) sets its scroll position for a
+new series before the layout (`chart::scroll_to_end_of`): a value changed
+from the scrolled window's own `notify::upper` during allocation is too late
+to move the plot in that layout, so later notifications scroll on idle.
+
+The UI language is applied once, at startup (`i18n::init` in `main`, before
+any thread exists): gettext selects the catalog through the `LANGUAGE`
+environment variable, and changing the environment of a running,
+multi-threaded process is undefined behaviour. A language chosen in
+Preferences is saved and takes effect after a restart; the Preferences
+window says so.
+
+## 9. Online banking
+
+Online banking runs on Kontofux's own FinTS library, kontofux-fints
+(`../kontofux-fints`), behind a backend-neutral layer so that the library
+could be replaced again (§10). Only the adapter `kontofux-banking-fints`
+knows the library; it uses the library's stable application API alone
+(tier 1 of its `docs/API.md`: `kontofux-fints-banking`, `-http`,
+`-formats`; `kontofux-fints-testkit` as dev-dependency), and a text test
+(`tests/tier.rs`) refuses any path into the library's core crate.
+
+### Components
+
+```
+kontofux-gnome ──protocol──► kontofux-bank-helper (one process per operation, sandboxed)
+   │      │                       │ composition root: FintsBackend + HttpsConnector
+   │      ▼                       ▼
+   │  kontofux-banking-app    kontofux-banking-fints ──► kontofux-fints-banking (facade, blocking)
+   │   (plan/apply on DB)     (the only crate naming      kontofux-fints-http   (rustls, platform verifier)
+   │      │                    the library)               kontofux-fints-formats (camt/MT94x readers)
+   ▼      ▼                       │
+kontofux-banking ◄──implements────┘   (BankBackend, Operation, protocol, service, client)
+   │
+   ▼
+kontofux-model (BackendId, ConnectionKind, BackendState, AccountServices, TrackedOrder, …)
+```
+
+- **kontofux-banking** (neutral): the `BankBackend` trait (capabilities,
+  setup, account data, statements, file import, `prepare_order`,
+  `submit_order`, standing order and scheduled transfer listings; anything
+  not implemented reports `Unsupported`); neutral DTOs (`types.rs`,
+  `orders/`, `held.rs`: exact `Money`, `Date`s, opaque `backend_ref`s);
+  Kontofux's prompt model (`prompt.rs`); the `Operation` a backend works
+  through (prompts, events, state, checkpoints, cancellation); the protocol
+  (`protocol.rs`, `framing.rs`, `validate.rs`), the service loop
+  (`service.rs`) and the client session (`client.rs`); flicker codes
+  (`hhd`), TAN image decoding for the helper (`image`, feature `decode`),
+  log forwarding.
+- **kontofux-banking-app** (app side, on the database): sync planning and
+  results (`sync`), payments and orders on held orders (`payments`), the
+  backend's tracked orders (`orders`), statements (`statements`), imported
+  files (`import`), login states (`login_states`), account services
+  (`services`), remembered PINs (`remembered_pin`), what a finished
+  request changes (`finished`). Pure where possible, tested without a
+  helper.
+- **kontofux-banking-fints** (adapter): the login's record as its
+  `BackendState` (`store.rs`), access and transport (`access.rs`),
+  references (`identity.rs`, `held_ref.rs`), the PIN (`credentials.rs`),
+  challenges ↔ prompts (`challenge/`), one operation on a login
+  (`login.rs`), setup and bank directory (`setup.rs`, `directory.rs`),
+  reading (`read.rs`), the mapping of statements for sync and files
+  (`mapping/`), e-statements (`documents.rs`), file import (`import.rs`),
+  held orders (`listed.rs`), orders (`orders/`), the order record
+  (`tracked.rs`), what the bank offers per account (`services.rs`), errors
+  (`errors.rs`), dev mode's demo bank (`demo.rs`).
+- **kontofux-bank-helper**: the helper executable, the composition root.
+- **kontofux-gnome**: process management and the client loop
+  (`bank_service.rs`), prompt dialogs (`bank_prompts.rs`: PIN with
+  `AdwAlertDialog` + `GtkPasswordEntry`, worded by Kontofux and naming the
+  connection from the app's data, the backend's text below; TAN dialogs per
+  challenge kind with the flicker renderer (`flicker.rs`) and the TAN image
+  view (`tan_image.rs`); the approval dialog; the payee check), the
+  progress dialog with Cancel (`bank_progress.rs`, which words the
+  backend's typed reports), the bank's messages after an operation,
+  backend info in Preferences → Online Banking.
+
+### Bank helper process
+
+The banking backend runs in a separate executable, `kontofux-bank-helper`,
+installed to `<prefix>/libexec` (Flatpak: `/app/libexec`); the app gets its
+path at compile time from Meson (`KONTOFUX_BANK_HELPER`,
+`config::BANK_HELPER`). Rationale: the GUI process holds the decrypted
+database, the data key and remembered PINs, while the helper parses
+untrusted bank data and files (FinTS, camt/MT94x, images) and runs TLS,
+whose crypto (aws-lc) is C — a bug there must not reach the database; a
+panic, hang or memory blow-up costs one operation, not the app; the
+library's transport is blocking, so a stuck operation can still be killed;
+and the app never links rustls, aws-lc or the library. The price is the
+protocol and that a challenge can't outlive its operation (see
+"Challenges").
+
+- **One helper per operation.** `bank_service::run` starts the helper with
+  `gio::Subprocess` (stdin/stdout/stderr pipes) for each request and ends it
+  afterwards, so no library state survives between operations and a hung
+  helper only affects its own operation. Arguments (strict):
+  `--protocol <version>`, then `--offline` for a request that never talks
+  to the bank (`Request::contacts_bank`: capabilities, setup steps without
+  bank contact, prepare, import, lookup) or `--connect-port <port>` (the
+  bank server's port), and in dev mode `--demo-bank <CA file>`. The helper
+  derives no paths and writes no files: the backend's state travels in the
+  protocol and lives in the database.
+- **Descriptors.** Before anything else the helper moves its stdin, stdout
+  and stderr to new close-on-exec descriptors (protocol in, protocol out,
+  log) and points 0, 1 and 2 at `/dev/null`, so nothing the library prints
+  can corrupt the protocol stream. The helper refuses to run on a terminal.
+- **Helper threads.** The main thread owns the backend and runs one
+  operation at a time. A reader thread decodes and validates frames; on
+  `Cancel` (or a lost client) it marks the operation cancelled and calls the
+  hook the backend registered (`Operation::on_cancel`: the adapter cancels
+  the library's cancel token, which interrupts a blocking call), answers a
+  request arriving during an operation with `Busy`, and forwards answers to
+  the waiting prompt.
+- **App side.** Everything runs on the GTK main loop
+  (`glib::spawn_future_local`, async reads on the pipes, a serialising frame
+  writer); no blocking calls. The app is held while the helper runs.
+  Prompts open `AdwAlertDialog`s; a prompt that expires or outlives its
+  operation is closed. Progress appears in a dialog after a short delay (not
+  for quick queries). Cancel sends `Cancel`; if the helper hasn't finished
+  10 s later it is killed. Closing a window during an operation asks first
+  ("Cancel the Bank Operation?"), except for quick queries (capabilities),
+  which are just stopped.
+- **Sandbox.** The app starts the helper with an allow-listed environment
+  (no `HOME`, `XDG_RUNTIME_DIR` or `P11_KIT_SERVER_ADDRESS`) and `/` as
+  working directory. Before reading its first request the helper closes
+  inherited descriptors, starts its own session, becomes non-dumpable with
+  no new privileges, no core dumps and resource limits, exits when a
+  trust-store override (`SSL_CERT_FILE`, `SSL_CERT_DIR`) is set, restricts
+  the file system with Landlock (readable only an allow list: system
+  libraries, resolver configuration, trust stores, `/dev/urandom`; writable
+  nothing but `/dev/null`; TCP only to the bank server's port and 53, in
+  dev mode only the demo bank's port, offline to none; signals and abstract
+  sockets scoped) and installs a seccomp filter refusing e.g. `execve`,
+  `fork`, `ptrace`, `io_uring`, every `socket()` offline, Unix sockets
+  (where name resolution doesn't need them) and path-based
+  `chmod`/`truncate`. It reports what applied in `Ready`
+  (`kontofux_banking::sandbox::SandboxReport`); the app refuses to run an
+  operation in a helper with neither Landlock nor seccomp, tells the user
+  once per run when protection is reduced, and shows the details in About →
+  Troubleshooting. `KONTOFUX_BANK_HELPER_SANDBOX=off` turns Landlock and
+  seccomp off for troubleshooting. Details and reasoning:
+  `docs/threat-model.md` §6.
+- **TLS.** The adapter's `HttpsConnector` over the library's
+  `HttpsTransport` (`kontofux-fints-http`, rustls) with the platform
+  verifier and the system's trusted certificates (dev mode: only the demo
+  bank's), user agent `Kontofux/<version>`, the library's timeouts, no
+  proxy, no redirects; never "accept anyway".
+- **Logging.** The helper logs one line per record to its log channel
+  (`log_forward::encode_record`, filtered with the same `LogFilter` and
+  `KONTOFUX_LOG` as the app); the app parses the lines and logs them under
+  their original targets, so its own filter applies again. Other output on
+  that channel (e.g. a dynamic loader error) is logged as a sanitised
+  warning. The bank dialogue appears only as the library's redacted trace
+  (§11).
+
+### Protocol
+
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (22). App and helper
+come from the same build; any change to a message type bumps the version.
+There are no compatibility paths: the app is unreleased, a fresh database
+is assumed (§6).
+
+- **Framing**: `u32` little-endian length + payload; length 0 or above
+  64 MiB is refused before allocating. Only messages whose size is a byte
+  string (`Request`, `State`, `Statement`) may exceed 8 MiB; a larger frame
+  of anything else is refused before decoding (it would decode into many
+  times its size). Payloads are postcard (which takes strings and byte
+  strings from the payload itself and never preallocates for a claimed
+  length the payload can't back, so decoding allocates in proportion to the
+  bytes received), must be consumed exactly, and are validated (`Validate`:
+  string lengths, list sizes, dates, currencies, image sizes, prompt
+  limits, shown text plain (`display`), …) on receipt *and* before sending.
+  Both sides treat the peer as untrusted. Buffers holding frames are
+  zeroizing (answers carry PINs/TANs).
+- **Handshake**: the client's first frame is `KFXBANK\0` + version; the
+  service replies with its version and accepted/refused (fixed layout,
+  independent of postcard, so mismatched builds still understand the
+  refusal), then sends `Ready { backend }`. No handshake within 30 s → the
+  service exits.
+- **Session**: `ClientMessage::{Request, Answer, Cancel, Shutdown,
+  CheckpointDone}`, `ServiceMessage::{Ready, Event, Prompt, PromptClosed,
+  Statement, Response, State, Transactions, Checkpoint, LoginReport}`.
+  Request and prompt ids strictly increase; one request at a time. A
+  request carries the state of its own login only (`Request::state_login`:
+  none, an existing login, or a new one for `CreateLogin`) and, for an
+  existing login, the tracked orders the app has settled (`settled`, ≤ 256).
+  The transactions of an account data or import response travel ahead of
+  it as `Transactions { account, transactions }` batches (≤ 10 000 and about
+  4 MiB each), which `ClientSession` appends in order (≤ 200 000 per
+  response, ≤ 100 000 per account), so a first sync of a busy account never
+  has to fit one 8 MiB frame. A prompt waits up to 15 minutes, then
+  `PromptClosed` and the operation fails with `TimedOut`; the backend also
+  closes a prompt it no longer needs (an approval the bank has). An answer
+  that doesn't fit its prompt, an answer to a prompt never sent, decreasing
+  ids or undecodable frames end the session. `client::ClientSession` checks
+  the service's side the same way (messages for the running request only,
+  prompt ids increasing, every `State` held to the request's login by
+  `protocol::StateGuard`) and holds prompts to what an honest service does:
+  one open at a time, none during requests that never ask the user
+  (`Request::may_prompt`), a payee check only while an order is sent
+  (`Request::sends_order`), a PIN prompt or `PinChecked` naming only the
+  request's own login, checkpoints only for requests that may checkpoint
+  (`Request::may_checkpoint`: submitting an order, fetching statements),
+  and a `LoginReport` at most once, just before the response, only for an
+  existing login.
+- **Backend state and checkpoints**: see "Backend state per login".
+- **Client info**: every `Request` carries `ClientInfo` (FinTS product
+  registration id from Preferences, empty by default; the app version cut to
+  FinTS's 5 characters, `fints::product_version`). Without a registration
+  id the adapter fails before any contact with
+  `BankErrorKind::ProductNotRegistered` (the UI then offers Preferences,
+  action `app.fints-registration`); dev mode uses a fixed demo id when none
+  is set.
+- **Errors**: `BankError { kind, problem, detail, bank_message }`; the UI
+  shows a translated message per kind (`Cancelled`, `TimedOut`, `Network`,
+  `Security`, `BadCredentials`, `AccessBlocked`, `ProductNotRegistered`,
+  `TanMethodRequired`, `LoginDataChanged`, `Rejected`, `OrdersUnsettled`,
+  `Stale`, `NotSaved`, …) plus, if present, what the bank said
+  (`bank_message`: untrusted plain text, not logged). `problem`
+  (`RequestProblem`) says what to change in a request the backend refused
+  (a character not accepted at a position, a date outside the bank's
+  window, a part of a standing order the bank won't change, an unknown file
+  format). `detail` (English, no secrets, no bank data: the failure and the
+  bank's return codes, never its text, which can name accounts, payees or
+  amounts) goes to the log.
+
+### Backend state per login
+
+The library keeps one *record* per login: its state (bank and user
+parameters, system id, accounts), a pending challenge and the write-ahead
+intents of orders, replaced as a whole with compare-and-swap on a
+generation. Kontofux implements the library's `Store` over the protocol
+(`store.rs`): the record is the login's `BackendState` in the encrypted
+database (`format` 1, `data` = postcard `(generation, record)`, ≤ 32 MiB),
+loaded from the request and handed to the app with every write. The
+database is the only place for bank data at rest; the helper keeps nothing.
+
+- **State frames.** The service sends `State` whenever it changed — several
+  times per request, also when the operation fails or its response is
+  replaced by an error; each replaces the previous one. The app stores the
+  latest with the response (`Database::set_backend_state` + saver).
+- **Checkpoints.** The library says per write whether it must be durable
+  before it goes on (`Durability::Required`: the intent of an order before
+  it leaves, settling orders, discarding a challenge). During a request that
+  may checkpoint, such a write goes out as `State` + `Checkpoint { id }`;
+  the app stores everything received so far (state, statements), waits for
+  `Saver::flush` and answers `CheckpointDone { id, stored }`
+  (`Operation::checkpoint`; ids increasing, ≤ 256 per request, 60 s timeout
+  → not stored). If it wasn't stored, the write fails with `NotSaved` and
+  the library sends nothing; the operation hands the *old* record back, so
+  a response never carries a record whose write was refused. Reading
+  requests can't checkpoint: their required writes (settlements, discarded
+  challenges) go with the response, because the library reports them again
+  after a crash and reading requests never carry an order's intent — a
+  deliberate narrowing of the library's store contract. The status
+  requests of a decoupled approval need no checkpoint: the library writes
+  their intent best effort, because until it is stored the record holds
+  the approval (or the order's intent), and an approval given up becomes
+  an order in doubt (library ARCHITECTURE §11.1, row 9a). So an approval
+  may take as many status requests as the bank allows, and no checkpoint
+  ever comes while a prompt is open (the client and the operation refuse
+  one).
+- **Logins.** A login's `backend_ref` (`identity.rs`: prefix `f1.`,
+  base64url of the library's access id) must decode to the access the
+  connection's settings describe; an account's reference resolves to
+  exactly one account the bank lists (IBAN where both sides have one, else
+  the national number), else `NotFound` (fail closed). Removing a login is
+  deleting its state in the app (no bank contact): removing a connection
+  removes it (`Database::remove_bank_connection`), an assistant closed early
+  removes the state of the login it created, and states no connection
+  refers to are removed on unlock (`login_states::remove_unused`). The app
+  refuses to store a new login's state over a login a connection uses
+  (`InvalidState`).
+- **Leftovers.** A challenge left in the record (the helper ended during
+  it) is discarded before anything else when an operation opens the login
+  (`login.rs`): an order whose approval was pending becomes an order in
+  doubt (see "Tracked orders").
+- **Login report.** Every request on an existing login ends with
+  `LoginReport { accounts: [AccountServicesReport], tracked_orders }`: what
+  the bank offers each account and the record's open orders. The app keeps
+  the services with the account links (`AccountLink::services`,
+  `Database::set_link_services`, matched like linking) and reconciles the
+  orders.
+
+### Challenges
+
+The library returns challenges as values; the adapter's `challenge::Session`
+drives the library's step loop within the operation (a resumed challenge
+needs the PIN and the open dialog, so challenges never cross helper runs)
+and maps each challenge to one of Kontofux's prompts. A challenge kind the
+adapter doesn't know is cancelled. `Capabilities::tan_kinds` reports which
+kinds the backend presents (Preferences → Online Banking lists them).
+
+- **PIN** (`credentials.rs`): asked once per operation, lazily before the
+  first bank call, its prompt always naming the login. `PinChecked {
+  accepted: true }` follows the first answer to a signed message, `false` a
+  wrong PIN or a locked login (also one reported later in the operation, or
+  inside an order in doubt; not for new login data, 3072). A refused PIN is
+  erased and never sent again; the operation fails (`BadCredentials`) and
+  the user starts it again.
+- **`Prompt::Tan` with a `TanChallenge`** — the UI shows its own heading and
+  instructions per kind, the bank's text below (plain, selectable), the TAN
+  medium, a payee check result that needs no confirmation, and a TAN entry.
+  How a challenge is shown is decided from its data, never from the
+  method's name: a photoTAN container → `Image`; other HHD_UC (or HHD 1.3
+  `CHLGUC` data in the text) → `Flicker` with the parts for manual entry as
+  the alternative (HHD allows both and the parameters don't say which
+  generator the user has); no data → `ChipTanManual` for a chipTAN class
+  (`HHD`, `HHDOPT1`, `HHDUC` of the method's presentation), else `Text`.
+  - `Text` (smsTAN, pushTAN with TAN entry, anything unknown): the text is
+    the challenge.
+  - `ChipTanManual { code }`: start code and details are typed into the TAN
+    generator. With a code the UI lists them; without, the bank's text is
+    shown prominently.
+  - `Flicker { code }`: chipTAN optical. `code` is the encoded flicker
+    payload in hex (`LC LS [control bytes] start code (LDE DE)… Luhn XOR`),
+    built from the bank's raw HHD_UC. `kontofux_banking::hhd` parses it
+    strictly (HHD 1.3/1.4, BCD/ASCII data elements, both checksums) and
+    produces the flicker frames: sync `0FFF`, each byte low half-byte first,
+    each half-byte twice with the clock bar on then off. The UI
+    (`flicker.rs`) draws five bars and two alignment triangles in a
+    `GtkDrawingArea` driven by the frame clock; size and speed are
+    adjustable and stored in `settings.xml` (`FlickerSettings`); pause is
+    always available; with reduced animations the user has to start it.
+    The start code and details are always offered for manual entry next to
+    it.
+  - `Image(TanImage)`: photoTAN / QR, as raw RGBA pixels. The helper
+    decodes the bank's image in its sandbox (`kontofux_banking::image::
+    decode`, feature `decode`, pure Rust: `png`, `zune-jpeg`): the format is
+    sniffed from the data (PNG or JPEG only), the size read from the header
+    and limited (≤ 2048 px per side, ≤ 1 Mpx, ≤ 8 MiB) before the decoder
+    runs, which is held to that size; a decoder panic counts as
+    undecodable. The app runs no image decoder on bank data: it checks that
+    the pixels match the size, converts them for cairo and draws them on
+    white with nearest-neighbour scaling and zoom buttons.
+  - `Unsupported` (e.g. chipTAN USB, a malformed code, an undecodable
+    image): the bank's text and the TAN entry only.
+  Codes and images are validated in the protocol (`TanPrompt::validate`): a
+  malformed one never reaches the UI.
+- **`Prompt::Decoupled`** (pushTAN 2.0 and other app approvals): an *open*
+  prompt while the adapter checks with the bank by itself
+  (`Operation::await_approval` → `Approval::wait`). Checks never come
+  sooner than the bank's `wait` since the last one, only where the bank
+  allows automatic polling, and `polls_left == 0` cancels the challenge.
+  The dialog "Approve in Your Banking App" offers "Check Now" (ends the
+  prompt; if the check finds no approval yet, a new prompt opens with
+  `retry`) and "Cancel", no default response; for an order it says that
+  cancelling leaves the order in doubt. Checks are at least 1 s apart
+  (`challenge::MIN_WAIT`), whatever the bank's `wait` (none included), and
+  at most 2 min. A check the library couldn't send for want of its record
+  (`Error::Store`) cancels the approval (the order is then in doubt)
+  instead of asking again.
+- **`Prompt::PayeeVerification`** (Verification of Payee before an order):
+  the bank's result (match, close match with the account holder's name, no
+  match, not possible, no deviation reported) and its notice verbatim (a
+  structured notice turned into plain text in the adapter). A pending check
+  is polled, never shown. See "Payments".
+- **Bank messages.** `Event::BankMessage { subject, text }` for every
+  message the bank sends its user (HIKIM, untrusted plain text); the app
+  keeps them (deduplicated, at most 8) and shows them in one dialog after
+  the operation.
+- **Prompts** in general (`prompt.rs`): `Secret` (a login's PIN, nothing
+  else), `Tan`, `Decoupled`, `PayeeVerification`; no prompt carries a
+  heading of the backend's: Kontofux words every dialog, the backend's text
+  follows below. There is no free-text, question or choice prompt and no
+  other secret, so a helper taken over can't ask for the database password
+  in a dialog of Kontofux's (`docs/threat-model.md` §5). `Answer::Cancel` is
+  valid for every prompt and cancels the operation; `Answer::CheckNow` is
+  for approvals, `Answer::Approved` for the payee prompt only.
+- **Events**: `Log` carries the bank's own text only; what the backend
+  itself reports is typed and worded by the app (`bank_progress.rs`):
+  `LeftOut(LeftOut::{Accounts, OrdersBeyondLimit, UnreadableOrders,
+  OrdersCutShort})` and `AnswerNotDelivered`.
+- **Secrets**: `Secret` (zeroizing, redacted `Debug`, no `Clone`/`Display`).
+  The service keeps no secret; the helper persists nothing.
+
+### Remembered PINs
+
+Users may let Kontofux remember a connection's login PIN: opt-in per
+connection, off by default. The PIN lives only inside the encrypted
+database, so it is exactly as safe as the database password; TANs are never
+stored. Threats and accepted risk: `docs/threat-model.md`.
+
+- **Model (core, backend-neutral).** `BankConnection.pin: PinStorage`:
+  `Off` (ask every time), `Pending` (the user wants it remembered; the next
+  PIN the bank accepts is stored) or `Stored(LoginSecret)`.
+  `LoginSecret` is a `Zeroizing<String>` (≤ 1 KiB, no NUL), redacted in
+  `Debug`, never logged and never shown in the UI again. The only changes
+  are `PinChange::{Remember, Forget, Accepted(pin), StoredRejected}`
+  through `PinStorage::apply` / `Database::change_pin_storage`, which
+  enforce the rules: `Accepted` is ignored while remembering is off,
+  `StoredRejected` deletes the PIN and keeps remembering on, `Forget`
+  deletes it and turns remembering off. Removing a connection removes its
+  PIN; changing the database password keeps it (re-encrypted under the new
+  data key). A save that removes a PIN also replaces the backup file.
+- **Protocol.** `SecretPrompt::login` names the login a PIN prompt belongs
+  to (the connection's `backend_ref`); never for choosing a new PIN.
+  `Event::PinChecked { login, accepted }` reports the bank's verdict on the
+  PIN given last for a login.
+- **App logic (`kontofux_banking_app::remembered_pin::PinKeeper`, I/O-free).**
+  `bank_service::run` finds the keeper of the request's connection
+  (`PinKeeper::for_request`: same backend, `backend_ref` and login — bank
+  code, login name, customer id). For each prompt: a PIN prompt naming
+  exactly that login, not a repeated request, and the stored PIN not yet
+  given in this operation → answered with the stored PIN without a dialog
+  (the PIN crosses to the helper only inside that answer); other PIN
+  prompts of the login → asked with "Remember PIN" (checked when
+  remembering is on); everything else → asked as usual. A typed PIN with
+  "Remember PIN" is stored on `PinChecked { accepted: true }` or when the
+  operation succeeds; unchecking forgets the stored PIN. The stored PIN
+  counts as rejected on `PinChecked { accepted: false }`, on being asked
+  for again in the same operation, or when the operation fails with
+  `AccessBlocked` or (unless the bank had accepted it) `BadCredentials`: it
+  is deleted at once, never sent again, and the user is told (in the next
+  PIN dialog, else in an alert after the operation). An order answers with
+  a result even when the login was refused: `remembered_pin::login_outcome`
+  turns `NotSent(BadCredentials | AccessBlocked)` into the failed login
+  `PinKeeper::finish` needs. A stored PIN that doesn't fit the prompt's
+  limits is dropped instead of being sent. Changes go to the connection in
+  the database right away and are saved.
+- **Setup assistant.** The new login's PIN dialogs offer "Remember PIN"
+  too; the assistant keeps the resulting `PinStorage` in memory and gives it
+  to the connection when it is stored. A PIN is stored only after a
+  successful activation; a PIN accepted for a login the assistant replaced
+  is dropped.
+- **Bank Connections.** Each connection's details have a "Remember PIN"
+  switch: on → `Remember`, off → `Forget` (deletes a stored PIN).
+
+### Login setup (FinTS PIN/TAN)
+
+The app drives the setup as separate `SetupRequest`s, one helper run each,
+so every step's state is stored as soon as it exists:
+
+1. `LookupBank { country, bank_code }` (offline): name, BIC and server from
+   the backend's bank directory (`directory.rs`). The library's embedded
+   directory data is a synthetic sample and is never offered, so outside
+   dev mode the user enters the server address from the bank's website;
+   real directory data only needs `directory()` to load it.
+2. `CreateLogin { name, kind }` (offline): the settings must match
+   `kontofux_model::fints` (bank code 8 digits, `https://` server, trimmed
+   login ids) — checked by the UI while typing, by protocol validation and
+   again in the adapter; refused without a product registration outside dev
+   mode (`ProductNotRegistered`, before any contact). Returns the login with
+   its `backend_ref` and its first state.
+3. `ActivateLogin` (bank): synchronises the login (bank parameters, system
+   id, allowed TAN methods with the bank's names); prompts for PIN/TAN as
+   needed. `LoginInfo.status` (`Synchronize`, `ChooseTanMethod`,
+   `ChooseTanMedium`, `Ready`) is read from the record alone: a
+   synchronisation the bank refuses until a method or medium is chosen
+   (9075/3920) is a status, not an error.
+4. `SelectTanMethod { method, medium }` (offline): one of the allowed
+   security functions; `ListTanMedia` (bank) lists the media where the
+   method needs one (`TanMethodInfo.medium_required`), else the user types
+   the name.
+5. `RefreshAccounts` (bank): the account list as `RemoteAccount`s (SEPA
+   accounts with IBAN and BIC merged with the user parameter data's other
+   accounts).
+6. The app (not the backend) stores `BankConnection` and applies the user's
+   link decisions (`Database::propose_account_links`, `link_bank_accounts`;
+   see "Data mapping").
+
+`ReadLogin` (offline) reads a login's status and TAN methods from its state;
+the Bank Connections dialog uses it instead of keeping a copy with the
+connection. Every operation that logs in synchronises once more by itself
+where the bank asks for it (`login::LoginOperation::log_in`: a new system
+id, fresh parameters) and logs in again — one PIN for both.
+`TanMethodRequired` and `LoginDataChanged` (3072: edit the connection) tell
+the user what to fix.
+
+### Sync and duplicate detection
+
+Flow (`kontofux_banking_app::sync`, `kontofux-gnome/src/bank_sync.rs`): the
+app plans (`sync::plan`: per connection, its linked accounts in scope,
+balances and/or transactions as the backend's capabilities and the
+account's services allow), runs one `Request::FetchAccountData` per
+connection in its own helper run (progress, PIN/TAN, Cancel as usual),
+pairs the per-account results with the plan (`sync::batches`: one
+`AccountFetchResult` per requested account, in order, with the range read
+within the one asked for, else a protocol error) and applies each account
+on its own (`sync::apply` → `Database::apply_sync_batch`), then saves. One
+failing account (the bank refusing it, a service it doesn't offer, an
+unreadable document, a wrong TAN) doesn't stop the others; a failure of the
+whole dialog gives every account not read yet that failure (the ones read
+keep their data); a cancel stops the run but keeps what was already
+fetched. Summary toast, or a dialog listing failures with the bank's own
+words, plus notes (`sync::SyncNotes`): entries left out, an incomplete
+answer, a range the bank's retention shortened.
+
+The adapter (`read.rs`) lists the accounts with every login (one request
+more per sync: some banks need the BIC to address an account), reads the
+balance (`booked_balance`; `available_balance` = HISAL "Verfügbarer
+Betrag"; HISAL "pending" is not used, banks differ in what it means) and
+the transactions of the range in the format the bank offers (camt where
+both are), mapped by `mapping/` (see "File import"). `AccountData {
+read_range, incomplete }`: the range the bank's retention allowed, and
+whether pages are missing; an incomplete answer applies booked entries
+only, replaces no provisional entry and doesn't advance `synced_through`.
+
+Date range per account (`sync::transaction_range`): first sync = the last
+`FIRST_SYNC_DAYS` (90, incl. today — beyond that many banks want a TAN);
+later syncs start `OVERLAP_DAYS` (10) before the link's `synced_through`,
+and reach back to the oldest stored provisional entry (within the
+first-sync range) so it gets replaced; "Fetch Older Transactions…" lowers
+the start to a chosen day. Every range ends today (local date).
+
+`Database::apply_sync_batch(SyncBatch) -> Result<SyncSummary, SyncError>`
+(refuses — changing nothing — if the account or its link to the connection
+vanished meanwhile):
+
+- **Booking status.** `BookingStatus::Booked`, or provisional: `Pending`
+  (shown by the bank, "vorgemerkt") or `Future` (on the bank's books for a
+  later date, camt `FUTR`). Only `Booked` counts as booked anywhere (balances,
+  reports, reconciliation); a future entry behaves like a pending one and
+  is labelled as such in the transaction list.
+- **Duplicates**: placeholder references (`NONREF`, `NOTPROVIDED`, `NONE`)
+  and references used twice in one batch are dropped. An entry is a duplicate
+  if the account has a transaction with its `bank_ref` that is the same
+  booking (same booking date and amount, or the same original fp1 key, which
+  survives user edits; banks reuse references, so a reference alone never
+  discards an entry), or — if it has none, or one that doesn't match — one
+  with the same fp1 fingerprint and occurrence (among all stored ones if the
+  entry has no reference, among those without a reference if it has one).
+  Booked entries are numbered before provisional ones. Duplicates are
+  skipped: the stored transaction, with all user edits, stays as it is.
+  Manually entered transactions have no fingerprint and are never matched.
+- **Deleted bookings**: `Database::remove_transaction` remembers a deleted
+  bank or file booking (`dismissed_bookings`); it is recognised like a
+  stored one (reference + same booking, or fingerprint and occurrence), but
+  only for entries of the same kind (booked or provisional), so deleting a
+  pending entry doesn't hide its booking, deleting one of two identical
+  bookings keeps the other, and a third identical one is new. Counted as
+  duplicates.
+- **Provisional entries** from a bank sync or file are replaced: those
+  dated within the batch's range, and any a booked entry of the batch
+  supersedes (same fingerprint, or same reference within 14 days), are
+  replaced by what the bank reports now; one the batch still lists as
+  provisional (same fingerprint) is neither superseded nor succeeded. The
+  user's category, transfer mark, comment, checkmark and attachments move
+  to the successor, found by (in this order) bank reference within 14 days,
+  end-to-end reference + amount, identical content, amount + counterparty
+  within 14 days, or a unique same-counterparty entry within 14 days (tips).
+  An edited provisional entry without a successor is kept, never deleted
+  silently. Other provisional entries of the account (outside the range,
+  e.g. from a camt.052 or MT942 file) are replaced only by a *booking* of
+  the batch that succeeds them by one of the first four criteria.
+- **Across sources** (camt file vs. FinTS sync, MT940 file vs. camt, …)
+  references differ and texts may be wrapped differently (MT940's 27-char
+  lines), so fp1 can miss. A booked entry not recognised otherwise is also a
+  duplicate of a booked transaction from *another* source
+  (`TransactionSource`) with the same booking date and amount and either
+  the same end-to-end reference or the same purpose without whitespace,
+  case-folded (at least 12 characters) — only if exactly one stored
+  transaction and exactly one entry of the batch have that key, and the
+  stored one isn't matched exactly by another entry (`CrossSource`). The
+  counterparty's IBAN, or a direct debit's creditor id + mandate, only name
+  the counterparty, so they count only where the booking is also the only
+  one of its date and amount among the stored bookings and among the
+  batch's. Where in doubt the entry is kept: a visible duplicate the user
+  can delete is better than silently merging two real bookings. Known
+  limit: the same booking from two sources with different references and
+  texts, no common end-to-end reference and no unique counterparty
+  identifier still comes in twice.
+- **Balances**: the bank's booked balance (in the account's currency, not
+  older than the stored `balance_date`) becomes the balance with its date
+  (fetch day if undated or dated after the fetch day; a stored date after
+  the fetch day is not believed either, so it can't freeze the balance);
+  `available_balance` is replaced along with it. Editing or deleting a
+  bank or file booking, or any provisional entry, never moves the stored
+  balance (it is the bank's booked balance); only booked, manually entered
+  transactions in the account's currency do (`Database::add_transaction`).
+- **Progress**: `AccountLink::last_sync` and `synced_through` (only on
+  success), `BankConnection::last_sync` = latest successful account sync.
+
+### File import (CAMT, MT940, MT942)
+
+One reader and one mapping for synced statements and files: the library's
+formats crate reads camt.052/053/054 (versions 08 and 02), MT940 and MT942
+in the helper, and the adapter's `mapping/` turns them into the neutral
+types for both, so a file and a sync of the same bookings give the same
+transactions and fingerprints. Kontofux has no statement parser of its own.
+
+One dialog (`kontofux-gnome/src/import_dialog.rs`):
+
+1. The file (≤ 16 MiB, `MAX_IMPORT_FILE_LEN`) is read on a worker thread
+   and sent to the bank helper unread as `Request::ImportFile` (`--offline`,
+   no state, no prompts, stoppable without asking), so a parser bug meets
+   neither the GTK process nor bank login data. The adapter (`import.rs`)
+   recognises the format from the content (an ISO 20022 document that
+   holds no statement is `Unsupported`); the user chooses the format only
+   when the helper reports `UnknownFormat`. Result: `ImportedFile { format,
+   accounts }` → `kontofux_banking_app::import::to_parsed_statements` →
+   `ParsedStatement`.
+2. Account per statement (`Database::match_import_account`): equal IBAN, or
+   — where one side has none — bank code + account number (zero padding
+   ignored; a German IBAN counts as both). Different IBANs never match.
+   Exactly one match is preselected; several (`Ambiguous`), none or an
+   unidentified statement are left to the user ("Do Not Import" preselected
+   with a hint), never guessed. A preview per statement (new / already
+   imported / provisional replaced) runs `import_transactions` on
+   `Database::account_snapshot` (that account only) on a worker thread.
+3. Import (`Database::import_transactions`) applies the same merge as a
+   sync (no range, so only superseded or clearly succeeded provisional
+   entries are replaced), saves, and shows a summary. A statement's closing
+   balance is taken unless the account has a newer one (dates after the
+   import day count as missing; without a closing date the balance is taken
+   only if the account's has no date either).
+
+The mapping (`mapping/transactions.rs`, `mapping/accounts.rs`, rules in
+their module documentation):
+
+- Status: `BOOK` (or no status in a camt.053) → booked, `PDNG` (and every
+  MT942 entry) → pending, `FUTR` → future; `INFO`, and no status in a
+  camt.052/054, is information only: no transaction.
+- Date: the entry's booking date, else its statement's, else the value
+  date; without any the entry is left out and counted.
+- Amounts exactly (`Money`), never via f64; an amount the app can't hold
+  exactly, an invalid currency or indicator skips its entry (counted in
+  `skipped_entries`, shown to the user) instead of refusing the file.
+- A batch the bank itemises becomes one transaction per part where every
+  part has its own amount and the parts add up to the entry (in camt v02
+  from `AmtDtls`); otherwise the entry stays one transaction.
+- Counterparty: the library's (the other side; of a return the other side
+  of the original payment; never the account itself).
+- Bank reference: `AcctSvcrRef` (MT940 `//`), else `NtryRef` unless it is
+  a number of up to six digits (an entry number within the statement); a
+  part of a batch gets the batch's reference with its index (`ref#index`)
+  unless it has its own. These strings are stored, so their format must
+  stay stable.
+- A German bank's proprietary code (`NTRF+166+9310+997`, DFÜ agreement
+  appendix 3) gives SWIFT booking key, GVC (`transaction_code`, three
+  digits), prima nota and text key extension — the values MT940 carries in
+  `:61:` and `:86:` — from a part's own code, else from its entry's.
+  `AddtlNtryInf` is the booking text, never the purpose; the purpose is the
+  unstructured remittance (pieces joined by line breaks), else the creditor
+  reference; `Purp/Cd` is the SEPA purpose code; the creditor id is read
+  where the DFÜ agreement puts it (`Cdtr/…/PrvtId/Othr` of scheme `SEPA`).
+- Account: by IBAN, else bank code and number (a camt `Othr/Id` written
+  `BLZ/number` is split, and is never an IBAN); closing and available
+  balance.
+
+### Electronic statements
+
+`Request::FetchStatements { connection, StatementsRequest { accounts } }` →
+one `AccountStatementsResult` per account, in order; capability
+`SupportedOperations::statements`, per account `AccountServices::statements`.
+Documents travel only with checkpoints, so the bank never counts a document
+as delivered that the app hasn't stored:
+
+- Adapter (`documents.rs`): for each account the library fetches new
+  documents up to the first answer that needs an acknowledgement; the
+  adapter hands them to the app (`Operation::store_statements`: `Statement`
+  frames, then a `Checkpoint`), in parts that fit one checkpoint (≤ 4096
+  documents, ≤ 256 MiB); only when every part is stored does it acknowledge
+  them, as the very next message to the bank, and fetch again while the
+  bank has more (≤ 32 fetches per account). A document it can't hand over
+  (not a PDF by its header, > 16 MiB) is left out of the acknowledgement
+  (one receipt per document, the library's `Documents::leave_at_bank`): the
+  bank offers it again, the others are delivered, so one such document
+  can't hold back an account's later statements. A refused checkpoint
+  fails the account with `NotSaved` and ends the operation without
+  acknowledgement. The response says per account only how many documents
+  were left at the bank (`AccountStatements { left_at_bank }`, the most of
+  one fetch).
+- App (`kontofux_banking_app::statements::{pair, receive}`,
+  `bank_service::run_storing` with a `DocumentStore`): at each checkpoint
+  the new documents are written as encrypted blobs, added with
+  `Database::add_statement` and flushed; `stored: true` only if every new
+  document is kept (one whose account was removed meanwhile is not). A
+  document is known only by its content (hash): banks may number two
+  documents alike (a corrected statement), so one with a stored
+  statement's year and number but other content is stored too, under a
+  file name of its own (`statement-2026-004-2.pdf`). `Statement {
+  media_type, data, year?, number?, period? }`.
+- UI (`statements_view.rs`): "Statements" dialog per account (context menu
+  of linked accounts and of accounts with stored statements; new ones
+  badged, also on the account row), open/save as (see §5 "Attachment
+  blobs"); "Fetch New" there and "Fetch Electronic Statements" in the main
+  menu. Documents left at the bank are reported ("waiting in your online
+  banking").
+
+### Payments
+
+Money leaves the account here; every rule below errs towards "nothing was
+sent" being certain and "unknown" being said out loud.
+
+**Availability.** Offered only when `Capabilities::verification_of_payee`
+and the matching operations are set (`SupportedOperations::{transfers,
+instant_transfers, dated_transfers, standing_orders,
+standing_order_changes}`; `Capabilities` validation refuses payment
+operations without VoP), and per account where the bank's `AccountServices`
+don't say `NotOffered` (`BankDecides` and not yet reported are offered).
+Without VoP the UI explains why (`payment_dialog::unavailable_reason`).
+
+**Rules (pure, `kontofux-model/src/sepa.rs`).** IBAN of a SEPA country
+(length table, mod-97), BIC (ISO 9362 shape), payee name 1–70 and purpose
+1–140 characters of the German SEPA character set (EPC basic Latin +
+`ÄÖÜäöüß&*$%`), end-to-end reference 1–35 basic-Latin characters without
+spaces, not starting with `/`, without `//`, not `NOTPROVIDED`; amount in
+euro, > 0, ≤ 999 999 999.99; dated transfer and first execution tomorrow …
++365 days; standing order cycle 1–12 months / 1–52 weeks, day 1–30 or
+97/98/99 (third-to-last, second-to-last, last day) monthly, 1–7 weekly; a
+new order's first execution falls on that day, its last execution lies
+after today, not before the first and at most 50 years ahead, on a day the
+schedule runs (`sepa::scheduled_date_near` proposes the nearest).
+`PaymentOrder::validate_draft` reports every problem by field. The neutral
+`Validate` of every `OrderRequest` applies the same rules in the helper
+(fail closed); the library checks the bank's own rules (lead days, the
+rhythms and days of `HICDES`/`HICDNS`, which parts of a standing order may
+change, dated changes) when it prepares.
+
+**Kinds.** `OrderRequest::{Transfer(PaymentRequest { kind:
+PaymentKind::{Standard, Instant, Scheduled(date)} }), StandingOrder,
+ChangeStandingOrder { held, order, effective }, SuspendStandingOrder,
+DeleteStandingOrder { held, effective }, ChangeScheduled { held, order },
+DeleteScheduled}`. Standing orders and scheduled transfers are listed on
+request (`ListStandingOrders`, `ListScheduledTransfers`; not stored, ≤ 1000
+per answer, each with `change/suspend/delete: Availability`). An order on a
+held order names it by `backend_ref`, an opaque reference the adapter
+writes (`held_ref.rs`: `h1.` + base64url postcard of the bank's id, the
+exact listed schedule and the listed document, ≤ 16 KiB; read fail closed),
+because preparing is offline in another helper run than the listing and the
+library needs the listed order. Suspensions and deletions are made from the
+listing (`PaymentOrder::for_held_order`: the listed values shown, only the
+bank's id sent), never entered. The GUI: transfer dialog with an optional
+execution date and instant transfers where offered; "Standing Orders"
+(create, change from an execution on, suspend for n executions or until a
+date, delete from a date) and "Scheduled Transfers" (change, delete) per
+account (`held_orders.rs`, `standing_orders_view.rs`,
+`scheduled_transfers_view.rs`); parts the bank won't change are greyed out.
+
+**Lifecycle (`kontofux-core/src/payments.rs`).**
+`Draft ⇄ Validated → Sending → Accepted | Rejected | NotSent | Unknown | Cancelled`,
+`Unknown → Accepted | Cancelled`, and `Rejected | NotSent | Cancelled →
+Accepted` only when a booking proves it (`PaymentOrder::executed_despite`);
+nothing ever re-enters `Sending`. Every transition is recorded (`history`,
+whose last entry is the state). A `PaymentOrder` is made only by
+`validate_draft` or `for_held_order` (or decoded); its fields are private,
+so what was validated and reviewed is what `begin_sending` stores and
+sends. `NotSent { reason, bank_message }` says why an order never reached
+the bank (not started, network, security, PIN, blocked, refused by the
+bank's rules, unsettled orders, stale, cancelled, other).
+
+**Prepare, review, submit** (`kontofux-banking-app/src/payments.rs`, app:
+`payment_dialog.rs`, `order_review.rs`):
+
+1. The draft is validated and the order's id reserved
+   (`Database::reserve_payment_order_id`): it is the library's `OrderRef`,
+   kept in the prepared order.
+2. `Request::PrepareOrder` (offline): the library writes the order as the
+   bank will get it and returns `PreparedOrder { summary, conversions,
+   recipe }` — the summary of everything it sends (kind, date, debtor,
+   payee name, IBAN and BIC, amount, purpose, end-to-end reference), every
+   field it had to convert ("ü is sent as ue") and its serialized prepared
+   order (`recipe`, ≤ 1 MiB, opaque to the app). A refusal carries a
+   `RequestProblem` (character not accepted at a position, execution date
+   outside `earliest`…`latest`, a part the bank won't change).
+3. Before the review, `Database::similar_orders` finds orders of the same
+   account, IBAN and amount that are open (sending, unknown) or were
+   accepted in the last 24 hours; if there are any, the user is reminded
+   ("Cancel" / "Review Anyway", no default). The review page shows the
+   summary as sent (the account holder, BIC, end-to-end reference) and a
+   "Sent Differently" group with every conversion; only an explicit "Send"
+   button sends (no default widget, so Enter never sends; deletions have a
+   destructive button).
+4. **What was reviewed is what is sent**: one neutral rule,
+   `PreparedOrder::check_describes(order)` (kind and dates, debtor IBAN,
+   payee, amount, purpose as written or as its conversion says, BIC,
+   end-to-end reference), applied by the app before the review page and
+   before storing, and by the adapter before sending; the adapter also
+   reads the recipe back and requires its summary and conversions to equal
+   what was reviewed, its order reference to be the order's and, for an
+   order on a held order, the held order's id to be the one the request
+   names (the summary shows neither: two identical standing orders look the
+   same). The library refuses a recipe prepared under other bank
+   parameters (`Stale` → "review again").
+5. `begin_sending` stores the order as `Sending` and the app **waits until
+   the database is on disk** (`Saver::flush`); if saving fails, nothing is
+   sent and the order is recorded as not sent.
+6. `Request::SubmitOrder` (the order and its prepared order): the adapter
+   logs in, settles tracked orders, and submits exactly the recipe; the
+   library writes its intent durably (checkpoint) before the order leaves.
+   `OrderResult { order_ref, outcome, payee_verification,
+   payee_warning_accepted, instant_status }`. The outcome is the library's
+   verdict (`order_fate` first, then the error): done → `Accepted`; in
+   doubt → `Unknown` (also with a PIN refusal inside); cancelled before any
+   authorisation → `Cancelled`; refused, wrong TAN → `Rejected`; any other
+   failure before sending → `NotSent`. After a submission the record has the
+   last word: a challenge left pending is discarded and the record's status
+   (accepted / in doubt) taken over the error's, so no path reports an order
+   in doubt as failed. Instant transfers: up to 10 status queries 3 s apart
+   (`InstantStatus::{Executed, InProcess, Failed}`, kept on the order: an
+   accepted instant transfer that failed moved no money, so "Payment
+   Orders" shows it as such and the similar-order reminder doesn't count it
+   as paid). An error response, a lost helper or a killed operation →
+   `Unknown`; only a request that never reached a helper counts as not sent
+   (`BankFailure::sent_nothing`: busy, locked, unavailable, demo bank only,
+   no sandbox, cancelled before it was sent, a connection of another
+   backend, a login state that doesn't fit). `ClientSession` holds the response
+   to the request's kind; `finish_sending` takes only a result naming the
+   order, otherwise `Unknown`. The TAN, approval and payee dialogs restate
+   the order from the request the app sent (`bank_prompts::OrderContext`),
+   not from the helper. While it runs, the progress dialog's "Cancel" (and
+   closing the window) warns that the bank may already have the order.
+7. `finish_sending` records the outcome, in the same change of the
+   database as the backend's state and login report of the request
+   (`bank_service::run_recording`, `kontofux_banking_app::finished`), so
+   one save holds all of them and a crash can't keep the record's definite
+   answer while the order stays `Sending`. An unknown outcome is shown as such
+   ("check with your bank before sending again") and never retried. Orders
+   still `Sending` after a restart become `Unknown`
+   (`recover_interrupted_payments`, right after unlocking, with a notice).
+8. Every sync and statement import reconciles (`reconcile_payment_orders`):
+   a booked entry of the account with the order's end-to-end reference and
+   the negated amount, booked no earlier than the day before the order,
+   claimed by no other order, and the only such entry → matched; `Unknown`
+   becomes `Accepted`. Accepted orders are matched first; an `Unknown`
+   order with a user-chosen reference is left to the user while another
+   possibly executed order shares reference and amount (a retry). Orders
+   recorded as `Rejected`/`NotSent`/`Cancelled` with a generated (`KFX…`)
+   reference are matched too: they become `Accepted`, and the app warns that
+   they were executed after all (a possible double payment). The user can
+   resolve an unknown order in "Payment Orders" after checking.
+
+**Tracked orders.** The library's order record is the backend's safety
+net (written before an order leaves, so a crash at any point leaves the
+order in it), the `PaymentOrder` the user's. The record keeps every order
+the bank accepted until the app acknowledges it and every order in doubt
+until the user has checked it; it reaches the app as `TrackedOrder { entry,
+order_ref, status: Accepted | InDoubt { reason }, recorded_at }` in the
+login report (`entry` is the backend's opaque reference of the record
+entry, like every other `backend_ref`). `kontofux_banking_app::orders`
+(pure, table-tested) decides
+per entry: accepted + order `Sending`/`Unknown` → `Accepted` ("the bank
+accepted it"); accepted + order final → settle; in doubt + `Sending` →
+`Unknown`; in doubt + `Unknown` → keep until the user resolves it or a
+booking reconciles it, then settle; an entry the app has no order for →
+"Payment Orders" lists it as a bank order Kontofux doesn't know, with
+"Dismiss". Settled entries go to the backend with the next request on the
+login (`settled`, by entry so that entries without a readable reference can
+be settled too; `BankConnection::{tracked_orders, settled_orders}`), which
+removes them before anything else. The order a request is sending is left
+to its own result. A full record (32 entries) refuses new orders
+(`OrdersUnsettled`: a dialog lists the open orders and leads to "Payment
+Orders"). Rejected, not sent and cancelled orders are never in the record.
+Removing a connection forgets its record; the confirmation says how many
+of its orders are not settled yet.
+
+**Verification of Payee.** The adapter asks `Prompt::PayeeVerification`
+with the bank's result and its notice verbatim; a pending check is polled,
+never shown; a result that needs no confirmation is shown in the TAN or
+approval dialog. The dialog: heading by result, the bank's message, the
+account holder's name for a close match, a warning that the money may go to
+someone else and can't be recalled, "Cancel Payment" and a destructive
+"Send Anyway", no default response, Escape cancels. The result is stored on
+the order.
+
+### Data mapping
+
+- Backend amounts → `Money` exactly, never via f64 (see "File import").
+- Accounts are resolved by `backend_ref`, fail closed (see "Backend state
+  per login").
+- The bank's booked balance is authoritative and sets `balance_date`; the
+  available amount → `available_balance`.
+- Account linking (`kontofux-core/src/bank_link.rs`): an account already
+  linked through the connection is recognised by the backend's reference
+  (`AccountLink::backend_ref`), else IBAN, else account number +
+  sub-account. Otherwise an *unlinked* Kontofux account is proposed by
+  normalised IBAN, else bank code + account number (zero padding ignored;
+  differing IBANs never match); several candidates, or one candidate for
+  several bank accounts, are left to the user. Each Kontofux account has at
+  most one link; decisions are applied all or nothing (currency must match;
+  new accounts start at zero in the bank's currency and get the bank's
+  identifiers; linking only fills empty identifiers). Removing an account
+  removes its link.
+- What the bank offers per account (`services.rs` → `AccountServices`:
+  balance, transactions, statements, transfers, instant and scheduled
+  transfers, standing orders and their changes as `Availability::{Offered,
+  NotOffered, BankDecides}`, payee verification, lead days, standing order
+  change rules and dated changes/deletions, retention days of the format
+  read) replaces any knowledge of library or bank versions.
+
+### Dev mode: the demo bank
+
+`--dev` never talks to a real bank. The app starts the helper with
+`--demo-bank <ca.der>` taken from `KONTOFUX_DEMOBANK_CA` (an absolute path
+to `kontofux-demobank/var/tls/ca.der`), and refuses
+(`BankFailure::DemoBankOnly`) every request naming a bank server unless the
+variable is set and every server is loopback
+(`kontofux_model::fints::is_loopback_server`, also checked in the setup
+form and the adapter), and a bank lookup without it (only the demo bank's
+directory answers in dev mode); other requests naming no server run
+without it (capabilities then say plain `kontofux-fints`). The
+helper reads the CA before sandboxing and pins it (no system roots), accepts
+only loopback hosts and opens only their ports. The demo directory
+(`demo.rs`) knows `99912345` → `https://127.0.0.1:3443/fints/demo` and
+`99987654` → `…/legacy`; logins without a product registration use
+`DEMO_PRODUCT_ID`. Capabilities say `kontofux-fints (demo bank)`. Without
+the demo bank running, dev mode works as before (demo data); bank
+operations fail with a network error. Release runs never pass
+`--demo-bank`; a developer who wants a real bank uses a non-dev run with a
+throwaway `XDG_DATA_HOME`, by hand — agents never do.
+
+### Security
+
+The threat model (assets, attackers, trust boundaries, mitigations and
+residual risks) is `docs/threat-model.md`. In short:
+
+- The helper is sandboxed (`docs/threat-model.md` §6): it reads only an
+  allow list, writes nothing, connects only to the bank's server port and
+  DNS (requests that never talk to the bank get no socket at all), starts no
+  programs and can't trace the app.
+- Both processes treat each other as untrusted: frames are length-checked,
+  payload buffers grow with the data received (never by the announced
+  length), messages are validated in both directions. Every parser of
+  untrusted input has mutation tests (`robustness`, `kontofux-fuzz`) for
+  panics, hangs and oversized allocations; the library fuzzes its readers
+  too.
+- Secrets: PINs, TANs and the password are read from GTK entries without
+  intermediate copies into zeroize-on-drop memory; frames and the encoded
+  database are built in exactly sized, wiped buffers. No core dumps of
+  either process. The adapter asks the PIN once per operation and erases a
+  refused one; it is persisted only if the user turns on "Remember PIN".
+- The library's state lives only in the encrypted database (one record per
+  login) and in the helper's memory during an operation.
+- Supply chain: `deny.toml` (cargo-deny in CI): RustSec advisories, licenses
+  compatible with GPL-3.0-or-later, no OpenSSL/native-tls and no second
+  crypto provider (`ring`).
+- Bank-supplied text is untrusted: plain text, escaped, never markup.
+- Logs: the bank dialogue only as the library's redacted trace, and only
+  when `bank_trace` is named (§11); no account data in the journal.
+- FinTS product registration: Preferences → Online Banking (stored in
+  `settings.xml`, not secret), unset by default; sent per request
+  (`ClientInfo`).
+- Payments require Verification of Payee support (see "Payments").
+
+### Design decisions
+
+The reasoning behind the online banking design, for whoever changes it:
+
+| Decision | Reason |
+|---|---|
+| One adapter crate names the library, using its stable API only | dependency inversion (§10); the library's internal tiers must never be reached (`tests/tier.rs`) |
+| Keep the helper process, one per operation | network, TLS (aws-lc is C) and parsing of bank data stay out of the process holding the decrypted database; crash, hang and memory isolation; kill-on-cancel for a blocking transport |
+| The library's state is one `BackendState` per login, its bytes the library's record | the record (state, pending challenge, order intents) must be replaced atomically; the encrypted database is the only place for bank data at rest; a helper sees only its own login's data |
+| Durable write-ahead through the `Checkpoint` round trip | the library needs a durable intent before an order leaves; e-statements may be acknowledged only after the app stored them |
+| Challenges stay inside one helper run | a resumed challenge needs the PIN and the open dialog; reading calls can't resume across processes |
+| The adapter polls decoupled approvals itself | the library never sleeps; the bank's `wait` and `polls_left` must be respected |
+| Every order is two-step: prepare (offline, conversions visible) → review → submit the prepared order | what was reviewed is what is sent, including how the library converted it |
+| The order record surfaces as tracked orders, settled at the next operation | crash-safe in both directions without extra helper runs |
+| An approval's status requests are recorded best effort, no checkpoint | the record holds the approval until then, and an approval given up is an order in doubt: a long approval costs no durable write per check |
+| An order's outcome is recorded in one change with the backend's state and report | one save holds them all: a crash can't keep a definite answer in the record while the order stays `Sending` |
+| Capabilities split into static backend capabilities and per-account services | what the bank offers replaces version knowledge |
+| File import runs in the helper with the library's readers | one parser and one mapping for sync and files: identical fingerprints, no parser in the app |
+| Dev mode talks only to the local demo bank over pinned TLS | the full stack (TLS, sandbox) without a real bank; no test-only code in shipped binaries |
+| Held orders carry the listed order in their `backend_ref` | suspensions, some deletions and every change of a standing order need the listed document, and preparing runs in another helper run than the listing |
+| Order ids are reserved before preparing | the prepared order carries the library's `OrderRef` |
+| Tracked orders are settled by record entry, not by order id | entries without a readable reference must be settleable too |
+| Removing a login is deleting its state in the app | no bank contact needed; nothing else holds login data |
+| Provisional entries keep what the bank announced (`Pending`, `Future`) | a future-dated entry (camt `FUTR`) is neither booked nor pending; it is shown as such and replaced like a pending one |
+| No migrations, no compatibility paths | the app is unreleased: protocol and schema change freely, a fresh database is assumed |
+
+Open: real bank directory data (the user enters the server until the
+library ships it); the first run against a real bank.
+
+## 10. How to replace the banking backend
+
+kontofux-fints is today's backend, but Kontofux's data, sync logic and UI
+must not depend on it. The boundary:
+
+```
+kontofux-gnome ──protocol──► helper process
+      │                          │  composition root: picks the adapter
+      ▼                          ▼
+kontofux-banking ◄──implements── kontofux-banking-<backend>
+(BankBackend, Operation,         (the only crate that knows the backend
+ protocol, service, client,       library; maps it to the neutral types)
+ capabilities, order rules)
+      │
+      ▼
+kontofux-model (BackendId, ConnectionKind, backend_ref, BackendState, AccountServices, TrackedOrder)
+```
+
+Rules that keep the backend replaceable:
+
+- `kontofux-model`, `kontofux-core`, `kontofux-banking`,
+  `kontofux-banking-app` and `kontofux-gnome` contain no backend names,
+  types or concepts. Protocol concepts (FinTS bank code, user id, TAN
+  method, HHD_UC) are fine: every implementation of the protocol has them.
+  `crates/kontofux-bank-helper/tests/dependencies.rs` checks that the app's
+  graph contains no crate of the library's family (`kontofux-fints*`) nor
+  its TLS stack, and `kontofux-banking-fints/tests/tier.rs` that the
+  adapter depends directly on the library's application API alone.
+- Backend identifiers cross the boundary only as opaque `backend_ref`
+  strings (logins, accounts, held orders, the entries of a backend's record
+  of orders) and backend data only as
+  `BackendState` bytes per login, both tagged with the backend's
+  `BackendId`. Only the adapter that owns them interprets them, and it
+  reads them fail closed: they come back from the database. The app sends
+  a request on a connection only to a helper running the connection's
+  backend (`login_states::owner_check`; else `BankFailure::OtherBackend`,
+  "set the connection up again").
+- Interaction with the user goes through Kontofux's own prompt types (PIN,
+  TAN variants, approval, payee verification, choices, progress), never
+  through the backend library's dialog model.
+- What a backend can do is reported through the neutral capability model
+  (`Capabilities`) and what the bank offers per account through
+  `AccountServices`; the UI gates features on them, never on library
+  versions.
+- Orders are prepared and submitted as neutral `OrderRequest`s with a
+  `PreparedOrder` whose `recipe` only the backend reads; the neutral
+  `check_describes` holds it to what was reviewed. A backend's own record
+  of orders reaches the app as `TrackedOrder`s.
+- Tests of the neutral layer use a fake `BankBackend`; each adapter tests its own mapping (the
+  kontofux-fints adapter against the library's mock bank, no network).
+
+To add or switch to another backend:
+
+1. Create `kontofux-banking-<name>` implementing `BankBackend`, with a new,
+   never-changing `BackendId`. Implement `capabilities` (claim only what is
+   implemented; payments only with Verification of Payee) and whatever
+   operations the backend supports; the rest keeps the `Unsupported`
+   defaults.
+2. Map the backend's objects to the neutral types through the `Operation`:
+   persistent state per login with `backend_state`/`store_state` (also when
+   an operation fails) and `checkpoint` where something must be durable
+   before going on; statements with `store_statements`; what the bank
+   offers and the backend's open orders with `report_login`, the orders the
+   app settled from `settled_orders`; references as `backend_ref` strings;
+   amounts exactly as `Money`; user interaction with the prompt methods
+   (`ask_secret` for the PIN, `ask_tan`, `await_approval`, `confirm_payee`)
+   and events (the bank's text as `Log`, the backend's own reports typed,
+   for the app to word); cancellation with `is_cancelled` or
+   `on_cancel`. Test it with `kontofux_banking::testing::ScriptedInteraction`
+   (feature `testing`).
+3. Construct the adapter in `kontofux-bank-helper/src/main.rs` instead of
+   `FintsBackend` — with its transport: today the adapter's
+   `HttpsConnector` (and, in dev mode, its `DemoBank` with the certificate
+   read up to `demo::MAX_CA_LEN` before the sandbox applies) — and give the
+   helper's sandbox what the new backend needs (`docs/threat-model.md` §6)
+   — no more. The sandbox's defaults are FinTS's (`sandbox::
+   DEFAULT_CONNECT_PORTS`: 443 and 53), and its tests connect through the
+   adapter's `HttpsConnector`.
+4. Nothing in `kontofux-core`, `kontofux-banking-app` or `kontofux-gnome`
+   changes, and neither does the file format. Existing connections keep
+   naming the backend that created them (`BankConnection::backend`); moving
+   a connection to the new backend means setting it up again there —
+   accounts, transactions and history stay, and account links re-match
+   through their IBAN/account-number fallback. The old backend's states are
+   removed with the old connections.
+
+## 11. Logging
+
+`kontofux-gnome/src/logging.rs` installs the `log` backend: records pass a
+per-target filter and go to GLib's structured logging (`GlibLogger`, domain =
+log target), i.e. to the journal or stderr. Defaults: Kontofux's own targets
+(`kontofux`, `kontofux_*` but the banking library's `kontofux_fints*`) at
+`info`, every other target at `warn`.
+`KONTOFUX_LOG` applies directives on top (`level` or `target=level`,
+comma-separated). A bare level only changes Kontofux's own targets; other
+libraries, whose info/debug messages can contain account data, only get
+more verbose through an explicit `target=level`. GLib additionally hides
+info/debug messages unless their domain is in `G_MESSAGES_DEBUG`. Never log
+`Debug` output of bank data.
+
+Other libraries' `Error` records are handed to GLib as warnings
+(`logging::glib_level`): `log`'s `Error` becomes GLib CRITICAL, which means a
+programming error in the app. Kontofux's own targets keep their level.
+
+The filter itself (`LogFilter`) lives in `kontofux_banking::log_forward`,
+because the bank helper applies the same rules (it inherits `KONTOFUX_LOG`)
+before sending its records to the app, one line each on its standard error;
+the app logs them again under their original targets (§9, "Bank helper
+process"). The bank dialogue appears only as the library's redacted trace,
+which the adapter forwards under the target `bank_trace` when
+`KONTOFUX_LOG=bank_trace=debug` names it (not one of Kontofux's own targets,
+so a bare level never turns it on); the library's `unredacted-trace` feature
+is never enabled. Failures reach the journal through their error's
+`detail`: the failure and the bank's result codes, never the bank's text
+(`kontofux-banking-fints/src/errors.rs`). The library's crates
+(`kontofux_fints*`) are another library, not Kontofux's own targets.
+
+## 12. Build, tooling and packaging
+
+- **Build configuration**: `kontofux-gnome/src/config.rs` is a normal source
+  file. Meson passes version and install paths to `cargo build` as
+  environment variables (`KONTOFUX_VERSION`, `KONTOFUX_LOCALEDIR`,
+  `KONTOFUX_PKGDATADIR`, `KONTOFUX_BANK_HELPER`, read with `option_env!`); a
+  plain `cargo build` falls back to the crate version and the `/usr/local`
+  prefix. Nothing in the source tree is generated by a build.
+- **Meson** builds the workspace with `cargo --locked` and installs
+  `kontofux` to bindir and `kontofux-bank-helper` to libexecdir; it checks
+  for a C compiler at configure time (aws-lc compiles C), and keeps an
+  existing `CARGO_HOME` (Flatpak) or uses one inside the build directory.
+  The kontofux-fints library comes from the sibling checkout
+  `../kontofux-fints` (`docs/building.md`).
+- **Formatting**: `rustfmt.toml` (`max_width = 120`,
+  `use_small_heuristics = "Max"`); `cargo fmt --check` must pass (without
+  `--all`, which would also format the library's sibling checkout, a path
+  dependency).
+- **CI** (`.github/workflows/`): `ci.yml` on pull requests, the merge
+  queue and `main` — Debian 13 (fmt, clippy `-D warnings`, tests with the
+  sandbox required, in the debug and the release profile — the shipped
+  one, with overflow checks and without debug assertions; LTO off there, it
+  changes no behaviour —, rustdoc, meson build, helper installed),
+  cargo-deny (licences, bans, sources), REUSE, the Flatpak in the GNOME
+  runtime container, and one aggregate status `CI OK`; `scheduled.yml`
+  weekly — RustSec advisories and the mutation tests with a new seed;
+  `release.yml` on `v*` tags — the checks with advisories, `meson dist`,
+  the Flatpak bundle and a draft GitHub release. The library is checked out
+  next to the repository first (`build-aux/fetch-kontofux-fints.sh`). The helper's integration test
+  (`kontofux-bank-helper/tests/helper.rs`) runs the built binary over pipes.
+- **Application id** `io.github.kontofux.Kontofux` (`.Devel` in dev mode):
+  one `application_id` in the top-level `meson.build` names the files in
+  `data/`; `config.rs` (`APP_ID`, `DEVEL_APP_ID`, `RESOURCE_BASE_PATH`) and
+  the GResource prefix `/io/github/kontofux/Kontofux` must match it (unit
+  test `config::tests`).
+- **Flatpak** (`io.github.kontofux.Kontofux.json`): GNOME 50 runtime with the
+  freedesktop 25.08 `rust-stable` SDK extension; Kontofux from the
+  repository directory and the kontofux-fints library from its git
+  repository at a pinned commit (placed so `../kontofux-fints` resolves),
+  built offline from crates vendored via `cargo-sources.json` (generated
+  from `Cargo.lock`, not committed).
+  `build-aux/flatpak/build.sh` generates it and runs flatpak-builder; see
+  `docs/building.md`, "Flatpak". Permissions: network, Wayland with X11
+  fallback (+ ipc), dri; no filesystem access (file chooser / document
+  portal for imports and saved statements, OpenURI portal for viewing). The
+  bank helper lands in `/app/libexec` (Meson's default libexecdir) and needs
+  no extra permission: it writes no files and uses the network permission
+  the app already has.

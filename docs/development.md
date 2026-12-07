@@ -1,0 +1,180 @@
+# Developing Kontofux
+
+How to work on Kontofux: dev mode, the checks every change must pass,
+translations and logging. Build instructions are in
+[building.md](building.md), the design in [architecture.md](architecture.md),
+contribution rules in [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Project layout
+
+| Path | Contents |
+|---|---|
+| `crates/kontofux-model` | value types both processes share: money, dates, bank connection settings, SEPA and FinTS rules (no cryptography, no files, no database) |
+| `crates/kontofux-core` | data model, encrypted database, statement parsing, duplicate detection (no GTK, no C libraries) |
+| `crates/kontofux-banking` | backend-neutral online banking: backend trait, protocol, helper service loop, app-side client session, payment-outcome rules (no database: the helper links it) |
+| `crates/kontofux-banking-app` | the app's online banking on the database: sync, payments, statements, file import, remembered PINs |
+| `crates/kontofux-banking-fints` | the kontofux-fints backend (the only crate that knows the library) |
+| `crates/kontofux-bank-helper` | the bank helper executable (runs the backend in its own sandboxed process) |
+| `crates/kontofux-sandbox` | Linux process hardening (Landlock, seccomp) |
+| `crates/kontofux-fuzz` | mutation-test harness for the parsers (tests only) |
+| `crates/kontofux-gnome` | the GTK4/libadwaita app |
+| `data/`, `po/` | desktop file, AppStream metadata, icons; translations |
+| `docs/` | design, threat model, guides |
+| `build-aux/` | Flatpak build and CI helper scripts ([build-aux/README.md](../build-aux/README.md)) |
+
+The kontofux-fints library itself is a separate repository, checked out
+next to this one (`../kontofux-fints`, see [building.md](building.md#the-kontofux-fints-library)).
+
+## Dev mode
+
+Run the app with `--dev` to use an isolated development environment instead
+of your real data:
+
+```sh
+./_install/bin/kontofux --dev
+```
+
+In `--dev` mode:
+
+- App data (the encrypted database, statements and settings) lives in a
+  separate `kontofux_dev` directory instead of `kontofux`, so it can never
+  touch a real user's data. Both sit in the XDG data directory:
+  `~/.local/share/` natively, `~/.var/app/io.github.kontofux.Kontofux/data/`
+  in the Flatpak.
+- Online banking keeps its data (bank logins, bank parameters, the order
+  record) inside the dev database, and talks only to the local demo bank:
+  set `KONTOFUX_DEMOBANK_CA` to the absolute path of its certificate
+  authority (`kontofux-demobank/var/tls/ca.der`) and start the demo bank;
+  the helper then trusts only that certificate and connects only to
+  loopback servers. Without it, bank operations that name a server are
+  refused in dev mode (fail closed).
+- A freshly created database is filled with demo accounts and about 14
+  months of transactions ending on the day it is created (salary, rent,
+  fixed costs, groceries, card spending, transfers between the demo
+  accounts). A normal database starts empty, apart from the default
+  category list.
+- The window title starts with "DEMO", so it's never ambiguous which mode a
+  running window is in.
+- It runs under a separate application id (`io.github.kontofux.Kontofux.Devel`),
+  so a `--dev` instance and a real instance can run at the same time without
+  one D-Bus-activating the other.
+
+**`cargo test` always behaves as if `--dev` were passed** — enforced in code
+(`dev_mode::is_dev_mode()` in `kontofux-gnome` is `true` under `cfg(test)`).
+Never add a test, script or other tooling that reads or writes the real
+`kontofux` data directory; use dev mode or a temporary directory. Tests never
+talk to a bank or use the network: they use fake backends, scripted prompts,
+fixtures and the library's mock bank (`kontofux-fints-testkit`).
+
+VS Code's "Run Kontofux" launch configuration (`.vscode/launch.json`) passes
+`--dev`. The separate "Run Kontofux (REAL DATA)" configuration opens your real
+database; use it only deliberately.
+
+Dev databases are not migrated while Kontofux is unreleased: after a format
+change, delete `~/.local/share/kontofux_dev` and let `--dev` create a new one.
+
+## Checks
+
+CI (`.github/workflows/ci.yml`) runs these on Debian 13, with the library
+checked out next to the repository, and builds the Flatpak. Run them before
+submitting a change:
+
+```sh
+cargo fmt --check         # the workspace only: --all would also format the sibling library
+cargo clippy --workspace --all-targets --locked -- -D warnings
+KONTOFUX_TEST_REQUIRE_SANDBOX=1 cargo test --workspace --locked   # see below
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+  cargo test --release --workspace --locked   # the shipped profile: no debug assertions, overflow checks on
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+ninja -C _build install
+meson test -C _build --suite metadata   # validates desktop file, AppStream metadata, GSettings schema
+                                        # (without --suite it also runs cargo test once more)
+cargo deny check          # dependencies (deny.toml)
+reuse lint                # licensing information of every file (REUSE.toml)
+```
+
+The sandbox tests (Landlock, seccomp, the bank helper's containment: nothing
+outside its read allow list readable, nothing writable, `localhost`
+resolving, the trust store loading, no socket for offline requests) skip
+with a note where the kernel can't enforce them.
+`KONTOFUX_TEST_REQUIRE_SANDBOX=1` makes them fail instead; CI sets it, and
+set it locally too (where the kernel has Landlock and seccomp) to be sure
+they actually ran.
+
+`cargo deny check` (configuration in `deny.toml`) checks the dependencies
+against the RustSec advisories, allows only licenses compatible with
+GPL-3.0-or-later and only crates from crates.io (the library is a path
+dependency), bans a second TLS stack or crypto provider (OpenSSL,
+native-tls, ring), and reports duplicates. CI checks the advisories weekly
+and before a release rather than on every pull request, since a new
+advisory can appear without any change here; `build-aux/ci/install-cargo-deny.sh`
+installs the version CI uses. `reuse lint` comes from
+[REUSE](https://reuse.software) (`pipx install reuse`): every file needs a
+licence, from its own SPDX header or from `REUSE.toml`.
+
+### Robustness tests
+
+The parsers of untrusted input (statement files, protocol frames, flicker
+codes, TAN images, `settings.xml`, attachment blobs, bank texts, the
+database encoding) have mutation tests (`robustness` tests,
+harness in `crates/kontofux-fuzz`) that run with `cargo test` in a few
+seconds; a weekly scheduled CI job runs them with a new seed and 30,000
+inputs per campaign. For a longer run, e.g. before a release:
+
+```sh
+KONTOFUX_FUZZ_ITERATIONS=200000 KONTOFUX_FUZZ_SEED=$(date +%s) cargo test --workspace --locked
+```
+
+A failure names the seed that reproduces it.
+
+## Translations
+
+User-visible strings are translated with gettext (`gettext("…")` in Rust,
+`translatable="yes"` in `.ui` files). Files with translatable strings are
+listed in `po/POTFILES.in` (a test checks this). After changing strings:
+
+```sh
+ninja -C _build kontofux-pot          # regenerates po/kontofux.pot (not committed)
+ninja -C _build kontofux-update-po    # merges it into po/*.po
+msgfmt -c --statistics -o /dev/null po/de.po
+```
+
+Write whole sentences rather than composing them from pieces (word order and
+case differ between languages), and use `ngettext` for counts. To add a
+language, add its code to `po/LINGUAS` and create `po/<code>.po` from the
+template (e.g. with `msginit`).
+
+## Logging
+
+Kontofux logs through GLib, so messages end up in the systemd journal (or on
+stderr when started from a terminal). Errors and warnings are always shown;
+info and debug messages only for the domains listed in `G_MESSAGES_DEBUG`
+(e.g. `G_MESSAGES_DEBUG=all`). Domains are the Rust log targets, e.g.
+`kontofux::saver` or `kontofux_banking::service`.
+
+Which messages are passed to GLib at all is set with `KONTOFUX_LOG`, a
+comma-separated list of `level` or `target=level` (levels: `off`, `error`,
+`warn`, `info`, `debug`, `trace`). By default Kontofux's own code (targets
+`kontofux` and `kontofux_*`) logs at `info` and everything else at `warn`.
+A bare level changes only Kontofux's own code:
+
+```sh
+KONTOFUX_LOG=debug G_MESSAGES_DEBUG=all ./_install/bin/kontofux --dev
+```
+
+Other libraries' messages stay at `warn` unless named explicitly, because
+at lower levels they can contain account data — don't paste such logs
+publicly. Their errors are logged as GLib warnings (GLib's CRITICAL is meant
+for programming errors in the app). The bank dialogue itself is off unless
+named: with `bank_trace=debug` the backend forwards the library's redacted
+trace (no PINs, TANs or account data; the library's `unredacted-trace`
+feature is never enabled), under the target `bank_trace`, which a bare level
+doesn't switch on:
+
+```sh
+KONTOFUX_LOG=bank_trace=debug ./_install/bin/kontofux --dev
+```
+
+The bank helper inherits `KONTOFUX_LOG`, filters its messages the same way
+and hands them to the app, which logs them under their original targets
+(e.g. `kontofux_banking::service`, `bank_trace`).

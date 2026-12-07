@@ -1,0 +1,37 @@
+[package]
+name = "kontofux-banking"
+description = "Backend-neutral online banking for Kontofux: BankBackend trait, protocol, bank service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Backend-neutral (see docs/architecture.md, "How to replace the banking
+# backend"): this crate must never depend on a banking library, its wrapper
+# or an adapter, nor on kontofux-core (the bank helper links it, see
+# docs/architecture.md, "Crates"). kontofux-gnome talks to the bank helper
+# through this crate and kontofux-banking-app; adapters implement
+# `BankBackend` from it.
+[dependencies]
+postcard.workspace = true
+kontofux-model = { path = "../kontofux-model" }
+log.workspace = true
+png = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"] }
+zeroize.workspace = true
+zune-jpeg = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Linking a set-up login to accounts in the database (tests/setup_flow.rs).
+kontofux-core = { path = "../kontofux-core" }
+# Mutation tests of the decoders (tests/robustness.rs).
+kontofux-fuzz = { path = "../kontofux-fuzz" }
+
+[features]
+# Decoding TAN images (`image::decode`), pure Rust. Only for the bank helper's
+# backend: the app never decodes images from the bank.
+decode = ["dep:png", "dep:zune-jpeg"]
+# Test support for adapter crates (a scripted `Interaction`); enable it in
+# `[dev-dependencies]` only.
+testing = []

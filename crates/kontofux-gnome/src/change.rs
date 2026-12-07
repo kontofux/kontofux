@@ -1,0 +1,93 @@
+/* change.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// What a change to the session database touched, so that each window
+// refreshes only the views that show it (see
+// `KontofuxApplication::mutate`).
+
+/// The kind of a change to the session database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// Accounts, groups or transactions, and with them balances: everything
+    /// the main window shows may differ.
+    Ledger,
+    /// What transactions count under in reports: categories, rules, a
+    /// transaction's chosen category, switched-off built-in rules.
+    Categorisation,
+    /// How reports are laid out: the period mode and the salary choice.
+    ReportSettings,
+    /// Only marks on transactions that the transaction list shows (the
+    /// "Reviewed" mark): no balance or total changes.
+    TransactionMarks,
+    /// Only what the account sidebar shows besides balances: stored
+    /// statements, bank links, remembered deletions.
+    Sidebar,
+    /// Nothing the main window shows: payment orders, connection settings,
+    /// banking backend state.
+    Hidden,
+}
+
+/// Which parts of the main window need refreshing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Views {
+    pub(crate) sidebar: bool,
+    /// The summary and the balance chart.
+    pub(crate) overview: bool,
+    pub(crate) transactions: bool,
+    /// The Reports tab, which shows the analysis (`crate::analysis`): a
+    /// change it shows needs a new one.
+    pub(crate) reports: bool,
+}
+
+impl Views {
+    pub(crate) const ALL: Views = Views { sidebar: true, overview: true, transactions: true, reports: true };
+}
+
+impl Change {
+    /// The views that show what this change touched.
+    pub(crate) fn views(self) -> Views {
+        match self {
+            Change::Ledger => Views::ALL,
+            // The transaction list shows each transaction's category.
+            Change::Categorisation => Views { transactions: true, reports: true, ..Views::default() },
+            Change::ReportSettings => Views { reports: true, ..Views::default() },
+            Change::TransactionMarks => Views { transactions: true, ..Views::default() },
+            Change::Sidebar => Views { sidebar: true, ..Views::default() },
+            Change::Hidden => Views::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_change_refreshes_exactly_the_views_that_show_it() {
+        assert_eq!(Change::Ledger.views(), Views::ALL);
+        let views = |sidebar, overview, transactions, reports| Views { sidebar, overview, transactions, reports };
+        assert_eq!(Change::Ledger.views(), views(true, true, true, true));
+        assert_eq!(Change::Categorisation.views(), views(false, false, true, true));
+        assert_eq!(Change::ReportSettings.views(), views(false, false, false, true));
+        assert_eq!(Change::TransactionMarks.views(), views(false, false, true, false));
+        assert_eq!(Change::Sidebar.views(), views(true, false, false, false));
+        assert_eq!(Change::Hidden.views(), Views::default());
+    }
+}

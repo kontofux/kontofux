@@ -1,0 +1,43 @@
+# Licensing information for files that don't carry it themselves
+# (https://reuse.software). Files with their own SPDX or copyright header
+# keep it ("closest"); this fills in what they lack.
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 The Kontofux contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# AppStream metadata: Flathub requires a permissive metadata licence
+# (<metadata_license> in the file).
+[[annotations]]
+path = "data/io.github.kontofux.Kontofux.metainfo.xml.in"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The Kontofux contributors"
+SPDX-License-Identifier = "CC0-1.0"
+
+# The app's own action icons, dedicated to the public domain (see the
+# comment in each file).
+[[annotations]]
+path = "crates/kontofux-gnome/resources/icons/scalable/actions/*.svg"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The Kontofux contributors"
+SPDX-License-Identifier = "CC0-1.0"
+
+# The application icon (a fox looking over a bank card) and its symbolic
+# form, drawn for Kontofux.
+[[annotations]]
+path = [
+    "data/icons/hicolor/scalable/apps/io.github.kontofux.Kontofux.svg",
+    "data/icons/hicolor/symbolic/apps/io.github.kontofux.Kontofux-symbolic.svg",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The Kontofux contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = "CODE_OF_CONDUCT.md"
+precedence = "override"
+SPDX-FileCopyrightText = "Contributor Covenant contributors <https://www.contributor-covenant.org>"
+SPDX-License-Identifier = "CC-BY-4.0"

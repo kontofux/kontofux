@@ -1,0 +1,961 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The Reports tab (see reports_view.rs): one column at every width,
+     margins and the summary's figures adapt to narrow windows. -->
+<interface>
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="Adw" version="1.0"/>
+  <template class="KontofuxReportsView" parent="AdwBreakpointBin">
+    <property name="width-request">300</property>
+    <property name="height-request">200</property>
+    <!-- The last matching breakpoint applies, so the narrower one repeats
+         the margins. -->
+    <child>
+      <object class="AdwBreakpoint">
+        <condition>max-width: 640sp</condition>
+        <setter object="content" property="margin-start">12</setter>
+        <setter object="content" property="margin-end">12</setter>
+        <setter object="content" property="margin-top">12</setter>
+      </object>
+    </child>
+    <child>
+      <object class="AdwBreakpoint">
+        <condition>max-width: 500sp</condition>
+        <setter object="content" property="margin-start">12</setter>
+        <setter object="content" property="margin-end">12</setter>
+        <setter object="content" property="margin-top">12</setter>
+        <setter object="figures" property="orientation">vertical</setter>
+        <setter object="figures" property="homogeneous">False</setter>
+      </object>
+    </child>
+    <property name="child">
+      <object class="GtkStack" id="stack">
+        <property name="transition-type">crossfade</property>
+        <child>
+          <object class="GtkStackPage">
+            <property name="name">loading</property>
+            <property name="child">
+              <object class="AdwSpinner">
+                <property name="width-request">32</property>
+                <property name="height-request">32</property>
+                <property name="halign">center</property>
+                <property name="valign">center</property>
+                <accessibility>
+                  <property name="label" translatable="yes">Analysing your transactions</property>
+                </accessibility>
+              </object>
+            </property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkStackPage">
+            <property name="name">empty</property>
+            <property name="child">
+              <object class="AdwStatusPage">
+                <property name="icon-name">reports-symbolic</property>
+                <property name="title" translatable="yes">No Reports Yet</property>
+                <property name="description" translatable="yes">Reports appear once your accounts have transactions.</property>
+              </object>
+            </property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkStackPage">
+            <property name="name">report</property>
+            <property name="child">
+              <object class="GtkScrolledWindow">
+                <property name="hscrollbar-policy">never</property>
+                <property name="child">
+                  <!-- Named, so "Needs Attention" can scroll to a row. -->
+                  <object class="GtkViewport" id="report_viewport">
+                    <property name="scroll-to-focus">True</property>
+                    <property name="child">
+                  <object class="AdwClamp">
+                    <property name="maximum-size">900</property>
+                    <property name="tightening-threshold">600</property>
+                    <property name="child">
+                      <object class="GtkBox" id="content">
+                        <property name="orientation">vertical</property>
+                        <property name="spacing">18</property>
+                        <property name="margin-start">24</property>
+                        <property name="margin-end">24</property>
+                        <property name="margin-top">24</property>
+                        <property name="margin-bottom">24</property>
+
+                        <!-- Period bar -->
+                        <child>
+                          <object class="GtkBox">
+                            <property name="spacing">6</property>
+                            <child>
+                              <object class="GtkButton">
+                                <property name="icon-name">go-previous-symbolic</property>
+                                <property name="tooltip-text" translatable="yes">Previous Period</property>
+                                <property name="action-name">win.previous-period</property>
+                                <property name="valign">center</property>
+                                <accessibility>
+                                  <property name="label" translatable="yes">Previous Period</property>
+                                </accessibility>
+                                <style>
+                                  <class name="circular"/>
+                                  <class name="flat"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="orientation">vertical</property>
+                                <property name="hexpand">True</property>
+                                <property name="spacing">2</property>
+                                <child>
+                                  <object class="GtkLabel" id="period_title">
+                                    <property name="wrap">True</property>
+                                    <property name="justify">center</property>
+                                    <style>
+                                      <class name="title-3"/>
+                                    </style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel" id="period_subtitle">
+                                    <property name="wrap">True</property>
+                                    <property name="justify">center</property>
+                                    <style>
+                                      <class name="dim-label"/>
+                                    </style>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkButton">
+                                <property name="icon-name">go-next-symbolic</property>
+                                <property name="tooltip-text" translatable="yes">Next Period</property>
+                                <property name="action-name">win.next-period</property>
+                                <property name="valign">center</property>
+                                <accessibility>
+                                  <property name="label" translatable="yes">Next Period</property>
+                                </accessibility>
+                                <style>
+                                  <class name="circular"/>
+                                  <class name="flat"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkMenuButton">
+                                <property name="icon-name">view-more-symbolic</property>
+                                <property name="tooltip-text" translatable="yes">Report Options</property>
+                                <property name="menu-model">report_menu</property>
+                                <property name="valign">center</property>
+                                <accessibility>
+                                  <property name="label" translatable="yes">Report Options</property>
+                                </accessibility>
+                                <style>
+                                  <class name="flat"/>
+                                </style>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+
+                        <!-- Salary hint, only when it applies -->
+                        <child>
+                          <object class="GtkBox" id="salary_hint">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">12</property>
+                            <property name="visible">False</property>
+                            <style>
+                              <class name="card"/>
+                            </style>
+                            <child>
+                              <object class="GtkLabel" id="salary_hint_label">
+                                <property name="wrap">True</property>
+                                <property name="xalign">0</property>
+                                <property name="margin-start">18</property>
+                                <property name="margin-end">18</property>
+                                <property name="margin-top">14</property>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="spacing">8</property>
+                                <property name="halign">end</property>
+                                <property name="margin-start">18</property>
+                                <property name="margin-end">18</property>
+                                <property name="margin-bottom">14</property>
+                                <child>
+                                  <object class="GtkButton" id="salary_choose_button">
+                                    <property name="label" translatable="yes">C_hoose Salary…</property>
+                                    <property name="use-underline">True</property>
+                                    <property name="action-name">win.choose-salary</property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkButton" id="salary_confirm_button">
+                                    <property name="label" translatable="yes">C_onfirm</property>
+                                    <property name="use-underline">True</property>
+                                    <property name="action-name">win.confirm-salary</property>
+                                    <style>
+                                      <class name="suggested-action"/>
+                                    </style>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+
+                        <!-- Needs attention: the current period's most urgent
+                             warnings, each leading to its row -->
+                        <child>
+                          <object class="GtkBox" id="attention_section">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">8</property>
+                            <property name="visible">False</property>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">Needs Attention</property>
+                                <property name="xalign">0</property>
+                                <style>
+                                  <class name="heading"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkListBox" id="attention_list">
+                                <property name="selection-mode">none</property>
+                                <style>
+                                  <class name="boxed-list"/>
+                                </style>
+                                <accessibility>
+                                  <property name="label" translatable="yes">Needs Attention</property>
+                                </accessibility>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+
+                        <!-- Summary -->
+                        <child>
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">14</property>
+                            <style>
+                              <class name="card"/>
+                            </style>
+                            <child>
+                              <object class="GtkLabel" id="headline_label">
+                                <property name="wrap">True</property>
+                                <property name="xalign">0</property>
+                                <property name="margin-start">18</property>
+                                <property name="margin-end">18</property>
+                                <property name="margin-top">16</property>
+                                <property name="visible">False</property>
+                                <style>
+                                  <class name="heading"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkBox" id="figures">
+                                <property name="spacing">12</property>
+                                <property name="homogeneous">True</property>
+                                <property name="margin-start">18</property>
+                                <property name="margin-end">18</property>
+                                <property name="margin-top">16</property>
+                                <child>
+                                  <object class="GtkBox">
+                                    <property name="orientation">vertical</property>
+                                    <property name="spacing">2</property>
+                                    <child>
+                                      <object class="GtkLabel">
+                                        <property name="label" translatable="yes">Income</property>
+                                        <property name="xalign">0</property>
+                                        <style>
+                                          <class name="caption-heading"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkLabel" id="income_label">
+                                        <property name="xalign">0</property>
+                                        <property name="wrap">True</property>
+                                        <style>
+                                          <class name="title-2"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkLabel" id="income_note">
+                                        <property name="xalign">0</property>
+                                        <property name="wrap">True</property>
+                                        <style>
+                                          <class name="caption"/>
+                                          <class name="dim-label"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkBox">
+                                    <property name="orientation">vertical</property>
+                                    <property name="spacing">2</property>
+                                    <child>
+                                      <object class="GtkLabel">
+                                        <property name="label" translatable="yes">Spending</property>
+                                        <property name="xalign">0</property>
+                                        <style>
+                                          <class name="caption-heading"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkLabel" id="spending_label">
+                                        <property name="xalign">0</property>
+                                        <property name="wrap">True</property>
+                                        <style>
+                                          <class name="title-2"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkLabel" id="spending_note">
+                                        <property name="xalign">0</property>
+                                        <property name="wrap">True</property>
+                                        <style>
+                                          <class name="caption"/>
+                                          <class name="dim-label"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkBox">
+                                    <property name="orientation">vertical</property>
+                                    <property name="spacing">2</property>
+                                    <child>
+                                      <object class="GtkLabel">
+                                        <property name="label" translatable="yes">Left Over</property>
+                                        <property name="xalign">0</property>
+                                        <style>
+                                          <class name="caption-heading"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkLabel" id="left_label">
+                                        <property name="xalign">0</property>
+                                        <property name="wrap">True</property>
+                                        <style>
+                                          <class name="title-2"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkBox" id="left_badge_slot">
+                                        <property name="visible">False</property>
+                                        <property name="margin-top">2</property>
+                                        <property name="margin-bottom">2</property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkLabel" id="left_note">
+                                        <property name="xalign">0</property>
+                                        <property name="wrap">True</property>
+                                        <style>
+                                          <class name="caption"/>
+                                          <class name="dim-label"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel" id="details_label">
+                                <property name="wrap">True</property>
+                                <property name="xalign">0</property>
+                                <property name="margin-start">18</property>
+                                <property name="margin-end">18</property>
+                                <property name="margin-bottom">16</property>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+
+                        <!-- Forecast, current period only -->
+                        <child>
+                          <object class="GtkBox" id="forecast_section">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">8</property>
+                            <property name="visible">False</property>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">Forecast</property>
+                                <property name="xalign">0</property>
+                                <style>
+                                  <class name="heading"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="orientation">vertical</property>
+                                <property name="spacing">10</property>
+                                <style>
+                                  <class name="card"/>
+                                </style>
+                                <child>
+                                  <object class="GtkLabel" id="forecast_headline">
+                                    <property name="wrap">True</property>
+                                    <property name="xalign">0</property>
+                                    <property name="margin-start">18</property>
+                                    <property name="margin-end">18</property>
+                                    <property name="margin-top">16</property>
+                                    <style>
+                                      <class name="title-4"/>
+                                    </style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkBox" id="forecast_badge_slot">
+                                    <property name="visible">False</property>
+                                    <property name="margin-start">18</property>
+                                    <property name="margin-end">18</property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel" id="forecast_details">
+                                    <property name="wrap">True</property>
+                                    <property name="xalign">0</property>
+                                    <property name="margin-start">18</property>
+                                    <property name="margin-end">18</property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkBox" id="forecast_chart_box">
+                                    <property name="orientation">vertical</property>
+                                    <property name="spacing">8</property>
+                                    <property name="margin-start">12</property>
+                                    <property name="margin-end">12</property>
+                                    <child>
+                                      <object class="GtkBox" id="forecast_legend">
+                                        <property name="spacing">16</property>
+                                        <property name="margin-start">6</property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkDrawingArea" id="forecast_plot">
+                                        <property name="accessible-role">img</property>
+                                        <property name="height-request">180</property>
+                                        <property name="hexpand">True</property>
+                                        <accessibility>
+                                          <property name="label" translatable="yes">Balance forecast chart</property>
+                                        </accessibility>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel" id="forecast_note">
+                                    <property name="wrap">True</property>
+                                    <property name="xalign">0</property>
+                                    <property name="margin-start">18</property>
+                                    <property name="margin-end">18</property>
+                                    <property name="margin-bottom">16</property>
+                                    <style>
+                                      <class name="caption"/>
+                                      <class name="dim-label"/>
+                                    </style>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkListBox" id="forecast_due_list">
+                                <property name="selection-mode">none</property>
+                                <style>
+                                  <class name="boxed-list"/>
+                                </style>
+                                <accessibility>
+                                  <property name="label" translatable="yes">Payments Still Due</property>
+                                </accessibility>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+
+                        <!-- Many transactions without a category -->
+                        <child>
+                          <object class="GtkBox" id="uncategorised_hint">
+                            <property name="spacing">12</property>
+                            <property name="visible">False</property>
+                            <style>
+                              <class name="card"/>
+                            </style>
+                            <child>
+                              <object class="GtkLabel" id="uncategorised_label">
+                                <property name="wrap">True</property>
+                                <property name="xalign">0</property>
+                                <property name="hexpand">True</property>
+                                <property name="margin-start">18</property>
+                                <property name="margin-top">14</property>
+                                <property name="margin-bottom">14</property>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkButton" id="uncategorised_button">
+                                <property name="label" translatable="yes">_Categorise…</property>
+                                <property name="use-underline">True</property>
+                                <property name="action-name">win.categorise</property>
+                                <property name="valign">center</property>
+                                <property name="margin-end">18</property>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+
+                        <!-- Possible transfers between the user's accounts -->
+                        <child>
+                          <object class="GtkBox" id="transfers_hint">
+                            <property name="spacing">12</property>
+                            <property name="visible">False</property>
+                            <style>
+                              <class name="card"/>
+                            </style>
+                            <child>
+                              <object class="GtkLabel" id="transfers_label">
+                                <property name="wrap">True</property>
+                                <property name="xalign">0</property>
+                                <property name="hexpand">True</property>
+                                <property name="margin-start">18</property>
+                                <property name="margin-top">14</property>
+                                <property name="margin-bottom">14</property>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkButton">
+                                <property name="label" translatable="yes">_Review…</property>
+                                <property name="use-underline">True</property>
+                                <property name="action-name">win.transfers</property>
+                                <property name="valign">center</property>
+                                <property name="margin-end">18</property>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+
+                        <!-- Budgets -->
+                        <child>
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">8</property>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="spacing">12</property>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="label" translatable="yes">Budgets</property>
+                                    <property name="xalign">0</property>
+                                    <property name="hexpand">True</property>
+                                    <style>
+                                      <class name="heading"/>
+                                    </style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkButton">
+                                    <property name="label" translatable="yes">_Add Budget…</property>
+                                    <property name="use-underline">True</property>
+                                    <property name="action-name">win.add-budget</property>
+                                    <style>
+                                      <class name="flat"/>
+                                    </style>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkListBox" id="budget_list">
+                                <property name="selection-mode">none</property>
+                                <style>
+                                  <class name="boxed-list"/>
+                                </style>
+                                <accessibility>
+                                  <property name="label" translatable="yes">Budgets</property>
+                                </accessibility>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+
+                        <!-- Spending by category -->
+                        <child>
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">8</property>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">Spending by Category</property>
+                                <property name="xalign">0</property>
+                                <style>
+                                  <class name="heading"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkListBox" id="spending_list">
+                                <property name="selection-mode">none</property>
+                                <style>
+                                  <class name="boxed-list"/>
+                                </style>
+                                <accessibility>
+                                  <property name="label" translatable="yes">Spending by Category</property>
+                                </accessibility>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+
+                        <!-- Income by category, collapsed -->
+                        <child>
+                          <object class="GtkExpander" id="income_expander">
+                            <property name="label-widget">
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">Income by Category</property>
+                                <style>
+                                  <class name="heading"/>
+                                </style>
+                              </object>
+                            </property>
+                            <property name="child">
+                              <object class="GtkListBox" id="income_list">
+                                <property name="selection-mode">none</property>
+                                <property name="margin-top">8</property>
+                                <style>
+                                  <class name="boxed-list"/>
+                                </style>
+                                <accessibility>
+                                  <property name="label" translatable="yes">Income by Category</property>
+                                </accessibility>
+                              </object>
+                            </property>
+                          </object>
+                        </child>
+
+                        <!-- Income and spending over time -->
+                        <child>
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">10</property>
+                            <style>
+                              <class name="card"/>
+                            </style>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">Income and Spending</property>
+                                <property name="xalign">0</property>
+                                <property name="margin-start">18</property>
+                                <property name="margin-end">18</property>
+                                <property name="margin-top">16</property>
+                                <style>
+                                  <class name="heading"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkStack" id="chart_stack">
+                                <property name="margin-start">12</property>
+                                <property name="margin-end">12</property>
+                                <child>
+                                  <object class="GtkStackPage">
+                                    <property name="name">chart</property>
+                                    <property name="child">
+                                      <object class="GtkBox">
+                                        <property name="orientation">vertical</property>
+                                        <property name="spacing">8</property>
+                                        <child>
+                                          <object class="GtkBox" id="chart_legend">
+                                            <property name="spacing">16</property>
+                                            <property name="margin-start">6</property>
+                                          </object>
+                                        </child>
+                                        <child>
+                                          <object class="GtkBox">
+                                            <property name="height-request">200</property>
+                                            <child>
+                                              <object class="GtkDrawingArea" id="chart_axis">
+                                                <!-- The plot describes the chart. -->
+                                                <property name="accessible-role">presentation</property>
+                                                <property name="vexpand">True</property>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="GtkScrolledWindow" id="chart_scroller">
+                                                <property name="hscrollbar-policy">automatic</property>
+                                                <property name="vscrollbar-policy">never</property>
+                                                <property name="hexpand">True</property>
+                                                <property name="vexpand">True</property>
+                                                <property name="child">
+                                                  <object class="GtkDrawingArea" id="chart_plot">
+                                                    <property name="accessible-role">img</property>
+                                                    <property name="hexpand">True</property>
+                                                    <property name="vexpand">True</property>
+                                                    <accessibility>
+                                                      <property name="label" translatable="yes">Income and spending chart</property>
+                                                    </accessibility>
+                                                  </object>
+                                                </property>
+                                              </object>
+                                            </child>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkStackPage">
+                                    <property name="name">empty</property>
+                                    <property name="child">
+                                      <object class="GtkLabel">
+                                        <property name="label" translatable="yes">Trends appear after two complete periods.</property>
+                                        <property name="wrap">True</property>
+                                        <property name="justify">center</property>
+                                        <property name="margin-top">24</property>
+                                        <property name="margin-bottom">24</property>
+                                        <style>
+                                          <class name="dim-label"/>
+                                        </style>
+                                      </object>
+                                    </property>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel" id="chart_footer">
+                                <property name="wrap">True</property>
+                                <property name="xalign">0</property>
+                                <property name="margin-start">18</property>
+                                <property name="margin-end">18</property>
+                                <property name="margin-bottom">16</property>
+                                <style>
+                                  <class name="dim-label"/>
+                                </style>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+
+                        <!-- One category over time -->
+                        <child>
+                          <object class="GtkBox" id="trend_card">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">10</property>
+                            <style>
+                              <class name="card"/>
+                            </style>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="spacing">12</property>
+                                <property name="margin-start">18</property>
+                                <property name="margin-end">18</property>
+                                <property name="margin-top">12</property>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="label" translatable="yes">Category Trend</property>
+                                    <property name="xalign">0</property>
+                                    <property name="hexpand">True</property>
+                                    <property name="wrap">True</property>
+                                    <style>
+                                      <class name="heading"/>
+                                    </style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkDropDown" id="trend_dropdown">
+                                    <property name="enable-search">True</property>
+                                    <property name="valign">center</property>
+                                    <property name="tooltip-text" translatable="yes">Category</property>
+                                    <accessibility>
+                                      <property name="label" translatable="yes">Category</property>
+                                    </accessibility>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkStack" id="trend_stack">
+                                <property name="margin-start">12</property>
+                                <property name="margin-end">12</property>
+                                <child>
+                                  <object class="GtkStackPage">
+                                    <property name="name">chart</property>
+                                    <property name="child">
+                                      <object class="GtkBox">
+                                        <property name="orientation">vertical</property>
+                                        <property name="spacing">8</property>
+                                        <child>
+                                          <object class="GtkBox" id="trend_legend">
+                                            <property name="spacing">16</property>
+                                            <property name="margin-start">6</property>
+                                          </object>
+                                        </child>
+                                        <child>
+                                          <object class="GtkBox">
+                                            <property name="height-request">180</property>
+                                            <child>
+                                              <object class="GtkDrawingArea" id="trend_axis">
+                                                <!-- The plot describes the chart. -->
+                                                <property name="accessible-role">presentation</property>
+                                                <property name="vexpand">True</property>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="GtkScrolledWindow" id="trend_scroller">
+                                                <property name="hscrollbar-policy">automatic</property>
+                                                <property name="vscrollbar-policy">never</property>
+                                                <property name="hexpand">True</property>
+                                                <property name="vexpand">True</property>
+                                                <property name="child">
+                                                  <object class="GtkDrawingArea" id="trend_plot">
+                                                    <property name="accessible-role">img</property>
+                                                    <property name="hexpand">True</property>
+                                                    <property name="vexpand">True</property>
+                                                    <accessibility>
+                                                      <property name="label" translatable="yes">Category trend chart</property>
+                                                    </accessibility>
+                                                  </object>
+                                                </property>
+                                              </object>
+                                            </child>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkStackPage">
+                                    <property name="name">empty</property>
+                                    <property name="child">
+                                      <object class="GtkLabel" id="trend_empty_label">
+                                        <property name="label" translatable="yes">Trends appear after two complete periods.</property>
+                                        <property name="wrap">True</property>
+                                        <property name="justify">center</property>
+                                        <property name="margin-top">24</property>
+                                        <property name="margin-bottom">24</property>
+                                        <style>
+                                          <class name="dim-label"/>
+                                        </style>
+                                      </object>
+                                    </property>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel" id="trend_footer">
+                                <property name="wrap">True</property>
+                                <property name="xalign">0</property>
+                                <property name="margin-start">18</property>
+                                <property name="margin-end">18</property>
+                                <property name="margin-bottom">16</property>
+                                <style>
+                                  <class name="dim-label"/>
+                                </style>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+
+                        <!-- Recurring payments -->
+                        <child>
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">8</property>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">Fixed Costs and Subscriptions</property>
+                                <property name="xalign">0</property>
+                                <property name="wrap">True</property>
+                                <style>
+                                  <class name="heading"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel" id="recurring_summary">
+                                <property name="wrap">True</property>
+                                <property name="xalign">0</property>
+                                <style>
+                                  <class name="dim-label"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkListBox" id="recurring_list">
+                                <property name="selection-mode">none</property>
+                                <style>
+                                  <class name="boxed-list"/>
+                                </style>
+                                <accessibility>
+                                  <property name="label" translatable="yes">Fixed Costs and Subscriptions</property>
+                                </accessibility>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkListBox" id="recurring_other_list">
+                                <property name="selection-mode">none</property>
+                                <property name="margin-top">8</property>
+                                <style>
+                                  <class name="boxed-list"/>
+                                </style>
+                                <accessibility>
+                                  <property name="label" translatable="yes">More Recurring Payments</property>
+                                </accessibility>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+
+                      </object>
+                    </property>
+                  </object>
+                    </property>
+                  </object>
+                </property>
+              </object>
+            </property>
+          </object>
+        </child>
+      </object>
+    </property>
+  </template>
+
+  <!-- The period section ("Periods of …") is added in code, for the
+       scope shown (reports.rs, period_menu_section). -->
+  <menu id="report_menu">
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">C_hoose Salary…</attribute>
+        <attribute name="action">win.choose-salary</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Categories and _Rules…</attribute>
+        <attribute name="action">win.categories</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">C_ategorise Transactions…</attribute>
+        <attribute name="action">win.categorise</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Transfers Between Your Accounts…</attribute>
+        <attribute name="action">win.transfers</attribute>
+      </item>
+    </section>
+  </menu>
+</interface>

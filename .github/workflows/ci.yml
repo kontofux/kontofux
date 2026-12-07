@@ -1,0 +1,257 @@
+# Checks for every pull request, the merge queue and main. The commands are
+# the ones for local verification (docs/development.md, "Checks"). The
+# release workflow runs this workflow too (workflow_call), with the RustSec
+# advisories; the weekly scheduled workflow runs them for main.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      advisories:
+        description: Also check the RustSec advisories (cargo deny check advisories)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # The Rust release the Debian jobs build and test with (from rustup), so a
+  # new stable release can't change a build unnoticed; raise it on purpose.
+  # The oldest supported release is `rust-version` in Cargo.toml. (The
+  # Flatpak uses its SDK extension's.)
+  RUST_TOOLCHAIN: "1.95.0"
+
+# Kontofux builds against the kontofux-fints library checked out next to the
+# repository (../kontofux-fints, Cargo.toml). Jobs that run cargo fetch it
+# first with build-aux/fetch-kontofux-fints.sh, at the commit the Flatpak
+# manifest pins (docs/building.md, "The kontofux-fints library"); the
+# Flatpak build fetches the same commit itself.
+
+jobs:
+  debian:
+    name: Debian 13
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    timeout-minutes: 60
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config python3 \
+            meson ninja-build gettext desktop-file-utils appstream \
+            libglib2.0-dev libglib2.0-bin libgtk-4-dev libadwaita-1-dev
+
+      # Debian's rustc is older than some locked dependencies need.
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain "$RUST_TOOLCHAIN" --component rustfmt,clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out kontofux-fints
+        run: build-aux/fetch-kontofux-fints.sh
+
+      # Without --all, which would also format the library (a path
+      # dependency); the library has its own CI.
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # The sandbox tests (including the bank helper's containment) fail
+      # instead of skipping where the kernel or the container can't enforce
+      # Landlock or seccomp.
+      - name: Test
+        run: cargo test --workspace --locked
+        env:
+          KONTOFUX_TEST_REQUIRE_SANDBOX: "1"
+
+      # Again in the release profile the Flatpak and packages ship
+      # (Cargo.toml): optimised, no debug assertions, overflow checks on.
+      # LTO and a single codegen unit change only build time, not behaviour,
+      # so they are off here.
+      - name: Test (release profile)
+        run: cargo test --release --workspace --locked
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          KONTOFUX_TEST_REQUIRE_SANDBOX: "1"
+
+      - name: Documentation
+        run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
+      # Meson's default build type (debug): cargo's debug profile.
+      - name: Meson build
+        run: |
+          meson setup _build --prefix="$PWD/_install"
+          ninja -C _build install
+
+      # Desktop file, AppStream metadata and GSettings schema.
+      - name: Validate metadata
+        run: meson test -C _build --suite metadata --print-errorlogs
+
+      # The app starts the bank helper from libexecdir.
+      - name: Bank helper installed
+        run: test -x _install/libexec/kontofux-bank-helper
+
+  # Supply chain (deny.toml): licences compatible with GPL-3.0-or-later,
+  # banned and duplicate crates, allowed sources. New RustSec advisories
+  # appear without any change here, so they are checked weekly
+  # (scheduled.yml) and before a release, not on every pull request.
+  dependencies:
+    name: Dependencies (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out kontofux-fints
+        run: build-aux/fetch-kontofux-fints.sh
+
+      - name: Install Rust and cargo-deny
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          build-aux/ci/install-cargo-deny.sh "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Check
+        run: |
+          read -ra checks <<<"$CHECKS"
+          cargo deny check "${checks[@]}"
+        env:
+          CHECKS: ${{ inputs.advisories && 'advisories bans licenses sources' || 'bans licenses sources' }}
+
+  reuse:
+    name: Licensing (REUSE)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
+
+  # cargo-sources.json (the vendored crates the offline Flatpak build
+  # downloads) from Cargo.lock, by the generator build.sh pins. Generated
+  # here because its Python modules (aiohttp, tomlkit) are Ubuntu packages,
+  # not part of the Flatpak job's container.
+  flatpak-sources:
+    name: Flatpak sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the generator's dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-aiohttp python3-tomlkit
+
+      - name: Generate cargo-sources.json
+        run: build-aux/flatpak/build.sh --sources-only
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-sources
+          path: cargo-sources.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # The Flatpak, built offline in the GNOME 50 runtime container with the
+  # same script as locally (build-aux/flatpak/build.sh, docs/building.md),
+  # like on Flathub. The bundle is kept as an artifact for trying out a
+  # change; nothing is published.
+  flatpak:
+    name: Flatpak
+    needs: flatpak-sources
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions@sha256:78d76be2bc92dec9f793c5183e3a0fe0b6b04c2827d8ed2c5425d9643b5eab98 # gnome-50
+      # flatpak-builder's build sandbox (bubblewrap) needs it.
+      options: --privileged
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cargo-sources
+
+      # flatpak-builder's downloads (crates, the library's git repository).
+      # An older state is a fine start: flatpak-builder fetches what changed.
+      - name: Restore flatpak-builder cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: _flatpak/state
+          key: flatpak-${{ hashFiles('io.github.kontofux.Kontofux.json', 'Cargo.lock', 'build-aux/flatpak/build.sh') }}
+          restore-keys: flatpak-
+
+      # The container has the GNOME SDK in its system installation;
+      # flatpak-builder installs the Rust SDK extension from Flathub.
+      - name: Build
+        run: build-aux/flatpak/build.sh --system --install-deps-from flathub --no-install --bundle --keep-sources
+
+      # The validated metadata must survive the Flatpak build, installed
+      # under the application id.
+      - name: Check exported files
+        run: |
+          files=_flatpak/build/files
+          test -f "$files/share/applications/io.github.kontofux.Kontofux.desktop"
+          test -f "$files/share/metainfo/io.github.kontofux.Kontofux.metainfo.xml"
+          test -f "$files/share/icons/hicolor/scalable/apps/io.github.kontofux.Kontofux.svg"
+          test -f "$files/share/icons/hicolor/symbolic/apps/io.github.kontofux.Kontofux-symbolic.svg"
+          test -f "$files/share/glib-2.0/schemas/io.github.kontofux.Kontofux.gschema.xml"
+          test -f "$files/share/kontofux/kontofux.gresource"
+          # flatpak-builder moves translations to share/runtime/locale.
+          find "$files/share" -path '*/de/LC_MESSAGES/kontofux.mo' | grep -q .
+          test -x "$files/bin/kontofux"
+          test -x "$files/libexec/kontofux-bank-helper"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kontofux-flatpak-${{ github.sha }}
+          path: _flatpak/io.github.kontofux.Kontofux.flatpak
+          if-no-files-found: error
+          retention-days: 14
+
+  # The one status check a branch ruleset requires: fails unless every job
+  # above succeeded.
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [debian, dependencies, reuse, flatpak-sources, flatpak]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the results
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: |
+          echo "A required job did not succeed."
+          exit 1

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/kontofux/Kontofux">
+    <file preprocess="xml-stripblanks">window.ui</file>
+    <file preprocess="xml-stripblanks">shortcuts-dialog.ui</file>
+    <file preprocess="xml-stripblanks">account-dialog.ui</file>
+    <file preprocess="xml-stripblanks">edit-group-dialog.ui</file>
+    <file preprocess="xml-stripblanks">settings-dialog.ui</file>
+    <file preprocess="xml-stripblanks">transaction-dialog.ui</file>
+    <file preprocess="xml-stripblanks">reports-view.ui</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/reports-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/transfer-symbolic.svg</file>
+  </gresource>
+</gresources>

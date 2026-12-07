@@ -1,0 +1,798 @@
+/* robustness.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! Mutation tests of everything this crate decodes from the other process
+//! or from the bank: frames and messages in both directions (and what the
+//! client session does with a decoded message), the handshake, forwarded
+//! log lines, flicker codes and TAN image headers. See `kontofux-fuzz`;
+//! applying imported statements to the database is tested in
+//! `kontofux-banking-app`.
+
+use std::io::{self, Cursor, Read, Write};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use kontofux_banking::client::{ClientError, ClientSession};
+use kontofux_banking::framing::{self, FrameError, HEADER_LEN, MAX_FRAME_LEN, MAX_MESSAGE_LEN};
+use kontofux_banking::hhd::FlickerCode;
+use kontofux_banking::image::{ImageInfo, TanImage};
+use kontofux_banking::log_forward::{encode_record, parse_record};
+use kontofux_banking::protocol::{
+    CheckpointId, ClientMessage, Handshake, HandshakeReply, PromptId, RequestId, ServiceMessage,
+};
+use kontofux_banking::sandbox::SandboxReport;
+use kontofux_banking::service::{serve, ServiceConfig};
+use kontofux_banking::{
+    AccountData, AccountFetch, AccountFetchResult, AccountRef, Answer, Balance, BankBackend, BankError, BankErrorKind,
+    Capabilities, ClientInfo, ConnectionProtocol, ConnectionRef, DateRange, DecoupledPrompt, Event, FetchRequest,
+    FieldConversion, FileFormat, ImageFormat, ImportFileRequest, ImportedAccount, InstantStatus, OrderField,
+    OrderRequest, OrderResult, OrderSummary, PayeeCheck, PayeeVerificationPrompt, PaymentKind, PaymentOutcome,
+    PaymentRequest, PreparedOrder, Prompt, RemoteTransaction, Request, Response, Secret, SecretPrompt, SetupRequest,
+    SupportedOperations, SupportedTanKinds, TanChallenge, TanPrompt, PROTOCOL_VERSION,
+};
+use kontofux_fuzz::{leb128, text, Campaign, TrackingAllocator};
+use kontofux_model::BookingStatus;
+use kontofux_model::{
+    BackendId, BackendState, ConnectionKind, Currency, Date, FinTsPinTan, Money, PayeeVerification, Timestamp,
+};
+
+#[global_allocator]
+static ALLOCATOR: TrackingAllocator = TrackingAllocator;
+
+/// What reading and decoding one of these (small) frames may allocate at
+/// once: the payload buffer grows with the bytes that arrive, and postcard
+/// never allocates for a claimed length the payload can't back, so this is
+/// far below a frame's size limit whatever the frame claims.
+const FRAME_ALLOCATION: usize = 4 << 20;
+
+const DAY: Date = Date::new(2026, 5, 4).unwrap();
+
+fn eur(minor: i64) -> Money {
+    Money::from_minor(minor, Currency::EUR)
+}
+
+fn connection() -> ConnectionRef {
+    ConnectionRef {
+        kind: ConnectionKind::FinTsPinTan(FinTsPinTan {
+            bank_code: "12345678".into(),
+            bic: Some("GENODEF1ABC".into()),
+            server_url: "https://fints.invalid/".into(),
+            user_id: "login".into(),
+            customer_id: None,
+            tan_method: None,
+            tan_medium: None,
+        }),
+        backend_ref: Some("1".into()),
+    }
+}
+
+fn account() -> AccountRef {
+    AccountRef {
+        backend_ref: Some("3".into()),
+        iban: Some("DE02120300000000202051".into()),
+        account_number: Some("202051".into()),
+        sub_account_id: None,
+        bank_code: Some("12030000".into()),
+    }
+}
+
+fn transaction(minor: i64, bank_ref: &str) -> RemoteTransaction {
+    RemoteTransaction {
+        booking_date: DAY,
+        value_date: Some(DAY),
+        amount: eur(minor),
+        status: BookingStatus::Booked,
+        counterparty_name: Some("Erika Mustermann".into()),
+        counterparty_iban: Some("DE02120300000000202051".into()),
+        counterparty_bic: None,
+        purpose: "Miete Mai".into(),
+        end_to_end_reference: Some("KFX0123456789ABCDEF012345".into()),
+        customer_reference: None,
+        mandate_reference: None,
+        creditor_id: None,
+        purpose_code: None,
+        transaction_code: Some("166".into()),
+        booking_key: None,
+        booking_text: Some("GUTSCHRIFT".into()),
+        text_key_extension: None,
+        primanota_number: None,
+        batch_reference: None,
+        return_reason: None,
+        bank_ref: Some(bank_ref.into()),
+        external_id: None,
+    }
+}
+
+fn account_data() -> AccountData {
+    AccountData {
+        booked_balance: Some(Balance { amount: eur(123_456), date: Some(DAY) }),
+        available_balance: Some(Balance { amount: eur(i64::MAX / 2), date: None }),
+        transactions: Some(vec![transaction(-4_200, "A1"), transaction(i64::MAX / 4, "A2")]),
+        read_range: Some(DateRange { from: DAY, to: None }),
+        incomplete: false,
+        skipped_entries: 0,
+    }
+}
+
+fn capabilities() -> Capabilities {
+    Capabilities {
+        backend: BackendId::new("fake").unwrap(),
+        backend_name: "Fake".into(),
+        components: vec![],
+        protocols: vec![ConnectionProtocol::FinTsPinTan],
+        verification_of_payee: false,
+        operations: SupportedOperations::default(),
+        tan_kinds: SupportedTanKinds::default(),
+    }
+}
+
+fn payment() -> OrderRequest {
+    OrderRequest::Transfer(PaymentRequest {
+        order_ref: 9,
+        account: account(),
+        kind: PaymentKind::Scheduled(DAY),
+        payee_name: "Erika Mustermann".into(),
+        payee_iban: "DE02120300000000202051".into(),
+        payee_bic: None,
+        amount: eur(100),
+        purpose: "Test".into(),
+        end_to_end_reference: "KFX0123456789ABCDEF012345".into(),
+    })
+}
+
+fn prepared() -> PreparedOrder {
+    PreparedOrder {
+        summary: OrderSummary {
+            kind: kontofux_banking::OrderKind::Transfer(PaymentKind::Scheduled(DAY)),
+            account_iban: Some("DE89370400440532013000".into()),
+            ordering_name: "Max Mustermann".into(),
+            payee_name: "Erika Mustermann".into(),
+            payee_iban: "DE02120300000000202051".into(),
+            payee_bic: None,
+            amount: eur(100),
+            purpose: "Test".into(),
+            end_to_end_reference: None,
+        },
+        conversions: vec![FieldConversion {
+            field: OrderField::OrderingName,
+            original: "Max Müller".into(),
+            sent: "Max Mueller".into(),
+        }],
+        recipe: b"KFPO recipe".to_vec(),
+    }
+}
+
+fn held_payment() -> kontofux_model::HeldPayment {
+    kontofux_model::HeldPayment {
+        payee_name: "Hausverwaltung".into(),
+        payee_iban: "DE02120300000000202051".into(),
+        payee_bic: Some("BYLADEM1001".into()),
+        amount: eur(75_000),
+        purpose: "Miete".into(),
+        end_to_end_reference: None,
+    }
+}
+
+fn schedule() -> kontofux_model::StandingOrderSchedule {
+    kontofux_model::StandingOrderSchedule {
+        period: kontofux_model::StandingOrderPeriod::Monthly,
+        cycle: 1,
+        execution_day: 99,
+        first_execution: Some(DAY),
+        last_execution: None,
+    }
+}
+
+fn held_standing_order() -> kontofux_model::HeldStandingOrder {
+    kontofux_model::HeldStandingOrder { backend_ref: "STO-1".into(), payment: held_payment(), schedule: schedule() }
+}
+
+/// The orders on what the bank holds: changing a standing order, deleting
+/// a transfer on a later date.
+fn held_orders() -> [OrderRequest; 2] {
+    let standing = kontofux_banking::StandingOrderRequest {
+        order_ref: 10,
+        account: account(),
+        payee_name: "Hausverwaltung".into(),
+        payee_iban: "DE02120300000000202051".into(),
+        payee_bic: None,
+        amount: eur(78_000),
+        purpose: "Miete".into(),
+        end_to_end_reference: "KFX0123456789ABCDEF012346".into(),
+        schedule: schedule(),
+    };
+    [
+        OrderRequest::ChangeStandingOrder { held: held_standing_order(), order: standing, effective: Some(DAY) },
+        OrderRequest::DeleteScheduled {
+            order_ref: 11,
+            account: account(),
+            held: kontofux_model::HeldTransfer {
+                backend_ref: "CSE-1".into(),
+                payment: held_payment(),
+                execution_date: DAY,
+            },
+        },
+    ]
+}
+
+fn state() -> BackendState {
+    BackendState {
+        backend: BackendId::new("fake").unwrap(),
+        login: "1".into(),
+        format: 1,
+        data: b"backend state".to_vec(),
+        captured_at: Timestamp(1_780_000_000),
+    }
+}
+
+fn png() -> Vec<u8> {
+    let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    data.extend(200u32.to_be_bytes());
+    data.extend(100u32.to_be_bytes());
+    data.extend(b"\x08\x06\0\0\0rest");
+    data
+}
+
+fn jpeg() -> Vec<u8> {
+    let mut data = b"\xff\xd8\xff\xe0\0\x10JFIF\0\x01\x01\0\0\x01\0\x01\0\0".to_vec();
+    data.extend([0xFF, 0xFF, 0xC0, 0, 17, 8, 0, 100, 0, 200]);
+    data.extend([3; 10]);
+    data
+}
+
+fn client_messages() -> Vec<ClientMessage> {
+    let request = |id, state: Option<BackendState>, request| ClientMessage::Request {
+        id: RequestId(id),
+        settled: if state.is_some() { vec!["3".into(), "4".into()] } else { vec![] },
+        state,
+        client: ClientInfo::default(),
+        request,
+    };
+    vec![
+        request(1, None, Request::Capabilities),
+        request(
+            2,
+            Some(state()),
+            Request::FetchAccountData {
+                connection: connection(),
+                fetch: FetchRequest {
+                    accounts: vec![AccountFetch {
+                        account: account(),
+                        balances: true,
+                        transactions: Some(DateRange { from: DAY, to: None }),
+                    }],
+                },
+            },
+        ),
+        request(3, Some(state()), Request::PrepareOrder { connection: connection(), order: payment() }),
+        request(6, Some(state()), Request::PrepareOrder { connection: connection(), order: held_orders()[0].clone() }),
+        request(7, Some(state()), Request::PrepareOrder { connection: connection(), order: held_orders()[1].clone() }),
+        request(8, Some(state()), Request::ListScheduledTransfers { connection: connection(), account: account() }),
+        request(
+            4,
+            Some(state()),
+            Request::SubmitOrder { connection: connection(), order: payment(), prepared: prepared() },
+        ),
+        request(
+            5,
+            None,
+            Request::ImportFile(ImportFileRequest { format: Some(FileFormat::Mt940), data: b":20:STARTUMS".to_vec() }),
+        ),
+        ClientMessage::Answer { prompt: PromptId(1), answer: Answer::Secret(Secret::new("12345".into())) },
+        ClientMessage::Answer { prompt: PromptId(2), answer: Answer::Approved },
+        ClientMessage::Answer { prompt: PromptId(3), answer: Answer::Cancel },
+        ClientMessage::Answer { prompt: PromptId(4), answer: Answer::CheckNow },
+        ClientMessage::Cancel { request: RequestId(1) },
+        ClientMessage::CheckpointDone { request: RequestId(3), id: CheckpointId(1), stored: true },
+        ClientMessage::Shutdown,
+    ]
+}
+
+fn service_messages() -> Vec<ServiceMessage> {
+    let prompt = |id, body| ServiceMessage::Prompt { request: RequestId(1), prompt: PromptId(id), body };
+    let tan = |challenge| {
+        Prompt::Tan(TanPrompt {
+            text: "Bitte TAN eingeben".into(),
+            challenge,
+            medium: Some("Handy".into()),
+            payee_check: None,
+            min_len: 6,
+            max_len: 6,
+            numeric: true,
+        })
+    };
+    let response = |outcome| ServiceMessage::Response { request: RequestId(1), outcome };
+    vec![
+        ServiceMessage::State { request: RequestId(1), state: state() },
+        ServiceMessage::Checkpoint { request: RequestId(1), id: CheckpointId(1) },
+        ServiceMessage::LoginReport {
+            request: RequestId(1),
+            report: kontofux_banking::LoginReport {
+                accounts: vec![],
+                tracked_orders: vec![kontofux_model::TrackedOrder {
+                    entry: "3".into(),
+                    order_ref: Some(9),
+                    status: kontofux_model::TrackedStatus::InDoubt(kontofux_model::DoubtReason::NoAnswer),
+                    recorded_at: Timestamp(1_780_000_000),
+                }],
+            },
+        },
+        ServiceMessage::Transactions {
+            request: RequestId(1),
+            account: 0,
+            transactions: vec![transaction(-4_200, "A1"), transaction(1, "A2")],
+        },
+        ServiceMessage::Ready { backend: BackendId::new("fake").unwrap(), sandbox: SandboxReport::TurnedOff },
+        ServiceMessage::Event {
+            request: RequestId(1),
+            event: Event::LeftOut(kontofux_banking::LeftOut::UnreadableOrders { count: 4 }),
+        },
+        ServiceMessage::Event {
+            request: RequestId(1),
+            event: Event::PinChecked { login: "17".into(), accepted: false },
+        },
+        ServiceMessage::Event {
+            request: RequestId(1),
+            event: Event::BankMessage { subject: "Hinweis".into(), text: "Neue Bedingungen ab März".into() },
+        },
+        prompt(
+            1,
+            Prompt::Secret(SecretPrompt {
+                text: "PIN für login".into(),
+                min_len: 5,
+                max_len: 20,
+                numeric: false,
+                login: Some("17".into()),
+            }),
+        ),
+        prompt(2, tan(TanChallenge::Flicker { code: "1784011049063F059876543210041234567844312C303019".into() })),
+        prompt(3, tan(TanChallenge::Image(TanImage::new(4, 2, (0..32).collect()).unwrap()))),
+        prompt(4, tan(TanChallenge::ChipTanManual { code: Some("0a04123456780312345682".into()) })),
+        prompt(
+            5,
+            Prompt::Decoupled(DecoupledPrompt {
+                text: "Freigeben".into(),
+                polls_left: Some(9),
+                automatic: true,
+                retry: true,
+                payee_check: Some(PayeeCheck { result: Some(PayeeVerification::Match), detail: String::new() }),
+            }),
+        ),
+        prompt(
+            6,
+            Prompt::PayeeVerification(PayeeVerificationPrompt {
+                bank_message: "Name weicht ab".into(),
+                check: PayeeCheck {
+                    result: Some(PayeeVerification::CloseMatch { suggested_name: Some("Erika M.".into()) }),
+                    detail: "Abweichung".into(),
+                },
+            }),
+        ),
+        ServiceMessage::PromptClosed { request: RequestId(1), prompt: PromptId(1) },
+        response(Ok(Response::Capabilities(capabilities()))),
+        response(Ok(Response::AccountData(vec![kontofux_banking::AccountFetchResult {
+            account: account(),
+            outcome: Ok(account_data()),
+        }]))),
+        response(Ok(Response::Imported(kontofux_banking::ImportedFile {
+            format: FileFormat::Camt,
+            accounts: vec![ImportedAccount {
+                account: AccountRef { backend_ref: None, ..account() },
+                bic: Some("GENODEF1ABC".into()),
+                currency: Some(Currency::EUR),
+                owner: Some("Max Mustermann".into()),
+                data: account_data(),
+            }],
+        }))),
+        response(Err(BankError::invalid_request(kontofux_banking::RequestProblem::UnknownFormat, "unknown format"))),
+        response(Ok(Response::Prepared(prepared()))),
+        response(Ok(Response::StandingOrders(vec![kontofux_banking::StandingOrder {
+            account: account(),
+            backend_ref: Some("STO-1".into()),
+            payment: held_payment(),
+            schedule: schedule(),
+            suspended: true,
+            change: kontofux_model::Availability::Offered,
+            suspend: kontofux_model::Availability::BankDecides,
+            delete: kontofux_model::Availability::NotOffered,
+        }]))),
+        response(Ok(Response::ScheduledTransfers(vec![kontofux_banking::ScheduledTransfer {
+            account: account(),
+            backend_ref: None,
+            payment: held_payment(),
+            execution_date: DAY,
+            change: kontofux_model::Availability::Offered,
+            delete: kontofux_model::Availability::Offered,
+        }]))),
+        response(Ok(Response::Order(OrderResult {
+            order_ref: 9,
+            outcome: PaymentOutcome::Accepted,
+            payee_verification: Some(PayeeVerification::CloseMatch { suggested_name: Some("Erika M.".into()) }),
+            payee_warning_accepted: true,
+            instant_status: Some(InstantStatus::InProcess),
+        }))),
+        response(Err(BankError::new(BankErrorKind::Rejected, "abgelehnt").with_bank_message("9010 Auftrag abgelehnt"))),
+        response(Err(BankError::invalid_request(
+            kontofux_banking::RequestProblem::CharacterNotAccepted {
+                field: OrderField::Purpose,
+                character: '€',
+                position: 3,
+            },
+            "purpose",
+        ))),
+        response(Err(BankError::invalid_request(
+            kontofux_banking::RequestProblem::ExecutionDateNotAllowed { earliest: Some(DAY), latest: None },
+            "date",
+        ))),
+        response(Err(BankError::invalid_request(
+            kontofux_banking::RequestProblem::NotChangeable(kontofux_model::StandingOrderPart::ExecutionDay),
+            "execution day",
+        ))),
+        ServiceMessage::Statement {
+            request: RequestId(1),
+            account: 0,
+            statement: kontofux_banking::Statement {
+                backend_ref: Some("20260131-1".into()),
+                media_type: "application/pdf".into(),
+                data: b"%PDF-1.7\n%%EOF\n".to_vec(),
+                year: Some(2026),
+                number: Some(1),
+                period_start: None,
+                period_end: None,
+            },
+        },
+    ]
+}
+
+fn payloads<T: framing::Message>(messages: &[T]) -> Vec<Vec<u8>> {
+    messages.iter().map(|message| framing::encode_message(message).unwrap()[HEADER_LEN..].to_vec()).collect()
+}
+
+/// Message payloads as the service decodes them (the app is untrusted to
+/// the service, too).
+#[test]
+fn client_messages_decode_safely() {
+    Campaign::new("client messages", payloads(&client_messages()))
+        .iterations(4_000)
+        .max_allocation(FRAME_ALLOCATION)
+        .run(|payload| {
+            if let Ok(message) = framing::decode_message::<ClientMessage>(payload) {
+                // Whatever decodes must encode again (validation is symmetric).
+                framing::encode_message(&message).expect("a decoded message is valid");
+            }
+        });
+}
+
+/// Message payloads as the app decodes them, followed by what the app does
+/// with a valid one: the client session's checks and, for imported files,
+/// the mapping and the import into a database.
+#[test]
+fn service_messages_decode_and_apply_safely() {
+    Campaign::new("service messages", payloads(&service_messages()))
+        .iterations(4_000)
+        .max_allocation(FRAME_ALLOCATION)
+        .run(|payload| {
+            let Ok(message) = framing::decode_message::<ServiceMessage>(payload) else { return };
+            framing::encode_message(&message).expect("a decoded message is valid");
+            if let ServiceMessage::Prompt { body: Prompt::Tan(tan), .. } = &message {
+                match &tan.challenge {
+                    TanChallenge::Flicker { code } => {
+                        let _ = FlickerCode::from_payload(code).map(|code| code.frames());
+                    }
+                    TanChallenge::Image(image) => {
+                        let pixels = image.width() as usize * image.height() as usize;
+                        assert_eq!(image.rgba().len(), pixels * TanImage::BYTES_PER_PIXEL);
+                    }
+                    _ => {}
+                }
+            }
+            // Once against a request without and once against one with a
+            // login; a message is consumed, so decode it again.
+            let _ = running_session(Request::Capabilities).receive(message);
+            if let Ok(message) = framing::decode_message::<ServiceMessage>(payload) {
+                let read = Request::Setup(SetupRequest::ReadLogin { connection: connection() });
+                let _ = running_session(read).receive(message);
+            }
+        });
+}
+
+/// TAN images as the bank helper decodes them (feature `decode`, which the
+/// workspace build turns on through the kontofux-fints backend): mutated
+/// PNG and JPEG data never panics the caller, allocates no more than the
+/// largest image accepted, and decodes only to the size its header states.
+#[cfg(feature = "decode")]
+#[test]
+fn tan_images_decode_safely() {
+    let corpus: [&[u8]; 2] = [include_bytes!("fixtures/tan-4x3.png"), include_bytes!("fixtures/tan-3x2.jpg")];
+    Campaign::new("tan images", corpus).iterations(3_000).max_allocation(48 << 20).run(|data| {
+        if let Ok(image) = kontofux_banking::image::decode(data) {
+            let info = kontofux_banking::image::ImageInfo::read(data).expect("decoded data passed the check");
+            assert_eq!((image.width(), image.height()), (info.width, info.height));
+        }
+    });
+}
+
+/// A session running `request` as request 1.
+fn running_session(request: Request) -> ClientSession {
+    let mut session = ClientSession::new();
+    let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
+    session.receive_handshake(&reply).unwrap();
+    session
+        .receive(ServiceMessage::Ready { backend: BackendId::new("fake").unwrap(), sandbox: SandboxReport::TurnedOff })
+        .unwrap();
+    session.start(request, None, vec![], ClientInfo::default()).unwrap();
+    session
+}
+
+/// A helper taken over by an imported file (or while answering
+/// capabilities) must not be able to replace the stored backend state: the
+/// client refuses state in the response to a request that sent none.
+#[test]
+fn stateless_requests_cannot_return_a_backend_state() {
+    let import = Request::ImportFile(ImportFileRequest { format: Some(FileFormat::Mt940), data: b":20:X".to_vec() });
+    for request in [Request::Capabilities, import] {
+        let mut session = running_session(request);
+        let state = ServiceMessage::State { request: RequestId(1), state: state() };
+        assert!(matches!(session.receive(state), Err(ClientError::Protocol(_))));
+    }
+}
+
+/// Every byte of every message replaced by a varint claiming a huge length
+/// (more than the payload, a 4 GiB and a 64 MiB string or element count):
+/// wherever the decoder reads a length or count from it, the claim must
+/// fail without a matching allocation.
+#[test]
+fn huge_declared_lengths_are_refused_without_allocating_them() {
+    let all = payloads(&client_messages()).into_iter().chain(payloads(&service_messages()));
+    for payload in all {
+        for claim in [u64::MAX, u64::from(u32::MAX), MAX_FRAME_LEN as u64] {
+            let varint = leb128(claim);
+            for at in 0..payload.len() {
+                let mut data = payload[..at].to_vec();
+                data.extend_from_slice(&varint);
+                data.extend_from_slice(&payload[at + 1..]);
+                TrackingAllocator::reset_peak();
+                let _ = framing::decode_message::<ClientMessage>(&data);
+                let _ = framing::decode_message::<ServiceMessage>(&data);
+                let peak = TrackingAllocator::peak();
+                assert!(peak < FRAME_ALLOCATION, "claim {claim} at {at} of {}: {peak} bytes", payload.len());
+            }
+        }
+    }
+}
+
+/// Whole frames (header included) read from a stream, as both ends do.
+#[test]
+fn frames_read_safely() {
+    let mut corpus: Vec<Vec<u8>> = Vec::new();
+    for payload in payloads(&client_messages()).into_iter().chain(payloads(&service_messages())) {
+        corpus.push(framing::frame_bytes(&payload).unwrap().to_vec());
+    }
+    corpus.push(framing::frame_bytes(&Handshake::current().encode()).unwrap().to_vec());
+    // A header announcing a payload of 1 MiB that never comes, so mutated
+    // lengths are near the interesting range.
+    corpus.push((1u32 << 20).to_le_bytes().to_vec());
+    Campaign::new("frames", corpus).iterations(3_000).max_allocation(FRAME_ALLOCATION).run(|bytes| {
+        let mut reader = Cursor::new(bytes);
+        for _ in 0..4 {
+            match framing::read_frame(&mut reader) {
+                Ok(payload) => {
+                    assert!(!payload.is_empty() && payload.len() <= MAX_FRAME_LEN);
+                    let _ = framing::decode_message::<ClientMessage>(&payload);
+                    let _ = framing::decode_message::<ServiceMessage>(&payload);
+                }
+                Err(FrameError::Closed | FrameError::Io(_) | FrameError::BadLength(_)) => break,
+                Err(other) => panic!("read_frame doesn't decode: {other}"),
+            }
+        }
+    });
+}
+
+#[test]
+fn handshakes_decode_safely() {
+    let corpus = [
+        Handshake::current().encode(),
+        HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode(),
+        HandshakeReply { version: 1, accepted: false }.encode(),
+    ];
+    Campaign::new("handshakes", corpus).iterations(2_000).run(|bytes| {
+        if let Some(handshake) = Handshake::decode(bytes) {
+            assert_eq!(handshake.encode(), bytes);
+        }
+        if let Some(reply) = HandshakeReply::decode(bytes) {
+            assert_eq!(reply.encode(), bytes);
+        }
+        let _ = ClientSession::new().receive_handshake(bytes);
+    });
+}
+
+/// A backend that supports nothing: the service loop itself is the target.
+struct NothingBackend;
+
+impl BankBackend for NothingBackend {
+    fn id(&self) -> BackendId {
+        BackendId::new("nothing").unwrap()
+    }
+
+    fn capabilities(&mut self) -> Result<Capabilities, BankError> {
+        Ok(capabilities())
+    }
+}
+
+/// The service's output, kept to check that it stays a frame stream.
+#[derive(Clone, Default)]
+struct Output(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Output {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Whole sessions (handshake and messages) as the helper reads them.
+#[test]
+fn service_sessions_survive_mutated_input() {
+    let handshake = framing::frame_bytes(&Handshake::current().encode()).unwrap().to_vec();
+    let session = |messages: &[ClientMessage]| {
+        let mut bytes = handshake.clone();
+        for message in messages {
+            bytes.extend_from_slice(&framing::encode_message(message).unwrap());
+        }
+        bytes
+    };
+    let messages = client_messages();
+    let mut capabilities_then_shutdown = client_messages();
+    capabilities_then_shutdown.truncate(1);
+    capabilities_then_shutdown.push(ClientMessage::Shutdown);
+    let corpus = [
+        session(&messages[..1]),
+        session(&messages[1..2]),
+        session(&capabilities_then_shutdown),
+        session(&messages[4..]),
+    ];
+    let config = ServiceConfig {
+        handshake_timeout: Duration::from_secs(5),
+        prompt_timeout: Duration::from_millis(50),
+        ..ServiceConfig::default()
+    };
+    Campaign::new("service sessions", corpus).iterations(400).run(|bytes| {
+        let output = Output::default();
+        let input: Box<dyn Read + Send> = Box::new(Cursor::new(bytes.to_vec()));
+        let _ = serve(NothingBackend, input, output.clone(), config.clone());
+        // Everything the service wrote is a sequence of complete frames.
+        let written = output.0.lock().unwrap().clone();
+        let mut reader = Cursor::new(&written[..]);
+        loop {
+            match framing::read_frame(&mut reader) {
+                Ok(_) => {}
+                Err(FrameError::Closed) => break,
+                Err(e) => panic!("the service wrote a broken frame: {e}"),
+            }
+        }
+    });
+}
+
+/// Log lines forwarded by the helper (the app parses them).
+#[test]
+fn log_records_parse_safely() {
+    let corpus = [
+        encode_record(log::Level::Info, "kontofux_banking", "sync: 3 accounts"),
+        encode_record(log::Level::Error, "kontofux_fints::dialog", "9010 - Auftrag abgelehnt\nzweite Zeile"),
+        "garbage".to_owned(),
+    ];
+    Campaign::new("log records", corpus).iterations(3_000).max_allocation(1 << 20).run(|bytes| {
+        let _ = parse_record(&text(bytes));
+    });
+}
+
+/// Flicker codes from the bank, both as raw HHD challenge and as encoded
+/// payload, and the frames drawn from a valid one.
+#[test]
+fn flicker_codes_parse_safely() {
+    let corpus = [
+        "039870110490631098765432100812345678041,00",
+        "018081234567806123456",
+        "1784011049063F059876543210041234567844312C303019",
+        "0a04123456780312345682",
+        "",
+    ];
+    Campaign::new("flicker codes", corpus)
+        .dictionary(["0", "F", "1784", "C", ",", "41", "8"])
+        .iterations(5_000)
+        .max_allocation(1 << 20)
+        .run(|bytes| {
+            let input = text(bytes);
+            for code in [FlickerCode::from_challenge(&input), FlickerCode::from_payload(&input)].into_iter().flatten() {
+                let frames = code.frames();
+                assert!(!frames.is_empty());
+                // A valid code survives its own encoding.
+                let again = FlickerCode::from_payload(&code.payload()).expect("an encoded code parses");
+                assert_eq!(again.payload(), code.payload());
+            }
+        });
+}
+
+/// TAN image headers (signature sniffing and dimensions).
+#[test]
+fn tan_images_are_checked_safely() {
+    let mut hidden_frame = b"\xff\xd8\xff\x00\x00\x0f\xff\xc0\x00\x0b\x08\xff\xff\xff\xff\x01\x01\x11\x00".to_vec();
+    hidden_frame.extend(&jpeg()[2..]);
+    Campaign::new("tan images", [png(), jpeg(), hidden_frame, Vec::new()])
+        .dictionary([&b"\xff\xd8"[..], b"\xff\xc0", b"\xff\xda", b"\xff\x00", b"IHDR"])
+        .iterations(5_000)
+        .max_allocation(1 << 20)
+        .run(|data| {
+            if let Ok(info) = ImageInfo::read(data) {
+                assert!(info.width > 0 && info.height > 0);
+                assert_eq!(ImageFormat::sniff(data), Some(info.format));
+            }
+        });
+    // The seed hiding a 65535 × 65535 frame header behind `FF 00`.
+    let mut hidden_frame = b"\xff\xd8\xff\x00\x00\x0f\xff\xc0\x00\x0b\x08\xff\xff\xff\xff\x01\x01\x11\x00".to_vec();
+    hidden_frame.extend(&jpeg()[2..]);
+    assert!(ImageInfo::read(&hidden_frame).is_err());
+}
+
+/// Regression: a frame of the largest size full of minimal transactions
+/// decoded into about a gigabyte before validation. Now such messages are
+/// limited to [`MAX_MESSAGE_LEN`]: measured on a smaller frame, what a full
+/// one decodes into stays within a budget.
+#[test]
+fn a_full_message_frame_decodes_into_bounded_memory() {
+    const BUDGET: usize = 256 << 20;
+    let minimal = RemoteTransaction {
+        value_date: None,
+        counterparty_name: None,
+        counterparty_iban: None,
+        end_to_end_reference: None,
+        transaction_code: None,
+        booking_text: None,
+        bank_ref: None,
+        purpose: String::new(),
+        ..transaction(1, "x")
+    };
+    let data = AccountData { transactions: Some(vec![minimal; 20_000]), ..account_data() };
+    let response = ServiceMessage::Response {
+        request: RequestId(1),
+        outcome: Ok(Response::AccountData(vec![AccountFetchResult { account: account(), outcome: Ok(data) }])),
+    };
+    let frame = framing::encode_message(&response).unwrap();
+    let payload = &frame[HEADER_LEN..];
+
+    TrackingAllocator::reset_held_peak();
+    let decoded = framing::decode_message::<ServiceMessage>(payload).unwrap();
+    let held = TrackingAllocator::held_peak();
+    drop(decoded);
+
+    if TrackingAllocator::is_active() {
+        let full = held as f64 * (MAX_MESSAGE_LEN as f64 / payload.len() as f64);
+        assert!(full < BUDGET as f64, "a full frame would decode into {} MiB", full as usize >> 20);
+    }
+    // A frame above the limit is refused before decoding.
+    let mut oversized = payload.to_vec();
+    oversized.resize(MAX_MESSAGE_LEN + 1, 0);
+    TrackingAllocator::reset_held_peak();
+    assert!(matches!(framing::decode_message::<ServiceMessage>(&oversized), Err(FrameError::Decode)));
+    assert!(TrackingAllocator::held_peak() < 1 << 20);
+}
+
+/// Regression test: a frame header announcing a large payload, followed by
+/// a few bytes, makes the reader allocate for the bytes that arrived, not
+/// for the announced length.
+#[test]
+fn announced_frame_lengths_dont_allocate() {
+    let mut frame = (60u32 << 20).to_le_bytes().to_vec();
+    frame.extend_from_slice(b"short");
+    TrackingAllocator::reset_peak();
+    assert!(matches!(framing::read_frame(&mut &frame[..]), Err(FrameError::Io(_))));
+    assert!(TrackingAllocator::peak() < 1 << 20, "reading allocated {} bytes", TrackingAllocator::peak());
+}

@@ -1,0 +1,43 @@
+[package]
+name = "kontofux-gnome"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kontofux"
+path = "src/main.rs"
+
+[dependencies]
+# Unguessable names for decrypted document copies (src/documents.rs).
+futures-channel = "0.3.32"
+getrandom = { workspace = true, features = ["std"] }
+gettext-rs = { version = "0.9", features = ["gettext-system"] }
+# Only for its `log` feature (GlibLogger, see src/logging.rs); the same glib
+# that gtk4 re-exports as `gtk::glib`.
+glib = { version = "0.20", features = ["log"] }
+gtk = { version = "0.9", package = "gtk4", features = ["gnome_47"] }
+# Online banking through the bank helper process. Only the backend-neutral
+# crates: the app never links a banking backend (see docs/architecture.md).
+kontofux-banking = { path = "../kontofux-banking" }
+kontofux-banking-app = { path = "../kontofux-banking-app" }
+kontofux-core = { path = "../kontofux-core" }
+# No core dumps of the app's memory (src/main.rs).
+kontofux-sandbox = { path = "../kontofux-sandbox" }
+# getuid and O_NOFOLLOW for the private documents directory.
+libc.workspace = true
+log.workspace = true
+zeroize.workspace = true
+
+[dependencies.adw]
+package = "libadwaita"
+version = "0.7"
+# v1_7 for AdwToggleGroup/AdwToggle (the balance-history period switcher on
+# the Overview page). libadwaita 1.7 is the GNOME 48 release, so this is the
+# effective minimum (GNOME 48 / libadwaita 1.7), one cycle above what gtk4's
+# "gnome_47" feature alone would require. Newer widgets are used only where
+# the running version has them, with a fallback (the keyboard shortcuts
+# dialog, see src/shortcuts.rs).
+features = ["v1_7"]

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Drawn for Kontofux in the style of GNOME's symbolic icons (16 × 16,
+     one colour, recoloured by GTK). Dedicated to the public domain
+     (CC0 1.0). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <g fill="#222222">
+    <rect x="1" y="8" width="3" height="6" rx="1"/>
+    <rect x="6.5" y="2" width="3" height="12" rx="1"/>
+    <rect x="12" y="5" width="3" height="9" rx="1"/>
+    <rect x="0" y="15" width="16" height="1" rx="0.5"/>
+  </g>
+</svg>
