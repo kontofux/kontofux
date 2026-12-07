@@ -70,6 +70,11 @@ Builds the Kontofux Flatpak and installs it into your user installation.
   --system                    use the system installation instead of the
                               user's (runtimes, SDK, installing the app), as in
                               CI's container, which has the GNOME SDK there
+  --disable-rofiles-fuse      build without rofiles-fuse (flatpak-builder's
+                              option of the same name), for containers, which
+                              can't mount FUSE file systems, as in CI;
+                              flatpak-builder then copies its build cache
+                              instead of hard-linking it
   --bundle                    also write the single-file bundle $BUNDLE
   --lint                      also run Flathub's linter on the manifest and
                               the built repository (needs flatpak-builder-lint
@@ -97,6 +102,7 @@ generator="${FLATPAK_CARGO_GENERATOR:-}"
 python="${PYTHON:-python3}"
 deps_remote=""
 installation=--user
+rofiles_fuse=true
 install=true
 bundle=false
 lint=false
@@ -120,6 +126,10 @@ while [ $# -gt 0 ]; do
             ;;
         --system)
             installation=--system
+            shift
+            ;;
+        --disable-rofiles-fuse)
+            rofiles_fuse=false
             shift
             ;;
         --bundle)
@@ -326,6 +336,10 @@ fi
 # cache in STATE_DIR.
 # --sandbox: no build-args, as on Flathub.
 args=("$installation" --sandbox --force-clean "--state-dir=$STATE_DIR" "--repo=$REPO_DIR")
+# rofiles-fuse (a FUSE mount that keeps the build from changing the files
+# hard-linked into flatpak-builder's cache) is the default; without it
+# flatpak-builder copies them, which works where FUSE can't be mounted.
+$rofiles_fuse || args+=(--disable-rofiles-fuse)
 $install && args+=(--install)
 [ -n "$deps_remote" ] && args+=("--install-deps-from=$deps_remote")
 build_manifest="$manifest"
