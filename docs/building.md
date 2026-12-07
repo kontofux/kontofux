@@ -225,7 +225,14 @@ Options: `--no-install` (only build), `--bundle` (also write the single-file
 bundle `_flatpak/io.github.kontofux.Kontofux.flatpak`, which installs on
 another computer with `flatpak install --user <file>`), `--lint` (also run
 Flathub's linter, see [Publishing on Flathub](flathub.md)), `--sources-only`
-(only regenerate `cargo-sources.json`), `--help`.
+(only regenerate `cargo-sources.json`), `--disable-rofiles-fuse` (for
+building in a container, see below), `--help` (lists all options).
+
+flatpak-builder normally mounts the build's files through rofiles-fuse, so
+that a build can't change the files hard-linked into its cache. A container
+usually can't mount FUSE file systems, and the build then stops with
+`Failure spawning rofiles-fuse`: `--disable-rofiles-fuse` passes
+flatpak-builder's option of the same name, which copies the files instead.
 
 The first build downloads the sources (crates, the library) and takes a
 while; later builds reuse the downloads from flatpak-builder's cache. Then:
@@ -248,8 +255,8 @@ repository the app is installed from), the generator and the bundle — plus
 own crates are path dependencies and need no entry). CI runs the same
 script: one job generates `cargo-sources.json`, the Flatpak job builds in
 the GNOME runtime container (`--system --install-deps-from flathub
---no-install --bundle --keep-sources`) and keeps the bundle of every build
-as an artifact for two weeks.
+--disable-rofiles-fuse --no-install --bundle --keep-sources`) and keeps the
+bundle of every build as an artifact for two weeks.
 
 ### Permissions
 
