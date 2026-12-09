@@ -182,7 +182,7 @@ in [Publishing on Flathub](flathub.md).
    flatpak install flathub org.gnome.Platform//50 org.gnome.Sdk//50 \
        org.freedesktop.Sdk.Extension.rust-stable//25.08
    ```
-   (or let the build script install them: `--install-deps-from flathub`).
+   (or let the build script install them: `--install-missing-from flathub`).
 4. **git, and the Python modules `aiohttp` and `tomlkit`** for
    flatpak-builder-tools' `flatpak-cargo-generator.py`, which generates
    `cargo-sources.json` from `Cargo.lock` (Debian/Ubuntu:
@@ -214,8 +214,10 @@ The script never starts Kontofux and doesn't touch its data. It
    generator (fetched once into `_flatpak/flatpak-builder-tools`),
 2. checks that flatpak-builder and the runtime, SDK and extensions named in
    the manifest are installed, and prints the install command for missing
-   ones (`--install-deps-from flathub` lets flatpak-builder install them
-   instead; the remote must then exist in the user installation,
+   ones (`--install-missing-from flathub` installs just these, without
+   updating installed ones; `--install-deps-from flathub` lets
+   flatpak-builder install them and also update installed ones; either way
+   the remote must exist in the installation used,
    `flatpak remote-add --user …`),
 3. builds the app with `flatpak-builder --user --sandbox --force-clean`,
    exports it to a local repository and installs it from there into your
@@ -254,9 +256,14 @@ repository the app is installed from), the generator and the bundle — plus
 --sources-only` (it contains the library's crates.io dependencies too; its
 own crates are path dependencies and need no entry). CI runs the same
 script: one job generates `cargo-sources.json`, the Flatpak job builds in
-the GNOME runtime container (`--system --install-deps-from flathub
+the GNOME runtime container (`--system --install-missing-from flathub
 --disable-rofiles-fuse --no-install --bundle --keep-sources`) and keeps the
-bundle of every build as an artifact for two weeks.
+bundle of every build as an artifact for two weeks. The container image is
+pinned by digest, and so is the GNOME SDK in it: CI installs only the Rust
+SDK extension and doesn't update the SDK (in the container's file system,
+an update in place fails), so a newer SDK build on Flathub doesn't change
+or break the CI build. To build with a newer SDK, update the image digest in
+`.github/workflows/ci.yml`.
 
 ### Permissions
 
