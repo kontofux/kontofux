@@ -22,7 +22,7 @@ use kontofux_banking::protocol::{
 use kontofux_banking::sandbox::{Protection, SandboxReport};
 use kontofux_banking::{
     AccountFetch, AccountRef, BankErrorKind, ClientInfo, ConnectionRef, DateRange, FetchRequest, FileFormat,
-    ImportFileRequest, Request, RequestProblem, Response,
+    ImportFileRequest, Request, RequestProblem, Response, SetupRequest, SetupResponse,
 };
 use kontofux_model::{BackendId, ConnectionKind, Date, FinTsPinTan};
 
@@ -220,6 +220,43 @@ fn statement_files_are_read_in_the_helper() {
     let response = request(&mut stdin, &mut stdout, 2, file(b"Datum;Betrag\n"));
     let ServiceMessage::Response { outcome: Err(error), .. } = response else { panic!("{response:?}") };
     assert_eq!(error.problem, Some(RequestProblem::UnknownFormat));
+
+    write_message(&mut stdin, &ClientMessage::Shutdown).unwrap();
+    child.stdin = Some(stdin);
+    assert_eq!(finish(child).0, 0);
+}
+
+/// The bank directory answers offline, inside the sandbox, from the
+/// official institute list: a real bank with its `https` server, never a
+/// sample or demo bank.
+#[test]
+fn banks_are_looked_up_offline_in_the_official_directory() {
+    let mut child = spawn_offline();
+    let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let report = ready(&mut stdin, &mut stdout);
+    if kontofux_sandbox::tests_require_sandbox() {
+        assert_eq!(report.protection(), Protection::Full, "{report}");
+    }
+    let lookup = |bank_code: &str| {
+        Request::Setup(SetupRequest::LookupBank { country: "de".into(), bank_code: bank_code.into() })
+    };
+
+    let found = request(&mut stdin, &mut stdout, 1, lookup("12030000"));
+    let ServiceMessage::Response { outcome: Ok(Response::Setup(SetupResponse::Bank(Some(bank)))), .. } = found else {
+        panic!("{found:?}")
+    };
+    assert!(bank.name.is_some());
+    assert!(bank.server_url.is_some_and(|url| url.starts_with("https://")));
+    for (id, unknown) in [(2, "00000001"), (3, "99912345")] {
+        let response = request(&mut stdin, &mut stdout, id, lookup(unknown));
+        assert!(
+            matches!(
+                response,
+                ServiceMessage::Response { outcome: Ok(Response::Setup(SetupResponse::Bank(None))), .. }
+            ),
+            "{unknown}: {response:?}"
+        );
+    }
 
     write_message(&mut stdin, &ClientMessage::Shutdown).unwrap();
     child.stdin = Some(stdin);

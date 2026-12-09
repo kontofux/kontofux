@@ -51,8 +51,9 @@ how your bank behaves are welcome (see
   period.
 
 **Online banking (FinTS PIN/TAN)**
-- Guided setup of a bank connection from the bank code or an IBAN and your
-  bank's FinTS server address; choose which accounts to add or link to
+- Guided setup of a bank connection from the bank code or an IBAN: the
+  bank's name and FinTS server address come from the FinTS institute list
+  of the German banking industry; choose which accounts to add or link to
   existing ones.
 - Synchronize balances and transactions of all accounts with one click,
   including older history on request; already known transactions are

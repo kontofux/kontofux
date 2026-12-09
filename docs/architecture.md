@@ -1150,10 +1150,13 @@ The app drives the setup as separate `SetupRequest`s, one helper run each,
 so every step's state is stored as soon as it exists:
 
 1. `LookupBank { country, bank_code }` (offline): name, BIC and server from
-   the backend's bank directory (`directory.rs`). The library's embedded
-   directory data is a synthetic sample and is never offered, so outside
-   dev mode the user enters the server address from the bank's website;
-   real directory data only needs `directory()` to load it.
+   the backend's bank directory (`directory.rs`): outside dev mode the
+   library's official directory (the FinTS institute list,
+   `Directory::embedded()`), never its synthetic sample
+   (`Directory::sample()`, for tests); in dev mode only the demo bank's
+   directory. A server is offered only as an `https` address FinTS settings
+   accept; the assistant shows the bank's name and prefills the address,
+   which the user may correct (or enter, where the directory names none).
 2. `CreateLogin { name, kind }` (offline): the settings must match
    `kontofux_model::fints` (bank code 8 digits, `https://` server, trimmed
    login ids) — checked by the UI while typing, by protocol validation and
@@ -1677,8 +1680,8 @@ The reasoning behind the online banking design, for whoever changes it:
 | Provisional entries keep what the bank announced (`Pending`, `Future`) | a future-dated entry (camt `FUTR`) is neither booked nor pending; it is shown as such and replaced like a pending one |
 | No migrations, no compatibility paths | the app is unreleased: protocol and schema change freely, a fresh database is assumed |
 
-Open: real bank directory data (the user enters the server until the
-library ships it); the first run against a real bank.
+Open: the first run against a real bank; updating the bank directory
+between releases (today it is the library's embedded list).
 
 ## 10. How to replace the banking backend
 

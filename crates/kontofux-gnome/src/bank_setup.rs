@@ -1447,6 +1447,11 @@ fn bank_group(bank: Option<&BankDirectoryEntry>, bank_code: &str) -> adw::Prefer
             if let Some(bic) = &entry.bic {
                 group.add(&plain_row(&gettext("BIC"), Some(bic)));
             }
+            if entry.server_url.is_none() {
+                group.set_plain_description(&gettext(
+                    "The bank directory names no FinTS server for this bank. If your bank offers FinTS, enter its server address from its website below.",
+                ));
+            }
         }
         None => {
             group.set_plain_description(&gettext(

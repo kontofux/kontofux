@@ -229,10 +229,13 @@ before locking; if that fails too, it stays unlocked and tells you so.
 ## Adding a bank
 
 Kontofux connects to German banks via FinTS with PIN/TAN. Open the main
-menu → **Add Bank Connection…**, enter your bank code (Bankleitzahl) or IBAN,
-your bank's FinTS server address (your bank publishes it, usually on its
-website; Kontofux doesn't know banks' addresses yet), your online banking
-login name (and customer ID if your bank uses one), and connect: your bank
+menu → **Add Bank Connection…** and enter your bank code (Bankleitzahl) or
+IBAN. Kontofux looks your bank up in the list of FinTS banks of the German
+banking industry and fills in its name and FinTS server address; check that
+the bank shown is yours. If the list names no server for it (or your bank
+has a newer address), enter the address your bank publishes, usually on its
+website. Then enter your online banking login name (and customer ID if
+your bank uses one) and connect: your bank
 asks for your PIN and usually a TAN. Then choose your TAN method (and, where
 your bank asks for one, your TAN device) and decide for each account whether
 to add it, link it to an existing account, or leave it out. Connections are

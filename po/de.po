@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-09 13:43+0100\n"
+"POT-Creation-Date: 2026-12-09 13:46+0100\n"
 "PO-Revision-Date: 2026-12-07 12:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -114,7 +114,7 @@ msgstr "Kontonummer"
 #: crates/kontofux-gnome/src/bank_connections.rs:265
 #: crates/kontofux-gnome/src/bank_setup.rs:1253
 #: crates/kontofux-gnome/src/bank_setup.rs:1446
-#: crates/kontofux-gnome/src/bank_setup.rs:1455
+#: crates/kontofux-gnome/src/bank_setup.rs:1460
 msgid "Bank Code"
 msgstr "Bankleitzahl"
 
@@ -919,7 +919,7 @@ msgstr ""
 "gespeichert sind"
 
 #. Translators: Replace "translator-credits" with your name/username, and optionally an email or URL.
-#: crates/kontofux-gnome/src/application.rs:713
+#: crates/kontofux-gnome/src/application.rs:707
 msgid "translator-credits"
 msgstr "Niklas Hoffmann <11975471+NHoff95@users.noreply.github.com>"
 
@@ -971,13 +971,13 @@ msgstr "Zugang"
 
 #: crates/kontofux-gnome/src/bank_connections.rs:269
 #: crates/kontofux-gnome/src/bank_setup.rs:1254
-#: crates/kontofux-gnome/src/bank_setup.rs:1493
+#: crates/kontofux-gnome/src/bank_setup.rs:1498
 msgid "FinTS Server Address"
 msgstr "FinTS-Serveradresse"
 
 #: crates/kontofux-gnome/src/bank_connections.rs:270
 #: crates/kontofux-gnome/src/bank_setup.rs:1255
-#: crates/kontofux-gnome/src/bank_setup.rs:1484
+#: crates/kontofux-gnome/src/bank_setup.rs:1489
 msgid "Login Name"
 msgstr "Anmeldename"
 
@@ -2318,7 +2318,15 @@ msgstr "Verbinden"
 msgid "Bank"
 msgstr "Bank"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1453
+#: crates/kontofux-gnome/src/bank_setup.rs:1452
+msgid ""
+"The bank directory names no FinTS server for this bank. If your bank offers "
+"FinTS, enter its server address from its website below."
+msgstr ""
+"Das Bankenverzeichnis nennt für diese Bank keinen FinTS-Server. Wenn Ihre "
+"Bank FinTS anbietet, geben Sie unten die Serveradresse von ihrer Website ein."
+
+#: crates/kontofux-gnome/src/bank_setup.rs:1458
 msgid ""
 "This bank code is not in the bank directory. Check it, or enter the bank’s "
 "FinTS server address from its website below."
@@ -2326,11 +2334,11 @@ msgstr ""
 "Diese Bankleitzahl ist nicht im Bankenverzeichnis. Überprüfen Sie sie oder "
 "geben Sie unten die FinTS-Serveradresse von der Website der Bank ein."
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1472
+#: crates/kontofux-gnome/src/bank_setup.rs:1477
 msgid "Online Banking Login"
 msgstr "Onlinebanking-Zugang"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1474
+#: crates/kontofux-gnome/src/bank_setup.rs:1479
 msgid ""
 "Use the login name (Anmeldename or Benutzerkennung) of your online banking. "
 "Your PIN is asked for when Kontofux connects and is only stored if you "
@@ -2341,19 +2349,19 @@ msgstr ""
 "wenn Sie „PIN merken“ wählen."
 
 #. Translators: default connection name; {} is a bank code.
-#: crates/kontofux-gnome/src/bank_setup.rs:1478
+#: crates/kontofux-gnome/src/bank_setup.rs:1483
 msgid "Bank {}"
 msgstr "Bank {}"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1481
+#: crates/kontofux-gnome/src/bank_setup.rs:1486
 msgid "Connection Name"
 msgstr "Name der Verbindung"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1482
+#: crates/kontofux-gnome/src/bank_setup.rs:1487
 msgid "Enter a name for the connection."
 msgstr "Geben Sie einen Namen für die Verbindung ein."
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1486
+#: crates/kontofux-gnome/src/bank_setup.rs:1491
 msgid "Customer ID (Optional)"
 msgstr "Kunden-ID (optional)"
 
