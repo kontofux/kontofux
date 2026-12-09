@@ -28,8 +28,8 @@ Still to do:
 - [ ] **Screenshots** in the metainfo, see [below](#screenshots). Flathub
       rejects apps without them, and `--lint` reports them missing until
       then.
-- [ ] **A stable release**: the metainfo's only release is
-      `0.1.0 … type="development"`. See [releases](#releases).
+- [x] **A stable release**: `0.0.1` is the metainfo's first release, of
+      type `stable`. See [releases](#releases).
 - [ ] **Lint clean**: `build-aux/flatpak/build.sh --lint` (needs the
       `org.flatpak.Builder` Flatpak). Fix every finding except those caused
       by the local manifest's `dir` source.
@@ -68,7 +68,7 @@ Still to do:
   ```xml
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/kontofux/kontofux/v0.1.0/data/screenshots/accounts.png</image>
+      <image>https://raw.githubusercontent.com/kontofux/kontofux/v0.0.1/data/screenshots/accounts.png</image>
       <caption>All accounts and their balances at a glance</caption>
     </screenshot>
   </screenshots>
@@ -80,13 +80,18 @@ Still to do:
 
 ## Releases
 
-1. Set the version in `meson.build` (`project(… version:)`) and
-   `Cargo.toml` (workspace version), add a release at the top of
+1. Set the version in `Cargo.toml` (`[workspace.package] version`, the one
+   source every crate, the app and the bank helper take it from) and repeat
+   it in `meson.build` (`project(… version:)`; meson can't read Cargo.toml,
+   `meson setup` refuses a different one). Add a release at the top of
    `<releases>` in `data/io.github.kontofux.Kontofux.metainfo.xml.in`:
-   `<release version="0.1.0" date="YYYY-MM-DD" type="stable">` with a short
+   `<release version="X.Y.Z" date="YYYY-MM-DD" type="stable">` with a short
    description (Flathub shows it as the release notes), and turn
-   `CHANGELOG.md`'s "Unreleased" section into `## [0.1.0] - YYYY-MM-DD`.
-2. Commit, tag `v0.1.0`, push the tag. The release workflow
+   `CHANGELOG.md`'s "Unreleased" section into `## [X.Y.Z] - YYYY-MM-DD`
+   (with its link at the end, and a new empty "Unreleased" section above).
+   A test (`every_statement_of_the_version_agrees` in
+   `crates/kontofux-gnome/src/config.rs`) fails until all of them agree.
+2. Commit, tag `vX.Y.Z`, push the tag. The release workflow
    (`.github/workflows/release.yml`) checks that tag, `meson.build`,
    metainfo and changelog agree, runs the checks, and creates a draft
    GitHub release with the source tarball and the Flatpak bundle; review
@@ -104,7 +109,7 @@ file with the `kontofux` module's first source pointing at the release tag
     {
         "type" : "git",
         "url" : "https://github.com/kontofux/kontofux.git",
-        "tag" : "v0.1.0",
+        "tag" : "v0.0.1",
         "commit" : "<full commit id the tag points to>",
         "dest" : "kontofux"
     },

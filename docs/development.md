@@ -70,8 +70,9 @@ VS Code's "Run Kontofux" launch configuration (`.vscode/launch.json`) passes
 `--dev`. The separate "Run Kontofux (REAL DATA)" configuration opens your real
 database; use it only deliberately.
 
-Dev databases are not migrated while Kontofux is unreleased: after a format
-change, delete `~/.local/share/kontofux_dev` and let `--dev` create a new one.
+Dev databases go through the same migrations as real ones (docs/architecture.md
+§6). To start over with fresh demo data, delete `~/.local/share/kontofux_dev`
+and let `--dev` create a new one.
 
 ## Checks
 

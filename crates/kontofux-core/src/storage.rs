@@ -768,8 +768,8 @@ mod tests {
 
     /// The format guard: fails as soon as the envelope or the encoding of
     /// `crate::model` changes. See `tests/fixtures/README.md` for what to
-    /// do then — before the first release, regenerate the fixture; after
-    /// it, bump the version and migrate instead of editing this.
+    /// do then: the fixture is a released version's (0.0.1), so bump the
+    /// version and migrate instead of editing it.
     #[test]
     fn current_format_fixture_decodes_to_the_sample() {
         let fixture = current_format_fixture();

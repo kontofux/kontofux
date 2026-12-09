@@ -75,9 +75,9 @@
   </branding>
 
   <releases>
-    <release version="0.1.0" date="2026-11-16" type="development">
+    <release version="0.0.1" date="2026-12-09" type="stable">
       <description translate="no">
-        <p>First development version.</p>
+        <p>First release.</p>
       </description>
     </release>
   </releases>

@@ -1,8 +1,15 @@
-project('kontofux', 'rust', 
-          version: '0.1.0',
+project('kontofux', 'rust',
+          version: '0.0.1',
     meson_version: '>= 1.0.0',
   default_options: [ 'warning_level=2', 'werror=false', ],
 )
+
+# The version is Cargo.toml's (workspace.package), which the programs are
+# built with; meson's must be the same (meson can't take it from there).
+cargo_version_line = 'version = "' + meson.project_version() + '"'
+if not import('fs').read('Cargo.toml').split('\n').contains(cargo_version_line)
+  error('meson.build\'s version @0@ is not the workspace version in Cargo.toml'.format(meson.project_version()))
+endif
 
 # The application id (reverse DNS of the GitHub project). Data files in data/
 # are named after it; crates/kontofux-gnome/src/config.rs (APP_ID) and the

@@ -15,7 +15,12 @@ resolver = "3"
 
 # Inherited by every crate (`<key>.workspace = true`).
 [workspace.package]
-version = "0.1.0"
+# Kontofux's version: the one source of the app's crates, the app (its
+# About dialog, the version it sends to banks) and the bank helper.
+# meson.build repeats it (meson can't read it from here; `meson setup` and a
+# test check that they agree, and that the metainfo's newest release and
+# CHANGELOG.md's newest section name it). See docs/flathub.md, "Releases".
+version = "0.0.1"
 edition = "2021"
 # The oldest Rust that builds Kontofux (the kontofux-fints library needs
 # 1.85; 1.89 is kept so newer standard library APIs stay usable). Clippy's

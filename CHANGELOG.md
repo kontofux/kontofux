@@ -7,7 +7,9 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
-Kontofux has not been released yet. The first release will contain:
+## [0.0.1] - 2026-12-09
+
+The first release.
 
 ### Added
 
@@ -20,8 +22,11 @@ Kontofux has not been released yet. The first release will contain:
   separate, sandboxed bank helper process: account setup, synchronisation,
   TAN procedures, electronic statements, SEPA transfers, instant and
   scheduled transfers, standing orders.
+- Bank lookup by bank code in the FinTS institute list of the German banking
+  industry; Kontofux's FinTS product registration is built in.
 - Import of CAMT (camt.052, camt.053, camt.054), MT940 and MT942 statement
   files.
 - English and German user interface.
 
-[Unreleased]: https://github.com/kontofux/kontofux/commits/main
+[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.1...HEAD
+[0.0.1]: https://github.com/kontofux/kontofux/releases/tag/v0.0.1
