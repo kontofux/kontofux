@@ -39,7 +39,7 @@
   <url type="help">https://github.com/kontofux/kontofux/blob/main/docs/user-guide.md</url>
   <url type="contribute">https://github.com/kontofux/kontofux/blob/main/CONTRIBUTING.md</url>
 
-  <!-- Flathub requires screenshots: see docs/flathub.md, "Screenshots". -->
+  <!-- Screenshots: see docs/releasing.md, "Screenshots". -->
 
   <translation type="gettext">kontofux</translation>
   <launchable type="desktop-id">io.github.kontofux.Kontofux.desktop</launchable>

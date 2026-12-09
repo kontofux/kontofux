@@ -122,9 +122,17 @@ against, how, and which risks remain. To report a vulnerability, see
 
 ## Installation
 
-Kontofux is not published on Flathub or in distributions. Build the Flatpak
-yourself (it needs the library at the commit the manifest pins, which the
-build fetches):
+Kontofux is published as a Flatpak in its own signed repository,
+[kontofux.github.io/flatpak](https://kontofux.github.io/flatpak/), and as
+the `.flatpak` file of each
+[release](https://github.com/kontofux/kontofux/releases); not on Flathub or
+in distributions ([why](docs/releasing.md#why-not-flathub)). The
+repository's page has the install commands; GNOME Software and
+`flatpak update` then keep it up to date, also when it was installed from a
+release's file.
+
+To build the Flatpak yourself instead (it needs the library at the commit
+the manifest pins, which the build fetches):
 
 ```sh
 build-aux/flatpak/build.sh
@@ -134,6 +142,9 @@ flatpak run io.github.kontofux.Kontofux
 [docs/building.md](docs/building.md#flatpak) lists what to install once
 (flatpak-builder, the GNOME 50 SDK with the Rust extension, git and two
 Python modules for the cargo sources generator) and explains each step.
+A build of your own has no FinTS product registration unless you add one,
+and can't connect to banks without it
+([details](docs/building.md#the-fints-product-registration)).
 
 ## Building from source
 

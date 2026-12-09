@@ -139,9 +139,7 @@ switch, besides:
 - git: allow the repository in `deny.toml` (`allow-git`, commented there);
 - crates.io: the library first has to publish its crates at real versions
   (`kontofux-fints`, `-types`, `-banks`, `-formats`, `-http`, `-banking`,
-  `-testkit`; today they are `publish = false` at 0.0.0);
-- Flathub: its copy of the manifest drops the `kontofux-fints` source (the
-  module's `subdir` stays: the app is checked out into `kontofux/`).
+  `-testkit`; today they are `publish = false` at 0.0.0).
 
 ## The FinTS product registration
 
@@ -173,17 +171,12 @@ git-ignored; never commit it.
 - The Flatpak manifest copies the source tree with the file (its `dir`
   source skips only the entries listed there), so a local Flatpak build
   includes the number if the file exists.
-- A workflow that builds releases writes the file from a repository secret
-  before building, and nothing else:
-
-  ```yaml
-  - name: FinTS product registration
-    env:
-      FINTS_PRODUCT_ID: ${{ secrets.FINTS_PRODUCT_ID }}
-    run: printf '%s\n' "$FINTS_PRODUCT_ID" > fints-product-id
-  ```
-
-  CI's checks build without it: no test needs the number.
+- The release workflow writes the file from the secret `FINTS_PRODUCT_ID`
+  of the environment `release`, right before building the release bundle,
+  and fails before building if the secret is empty or malformed
+  (`build-aux/flatpak/build.sh --release` refuses to start without the file
+  too); see [Releasing](releasing.md#the-registration-in-a-release). CI's
+  checks build without it: no test needs the number.
 
 ## Flatpak
 
@@ -202,9 +195,9 @@ The library's commit is the one pinned in the manifest (see
 but a full 40-character commit id there and warns when `../kontofux-fints`
 is at another commit than the manifest.
 
-Until Kontofux is published on Flathub, build and install the Flatpak
-yourself as described below. What publishing on Flathub later involves is
-in [Publishing on Flathub](flathub.md).
+Releases are published in Kontofux's own Flatpak repository
+([Releasing](releasing.md)); to build and install the Flatpak yourself,
+follow the steps below.
 
 ### What you need once
 
@@ -273,9 +266,12 @@ The script never starts Kontofux and doesn't touch its data. It
 Options: `--no-install` (only build), `--bundle` (also write the single-file
 bundle `_flatpak/io.github.kontofux.Kontofux.flatpak`, which installs on
 another computer with `flatpak install --user <file>`), `--lint` (also run
-Flathub's linter, see [Publishing on Flathub](flathub.md)), `--sources-only`
-(only regenerate `cargo-sources.json`), `--disable-rofiles-fuse` (for
-building in a container, see below), `--help` (lists all options).
+Flathub's linter, a useful check of the manifest and the metadata),
+`--sources-only` (only regenerate `cargo-sources.json`),
+`--disable-rofiles-fuse` (for building in a container, see below),
+`--release VERSION` (the release bundle, as the release workflow builds it,
+see [Releasing](releasing.md#the-release-bundle)), `--help` (lists all
+options).
 
 flatpak-builder normally mounts the build's files through rofiles-fuse, so
 that a build can't change the files hard-linked into its cache. A container

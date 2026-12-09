@@ -41,3 +41,11 @@ path = "CODE_OF_CONDUCT.md"
 precedence = "override"
 SPDX-FileCopyrightText = "Contributor Covenant contributors <https://www.contributor-covenant.org>"
 SPDX-License-Identifier = "CC-BY-4.0"
+
+# The Flatpak repository's public key that release bundles carry, a copy of
+# kontofux.github.io's flatpak/kontofux.gpg (docs/releasing.md).
+[[annotations]]
+path = "build-aux/flatpak/kontofux.gpg"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The Kontofux contributors"
+SPDX-License-Identifier = "CC0-1.0"

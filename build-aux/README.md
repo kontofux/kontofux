@@ -13,7 +13,10 @@ that the runtime, SDK and SDK extension named in the manifest are installed,
 then runs `flatpak-builder --user --sandbox --install --force-clean` with
 its build directory, cache (`--state-dir`) and a local repository (`--repo`)
 in `_flatpak/`; optionally writes a bundle and runs Flathub's linter. CI's
-Flatpak job uses the same script. Prerequisites and usage:
+Flatpak job uses the same script, and so does the release workflow, with
+`--release VERSION`: the release bundle as the Flatpak repository's release
+contract requires it ([docs/releasing.md](../docs/releasing.md#the-release-bundle)).
+Prerequisites and usage:
 [docs/building.md, "Flatpak"](../docs/building.md#flatpak).
 
 How the manifest builds Kontofux offline: the app module unpacks this
@@ -40,6 +43,28 @@ Checks out the kontofux-fints library next to this repository
 (`../kontofux-fints`) at the URL and commit the Flatpak manifest names, for
 CI, which starts from a clean checkout. Never replaces an existing
 `../kontofux-fints`.
+
+## `release.py`
+
+The release version: `check [--tag vX.Y.Z]` checks that `Cargo.toml`,
+`meson.build`, the metainfo's newest release and a non-empty CHANGELOG.md
+section state the same version (and the tag, in the release workflow),
+`notes X.Y.Z` prints the CHANGELOG section as release notes, and
+`metainfo-version FILE` the newest release of a metainfo file (`build.sh
+--release` checks the built one). See [docs/releasing.md](../docs/releasing.md).
+
+## `flatpak/kontofux.gpg`
+
+The public key of Kontofux's Flatpak repository, a byte-identical copy of
+kontofux.github.io's `flatpak/kontofux.gpg`; release bundles carry it
+(`flatpak build-bundle --gpg-keys`), see [docs/releasing.md](../docs/releasing.md#once-setting-up).
+
+## `ci/check-public-key.sh`
+
+Checks that `flatpak/kontofux.gpg` is exactly one binary OpenPGP public key,
+not expired or revoked, without secret key material, using an empty
+temporary GnuPG home. CI runs it on every change (a missing file is fine
+there); the release workflow requires the file (`--required`).
 
 ## `ci/install-cargo-deny.sh`
 

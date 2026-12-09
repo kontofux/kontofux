@@ -28,6 +28,14 @@
 #      installation; optionally write a single-file bundle and run Flathub's
 #      linter.
 #
+# --release VERSION builds a release bundle as the Flatpak repository's
+# release contract requires (docs/releasing.md): branch stable, the bundle
+# io.github.kontofux.Kontofux-VERSION-x86_64.flatpak with the repository's
+# address and public key, nothing installed. It refuses to start unless the
+# tree's version is VERSION, the public key build-aux/flatpak/kontofux.gpg
+# exists and the FinTS product registration (fints-product-id, see
+# docs/building.md) does, and checks the built metainfo's newest release.
+#
 # The script never starts Kontofux, so the app's data in
 # ~/.var/app/io.github.kontofux.Kontofux is never read or written.
 # Network access is needed to fetch flatpak-builder-tools and the sources
@@ -74,6 +82,20 @@ readonly TOOLS_DIR="$OUT_DIR/flatpak-builder-tools"
 readonly BUNDLE="$OUT_DIR/$APP_ID.flatpak"
 readonly FLATHUB_REPO_FILE="https://dl.flathub.org/repo/flathub.flatpakrepo"
 
+# The release contract of the Flatpak repository Kontofux is published in
+# (https://github.com/kontofux/kontofux.github.io, README.md, "The release
+# contract"): the branch, the architecture, the address of the OSTree
+# repository the installed app updates from, and a byte-identical copy of
+# that repository's public key, without which Flatpak would add the update
+# remote with signature checks switched off.
+readonly RELEASE_BRANCH="stable"
+readonly RELEASE_ARCH="x86_64"
+readonly RELEASE_REPO_URL="https://kontofux.github.io/flatpak/repo/"
+readonly RELEASE_PUBLIC_KEY="build-aux/flatpak/kontofux.gpg"
+# Read by the build (crates/kontofux-banking-fints/build.rs), never here:
+# the script only checks that it is there.
+readonly PRODUCT_ID_FILE="fints-product-id"
+
 usage() {
     cat <<EOF
 Usage: $0 [OPTION…]
@@ -100,6 +122,13 @@ Builds the Kontofux Flatpak and installs it into your user installation.
                               flatpak-builder then copies its build cache
                               instead of hard-linking it
   --bundle                    also write the single-file bundle $BUNDLE
+  --release VERSION           build the release bundle of VERSION (X.Y.Z) as
+                              the Flatpak repository's release contract
+                              requires: branch $RELEASE_BRANCH, the repository's
+                              address and public key ($RELEASE_PUBLIC_KEY),
+                              written to
+                              $OUT_DIR/$APP_ID-VERSION-$RELEASE_ARCH.flatpak;
+                              needs $PRODUCT_ID_FILE, installs nothing
   --lint                      also run Flathub's linter on the manifest and
                               the built repository (needs flatpak-builder-lint
                               or the org.flatpak.Builder Flatpak)
@@ -133,6 +162,7 @@ bundle=false
 lint=false
 sources_only=false
 keep_sources=false
+release_version=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --generator)
@@ -165,6 +195,11 @@ while [ $# -gt 0 ]; do
         --bundle)
             bundle=true
             shift
+            ;;
+        --release)
+            [ $# -ge 2 ] || die "--release needs a version"
+            release_version="$2"
+            shift 2
             ;;
         --lint)
             lint=true
@@ -202,6 +237,19 @@ readonly manifest="$APP_ID.json"
 command -v "$python" >/dev/null || die "$python is needed (or set PYTHON)"
 [ -z "$deps_remote" ] || [ -z "$missing_remote" ] \
     || die "--install-deps-from and --install-missing-from exclude each other"
+if [ -n "$release_version" ]; then
+    $sources_only && die "--release and --sources-only exclude each other"
+    [[ "$release_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+        || die "--release: $release_version is no version X.Y.Z (numbers without leading zeros)"
+    "$python" -I build-aux/release.py check --tag "v$release_version" >/dev/null \
+        || die "--release: the tree is not version $release_version (see above)"
+    [ -s "$RELEASE_PUBLIC_KEY" ] \
+        || die "--release: $RELEASE_PUBLIC_KEY is missing; a release bundle needs the Flatpak repository's public key (docs/releasing.md)"
+    [ -s "$PRODUCT_ID_FILE" ] \
+        || die "--release: $PRODUCT_ID_FILE is missing or empty; a release must have the FinTS product registration (docs/building.md)"
+    install=false
+    bundle=true
+fi
 if $keep_sources; then
     $sources_only && die "--keep-sources and --sources-only exclude each other"
     [ -f cargo-sources.json ] || die "--keep-sources: cargo-sources.json not found (generate it with --sources-only)"
@@ -248,6 +296,10 @@ fi
 
 if ! $sources_only; then
     command -v flatpak >/dev/null || die "flatpak is not installed"
+    if [ -n "$release_version" ]; then
+        [ "$(flatpak --default-arch)" = "$RELEASE_ARCH" ] \
+            || die "--release builds the $RELEASE_ARCH bundle, on an $RELEASE_ARCH machine"
+    fi
     if command -v flatpak-builder >/dev/null; then
         builder=(flatpak-builder)
     elif flatpak info org.flatpak.Builder >/dev/null 2>&1; then
@@ -453,6 +505,7 @@ args=("$installation" --sandbox --force-clean "--state-dir=$STATE_DIR" "--repo=$
 # flatpak-builder copies them, which works where FUSE can't be mounted.
 $rofiles_fuse || args+=(--disable-rofiles-fuse)
 $install && args+=(--install)
+[ -z "$release_version" ] || args+=("--default-branch=$RELEASE_BRANCH")
 [ -n "$deps_remote" ] && args+=("--install-deps-from=$deps_remote")
 build_manifest="$manifest"
 if ! $library_is_sibling; then
@@ -463,7 +516,23 @@ fi
 echo "Building $APP_ID …"
 "${builder[@]}" "${args[@]}" "$BUILD_DIR" "$build_manifest"
 
-if $bundle; then
+bundle_file="$BUNDLE"
+if [ -n "$release_version" ]; then
+    # The version users see is the built metainfo's newest release.
+    built_version="$("$python" -I build-aux/release.py metainfo-version "$BUILD_DIR/files/share/metainfo/$APP_ID.metainfo.xml")" \
+        || die "could not read the built metainfo's newest release"
+    [ "$built_version" = "$release_version" ] \
+        || die "the built metainfo's newest release is $built_version, not $release_version"
+    # flatpak-builder never gives the repository it creates a collection ID,
+    # but an older _flatpak/repo of a local build might have one.
+    if grep -q '^collection-id' "$REPO_DIR/config"; then
+        die "$REPO_DIR has a collection ID; the Flatpak repository has none: rm -rf $REPO_DIR and build again"
+    fi
+    bundle_file="$OUT_DIR/$APP_ID-$release_version-$RELEASE_ARCH.flatpak"
+    echo "Writing the release bundle $bundle_file …"
+    flatpak build-bundle "--runtime-repo=$FLATHUB_REPO_FILE" "--repo-url=$RELEASE_REPO_URL" \
+        "--gpg-keys=$RELEASE_PUBLIC_KEY" "$REPO_DIR" "$bundle_file" "$APP_ID" "$RELEASE_BRANCH"
+elif $bundle; then
     echo "Writing $BUNDLE …"
     flatpak build-bundle "--runtime-repo=$FLATHUB_REPO_FILE" "$REPO_DIR" "$BUNDLE" "$APP_ID"
 fi
@@ -487,8 +556,8 @@ else
     echo "Built $APP_ID into $REPO_DIR (not installed)."
 fi
 if $bundle; then
-    echo "Bundle: $BUNDLE  (install elsewhere with: flatpak install --user $BUNDLE)"
+    echo "Bundle: $bundle_file  (install elsewhere with: flatpak install --user $bundle_file)"
 fi
 if $lint_failed; then
-    die "the linter reported problems (see above and docs/flathub.md)"
+    die "the linter reported problems (see above)"
 fi

@@ -1822,11 +1822,15 @@ is never enabled. Failures reach the journal through their error's
   sandbox required, in the debug and the release profile — the shipped
   one, with overflow checks and without debug assertions; LTO off there, it
   changes no behaviour —, rustdoc, meson build, helper installed),
-  cargo-deny (licences, bans, sources), REUSE, the Flatpak in the GNOME
+  cargo-deny (licences, bans, sources), REUSE, the release files (the
+  version's statements agree, the Flatpak repository's public key), the
+  Flatpak in the GNOME
   runtime container, and one aggregate status `CI OK`; `scheduled.yml`
   weekly — RustSec advisories and the mutation tests with a new seed;
-  `release.yml` on `v*` tags — the checks with advisories, `meson dist`,
-  the Flatpak bundle and a draft GitHub release. The library is checked out
+  `release.yml` on `v*` tags — the tag against the version, the checks
+  with advisories, `meson dist`, the release bundle with the FinTS product
+  registration (environment `release`), checksums, build-provenance
+  attestations and a draft GitHub release (docs/releasing.md). The library is checked out
   next to the repository first (`build-aux/fetch-kontofux-fints.sh`). The helper's integration test
   (`kontofux-bank-helper/tests/helper.rs`) runs the built binary over pipes.
 - **Application id** `io.github.kontofux.Kontofux` (`.Devel` in dev mode):

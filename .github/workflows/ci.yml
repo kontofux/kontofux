@@ -165,6 +165,26 @@ jobs:
           fsfe/reuse@sha256:2748d04c2adeb747c9a44831bc99a9cbfd7bf7ff6fc371a4b63204944e3e47b6
           -c 'git config --global --add safe.directory /data && reuse lint'
 
+  # What a release needs from the tree (docs/releasing.md): the statements
+  # of the version agree, and the Flatpak repository's public key that
+  # release bundles carry, once it is in the repository, is exactly one
+  # public key without secret key material. A wrong file is caught here,
+  # not when a release is tagged.
+  release-files:
+    name: Release files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Version
+        run: python3 -I build-aux/release.py check
+
+      - name: Flatpak repository's public key
+        run: build-aux/ci/check-public-key.sh build-aux/flatpak/kontofux.gpg
+
   # cargo-sources.json (the vendored crates the offline Flatpak build
   # downloads) from Cargo.lock, by the generator build.sh pins. Generated
   # here because its Python modules (aiohttp, tomlkit) are Ubuntu packages,
@@ -191,7 +211,9 @@ jobs:
           name: cargo-sources
           path: cargo-sources.json
           if-no-files-found: error
-          retention-days: 1
+          # A week: the release workflow's Flatpak job uses it too, after
+          # the maintainer's approval, which may take a while.
+          retention-days: 7
 
   # The Flatpak, built offline in the GNOME 50 runtime container with the
   # same script as locally (build-aux/flatpak/build.sh, docs/building.md),
@@ -269,7 +291,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [debian, dependencies, reuse, flatpak-sources, flatpak]
+    needs: [debian, dependencies, reuse, release-files, flatpak-sources, flatpak]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

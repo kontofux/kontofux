@@ -1,16 +1,27 @@
-# A tag `vX.Y.Z` makes a draft GitHub Release: the CI checks (with the
-# RustSec advisories), the source tarball (`meson dist`) and the Flatpak
-# bundle, with the version's CHANGELOG.md section as release notes. A
-# maintainer reviews the draft and publishes it by hand; nothing else is
-# published anywhere.
+# A tag `vX.Y.Z` makes a draft GitHub Release that fulfils the release
+# contract of the Flatpak repository Kontofux is published in
+# (https://github.com/kontofux/kontofux.github.io, README.md, "The release
+# contract"). docs/releasing.md describes the procedure. Jobs:
+#
+#   preflight  the tag against every statement of the version, and the
+#              Flatpak repository's public key (build-aux/flatpak/kontofux.gpg)
+#   checks     the CI checks (ci.yml) with the RustSec advisories
+#   dist       the source tarball (meson dist)
+#   flatpak    environment `release` (a maintainer approves it): the release
+#              bundle, built with the FinTS product registration from the
+#              environment's secret
+#   publish    SHA256SUMS, build-provenance attestations and the draft
+#              release, with the version's CHANGELOG.md section as notes
+#
+# A maintainer reviews the draft and publishes it by hand; nothing is
+# published anywhere else.
 name: Release
 
 on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -21,8 +32,47 @@ env:
   RUST_TOOLCHAIN: "1.95.0"
 
 jobs:
+  preflight:
+    name: Version and public key
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The tag is vX.Y.Z of Cargo.toml's version, which meson.build, the
+      # metainfo's newest release and a CHANGELOG.md section state too.
+      - name: Check the tag against the version
+        id: version
+        run: |
+          version="$(python3 -I build-aux/release.py check --tag "$GITHUB_REF_NAME")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # The bundle carries the public key of the Flatpak repository the app
+      # updates from; the publishing repository refuses a bundle whose key
+      # isn't a byte-identical copy of its own.
+      - name: Check the Flatpak repository's public key
+        run: |
+          build-aux/ci/check-public-key.sh --required build-aux/flatpak/kontofux.gpg
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --output "$RUNNER_TEMP/published.gpg" "$PUBLISHED_KEY_URL"
+          cmp -s build-aux/flatpak/kontofux.gpg "$RUNNER_TEMP/published.gpg" || {
+            echo "::error::build-aux/flatpak/kontofux.gpg is not a byte-identical copy of $PUBLISHED_KEY_URL"
+            exit 1
+          }
+        env:
+          PUBLISHED_KEY_URL: https://raw.githubusercontent.com/kontofux/kontofux.github.io/main/flatpak/kontofux.gpg
+
   checks:
     name: Checks
+    needs: preflight
+    permissions:
+      contents: read
     # actionlint doesn't know the `$/` self-repository form zizmor suggests.
     uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
     with:
@@ -30,6 +80,7 @@ jobs:
 
   dist:
     name: Source tarball
+    needs: preflight
     runs-on: ubuntu-latest
     # Pinned by digest, like the Flatpak job's image; Dependabot doesn't
     # update `container:` images. MAINTAINER: raise it deliberately (in
@@ -37,6 +88,8 @@ jobs:
     #   docker buildx imagetools inspect debian:trixie
     container: debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 # trixie
     timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - name: Install build dependencies
         run: |
@@ -55,14 +108,6 @@ jobs:
       - name: Install Rust
         run: build-aux/ci/install-rust.sh "$RUST_TOOLCHAIN"
 
-      - name: Check the tag against the version
-        run: |
-          version="$(sed -n "s/^ *version: *'\([^']*\)'.*/\1/p" meson.build | head -n 1)"
-          echo "meson.build: $version, tag: $GITHUB_REF_NAME"
-          [ "$GITHUB_REF_NAME" = "v$version" ]
-          grep -q "^## \[$version\]" CHANGELOG.md
-          grep -q "<release version=\"$version\"" data/io.github.kontofux.Kontofux.metainfo.xml.in
-
       # The tests ran in `checks`; the tarball's own test run would need the
       # library next to the unpacked tree.
       - name: meson dist
@@ -76,15 +121,108 @@ jobs:
           name: dist
           path: _build/meson-dist/*.tar.xz
           if-no-files-found: error
+          # Until the draft release, after the approval of the Flatpak job.
           retention-days: 7
 
-  release:
-    name: Draft release
-    needs: [checks, dist]
+  # The release bundle, built like CI's Flatpak (same image and script) but
+  # with the FinTS product registration, after the checks passed and a
+  # maintainer approved the environment `release`, which holds the secret
+  # FINTS_PRODUCT_ID and admits only tags v*. The number reaches nothing but
+  # the build: the file is written without echo or command line, 0600, and
+  # removed afterwards; the job neither restores nor saves a cache (a cache
+  # would carry flatpak-builder's build of the number, and a restored one
+  # an input the release didn't build itself), so it builds from scratch;
+  # and the one artifact it uploads is the release bundle.
+  flatpak:
+    name: Release Flatpak
+    needs: [preflight, checks]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    environment: release
+    # The image (and with it the GNOME SDK) as in ci.yml's Flatpak job.
+    # MAINTAINER: raise it together with ci.yml's.
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions@sha256:78d76be2bc92dec9f793c5183e3a0fe0b6b04c2827d8ed2c5425d9643b5eab98 # gnome-50
+      # flatpak-builder's build sandbox (bubblewrap) needs it.
+      options: --privileged
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Generated from Cargo.lock by the checks' Flatpak sources job.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cargo-sources
+
+      # Fails before anything is built unless the secret holds a number of
+      # the form build.rs accepts (1 to 25 ASCII letters and digits,
+      # surrounding white space ignored). printf is a shell builtin, so the
+      # number is on no command line; never echoed, never traced.
+      - name: Write the FinTS product registration
+        shell: bash
+        run: |
+          set +x
+          umask 077
+          export LC_ALL=C
+          number="$FINTS_PRODUCT_ID"
+          number="${number#"${number%%[![:space:]]*}"}"
+          number="${number%"${number##*[![:space:]]}"}"
+          if [ -z "$number" ]; then
+            echo "::error::The secret FINTS_PRODUCT_ID of the environment release is empty or not set: a release is never built without the FinTS product registration."
+            exit 1
+          fi
+          if ! [[ "$number" =~ ^[A-Za-z0-9]{1,25}$ ]]; then
+            echo "::error::The secret FINTS_PRODUCT_ID is not 1 to 25 ASCII letters and digits."
+            exit 1
+          fi
+          rm -f fints-product-id
+          printf '%s\n' "$number" > fints-product-id
+          unset number
+          [ "$(stat -c %a fints-product-id)" = 600 ]
+        env:
+          FINTS_PRODUCT_ID: ${{ secrets.FINTS_PRODUCT_ID }}
+
+      # build.sh --release refuses to start unless the tree is version
+      # VERSION and the public key and the registration file exist, builds
+      # branch stable and writes the bundle the contract names.
+      - name: Build
+        run: >-
+          build-aux/flatpak/build.sh --system --install-missing-from flathub
+          --disable-rofiles-fuse --keep-sources --release "$VERSION"
+
+      # The runner is discarded after the job; this only keeps the number
+      # out of anything a later step could touch.
+      - name: Remove the registration and the build
+        if: always()
+        run: rm -rf fints-product-id _flatpak/build _flatpak/state _flatpak/repo
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-flatpak
+          path: _flatpak/io.github.kontofux.Kontofux-${{ env.VERSION }}-x86_64.flatpak
+          if-no-files-found: error
+          retention-days: 1
+
+  # On a GitHub-hosted runner and in this workflow itself, as the contract
+  # requires of the attestation; no secret, no container, and the only job
+  # that may write.
+  publish:
+    name: Draft release
+    needs: [preflight, dist, flatpak]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write # create the draft release and upload its assets
+      id-token: write # Sigstore certificate of the attestations
+      attestations: write # store the attestations
+      artifact-metadata: write # artifact metadata of the attestations
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,23 +235,32 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: kontofux-flatpak-${{ github.sha }}
-          path: flatpak
+          name: release-flatpak
+          path: assets
+
+      # Exactly the tarball and the bundle, then the checksums of all
+      # release files and the notes.
+      - name: Check the release files
+        run: |
+          expected="$(printf '%s\n' "io.github.kontofux.Kontofux-$VERSION-x86_64.flatpak" "kontofux-$VERSION.tar.xz" | sort)"
+          actual="$(cd assets && find . -mindepth 1 -printf '%P\n' | sort)"
+          [ "$actual" = "$expected" ] || {
+            printf '::error::Unexpected release files:\n%s\n' "$actual"
+            exit 1
+          }
+          (cd assets && sha256sum -- * > SHA256SUMS)
+          cat assets/SHA256SUMS
+          python3 -I build-aux/release.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/*
 
       - name: Create the draft release
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          mv flatpak/io.github.kontofux.Kontofux.flatpak "assets/kontofux-$version-x86_64.flatpak"
-          # The version's section of CHANGELOG.md, without its heading.
-          awk -v heading="## [$version]" '
-            index($0, heading) == 1 { found = 1; next }
-            found && /^## \[/ { exit }
-            found { print }
-          ' CHANGELOG.md > notes.md
-          [ -s notes.md ] || { echo "CHANGELOG.md has no section for $version"; exit 1; }
-          (cd assets && sha256sum -- * > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" assets/* \
             --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "Kontofux $version" --notes-file notes.md
+            --title "Kontofux $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
         env:
           GH_TOKEN: ${{ github.token }}
