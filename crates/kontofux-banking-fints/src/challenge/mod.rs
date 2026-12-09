@@ -41,6 +41,7 @@ use kontofux_fints_banking::{Challenge, Credentials, Error, Reply, Request, Resu
 use kontofux_model::PayeeVerification;
 
 use crate::credentials::Pins;
+use crate::registration;
 
 /// The longest wait a bank's answer may ask for before it is asked again
 /// (an approval's status, a payee check still being computed); a longer
@@ -157,7 +158,8 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
     /// Passes the bank's messages to the user on.
     fn report_messages<V>(&self, reply: &Reply<V>) {
         for message in reply.bank_messages() {
-            let (subject, text) = (message.subject().to_owned(), message.text().to_owned());
+            let subject = registration::scrub(message.subject()).into_owned();
+            let text = registration::scrub(message.text()).into_owned();
             self.op.emit(Event::BankMessage { subject, text });
         }
     }

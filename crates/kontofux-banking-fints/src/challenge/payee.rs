@@ -22,6 +22,7 @@ use kontofux_fints_banking::{Challenge, PayeeChallenge, PayeeStatus, Request, St
 use kontofux_model::PayeeVerification;
 
 use super::{Failure, Session};
+use crate::registration;
 
 /// Asks the bank again while the result is being computed, then lets the
 /// user confirm or cancel it.
@@ -43,7 +44,7 @@ pub(super) fn confirm<T: Transport, S: Store, O: Request + Call>(
     let prompt = PayeeVerificationPrompt {
         bank_message: check
             .notice()
-            .map(|notice| notice_text(notice, check.notice_is_structured()))
+            .map(|notice| registration::scrub(&notice_text(notice, check.notice_is_structured())).into_owned())
             .unwrap_or_default(),
         check: neutral_check(check),
     };

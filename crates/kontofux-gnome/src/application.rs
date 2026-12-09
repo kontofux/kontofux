@@ -680,20 +680,9 @@ impl KontofuxApplication {
             gio::ActionEntry::builder("about").activate(move |app: &Self, _, _| app.show_about()).build();
         let preferences_action =
             gio::ActionEntry::builder("preferences").activate(move |app: &Self, _, _| app.show_preferences()).build();
-        let fints_registration_action = gio::ActionEntry::builder("fints-registration")
-            .activate(move |app: &Self, _, _| {
-                app.show_fints_registration();
-            })
-            .build();
         let shortcuts_action =
             gio::ActionEntry::builder("shortcuts").activate(move |app: &Self, _, _| app.show_shortcuts()).build();
-        self.add_action_entries([
-            quit_action,
-            about_action,
-            preferences_action,
-            fints_registration_action,
-            shortcuts_action,
-        ]);
+        self.add_action_entries([quit_action, about_action, preferences_action, shortcuts_action]);
     }
 
     /// Settings are plain, unencrypted preferences independent of the
@@ -705,17 +694,6 @@ impl KontofuxApplication {
     fn show_preferences(&self) {
         let dialog = KontofuxSettingsDialog::new(self);
         dialog.present(self.active_window().as_ref());
-    }
-
-    /// Opens Preferences on the FinTS product registration number (action
-    /// `app.fints-registration`), e.g. after a bank refused Kontofux as
-    /// unregistered software. Returns the dialog, so a caller can react to
-    /// its closing.
-    pub(crate) fn show_fints_registration(&self) -> KontofuxSettingsDialog {
-        let dialog = KontofuxSettingsDialog::new(self);
-        dialog.focus_fints_registration();
-        dialog.present(self.active_window().as_ref());
-        dialog
     }
 
     fn show_about(&self) {

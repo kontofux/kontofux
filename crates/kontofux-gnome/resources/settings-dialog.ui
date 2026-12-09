@@ -75,20 +75,6 @@
             <property name="description" translatable="yes">Kontofux connects to banks through this component.</property>
           </object>
         </child>
-        <child>
-          <object class="AdwPreferencesGroup">
-            <property name="title" translatable="yes">FinTS Registration</property>
-            <property name="description" translatable="yes">Banks only admit finance software that is registered for FinTS with the German banking industry (Deutsche Kreditwirtschaft). Enter Kontofux’s product registration number here; without one, most banks refuse the connection.</property>
-            <child>
-              <object class="AdwEntryRow" id="fints_product_id_row">
-                <property name="use-markup">False</property>
-                <property name="title" translatable="yes">Product Registration Number</property>
-                <property name="show-apply-button">true</property>
-                <property name="input-purpose">alpha</property>
-              </object>
-            </child>
-          </object>
-        </child>
       </object>
     </child>
   </template>

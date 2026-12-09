@@ -143,6 +143,48 @@ switch, besides:
 - Flathub: its copy of the manifest drops the `kontofux-fints` source (the
   module's `subdir` stays: the app is checked out into `kontofux/`).
 
+## The FinTS product registration
+
+Banks only admit finance software registered with the German banking
+industry (Die Deutsche Kreditwirtschaft), and every connection sends the
+program's registration number. Kontofux's number isn't in the repository: a
+build takes it from the file `fints-product-id` in the repository's root,
+one line with the number (up to 25 ASCII letters and digits). The file is
+git-ignored; never commit it.
+
+- **Without the file** the build succeeds and has no number. Such a build
+  doesn't connect to banks: the bank helper refuses before any contact and
+  the app says that the build has no FinTS registration. Everything else
+  works, and so does dev mode (`--dev`), which sends the demo bank's own
+  demo registration and never the number.
+- **With the file** the number is built into the bank helper only
+  (`crates/kontofux-banking-fints/build.rs`): the app's own process never
+  holds it, nothing shows or logs it, and texts in which a bank quotes it
+  are scrubbed before they are shown or logged. It is embedded obfuscated,
+  so `strings` doesn't find it in the binary. That is obfuscation, not
+  secrecy: whoever has the binary can recover the number.
+- A file that isn't one line of up to 25 letters and digits fails the build
+  with a message that says what is wrong, never the value. An empty file
+  fails too, so a release whose secret isn't set can't be built without
+  the number by mistake.
+- Cargo rebuilds when the file changes or is removed. It can't notice a
+  file that is *added* to an existing build directory: after adding it, run
+  `touch crates/kontofux-banking-fints/build.rs` before building.
+- The Flatpak manifest copies the source tree with the file (its `dir`
+  source skips only the entries listed there), so a local Flatpak build
+  includes the number if the file exists.
+- A workflow that builds releases writes the file from a repository secret
+  before building, and nothing else:
+
+  ```yaml
+  - name: FinTS product registration
+    env:
+      FINTS_PRODUCT_ID: ${{ secrets.FINTS_PRODUCT_ID }}
+    run: printf '%s\n' "$FINTS_PRODUCT_ID" > fints-product-id
+  ```
+
+  CI's checks build without it: no test needs the number.
+
 ## Flatpak
 
 The manifest [`io.github.kontofux.Kontofux.json`](../io.github.kontofux.Kontofux.json)

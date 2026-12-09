@@ -76,12 +76,12 @@ fn on_login<'op, C: Connector, T>(
 }
 
 /// Creates the record of a new login. Offline; refused without a product
-/// registration (outside dev mode), before any contact.
+/// registration ([`Connector::registration`]), before any contact.
 fn create<C: Connector>(connector: &C, op: &Operation, kind: &ConnectionKind) -> Result<LoginInfo, BankError> {
     let ConnectionKind::FinTsPinTan(settings) = kind;
     let access = identity::access_of(settings)?;
     let login = identity::login_ref(&access);
-    let setup = access::setup(settings, op.client(), connector.is_demo())?;
+    let setup = access::setup(settings, op.client(), connector.registration())?;
     let store = OperationStore::new(op, access, &login, Checkpoints::Unavailable)?;
     let mut bank = access::open(connector, op, setup, &settings.server_url, store)?;
     bank.save().map_err(|error| bank_error(&error))?;

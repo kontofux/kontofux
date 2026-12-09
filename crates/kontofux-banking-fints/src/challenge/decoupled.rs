@@ -30,6 +30,7 @@ use kontofux_fints_banking::protocol::Error as CoreError;
 use kontofux_fints_banking::{Challenge, DecoupledChallenge, Request, Step};
 
 use super::{payee, Failure, Session};
+use crate::registration;
 
 /// Waits for the approval of `challenge`, checking with the bank, until it
 /// is given or the challenge is cancelled; returns the step after it.
@@ -107,7 +108,7 @@ fn wait(approval: &mut Approval<'_>, earliest: Instant, automatic: bool) -> Resu
 /// The app's prompt for the bank's approval request `prompt`.
 fn decoupled_prompt(prompt: &kontofux_fints_banking::DecoupledPrompt, retry: bool) -> DecoupledPrompt {
     DecoupledPrompt {
-        text: prompt.text().to_owned(),
+        text: registration::scrub(prompt.text()).into_owned(),
         polls_left: prompt.polls_left(),
         automatic: prompt.automatic_polling_allowed(),
         retry,

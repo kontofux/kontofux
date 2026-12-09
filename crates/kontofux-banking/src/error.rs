@@ -37,11 +37,10 @@ pub enum BankErrorKind {
     /// The bank has blocked the login or PIN (e.g. after too many wrong
     /// PINs); only the bank can unblock it.
     AccessBlocked,
-    /// The bank doesn't admit the client software: FinTS clients must
-    /// identify themselves with a product registration number of the
-    /// German banking industry, and the bank refused the one sent, or none
-    /// is configured (then nothing was sent). Only a valid registration
-    /// number in the client's settings helps.
+    /// The backend has no product registration to identify the client
+    /// with (FinTS clients need one of the German banking industry, built
+    /// into the backend), so nothing was sent. Only a build with a
+    /// registration helps.
     ProductNotRegistered,
     /// The login needs a TAN method (or a TAN medium for its method)
     /// chosen before the bank serves it: the user chooses one for the

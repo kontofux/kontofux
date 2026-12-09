@@ -28,10 +28,10 @@ use crate::access::{self, Connector};
 use crate::challenge::{Failure, PayeeNote, Session};
 use crate::credentials::Pins;
 use crate::errors::bank_error;
-use crate::identity;
 use crate::services;
 use crate::store::{Checkpoints, OperationStore};
 use crate::tracked;
+use crate::{identity, registration};
 
 /// The bank access of one operation on an existing login.
 pub struct LoginOperation<'op, C: Connector> {
@@ -68,7 +68,7 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
         let access = identity::resolve_login(connection)?;
         let ConnectionKind::FinTsPinTan(settings) = &connection.kind;
         let login = identity::login_ref(&access);
-        let setup = access::setup(settings, op.client(), connector.is_demo())?;
+        let setup = access::setup(settings, op.client(), connector.registration())?;
         let store = OperationStore::new(op, access, &login, checkpoints)?;
         let mut bank = access::open(connector, op, setup, &settings.server_url, store)?;
         if bank.pending_challenge().is_some() {
@@ -199,7 +199,7 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
         if self.bank.is_logged_in() {
             if let Some(credentials) = self.pins.current() {
                 if let Err(error) = self.bank.logout(credentials) {
-                    log::debug!("ending the dialog failed: {error}");
+                    log::debug!("ending the dialog failed: {}", registration::scrub(&error.to_string()));
                 }
             }
         }

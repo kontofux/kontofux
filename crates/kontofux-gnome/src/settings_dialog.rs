@@ -35,7 +35,6 @@ use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 use kontofux_banking::{Capabilities, SupportedTanKinds};
-use kontofux_core::fints::FinTsProductId;
 use kontofux_core::{AutoLock, ColorPalette, Currency, DecimalSeparator, Language, Money, NumberFormat, Settings};
 
 use crate::application::KontofuxApplication;
@@ -125,11 +124,6 @@ mod imp {
         pub number_format_row: TemplateChild<adw::ComboRow>,
         #[template_child]
         pub banking_group: TemplateChild<adw::PreferencesGroup>,
-        #[template_child]
-        pub fints_product_id_row: TemplateChild<adw::EntryRow>,
-        /// The saved FinTS product registration (the row may hold an
-        /// unapplied or invalid edit).
-        pub(crate) fints_product_id: Cell<Option<FinTsProductId>>,
 
         /// The rows currently in `banking_group`.
         pub(crate) banking_rows: RefCell<Vec<adw::PreferencesRow>>,
@@ -200,31 +194,6 @@ impl KontofuxSettingsDialog {
         imp.auto_lock_row.set_selected(index_of_auto_lock(settings.auto_lock));
         imp.color_palette_row.set_active(settings.color_palette == ColorPalette::RedGreenSafe);
 
-        imp.fints_product_id.set(settings.fints_product_id);
-        imp.fints_product_id_row.set_text(settings.fints_product_id.as_ref().map_or("", FinTsProductId::as_str));
-        let dialog = self.downgrade();
-        imp.fints_product_id_row.connect_apply(move |row| {
-            let Some(dialog) = dialog.upgrade() else {
-                return;
-            };
-            match FinTsProductId::parse_optional(&row.text()) {
-                Ok(id) => {
-                    row.remove_css_class("error");
-                    dialog.imp().fints_product_id.set(id);
-                    dialog.save_current_settings();
-                }
-                Err(_) => row.add_css_class("error"),
-            }
-        });
-        imp.fints_product_id_row.connect_changed(|row| {
-            let valid = FinTsProductId::parse_optional(&row.text()).is_ok();
-            if valid {
-                row.remove_css_class("error");
-            } else {
-                row.add_css_class("error");
-            }
-        });
-
         // The backend is asked once its page is shown.
         self.connect_visible_page_name_notify(|dialog| {
             if dialog.visible_page_name().as_deref() == Some("banking") {
@@ -261,13 +230,6 @@ impl KontofuxSettingsDialog {
                 d.save_current_settings();
             }
         });
-    }
-
-    /// Shows the Online Banking page with the FinTS product registration
-    /// number focused.
-    pub(crate) fn focus_fints_registration(&self) {
-        self.set_visible_page_name("banking");
-        self.set_focus(Some(&*self.imp().fints_product_id_row));
     }
 
     /// Shows `message` over the dialog (e.g. the settings could not be
@@ -336,7 +298,6 @@ impl KontofuxSettingsDialog {
             language: language_at_index(imp.language_row.selected()),
             thousands_separator_enabled: number_format.is_grouped(),
             decimal_separator: number_format.decimal_separator(),
-            fints_product_id: imp.fints_product_id.get(),
             auto_lock: auto_lock_at_index(imp.auto_lock_row.selected()),
             color_palette: palette_for(imp.color_palette_row.is_active()),
             ..app.settings()

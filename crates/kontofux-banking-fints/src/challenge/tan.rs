@@ -36,6 +36,7 @@ use kontofux_fints_banking::ops::Operation as Call;
 use kontofux_fints_banking::{EmbeddedChallenge, MatrixCode, Request, Tan, TanPresentation};
 
 use super::{payee, Failure, Session};
+use crate::registration;
 
 /// The longest TAN accepted (PINTAN "TAN", an..99).
 const MAX_TAN_LEN: u32 = 99;
@@ -66,7 +67,7 @@ pub(super) fn answer<T: Transport, S: Store, O: Request + Call>(
 pub(crate) fn tan_prompt(prompt: &kontofux_fints_banking::TanPrompt, chiptan: bool) -> TanPrompt {
     let (challenge, text) = presentation(prompt.hhd_uc(), prompt.text(), chiptan);
     TanPrompt {
-        text: text.to_owned(),
+        text: registration::scrub(text).into_owned(),
         challenge,
         medium: prompt.medium().map(str::to_owned),
         payee_check: prompt.payee().and_then(payee::shown_check),

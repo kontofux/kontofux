@@ -30,6 +30,7 @@ user's TAN device.
 | Library state per login (access state: FinTS system id, bank and user parameters, TAN method, account list; a pending challenge; the order record: orders about to be sent and accepted ones) | one record per login inside the encrypted database; sent to the helper with a request on that login and held there in memory only, returned as bytes (durably at checkpoints before an order leaves) | needed to talk to the bank; reveals bank relationships; the order record keeps a payment from being sent twice |
 | Payment integrity | payment orders in the database; requests to the helper | a wrong payee, amount or a payment sent twice costs money |
 | The user's other files | home directory | a compromised helper must not reach them |
+| Kontofux's FinTS product registration number | built into the bank helper, obfuscated (docs/building.md); sent to the bank in every dialog | not to be published: banks admit software by it; it is sent in the clear, so obfuscation, no secrecy, and never shown or logged (scrubbed from bank texts) |
 
 ## 3. Attackers
 

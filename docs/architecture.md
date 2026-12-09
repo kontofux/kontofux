@@ -916,13 +916,19 @@ is assumed (§6).
   and a `LoginReport` at most once, just before the response, only for an
   existing login.
 - **Backend state and checkpoints**: see "Backend state per login".
-- **Client info**: every `Request` carries `ClientInfo` (FinTS product
-  registration id from Preferences, empty by default; the app version cut to
-  FinTS's 5 characters, `fints::product_version`). Without a registration
-  id the adapter fails before any contact with
-  `BankErrorKind::ProductNotRegistered` (the UI then offers Preferences,
-  action `app.fints-registration`); dev mode uses a fixed demo id when none
-  is set.
+- **Client info**: every `Request` carries `ClientInfo` (the app version
+  cut to FinTS's 5 characters, `fints::product_version`). The FinTS product
+  registration is not part of it: it is built into the bank helper
+  (`kontofux-banking-fints`' `build.rs` and `registration.rs`, from the
+  git-ignored file `fints-product-id`, docs/building.md), so the app never
+  holds it. `Connector::registration` gives it: the built-in one for real
+  banks, the demo bank's `DEMO_PRODUCT_ID` in dev mode. A build without one
+  fails before any contact with `BankErrorKind::ProductNotRegistered`, which
+  the UI explains ("This build of Kontofux has no FinTS registration").
+  The number is never logged or shown: the library redacts it in its
+  `Debug` and traces, and the adapter scrubs it from bank texts it passes
+  on or logs (error messages, challenge texts, bank messages, payee check
+  notices, the bank trace).
 - **Errors**: `BankError { kind, problem, detail, bank_message }`; the UI
   shows a translated message per kind (`Cancelled`, `TimedOut`, `Network`,
   `Security`, `BadCredentials`, `AccessBlocked`, `ProductNotRegistered`,
@@ -1151,8 +1157,8 @@ so every step's state is stored as soon as it exists:
 2. `CreateLogin { name, kind }` (offline): the settings must match
    `kontofux_model::fints` (bank code 8 digits, `https://` server, trimmed
    login ids) — checked by the UI while typing, by protocol validation and
-   again in the adapter; refused without a product registration outside dev
-   mode (`ProductNotRegistered`, before any contact). Returns the login with
+   again in the adapter; refused in a build without a product registration
+   (`ProductNotRegistered`, before any contact). Returns the login with
    its `backend_ref` and its first state.
 3. `ActivateLogin` (bank): synchronises the login (bank parameters, system
    id, allowed TAN methods with the bank's names); prompts for PIN/TAN as
@@ -1605,8 +1611,8 @@ without it (capabilities then say plain `kontofux-fints`). The
 helper reads the CA before sandboxing and pins it (no system roots), accepts
 only loopback hosts and opens only their ports. The demo directory
 (`demo.rs`) knows `99912345` → `https://127.0.0.1:3443/fints/demo` and
-`99987654` → `…/legacy`; logins without a product registration use
-`DEMO_PRODUCT_ID`. Capabilities say `kontofux-fints (demo bank)`. Without
+`99987654` → `…/legacy`; logins send the demo bank's `DEMO_PRODUCT_ID`,
+never the built-in registration. Capabilities say `kontofux-fints (demo bank)`. Without
 the demo bank running, dev mode works as before (demo data); bank
 operations fail with a network error. Release runs never pass
 `--demo-bank`; a developer who wants a real bank uses a non-dev run with a
@@ -1640,9 +1646,9 @@ residual risks) is `docs/threat-model.md`. In short:
 - Bank-supplied text is untrusted: plain text, escaped, never markup.
 - Logs: the bank dialogue only as the library's redacted trace, and only
   when `bank_trace` is named (§11); no account data in the journal.
-- FinTS product registration: Preferences → Online Banking (stored in
-  `settings.xml`, not secret), unset by default; sent per request
-  (`ClientInfo`).
+- FinTS product registration: built into the bank helper only, obfuscated
+  (not secret: it goes to every bank), never shown or logged, scrubbed from
+  bank texts; a build without it contacts no bank (docs/building.md).
 - Payments require Verification of Payee support (see "Payments").
 
 ### Design decisions

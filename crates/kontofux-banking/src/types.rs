@@ -15,7 +15,7 @@
 
 use std::fmt;
 
-use kontofux_model::fints::{self, FinTsProductId};
+use kontofux_model::fints;
 use kontofux_model::sepa;
 use kontofux_model::{
     AccountServices, AccountType, BackendId, BankAccount, BookingStatus, ConnectionKind, Currency, Date, FinTsPinTan,
@@ -116,14 +116,11 @@ pub struct Capabilities {
 }
 
 /// Who is connecting to the bank. Sent with every request; backends pass
-/// it on where the bank protocol requires it.
+/// it on where the bank protocol requires it. The FinTS product
+/// registration isn't part of it: it is built into the backend, so the app
+/// never holds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientInfo {
-    /// The FinTS product registration id (see
-    /// [`kontofux_model::fints::FinTsProductId`]). `None` sends none (a
-    /// backend may send an unregistered placeholder), which most banks
-    /// refuse ([`crate::BankErrorKind::ProductNotRegistered`]).
-    pub fints_product_id: Option<String>,
     /// The application's version as FinTS transmits it (see
     /// [`kontofux_model::fints::product_version`]); `None` lets the backend
     /// send its own.
@@ -502,13 +499,6 @@ pub(crate) fn validate_tan_medium(medium: &Option<String>) -> validate::Result {
 
 impl Validate for ClientInfo {
     fn validate(&self) -> validate::Result {
-        if let Some(id) = &self.fints_product_id {
-            ensure(
-                FinTsProductId::new(id).is_ok_and(|valid| valid.as_str() == id),
-                "client.fints_product_id",
-                "invalid",
-            )?;
-        }
         if let Some(version) = &self.product_version {
             ensure(fints::product_version(version).as_ref() == Some(version), "client.product_version", "invalid")?;
         }
@@ -1004,15 +994,11 @@ mod tests {
 
     #[test]
     fn client_info_is_checked() {
-        let info = |id: Option<&str>, version: Option<&str>| ClientInfo {
-            fints_product_id: id.map(Into::into),
-            product_version: version.map(Into::into),
-        };
-        assert!(info(None, None).validate().is_ok());
-        assert!(info(Some("ABC123"), Some("0.1.0")).validate().is_ok());
-        assert!(info(Some("ABC-123"), None).validate().is_err());
-        assert!(info(Some(" ABC"), None).validate().is_err());
-        assert!(info(None, Some("0.10.10")).validate().is_err());
+        let info = |version: Option<&str>| ClientInfo { product_version: version.map(Into::into) };
+        assert!(info(None).validate().is_ok());
+        assert!(info(Some("0.0.1")).validate().is_ok());
+        assert!(info(Some("0.10.10")).validate().is_err());
+        assert!(info(Some("1 2")).validate().is_err());
     }
 
     #[test]

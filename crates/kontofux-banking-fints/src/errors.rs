@@ -27,7 +27,7 @@ use kontofux_fints_banking::transport::Kind as TransportKind;
 use kontofux_fints_banking::{Error, Field, FieldProblem, OrderFate, Remedy};
 
 use crate::challenge::Failure;
-use crate::mapping;
+use crate::{mapping, registration};
 
 impl From<Failure> for BankError {
     fn from(failure: Failure) -> Self {
@@ -121,7 +121,7 @@ fn bank_text(error: &Error) -> Option<String> {
         _ => None,
     };
     let item = named.or_else(|| feedback.errors().last())?;
-    Some(format!("{} {}", item.code(), item.text()))
+    Some(format!("{} {}", item.code(), registration::scrub(item.text())))
 }
 
 /// What the log learns about `error`: what failed and the bank's return

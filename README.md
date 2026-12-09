@@ -83,12 +83,11 @@ See the [user guide](docs/user-guide.md) for how to use them.
 
 Be aware of what Kontofux does *not* do (yet):
 
-- **You need a FinTS product registration number.** Banks only admit
-  finance software registered with the German banking industry, and
-  Kontofux doesn't come with a number yet. Registration is free: send the
-  form from [fints.org](https://www.fints.org/de/hersteller/produktregistrierung)
-  to registrierung@hbci-zka.de and enter the number you receive under
-  Preferences → Online Banking. See
+- **Online banking needs a registered build.** Banks only admit finance
+  software registered with the German banking industry. The builds the
+  Kontofux project publishes have its registration built in; a build from
+  source without it can't connect to banks and says so (everything else
+  works). See
   [FinTS product registration](docs/user-guide.md#fints-product-registration).
 - **Banks only via FinTS PIN/TAN.** No EBICS, no HBCI with chip card or key
   file, no PSD2/XS2A APIs, no OFX or PayPal. In practice this means banks in

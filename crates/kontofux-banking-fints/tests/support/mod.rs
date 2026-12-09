@@ -21,12 +21,13 @@ use kontofux_banking_fints::identity;
 use kontofux_banking_fints::store::{Checkpoints, OperationStore};
 use kontofux_banking_fints::FintsBackend;
 use kontofux_fints_banking::blocking::Bank;
-use kontofux_fints_banking::{Step, TanMethodId};
+use kontofux_fints_banking::{ProductId, Step, TanMethodId};
 use kontofux_fints_testkit::bank::MockBank;
 use kontofux_fints_testkit::fixtures;
 use kontofux_model::{BackendState, FinTsPinTan};
 
-/// Connects every login to one mock bank.
+/// Connects every login to one mock bank, with the test application's
+/// registration (not a registered one).
 pub struct MockConnector(pub MockBank);
 
 impl Connector for MockConnector {
@@ -38,6 +39,29 @@ impl Connector for MockConnector {
 
     fn is_demo(&self) -> bool {
         false
+    }
+
+    fn registration(&self) -> Option<ProductId> {
+        Some(fixtures::product().id().clone())
+    }
+}
+
+/// [`MockConnector`] of a build without a product registration.
+pub struct UnregisteredConnector(pub MockBank);
+
+impl Connector for UnregisteredConnector {
+    type Transport = MockBank;
+
+    fn connect(&self, _server_url: &str) -> Result<MockBank, kontofux_banking::BankError> {
+        Ok(self.0.clone())
+    }
+
+    fn is_demo(&self) -> bool {
+        false
+    }
+
+    fn registration(&self) -> Option<ProductId> {
+        None
     }
 }
 
@@ -57,7 +81,7 @@ pub fn settings() -> FinTsPinTan {
 }
 
 pub fn client() -> ClientInfo {
-    ClientInfo { fints_product_id: Some(fixtures::PRODUCT.into()), product_version: Some("1.0".into()) }
+    ClientInfo { product_version: Some("1.0".into()) }
 }
 
 pub fn login() -> String {
@@ -76,7 +100,7 @@ pub fn run(mock: &MockBank, state: Option<BackendState>, checkpoints: Checkpoint
     let script = ScriptedInteraction::new();
     let backend = FintsBackend::new(MockConnector(mock.clone()));
     let op = Operation::new(backend.id(), Box::new(script.clone()), state);
-    let setup = access::setup(&settings(), &client(), false).unwrap();
+    let setup = access::setup(&settings(), &client(), MockConnector(mock.clone()).registration()).unwrap();
     let store = OperationStore::new(&op, setup.access().clone(), &login(), checkpoints).unwrap();
     let bank = access::open(&MockConnector(mock.clone()), &op, setup, SERVER, store).unwrap();
     Run { script, op, bank }
