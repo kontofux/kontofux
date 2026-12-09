@@ -19,9 +19,10 @@
 #      given by --generator (--keep-sources: use the existing file).
 #   2. Check that flatpak-builder and the runtime, SDK and SDK extensions
 #      named in the manifest are installed; --install-missing-from installs
-#      the missing ones without updating installed ones (unless
-#      --install-deps-from is given, which lets flatpak-builder install them
-#      and update installed ones).
+#      the missing ones without updating installed ones, the Rust SDK
+#      extension at the commit pinned below (unless --install-deps-from is
+#      given, which lets flatpak-builder install them and update installed
+#      ones).
 #   3. Build with flatpak-builder (build directory, cache and a local
 #      repository all in _flatpak/) and install the app into the user
 #      installation; optionally write a single-file bundle and run Flathub's
@@ -47,6 +48,21 @@ readonly APP_ID="io.github.kontofux.Kontofux"
 #   git ls-remote https://github.com/flatpak/flatpak-builder-tools.git refs/heads/master
 readonly FLATPAK_BUILDER_TOOLS_COMMIT="9d86d336a39b9af38b86f114b6ce5820fe260f91"
 readonly FLATPAK_BUILDER_TOOLS_URL="https://github.com/flatpak/flatpak-builder-tools.git"
+
+# The Rust SDK extension the manifest names, as --install-missing-from (CI)
+# installs it: pinned to one commit of its branch for x86_64, so a new Rust
+# release on Flathub can't change a build unnoticed. The branch is the
+# freedesktop SDK version the GNOME SDK names (GNOME 50: 25.08); when the
+# runtime moves to another one, the build stops until both are raised.
+# MAINTAINER: raise it deliberately, to the "Commit:" that
+#   flatpak remote-info flathub runtime/org.freedesktop.Sdk.Extension.rust-stable/x86_64/25.08
+# prints (add --system or --user for the installation whose flathub remote
+# to ask). Flathub keeps only recent commits of a branch: once this one is
+# pruned, installing it fails and says so; pin the current one then.
+readonly RUST_EXTENSION="org.freedesktop.Sdk.Extension.rust-stable"
+readonly RUST_EXTENSION_ARCH="x86_64"
+readonly RUST_EXTENSION_BRANCH="25.08"
+readonly RUST_EXTENSION_COMMIT="09784a9989ae5a7fda6a2280033ca9aa32aac6907961da8b18be4590dd261507"
 
 # Everything this script creates (besides cargo-sources.json) lives here; it
 # is not committed and the manifest doesn't copy it into the build.
@@ -313,16 +329,22 @@ EOF
 [ ${#refs[@]} -ge 2 ] || die "could not read the runtime and SDK from $manifest"
 sdk_ref="${refs[1]}"
 
+# Prints the SDK extensions' branch, which the installed SDK names; nothing
+# while the SDK isn't installed.
+extension_branch() {
+    local metadata
+    metadata="$(flatpak info --show-metadata "$sdk_ref" 2>/dev/null)" || return 0
+    printf '%s\n' "$metadata" | awk '
+        /^\[/ { section = $0 }
+        section == "[Extension org.freedesktop.Sdk.Extension]" && /^version *=/ { sub(/^version *= */, ""); print; exit }
+    '
+}
+
 # Sets missing to the refs not installed; an extension stays without a branch
 # while the SDK that names its branch is missing.
 find_missing() {
-    local extension_branch="" metadata ref
-    if metadata="$(flatpak info --show-metadata "$sdk_ref" 2>/dev/null)"; then
-        extension_branch="$(printf '%s\n' "$metadata" | awk '
-            /^\[/ { section = $0 }
-            section == "[Extension org.freedesktop.Sdk.Extension]" && /^version *=/ { sub(/^version *= */, ""); print; exit }
-        ')"
-    fi
+    local extension_branch ref
+    extension_branch="$(extension_branch)"
     missing=()
     for ref in "${refs[@]}"; do
         case "$ref" in
@@ -339,7 +361,39 @@ find_missing() {
     done
 }
 
+# Whether the Rust SDK extension is pinned on this machine: the commit is
+# x86_64's.
+rust_extension_pinned() {
+    [ "$(flatpak --default-arch)" = "$RUST_EXTENSION_ARCH" ]
+}
+
+# Refuses to install the Rust SDK extension ref $1 unless the pinned commit
+# can be: of another branch (the SDK has moved on, and the pin with it
+# must), or no longer on $missing_remote (pruned). Checked before anything
+# is downloaded.
+check_rust_extension_pin() {
+    local branch="${1##*//}"
+    [ "$branch" = "$RUST_EXTENSION_BRANCH" ] \
+        || die "the SDK needs $RUST_EXTENSION//$branch, but the commit pinned in $0 is of branch $RUST_EXTENSION_BRANCH: raise RUST_EXTENSION_BRANCH and RUST_EXTENSION_COMMIT (see their comment)"
+    flatpak "$installation" remote-info "--commit=$RUST_EXTENSION_COMMIT" "$missing_remote" "$1" >/dev/null \
+        || die "$missing_remote no longer has commit $RUST_EXTENSION_COMMIT of $1 (Flathub keeps only recent commits): pin the current one, see RUST_EXTENSION_COMMIT in $0"
+}
+
+# Moves the Rust SDK extension ref $1, just installed from $missing_remote,
+# to the pinned commit, and checks that it is there.
+pin_rust_extension() {
+    local ref="$1" commit
+    echo "Pinning $ref to commit $RUST_EXTENSION_COMMIT …"
+    flatpak "$installation" update -y --noninteractive --no-deps "--commit=$RUST_EXTENSION_COMMIT" "$ref" \
+        || die "could not install commit $RUST_EXTENSION_COMMIT of $ref from $missing_remote"
+    commit="$(flatpak "$installation" info --show-commit "$ref")" || die "could not read the commit of $ref"
+    [ "$commit" = "$RUST_EXTENSION_COMMIT" ] \
+        || die "$ref is at commit $commit, not the pinned $RUST_EXTENSION_COMMIT"
+}
+
 if [ -z "$deps_remote" ]; then
+    [[ "$RUST_EXTENSION_COMMIT" =~ ^[0-9a-f]{64}$ ]] \
+        || die "RUST_EXTENSION_COMMIT must be a full 64-character commit id"
     find_missing
     # `flatpak install` of refs that aren't installed never updates installed
     # ones (--no-deps: not even a runtime an extension might need), unlike
@@ -348,13 +402,24 @@ if [ -z "$deps_remote" ]; then
     for _ in 1 2; do
         [ -n "$missing_remote" ] && [ ${#missing[@]} -gt 0 ] || break
         installable=()
+        pin=""
         for ref in "${missing[@]}"; do
-            [[ "$ref" == *//* ]] && installable+=("$ref")
+            [[ "$ref" == *//* ]] || continue
+            installable+=("$ref")
+            if [[ "$ref" == "$RUST_EXTENSION//"* ]]; then
+                if rust_extension_pinned; then
+                    check_rust_extension_pin "$ref"
+                    pin="$ref"
+                else
+                    echo "note: the pinned $RUST_EXTENSION commit is $RUST_EXTENSION_ARCH's; installing the branch's newest" >&2
+                fi
+            fi
         done
         [ ${#installable[@]} -gt 0 ] || break
         echo "Installing from $missing_remote: ${installable[*]}"
         flatpak "$installation" install -y --noninteractive --no-deps "$missing_remote" "${installable[@]}" \
             || die "could not install ${installable[*]} from $missing_remote"
+        [ -z "$pin" ] || pin_rust_extension "$pin"
         find_missing
     done
     if [ ${#missing[@]} -gt 0 ]; then
@@ -367,6 +432,15 @@ if [ -z "$deps_remote" ]; then
         } >&2
         exit 1
     fi
+    # An extension installed before (a local build) may be at another
+    # commit: the build then differs from CI's, which is worth knowing.
+    for ref in "${refs[@]}"; do
+        [[ "$ref" == "$RUST_EXTENSION" ]] && rust_extension_pinned || continue
+        rust_ref="$ref//$(extension_branch)"
+        installed_commit="$(flatpak info --show-commit "$rust_ref" 2>/dev/null || true)"
+        [ "$installed_commit" = "$RUST_EXTENSION_COMMIT" ] \
+            || echo "note: $rust_ref is at commit ${installed_commit:-?}, CI builds with the pinned $RUST_EXTENSION_COMMIT" >&2
+    done
 fi
 
 # --- 3. build, install, bundle, lint -----------------------------------------

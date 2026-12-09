@@ -128,6 +128,33 @@ KONTOFUX_FUZZ_ITERATIONS=200000 KONTOFUX_FUZZ_SEED=$(date +%s) cargo test --work
 
 A failure names the seed that reproduces it.
 
+## Pinned build inputs
+
+A build or CI run must not change because something upstream moved. Each
+input is pinned in one place, raised on purpose (the comment next to each
+pin says how to find the current value):
+
+| Input | Pinned by | Where |
+|---|---|---|
+| Rust crates | versions and checksums | `Cargo.lock` (`--locked` everywhere) |
+| kontofux-fints library | commit | `io.github.kontofux.Kontofux.json` |
+| GitHub Actions | commit SHA | `.github/workflows/*.yml` (Dependabot raises them) |
+| Debian container (`debian:trixie`) | image digest | `.github/workflows/*.yml` |
+| GNOME runtime container (Flatpak job) and the GNOME SDK in it | image digest | `.github/workflows/ci.yml` |
+| REUSE (`fsfe/reuse:6`) | image digest | `.github/workflows/ci.yml` |
+| Rust toolchain of the Debian jobs | version | `RUST_TOOLCHAIN` in the workflows |
+| rustup-init of the Debian jobs | version and SHA-256 | `build-aux/ci/install-rust.sh` |
+| Rust SDK extension of the Flatpak (`rust-stable//25.08`) | OSTree commit | `build-aux/flatpak/build.sh` |
+| flatpak-builder-tools (cargo-sources.json) | commit | `build-aux/flatpak/build.sh` |
+| cargo-deny | version and SHA-256 | `build-aux/ci/install-cargo-deny.sh` |
+
+Not pinned, on purpose: the Debian and Ubuntu packages the jobs install
+with `apt-get` (Debian stable only gets security fixes, and superseded
+package versions disappear from the mirrors, so a pin would break the
+build instead of protecting it; the image digest fixes the base), and the
+hosted runner image (`ubuntu-latest`, updated by GitHub every week; the
+builds run in the pinned containers or with pinned tools).
+
 ## Translations
 
 User-visible strings are translated with gettext (`gettext("…")` in Rust,

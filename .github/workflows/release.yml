@@ -31,7 +31,11 @@ jobs:
   dist:
     name: Source tarball
     runs-on: ubuntu-latest
-    container: debian:trixie
+    # Pinned by digest, like the Flatpak job's image; Dependabot doesn't
+    # update `container:` images. MAINTAINER: raise it deliberately (in
+    # ci.yml, scheduled.yml and release.yml together) to the "Digest" of
+    #   docker buildx imagetools inspect debian:trixie
+    container: debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 # trixie
     timeout-minutes: 20
     steps:
       - name: Install build dependencies
@@ -42,16 +46,14 @@ jobs:
             meson ninja-build gettext desktop-file-utils appstream \
             libglib2.0-dev libglib2.0-bin libgtk-4-dev libadwaita-1-dev
 
-      # meson setup looks for cargo.
-      - name: Install Rust
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain "$RUST_TOOLCHAIN"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # meson setup looks for cargo: rustup-init at the version and
+      # checksum the script pins.
+      - name: Install Rust
+        run: build-aux/ci/install-rust.sh "$RUST_TOOLCHAIN"
 
       - name: Check the tag against the version
         run: |
