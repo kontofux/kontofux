@@ -190,6 +190,11 @@ jobs:
     name: Flatpak
     needs: flatpak-sources
     runs-on: ubuntu-latest
+    # The image (and with it the GNOME SDK the Flatpak is built with) is
+    # pinned by digest; Dependabot doesn't update `container:` images.
+    # MAINTAINER: raise it deliberately to the current digest of the tag
+    # named by the manifest's runtime-version (gnome-50), the "Digest" of
+    #   docker buildx imagetools inspect ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions@sha256:78d76be2bc92dec9f793c5183e3a0fe0b6b04c2827d8ed2c5425d9643b5eab98 # gnome-50
       # flatpak-builder's build sandbox (bubblewrap) needs it.
@@ -213,13 +218,16 @@ jobs:
           key: flatpak-${{ hashFiles('io.github.kontofux.Kontofux.json', 'Cargo.lock', 'build-aux/flatpak/build.sh') }}
           restore-keys: flatpak-
 
-      # The container has the GNOME SDK in its system installation;
-      # flatpak-builder installs the Rust SDK extension from Flathub. FUSE
-      # file systems can't be mounted in the container, so the build does
-      # without rofiles-fuse.
+      # The container has the GNOME SDK in its system installation; the
+      # script installs only what's missing (the Rust SDK extension) from
+      # Flathub. Not flatpak-builder's --install-deps-from: it also updates
+      # the image's SDK once Flathub has a newer build, which fails in the
+      # container (moving the old deployment out of the image's layer:
+      # "Invalid cross-device link"). FUSE file systems can't be mounted in
+      # the container, so the build does without rofiles-fuse.
       - name: Build
         run: >-
-          build-aux/flatpak/build.sh --system --install-deps-from flathub
+          build-aux/flatpak/build.sh --system --install-missing-from flathub
           --disable-rofiles-fuse --no-install --bundle --keep-sources
 
       # The validated metadata must survive the Flatpak build, installed

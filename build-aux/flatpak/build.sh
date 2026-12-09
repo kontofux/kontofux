@@ -18,8 +18,10 @@
 #      pinned below (fetched once into _flatpak/), or with the generator
 #      given by --generator (--keep-sources: use the existing file).
 #   2. Check that flatpak-builder and the runtime, SDK and SDK extensions
-#      named in the manifest are installed (unless --install-deps-from is
-#      given, which lets flatpak-builder install them).
+#      named in the manifest are installed; --install-missing-from installs
+#      the missing ones without updating installed ones (unless
+#      --install-deps-from is given, which lets flatpak-builder install them
+#      and update installed ones).
 #   3. Build with flatpak-builder (build directory, cache and a local
 #      repository all in _flatpak/) and install the app into the user
 #      installation; optionally write a single-file bundle and run Flathub's
@@ -64,8 +66,14 @@ Builds the Kontofux Flatpak and installs it into your user installation.
 
   --install-deps-from REMOTE  let flatpak-builder install the runtime, SDK and
                               SDK extensions from REMOTE (e.g. flathub) into
-                              the installation used; REMOTE must be configured
-                              there (flatpak remotes --user, or --system)
+                              the installation used, and update installed
+                              ones; REMOTE must be configured there (flatpak
+                              remotes --user, or --system)
+  --install-missing-from REMOTE
+                              install only the missing runtime, SDK and SDK
+                              extensions from REMOTE and update none, as in
+                              CI, whose container has the SDK it was built
+                              with and can't update it in place
   --no-install                only build and export to $REPO_DIR
   --system                    use the system installation instead of the
                               user's (runtimes, SDK, installing the app), as in
@@ -101,6 +109,7 @@ die() {
 generator="${FLATPAK_CARGO_GENERATOR:-}"
 python="${PYTHON:-python3}"
 deps_remote=""
+missing_remote=""
 installation=--user
 rofiles_fuse=true
 install=true
@@ -118,6 +127,11 @@ while [ $# -gt 0 ]; do
         --install-deps-from)
             [ $# -ge 2 ] || die "--install-deps-from needs a remote name"
             deps_remote="$2"
+            shift 2
+            ;;
+        --install-missing-from)
+            [ $# -ge 2 ] || die "--install-missing-from needs a remote name"
+            missing_remote="$2"
             shift 2
             ;;
         --no-install)
@@ -170,6 +184,8 @@ readonly manifest="$APP_ID.json"
 # --- prerequisites -----------------------------------------------------------
 # All checked before anything is downloaded or built.
 command -v "$python" >/dev/null || die "$python is needed (or set PYTHON)"
+[ -z "$deps_remote" ] || [ -z "$missing_remote" ] \
+    || die "--install-deps-from and --install-missing-from exclude each other"
 if $keep_sources; then
     $sources_only && die "--keep-sources and --sources-only exclude each other"
     [ -f cargo-sources.json ] || die "--keep-sources: cargo-sources.json not found (generate it with --sources-only)"
@@ -296,15 +312,17 @@ EOF
 )
 [ ${#refs[@]} -ge 2 ] || die "could not read the runtime and SDK from $manifest"
 sdk_ref="${refs[1]}"
-extension_branch=""
-if metadata="$(flatpak info --show-metadata "$sdk_ref" 2>/dev/null)"; then
-    extension_branch="$(printf '%s\n' "$metadata" | awk '
-        /^\[/ { section = $0 }
-        section == "[Extension org.freedesktop.Sdk.Extension]" && /^version *=/ { sub(/^version *= */, ""); print; exit }
-    ')"
-fi
 
-if [ -z "$deps_remote" ]; then
+# Sets missing to the refs not installed; an extension stays without a branch
+# while the SDK that names its branch is missing.
+find_missing() {
+    local extension_branch="" metadata ref
+    if metadata="$(flatpak info --show-metadata "$sdk_ref" 2>/dev/null)"; then
+        extension_branch="$(printf '%s\n' "$metadata" | awk '
+            /^\[/ { section = $0 }
+            section == "[Extension org.freedesktop.Sdk.Extension]" && /^version *=/ { sub(/^version *= */, ""); print; exit }
+        ')"
+    fi
     missing=()
     for ref in "${refs[@]}"; do
         case "$ref" in
@@ -319,13 +337,33 @@ if [ -z "$deps_remote" ]; then
         esac
         flatpak info "$ref" >/dev/null 2>&1 || missing+=("$ref")
     done
+}
+
+if [ -z "$deps_remote" ]; then
+    find_missing
+    # `flatpak install` of refs that aren't installed never updates installed
+    # ones (--no-deps: not even a runtime an extension might need), unlike
+    # flatpak-builder's --install-deps-from. Two rounds: the extensions'
+    # branch is known only once the SDK is installed.
+    for _ in 1 2; do
+        [ -n "$missing_remote" ] && [ ${#missing[@]} -gt 0 ] || break
+        installable=()
+        for ref in "${missing[@]}"; do
+            [[ "$ref" == *//* ]] && installable+=("$ref")
+        done
+        [ ${#installable[@]} -gt 0 ] || break
+        echo "Installing from $missing_remote: ${installable[*]}"
+        flatpak "$installation" install -y --noninteractive --no-deps "$missing_remote" "${installable[@]}" \
+            || die "could not install ${installable[*]} from $missing_remote"
+        find_missing
+    done
     if [ ${#missing[@]} -gt 0 ]; then
         {
             echo "Missing Flatpak runtimes/extensions:"
             printf '  %s\n' "${missing[@]}"
             echo "Install them, e.g.:  flatpak install flathub ${missing[*]}"
             echo "(an extension without a branch needs the GNOME SDK first; its branch is the SDK's freedesktop version)"
-            echo "or run this script with --install-deps-from flathub."
+            echo "or run this script with --install-missing-from flathub."
         } >&2
         exit 1
     fi
