@@ -22,18 +22,18 @@
 // total balance and the balance chart, all scoped to the sidebar's
 // selection.
 //
-// The chart scrolls horizontally and opens at the newest data: whenever
-// the series or the period changes it shows the end, and it keeps
-// following the end as long as the user hasn't scrolled away from it.
+// The chart pans horizontally (`crate::chart_pan`) and opens at the newest
+// data: whenever the series or the period changes it shows the end, and it
+// keeps following the end as long as the user hasn't panned away from it.
 
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
-use gtk::glib;
 use gtk::prelude::*;
 use kontofux_core::Money;
 
 use crate::accounts::AccountFilter;
 use crate::chart;
+use crate::chart_pan::ChartPan;
 use crate::depot_rows::{self, Pages, ScopeContent};
 use crate::window::KontofuxWindow;
 
@@ -42,68 +42,20 @@ use crate::window::KontofuxWindow;
 const UNAVAILABLE: &str = "—";
 
 impl KontofuxWindow {
-    /// Wires the chart's scrolling once: redraw on scroll (the visible
-    /// slice decides the scale), and keep the newest data in view while
-    /// the chart follows the end.
+    /// Wires the chart's panning once: redraw on panning (the visible
+    /// slice decides the scale) and on style changes.
     pub(crate) fn setup_chart_scrolling(&self) {
         let imp = self.imp();
         chart::redraw_on_style_changes(&[&imp.balance_chart, &imp.balance_chart_axis]);
-        let adjustment = imp.balance_chart_scroller.hadjustment();
-        let weak_axis = imp.balance_chart_axis.downgrade();
-        let weak_plot = imp.balance_chart.downgrade();
-        let weak_win = self.downgrade();
-        adjustment.connect_value_changed(move |adjustment| {
-            if let Some(axis) = weak_axis.upgrade() {
-                axis.queue_draw();
-            }
-            if let Some(plot) = weak_plot.upgrade() {
-                plot.queue_draw();
-            }
-            if let Some(win) = weak_win.upgrade() {
-                let imp = win.imp();
-                if !imp.chart_scrolling.get() {
-                    imp.chart_follows_end.set(chart::is_at_end(
-                        adjustment.value(),
-                        adjustment.upper(),
-                        adjustment.page_size(),
-                    ));
-                }
-            }
-        });
-        // The viewport width (a resized window) and, where `draw_chart`
-        // couldn't foresee it, the content width change during layout;
-        // follow them to the end. These notifications arrive while the
-        // scrolled window allocates the plot, too late to move it in this
-        // layout (see `chart::scroll_to_end_of`), so the scroll waits for
-        // the layout to finish.
-        for property in ["upper", "page-size"] {
-            let weak_win = self.downgrade();
-            adjustment.connect_notify_local(Some(property), move |_, _| {
-                let Some(win) = weak_win.upgrade() else { return };
-                let imp = win.imp();
-                if !imp.chart_follows_end.get() || imp.chart_scroll_pending.replace(true) {
-                    return;
-                }
-                let weak_win = win.downgrade();
-                glib::idle_add_local_once(move || {
-                    let Some(win) = weak_win.upgrade() else { return };
-                    let imp = win.imp();
-                    imp.chart_scroll_pending.set(false);
-                    if imp.chart_follows_end.get() {
-                        let adjustment = imp.balance_chart_scroller.hadjustment();
-                        win.scroll_chart(|| adjustment.set_value(adjustment.upper() - adjustment.page_size()));
-                    }
-                });
-            });
+        let pan = ChartPan::new(&imp.balance_chart, &imp.balance_chart_axis, &imp.balance_chart_scrollbar);
+        if imp.balance_chart_pan.set(pan).is_err() {
+            log::warn!("The balance chart's panning was set up twice");
         }
     }
 
-    /// Runs `scroll`, which moves the chart without the user.
-    fn scroll_chart(&self, scroll: impl FnOnce()) {
-        let imp = self.imp();
-        imp.chart_scrolling.set(true);
-        scroll();
-        imp.chart_scrolling.set(false);
+    /// The balance chart's pan (set up with the window).
+    fn chart_pan(&self) -> Option<&ChartPan> {
+        self.imp().balance_chart_pan.get()
     }
 
     /// Recomputes the summary labels and the chart from the session,
@@ -245,14 +197,16 @@ impl KontofuxWindow {
         }
         crate::style::mark_negative(&*imp.spending_label, false);
         self.show_total(&[(UNAVAILABLE.to_string(), false)]);
-        let _ = chart::draw_balance_chart(
-            &imp.balance_chart_axis,
-            &imp.balance_chart,
-            &imp.balance_chart_scroller.hadjustment(),
-            Vec::new(),
-            imp.selected_period.get(),
-            kontofux_core::Settings::default(),
-        );
+        if let Some(pan) = self.chart_pan() {
+            chart::draw_balance_chart(
+                &imp.balance_chart_axis,
+                &imp.balance_chart,
+                pan,
+                Vec::new(),
+                imp.selected_period.get(),
+                kontofux_core::Settings::default(),
+            );
+        }
     }
 
     /// Shows the total balance, one line per currency (`amount_lines`),
@@ -295,17 +249,9 @@ impl KontofuxWindow {
         let chart_series: Vec<_> =
             balance_history.into_iter().filter(|b| b.balance.currency() == chart_currency).collect();
         imp.chart_stack.set_visible_child_name(if chart::has_development(&chart_series) { "chart" } else { "empty" });
-        let adjustment = imp.balance_chart_scroller.hadjustment();
-        let content_width = chart::draw_balance_chart(
-            &imp.balance_chart_axis,
-            &imp.balance_chart,
-            &adjustment,
-            chart_series,
-            period,
-            settings,
-        );
-        imp.chart_follows_end.set(true);
-        self.scroll_chart(|| chart::scroll_to_end_of(&adjustment, content_width));
+        let Some(pan) = self.chart_pan() else { return };
+        chart::draw_balance_chart(&imp.balance_chart_axis, &imp.balance_chart, pan, chart_series, period, settings);
+        pan.follow_end();
     }
 }
 

@@ -925,10 +925,19 @@ to a securities account only without transactions, away from one only
 without depot data), which the account dialog applies to the choices it
 offers.
 
-The balance chart (`chart.rs`, `overview.rs`) sets its scroll position for a
-new series before the layout (`chart::scroll_to_end_of`): a value changed
-from the scrolled window's own `notify::upper` during allocation is too late
-to move the plot in that layout, so later notifications scroll on idle.
+The charts over time (the balance chart of the Overview and the Holdings
+tab, the Reports tab's income and spending and category trend charts) pan
+horizontally without a `GtkScrolledWindow`, whose scroll controller would
+swallow the vertical scrolling the page needs (`chart_pan.rs`): the plot is
+as wide as its space, a `ChartPan` keeps an own adjustment (upper = content
+width, page = allocated width) that the draw functions translate by, clicks
+and tooltips add the offset, and a `GtkScrollbar` below the plot shows it
+while there is something to pan. Its scroll controller pans on horizontal
+scrolling and Shift+wheel and lets everything else through to the page
+(`route_scroll`, pure and tested; a touchpad gesture keeps the axis it
+started with). The balance charts follow the newest data until the user
+pans away (`ChartPan::follow_end`), the period charts bring the selected
+period into view (`ChartPan::reveal`), also before the first layout.
 
 The UI language is applied once, at startup (`i18n::init` in `main`, before
 any thread exists): gettext selects the catalog through the `LANGUAGE`

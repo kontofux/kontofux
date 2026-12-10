@@ -19,23 +19,23 @@
  */
 
 // Renders the "Financial Development" balance-over-time chart on the
-// overview page, as two widgets (see `window.ui`): a small fixed `axis_area`
-// showing the Y-axis value labels, always fully visible, and a wider
-// `plot_area` inside a horizontally-scrolling `GtkScrolledWindow` showing
-// the actual data line, gridlines, and X-axis period labels. Splitting them
-// is what keeps the Y-axis on screen while scrolling — a single scrolling
-// canvas would carry its axis labels off along with everything else.
+// overview page (and a position's value on the Holdings tab), as two widgets
+// (see `window.ui`): a small fixed `axis_area` showing the Y-axis value
+// labels, always fully visible, and `plot_area`, which pans horizontally
+// over the actual data line, gridlines, and X-axis period labels
+// (`crate::chart_pan`). Splitting them is what keeps the Y-axis on screen
+// while panning — a single canvas would carry its axis labels off along
+// with everything else.
 //
-// `plot_area` requests a minimum content width proportional to the number
-// of points (see `MIN_POINT_SPACING`), so a long history stays legible and
-// scrolls instead of collapsing into an unreadable smear. Both widgets'
-// draw functions read the plot's scroll position (via the shared
-// `hadjustment`) to work out which points are actually visible: the Y-axis
+// The plot's content is as wide as the number of points asks for (see
+// `MIN_POINT_SPACING`), so a long history stays legible and pans instead of
+// collapsing into an unreadable smear. Both widgets' draw functions read
+// the pan's position to work out which points are actually visible: the Y-axis
 // scale is computed from *only* that visible slice (so scrolling to an old
 // spike doesn't flatten the current view into a straight line), and only
 // that slice (plus a one-point buffer) is actually drawn — bounded work per
 // frame no matter how large the underlying dataset is, which matters since
-// a redraw is triggered on every scroll-position change.
+// a redraw is triggered on every change of the pan.
 //
 // Colours come from the theme at every draw (`crate::chart_style`): text and
 // lines in the widget's foreground colour (so dark and high-contrast styles
@@ -50,13 +50,14 @@ use gettextrs::gettext;
 use gtk::prelude::*;
 use kontofux_core::{Money, NumberFormat};
 
+use crate::chart_pan::ChartPan;
 use crate::chart_style::ChartStyle;
 use crate::i18n;
 
 /// Minimum horizontal space, in pixels, reserved per data point. Chosen to
 /// comfortably fit a 45°-rotated axis label (see `axis_label`) without
 /// crowding; `draw_balance_chart` requests at least `MIN_POINT_SPACING *
-/// (n - 1)` of content width so the chart becomes horizontally scrollable
+/// (n - 1)` of content width so the chart pans horizontally
 /// rather than cramped once there are more points than fit.
 const MIN_POINT_SPACING: f64 = 40.0;
 
@@ -132,35 +133,29 @@ pub(crate) fn has_development(balances: &[kontofux_core::BalancePoint]) -> bool 
 
 /// Wires up `axis_area` and `plot_area`'s draw functions to render
 /// `balances` as a line chart split across the two of them (see the module
-/// doc comment), and sets `plot_area`'s minimum content width so it
-/// scrolls horizontally rather than cramming every point into whatever
-/// width happens to be available. `hadjustment` is `plot_area`'s
-/// containing `GtkScrolledWindow`'s horizontal adjustment — the caller is
-/// responsible for redrawing both widgets when it changes (see
-/// `window.rs`, which wires that once rather than here, since this
-/// function runs on every data/period/account-filter change and must not
-/// pile up duplicate signal connections each time it does).
+/// doc comment), and sets the content width `pan` pans `plot_area` over, so
+/// it pans rather than cramming every point into whatever width happens to
+/// be available. `pan` redraws both widgets when it moves (wired once by
+/// its owner, since this function runs on every data/period/account-filter
+/// change).
 ///
 /// Y-axis labels use the configured number format (`settings`), also for
 /// the thousands of an abbreviated "12.345,6k".
 /// X-axis labels are formatted according to `period`, the granularity
 /// `balances` was grouped at (see [`kontofux_core::Database::balance_history`]).
-///
-/// Returns the plot's new content width (for [`scroll_to_end_of`]).
 pub(crate) fn draw_balance_chart(
     axis_area: &gtk::DrawingArea,
     plot_area: &gtk::DrawingArea,
-    hadjustment: &gtk::Adjustment,
+    pan: &ChartPan,
     balances: Vec<kontofux_core::BalancePoint>,
     period: kontofux_core::BalancePeriod,
     settings: kontofux_core::Settings,
-) -> f64 {
+) {
     let (pad_left, pad_right) = (PAD_LEFT, PAD_RIGHT);
 
     axis_area.set_content_width(AXIS_WIDTH as i32);
 
-    let min_content_width = content_width(balances.len(), PAD_LEFT, PAD_RIGHT);
-    plot_area.set_content_width(min_content_width.ceil() as i32);
+    pan.set_content_width(content_width(balances.len(), PAD_LEFT, PAD_RIGHT));
     match summary(&balances, settings) {
         Some(text) => plot_area.update_property(&[gtk::accessible::Property::Description(&text)]),
         None => plot_area.reset_property(gtk::AccessibleProperty::Description),
@@ -173,35 +168,30 @@ pub(crate) fn draw_balance_chart(
 
     {
         let balances = balances.clone();
-        let hadjustment = hadjustment.clone();
-        let plot_area = plot_area.clone();
-        // Weak: the plot is a sibling, not owned by this closure.
-        let plot_area = plot_area.downgrade();
+        let pan = pan.clone();
         axis_area.set_draw_func(move |area, cr, _width, height| {
-            let Some(plot_area) = plot_area.upgrade() else { return };
             let style = ChartStyle::of(area);
-            render_axis(cr, &style, height, &balances, period, settings, &hadjustment, &plot_area, pad_left, pad_right);
+            render_axis(cr, &style, height, &balances, period, settings, &pan, pad_left, pad_right);
         });
     }
     {
-        let hadjustment = hadjustment.clone();
-        plot_area.set_draw_func(move |area, cr, width, height| {
+        let pan = pan.clone();
+        plot_area.set_draw_func(move |area, cr, _width, height| {
             let style = ChartStyle::of(area);
-            render_plot(cr, &style, width, height, &balances, period, pad_left, pad_right, &hadjustment);
+            // The content is drawn in its own coordinates, moved by the pan.
+            cr.translate(-pan.offset(), 0.0);
+            render_plot(cr, &style, pan.extent(), height, &balances, period, pad_left, pad_right, &pan);
         });
     }
-    min_content_width
 }
 
 /// Draws the sticky Y-axis widget's value labels (plus a distinct "0"
 /// label — see [`render_plot`] for the corresponding baseline it lines up
-/// with), scaled identically to `plot_area`'s current visible window so
-/// gridlines and labels stay aligned. Reads `plot_area`'s live allocated
-/// width rather than being told it, since that's the one number this
-/// widget has no other way to learn (everything else needed to reproduce
-/// the plot's scale is either passed in directly or, like `pad_top`/
-/// `pad_bottom`, deterministic from `period` alone — see
-/// [`rotated_label_footprint`]).
+/// with), scaled identically to the plot's current visible window so
+/// gridlines and labels stay aligned. Reads the plot's width from `pan`
+/// (everything else needed to reproduce the plot's scale is either passed
+/// in directly or, like `pad_top`/`pad_bottom`, deterministic from `period`
+/// alone — see [`rotated_label_footprint`]).
 #[allow(clippy::too_many_arguments)]
 fn render_axis(
     cr: &gtk::cairo::Context,
@@ -210,8 +200,7 @@ fn render_axis(
     balances: &[kontofux_core::BalancePoint],
     period: kontofux_core::BalancePeriod,
     settings: kontofux_core::Settings,
-    hadjustment: &gtk::Adjustment,
-    plot_area: &gtk::DrawingArea,
+    pan: &ChartPan,
     plot_pad_left: f64,
     plot_pad_right: f64,
 ) {
@@ -224,9 +213,8 @@ fn render_axis(
     let pad_bottom = LABEL_GAP + rotated_label_footprint(cr, period) + LABEL_BOTTOM_MARGIN;
     let chart_h = height as f64 - pad_top - pad_bottom;
 
-    let plot_width = plot_area.width().max(1) as f64;
-    let chart_w = (plot_width - plot_pad_left - plot_pad_right).max(1.0);
-    let scale = visible_scale(balances, hadjustment, plot_pad_left, chart_w);
+    let chart_w = (pan.extent().max(1.0) - plot_pad_left - plot_pad_right).max(1.0);
+    let scale = visible_scale(balances, pan, plot_pad_left, chart_w);
 
     let y_of = |bal: f64| pad_top + (1.0 - (bal - scale.scale_min) / scale.scale_range) * chart_h;
     let right_edge = AXIS_WIDTH - 6.0;
@@ -258,29 +246,29 @@ fn render_axis(
     }
 }
 
-/// Draws the scrollable plot widget: gridlines, the 0 baseline, the data
+/// Draws the panned plot widget, `width` being its content's: gridlines, the 0 baseline, the data
 /// line/fill/dots, and rotated X-axis period labels. Y-axis *value* labels
 /// live in the separate sticky `axis_area` instead (see [`render_axis`]),
 /// which this stays in scale with by computing its Y range the same way,
 /// from the same [`visible_scale`].
 ///
-/// Only draws the points currently visible in `hadjustment`'s viewport
+/// Only draws the points currently visible in `pan`'s viewport
 /// (plus a one-point buffer on each side, so a line segment entering or
 /// leaving the viewport still renders instead of stopping short) — the
 /// data line/fill/dots/labels are therefore bounded work regardless of how
 /// many points `balances` holds in total, which matters because this runs
-/// on every scroll-position change, not just when the data itself changes.
+/// on every change of the pan, not just when the data itself changes.
 #[allow(clippy::too_many_arguments)]
 fn render_plot(
     cr: &gtk::cairo::Context,
     style: &ChartStyle,
-    width: i32,
+    width: f64,
     height: i32,
     balances: &[kontofux_core::BalancePoint],
     period: kontofux_core::BalancePeriod,
     pad_left: f64,
     pad_right: f64,
-    hadjustment: &gtk::Adjustment,
+    pan: &ChartPan,
 ) {
     if !has_development(balances) {
         return;
@@ -291,10 +279,10 @@ fn render_plot(
     let pad_top = 8.0f64;
     let footprint = rotated_label_footprint(cr, period);
     let pad_bottom = LABEL_GAP + footprint + LABEL_BOTTOM_MARGIN;
-    let chart_w = width as f64 - pad_left - pad_right;
+    let chart_w = width - pad_left - pad_right;
     let chart_h = height as f64 - pad_top - pad_bottom;
 
-    let scale = visible_scale(balances, hadjustment, pad_left, chart_w);
+    let scale = visible_scale(balances, pan, pad_left, chart_w);
 
     let x_of = |i: usize| pad_left + (i as f64 / (n - 1) as f64) * chart_w;
     let y_of = |bal: f64| pad_top + (1.0 - (bal - scale.scale_min) / scale.scale_range) * chart_h;
@@ -393,7 +381,7 @@ fn render_plot(
     }
 }
 
-/// The index range currently visible in `hadjustment`'s viewport, and the
+/// The index range currently visible in the pan's viewport, and the
 /// Y-axis scale that fits just that range.
 struct VisibleScale {
     start: usize,
@@ -407,27 +395,26 @@ struct VisibleScale {
     scale_range: f64,
 }
 
-/// Computes [`VisibleScale`] — recomputed on every scroll change so
-/// scrolling to an old spike (or dip) rescales the visible window to it,
+/// Computes [`VisibleScale`] — recomputed on every change of the pan so
+/// panning to an old spike (or dip) rescales the visible window to it,
 /// instead of a single fixed scale (based on the *entire* history) leaving
-/// most scroll positions looking like a flat line.
+/// most positions looking like a flat line.
 ///
 /// `pad_left`/`chart_w` are the *plot* widget's own — used to translate
-/// `hadjustment`'s pixel-based scroll position into a data-point index
-/// range — regardless of which widget calls this (`render_axis` passes
-/// them in from its captured reference to the plot widget, since it has no
-/// scroll position or width of its own).
+/// the pan's pixel position into a data-point index range — regardless of
+/// which widget calls this (`render_axis` has no position or width of its
+/// own).
 fn visible_scale(
     balances: &[kontofux_core::BalancePoint],
-    hadjustment: &gtk::Adjustment,
+    pan: &ChartPan,
     pad_left: f64,
     chart_w: f64,
 ) -> VisibleScale {
-    let page_size = hadjustment.page_size();
+    let page_size = pan.page_size();
     // Not yet laid out (e.g. the very first draw): assume the whole plot
     // is visible rather than an empty range.
     let viewport_w = if page_size > 0.0 { page_size } else { chart_w };
-    let (start, end) = visible_range(balances.len(), hadjustment.value(), viewport_w, pad_left, chart_w);
+    let (start, end) = visible_range(balances.len(), pan.offset(), viewport_w, pad_left, chart_w);
 
     let visible = &balances[start..=end];
     let raw_min = visible.iter().map(|b| b.balance.to_major_f64()).fold(f64::INFINITY, f64::min);
@@ -454,7 +441,7 @@ fn visible_scale(
 }
 
 /// The content width the plot asks for with `points` points: at least
-/// `MIN_POINT_SPACING` per point, so a long history scrolls.
+/// `MIN_POINT_SPACING` per point, so a long history pans.
 pub(crate) fn content_width(points: usize, pad_left: f64, pad_right: f64) -> f64 {
     pad_left + pad_right + MIN_POINT_SPACING * points.saturating_sub(1) as f64
 }
@@ -473,43 +460,6 @@ pub(crate) fn visible_range(n: usize, scroll_x: f64, viewport_w: f64, pad_left: 
     let end = (index_at(scroll_x + viewport_w).ceil() as usize).min(last);
     let start = (index_at(scroll_x).floor() as usize).min(end);
     (start, end)
-}
-
-/// Where the chart is scrolled to show its end: the adjustment's upper
-/// bound and value for a plot `content_width` wide in a viewport
-/// `viewport_width` wide (the plot fills the viewport if it is narrower).
-pub(crate) fn end_position(content_width: f64, viewport_width: f64) -> (f64, f64) {
-    let upper = content_width.max(viewport_width);
-    (upper, (upper - viewport_width).max(0.0))
-}
-
-/// Scrolls `hadjustment` to the end of a plot that is about to become
-/// `content_width` wide, before the layout allocates it.
-///
-/// The scrolled window allocates the plot at the adjustment's value while
-/// it updates the adjustment for the new width, and only notifies about the
-/// new `upper` afterwards. Moving the value from that notification is too
-/// late for this layout, and GTK drops the new allocation the viewport asks
-/// for from within its own allocation: the plot stayed where the old series
-/// ended while the draw functions read the new value, so the line started
-/// part-way across the chart until the next scroll. Setting the bounds and
-/// value for the new width up front lets the layout place the plot at the
-/// end right away. Without a viewport width yet (before the first layout)
-/// there is nothing to do: the first allocation follows the end anyway.
-pub(crate) fn scroll_to_end_of(hadjustment: &gtk::Adjustment, content_width: f64) {
-    let page_size = hadjustment.page_size();
-    if page_size <= 0.0 {
-        return;
-    }
-    let (upper, value) = end_position(content_width, page_size);
-    hadjustment.configure(
-        value,
-        hadjustment.lower(),
-        upper,
-        hadjustment.step_increment(),
-        hadjustment.page_increment(),
-        page_size,
-    );
 }
 
 /// A representative sample label for `period`, standing in for whatever
@@ -622,13 +572,6 @@ pub(crate) fn format_k(val: f64, format: NumberFormat) -> String {
     }
 }
 
-/// Whether a horizontal scroll position is at the end (newest data), with
-/// a pixel of slack for rounding: the chart keeps following the newest data
-/// while it is.
-pub(crate) fn is_at_end(value: f64, upper: f64, page_size: f64) -> bool {
-    value >= upper - page_size - 1.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -722,14 +665,6 @@ mod tests {
     }
 
     #[test]
-    fn the_chart_follows_the_end_only_while_scrolled_to_it() {
-        assert!(is_at_end(600.0, 1000.0, 400.0));
-        assert!(is_at_end(599.5, 1000.0, 400.0), "rounding");
-        assert!(!is_at_end(300.0, 1000.0, 400.0));
-        assert!(is_at_end(0.0, 400.0, 400.0), "everything fits");
-    }
-
-    #[test]
     fn the_visible_range_covers_the_points_in_the_viewport() {
         // 11 points 40 px apart after an 8 px pad: point i at 8 + 40 i.
         let chart_w = 400.0;
@@ -740,34 +675,6 @@ mod tests {
         assert_eq!(visible_range(11, 5_000.0, 160.0, PAD_LEFT, chart_w), (10, 10), "clamped to the last point");
         assert_eq!(visible_range(1, 0.0, 160.0, PAD_LEFT, chart_w), (0, 0));
         assert_eq!(visible_range(5, 0.0, 160.0, PAD_LEFT, 0.0), (0, 4), "not laid out yet: everything");
-    }
-
-    #[test]
-    fn the_end_position_fits_the_plot_into_the_viewport() {
-        assert_eq!(end_position(4_000.0, 800.0), (4_000.0, 3_200.0));
-        assert_eq!(end_position(500.0, 800.0), (800.0, 0.0), "a narrow plot fills the viewport");
-    }
-
-    /// Regression: switching the overview from Month to Week drew the line
-    /// from half-way across the chart until the user scrolled. The longer
-    /// series must open at its own end, computed from its own width before
-    /// the layout, not at the position where the shorter series ended.
-    #[test]
-    fn a_longer_series_opens_at_its_own_end() {
-        let viewport = 800.0;
-        let (months, weeks) = (24, 104);
-        let (_, month_end) = end_position(content_width(months, PAD_LEFT, PAD_RIGHT), viewport);
-        let week_width = content_width(weeks, PAD_LEFT, PAD_RIGHT);
-        let chart_w = week_width - PAD_LEFT - PAD_RIGHT;
-
-        let (upper, value) = end_position(week_width, viewport);
-
-        assert_eq!(upper, week_width);
-        let (start, end) = visible_range(weeks, value, viewport, PAD_LEFT, chart_w);
-        assert_eq!(end, weeks - 1, "the newest week shows");
-        assert_eq!(start, weeks - 1 - 20, "a viewport full of weeks (800 px / 40 px)");
-        let (_, stale_end) = visible_range(weeks, month_end, viewport, PAD_LEFT, chart_w);
-        assert!(stale_end < start, "the old position shows other weeks entirely");
     }
 
     #[test]

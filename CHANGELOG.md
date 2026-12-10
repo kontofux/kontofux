@@ -50,6 +50,10 @@ A release's section is also its release notes on GitHub.
   the expanded row has a "Purpose" row with the bank's lines. The search
   finds a purpose whatever spaces separate its words. The stored text is
   unchanged.
+- Scrolling the page up or down over a chart with a long history scrolls
+  the page again instead of stopping at the chart. The Overview's and the
+  Holdings tab's balance charts and the Reports tab's charts move sideways
+  with horizontal scrolling, Shift and the mouse wheel, or their scrollbar.
 - Preferences no longer has an "Online Banking" page. The banking
   library's version is now part of the troubleshooting information (About
   Kontofux → Troubleshooting), and the About dialog's legal section names

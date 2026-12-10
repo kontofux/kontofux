@@ -47,6 +47,7 @@ use gtk::{gdk, gio, glib};
 use kontofux_core::depot::SecurityKind;
 use kontofux_core::{AccountServices, BalancePoint, Database, Date, Settings};
 
+use crate::chart_pan::ChartPan;
 use crate::depot_edit::{self, EntryChoice, HoldingsMenu, MismatchAction, ENTRY_CHOICES};
 use crate::depot_rows::{
     self, EntryTexts, HoldingsItem, MovementItem, MovementRow, PositionDetail, PositionRow, PositionSort,
@@ -1136,7 +1137,7 @@ struct Detail {
     chart_stack: gtk::Stack,
     axis: gtk::DrawingArea,
     plot: gtk::DrawingArea,
-    scroller: gtk::ScrolledWindow,
+    pan: ChartPan,
     mismatch: gtk::Box,
     mismatch_label: gtk::Label,
     /// The mismatch banner's buttons, one per action.
@@ -1205,15 +1206,15 @@ impl Detail {
         let axis = gtk::DrawingArea::builder().accessible_role(gtk::AccessibleRole::Presentation).build();
         let plot = gtk::DrawingArea::builder().accessible_role(gtk::AccessibleRole::Img).hexpand(true).build();
         plot.update_property(&[gtk::accessible::Property::Label(&gettext("Value chart"))]);
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .hexpand(true)
-            .child(&plot)
-            .build();
-        let chart = gtk::Box::builder().height_request(140).build();
-        chart.append(&axis);
-        chart.append(&scroller);
+        let scrollbar = gtk::Scrollbar::new(gtk::Orientation::Horizontal, None::<&gtk::Adjustment>);
+        // The axis beside the plot, the scrollbar below the plot.
+        let chart = gtk::Grid::builder().height_request(140).build();
+        axis.set_vexpand(true);
+        plot.set_vexpand(true);
+        chart.attach(&axis, 0, 0, 1, 1);
+        chart.attach(&plot, 1, 0, 1, 1);
+        chart.attach(&scrollbar, 1, 1, 1, 1);
+        let pan = ChartPan::new(&plot, &axis, &scrollbar);
         let no_chart = wrapping_label(&["dim-label"]);
         no_chart
             .set_label(&gettext("The value’s development shows here once there are prices from at least two weeks."));
@@ -1223,12 +1224,6 @@ impl Detail {
         chart_stack.add_named(&chart, Some("chart"));
         chart_stack.add_named(&no_chart, Some("empty"));
         crate::chart::redraw_on_style_changes(&[&plot, &axis]);
-        let (weak_axis, weak_plot) = (axis.downgrade(), plot.downgrade());
-        scroller.hadjustment().connect_value_changed(move |_| {
-            for area in [weak_axis.upgrade(), weak_plot.upgrade()].into_iter().flatten() {
-                area.queue_draw();
-            }
-        });
 
         let mismatch_label = wrapping_label(&[]);
         mismatch_label.set_hexpand(true);
@@ -1355,7 +1350,7 @@ impl Detail {
             chart_stack,
             axis,
             plot,
-            scroller,
+            pan,
             mismatch,
             mismatch_label,
             mismatch_buttons,
@@ -1460,22 +1455,16 @@ impl Detail {
     fn show_chart(&self, history: Vec<BalancePoint>, settings: Settings) {
         let has = crate::chart::has_development(&history);
         self.chart_stack.set_visible_child_name(if has { "chart" } else { "empty" });
-        let adjustment = self.scroller.hadjustment();
-        let width = crate::chart::draw_balance_chart(
+        crate::chart::draw_balance_chart(
             &self.axis,
             &self.plot,
-            &adjustment,
+            &self.pan,
             history,
             kontofux_core::BalancePeriod::Week,
             settings,
         );
-        // The newest values, once the layout knows the chart's width.
-        let weak = adjustment.downgrade();
-        glib::idle_add_local_once(move || {
-            if let Some(adjustment) = weak.upgrade() {
-                crate::chart::scroll_to_end_of(&adjustment, width);
-            }
-        });
+        // The newest values.
+        self.pan.follow_end();
     }
 
     fn clear(&self) {

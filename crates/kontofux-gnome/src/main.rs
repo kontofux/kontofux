@@ -38,6 +38,7 @@ mod categorise_dialog;
 mod category_picker;
 mod change;
 mod chart;
+mod chart_pan;
 mod chart_style;
 mod config;
 mod context_menu;

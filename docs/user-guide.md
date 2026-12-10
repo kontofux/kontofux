@@ -182,7 +182,10 @@ the average of earlier periods; select one to see its transactions on the
 Transactions tab (**Show All** there shows every transaction again). A category's menu also shows its trend over all periods
 and sets a budget. The **Income and Spending** chart shows every period;
 select a bar to view that period. **Category Trend** shows one category over
-all periods with its average and, if it has one, its budget.
+all periods with its average and, if it has one, its budget. A chart wider
+than the window moves sideways with horizontal scrolling (on a touchpad, or
+Shift and the mouse wheel) or the scrollbar below it; scrolling up or down
+over it scrolls the page.
 
 **Fixed Costs and Subscriptions.** Payments that repeat (rent, insurance,
 subscriptions, phone bills) are found in the last two years, yearly and

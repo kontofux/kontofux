@@ -23,9 +23,10 @@
 // negative amounts, always in that order) and a left-over mark; the category trend one bar in
 // the category's colour, its budget as a mark and the average as a dashed
 // line. The selected period is highlighted. Like the balance chart
-// (`crate::chart`) it is split into a fixed axis and a plot that scrolls
-// horizontally over the whole history; only the visible slice is drawn and
-// scales the axis, so a frame costs the same however long the history is.
+// (`crate::chart`) it is split into a fixed axis and a plot that pans
+// horizontally over the whole history (`crate::chart_pan`); only the visible
+// slice is drawn and scales the axis, so a frame costs the same however
+// long the history is.
 //
 // Clicking a period selects it; hovering shows its figures. Everything the
 // chart shows is also written out on the page, and the plot describes
@@ -40,6 +41,7 @@ use kontofux_core::reports::CategoryColor;
 use kontofux_core::NumberFormat;
 
 use crate::chart::{format_k, label_stride_for, nice_grid_values};
+use crate::chart_pan::ChartPan;
 use crate::chart_style::{self, ChartStyle};
 
 /// Width of one period on the plot.
@@ -139,17 +141,10 @@ impl SlotLayout {
         Some((first, end))
     }
 
-    /// The scroll position that shows slot `index` (unchanged if it is
-    /// already in view).
-    pub(crate) fn scroll_to_show(self, index: usize, scroll: f64, viewport: f64) -> f64 {
-        let (left, right) = (self.x(index) - PAD_SIDE, self.x(index) + SLOT_WIDTH + PAD_SIDE);
-        if left < scroll {
-            left.max(0.0)
-        } else if right > scroll + viewport {
-            (right - viewport).max(0.0)
-        } else {
-            scroll
-        }
+    /// The span of slot `index` with the margin on both sides: what
+    /// showing it brings into view.
+    pub(crate) fn span(self, index: usize) -> (f64, f64) {
+        (self.x(index) - PAD_SIDE, self.x(index) + SLOT_WIDTH + PAD_SIDE)
     }
 }
 
@@ -220,60 +215,46 @@ struct Data {
 pub(crate) struct PeriodChart {
     axis: gtk::DrawingArea,
     plot: gtk::DrawingArea,
-    scroller: gtk::ScrolledWindow,
+    pan: ChartPan,
     data: Rc<RefCell<Data>>,
 }
 
 impl PeriodChart {
-    /// Draws into `axis` and `plot` (inside `scroller`); `on_select` gets
-    /// the period index of a clicked period.
+    /// Draws into `axis` and `plot`, which pans with `scrollbar`;
+    /// `on_select` gets the period index of a clicked period.
     pub(crate) fn new(
         axis: &gtk::DrawingArea,
         plot: &gtk::DrawingArea,
-        scroller: &gtk::ScrolledWindow,
+        scrollbar: &gtk::Scrollbar,
         on_select: impl Fn(usize) + 'static,
     ) -> Rc<Self> {
-        let chart = Rc::new(PeriodChart {
-            axis: axis.clone(),
-            plot: plot.clone(),
-            scroller: scroller.clone(),
-            data: Rc::default(),
-        });
+        let pan = ChartPan::new(plot, axis, scrollbar);
+        let chart = Rc::new(PeriodChart { axis: axis.clone(), plot: plot.clone(), pan, data: Rc::default() });
         axis.set_content_width(AXIS_WIDTH as i32);
         crate::chart::redraw_on_style_changes(&[plot, axis]);
 
-        let adjustment = scroller.hadjustment();
-        for area in [axis, plot] {
-            let weak = area.downgrade();
-            adjustment.connect_value_changed(move |_| {
-                if let Some(area) = weak.upgrade() {
-                    area.queue_draw();
-                }
-            });
-        }
-
         let data = Rc::clone(&chart.data);
-        let weak_adjustment = adjustment.downgrade();
-        let weak_plot = plot.downgrade();
+        let pan = chart.pan.clone();
         axis.set_draw_func(move |area, cr, _, height| {
-            let (Some(adjustment), Some(plot)) = (weak_adjustment.upgrade(), weak_plot.upgrade()) else { return };
-            let viewport = if adjustment.page_size() > 0.0 { adjustment.page_size() } else { f64::from(plot.width()) };
-            draw_axis(cr, &ChartStyle::of(area), f64::from(height), &data.borrow(), adjustment.value(), viewport);
+            let viewport = if pan.page_size() > 0.0 { pan.page_size() } else { pan.extent() };
+            draw_axis(cr, &ChartStyle::of(area), f64::from(height), &data.borrow(), pan.offset(), viewport);
         });
         let data = Rc::clone(&chart.data);
-        let weak_adjustment = adjustment.downgrade();
+        let pan = chart.pan.clone();
         plot.set_draw_func(move |area, cr, width, height| {
-            let Some(adjustment) = weak_adjustment.upgrade() else { return };
-            let viewport = if adjustment.page_size() > 0.0 { adjustment.page_size() } else { f64::from(width) };
-            draw_plot(cr, &ChartStyle::of(area), f64::from(height), &data.borrow(), adjustment.value(), viewport);
+            let viewport = if pan.page_size() > 0.0 { pan.page_size() } else { f64::from(width) };
+            // The slots are drawn at their content positions, moved by the pan.
+            cr.translate(-pan.offset(), 0.0);
+            draw_plot(cr, &ChartStyle::of(area), f64::from(height), &data.borrow(), pan.offset(), viewport);
         });
 
         let click = gtk::GestureClick::new();
         let data = Rc::clone(&chart.data);
+        let pan = chart.pan.clone();
         click.connect_released(move |gesture, _, x, _| {
             let index = {
                 let data = data.borrow();
-                SlotLayout { count: data.bars.len() }.index_at(x).map(|i| data.bars[i].period_index)
+                SlotLayout { count: data.bars.len() }.index_at(pan.content_x(x)).map(|i| data.bars[i].period_index)
             };
             if let Some(index) = index {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
@@ -284,9 +265,10 @@ impl PeriodChart {
 
         plot.set_has_tooltip(true);
         let data = Rc::clone(&chart.data);
+        let pan = chart.pan.clone();
         plot.connect_query_tooltip(move |_, x, _, _, tooltip| {
             let data = data.borrow();
-            match (SlotLayout { count: data.bars.len() }).index_at(f64::from(x)) {
+            match (SlotLayout { count: data.bars.len() }).index_at(pan.content_x(f64::from(x))) {
                 Some(index) => {
                     tooltip.set_text(Some(&data.bars[index].tooltip));
                     true
@@ -317,7 +299,7 @@ impl PeriodChart {
             data.format = Some(format);
             data.decor = decor;
         }
-        self.plot.set_content_width(layout.width().ceil() as i32);
+        self.pan.set_content_width(layout.width());
         match description {
             Some(text) => self.plot.update_property(&[gtk::accessible::Property::Description(text)]),
             None => self.plot.reset_property(gtk::AccessibleProperty::Description),
@@ -325,24 +307,9 @@ impl PeriodChart {
         self.axis.queue_draw();
         self.plot.queue_draw();
         if let Some(index) = selected {
-            self.show_slot(index);
+            let (left, right) = layout.span(index);
+            self.pan.reveal(left, right);
         }
-    }
-
-    /// Scrolls slot `index` into view, once the new width is laid out.
-    fn show_slot(&self, index: usize) {
-        let scroller = self.scroller.downgrade();
-        let data = Rc::downgrade(&self.data);
-        gtk::glib::idle_add_local_once(move || {
-            let (Some(scroller), Some(data)) = (scroller.upgrade(), data.upgrade()) else { return };
-            let layout = SlotLayout { count: data.borrow().bars.len() };
-            if index >= layout.count {
-                return;
-            }
-            let adjustment = scroller.hadjustment();
-            let page = if adjustment.page_size() > 0.0 { adjustment.page_size() } else { layout.width() };
-            adjustment.set_value(layout.scroll_to_show(index, adjustment.value(), page));
-        });
     }
 
     /// Forgets the figures (the database locked).
@@ -519,16 +486,18 @@ mod tests {
     }
 
     #[test]
-    fn showing_a_slot_scrolls_only_as_far_as_needed() {
+    fn showing_a_slot_pans_only_as_far_as_needed() {
+        use crate::chart_pan::revealed;
         let layout = SlotLayout { count: 100 };
         let viewport = 5.0 * SLOT_WIDTH;
+        let show = |index: usize, value: f64| {
+            let (left, right) = layout.span(index);
+            revealed(value, left, right, viewport)
+        };
 
-        let in_view = layout.scroll_to_show(3, 0.0, viewport);
-        assert_eq!(in_view, 0.0);
-        let right = layout.scroll_to_show(50, 0.0, viewport);
-        assert_eq!(right, layout.x(50) + SLOT_WIDTH + PAD_SIDE - viewport);
-        let left = layout.scroll_to_show(2, 4000.0, viewport);
-        assert_eq!(left, layout.x(2) - PAD_SIDE);
+        assert_eq!(show(3, 0.0), 0.0);
+        assert_eq!(show(50, 0.0), layout.x(50) + SLOT_WIDTH + PAD_SIDE - viewport);
+        assert_eq!(show(2, 4000.0), layout.x(2) - PAD_SIDE);
     }
 
     #[test]

@@ -159,7 +159,7 @@ mod imp {
         #[template_child]
         pub balance_chart_axis: TemplateChild<gtk::DrawingArea>,
         #[template_child]
-        pub balance_chart_scroller: TemplateChild<gtk::ScrolledWindow>,
+        pub balance_chart_scrollbar: TemplateChild<gtk::Scrollbar>,
         #[template_child]
         pub balance_chart: TemplateChild<gtk::DrawingArea>,
         #[template_child]
@@ -181,13 +181,8 @@ mod imp {
         /// Which granularity the balance chart is grouped at.
         pub(crate) selected_period: Cell<kontofux_core::BalancePeriod>,
 
-        /// The balance chart shows (and keeps showing) its newest data;
-        /// cleared when the user scrolls away from the end.
-        pub(crate) chart_follows_end: Cell<bool>,
-        /// Set while the window itself moves the chart's scroll position.
-        pub(crate) chart_scrolling: Cell<bool>,
-        /// A scroll to the chart's end waits for the layout to finish.
-        pub(crate) chart_scroll_pending: Cell<bool>,
+        /// The balance chart's horizontal panning.
+        pub(crate) balance_chart_pan: OnceCell<crate::chart_pan::ChartPan>,
 
         /// The Transactions tab's content, built once.
         pub(crate) transactions_view: OnceCell<Rc<TransactionsView>>,
