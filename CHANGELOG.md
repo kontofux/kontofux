@@ -36,10 +36,12 @@ A release's section is also its release notes on GitHub.
   bank's average price), points out an entry that may duplicate one from
   the bank, and sets the security's type. "Add Security…" (a security
   added without saving its first entry isn't kept), "Edit Security" in a
-  position's detail (name, ISIN, WKN and type; its currency and whether
-  it is held as a nominal amount only while nothing uses it), "Update
-  Prices…" for securities accounts whose prices don't come from the bank,
-  and "Get Older Movements From Bank…" for linked ones.
+  position's detail or next to an entry's security (name, ISIN, WKN and
+  type; its currency and whether it is held as a nominal amount only while
+  nothing uses it; the ISIN and WKN a bank-reported security has, or
+  without either its name, stay; "Remove Security" once nothing uses it),
+  "Update Prices…" for securities accounts whose prices don't come from
+  the bank, and "Get Older Movements From Bank…" for linked ones.
 - Payments of securities accounts: the transaction that paid for a
   purchase, or received a sale's proceeds, is linked to it, so it counts
   as money moved to or from the securities account (saved, or taken back)

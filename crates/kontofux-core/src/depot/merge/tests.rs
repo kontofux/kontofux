@@ -6,7 +6,7 @@
  */
 
 use super::*;
-use crate::depot::{EntryDraft, SecurityDraft, SecurityKind};
+use crate::depot::{DepotError, EntryDraft, SecurityDraft, SecurityKind};
 use crate::{
     BackendId, BankAccount, ConnectionKind, Decimal, FinTsPinTan, LinkDecision, PriceUnit, SyncBalance, SyncBatch,
     SyncError, SyncSummary, SyncedTransactions, Timestamp, Transaction,
@@ -676,6 +676,31 @@ fn the_bank_s_securities_join_those_stored() {
     assert_eq!(db.securities().len(), 2);
     assert_eq!(db.securities()[1].name, OTHER_ISIN);
     assert_eq!(db.depot_snapshots(depot)[1].positions[0].security_id, named);
+}
+
+#[test]
+fn what_the_user_may_change_of_a_reported_security_keeps_the_next_sync_from_adding_it_again() {
+    let (mut db, depot) = setup();
+    db.apply_sync_batch(with_holdings(depot, holdings(19, None, vec![position(ISIN, "Example Share", "1", None)])))
+        .unwrap();
+    let id = db.securities()[0].id;
+    let draft = |isin: &str, wkn: &str, name: &str| SecurityDraft {
+        isin: Some(Isin::new(isin).unwrap()),
+        wkn: Some(Wkn::new(wkn).unwrap()),
+        name: name.into(),
+        currency: None,
+        quantity_kind: QuantityKind::Units,
+        kind: None,
+    };
+    assert_eq!(db.update_security(id, draft(OTHER_ISIN, "514000", "Example")), Err(DepotError::BankIdentifierLocked));
+    assert_eq!(db.update_security(id, draft(ISIN, "514000", "My Share")), Ok(()));
+
+    db.apply_sync_batch(with_holdings(depot, holdings(20, None, vec![position(ISIN, "Example Share", "2", None)])))
+        .unwrap();
+    assert_eq!(db.securities().len(), 1);
+    assert_eq!(db.depot_snapshots(depot)[1].positions[0].security_id, id);
+    let security = db.security(id).unwrap();
+    assert_eq!((security.name.as_str(), security.wkn.as_ref().map(Wkn::as_str)), ("My Share", Some("514000")));
 }
 
 #[test]

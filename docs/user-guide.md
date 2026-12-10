@@ -295,10 +295,15 @@ complete, and its cost comes "from your entries".
   checked, and WKN; bonds are held as a nominal amount) and then asks for
   its first purchase (or another first entry); cancelling that doesn't
   keep the security, which would show nowhere without an entry.
-- **Edit Security** (the pencil in a position's detail) changes a
-  security's name, ISIN, WKN and type; its currency and whether it is
-  held as a nominal amount only while no entry or recorded price uses it.
-  A security is shared by all your securities accounts.
+- **Edit Security** (the pencil in a position's detail, or next to the
+  security in an entry) changes a security's name, ISIN, WKN and type; its
+  currency and whether it is held as a nominal amount only while no entry
+  or recorded price uses it. Of a security your bank reports, the ISIN and
+  WKN it has stay as they are (the bank finds it by them; one it lacks can
+  be added once), and without either its name; an ISIN, WKN or name
+  another security has already is refused. A security nothing uses any
+  more can be removed there (**Remove Security**). A security is shared
+  by all your securities accounts.
 - **Update Prices…** (a securities account whose prices don't come from
   your bank) records a price for each position on a day: its value is the
   quantity held then times the price. Kontofux keeps every day of the last

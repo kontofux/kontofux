@@ -588,29 +588,102 @@ fn a_security_s_edit_keeps_currency_and_quantity_kind_while_in_use() {
         (false, Some(usd), QuantityKind::FaceAmount(usd)),
     ];
     for (in_use, currency, quantity_kind) in cases {
-        let edit = security_edit(&changed, &security, Currency::EUR, in_use).unwrap();
+        let edit =
+            security_edit(&changed, &security, Currency::EUR, SecurityUsage { in_use, ..SecurityUsage::default() })
+                .unwrap();
         assert_eq!(edit.draft.name, "World Fund", "{in_use}");
         assert_eq!((edit.draft.currency, edit.draft.quantity_kind), (currency, quantity_kind), "{in_use}");
         assert_eq!((edit.draft.kind, edit.kind), (None, None), "the type unchanged: {in_use}");
     }
     let bad = SecurityForm { isin: "IE00B4L5Y984".into(), ..form.clone() };
-    assert_eq!(security_edit(&bad, &security, Currency::EUR, true).unwrap_err().field, SecurityField::Isin);
+    assert_eq!(security_edit(&bad, &security, Currency::EUR, used()).unwrap_err().field, SecurityField::Isin);
 
     // Choosing a type, and Automatic again.
     let fund = SecurityForm { kind: kind_selection_of(SecurityKind::Fund), ..form.clone() };
-    let edit = security_edit(&fund, &security, Currency::EUR, true).unwrap();
+    let edit = security_edit(&fund, &security, Currency::EUR, used()).unwrap();
     assert_eq!(edit.kind, Some(Some(SecurityKind::Fund)));
     database.set_security_kind(share, Some(SecurityKind::Fund)).unwrap();
     let chosen = database.security(share).unwrap().clone();
     let automatic = SecurityForm { kind: 0, ..security_form_of(&chosen, Currency::EUR) };
-    assert_eq!(security_edit(&automatic, &chosen, Currency::EUR, true).unwrap().kind, Some(None));
+    assert_eq!(security_edit(&automatic, &chosen, Currency::EUR, used()).unwrap().kind, Some(None));
 
     // A security without its own currency shows the depot's, and keeps
     // none while in use.
     let unset = Security { currency: None, ..security };
     assert_eq!(security_form_of(&unset, Currency::EUR).currency, "EUR");
-    let edit = security_edit(&security_form_of(&unset, Currency::EUR), &unset, Currency::EUR, true).unwrap();
+    let edit = security_edit(&security_form_of(&unset, Currency::EUR), &unset, Currency::EUR, used()).unwrap();
     assert_eq!(edit.draft.currency, None);
+}
+
+fn used() -> SecurityUsage {
+    SecurityUsage { in_use: true, locks: IdentityLocks::default() }
+}
+
+#[test]
+fn the_security_dialog_lets_change_what_neither_use_nor_the_bank_holds_and_removes_what_nothing_uses() {
+    let locks = |isin, wkn, name| IdentityLocks { isin, wkn, name };
+    let cases = [
+        // (editing, (name, isin, wkn, held, remove))
+        (None, (true, true, true, true, false)),
+        (Some(SecurityUsage::default()), (true, true, true, true, true)),
+        (Some(used()), (true, true, true, false, false)),
+        (Some(SecurityUsage { in_use: true, locks: locks(true, false, false) }), (true, false, true, false, false)),
+        (Some(SecurityUsage { in_use: true, locks: locks(false, true, false) }), (true, true, false, false, false)),
+        (Some(SecurityUsage { in_use: true, locks: locks(true, true, true) }), (false, false, false, false, false)),
+    ];
+    for (editing, expected) in cases {
+        let rows = security_rows(editing);
+        assert_eq!((rows.name, rows.isin, rows.wkn, rows.held, rows.remove), expected, "{editing:?}");
+    }
+}
+
+#[test]
+fn the_security_dialog_says_why_rows_are_locked_and_what_stays_once_added() {
+    let base = security_rows(None).description;
+    assert!(!base.contains('\n'));
+    assert_eq!(security_rows(Some(SecurityUsage::default())).description, base);
+    let with = |isin, wkn, name| {
+        security_rows(Some(SecurityUsage { in_use: true, locks: IdentityLocks { isin, wkn, name } })).description
+    };
+    assert_eq!(with(false, false, false).lines().count(), 2, "in use");
+    assert!(with(true, false, false).contains("by its ISIN") && with(true, false, false).contains("A WKN you add"));
+    assert!(with(false, true, false).contains("by its WKN") && with(false, true, false).contains("An ISIN you add"));
+    assert!(with(true, true, false).contains("ISIN and WKN") && !with(true, true, false).contains("you add"));
+    assert!(with(true, true, true).contains("by its name"));
+}
+
+#[test]
+fn a_security_s_edit_keeps_what_the_bank_finds_it_by() {
+    let (database, share) = manual_depot();
+    let security = database.security(share).unwrap().clone();
+    let form = SecurityForm {
+        name: "Renamed".into(),
+        isin: "US0378331005".into(),
+        wkn: "A0RPWH".into(),
+        ..security_form_of(&security, Currency::EUR)
+    };
+    let usage = |isin, wkn, name| SecurityUsage { in_use: true, locks: IdentityLocks { isin, wkn, name } };
+
+    let edit = security_edit(&form, &security, Currency::EUR, usage(true, false, false)).unwrap().draft;
+    assert_eq!(edit.isin, security.isin, "kept");
+    assert_eq!((edit.wkn.as_ref().map(Wkn::as_str), edit.name.as_str()), (Some("A0RPWH"), "Renamed"), "added");
+    let unidentified = Security { isin: None, ..security.clone() };
+    let edit = security_edit(&form, &unidentified, Currency::EUR, usage(true, true, true)).unwrap().draft;
+    assert_eq!((edit.isin, edit.wkn, edit.name.as_str()), (None, None, "World ETF"));
+    let bad_wkn = SecurityForm { wkn: "A0".into(), ..form };
+    let refused = security_edit(&bad_wkn, &security, Currency::EUR, usage(true, false, false)).unwrap_err();
+    assert_eq!(refused.field, SecurityField::Wkn);
+}
+
+#[test]
+fn a_taken_identifier_or_name_is_reported_at_its_row_with_the_other_security() {
+    for (taken, field) in
+        [(TakenBy::Isin, SecurityField::Isin), (TakenBy::Wkn, SecurityField::Wkn), (TakenBy::Name, SecurityField::Name)]
+    {
+        let error = taken_error(taken, "World ETF");
+        assert_eq!(error.field, field, "{taken:?}");
+        assert!(error.message.contains("“World ETF”"), "{taken:?}: {}", error.message);
+    }
 }
 
 fn kind_selection_of(kind: SecurityKind) -> u32 {
@@ -659,4 +732,6 @@ fn every_refused_change_has_a_message() {
     }
     assert_eq!(depot_error_field(DepotError::InexactSplit), Some(EntryField::Split));
     assert_eq!(security_error_field(DepotError::SecurityTaken), SecurityField::Isin);
+    assert_eq!(security_error_field(DepotError::BankIdentifierLocked), SecurityField::Isin);
+    assert!(!depot_error_text(DepotError::BankIdentifierLocked).is_empty());
 }

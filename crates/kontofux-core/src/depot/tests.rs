@@ -421,6 +421,98 @@ fn a_used_security_keeps_its_currency() {
 }
 
 #[test]
+fn the_identifiers_a_bank_reported_security_has_stay() {
+    let (mut database, share, bond) = database();
+    let wkn = |text: &str| Some(Wkn::new(text).unwrap());
+    let as_stored = |database: &Database, id: u64| {
+        let security = database.security(id).unwrap();
+        SecurityDraft {
+            isin: security.isin.clone(),
+            wkn: security.wkn.clone(),
+            name: security.name.clone(),
+            currency: security.currency,
+            quantity_kind: security.quantity_kind,
+            kind: None,
+        }
+    };
+    database.add_security_entry(DEPOT, buy(share, 1, "1", 100)).unwrap();
+    assert!(!database.security_from_bank(share), "the user's own entry");
+    assert_eq!(database.security_locks(share), IdentityLocks::default());
+
+    push_bank_entry(
+        &mut database,
+        share,
+        EntryKind::Buy(Trade { quantity: units("1"), price: None, settlement: None, fees: None, taxes: None }),
+    );
+    assert!(database.security_from_bank(share));
+    assert_eq!(database.security_locks(share), IdentityLocks { isin: true, wkn: false, name: false });
+    let changed_isin = SecurityDraft { isin: Some(Isin::new("US0378331005").unwrap()), ..as_stored(&database, share) };
+    let without_isin = SecurityDraft { isin: None, wkn: wkn("514000"), ..as_stored(&database, share) };
+    for draft in [changed_isin, without_isin] {
+        assert_eq!(database.update_security(share, draft.clone()), Err(DepotError::BankIdentifierLocked), "{draft:?}");
+    }
+    let taken = SecurityDraft { wkn: wkn("A1EWWW"), ..as_stored(&database, share) };
+    assert_eq!(database.update_security(share, taken), Err(DepotError::SecurityTaken), "the bond's WKN");
+    let added = SecurityDraft { wkn: wkn("514000"), name: "Renamed".into(), ..as_stored(&database, share) };
+    assert_eq!(database.update_security(share, added), Ok(()));
+    assert_eq!(database.security_locks(share), IdentityLocks { isin: true, wkn: true, name: false }, "once added");
+
+    database.add_depot_snapshot(bank_snapshot(1, None, vec![listed(bond, None)])).unwrap();
+    assert_eq!(database.security_locks(bond), IdentityLocks { isin: false, wkn: true, name: false });
+    let other_wkn = SecurityDraft { wkn: wkn("A0AAAA"), ..as_stored(&database, bond) };
+    assert_eq!(database.update_security(bond, other_wkn), Err(DepotError::BankIdentifierLocked));
+    let with_isin = SecurityDraft { isin: Some(Isin::new("US0378331005").unwrap()), ..as_stored(&database, bond) };
+    assert_eq!(database.update_security(bond, with_isin), Ok(()));
+}
+
+#[test]
+fn a_bank_reported_security_without_identifiers_keeps_its_name_and_gets_none() {
+    let (mut database, ..) = database();
+    let gold = database.add_security(named_draft("Gold Coin")).unwrap();
+    let manual = DepotSnapshot { source: SnapshotSource::Manual, ..bank_snapshot(1, None, vec![listed(gold, None)]) };
+    database.add_depot_snapshot(manual).unwrap();
+    assert_eq!(database.security_locks(gold), IdentityLocks::default(), "prices the user recorded");
+
+    database.add_depot_snapshot(bank_snapshot(2, None, vec![listed(gold, None)])).unwrap();
+    assert_eq!(database.security_locks(gold), IdentityLocks { isin: true, wkn: true, name: true });
+    let refused = [
+        named_draft("Silver Coin"),
+        SecurityDraft { isin: Some(Isin::new("US0378331005").unwrap()), ..named_draft("Gold Coin") },
+        SecurityDraft { wkn: Some(Wkn::new("A0AAAA").unwrap()), ..named_draft("Gold Coin") },
+    ];
+    for draft in refused {
+        assert_eq!(database.update_security(gold, draft.clone()), Err(DepotError::BankIdentifierLocked), "{draft:?}");
+    }
+    let compared_equal = SecurityDraft { kind: Some(SecurityKind::Other), ..named_draft("  gold  COIN ") };
+    assert_eq!(database.update_security(gold, compared_equal), Ok(()));
+    let security = database.security(gold).unwrap();
+    assert_eq!((security.name.as_str(), security.kind), ("gold  COIN", SecurityKind::Other));
+}
+
+#[test]
+fn what_another_security_has_already_is_named() {
+    let (mut database, share, bond) = database();
+    let gold = database.add_security(named_draft("Gold Coin")).unwrap();
+    let cases = [
+        (share_draft("DE0005140008", "Other"), None, Some((TakenBy::Isin, share))),
+        (share_draft("DE0005140008", "Other"), Some(share), None),
+        (
+            SecurityDraft { wkn: Some(Wkn::new("A1EWWW").unwrap()), ..named_draft("Other") },
+            None,
+            Some((TakenBy::Wkn, bond)),
+        ),
+        (named_draft("gold coin!"), None, Some((TakenBy::Name, gold))),
+        (named_draft("gold coin!"), Some(gold), None),
+        (share_draft("IE00B4L5Y983", "Gold Coin"), None, None),
+        (named_draft("Example Share"), None, None),
+    ];
+    for (draft, own_id, expected) in cases {
+        let found = database.security_taken_by(&draft, own_id).map(|(taken, other)| (taken, other.id));
+        assert_eq!(found, expected, "{draft:?} {own_id:?}");
+    }
+}
+
+#[test]
 fn a_manual_entry_can_be_changed_and_removed() {
     let (mut database, share, _) = database();
     let id = database.add_security_entry(DEPOT, buy(share, 1, "1", 100)).unwrap();

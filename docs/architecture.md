@@ -170,7 +170,11 @@ the only mutators; they validate everything and keep these invariants:
   movements into entries. Securities are found by ISIN, WKN or a unique
   name, else added (through an index built once per merge: merging runs on
   the main thread and never scans every stored security or entry per item
-  of the bank's). A cash balance or transactions never change a depot; an
+  of the bank's). So that the next sync finds them again,
+  `Database::update_security` keeps the ISIN and WKN a security that a bank
+  snapshot or bank entry refers to has, and without either its normalised
+  name (`IdentityLocks`); an identifier it lacks may be added. A cash
+  balance or transactions never change a depot; an
   account without transactions for which the bank reports at least one
   position or movement becomes a depot (an empty statement converts
   nothing), one with transactions doesn't.

@@ -157,6 +157,9 @@ pub enum DepotError {
     /// The linked payment's money goes the other way than the entry's
     /// (see [`PaymentDirection`]), or a split has a payment.
     PaymentDirectionMismatch,
+    /// A security the bank reports keeps what syncs find it by (see
+    /// [`IdentityLocks`]).
+    BankIdentifierLocked,
 }
 
 impl fmt::Display for DepotError {
@@ -196,6 +199,7 @@ impl fmt::Display for DepotError {
             DepotError::TooManyRejectedPayments => "too many payments rejected",
             DepotError::SnapshotNotKept => "a later record of the same week or month replaces one of this day",
             DepotError::PaymentDirectionMismatch => "the payment goes the other way than the entry",
+            DepotError::BankIdentifierLocked => "the bank finds the security by this",
         })
     }
 }
@@ -260,6 +264,50 @@ pub struct SecurityDraft {
     /// The kind the user chose; `None` leaves it to a guess from the name
     /// (or keeps an earlier choice of the user's).
     pub kind: Option<SecurityKind>,
+}
+
+/// What of a security can't change because syncs find it again by it
+/// ([`Database::security_locks`]): changed, the next sync would add the
+/// bank's security anew, next to this one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IdentityLocks {
+    pub isin: bool,
+    pub wkn: bool,
+    /// Its name, as compared (case, spaces and punctuation may change).
+    pub name: bool,
+}
+
+impl IdentityLocks {
+    /// The locks of `security` as a bank reports it. Syncs find it by its
+    /// ISIN, else by its WKN, and fill in either one it lacks when the
+    /// bank sends it: so the ones it has stay, and one it lacks may be
+    /// added. Without either, syncs find it by its name among the
+    /// securities without identifiers: then all three stay.
+    pub fn of_bank_security(security: &Security) -> Self {
+        let unidentified = security.isin.is_none() && security.wkn.is_none();
+        IdentityLocks {
+            isin: unidentified || security.isin.is_some(),
+            wkn: unidentified || security.wkn.is_some(),
+            name: unidentified,
+        }
+    }
+
+    /// Whether `draft` keeps what these locks hold of `current`.
+    pub fn kept(self, current: &Security, draft: &SecurityDraft) -> bool {
+        (!self.isin || draft.isin == current.isin)
+            && (!self.wkn || draft.wkn == current.wkn)
+            && (!self.name || normalize_text(draft.name.trim()) == normalize_text(&current.name))
+    }
+}
+
+/// What another security already has of a [`SecurityDraft`]
+/// ([`Database::security_taken_by`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakenBy {
+    Isin,
+    Wkn,
+    /// Neither has an ISIN or WKN, and their names compare equal.
+    Name,
 }
 
 /// The figures of one security in a depot ([`Database::depot_position`]).
@@ -329,13 +377,18 @@ impl Database {
     }
 
     /// Changes the security with `id`. Its quantity kind and currency can
-    /// only change while nothing uses it. Without a kind in `draft`, a kind
-    /// the user or the bank set stays and a guessed one is guessed again.
+    /// only change while nothing uses it, and what syncs find it by not
+    /// while a bank reports it ([`Self::security_locks`]). Without a kind
+    /// in `draft`, a kind the user or the bank set stays and a guessed one
+    /// is guessed again.
     pub fn update_security(&mut self, id: u64, draft: SecurityDraft) -> Result<(), DepotError> {
         let current = self.security(id).ok_or(DepotError::UnknownSecurity)?;
         let held_as_before = current.quantity_kind == draft.quantity_kind && current.currency == draft.currency;
         if !held_as_before && self.security_in_use(id) {
             return Err(DepotError::SecurityInUse);
+        }
+        if !self.security_locks(id).kept(current, &draft) {
+            return Err(DepotError::BankIdentifierLocked);
         }
         let name = self.checked_security(&draft, Some(id))?;
         let security =
@@ -391,6 +444,54 @@ impl Database {
             || self.depot_settings.iter().flat_map(|settings| &settings.dividends).any(|d| d.security_id == id)
     }
 
+    /// Whether a bank reports the security `id`: a statement of holdings or
+    /// an entry from the bank refers to it.
+    pub fn security_from_bank(&self, id: u64) -> bool {
+        self.security_entries
+            .iter()
+            .any(|entry| entry.security_id == id && matches!(entry.source, EntrySource::Bank { .. }))
+            || self
+                .depot_snapshots
+                .iter()
+                .filter(|snapshot| snapshot.source == SnapshotSource::Bank)
+                .flat_map(|snapshot| &snapshot.positions)
+                .any(|position| position.security_id == id)
+    }
+
+    /// What of the security `id` can't change because syncs find it again
+    /// by it: nothing unless a bank reports it
+    /// ([`IdentityLocks::of_bank_security`]).
+    pub fn security_locks(&self, id: u64) -> IdentityLocks {
+        match self.security(id) {
+            Some(security) if self.security_from_bank(id) => IdentityLocks::of_bank_security(security),
+            _ => IdentityLocks::default(),
+        }
+    }
+
+    /// A security other than `own_id` that already has the draft's ISIN,
+    /// WKN or (neither having one) name, and which of them; `None` if the
+    /// draft is free to be stored.
+    pub fn security_taken_by(&self, draft: &SecurityDraft, own_id: Option<u64>) -> Option<(TakenBy, &Security)> {
+        let identified = draft.isin.is_some() || draft.wkn.is_some();
+        let normalized = normalize_text(draft.name.trim());
+        self.securities.iter().filter(|other| Some(other.id) != own_id).find_map(|other| {
+            let taken = if draft.isin.is_some() && other.isin == draft.isin {
+                TakenBy::Isin
+            } else if draft.wkn.is_some() && other.wkn == draft.wkn {
+                TakenBy::Wkn
+            } else if !identified
+                && other.isin.is_none()
+                && other.wkn.is_none()
+                && normalize_text(&other.name) == normalized
+            {
+                TakenBy::Name
+            } else {
+                return None;
+            };
+            Some((taken, other))
+        })
+    }
+
     /// The draft's checked name; refuses a name, ISIN or WKN another
     /// security than `own_id` has.
     fn checked_security(&self, draft: &SecurityDraft, own_id: Option<u64>) -> Result<String, DepotError> {
@@ -404,17 +505,7 @@ impl Database {
         if name.chars().any(char::is_control) {
             return Err(DepotError::NameInvalid);
         }
-        let identified = draft.isin.is_some() || draft.wkn.is_some();
-        let normalized = normalize_text(name);
-        let taken = self.securities.iter().filter(|other| Some(other.id) != own_id).any(|other| {
-            (draft.isin.is_some() && other.isin == draft.isin)
-                || (draft.wkn.is_some() && other.wkn == draft.wkn)
-                || (!identified
-                    && other.isin.is_none()
-                    && other.wkn.is_none()
-                    && normalize_text(&other.name) == normalized)
-        });
-        if taken {
+        if self.security_taken_by(draft, own_id).is_some() {
             return Err(DepotError::SecurityTaken);
         }
         Ok(name.to_string())

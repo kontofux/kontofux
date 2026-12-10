@@ -33,8 +33,8 @@
 use gettextrs::gettext;
 use kontofux_core::depot::calc::{self, QuantityMatch};
 use kontofux_core::depot::{
-    guess_kind, DepotError, EntryDraft, EntryKind, EntrySource, EntryState, KindSource, PaymentLink, Security,
-    SecurityDraft, SecurityEntry, SecurityKind, Trade,
+    guess_kind, DepotError, EntryDraft, EntryKind, EntrySource, EntryState, IdentityLocks, KindSource, PaymentLink,
+    Security, SecurityDraft, SecurityEntry, SecurityKind, TakenBy, Trade,
 };
 use kontofux_core::{
     AccountServices, Availability, Currency, Database, Date, Decimal, Isin, Money, NumberFormat, ParseDecimalError,
@@ -823,6 +823,9 @@ pub(crate) fn depot_error_text(error: DepotError) -> String {
         DepotError::PaymentDirectionMismatch => {
             gettext("This payment goes the other way: a purchase is paid out, a sale’s proceeds come in.")
         }
+        DepotError::BankIdentifierLocked => {
+            gettext("Your bank finds this security by its ISIN, WKN or name, so these can’t be changed.")
+        }
     }
 }
 
@@ -1138,17 +1141,86 @@ pub(crate) struct SecurityEdit {
     pub(crate) kind: Option<Option<SecurityKind>>,
 }
 
-/// The change the Edit Security form describes for `security`. While
-/// `in_use` its currency and quantity kind stay what they are, whatever
-/// the form says (the dialog doesn't let them change).
+/// How the security being edited is used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SecurityUsage {
+    /// Entries, prices or dividends use it (`Database::security_in_use`).
+    pub(crate) in_use: bool,
+    /// What syncs find it by (`Database::security_locks`).
+    pub(crate) locks: IdentityLocks,
+}
+
+/// What the Add or Edit Security dialog lets change, and why not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SecurityRows {
+    pub(crate) name: bool,
+    pub(crate) isin: bool,
+    pub(crate) wkn: bool,
+    /// Its currency and whether it is held as a nominal amount.
+    pub(crate) held: bool,
+    /// "Remove Security" is offered: nothing uses it.
+    pub(crate) remove: bool,
+    pub(crate) description: String,
+}
+
+/// The rows of Add Security (`editing` `None`) or of Edit Security for a
+/// security used as `editing` says.
+pub(crate) fn security_rows(editing: Option<SecurityUsage>) -> SecurityRows {
+    let usage = editing.unwrap_or_default();
+    let locks = usage.locks;
+    let mut description = vec![gettext(
+        "Securities are shared by all your securities accounts. The ISIN is checked; without ISIN or WKN, the name identifies the security.",
+    )];
+    if usage.in_use {
+        description.push(gettext(
+            "Entries or prices use this security, so its currency and whether it is held as a nominal amount stay as they are.",
+        ));
+    }
+    description.extend(match (locks.isin, locks.wkn, locks.name) {
+        (_, _, true) => vec![gettext(
+            "Your bank reports this security without ISIN or WKN and finds it by its name, so these stay as they are.",
+        )],
+        (true, true, false) => {
+            vec![gettext("Your bank finds this security by its ISIN and WKN, so they stay as they are.")]
+        }
+        (true, false, false) => vec![
+            gettext("Your bank finds this security by its ISIN, so it stays as it is."),
+            gettext("A WKN you add can’t be changed later."),
+        ],
+        (false, true, false) => vec![
+            gettext("Your bank finds this security by its WKN, so it stays as it is."),
+            gettext("An ISIN you add can’t be changed later."),
+        ],
+        (false, false, false) => Vec::new(),
+    });
+    SecurityRows {
+        name: !locks.name,
+        isin: !locks.isin,
+        wkn: !locks.wkn,
+        held: !usage.in_use,
+        remove: editing.is_some_and(|usage| !usage.in_use),
+        description: description.join("\n"),
+    }
+}
+
+/// The change the Edit Security form describes for `security`. What
+/// `usage` doesn't let change stays what it is, whatever the form says
+/// (the dialog doesn't let it change).
 pub(crate) fn security_edit(
     form: &SecurityForm,
     security: &Security,
     depot_currency: Currency,
-    in_use: bool,
+    usage: SecurityUsage,
 ) -> Result<SecurityEdit, FieldError<SecurityField>> {
-    let mut draft = SecurityDraft { kind: None, ..security_draft(form, depot_currency)? };
-    if in_use {
+    let rows = security_rows(Some(usage));
+    let form = SecurityForm {
+        name: if rows.name { form.name.clone() } else { security.name.clone() },
+        isin: if rows.isin { form.isin.clone() } else { security_form_of(security, depot_currency).isin },
+        wkn: if rows.wkn { form.wkn.clone() } else { security_form_of(security, depot_currency).wkn },
+        ..form.clone()
+    };
+    let mut draft = SecurityDraft { kind: None, ..security_draft(&form, depot_currency)? };
+    if !rows.held {
         draft.currency = security.currency;
         draft.quantity_kind = security.quantity_kind;
     }
@@ -1156,10 +1228,27 @@ pub(crate) fn security_edit(
     Ok(SecurityEdit { draft, kind })
 }
 
+/// Why a security can't have what `other` (named `other_name`) has
+/// already, and the row concerned.
+pub(crate) fn taken_error(taken: TakenBy, other_name: &str) -> FieldError<SecurityField> {
+    let (field, message) = match taken {
+        // Translators: {name} is another security's name.
+        TakenBy::Isin => (SecurityField::Isin, gettext("“{name}” has this ISIN already.")),
+        // Translators: {name} is another security's name.
+        TakenBy::Wkn => (SecurityField::Wkn, gettext("“{name}” has this WKN already.")),
+        TakenBy::Name => (
+            SecurityField::Name,
+            // Translators: {name} is another security's name.
+            gettext("“{name}” exists already without ISIN or WKN: add one to tell them apart."),
+        ),
+    };
+    field_error(field, message.replace("{name}", other_name))
+}
+
 /// The row a refused security concerns.
 pub(crate) fn security_error_field(error: DepotError) -> SecurityField {
     match error {
-        DepotError::SecurityTaken => SecurityField::Isin,
+        DepotError::SecurityTaken | DepotError::BankIdentifierLocked => SecurityField::Isin,
         _ => SecurityField::Name,
     }
 }
