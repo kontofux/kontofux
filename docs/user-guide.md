@@ -574,7 +574,8 @@ Verification of Payee reports that the name doesn't match the account, you
 decide whether to cancel or send anyway — "Send Anyway" moves the risk of a
 wrong payee to you.
 
-Sent orders are listed under **Payment Orders**. If Kontofux can't tell
+Sent orders are listed under **Payment Orders**, the newest first; **Show
+Older Orders** at the end of the list adds older ones. If Kontofux can't tell
 whether the bank received a transfer (e.g. the connection dropped), it says
 so and never sends it again by itself: check with your bank, then mark the
 order there. Kontofux keeps track of such orders until you have checked them,

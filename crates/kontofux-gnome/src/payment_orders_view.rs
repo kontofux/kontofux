@@ -14,8 +14,13 @@
 // user may have paid twice. Orders the banking backend keeps track of that
 // Kontofux has no order for ("bank orders Kontofux doesn't know") are
 // listed first, until the user dismisses them. Nothing here sends anything.
+//
+// The history has no limit, so the dialog shows the newest orders first
+// and older ones a page at a time ("Show Older Orders"), and an order's
+// detail rows are built when it is first expanded: years of transfers
+// don't delay the dialog or keep thousands of rows alive.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -142,7 +147,14 @@ pub(crate) fn present(window: &KontofuxWindow) {
         .content_height(640)
         .child(&toolbar)
         .build();
-    let view = Rc::new(View { app: app.downgrade(), dialog: dialog.clone(), list, stack });
+    let view = Rc::new(View {
+        app: app.downgrade(),
+        dialog: dialog.clone(),
+        list,
+        stack,
+        page: Cell::new(Page::default()),
+        older: RefCell::new(None),
+    });
     view.refresh();
     let keep = RefCell::new(Some(view));
     dialog.connect_closed(move |_| {
@@ -249,43 +261,140 @@ fn count_u32(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
+/// How many orders the history shows at first, and how many more each
+/// "Show Older Orders" adds.
+const PAGE_SIZE: usize = 50;
+
+/// Which of the history's orders (newest first) are shown: the first
+/// `shown` of `total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Page {
+    shown: usize,
+    total: usize,
+}
+
+impl Default for Page {
+    /// Nothing listed yet; the first page is wanted.
+    fn default() -> Self {
+        Page { shown: PAGE_SIZE, total: 0 }
+    }
+}
+
+impl Page {
+    /// The page of a history of `total` orders that shows what this one
+    /// showed (at least the first page; fewer if fewer are left).
+    fn of(self, total: usize) -> Page {
+        Page { shown: self.shown.max(PAGE_SIZE).min(total), total }
+    }
+
+    /// The page after "Show Older Orders".
+    fn older(self) -> Page {
+        Page { shown: self.shown.saturating_add(PAGE_SIZE).min(self.total), total: self.total }
+    }
+
+    /// Orders not shown yet.
+    fn has_older(self) -> bool {
+        self.shown < self.total
+    }
+}
+
+/// Whether an order's row opens expanded: it needs the user's attention.
+fn opens_expanded(order: &PaymentOrder) -> bool {
+    *order.state() == PaymentOrderState::Unknown
+        || order.executed_despite().is_some()
+        || order.instant_status() == Some(InstantStatus::Failed)
+}
+
+/// The orders `range` of the history (newest first) with the names of
+/// their accounts.
+fn orders_in(app: &KontofuxApplication, range: std::ops::Range<usize>) -> Vec<(PaymentOrder, String)> {
+    let session = app.session();
+    let Some(database) = session.as_ref().map(|session| &session.database) else { return Vec::new() };
+    database
+        .payment_orders()
+        .skip(range.start)
+        .take(range.len())
+        .map(|order| {
+            let account = database.account(order.account_id()).map(|a| a.name.clone()).unwrap_or_default();
+            (order.clone(), account)
+        })
+        .collect()
+}
+
+fn order_count(app: &KontofuxApplication) -> usize {
+    app.session().as_ref().map_or(0, |session| session.database.payment_orders().count())
+}
+
 struct View {
     app: glib::WeakRef<KontofuxApplication>,
     dialog: adw::Dialog,
     list: gtk::ListBox,
     stack: gtk::Stack,
+    /// The orders listed.
+    page: Cell<Page>,
+    /// "Show Older Orders", while there are older ones.
+    older: RefCell<Option<adw::ButtonRow>>,
 }
 
 impl View {
+    /// Lists the history anew, as many orders as before.
     fn refresh(self: &Rc<Self>) {
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
-        }
+        self.list.remove_all();
+        self.older.take();
         let Some(app) = self.app.upgrade() else { return };
-        let orders: Vec<(PaymentOrder, String)> = app
-            .session()
-            .as_ref()
-            .map(|session| {
-                session
-                    .database
-                    .payment_orders()
-                    .map(|order| {
-                        let account =
-                            session.database.account(order.account_id()).map(|a| a.name.clone()).unwrap_or_default();
-                        (order.clone(), account)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let page = self.page.get().of(order_count(&app));
+        self.page.set(page);
         let unrecognised: Vec<UnrecognisedOrder> =
             app.session().as_ref().map(|session| orders::unrecognised(&session.database)).unwrap_or_default();
-        let empty = orders.is_empty() && unrecognised.is_empty();
+        let empty = page.total == 0 && unrecognised.is_empty();
         self.stack.set_visible_child_name(if empty { "empty" } else { "list" });
         for found in unrecognised {
             self.list.append(&self.unrecognised_row(&found));
         }
-        for (order, account) in orders {
-            self.list.append(&self.row(&app, &order, &account));
+        self.append_orders(&app, 0..page.shown);
+    }
+
+    /// Appends the rows of the orders `range` and, if older ones are left,
+    /// "Show Older Orders".
+    fn append_orders(self: &Rc<Self>, app: &KontofuxApplication, range: std::ops::Range<usize>) {
+        if let Some(older) = self.older.take() {
+            self.list.remove(&older);
+        }
+        for (order, account) in orders_in(app, range) {
+            self.list.append(&self.row(app, order, account));
+        }
+        if self.page.get().has_older() {
+            let older = plain_text::button_row(&gettext("Show _Older Orders"));
+            older.set_use_underline(true);
+            let weak = Rc::downgrade(self);
+            older.connect_activated(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.show_older();
+                }
+            });
+            self.list.append(&older);
+            self.older.replace(Some(older));
+        }
+    }
+
+    /// Adds the next page of older orders below the ones shown.
+    fn show_older(self: &Rc<Self>) {
+        let Some(app) = self.app.upgrade() else { return };
+        let page = self.page.get();
+        if order_count(&app) != page.total {
+            // The history changed meanwhile: the shown rows may be stale.
+            self.page.set(page.older());
+            self.refresh();
+            return;
+        }
+        let older = page.older();
+        self.page.set(older);
+        // The focus was on the button, which goes: the first older order
+        // takes its place and the focus.
+        let first_new = self.older.borrow().as_ref().map(|button| button.index());
+        self.append_orders(&app, page.shown..older.shown);
+        if let Some(row) = first_new.and_then(|index| self.list.row_at_index(index)) {
+            row.grab_focus();
         }
     }
 
@@ -328,7 +437,9 @@ impl View {
         self.refresh();
     }
 
-    fn row(self: &Rc<Self>, app: &KontofuxApplication, order: &PaymentOrder, account: &str) -> adw::ExpanderRow {
+    /// The row of `order`, sent from `account`. Its details are built when
+    /// it is first expanded (at once if it opens expanded).
+    fn row(self: &Rc<Self>, app: &KontofuxApplication, order: PaymentOrder, account: String) -> adw::ExpanderRow {
         let row = plain_text::expander_row(order.payee_name(), "");
         // Translators: "<amount> · <state> · <date>" of a payment order.
         row.set_subtitle(
@@ -337,17 +448,36 @@ impl View {
                 .replace("{state}", &state_label(order.state()))
                 .replace("{date}", &format_timestamp(order.created_at())),
         );
-        let icon = gtk::Image::from_icon_name(state_icon(order));
+        let icon = gtk::Image::from_icon_name(state_icon(&order));
         icon.update_property(&[gtk::accessible::Property::Label(&state_label(order.state()))]);
         if *order.state() == PaymentOrderState::Unknown || order.executed_despite().is_some() {
             icon.add_css_class("warning");
         }
         row.add_prefix(&icon);
+        if opens_expanded(&order) {
+            self.add_details(&row, &order, &account);
+            row.set_expanded(true);
+        } else {
+            let pending = RefCell::new(Some((order, account)));
+            let weak = Rc::downgrade(self);
+            row.connect_expanded_notify(move |row| {
+                if !row.is_expanded() {
+                    return;
+                }
+                if let (Some(view), Some((order, account))) = (weak.upgrade(), pending.take()) {
+                    view.add_details(row, &order, &account);
+                }
+            });
+        }
+        row
+    }
+
+    /// Adds the detail rows of `order`, sent from `account`, to its `row`.
+    fn add_details(self: &Rc<Self>, row: &adw::ExpanderRow, order: &PaymentOrder, account: &str) {
         if let Some(previous) = order.executed_despite() {
             let warning = plain_row(&gettext("Executed After All"), Some(&executed_despite_text(previous)));
             warning.add_css_class("warning");
             row.add_row(&warning);
-            row.set_expanded(true);
         }
 
         let details = [
@@ -376,7 +506,6 @@ impl View {
             detail.add_css_class("property");
             if status == InstantStatus::Failed {
                 detail.add_css_class("error");
-                row.set_expanded(true);
             }
             row.add_row(&detail);
         }
@@ -407,8 +536,7 @@ impl View {
         let detail = plain_row(&gettext("History"), Some(&history.join("\n")));
         detail.add_css_class("property");
         row.add_row(&detail);
-        self.add_actions(&row, order);
-        row
+        self.add_actions(row, order);
     }
 
     fn add_actions(self: &Rc<Self>, row: &adw::ExpanderRow, order: &PaymentOrder) {
@@ -433,7 +561,6 @@ impl View {
                 explanation.add_suffix(button);
             }
             row.add_row(&explanation);
-            row.set_expanded(true);
         } else if order.state().is_final() {
             let remove = gtk::Button::with_mnemonic(&gettext("_Remove from History"));
             remove.set_valign(gtk::Align::Center);
@@ -539,6 +666,59 @@ mod tests {
         for (index, text) in texts.iter().enumerate() {
             assert!(!texts[..index].contains(text), "{text}");
         }
+    }
+
+    #[test]
+    fn the_history_is_shown_a_page_at_a_time() {
+        let first = Page::default().of(120);
+        assert_eq!(first, Page { shown: PAGE_SIZE, total: 120 });
+        assert!(first.has_older());
+        let second = first.older();
+        assert_eq!(second.shown, 2 * PAGE_SIZE);
+        let last = second.older();
+        assert_eq!(last.shown, 120, "no more than there are");
+        assert!(!last.has_older());
+        assert_eq!(last.older(), last);
+    }
+
+    #[test]
+    fn listing_the_history_again_keeps_the_pages_shown() {
+        let shown = Page::default().of(120).older();
+        assert_eq!(shown.of(121).shown, 2 * PAGE_SIZE, "a new order: as many as before");
+        assert_eq!(shown.of(30), Page { shown: 30, total: 30 }, "removed ones: all left");
+        assert_eq!(Page::default().of(0), Page { shown: 0, total: 0 });
+        assert_eq!(Page { shown: 0, total: 0 }.of(80).shown, PAGE_SIZE, "at least the first page");
+    }
+
+    #[test]
+    fn only_orders_needing_attention_open_expanded() {
+        use kontofux_core::{AccountType, Currency, Database, Date, Money, PaymentDraft, PaymentRules};
+
+        let now = Timestamp(1_794_830_400);
+        let mut database = Database::empty();
+        let account_id =
+            database.add_account("Bank", "Checking".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        let draft = PaymentDraft {
+            account_id,
+            kind: PaymentOrderKind::Transfer,
+            payee_name: "Erika Mustermann".into(),
+            payee_iban: "DE02120300000000202051".into(),
+            payee_bic: None,
+            amount: Money::from_minor(12_345, Currency::EUR),
+            purpose: "Rechnung 4711".into(),
+            end_to_end_reference: None,
+            requested_execution_date: None,
+        };
+        let rules =
+            PaymentRules { today: Date::new(2026, 11, 16).unwrap(), instant_transfers: false, dated_transfers: false };
+        let order = PaymentOrder::validate_draft(&draft, rules, || "REF1".into(), now).unwrap();
+        assert!(!opens_expanded(&order), "{:?}", order.state());
+        let id = database.add_payment_order(order, now).unwrap();
+        assert!(!opens_expanded(database.payment_order(id).unwrap()), "being sent");
+
+        database.record_payment_in_doubt(id, now).unwrap();
+
+        assert!(opens_expanded(database.payment_order(id).unwrap()), "outcome unknown");
     }
 
     #[test]

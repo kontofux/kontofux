@@ -103,6 +103,9 @@ A release's section is also its release notes on GitHub.
   dividends, the payment picker of a securities entry and the securities
   payments in "Transfers Between Your Accounts" no longer search the whole
   history once per transaction, which made them slow with a long history.
+- "Payment Orders" opens at once with a long history: it lists the newest
+  50 orders, **Show Older Orders** adds more, and an order's details are
+  filled in when it is expanded.
 - Preferences no longer has an "Online Banking" page. The banking
   library's version is now part of the troubleshooting information (About
   Kontofux → Troubleshooting), and the About dialog's legal section names
