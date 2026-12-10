@@ -994,7 +994,8 @@ stored data has (§6).
   service exits.
 - **Session**: `ClientMessage::{Request, Answer, Cancel, Shutdown,
   CheckpointDone}`, `ServiceMessage::{Ready, Event, Prompt, PromptClosed,
-  Statement, Response, State, Transactions, Checkpoint, LoginReport}`.
+  Statement, Response, State, Transactions, DepotMovements, Checkpoint,
+  LoginReport}`.
   Request and prompt ids strictly increase; one request at a time. A
   request carries the state of its own login only (`Request::state_login`:
   none, an existing login, or a new one for `CreateLogin`) and, for an
@@ -1003,7 +1004,15 @@ stored data has (§6).
   it as `Transactions { account, transactions }` batches (≤ 10 000 and about
   4 MiB each), which `ClientSession` appends in order (≤ 200 000 per
   response, ≤ 100 000 per account), so a first sync of a busy account never
-  has to fit one 8 MiB frame. A prompt waits up to 15 minutes, then
+  has to fit one 8 MiB frame. A depot's movements travel the same way
+  (`DepotMovements`, ≤ 5 000 per frame, ≤ 20 000 per response); its
+  holdings stay in the response (≤ 5 000 positions per depot, ≤ 10 000 per
+  response: with names ≤ 256 and type codes ≤ 35 bytes and at most four
+  market values they fit its frame). Depot data is validated like the
+  rest: decimals with at most 18 places and never an `i64::MIN` mantissa,
+  ISIN (check digit) and WKN checked when decoded, currencies, a movement's
+  text ≤ 1 KiB, at least one date per movement, ranges that lie within the
+  one asked for; a violation refuses the whole response. A prompt waits up to 15 minutes, then
   `PromptClosed` and the operation fails with `TimedOut`; the backend also
   closes a prompt it no longer needs (an approval the bank has). An answer
   that doesn't fit its prompt, an answer to a prompt never sent, decreasing
@@ -1326,6 +1335,38 @@ later syncs start `OVERLAP_DAYS` (10) before the link's `synced_through`,
 and reach back to the oldest stored provisional entry (within the
 first-sync range) so it gets replaced; "Fetch Older Transactions…" lowers
 the start to a chosen day. Every range ends today (local date).
+
+Securities accounts (depots) are planned differently (`sync::plan`): no
+balances or transactions, but the statement of holdings and the movements
+where the backend supports them (`SupportedOperations::holdings`,
+`depot_movements`) and the bank offers them (`AccountServices::holdings`,
+`depot_movements`; tried while unknown). The movements' range
+(`sync::depot_movement_range`) follows the transactions' rule on the
+link's `depot_synced_through`: the first sync covers 90 days, older ones
+come only with a chosen start (`SyncOptions::history_from`), where the bank
+may ask for a TAN. A depot whose holdings need a TAN every time
+(`holdings_tan_required`, from the bank's parameters) is left out of "sync
+all" and synced only on its own or with its connection. A linked account
+that isn't a depot, has no transactions, and for which the bank explicitly
+offers holdings (`Availability::Offered`, not `BankDecides`, which a bank
+that leaves its permissions open reports for every account) is synced as a
+depot and becomes one (`SyncSummary::converted_to_depot`, said in the
+summary); it then gets the connection's only checking account as its
+reference account if it has none (`reference::preset`, as after linking at
+setup, `reference::preset_all`). `sync::batches` turns the neutral holdings
+and movements into the core's `SyncHoldings` and `SyncedMovements`,
+complete only if the backend left nothing out.
+
+The adapter reads a depot's holdings (HKWPD, MT 535) and movements (HKWDU,
+MT 536) in the dialog of the sync, after its balances and transactions:
+offered where the bank's parameters offer the depot statement for the
+account (with their TAN need) and where the user parameter data permit
+HKWDU for it (left to the bank where they don't say). Lists of depots come
+from the library (`Bank::depots`: accounts that permit HKWPD), which the
+setup reports as `AccountType::Depot`. A request the bank doesn't offer
+gives no data, an incomplete one the part read, marked incomplete; any
+other failure fails that account. `mapping/securities.rs` maps exactly
+(see "Data mapping"); only counts and dates are logged.
 
 `Database::apply_sync_batch(SyncBatch) -> Result<SyncSummary, SyncError>`
 (refuses — changing nothing — if the account or its link to the connection
@@ -1729,7 +1770,29 @@ the order.
   transfers, standing orders and their changes as `Availability::{Offered,
   NotOffered, BankDecides}`, payee verification, lead days, standing order
   change rules and dated changes/deletions, retention days of the format
-  read) replaces any knowledge of library or bank versions.
+  read, statements of holdings with their TAN need and depot movements)
+  replaces any knowledge of library or bank versions.
+- A depot's holdings and movements (`mapping/securities.rs`): the
+  library's decimals are the model's `Decimal` one to one (scale kept),
+  amounts go through the same exact `money()`; a price per unit keeps its
+  currency, a percent price has none; a nominal amount is in the currency
+  the position's details name ("Depotwährung", not `STK`/`KON`), else that
+  of its last market value (banks list the security's own currency last),
+  and a movement's in the currency of its security in the holdings read
+  in the same dialog, else that of its settlement amount. ISIN and WKN are
+  kept where valid, the name is the bank's description (≤ 256 bytes), the
+  bank's type code ("Wertpapierart") is kept unmapped (≤ 35 bytes); the
+  price of a movement is the price its security has in the statement;
+  the price date is the price's quote date; the bank's purchase price and
+  date come from the position's details. What can't be represented (a
+  value beyond the range, a nominal amount without a currency, a movement
+  without a date, a security neither identified nor named) is left out and
+  counted, as is what the library couldn't read; a market value that
+  can't be represented is left out of its position and makes the holdings
+  incomplete, as does anything the reader noticed about a value or an item
+  (`Severity` above `Notice`). Over a response, positions and movements
+  beyond the protocol's limits are left out, counted and mark the data
+  incomplete.
 
 ### Dev mode: the demo bank
 

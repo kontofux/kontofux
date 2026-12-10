@@ -1329,9 +1329,11 @@ impl Assistant {
             if let Some(connection) = database.bank_connection_mut(id) {
                 connection.pin = pin;
             }
-            database.link_bank_accounts(id, decisions).inspect_err(|_| {
+            let linked = database.link_bank_accounts(id, decisions).inspect_err(|_| {
                 database.remove_bank_connection(id);
-            })
+            })?;
+            kontofux_banking_app::reference::preset_all(database, id);
+            Ok::<_, kontofux_core::LinkError>(linked)
         });
         match result {
             Some(Ok(_)) => {

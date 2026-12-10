@@ -26,6 +26,10 @@ use kontofux_banking::protocol::{
 };
 use kontofux_banking::sandbox::SandboxReport;
 use kontofux_banking::service::{serve, ServiceConfig};
+use kontofux_banking::types::{
+    MovementDirection, MovementIndicator, RemoteDepotMovements, RemoteHoldings, RemotePosition, RemoteSecurity,
+    RemoteSecurityMovement,
+};
 use kontofux_banking::{
     AccountData, AccountFetch, AccountFetchResult, AccountRef, Answer, Balance, BankBackend, BankError, BankErrorKind,
     Capabilities, ClientInfo, ConnectionProtocol, ConnectionRef, DateRange, DecoupledPrompt, Event, FetchRequest,
@@ -37,7 +41,8 @@ use kontofux_banking::{
 use kontofux_fuzz::{leb128, text, Campaign, TrackingAllocator};
 use kontofux_model::BookingStatus;
 use kontofux_model::{
-    BackendId, BackendState, ConnectionKind, Currency, Date, FinTsPinTan, Money, PayeeVerification, Timestamp,
+    BackendId, BackendState, ConnectionKind, Currency, Date, Decimal, FinTsPinTan, Isin, Money, PayeeVerification,
+    PriceUnit, Quantity, QuantityKind, SecurityPrice, Timestamp, Wkn,
 };
 
 #[global_allocator]
@@ -115,6 +120,75 @@ fn account_data() -> AccountData {
         read_range: Some(DateRange { from: DAY, to: None }),
         incomplete: false,
         skipped_entries: 0,
+        holdings: None,
+        depot_movements: None,
+    }
+}
+
+fn security(isin: Option<&str>) -> RemoteSecurity {
+    RemoteSecurity {
+        isin: isin.map(|isin| Isin::new(isin).unwrap()),
+        wkn: Some(Wkn::new("514000").unwrap()),
+        name: "Beispiel AG Namensaktien".into(),
+        type_code: Some("1".into()),
+    }
+}
+
+fn decimal(mantissa: i64, scale: u8) -> Decimal {
+    Decimal::new(mantissa, scale).unwrap()
+}
+
+fn movement(reversal: bool) -> RemoteSecurityMovement {
+    RemoteSecurityMovement {
+        security: security(Some("DE0005140008")),
+        direction: MovementDirection::Delivery,
+        indicator: MovementIndicator::CorporateAction,
+        quantity: Quantity { kind: QuantityKind::FaceAmount(Currency::EUR), value: decimal(5_000, 0) },
+        settlement: Some(eur(-498_750)),
+        price: Some(SecurityPrice { value: decimal(9_975, 2), unit: PriceUnit::PercentOfFace }),
+        trade_date: Some(DAY),
+        settlement_date: None,
+        reversal,
+        narrative: "Verkauf\nAnleihe".into(),
+    }
+}
+
+/// A depot's data: holdings of a share and a bond, two movements.
+fn depot_data() -> AccountData {
+    let share = RemotePosition {
+        security: security(Some("DE0005140008")),
+        quantity: Quantity { kind: QuantityKind::Units, value: decimal(12_345, 3) },
+        price: Some(SecurityPrice { value: decimal(1_234, 2), unit: PriceUnit::PerUnit(Currency::EUR) }),
+        price_date: Some(DAY),
+        market_values: vec![eur(15_234), Money::from_minor(16_000, Currency::new("USD").unwrap())],
+        cost_price: Some(SecurityPrice { value: decimal(10, 0), unit: PriceUnit::PerUnit(Currency::EUR) }),
+        purchase_date: Some(DAY),
+    };
+    let bond = RemotePosition {
+        security: security(None),
+        quantity: Quantity { kind: QuantityKind::FaceAmount(Currency::EUR), value: decimal(10_000, 0) },
+        price: Some(SecurityPrice { value: decimal(9_875, 2), unit: PriceUnit::PercentOfFace }),
+        price_date: None,
+        market_values: vec![],
+        cost_price: None,
+        purchase_date: None,
+    };
+    AccountData {
+        holdings: Some(RemoteHoldings {
+            as_of: Some(DAY),
+            as_of_minutes: Some(1_020),
+            total_value: Some(eur(1_002_734)),
+            positions: vec![share, bond],
+            incomplete: false,
+            skipped: 1,
+        }),
+        depot_movements: Some(RemoteDepotMovements {
+            read_range: DateRange { from: DAY, to: Some(DAY) },
+            entries: vec![movement(false), movement(true)],
+            incomplete: true,
+            skipped: 0,
+        }),
+        ..AccountData::default()
     }
 }
 
@@ -260,11 +334,22 @@ fn client_messages() -> Vec<ClientMessage> {
             Request::FetchAccountData {
                 connection: connection(),
                 fetch: FetchRequest {
-                    accounts: vec![AccountFetch {
-                        account: account(),
-                        balances: true,
-                        transactions: Some(DateRange { from: DAY, to: None }),
-                    }],
+                    accounts: vec![
+                        AccountFetch {
+                            account: account(),
+                            balances: true,
+                            transactions: Some(DateRange { from: DAY, to: None }),
+                            holdings: false,
+                            depot_movements: None,
+                        },
+                        AccountFetch {
+                            account: account(),
+                            balances: false,
+                            transactions: None,
+                            holdings: true,
+                            depot_movements: Some(DateRange { from: DAY, to: Some(DAY) }),
+                        },
+                    ],
                 },
             },
         ),
@@ -326,6 +411,7 @@ fn service_messages() -> Vec<ServiceMessage> {
             account: 0,
             transactions: vec![transaction(-4_200, "A1"), transaction(1, "A2")],
         },
+        ServiceMessage::DepotMovements { request: RequestId(1), account: 1, movements: vec![movement(false)] },
         ServiceMessage::Ready { backend: BackendId::new("fake").unwrap(), sandbox: SandboxReport::TurnedOff },
         ServiceMessage::Event {
             request: RequestId(1),
@@ -374,10 +460,10 @@ fn service_messages() -> Vec<ServiceMessage> {
         ),
         ServiceMessage::PromptClosed { request: RequestId(1), prompt: PromptId(1) },
         response(Ok(Response::Capabilities(capabilities()))),
-        response(Ok(Response::AccountData(vec![kontofux_banking::AccountFetchResult {
-            account: account(),
-            outcome: Ok(account_data()),
-        }]))),
+        response(Ok(Response::AccountData(vec![
+            kontofux_banking::AccountFetchResult { account: account(), outcome: Ok(account_data()) },
+            kontofux_banking::AccountFetchResult { account: account(), outcome: Ok(depot_data()) },
+        ]))),
         response(Ok(Response::Imported(kontofux_banking::ImportedFile {
             format: FileFormat::Camt,
             accounts: vec![ImportedAccount {

@@ -9,7 +9,8 @@
 //! database, one service session per connection driven through
 //! `ClientSession` over a socket pair, a fake FinTS-like backend that asks
 //! for PIN (and TAN for old transactions), then the results applied to the
-//! database account by account.
+//! database account by account. A depot's holdings and movements take the
+//! same way.
 
 use std::os::unix::net::UnixStream;
 use std::thread;
@@ -19,15 +20,20 @@ use kontofux_banking::client::{ClientEvent, ClientSession};
 use kontofux_banking::framing;
 use kontofux_banking::protocol::{ClientMessage, ServiceMessage};
 use kontofux_banking::service::{serve, ServiceConfig};
+use kontofux_banking::types::{
+    MovementDirection, MovementIndicator, RemoteDepotMovements, RemoteHoldings, RemotePosition, RemoteSecurity,
+    RemoteSecurityMovement,
+};
 use kontofux_banking::{
     AccountData, AccountFetchResult, Answer, Balance, BankBackend, BankError, BankErrorKind, Capabilities, ClientInfo,
     ConnectionProtocol, ConnectionRef, FetchRequest, Operation, Prompt, RemoteTransaction, Request, Response, Secret,
     SecretPrompt, SupportedOperations, TanChallenge, TanPrompt,
 };
 use kontofux_banking_app::sync::{self, AccountFailure, ConnectionPlan, SyncOptions, SyncScope};
+use kontofux_core::depot::merge::HoldingsUpdate;
 use kontofux_core::{
-    AccountType, BackendId, BankAccount, BookingStatus, ConnectionKind, Currency, Database, Date, FinTsPinTan,
-    FinTsTanMethod, LinkDecision, Money, Timestamp,
+    AccountType, BackendId, BankAccount, BookingStatus, ConnectionKind, Currency, Database, Date, Decimal, FinTsPinTan,
+    FinTsTanMethod, Isin, LinkDecision, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice, Timestamp,
 };
 
 const PIN: &str = "12345";
@@ -39,8 +45,18 @@ fn backend_id() -> BackendId {
 }
 
 fn operations() -> SupportedOperations {
-    SupportedOperations { balances: true, transactions: true, ..SupportedOperations::default() }
+    SupportedOperations {
+        balances: true,
+        transactions: true,
+        holdings: true,
+        depot_movements: true,
+        ..SupportedOperations::default()
+    }
 }
+
+/// How many movements the fake depot reports: with their texts more than
+/// one frame of them, so they arrive in several.
+const DEPOT_MOVEMENTS: usize = 4_500;
 
 fn eur(minor: i64) -> Money {
     Money::from_minor(minor, Currency::EUR)
@@ -52,7 +68,7 @@ fn day(day: u32) -> Date {
 
 /// A FinTS-like bank: account "11" works, "12" is refused by the bank, and
 /// "13" needs a TAN before its data is sent. Transactions older than 90
-/// days need a TAN too.
+/// days need a TAN too. Account "15" is a depot.
 struct FakeBackend;
 
 impl FakeBackend {
@@ -114,6 +130,56 @@ impl FakeBackend {
             entry("Cafe", -420, BookingStatus::Pending, None, day(19)),
         ]
     }
+
+    /// The depot's data: one position, [`DEPOT_MOVEMENTS`] purchases of it.
+    fn depot(holdings: bool, movements: Option<kontofux_banking::DateRange>) -> AccountData {
+        let security = RemoteSecurity {
+            isin: Some(Isin::new("DE0005140008").unwrap()),
+            wkn: None,
+            name: "Beispiel AG".into(),
+            type_code: None,
+        };
+        let quantity = |units| Quantity { kind: QuantityKind::Units, value: Decimal::new(units, 0).unwrap() };
+        let price = SecurityPrice { value: Decimal::new(10, 0).unwrap(), unit: PriceUnit::PerUnit(Currency::EUR) };
+        let count = i64::try_from(DEPOT_MOVEMENTS).unwrap();
+        let purchase = |n: usize| RemoteSecurityMovement {
+            security: security.clone(),
+            direction: MovementDirection::Receipt,
+            indicator: MovementIndicator::Settlement,
+            quantity: quantity(1),
+            settlement: Some(eur(-1_000)),
+            price: Some(price),
+            trade_date: Some(day(1).add_days(-i64::try_from(n % 80).unwrap())),
+            settlement_date: None,
+            reversal: false,
+            narrative: format!("Sparplan {n:05} {}", "x".repeat(1_000)),
+        };
+        AccountData {
+            holdings: holdings.then(|| RemoteHoldings {
+                as_of: Some(day(19)),
+                as_of_minutes: None,
+                total_value: Some(eur(count * 1_000)),
+                positions: vec![RemotePosition {
+                    security: security.clone(),
+                    quantity: quantity(count),
+                    price: Some(price),
+                    price_date: Some(day(19)),
+                    market_values: vec![eur(count * 1_000)],
+                    cost_price: None,
+                    purchase_date: None,
+                }],
+                incomplete: false,
+                skipped: 0,
+            }),
+            depot_movements: movements.map(|read_range| RemoteDepotMovements {
+                read_range,
+                entries: (0..DEPOT_MOVEMENTS).map(purchase).collect(),
+                incomplete: false,
+                skipped: 0,
+            }),
+            ..AccountData::default()
+        }
+    }
 }
 
 impl BankBackend for FakeBackend {
@@ -153,6 +219,7 @@ impl BankBackend for FakeBackend {
                 match account.account.backend_ref.as_deref() {
                     Some("12") => Err(BankError::new(BankErrorKind::Rejected, "job rejected")
                         .with_bank_message("9010 Auftrag abgelehnt")),
+                    Some("15") => Ok(Self::depot(account.holdings, account.depot_movements)),
                     Some("13") => match Self::tan(op, "Confirm access to the savings account") {
                         Ok(()) => Ok(AccountData::default()),
                         Err(error) => {
@@ -169,6 +236,8 @@ impl BankBackend for FakeBackend {
                         read_range: account.transactions,
                         incomplete: false,
                         skipped_entries: 0,
+                        holdings: None,
+                        depot_movements: None,
                     }),
                 }
             };
@@ -384,4 +453,23 @@ fn cancelling_mid_sync_keeps_what_was_already_fetched() {
         );
     }
     assert_eq!(db.account_link(ids[2]).unwrap().last_sync, None);
+}
+
+#[test]
+fn a_depot_syncs_its_holdings_and_movements_through_the_helper_protocol() {
+    let (mut db, ids) = database(&["11", "15"]);
+    assert!(db.convert_to_depot(ids[1]));
+
+    let reports = sync_all(&mut db, today(), user(PIN, TAN));
+
+    assert!(reports[0].result.is_ok());
+    let summary = reports[1].result.as_ref().unwrap();
+    assert_eq!(summary.holdings, HoldingsUpdate::Recorded);
+    assert_eq!(summary.new_security_entries, DEPOT_MOVEMENTS, "every movement arrived");
+    assert_eq!(db.account(ids[1]).unwrap().balance, eur(i64::try_from(DEPOT_MOVEMENTS).unwrap() * 1_000));
+    assert_eq!(db.account_link(ids[1]).unwrap().depot_synced_through, Some(TODAY));
+    assert!(db.transactions.iter().all(|transaction| transaction.account_id != ids[1]), "no cash in a depot");
+
+    let again = sync_all(&mut db, today(), user(PIN, TAN));
+    assert_eq!(again[1].result.as_ref().unwrap().new_security_entries, 0, "nothing twice");
 }

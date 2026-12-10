@@ -14,7 +14,7 @@
 
 use std::fmt;
 
-use kontofux_model::{BackendState, Currency, Money};
+use kontofux_model::{BackendState, Currency, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice};
 
 use crate::display;
 
@@ -61,6 +61,28 @@ pub const MAX_TRANSACTIONS_PER_FRAME: usize = 10_000;
 /// Most transactions in one response, over all its accounts. They travel in
 /// frames of their own ahead of it, so this bounds memory, not a frame.
 pub const MAX_TRANSACTIONS_TOTAL: usize = 200_000;
+/// Most positions of one depot's statement of holdings.
+pub const MAX_DEPOT_POSITIONS: usize = 5_000;
+/// Most positions in one response, over all its depots. Positions travel
+/// in the response itself: with [`MAX_SECURITY_NAME_LEN`] and
+/// [`MAX_SECURITY_TYPE_CODE_LEN`] they stay well within its frame.
+pub const MAX_POSITIONS_TOTAL: usize = 10_000;
+/// Most movements of one depot in one fetch, and in one response over all
+/// its depots. They travel in frames of their own ahead of it
+/// ([`crate::protocol::ServiceMessage::DepotMovements`]).
+pub const MAX_DEPOT_MOVEMENTS: usize = 20_000;
+/// Most depot movements in one frame.
+pub const MAX_MOVEMENTS_PER_FRAME: usize = 5_000;
+/// Longest name of a security, in bytes (banks give four lines of 35
+/// characters at most).
+pub const MAX_SECURITY_NAME_LEN: usize = 256;
+/// Longest code of a type of security, in bytes.
+pub const MAX_SECURITY_TYPE_CODE_LEN: usize = 35;
+/// Longest text of a depot movement, in bytes.
+pub const MAX_NARRATIVE_LEN: usize = 1024;
+/// Most market values of one position (one per currency the bank values
+/// it in).
+pub const MAX_MARKET_VALUES: usize = 4;
 /// Most entries of a short list (the accounts of a request, TAN media,
 /// conversions).
 pub const MAX_CHOICES: usize = 256;
@@ -191,6 +213,27 @@ pub(crate) fn money(field: &'static str, value: &Money) -> Result {
 
 pub(crate) fn currency(field: &'static str, value: &Currency) -> Result {
     ensure(Currency::new(value.as_str()).as_ref() == Ok(value), field, "invalid currency")
+}
+
+/// Decimals are exact by construction (scale and mantissa are checked when
+/// decoded); a nominal amount's currency is checked here.
+pub(crate) fn quantity(field: &'static str, value: &Quantity) -> Result {
+    match &value.kind {
+        QuantityKind::Units => Ok(()),
+        QuantityKind::FaceAmount(currency) => self::currency(field, currency),
+    }
+}
+
+/// A price's currency, if it has one.
+pub(crate) fn price(field: &'static str, value: &SecurityPrice) -> Result {
+    match &value.unit {
+        PriceUnit::PerUnit(currency) => self::currency(field, currency),
+        PriceUnit::PercentOfFace => Ok(()),
+    }
+}
+
+pub(crate) fn opt_price(field: &'static str, value: &Option<SecurityPrice>) -> Result {
+    value.as_ref().map_or(Ok(()), |value| price(field, value))
 }
 
 pub(crate) fn state(field: &'static str, value: &BackendState) -> Result {

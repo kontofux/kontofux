@@ -18,8 +18,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// "Synchronize": fetches balances and transactions from the banks and
-// stores them (see `kontofux_banking_app::sync` and
+// "Synchronize": fetches balances and transactions (a securities
+// account's holdings and movements) from the banks and stores them (see `kontofux_banking_app::sync` and
 // `Database::apply_sync_batch`). One bank-helper run per connection, one
 // after the other, in one progress dialog that names the bank and how many
 // are left, with PIN/TAN prompts and Cancel (see `bank_service`). Every connection's results are stored
@@ -159,10 +159,14 @@ struct Failure {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct SyncReport {
     new_transactions: usize,
+    /// New movements of securities accounts.
+    new_security_entries: usize,
     updated_accounts: usize,
     /// Payment orders recorded as not executed whose booking arrived.
     payments_executed_despite: usize,
     failures: Vec<Failure>,
+    /// What the user should know although nothing failed.
+    notices: Vec<Failure>,
     cancelled: bool,
     /// No further connection should be synchronized (cancelled, or the bank
     /// service can't run).
@@ -174,8 +178,18 @@ impl SyncReport {
         match &account.result {
             Ok(summary) => {
                 self.new_transactions += summary.new_transactions;
+                self.new_security_entries += summary.new_security_entries;
                 self.updated_accounts += 1;
                 self.payments_executed_despite += summary.payments_executed_despite;
+                if summary.converted_to_depot {
+                    self.notices.push(Failure {
+                        subject: name.clone(),
+                        message: gettext(
+                            "The bank reports this account as a securities account, so it is one now. Its type can be changed with Edit Account.",
+                        ),
+                        bank_message: None,
+                    });
+                }
             }
             Err(AccountFailure::Bank(error)) if error.kind == BankErrorKind::Cancelled => {
                 self.cancelled = true;
@@ -195,8 +209,12 @@ impl SyncReport {
                 bank_message: None,
             }),
         }
-        if account.result.is_ok() {
-            for message in notes_text(&account.notes) {
+        if let Ok(summary) = &account.result {
+            // Movements the database couldn't use count as entries left out.
+            let unusable = u32::try_from(summary.skipped_security_movements).unwrap_or(u32::MAX);
+            let notes =
+                SyncNotes { skipped_entries: account.notes.skipped_entries.saturating_add(unusable), ..account.notes };
+            for message in notes_text(&notes) {
                 self.failures.push(Failure { subject: name.clone(), message, bank_message: None });
             }
         }
@@ -223,10 +241,23 @@ impl SyncReport {
         self.stopped |= failure.is_cancelled() || !matches!(failure, BankFailure::Bank(_));
     }
 
-    /// "12 new transactions, 2 accounts updated".
+    /// "12 new transactions, 2 accounts updated"; with "3 new securities
+    /// transactions" where a securities account brought any.
     fn summary(&self) -> String {
-        let transactions = ngettext("{} new transaction", "{} new transactions", count(self.new_transactions))
+        let mut transactions = ngettext("{} new transaction", "{} new transactions", count(self.new_transactions))
             .replace("{}", &self.new_transactions.to_string());
+        if self.new_security_entries > 0 {
+            let securities = ngettext(
+                "{} new securities transaction",
+                "{} new securities transactions",
+                count(self.new_security_entries),
+            )
+            .replace("{}", &self.new_security_entries.to_string());
+            // Translators: e.g. "12 new transactions, 3 new securities transactions".
+            transactions = gettext("{transactions}, {securities}")
+                .replace("{transactions}", &transactions)
+                .replace("{securities}", &securities);
+        }
         let accounts = ngettext("{} account updated", "{} accounts updated", count(self.updated_accounts))
             .replace("{}", &self.updated_accounts.to_string());
         // Translators: e.g. "12 new transactions, 2 accounts updated".
@@ -234,7 +265,7 @@ impl SyncReport {
     }
 
     fn present(&self, window: &KontofuxWindow) {
-        if self.failures.is_empty() {
+        if self.failures.is_empty() && self.notices.is_empty() {
             let text = if self.cancelled {
                 // Translators: {} is a summary like "3 new transactions, 1 account updated".
                 gettext("Synchronization cancelled: {}").replace("{}", &self.summary())
@@ -244,9 +275,15 @@ impl SyncReport {
             window.show_toast(&text);
             return;
         }
-        let dialog = adw::AlertDialog::new(Some(&gettext("Synchronization Incomplete")), Some(&self.summary()));
+        let heading = if self.failures.is_empty() {
+            gettext("Synchronization Complete")
+        } else {
+            gettext("Synchronization Incomplete")
+        };
+        let dialog = adw::AlertDialog::new(Some(&heading), Some(&self.summary()));
         dialog.set_body_use_markup(false);
-        dialog.set_extra_child(Some(&failure_list(&self.failures)));
+        let listed: Vec<Failure> = self.failures.iter().chain(&self.notices).cloned().collect();
+        dialog.set_extra_child(Some(&failure_list(&listed)));
         dialog.add_response("close", &gettext("_Close"));
         dialog.set_default_response(Some("close"));
         dialog.set_close_response("close");
@@ -280,6 +317,11 @@ fn notes_text(notes: &SyncNotes) -> Vec<String> {
             gettext("The bank keeps transactions only since {}; older ones can't be fetched.")
                 .replace("{}", &format_date(since)),
         );
+    }
+    if notes.depot_incomplete {
+        texts.push(gettext(
+            "The bank did not send all of the securities account's data. What it sent was added, and the next synchronization tries again.",
+        ));
     }
     texts
 }
@@ -440,6 +482,54 @@ mod tests {
         assert!(report.stopped, "the bank service itself can't run");
         report.add_connection_failure("Bank C".into(), &BankFailure::Busy);
         assert_eq!(report.failures.len(), 3);
+    }
+
+    #[test]
+    fn securities_transactions_are_counted_where_there_are_any() {
+        let mut report = SyncReport::default();
+        let mut depot = ok(0);
+        if let Ok(summary) = &mut depot.result {
+            summary.new_security_entries = 3;
+        }
+        report.add_account("Giro".into(), &ok(2));
+        report.add_account("Depot".into(), &depot);
+        assert_eq!(report.summary(), "2 new transactions, 3 new securities transactions, 2 accounts updated");
+        assert!(report.failures.is_empty() && report.notices.is_empty());
+    }
+
+    #[test]
+    fn an_account_that_became_a_securities_account_is_mentioned_without_failing() {
+        let mut report = SyncReport::default();
+        let mut converted = ok(0);
+        if let Ok(summary) = &mut converted.result {
+            summary.converted_to_depot = true;
+        }
+        report.add_account("Depot".into(), &converted);
+        assert!(report.failures.is_empty());
+        assert_eq!(report.notices.len(), 1);
+        assert_eq!(report.notices[0].subject, "Depot");
+        assert!(report.notices[0].message.contains("securities account"));
+    }
+
+    #[test]
+    fn securities_movements_the_database_couldnt_use_count_as_left_out() {
+        let mut report = SyncReport::default();
+        let mut depot = ok(0);
+        if let Ok(summary) = &mut depot.result {
+            summary.skipped_security_movements = 2;
+        }
+        depot.notes.skipped_entries = 1;
+        report.add_account("Depot".into(), &depot);
+        assert_eq!(report.failures.len(), 1);
+        assert!(report.failures[0].message.starts_with("3 entries"));
+    }
+
+    #[test]
+    fn incomplete_securities_data_is_said_so() {
+        let notes = SyncNotes { depot_incomplete: true, ..SyncNotes::default() };
+        let texts = notes_text(&notes);
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].contains("securities account"));
     }
 
     #[test]

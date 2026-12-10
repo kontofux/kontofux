@@ -5,8 +5,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! Balances and transactions of a login's accounts, in one dialog
-//! (docs/architecture.md, "Sync and duplicate detection").
+//! Balances and transactions of a login's accounts, and their depots'
+//! holdings and movements, in one dialog (docs/architecture.md, "Sync and
+//! duplicate detection").
 //!
 //! Each account gets its own outcome: the bank may refuse one account and
 //! serve the others. A failure that ends the dialog (a refused PIN, a lost
@@ -17,11 +18,17 @@
 //! them (the range read goes back with them), and only what the bank
 //! offers is asked for. A result that isn't all the bank holds (entries the
 //! library couldn't read, an answer cut short) is reported with what was
-//! read and marked incomplete, never as complete.
+//! read and marked incomplete, never as complete. The same holds for a
+//! depot's holdings and movements, which a response carries up to the
+//! protocol's limits over all its accounts: what goes beyond is left out,
+//! counted and marked incomplete.
+//!
+//! Only counts are logged, never what a depot holds.
 
 use kontofux_banking::types::{
     AccountData, AccountFetch, AccountFetchResult, Balance, ConnectionRef, DateRange, FetchRequest,
 };
+use kontofux_banking::validate::{MAX_DEPOT_MOVEMENTS, MAX_DEPOT_POSITIONS, MAX_POSITIONS_TOTAL};
 use kontofux_banking::{BankError, Operation};
 use kontofux_fints_banking::ops::Balances;
 use kontofux_fints_banking::{Account, Error, Period, Transactions};
@@ -29,6 +36,7 @@ use kontofux_fints_banking::{Account, Error, Period, Transactions};
 use crate::access::Connector;
 use crate::challenge::Failure;
 use crate::login::LoginOperation;
+use crate::mapping::securities::{self, FaceCurrencies};
 use crate::mapping::{self, bank_date, money};
 use crate::services;
 use crate::store::Checkpoints;
@@ -56,10 +64,11 @@ fn fetch_all<C: Connector>(
     login: &mut LoginOperation<'_, C>,
     fetch: &FetchRequest,
 ) -> Result<Vec<AccountFetchResult>, BankError> {
+    let mut budget = DepotBudget { positions: MAX_POSITIONS_TOTAL, movements: MAX_DEPOT_MOVEMENTS };
     let outcomes = login.per_account(
         &fetch.accounts,
         |wanted| &wanted.account,
-        |login, _, wanted, account| fetch_account(login, account, wanted),
+        |login, _, wanted, account| fetch_account(login, account, wanted, &mut budget),
     )?;
     Ok(fetch
         .accounts
@@ -69,12 +78,20 @@ fn fetch_all<C: Connector>(
         .collect())
 }
 
-/// The balances and transactions of `account` that `wanted` asks for and
-/// the bank offers.
+/// How many depot positions and movements the response may still carry
+/// (the protocol's limits over all its accounts).
+struct DepotBudget {
+    positions: usize,
+    movements: usize,
+}
+
+/// The balances, transactions, holdings and movements of `account` that
+/// `wanted` asks for and the bank offers.
 fn fetch_account<C: Connector>(
     login: &mut LoginOperation<'_, C>,
     account: &Account,
     wanted: &AccountFetch,
+    budget: &mut DepotBudget,
 ) -> Result<AccountData, Failure> {
     let offered = services::of_account(&login.bank.capabilities(), account);
     let mut data = AccountData::default();
@@ -89,7 +106,92 @@ fn fetch_account<C: Connector>(
     if let Some(range) = wanted.transactions.filter(|_| offered.transactions.is_usable()) {
         add_transactions(login, account, range, &mut data)?;
     }
+    if wanted.holdings && offered.holdings.is_usable() {
+        add_holdings(login, account, &mut data, budget)?;
+    }
+    if let Some(range) = wanted.depot_movements.filter(|_| offered.depot_movements.is_usable()) {
+        add_depot_movements(login, account, range, &mut data, budget)?;
+    }
     Ok(data)
+}
+
+/// The statement of holdings of the depot `account`, as far as `budget`
+/// allows. A bank that doesn't offer it gives none; an incomplete one is
+/// kept with what was read.
+fn add_holdings<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    account: &Account,
+    data: &mut AccountData,
+    budget: &mut DepotBudget,
+) -> Result<(), Failure> {
+    let Some((read, incomplete)) =
+        partial(login.session().run(|bank, credentials| bank.holdings(credentials, account)))?
+    else {
+        return Ok(());
+    };
+    let holdings = securities::holdings(&read, budget.positions.min(MAX_DEPOT_POSITIONS), incomplete);
+    budget.positions -= holdings.positions.len();
+    log::info!(
+        "read {} positions of a depot ({} left out{})",
+        holdings.positions.len(),
+        holdings.skipped,
+        if holdings.incomplete { ", incomplete" } else { "" }
+    );
+    data.holdings = Some(holdings);
+    Ok(())
+}
+
+/// The movements of the depot `account` in `range`, as far as `budget`
+/// allows; nominal amounts in the currencies of the holdings read before
+/// (if any). A bank that doesn't offer them gives none; an incomplete
+/// answer is kept with what was read.
+fn add_depot_movements<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    account: &Account,
+    range: DateRange,
+    data: &mut AccountData,
+    budget: &mut DepotBudget,
+) -> Result<(), Failure> {
+    let Some(period) = period(range) else {
+        return Ok(());
+    };
+    let Some((read, incomplete)) =
+        partial(login.session().run(|bank, credentials| bank.depot_transactions(credentials, account, period)))?
+    else {
+        return Ok(());
+    };
+    let faces = data.holdings.as_ref().map(FaceCurrencies::of).unwrap_or_default();
+    let movements = securities::movements(&read, range, &faces, budget.movements, incomplete);
+    budget.movements -= movements.entries.len();
+    log::info!(
+        "read {} movements of a depot from {} ({} left out{})",
+        movements.entries.len(),
+        movements.read_range.from,
+        movements.skipped,
+        if movements.incomplete { ", incomplete" } else { "" }
+    );
+    data.depot_movements = Some(movements);
+    Ok(())
+}
+
+/// The value of a depot request, and whether it is incomplete: an
+/// incomplete answer's part read; `None` where the bank doesn't offer the
+/// request.
+fn partial<V: 'static>(
+    result: Result<kontofux_fints_banking::Reply<V>, Failure>,
+) -> Result<Option<(V, bool)>, Failure> {
+    match result {
+        Ok(reply) => Ok(Some((reply.into_value(), false))),
+        Err(Failure::Bank(Error::NotOffered(_))) => Ok(None),
+        Err(Failure::Bank(Error::Incomplete(incomplete))) => match incomplete.into_partial::<V>() {
+            Ok(partial) => {
+                log::warn!("the bank's depot data are incomplete; the part read is kept");
+                Ok(Some((partial.into_value(), true)))
+            }
+            Err(incomplete) => Err(Failure::Bank(Error::Incomplete(incomplete))),
+        },
+        Err(failure) => Err(failure),
+    }
 }
 
 /// The booked balance and the amount available, as of the booked

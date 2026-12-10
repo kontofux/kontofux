@@ -142,6 +142,12 @@ pub fn accounts_of(sepa: Vec<Account>, listed: &[Account]) -> Vec<Account> {
     sepa.into_iter().chain(others).collect()
 }
 
+/// Whether `one` and `other` (as the bank listed them, in either list) are
+/// the same account.
+pub fn same_account(one: &Account, other: &Account) -> bool {
+    AccountKey::of(one).same_account(&AccountKey::of(other))
+}
+
 /// An IBAN as entered (spaces, lowercase) in its electronic form.
 fn compact(iban: &str) -> String {
     iban.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_ascii_uppercase()).collect()

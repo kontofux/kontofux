@@ -19,7 +19,8 @@ use kontofux_model::fints;
 use kontofux_model::sepa;
 use kontofux_model::{
     AccountServices, AccountType, BackendId, BankAccount, BookingStatus, ConnectionKind, Currency, Date, FinTsPinTan,
-    Money, PayeeVerification, StandingOrderPeriod, StandingOrderSchedule, TrackedOrder,
+    Isin, Money, PayeeVerification, Quantity, SecurityPrice, StandingOrderPeriod, StandingOrderSchedule, TrackedOrder,
+    Wkn,
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +58,10 @@ pub struct SupportedOperations {
     pub transactions: bool,
     /// Electronic statements ([`crate::Request::FetchStatements`]).
     pub statements: bool,
+    /// A depot's statement of holdings ([`AccountFetch::holdings`]).
+    pub holdings: bool,
+    /// A depot's movements ([`AccountFetch::depot_movements`]).
+    pub depot_movements: bool,
     /// Reading statement files ([`crate::Request::ImportFile`]): camt,
     /// MT940 and MT942.
     pub import_files: bool,
@@ -292,6 +297,10 @@ pub struct AccountFetch {
     pub balances: bool,
     /// Fetch the booked and pending transactions in this range.
     pub transactions: Option<DateRange>,
+    /// Fetch the statement of holdings (of a depot).
+    pub holdings: bool,
+    /// Fetch the movements of securities (of a depot) in this range.
+    pub depot_movements: Option<DateRange>,
 }
 
 /// What [`crate::Request::FetchAccountData`] fetches: for some accounts of
@@ -323,6 +332,120 @@ pub struct AccountData {
     /// exactly — e.g. an amount with more decimals than its currency has —
     /// and therefore left out.
     pub skipped_entries: u32,
+    /// A depot's statement of holdings, if it was requested and the bank
+    /// provides one for this account; `None` otherwise.
+    pub holdings: Option<RemoteHoldings>,
+    /// A depot's movements, if they were requested and the bank provides
+    /// them for this account; `None` otherwise.
+    pub depot_movements: Option<RemoteDepotMovements>,
+}
+
+/// A security as the bank names it. At least one of ISIN, WKN and name is
+/// given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSecurity {
+    pub isin: Option<Isin>,
+    pub wkn: Option<Wkn>,
+    /// The bank's description of it (at most
+    /// [`validate::MAX_SECURITY_NAME_LEN`] bytes).
+    pub name: String,
+    /// The bank's code for the type of security as it sent it (FinTS: the
+    /// WM "Wertpapierart"); never interpreted by the protocol.
+    pub type_code: Option<String>,
+}
+
+/// A depot's statement of holdings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteHoldings {
+    /// The day the holdings are of, if the bank said.
+    pub as_of: Option<Date>,
+    /// The time of that day, in minutes after midnight, if the bank said.
+    pub as_of_minutes: Option<u16>,
+    /// The depot's total value, if the bank reported one the backend can
+    /// represent exactly.
+    pub total_value: Option<Money>,
+    /// In the bank's order.
+    pub positions: Vec<RemotePosition>,
+    /// The positions are not all the bank holds: parts couldn't be read,
+    /// or the bank cut its answer short.
+    pub incomplete: bool,
+    /// Positions the backend received but couldn't represent (or read),
+    /// and therefore left out.
+    pub skipped: u32,
+}
+
+/// One position of [`RemoteHoldings`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePosition {
+    pub security: RemoteSecurity,
+    /// As the bank reports it: negative for a pending delivery or a short
+    /// position.
+    pub quantity: Quantity,
+    pub price: Option<SecurityPrice>,
+    /// The day the price was quoted, if the bank said.
+    pub price_date: Option<Date>,
+    /// The position's value, in one or more currencies (at most
+    /// [`validate::MAX_MARKET_VALUES`]).
+    pub market_values: Vec<Money>,
+    /// The bank's (average) purchase price.
+    pub cost_price: Option<SecurityPrice>,
+    pub purchase_date: Option<Date>,
+}
+
+/// A depot's movements of securities in a date range.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteDepotMovements {
+    /// The range the movements cover: the requested one, or a part of it
+    /// where the bank reports a later start or no end.
+    pub read_range: DateRange,
+    /// In the bank's order.
+    pub entries: Vec<RemoteSecurityMovement>,
+    /// The movements are not all the bank holds for the range.
+    pub incomplete: bool,
+    /// Movements the backend received but couldn't represent (or read),
+    /// and therefore left out.
+    pub skipped: u32,
+}
+
+/// Whether securities came into a depot or left it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MovementDirection {
+    Receipt,
+    Delivery,
+}
+
+/// Why securities moved, as the bank tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MovementIndicator {
+    /// A trade (or a transfer, without an amount).
+    Settlement,
+    CorporateAction,
+    Collateral,
+    /// Securities lent or borrowed.
+    Lending,
+    Other,
+}
+
+/// One movement of [`RemoteDepotMovements`]. It has a trade date, a
+/// settlement date or both.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSecurityMovement {
+    pub security: RemoteSecurity,
+    pub direction: MovementDirection,
+    pub indicator: MovementIndicator,
+    /// As the bank wrote it; `direction` says which way it moved.
+    pub quantity: Quantity,
+    /// The cash that moved, as the bank signs it, if any.
+    pub settlement: Option<Money>,
+    /// The bank's price of the security for the movements it reports.
+    pub price: Option<SecurityPrice>,
+    pub trade_date: Option<Date>,
+    pub settlement_date: Option<Date>,
+    /// It reverses an earlier movement with the same content.
+    pub reversal: bool,
+    /// The bank's text about it, lines joined by line breaks (at most
+    /// [`validate::MAX_NARRATIVE_LEN`] bytes).
+    pub narrative: String,
 }
 
 /// The outcome for one account of a [`FetchRequest`]: one account may
@@ -689,8 +812,13 @@ impl Validate for RemoteTransaction {
 impl Validate for AccountFetch {
     fn validate(&self) -> validate::Result {
         self.account.validate()?;
-        ensure(self.balances || self.transactions.is_some(), "fetch.account", "nothing to fetch")?;
-        self.transactions.as_ref().map_or(Ok(()), Validate::validate)
+        ensure(
+            self.balances || self.transactions.is_some() || self.holdings || self.depot_movements.is_some(),
+            "fetch.account",
+            "nothing to fetch",
+        )?;
+        self.transactions.as_ref().map_or(Ok(()), Validate::validate)?;
+        self.depot_movements.as_ref().map_or(Ok(()), Validate::validate)
     }
 }
 
@@ -708,8 +836,72 @@ impl Validate for AccountData {
         self.read_range.as_ref().map_or(Ok(()), Validate::validate)?;
         self.transactions
             .as_ref()
-            .map_or(Ok(()), |t| validate::items("account_data.transactions", t, validate::MAX_ITEMS))
+            .map_or(Ok(()), |t| validate::items("account_data.transactions", t, validate::MAX_ITEMS))?;
+        self.holdings.as_ref().map_or(Ok(()), Validate::validate)?;
+        self.depot_movements.as_ref().map_or(Ok(()), Validate::validate)
     }
+}
+
+impl Validate for RemoteSecurity {
+    fn validate(&self) -> validate::Result {
+        // ISIN and WKN are checked when decoded.
+        validate::text("security.name", &self.name, validate::MAX_SECURITY_NAME_LEN)?;
+        if let Some(code) = &self.type_code {
+            validate::text("security.type_code", code, validate::MAX_SECURITY_TYPE_CODE_LEN)?;
+        }
+        ensure(
+            self.isin.is_some() || self.wkn.is_some() || !self.name.trim().is_empty(),
+            "security",
+            "neither identified nor named",
+        )
+    }
+}
+
+impl Validate for RemotePosition {
+    fn validate(&self) -> validate::Result {
+        self.security.validate()?;
+        validate::quantity("position.quantity", &self.quantity)?;
+        validate::opt_price("position.price", &self.price)?;
+        validate::opt_price("position.cost_price", &self.cost_price)?;
+        ensure(self.market_values.len() <= validate::MAX_MARKET_VALUES, "position.market_values", "too many entries")?;
+        self.market_values.iter().try_for_each(|value| validate::money("position.market_values", value))
+    }
+}
+
+impl Validate for RemoteHoldings {
+    fn validate(&self) -> validate::Result {
+        ensure(self.as_of_minutes.is_none_or(|minutes| minutes < 24 * 60), "holdings.as_of_minutes", "not a time")?;
+        self.total_value.as_ref().map_or(Ok(()), |total| validate::money("holdings.total_value", total))?;
+        validate::items("holdings.positions", &self.positions, validate::MAX_DEPOT_POSITIONS)
+    }
+}
+
+impl Validate for RemoteSecurityMovement {
+    fn validate(&self) -> validate::Result {
+        self.security.validate()?;
+        validate::quantity("movement.quantity", &self.quantity)?;
+        self.settlement.as_ref().map_or(Ok(()), |amount| validate::money("movement.settlement", amount))?;
+        validate::opt_price("movement.price", &self.price)?;
+        ensure(self.trade_date.is_some() || self.settlement_date.is_some(), "movement", "no date")?;
+        validate::text("movement.narrative", &self.narrative, validate::MAX_NARRATIVE_LEN)
+    }
+}
+
+impl Validate for RemoteDepotMovements {
+    fn validate(&self) -> validate::Result {
+        self.read_range.validate()?;
+        validate::items("depot_movements.entries", &self.entries, validate::MAX_DEPOT_MOVEMENTS)
+    }
+}
+
+/// The limits over all accounts of an account data response: positions
+/// and depot movements (each account's are checked with it).
+pub(crate) fn validate_account_data_totals(results: &[AccountFetchResult]) -> validate::Result {
+    let data = || results.iter().filter_map(|result| result.outcome.as_ref().ok());
+    let positions: usize = data().filter_map(|data| data.holdings.as_ref()).map(|h| h.positions.len()).sum();
+    ensure(positions <= validate::MAX_POSITIONS_TOTAL, "account_data.holdings", "too many positions")?;
+    let movements: usize = data().filter_map(|data| data.depot_movements.as_ref()).map(|m| m.entries.len()).sum();
+    ensure(movements <= validate::MAX_DEPOT_MOVEMENTS, "account_data.depot_movements", "too many movements")
 }
 
 impl Validate for AccountFetchResult {
@@ -724,8 +916,8 @@ impl Validate for AccountFetchResult {
 
 impl AccountFetchResult {
     /// Whether this is a plausible result for `fetch`: the same account,
-    /// only what was asked for, and transactions of the requested range
-    /// (or a part of it) together with that range.
+    /// only what was asked for, and transactions (depot movements) of the
+    /// requested range (or a part of it) together with that range.
     pub fn answers(&self, fetch: &AccountFetch) -> bool {
         self.account == fetch.account
             && self.outcome.as_ref().map_or(true, |data| {
@@ -734,6 +926,12 @@ impl AccountFetchResult {
                         (Some(asked), Some(_), Some(read)) => read.lies_within(asked),
                         (_, None, None) => !data.incomplete,
                         _ => false,
+                    }
+                    && (fetch.holdings || data.holdings.is_none())
+                    && match (&fetch.depot_movements, &data.depot_movements) {
+                        (Some(asked), Some(movements)) => movements.read_range.lies_within(asked),
+                        (_, None) => true,
+                        (None, Some(_)) => false,
                     }
             })
     }
@@ -789,6 +987,11 @@ impl Validate for ImportedAccount {
         validate::opt_short("imported.bic", &self.bic)?;
         validate::opt_short("imported.owner", &self.owner)?;
         self.currency.as_ref().map_or(Ok(()), |c| validate::currency("imported.currency", c))?;
+        ensure(
+            self.data.holdings.is_none() && self.data.depot_movements.is_none(),
+            "imported.data",
+            "statement files hold no depot data",
+        )?;
         self.data.validate()
     }
 }
@@ -846,8 +1049,13 @@ mod tests {
 
     #[test]
     fn transactions_answer_a_fetch_with_the_range_they_cover() {
-        let fetch =
-            AccountFetch { account: AccountRef::default(), balances: false, transactions: Some(range(1, Some(20))) };
+        let fetch = AccountFetch {
+            account: AccountRef::default(),
+            balances: false,
+            transactions: Some(range(1, Some(20))),
+            holdings: false,
+            depot_movements: None,
+        };
         let result = |transactions: Option<Vec<RemoteTransaction>>, read_range, incomplete| AccountFetchResult {
             account: AccountRef::default(),
             outcome: Ok(AccountData { transactions, read_range, incomplete, ..AccountData::default() }),
@@ -866,6 +1074,230 @@ mod tests {
 
         let balances_only = AccountFetch { transactions: None, balances: true, ..fetch };
         assert!(!result(Some(vec![]), Some(range(1, None)), false).answers(&balances_only), "not asked for");
+    }
+
+    fn eur(minor: i64) -> Money {
+        Money::from_minor(minor, Currency::EUR)
+    }
+
+    fn decimal(mantissa: i64, scale: u8) -> kontofux_model::Decimal {
+        kontofux_model::Decimal::new(mantissa, scale).unwrap()
+    }
+
+    fn units(mantissa: i64, scale: u8) -> Quantity {
+        Quantity { kind: kontofux_model::QuantityKind::Units, value: decimal(mantissa, scale) }
+    }
+
+    fn security() -> RemoteSecurity {
+        RemoteSecurity {
+            isin: Some(Isin::new("DE0005140008").unwrap()),
+            wkn: Some(Wkn::new("514000").unwrap()),
+            name: "Deutsche Bank AG".into(),
+            type_code: Some("STAMM".into()),
+        }
+    }
+
+    fn position() -> RemotePosition {
+        RemotePosition {
+            security: security(),
+            quantity: units(125, 1),
+            price: Some(SecurityPrice {
+                value: decimal(1_250, 2),
+                unit: kontofux_model::PriceUnit::PerUnit(Currency::EUR),
+            }),
+            price_date: Some(d(2026, 5, 4)),
+            market_values: vec![eur(15_625)],
+            cost_price: Some(SecurityPrice {
+                value: decimal(10, 0),
+                unit: kontofux_model::PriceUnit::PerUnit(Currency::EUR),
+            }),
+            purchase_date: Some(d(2025, 1, 2)),
+        }
+    }
+
+    fn holdings(positions: Vec<RemotePosition>) -> RemoteHoldings {
+        RemoteHoldings {
+            as_of: Some(d(2026, 5, 4)),
+            as_of_minutes: Some(17 * 60),
+            total_value: Some(eur(15_625)),
+            positions,
+            incomplete: false,
+            skipped: 0,
+        }
+    }
+
+    fn movement() -> RemoteSecurityMovement {
+        RemoteSecurityMovement {
+            security: security(),
+            direction: MovementDirection::Receipt,
+            indicator: MovementIndicator::Settlement,
+            quantity: units(10, 0),
+            settlement: Some(eur(-100_000)),
+            price: Some(SecurityPrice {
+                value: decimal(100, 0),
+                unit: kontofux_model::PriceUnit::PerUnit(Currency::EUR),
+            }),
+            trade_date: Some(d(2026, 5, 2)),
+            settlement_date: Some(d(2026, 5, 4)),
+            reversal: false,
+            narrative: "Kauf\nXETRA".into(),
+        }
+    }
+
+    fn movements(entries: Vec<RemoteSecurityMovement>) -> RemoteDepotMovements {
+        RemoteDepotMovements { read_range: range(1, Some(20)), entries, incomplete: false, skipped: 0 }
+    }
+
+    #[test]
+    fn depot_data_within_the_limits_is_valid() {
+        let data = AccountData {
+            holdings: Some(holdings(vec![position()])),
+            depot_movements: Some(movements(vec![movement()])),
+            ..AccountData::default()
+        };
+        assert!(data.validate().is_ok());
+        let percent = RemotePosition {
+            quantity: Quantity {
+                kind: kontofux_model::QuantityKind::FaceAmount(Currency::EUR),
+                value: decimal(5_000, 0),
+            },
+            price: Some(SecurityPrice { value: decimal(9_875, 2), unit: kontofux_model::PriceUnit::PercentOfFace }),
+            ..position()
+        };
+        assert!(percent.validate().is_ok());
+        let named_only = RemoteSecurity { isin: None, wkn: None, ..security() };
+        assert!(named_only.validate().is_ok());
+    }
+
+    #[test]
+    fn depot_data_beyond_the_limits_is_refused() {
+        let invalid_securities = [
+            RemoteSecurity { isin: None, wkn: None, name: " ".into(), ..security() },
+            RemoteSecurity { name: "N".repeat(validate::MAX_SECURITY_NAME_LEN + 1), ..security() },
+            RemoteSecurity { name: "a\0b".into(), ..security() },
+            RemoteSecurity { type_code: Some("1".repeat(validate::MAX_SECURITY_TYPE_CODE_LEN + 1)), ..security() },
+        ];
+        for security in invalid_securities {
+            assert!(RemotePosition { security: security.clone(), ..position() }.validate().is_err(), "{security:?}");
+            assert!(RemoteSecurityMovement { security, ..movement() }.validate().is_err());
+        }
+
+        let too_many_values =
+            RemotePosition { market_values: vec![eur(1); validate::MAX_MARKET_VALUES + 1], ..position() };
+        assert!(too_many_values.validate().is_err());
+        assert!(holdings(vec![position(); validate::MAX_DEPOT_POSITIONS]).validate().is_ok());
+        assert!(holdings(vec![position(); validate::MAX_DEPOT_POSITIONS + 1]).validate().is_err());
+        assert!(RemoteHoldings { as_of_minutes: Some(24 * 60), ..holdings(vec![]) }.validate().is_err());
+
+        let undated = RemoteSecurityMovement { trade_date: None, settlement_date: None, ..movement() };
+        assert!(undated.validate().is_err());
+        let settled_only = RemoteSecurityMovement { trade_date: None, ..movement() };
+        assert!(settled_only.validate().is_ok());
+        let long = RemoteSecurityMovement { narrative: "x".repeat(validate::MAX_NARRATIVE_LEN + 1), ..movement() };
+        assert!(long.validate().is_err());
+        assert!(movements(vec![movement(); validate::MAX_DEPOT_MOVEMENTS + 1]).validate().is_err());
+        let backwards = RemoteDepotMovements { read_range: range(20, Some(1)), ..movements(vec![]) };
+        assert!(backwards.validate().is_err());
+    }
+
+    #[test]
+    fn depot_data_is_bounded_over_a_whole_response() {
+        let depot = |positions: usize, entries: usize| AccountFetchResult {
+            account: AccountRef::default(),
+            outcome: Ok(AccountData {
+                holdings: Some(holdings(vec![position(); positions])),
+                depot_movements: Some(movements(vec![movement(); entries])),
+                ..AccountData::default()
+            }),
+        };
+        let half = validate::MAX_POSITIONS_TOTAL / 2;
+        assert!(validate_account_data_totals(&[depot(half, 0), depot(half, 0)]).is_ok());
+        assert!(validate_account_data_totals(&[depot(half, 0), depot(half, 0), depot(1, 0)]).is_err());
+        let movements = validate::MAX_DEPOT_MOVEMENTS / 2;
+        assert!(validate_account_data_totals(&[depot(0, movements), depot(0, movements)]).is_ok());
+        assert!(validate_account_data_totals(&[depot(0, movements), depot(0, movements + 1)]).is_err());
+    }
+
+    #[test]
+    fn a_fetch_asks_for_something() {
+        let fetch = |balances, transactions, holdings, depot_movements| AccountFetch {
+            account: AccountRef::default(),
+            balances,
+            transactions,
+            holdings,
+            depot_movements,
+        };
+        assert!(fetch(false, None, false, None).validate().is_err());
+        assert!(fetch(false, None, true, None).validate().is_ok());
+        assert!(fetch(false, None, false, Some(range(1, None))).validate().is_ok());
+        assert!(fetch(false, None, false, Some(range(2, Some(1)))).validate().is_err());
+    }
+
+    #[test]
+    fn depot_data_answers_a_fetch_only_where_asked_for_and_within_its_range() {
+        let fetch = AccountFetch {
+            account: AccountRef::default(),
+            balances: false,
+            transactions: None,
+            holdings: true,
+            depot_movements: Some(range(1, Some(20))),
+        };
+        let result = |holdings: Option<RemoteHoldings>, read: Option<DateRange>| AccountFetchResult {
+            account: AccountRef::default(),
+            outcome: Ok(AccountData {
+                holdings,
+                depot_movements: read.map(|read_range| RemoteDepotMovements { read_range, ..movements(vec![]) }),
+                ..AccountData::default()
+            }),
+        };
+        assert!(result(Some(holdings(vec![])), Some(range(1, Some(20)))).answers(&fetch));
+        assert!(result(None, Some(range(5, None))).answers(&fetch), "a later start, no end");
+        assert!(result(None, None).answers(&fetch), "the bank had none to give");
+        assert!(!result(None, Some(range(1, Some(21)))).answers(&fetch), "beyond the range");
+
+        let holdings_only = AccountFetch { depot_movements: None, ..fetch.clone() };
+        assert!(!result(None, Some(range(1, Some(20)))).answers(&holdings_only), "movements not asked for");
+        let movements_only = AccountFetch { holdings: false, ..fetch };
+        assert!(!result(Some(holdings(vec![])), None).answers(&movements_only), "holdings not asked for");
+    }
+
+    #[test]
+    fn depot_data_survives_a_round_trip() {
+        let data = AccountData {
+            holdings: Some(holdings(vec![position()])),
+            depot_movements: Some(movements(vec![movement()])),
+            ..AccountData::default()
+        };
+        let bytes = postcard::to_stdvec(&data).unwrap();
+        let decoded: AccountData = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded, data);
+        assert_eq!(decoded.holdings.unwrap().positions[0].quantity.value.scale(), 1, "scale kept");
+    }
+
+    #[test]
+    fn an_invalid_isin_or_decimal_fails_to_decode() {
+        let isin = |text: &str| postcard::from_bytes::<Isin>(&postcard::to_stdvec(text).unwrap());
+        assert!(isin("DE0005140008").is_ok());
+        assert!(isin("DE0005140009").is_err(), "check digit");
+        assert!(postcard::from_bytes::<Wkn>(&postcard::to_stdvec("51400").unwrap()).is_err());
+        #[derive(Serialize)]
+        struct Parts {
+            mantissa: i64,
+            scale: u8,
+        }
+        for (mantissa, scale) in [(1, 19), (i64::MIN, 0)] {
+            let bytes = postcard::to_stdvec(&Parts { mantissa, scale }).unwrap();
+            assert!(postcard::from_bytes::<kontofux_model::Decimal>(&bytes).is_err(), "{mantissa} {scale}");
+        }
+    }
+
+    #[test]
+    fn imported_files_carry_no_depot_data() {
+        let imported =
+            |data| ImportedAccount { account: AccountRef::default(), bic: None, currency: None, owner: None, data };
+        assert!(imported(AccountData::default()).validate().is_ok());
+        let holdings = AccountData { holdings: Some(holdings(vec![])), ..AccountData::default() };
+        assert!(imported(holdings).validate().is_err());
     }
 
     #[test]

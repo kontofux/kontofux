@@ -42,7 +42,7 @@ use crate::protocol::{
     ServiceMessage, StateGuard, StateLogin, PROTOCOL_VERSION,
 };
 use crate::sandbox::SandboxReport;
-use crate::types::{ClientInfo, LoginReport, RemoteTransaction, Statement};
+use crate::types::{ClientInfo, LoginReport, RemoteSecurityMovement, RemoteTransaction, Statement};
 use crate::validate::{self, Validate};
 
 /// Why the client gave up on a session.
@@ -155,6 +155,7 @@ fn request_of(message: &ServiceMessage) -> Option<RequestId> {
         | ServiceMessage::PromptClosed { request, .. }
         | ServiceMessage::Statement { request, .. }
         | ServiceMessage::Transactions { request, .. }
+        | ServiceMessage::DepotMovements { request, .. }
         | ServiceMessage::State { request, .. }
         | ServiceMessage::LoginReport { request, .. }
         | ServiceMessage::Checkpoint { request, .. }
@@ -213,37 +214,62 @@ impl Documents {
     }
 }
 
-/// Transactions received ahead of the running request's response (see
-/// [`ServiceMessage::Transactions`]).
-#[derive(Debug, Default)]
-struct Transactions {
-    received: Vec<(u32, Vec<RemoteTransaction>)>,
+/// Lists received ahead of the running request's response, by the index
+/// of the result they belong to, with a bound on their total.
+#[derive(Debug)]
+struct Batches<T> {
+    received: Vec<(u32, Vec<T>)>,
     count: usize,
 }
 
-impl Transactions {
-    /// Keeps `batch`, unless that would exceed what one response may carry.
-    fn add(&mut self, account: u32, batch: Vec<RemoteTransaction>) -> Result<(), ClientError> {
+impl<T> Default for Batches<T> {
+    fn default() -> Self {
+        Self { received: Vec::new(), count: 0 }
+    }
+}
+
+impl<T> Batches<T> {
+    /// Keeps `batch`, unless that would make more than `max_total`.
+    fn add(&mut self, account: u32, batch: Vec<T>, max_total: usize, problem: &'static str) -> Result<(), ClientError> {
         let count = self.count.saturating_add(batch.len());
-        if count > validate::MAX_TRANSACTIONS_TOTAL {
-            return Err(ClientError::Protocol("too many transactions"));
+        if count > max_total {
+            return Err(ClientError::Protocol(problem));
         }
         self.count = count;
         self.received.push((account, batch));
         Ok(())
     }
+}
 
-    /// Puts the transactions back into the response they belong to. An
-    /// error response drops them: the service sends one in place of a
-    /// response it couldn't send.
+/// Transactions and depot movements received ahead of the running
+/// request's response (see [`ServiceMessage::Transactions`],
+/// [`ServiceMessage::DepotMovements`]).
+#[derive(Debug, Default)]
+struct Ahead {
+    transactions: Batches<RemoteTransaction>,
+    movements: Batches<RemoteSecurityMovement>,
+}
+
+impl Ahead {
+    fn add_transactions(&mut self, account: u32, batch: Vec<RemoteTransaction>) -> Result<(), ClientError> {
+        self.transactions.add(account, batch, validate::MAX_TRANSACTIONS_TOTAL, "too many transactions")
+    }
+
+    fn add_movements(&mut self, account: u32, batch: Vec<RemoteSecurityMovement>) -> Result<(), ClientError> {
+        self.movements.add(account, batch, validate::MAX_DEPOT_MOVEMENTS, "too many depot movements")
+    }
+
+    /// Puts the lists back into the response they belong to. An error
+    /// response drops them: the service sends one in place of a response
+    /// it couldn't send.
     fn merge_into(self, outcome: &mut Result<Response, BankError>) -> Result<(), ClientError> {
-        if self.received.is_empty() {
+        if self.transactions.received.is_empty() && self.movements.received.is_empty() {
             return Ok(());
         }
         let Ok(response) = outcome else {
             return Ok(());
         };
-        for (account, batch) in self.received {
+        for (account, batch) in self.transactions.received {
             let list = match &mut *response {
                 Response::AccountData(results) => results
                     .get_mut(account as usize)
@@ -257,6 +283,19 @@ impl Transactions {
             match list {
                 Some(list) => list.extend(batch),
                 None => return Err(ClientError::Protocol("transactions for no account")),
+            }
+        }
+        for (account, batch) in self.movements.received {
+            let Response::AccountData(results) = &mut *response else {
+                return Err(ClientError::Protocol("depot movements without an account data response"));
+            };
+            let list = results
+                .get_mut(account as usize)
+                .and_then(|result| result.outcome.as_mut().ok())
+                .and_then(|data| data.depot_movements.as_mut());
+            match list {
+                Some(movements) => movements.entries.extend(batch),
+                None => return Err(ClientError::Protocol("depot movements for no account")),
             }
         }
         response.validate().map_err(|_| ClientError::Protocol("invalid response with its transactions"))
@@ -282,7 +321,7 @@ pub struct ClientSession {
     /// the only one a PIN prompt or verdict may name.
     login: Option<String>,
     documents: Documents,
-    transactions: Transactions,
+    ahead: Ahead,
     /// Which login's states the running request may return.
     state_guard: StateGuard,
     /// The running request's latest backend state not yet handed to the
@@ -315,7 +354,7 @@ impl ClientSession {
             payee_warning_approved: false,
             login: None,
             documents: Documents::default(),
-            transactions: Transactions::default(),
+            ahead: Ahead::default(),
             state_guard: StateGuard::for_request(&Request::Capabilities),
             state: None,
             report: None,
@@ -359,7 +398,7 @@ impl ClientSession {
         self.close_prompt();
         self.login = None;
         self.documents = Documents::default();
-        self.transactions = Transactions::default();
+        self.ahead = Ahead::default();
         self.state_guard = StateGuard::for_request(&Request::Capabilities);
         self.state = None;
         self.report = None;
@@ -444,7 +483,10 @@ impl ClientSession {
                 self.documents.add(account, statement).map(|()| ClientEvent::Received)
             }
             ServiceMessage::Transactions { account, transactions, .. } => {
-                self.transactions.add(account, transactions).map(|()| ClientEvent::Received)
+                self.ahead.add_transactions(account, transactions).map(|()| ClientEvent::Received)
+            }
+            ServiceMessage::DepotMovements { account, movements, .. } => {
+                self.ahead.add_movements(account, movements).map(|()| ClientEvent::Received)
             }
             ServiceMessage::State { state, .. } => self.state(state),
             ServiceMessage::LoginReport { report, .. } => self.login_report(running, report),
@@ -537,7 +579,7 @@ impl ClientSession {
         if !self.documents.received.is_empty() {
             return Err(ClientError::Protocol("statement documents no checkpoint stored"));
         }
-        std::mem::take(&mut self.transactions).merge_into(&mut outcome)?;
+        std::mem::take(&mut self.ahead).merge_into(&mut outcome)?;
         if let Ok(response) = &mut outcome {
             self.record_payee_decision(response);
         }
@@ -1357,7 +1399,13 @@ mod tests {
     /// transaction list, account 1 failed, account 2 without a list.
     fn fetching_account_data() -> (ClientSession, RequestId, Result<Response, BankError>) {
         let account = crate::types::AccountRef::default();
-        let fetch = crate::types::AccountFetch { account: account.clone(), balances: true, transactions: None };
+        let fetch = crate::types::AccountFetch {
+            account: account.clone(),
+            balances: true,
+            transactions: None,
+            holdings: false,
+            depot_movements: None,
+        };
         let request = Request::FetchAccountData {
             connection: connection(),
             fetch: crate::types::FetchRequest { accounts: vec![fetch] },
@@ -1370,6 +1418,8 @@ mod tests {
             read_range: None,
             incomplete: false,
             skipped_entries: 0,
+            holdings: None,
+            depot_movements: None,
         };
         let result = |outcome| crate::types::AccountFetchResult { account: account.clone(), outcome };
         let response = Response::AccountData(vec![
@@ -1438,10 +1488,84 @@ mod tests {
 
     #[test]
     fn transactions_are_bounded_in_total() {
-        let mut transactions = Transactions { received: Vec::new(), count: validate::MAX_TRANSACTIONS_TOTAL - 1 };
-        assert!(transactions.add(0, vec![remote_transaction("1"); 2]).is_err());
-        assert!(transactions.add(0, vec![remote_transaction("1")]).is_ok());
-        assert!(transactions.add(0, vec![remote_transaction("2")]).is_err());
+        let mut ahead = Ahead::default();
+        ahead.transactions.count = validate::MAX_TRANSACTIONS_TOTAL - 1;
+        assert!(ahead.add_transactions(0, vec![remote_transaction("1"); 2]).is_err());
+        assert!(ahead.add_transactions(0, vec![remote_transaction("1")]).is_ok());
+        assert!(ahead.add_transactions(0, vec![remote_transaction("2")]).is_err());
+    }
+
+    fn movement(narrative: &str) -> RemoteSecurityMovement {
+        RemoteSecurityMovement {
+            security: crate::types::RemoteSecurity {
+                isin: None,
+                wkn: Some(kontofux_model::Wkn::new("A0B1C2").unwrap()),
+                name: "Example Fund".into(),
+                type_code: None,
+            },
+            direction: crate::types::MovementDirection::Receipt,
+            indicator: crate::types::MovementIndicator::Settlement,
+            quantity: kontofux_model::Quantity {
+                kind: kontofux_model::QuantityKind::Units,
+                value: kontofux_model::Decimal::new(15, 1).unwrap(),
+            },
+            settlement: None,
+            price: None,
+            trade_date: Some(kontofux_model::Date::new(2026, 5, 4).unwrap()),
+            settlement_date: None,
+            reversal: false,
+            narrative: narrative.into(),
+        }
+    }
+
+    /// A running fetch whose account 0 brought (empty) depot movements,
+    /// account 2 none.
+    fn fetching_depot_movements() -> (ClientSession, RequestId, Result<Response, BankError>) {
+        let (session, id, response) = fetching_account_data();
+        let Ok(Response::AccountData(mut results)) = response else { unreachable!() };
+        let read_range = crate::types::DateRange { from: kontofux_model::Date::new(2026, 5, 1).unwrap(), to: None };
+        if let Ok(data) = &mut results[0].outcome {
+            data.depot_movements =
+                Some(crate::types::RemoteDepotMovements { read_range, entries: vec![], incomplete: false, skipped: 0 });
+        }
+        (session, id, Ok(Response::AccountData(results)))
+    }
+
+    #[test]
+    fn depot_movements_are_put_back_into_their_account_in_order() {
+        let (mut session, id, response) = fetching_depot_movements();
+        for batch in [vec![movement("1"), movement("2")], vec![movement("3")]] {
+            let message = ServiceMessage::DepotMovements { request: id, account: 0, movements: batch };
+            assert_eq!(session.receive(message), Ok(ClientEvent::Received));
+        }
+        let Ok(ClientEvent::Finished { outcome: Ok(Response::AccountData(results)), .. }) =
+            session.receive(ServiceMessage::Response { request: id, outcome: response })
+        else {
+            panic!("not finished")
+        };
+        let movements = results[0].outcome.as_ref().unwrap().depot_movements.as_ref().unwrap();
+        let narratives: Vec<_> = movements.entries.iter().map(|m| m.narrative.as_str()).collect();
+        assert_eq!(narratives, ["1", "2", "3"]);
+    }
+
+    #[test]
+    fn depot_movements_must_belong_to_an_account_with_a_list() {
+        for account in [1, 2, 3] {
+            let (mut session, id, response) = fetching_depot_movements();
+            let batch = vec![movement("1")];
+            session.receive(ServiceMessage::DepotMovements { request: id, account, movements: batch }).unwrap();
+            let finished = session.receive(ServiceMessage::Response { request: id, outcome: response });
+            assert_eq!(finished, Err(ClientError::Protocol("depot movements for no account")), "{account}");
+        }
+    }
+
+    #[test]
+    fn depot_movements_are_bounded_in_total() {
+        let mut ahead = Ahead::default();
+        ahead.movements.count = validate::MAX_DEPOT_MOVEMENTS - 1;
+        assert!(ahead.add_movements(0, vec![movement("1"); 2]).is_err());
+        assert!(ahead.add_movements(0, vec![movement("1")]).is_ok());
+        assert!(ahead.add_movements(0, vec![movement("2")]).is_err());
     }
 
     #[test]

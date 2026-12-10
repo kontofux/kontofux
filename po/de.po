@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-10 10:31+0100\n"
+"POT-Creation-Date: 2026-12-10 11:20+0100\n"
 "PO-Revision-Date: 2026-12-07 12:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -101,7 +101,7 @@ msgstr "IBAN"
 
 #: crates/kontofux-gnome/resources/account-dialog.ui:129
 #: crates/kontofux-gnome/src/bank_connections.rs:267
-#: crates/kontofux-gnome/src/bank_setup.rs:1448
+#: crates/kontofux-gnome/src/bank_setup.rs:1450
 #: crates/kontofux-gnome/src/order_review.rs:249
 msgid "BIC"
 msgstr "BIC"
@@ -113,8 +113,8 @@ msgstr "Kontonummer"
 #: crates/kontofux-gnome/resources/account-dialog.ui:141
 #: crates/kontofux-gnome/src/bank_connections.rs:265
 #: crates/kontofux-gnome/src/bank_setup.rs:1253
-#: crates/kontofux-gnome/src/bank_setup.rs:1446
-#: crates/kontofux-gnome/src/bank_setup.rs:1460
+#: crates/kontofux-gnome/src/bank_setup.rs:1448
+#: crates/kontofux-gnome/src/bank_setup.rs:1462
 msgid "Bank Code"
 msgstr "Bankleitzahl"
 
@@ -617,7 +617,7 @@ msgid "Create Database"
 msgstr "Datenbank erstellen"
 
 #: crates/kontofux-gnome/resources/window.ui:311
-#: crates/kontofux-gnome/src/bank_connections.rs:619
+#: crates/kontofux-gnome/src/bank_connections.rs:624
 #: crates/kontofux-gnome/src/bank_setup.rs:590
 #: crates/kontofux-gnome/src/bank_setup.rs:1241
 #: crates/kontofux-gnome/src/bank_setup.rs:1268
@@ -975,13 +975,13 @@ msgstr "Zugang"
 
 #: crates/kontofux-gnome/src/bank_connections.rs:269
 #: crates/kontofux-gnome/src/bank_setup.rs:1254
-#: crates/kontofux-gnome/src/bank_setup.rs:1498
+#: crates/kontofux-gnome/src/bank_setup.rs:1500
 msgid "FinTS Server Address"
 msgstr "FinTS-Serveradresse"
 
 #: crates/kontofux-gnome/src/bank_connections.rs:270
 #: crates/kontofux-gnome/src/bank_setup.rs:1255
-#: crates/kontofux-gnome/src/bank_setup.rs:1489
+#: crates/kontofux-gnome/src/bank_setup.rs:1491
 msgid "Login Name"
 msgstr "Anmeldename"
 
@@ -1080,11 +1080,11 @@ msgstr ""
 "und viele bewahren sie nur begrenzte Zeit auf."
 
 #: crates/kontofux-gnome/src/bank_connections.rs:432
-#: crates/kontofux-gnome/src/bank_connections.rs:633
+#: crates/kontofux-gnome/src/bank_connections.rs:638
 #: crates/kontofux-gnome/src/bank_progress.rs:188
 #: crates/kontofux-gnome/src/bank_prompts.rs:324
 #: crates/kontofux-gnome/src/bank_prompts.rs:732
-#: crates/kontofux-gnome/src/bank_setup.rs:1424
+#: crates/kontofux-gnome/src/bank_setup.rs:1426
 #: crates/kontofux-gnome/src/budget_dialog.rs:138
 #: crates/kontofux-gnome/src/categories_dialog.rs:534
 #: crates/kontofux-gnome/src/categories_dialog.rs:571
@@ -1128,12 +1128,12 @@ msgid "Could Not Change the TAN Method"
 msgstr "TAN-Verfahren konnte nicht geändert werden"
 
 #: crates/kontofux-gnome/src/bank_connections.rs:509
-#: crates/kontofux-gnome/src/bank_setup.rs:1366
+#: crates/kontofux-gnome/src/bank_setup.rs:1368
 msgid "Could Not List the TAN Media"
 msgstr "TAN-Medien konnten nicht abgerufen werden"
 
 #: crates/kontofux-gnome/src/bank_connections.rs:577
-#: crates/kontofux-gnome/src/bank_setup.rs:1367
+#: crates/kontofux-gnome/src/bank_setup.rs:1369
 msgid "Could Not Fetch the Accounts"
 msgstr "Konten konnten nicht abgerufen werden"
 
@@ -1142,20 +1142,20 @@ msgstr "Konten konnten nicht abgerufen werden"
 msgid "_Apply"
 msgstr "_Übernehmen"
 
-#: crates/kontofux-gnome/src/bank_connections.rs:614
+#: crates/kontofux-gnome/src/bank_connections.rs:619
 msgid "Could Not Link the Accounts"
 msgstr "Konten konnten nicht verknüpft werden"
 
-#: crates/kontofux-gnome/src/bank_connections.rs:632
+#: crates/kontofux-gnome/src/bank_connections.rs:637
 msgid "Remove Bank Connection?"
 msgstr "Bankverbindung entfernen?"
 
-#: crates/kontofux-gnome/src/bank_connections.rs:634
+#: crates/kontofux-gnome/src/bank_connections.rs:639
 #: crates/kontofux-gnome/src/payment_orders_view.rs:475
 msgid "_Remove"
 msgstr "_Entfernen"
 
-#: crates/kontofux-gnome/src/bank_connections.rs:661
+#: crates/kontofux-gnome/src/bank_connections.rs:666
 msgid ""
 "The linked accounts stay in Kontofux with all their transactions, but are no "
 "longer updated from the bank."
@@ -1163,7 +1163,7 @@ msgstr ""
 "Die verknüpften Konten bleiben mit allen Umsätzen in Kontofux, werden aber "
 "nicht mehr von der Bank aktualisiert."
 
-#: crates/kontofux-gnome/src/bank_connections.rs:668
+#: crates/kontofux-gnome/src/bank_connections.rs:673
 msgid ""
 "Kontofux still keeps track of {n} order of this connection whose outcome "
 "isn't settled. Removing the connection forgets it: check it in Payment "
@@ -2015,7 +2015,7 @@ msgstr ""
 
 #: crates/kontofux-gnome/src/bank_service.rs:842
 #: crates/kontofux-gnome/src/bank_service.rs:857
-#: crates/kontofux-gnome/src/bank_sync.rs:250
+#: crates/kontofux-gnome/src/bank_sync.rs:287
 #: crates/kontofux-gnome/src/payment_dialog.rs:160
 #: crates/kontofux-gnome/src/payment_orders_view.rs:172
 #: crates/kontofux-gnome/src/payment_orders_view.rs:205
@@ -2281,48 +2281,48 @@ msgstr "Verbindung _hinzufügen"
 msgid "Summary"
 msgstr "Zusammenfassung"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1345
+#: crates/kontofux-gnome/src/bank_setup.rs:1347
 msgid "Could Not Add the Connection"
 msgstr "Verbindung konnte nicht hinzugefügt werden"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1364
+#: crates/kontofux-gnome/src/bank_setup.rs:1366
 msgid "Could Not Connect"
 msgstr "Verbindung fehlgeschlagen"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1365
+#: crates/kontofux-gnome/src/bank_setup.rs:1367
 msgid "Could Not Set the TAN Method"
 msgstr "TAN-Verfahren konnte nicht festgelegt werden"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1374
+#: crates/kontofux-gnome/src/bank_setup.rs:1376
 msgid "The accounts could not be linked. Nothing was changed."
 msgstr "Die Konten konnten nicht verknüpft werden. Es wurde nichts geändert."
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1380
+#: crates/kontofux-gnome/src/bank_setup.rs:1382
 msgid "Remembered in the encrypted database"
 msgstr "In der verschlüsselten Datenbank gespeichert"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1382
+#: crates/kontofux-gnome/src/bank_setup.rs:1384
 msgid "Asked for every time"
 msgstr "Wird jedes Mal abgefragt"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1416
+#: crates/kontofux-gnome/src/bank_setup.rs:1418
 msgid "Connecting to Your Bank…"
 msgstr "Verbindung mit Ihrer Bank …"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1417
+#: crates/kontofux-gnome/src/bank_setup.rs:1419
 msgid "Your bank may ask for your PIN and a TAN."
 msgstr "Ihre Bank fragt eventuell nach Ihrer PIN und einer TAN."
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1431
+#: crates/kontofux-gnome/src/bank_setup.rs:1433
 msgid "Connecting"
 msgstr "Verbinden"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1441
+#: crates/kontofux-gnome/src/bank_setup.rs:1443
 #: crates/kontofux-gnome/src/payment_form.rs:366
 msgid "Bank"
 msgstr "Bank"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1452
+#: crates/kontofux-gnome/src/bank_setup.rs:1454
 msgid ""
 "The bank directory names no FinTS server for this bank. If your bank offers "
 "FinTS, enter its server address from its website below."
@@ -2330,7 +2330,7 @@ msgstr ""
 "Das Bankenverzeichnis nennt für diese Bank keinen FinTS-Server. Wenn Ihre "
 "Bank FinTS anbietet, geben Sie unten die Serveradresse von ihrer Website ein."
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1458
+#: crates/kontofux-gnome/src/bank_setup.rs:1460
 msgid ""
 "This bank code is not in the bank directory. Check it, or enter the bank’s "
 "FinTS server address from its website below."
@@ -2338,11 +2338,11 @@ msgstr ""
 "Diese Bankleitzahl ist nicht im Bankenverzeichnis. Überprüfen Sie sie oder "
 "geben Sie unten die FinTS-Serveradresse von der Website der Bank ein."
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1477
+#: crates/kontofux-gnome/src/bank_setup.rs:1479
 msgid "Online Banking Login"
 msgstr "Onlinebanking-Zugang"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1479
+#: crates/kontofux-gnome/src/bank_setup.rs:1481
 msgid ""
 "Use the login name (Anmeldename or Benutzerkennung) of your online banking. "
 "Your PIN is asked for when Kontofux connects and is only stored if you "
@@ -2353,19 +2353,19 @@ msgstr ""
 "wenn Sie „PIN merken“ wählen."
 
 #. Translators: default connection name; {} is a bank code.
-#: crates/kontofux-gnome/src/bank_setup.rs:1483
+#: crates/kontofux-gnome/src/bank_setup.rs:1485
 msgid "Bank {}"
 msgstr "Bank {}"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1486
+#: crates/kontofux-gnome/src/bank_setup.rs:1488
 msgid "Connection Name"
 msgstr "Name der Verbindung"
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1487
+#: crates/kontofux-gnome/src/bank_setup.rs:1489
 msgid "Enter a name for the connection."
 msgstr "Geben Sie einen Namen für die Verbindung ein."
 
-#: crates/kontofux-gnome/src/bank_setup.rs:1491
+#: crates/kontofux-gnome/src/bank_setup.rs:1493
 msgid "Customer ID (Optional)"
 msgstr "Kunden-ID (optional)"
 
@@ -2391,33 +2391,56 @@ msgstr "Zuletzt synchronisiert: {}"
 msgid "Not synchronized yet"
 msgstr "Noch nicht synchronisiert"
 
-#: crates/kontofux-gnome/src/bank_sync.rs:228
+#: crates/kontofux-gnome/src/bank_sync.rs:188
+msgid ""
+"The bank reports this account as a securities account, so it is one now. Its "
+"type can be changed with Edit Account."
+msgstr ""
+"Die Bank führt dieses Konto als Depot, daher ist es jetzt eines. Den Typ "
+"können Sie unter „Konto bearbeiten“ ändern."
+
+#: crates/kontofux-gnome/src/bank_sync.rs:247
 msgid "{} new transaction"
 msgid_plural "{} new transactions"
 msgstr[0] "{} neue Transaktion"
 msgstr[1] "{} neue Transaktionen"
 
-#: crates/kontofux-gnome/src/bank_sync.rs:230
+#: crates/kontofux-gnome/src/bank_sync.rs:251
+msgid "{} new securities transaction"
+msgid_plural "{} new securities transactions"
+msgstr[0] "{} neue Wertpapiertransaktion"
+msgstr[1] "{} neue Wertpapiertransaktionen"
+
+#. Translators: e.g. "12 new transactions, 3 new securities transactions".
+#: crates/kontofux-gnome/src/bank_sync.rs:257
+msgid "{transactions}, {securities}"
+msgstr "{transactions}, {securities}"
+
+#: crates/kontofux-gnome/src/bank_sync.rs:261
 msgid "{} account updated"
 msgid_plural "{} accounts updated"
 msgstr[0] "{} Konto aktualisiert"
 msgstr[1] "{} Konten aktualisiert"
 
 #. Translators: e.g. "12 new transactions, 2 accounts updated".
-#: crates/kontofux-gnome/src/bank_sync.rs:233
+#: crates/kontofux-gnome/src/bank_sync.rs:264
 msgid "{transactions}, {accounts}"
 msgstr "{transactions}, {accounts}"
 
 #. Translators: {} is a summary like "3 new transactions, 1 account updated".
-#: crates/kontofux-gnome/src/bank_sync.rs:240
+#: crates/kontofux-gnome/src/bank_sync.rs:271
 msgid "Synchronization cancelled: {}"
 msgstr "Synchronisierung abgebrochen: {}"
 
-#: crates/kontofux-gnome/src/bank_sync.rs:247
+#: crates/kontofux-gnome/src/bank_sync.rs:279
+msgid "Synchronization Complete"
+msgstr "Synchronisierung abgeschlossen"
+
+#: crates/kontofux-gnome/src/bank_sync.rs:281
 msgid "Synchronization Incomplete"
 msgstr "Synchronisierung unvollständig"
 
-#: crates/kontofux-gnome/src/bank_sync.rs:265
+#: crates/kontofux-gnome/src/bank_sync.rs:302
 msgid "{} entry from the bank could not be read and was left out."
 msgid_plural "{} entries from the bank could not be read and were left out."
 msgstr[0] ""
@@ -2425,7 +2448,7 @@ msgstr[0] ""
 msgstr[1] ""
 "{} Einträge der Bank konnten nicht gelesen werden und wurden ausgelassen."
 
-#: crates/kontofux-gnome/src/bank_sync.rs:274
+#: crates/kontofux-gnome/src/bank_sync.rs:311
 msgid ""
 "The bank did not send all transactions. The booked ones it sent were added; "
 "pending ones were left as they were, and the next synchronization tries "
@@ -2435,19 +2458,27 @@ msgstr ""
 "gesendet hat, wurden hinzugefügt; vorgemerkte blieben unverändert, und die "
 "nächste Synchronisierung versucht es erneut."
 
-#: crates/kontofux-gnome/src/bank_sync.rs:280
+#: crates/kontofux-gnome/src/bank_sync.rs:317
 msgid "The bank keeps transactions only since {}; older ones can't be fetched."
 msgstr ""
 "Die Bank hält Transaktionen erst ab {} bereit; ältere können nicht abgerufen "
 "werden."
 
-#: crates/kontofux-gnome/src/bank_sync.rs:295
+#: crates/kontofux-gnome/src/bank_sync.rs:323
+msgid ""
+"The bank did not send all of the securities account's data. What it sent was "
+"added, and the next synchronization tries again."
+msgstr ""
+"Die Bank hat nicht alle Daten des Depots gesendet. Was sie gesendet hat, "
+"wurde übernommen, und die nächste Synchronisierung versucht es erneut."
+
+#: crates/kontofux-gnome/src/bank_sync.rs:337
 msgid "The account was removed or unlinked while it was being synchronized."
 msgstr ""
 "Das Konto wurde während der Synchronisierung entfernt oder seine Verknüpfung "
 "aufgehoben."
 
-#: crates/kontofux-gnome/src/bank_sync.rs:297
+#: crates/kontofux-gnome/src/bank_sync.rs:339
 msgid "The bank's data could not be used."
 msgstr "Die Daten der Bank konnten nicht verwendet werden."
 

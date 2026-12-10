@@ -21,7 +21,7 @@ use kontofux_banking::types::{ConnectionRef, LoginInfo, LoginStatus, RemoteAccou
 use kontofux_banking::{BankError, BankErrorKind, Operation, SetupRequest, SetupResponse};
 use kontofux_fints_banking::blocking::{Bank, Store, Transport};
 use kontofux_fints_banking::{Account, Remedy, TanMediumName, TanMethodId};
-use kontofux_model::{fints, ConnectionKind, Currency, FinTsTanMethod};
+use kontofux_model::{fints, AccountType, ConnectionKind, Currency, FinTsTanMethod};
 
 use crate::access::{self, Connector};
 use crate::challenge::Failure;
@@ -138,13 +138,22 @@ fn tan_media<C: Connector>(login: &mut LoginOperation<'_, C>) -> Result<Vec<TanM
         .collect())
 }
 
-/// The login's accounts, as the bank lists them now.
+/// The login's accounts, as the bank lists them now: a depot (an account
+/// the bank lists among the depots) as one.
 fn refresh_accounts<C: Connector>(login: &mut LoginOperation<'_, C>) -> Result<Vec<RemoteAccount>, BankError> {
     login.log_in()?;
-    Ok(login.accounts()?.iter().map(remote_account).collect())
+    let depots = login.bank.depots();
+    Ok(login
+        .accounts()?
+        .iter()
+        .map(|account| {
+            let is_depot = depots.iter().any(|depot| identity::same_account(depot, account));
+            remote_account(account, is_depot)
+        })
+        .collect())
 }
 
-fn remote_account(account: &Account) -> RemoteAccount {
+fn remote_account(account: &Account, is_depot: bool) -> RemoteAccount {
     let present = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
     RemoteAccount {
         reference: identity::account_ref(account),
@@ -152,7 +161,7 @@ fn remote_account(account: &Account) -> RemoteAccount {
         owner: present(account.holder()),
         bic: account.reference().bic().map(|bic| bic.as_str().to_owned()),
         currency: account.currency().and_then(|currency| Currency::new(currency.as_str()).ok()),
-        account_type: None,
+        account_type: is_depot.then_some(AccountType::Depot),
     }
 }
 

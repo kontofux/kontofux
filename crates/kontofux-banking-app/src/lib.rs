@@ -12,7 +12,9 @@
 //! interface, client session); this crate adds what only the app does with
 //! the user's [`kontofux_core::Database`]:
 //!
-//! - balance and transaction sync ([`sync`]),
+//! - balance and transaction sync, and a depot's holdings and movements
+//!   ([`sync`]), with the reference account a depot gets by default
+//!   ([`reference`]),
 //! - payments and their orders ([`payments`]), reconciled with the
 //!   orders the backend keeps track of ([`orders`]),
 //! - electronic statements ([`statements`]),
@@ -31,6 +33,7 @@ pub mod import;
 pub mod login_states;
 pub mod orders;
 pub mod payments;
+pub mod reference;
 pub mod remembered_pin;
 pub mod services;
 pub mod statements;

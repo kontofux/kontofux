@@ -238,7 +238,11 @@ website. Then enter your online banking login name (and customer ID if
 your bank uses one) and connect: your bank
 asks for your PIN and usually a TAN. Then choose your TAN method (and, where
 your bank asks for one, your TAN device) and decide for each account whether
-to add it, link it to an existing account, or leave it out. Connections are
+to add it, link it to an existing account, or leave it out. A securities
+account (depot) your bank lists is added as a securities account; if the
+connection has exactly one checking account, it becomes the securities
+account's reference account (the account purchases are paid from), which
+you can change in the account's settings at any time. Connections are
 managed (TAN method, account list, removal) under **Bank Connections**.
 Removing a connection keeps your accounts and transactions.
 
@@ -283,6 +287,17 @@ balance, which is the one your bank reported. Kontofux remembers up to 1000
 deleted transactions per account (the oldest are forgotten beyond that); the
 account's menu → **Allow Deleted Transactions Again…** forgets them, so that
 the next synchronization or import may bring them back.
+
+A securities account linked to your bank gets the securities it holds and
+their value, and the purchases, sales and transfers of the last 90 days
+(later on, since the last synchronization); older ones come when you ask
+for older history (most banks want a TAN for that). If your bank asks for a
+TAN every time it sends the holdings, **Synchronize** leaves that account
+out, so that a TAN isn't needed for every synchronization: synchronize it
+from its context menu or with its connection. An account linked earlier
+that has no transactions and that your bank reports as a securities
+account becomes one with its next synchronization, and Kontofux tells you
+so; an account with transactions is never changed.
 
 ## TAN procedures
 

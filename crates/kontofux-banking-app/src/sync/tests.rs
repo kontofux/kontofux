@@ -25,7 +25,13 @@ fn options() -> SyncOptions {
 }
 
 fn everything() -> SupportedOperations {
-    SupportedOperations { balances: true, transactions: true, ..SupportedOperations::default() }
+    SupportedOperations {
+        balances: true,
+        transactions: true,
+        holdings: true,
+        depot_movements: true,
+        ..SupportedOperations::default()
+    }
 }
 
 fn eur(minor: i64) -> Money {
@@ -273,6 +279,8 @@ fn data(transactions: Vec<RemoteTransaction>) -> AccountData {
         read_range: None,
         incomplete: false,
         skipped_entries: 0,
+        holdings: None,
+        depot_movements: None,
     }
 }
 
@@ -439,4 +447,292 @@ fn applying_keeps_going_past_failed_accounts() {
     assert_eq!(f.db.account(f.giro).unwrap().balance, eur(12_345));
     assert_eq!(f.db.account_link(f.savings).unwrap().last_sync, None, "a failed account isn't marked synced");
     assert_eq!(f.db.account_link(f.giro).unwrap().synced_through, Some(TODAY));
+}
+
+// -- Depots --------------------------------------------------------------------
+
+use kontofux_banking::types::{
+    MovementDirection, MovementIndicator, RemoteDepotMovements, RemoteHoldings, RemotePosition, RemoteSecurity,
+    RemoteSecurityMovement,
+};
+use kontofux_core::depot::merge::HoldingsUpdate;
+use kontofux_core::{Decimal, Isin, PriceUnit, Quantity, QuantityKind, SecurityPrice};
+
+/// [`fixture`] with a securities account "Depot" (ref 13) linked to the
+/// first connection; its id.
+fn with_depot() -> (Fixture, u64) {
+    let mut f = fixture();
+    let depot = f.db.add_account("Investments", "Depot".into(), AccountType::Depot, eur(0));
+    let remote =
+        BankAccount { backend_ref: Some("13".into()), currency: Some(Currency::EUR), ..BankAccount::default() };
+    f.db.link_bank_accounts(f.first, &[(remote, LinkDecision::Link(depot))]).unwrap();
+    (f, depot)
+}
+
+fn set_services(db: &mut Database, connection: u64, backend_ref: &str, services: AccountServices) {
+    let account = BankAccount { backend_ref: Some(backend_ref.into()), ..BankAccount::default() };
+    assert!(db.set_link_services(connection, &account, services));
+}
+
+fn depot_services(holdings: Availability, depot_movements: Availability, tan: bool) -> AccountServices {
+    AccountServices {
+        holdings,
+        depot_movements,
+        holdings_tan_required: tan,
+        ..services(Availability::NotOffered, Availability::NotOffered)
+    }
+}
+
+fn planned_fetch(db: &Database, scope: SyncScope, account_id: u64) -> Option<AccountFetch> {
+    plan(db, scope, options(), everything())
+        .into_iter()
+        .flat_map(|plan| plan.accounts)
+        .find(|planned| planned.account_id == account_id)
+        .map(|planned| planned.fetch)
+}
+
+#[test]
+fn a_depot_is_synced_for_holdings_and_movements_only() {
+    let (f, depot) = with_depot();
+
+    let fetch = planned_fetch(&f.db, SyncScope::All, depot).expect("planned");
+
+    assert!(!fetch.balances && fetch.transactions.is_none(), "a depot has no cash");
+    assert!(fetch.holdings);
+    assert_eq!(fetch.depot_movements, Some(DateRange { from: day(2, 20), to: Some(TODAY) }), "the first 90 days");
+    use kontofux_banking::Validate;
+    assert!(fetch.validate().is_ok());
+}
+
+#[test]
+fn a_depots_movements_continue_from_its_last_complete_read() {
+    let mut link = link(Some(day(5, 1)));
+    assert_eq!(depot_movement_range(&link, options()), DateRange { from: day(2, 20), to: Some(TODAY) });
+    link.depot_synced_through = Some(day(5, 15));
+    assert_eq!(depot_movement_range(&link, options()).from, day(5, 5), "the transactions' progress doesn't count");
+    let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };
+    assert_eq!(depot_movement_range(&link, older).from, day(1, 1), "older movements on request");
+}
+
+#[test]
+fn only_the_depot_data_the_bank_offers_and_the_backend_supports_is_requested() {
+    let (mut f, depot) = with_depot();
+    set_services(&mut f.db, f.first, "13", depot_services(Availability::Offered, Availability::NotOffered, false));
+    let fetch = planned_fetch(&f.db, SyncScope::All, depot).unwrap();
+    assert!(fetch.holdings && fetch.depot_movements.is_none());
+
+    set_services(&mut f.db, f.first, "13", depot_services(Availability::NotOffered, Availability::BankDecides, false));
+    let fetch = planned_fetch(&f.db, SyncScope::All, depot).unwrap();
+    assert!(!fetch.holdings && fetch.depot_movements.is_some(), "where the bank decides, Kontofux tries");
+
+    set_services(&mut f.db, f.first, "13", depot_services(Availability::NotOffered, Availability::NotOffered, false));
+    assert_eq!(planned_fetch(&f.db, SyncScope::All, depot), None, "a depot the bank offers nothing for");
+
+    let cash_only = SupportedOperations { balances: true, transactions: true, ..SupportedOperations::default() };
+    let (f, depot) = with_depot();
+    let plans = plan(&f.db, SyncScope::All, options(), cash_only);
+    assert!(plans.iter().flat_map(|plan| &plan.accounts).all(|planned| planned.account_id != depot));
+}
+
+#[test]
+fn a_depot_whose_holdings_need_a_tan_is_synced_only_on_purpose() {
+    let (mut f, depot) = with_depot();
+    set_services(&mut f.db, f.first, "13", depot_services(Availability::Offered, Availability::Offered, true));
+
+    assert_eq!(planned_fetch(&f.db, SyncScope::All, depot), None, "no TAN on every sync");
+    assert!(planned_fetch(&f.db, SyncScope::Connection(f.first), depot).is_some_and(|fetch| fetch.holdings));
+    assert!(planned_fetch(&f.db, SyncScope::Account(depot), depot).is_some_and(|fetch| fetch.holdings));
+    assert!(planned_fetch(&f.db, SyncScope::All, f.giro).is_some(), "the other accounts are synced");
+}
+
+#[test]
+fn a_linked_account_without_transactions_the_bank_offers_holdings_for_is_synced_as_a_depot() {
+    let mut f = fixture();
+    set_services(&mut f.db, f.first, "12", depot_services(Availability::Offered, Availability::Offered, false));
+
+    let fetch = planned_fetch(&f.db, SyncScope::All, f.savings).unwrap();
+    assert!(fetch.holdings && fetch.depot_movements.is_some() && !fetch.balances);
+
+    // Not where the bank only leaves it open, nor with transactions: such
+    // an account stays a cash account.
+    let open = AccountServices {
+        holdings: Availability::BankDecides,
+        ..services(Availability::Offered, Availability::Offered)
+    };
+    set_services(&mut f.db, f.first, "12", open);
+    let fetch = planned_fetch(&f.db, SyncScope::All, f.savings).unwrap();
+    assert!(fetch.balances && !fetch.holdings && fetch.depot_movements.is_none());
+    let offered =
+        AccountServices { holdings: Availability::Offered, ..services(Availability::Offered, Availability::Offered) };
+    set_services(&mut f.db, f.first, "11", offered);
+    let booking = Transaction { account_id: f.giro, ..to_transaction(remote("A", -1, BookingStatus::Booked)) };
+    f.db.transactions.push(booking);
+    let fetch = planned_fetch(&f.db, SyncScope::All, f.giro).unwrap();
+    assert!(fetch.balances && !fetch.holdings, "an account with transactions stays one");
+}
+
+fn security() -> RemoteSecurity {
+    RemoteSecurity {
+        isin: Some(Isin::new("DE0005140008").unwrap()),
+        wkn: None,
+        name: "Beispiel AG".into(),
+        type_code: Some("111".into()),
+    }
+}
+
+fn units(mantissa: i64, scale: u8) -> Quantity {
+    Quantity { kind: QuantityKind::Units, value: Decimal::new(mantissa, scale).unwrap() }
+}
+
+fn price(euros: i64) -> SecurityPrice {
+    SecurityPrice { value: Decimal::new(euros, 0).unwrap(), unit: PriceUnit::PerUnit(Currency::EUR) }
+}
+
+fn remote_holdings(incomplete: bool) -> RemoteHoldings {
+    RemoteHoldings {
+        as_of: Some(day(5, 19)),
+        as_of_minutes: Some(1_050),
+        total_value: Some(eur(150_000)),
+        positions: vec![RemotePosition {
+            security: security(),
+            quantity: units(125, 1),
+            price: Some(price(120)),
+            price_date: Some(day(5, 19)),
+            market_values: vec![eur(150_000)],
+            cost_price: Some(price(100)),
+            purchase_date: Some(day(1, 2)),
+        }],
+        incomplete,
+        skipped: 0,
+    }
+}
+
+fn remote_movements(range: DateRange, incomplete: bool) -> RemoteDepotMovements {
+    RemoteDepotMovements {
+        read_range: range,
+        entries: vec![RemoteSecurityMovement {
+            security: security(),
+            direction: MovementDirection::Receipt,
+            indicator: MovementIndicator::Settlement,
+            quantity: units(125, 1),
+            settlement: Some(eur(-125_000)),
+            price: Some(price(100)),
+            trade_date: Some(day(4, 2)),
+            settlement_date: Some(day(4, 6)),
+            reversal: false,
+            narrative: "Kauf".into(),
+        }],
+        incomplete,
+        skipped: 0,
+    }
+}
+
+fn depot_result(planned: &PlannedAccount, incomplete: bool) -> AccountFetchResult {
+    let range = planned.fetch.depot_movements.expect("movements asked for");
+    AccountFetchResult {
+        account: planned.fetch.account.clone(),
+        outcome: Ok(AccountData {
+            holdings: Some(remote_holdings(incomplete)),
+            depot_movements: Some(remote_movements(range, incomplete)),
+            ..AccountData::default()
+        }),
+    }
+}
+
+fn depot_plan(db: &Database, account_id: u64) -> ConnectionPlan {
+    let mut plans = plan(db, SyncScope::Account(account_id), options(), everything());
+    assert_eq!(plans.len(), 1);
+    plans.remove(0)
+}
+
+#[test]
+fn holdings_and_movements_become_the_depots_snapshot_and_entries() {
+    let (mut f, depot) = with_depot();
+    let plan = depot_plan(&f.db, depot);
+    let outcomes = batches(&plan, vec![depot_result(&plan.accounts[0], false)], Timestamp(9), TODAY).unwrap();
+    let batch = outcomes[0].result.as_ref().unwrap();
+    let holdings = batch.holdings.as_ref().unwrap();
+    assert!(holdings.complete);
+    assert_eq!(holdings.positions[0].security.type_code.as_deref(), Some("111"));
+    let movements = batch.security_movements.as_ref().unwrap();
+    assert_eq!((movements.from, movements.to, movements.complete), (day(2, 20), TODAY, true));
+    assert_eq!(movements.entries[0].direction, kontofux_core::depot::merge::MovementDirection::Receipt);
+
+    let reports = apply(&mut f.db, outcomes);
+
+    let summary = reports[0].result.as_ref().unwrap();
+    assert_eq!((summary.holdings, summary.balance), (HoldingsUpdate::Recorded, BalanceUpdate::Updated));
+    assert_eq!(summary.new_security_entries, 1);
+    assert_eq!(reports[0].notes, SyncNotes::default());
+    assert_eq!(f.db.account(depot).unwrap().balance, eur(150_000), "the depot's value");
+    assert_eq!(f.db.depot_snapshots(depot).len(), 1);
+    assert_eq!(f.db.security_entries(depot).count(), 1);
+    assert_eq!(f.db.account_link(depot).unwrap().depot_synced_through, Some(TODAY));
+}
+
+#[test]
+fn an_incomplete_depot_read_is_applied_as_such_and_noted() {
+    let (mut f, depot) = with_depot();
+    let plan = depot_plan(&f.db, depot);
+    let outcomes = batches(&plan, vec![depot_result(&plan.accounts[0], true)], Timestamp(9), TODAY).unwrap();
+    assert!(outcomes[0].notes.depot_incomplete);
+
+    let reports = apply(&mut f.db, outcomes);
+
+    assert_eq!(reports[0].result.as_ref().unwrap().holdings, HoldingsUpdate::Incomplete);
+    assert_eq!(f.db.account_link(depot).unwrap().depot_synced_through, None, "read again next time");
+}
+
+#[test]
+fn depot_data_left_out_by_the_backend_is_counted_and_never_complete() {
+    let (f, depot) = with_depot();
+    let plan = depot_plan(&f.db, depot);
+    let mut result = depot_result(&plan.accounts[0], false);
+    if let Ok(data) = &mut result.outcome {
+        data.holdings.as_mut().unwrap().skipped = 2;
+        data.depot_movements.as_mut().unwrap().skipped = 1;
+        data.depot_movements.as_mut().unwrap().read_range.from = day(3, 1);
+    }
+
+    let outcomes = batches(&plan, vec![result], Timestamp(9), TODAY).unwrap();
+
+    let notes = outcomes[0].notes;
+    assert_eq!(
+        (notes.skipped_entries, notes.kept_since),
+        (3, None),
+        "a depot's period may start at its first movement"
+    );
+    let batch = outcomes[0].result.as_ref().unwrap();
+    assert!(!batch.holdings.as_ref().unwrap().complete && !batch.security_movements.as_ref().unwrap().complete);
+}
+
+#[test]
+fn depot_data_that_wasnt_asked_for_is_refused() {
+    let f = fixture();
+    let plans = plan(&f.db, SyncScope::Account(f.giro), options(), everything());
+    let planned = &plans[0].accounts[0];
+    let mut result = result_for(planned, Ok(data(vec![])));
+    if let Ok(data) = &mut result.outcome {
+        data.holdings = Some(remote_holdings(false));
+    }
+    assert!(batches(&plans[0], vec![result], Timestamp(1), TODAY).is_err());
+}
+
+#[test]
+fn an_account_synced_as_a_depot_becomes_one_with_its_logins_checking_account_as_reference() {
+    let mut f = fixture();
+    // The savings account is no checking account; the giro is the only one.
+    f.db.account_mut(f.savings).unwrap().account_type = AccountType::Savings;
+    let services = depot_services(Availability::Offered, Availability::Offered, false);
+    set_services(&mut f.db, f.first, "12", services);
+    let mut plans = plan(&f.db, SyncScope::Account(f.savings), options(), everything());
+    let plan = plans.remove(0);
+    let outcomes = batches(&plan, vec![depot_result(&plan.accounts[0], false)], Timestamp(9), TODAY).unwrap();
+
+    let reports = apply(&mut f.db, outcomes);
+
+    assert!(reports[0].result.as_ref().unwrap().converted_to_depot);
+    let account = f.db.account(f.savings).unwrap();
+    assert_eq!(account.account_type, AccountType::Depot);
+    assert_eq!(account.reference_account_id(), Some(f.giro));
 }

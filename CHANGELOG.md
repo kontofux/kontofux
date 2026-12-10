@@ -20,6 +20,15 @@ A release's section is also its release notes on GitHub.
   fund, bond and others) for reports.
 - Every account can have a reference account, where its money moves to and
   from by default (for a securities account its clearing account).
+- Online banking for securities accounts (FinTS): a depot the bank lists
+  is set up as a securities account, with the connection's only checking
+  account as its reference account; synchronizing fetches its holdings
+  with their prices and values, and its purchases, sales and transfers
+  (the last 90 days at first, older ones on request). A depot whose bank
+  asks for a TAN every time is left out of "Synchronize" and synchronized
+  on its own. An account linked before that has no transactions and that
+  the bank reports as a depot becomes a securities account; the
+  synchronization summary says so.
 
 ### Changed
 
