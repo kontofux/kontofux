@@ -75,6 +75,17 @@
   </branding>
 
   <releases>
+    <release version="0.0.2" date="2026-12-10" type="stable">
+      <description translate="no">
+        <p>Securities accounts, and a fix for online banking.</p>
+        <ul>
+          <li>Securities accounts (depots) with their holdings, cost basis and gains, synchronized with the bank through FinTS or kept by hand with purchases and sales</li>
+          <li>The payment for a purchase or sale is linked to it, so it counts as money moved to or from the securities account, not as spending or income</li>
+          <li>The online banking progress dialog no longer covers the bank’s questions, such as the PIN</li>
+          <li>The database is converted to a new format when it is opened; Kontofux 0.0.1 can’t open it afterwards</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.0.1" date="2026-12-09" type="stable">
       <description translate="no">
         <p>First release.</p>

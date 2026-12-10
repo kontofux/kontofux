@@ -28,7 +28,7 @@ between that sees your data.
 
 ## Status
 
-Kontofux is in early development; **0.0.1** is its first release. Everything below
+Kontofux is in early development; **0.0.2** is its current release. Everything below
 works against the library's mock bank and a local demo bank, but **online
 banking has never talked to a real bank**: the first runs against real banks
 are still ahead, and bank-specific behaviour, TAN devices and error handling
