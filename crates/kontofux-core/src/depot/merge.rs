@@ -46,7 +46,7 @@
 //! quantity kind that differs from the security's, no date, no usable
 //! name, beyond the limits) is skipped and counted, texts are cleaned and
 //! capped. Merging runs on the main thread, so it never scans all stored
-//! securities or entries per item the bank sent ([`SecurityIndex`]), and a
+//! securities or entries per item the bank sent (`SecurityIndex`), and a
 //! merge that would make the holdings uncomputable is undone completely.
 
 use std::collections::{HashMap, HashSet};
