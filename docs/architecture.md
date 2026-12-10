@@ -890,6 +890,14 @@ paragraph of at most two lines (`purpose_summary`: a piece of exactly 27 or
 the expanded row the lines themselves. The search compares texts with their
 whitespace runs collapsed, the needle too, and also looks in the summary.
 
+The account sidebar is a `GtkListBox` of `AdwActionRow`s (a few dozen rows,
+no virtualization needed): "All Accounts" and the groups at depth 0, the
+accounts one fixed step deeper (`sidebar_layout.rs`, GTK-free and tested),
+so every row's menu button sits in the same column. `accounts::SidebarRows`
+keeps a key per row (place, name, menu entries); a refresh with the same
+keys only updates balances, tooltips and badges in place, anything else
+rebuilds the list.
+
 Pages follow what the sidebar's selection holds (`depot_rows::Pages`,
 GTK-free and tested): one securities account has Overview and Holdings,
 a group of only securities accounts Overview and an empty Transactions page,

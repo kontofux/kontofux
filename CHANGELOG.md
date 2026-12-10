@@ -54,6 +54,10 @@ A release's section is also its release notes on GitHub.
   the page again instead of stopping at the chart. The Overview's and the
   Holdings tab's balance charts and the Reports tab's charts move sideways
   with horizontal scrolling, Shift and the mouse wheel, or their scrollbar.
+- The sidebar indents the accounts below their group, and the menu
+  buttons of groups and accounts line up in one column. A change of
+  balances, synchronization times or new statements updates the rows in
+  place, so keyboard focus stays where it was.
 - Preferences no longer has an "Online Banking" page. The banking
   library's version is now part of the troubleshooting information (About
   Kontofux → Troubleshooting), and the About dialog's legal section names

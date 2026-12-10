@@ -42,6 +42,7 @@ use crate::report_text::Badge;
 /// - A month heading's own look and an expanded transaction's marker.
 /// - Negative amounts and spending: the theme's error colour, on a label
 ///   or on a row's subtitle (the sidebar's balances).
+/// - A group's row in the sidebar: its name in bold.
 /// - An unreviewed transaction's dot: the accent colour.
 /// - A pending transaction: faint diagonal stripes (its "Pending" label
 ///   says it in words).
@@ -54,6 +55,7 @@ const CUSTOM_CSS: &str = "
 .kontofux-month-header { background-color: alpha(currentColor, 0.05); border-radius: 6px; }
 .kontofux-expanded-transaction { background-color: alpha(currentColor, 0.08); }
 label.kontofux-negative, row.kontofux-negative .subtitle { color: var(--error-color); }
+row.kontofux-sidebar-group .title { font-weight: bold; }
 .kontofux-unreviewed-dot {
   min-width: 8px; min-height: 8px; border-radius: 9999px; background-color: var(--accent-bg-color);
 }

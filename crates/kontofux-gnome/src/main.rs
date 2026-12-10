@@ -84,6 +84,7 @@ mod secure_text;
 mod session;
 mod settings_dialog;
 mod shortcuts;
+mod sidebar_layout;
 mod standing_orders_view;
 mod statements_view;
 mod style;

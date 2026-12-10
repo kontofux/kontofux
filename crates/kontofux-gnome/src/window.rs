@@ -173,7 +173,10 @@ mod imp {
         /// the Overview summary/chart and the Transactions tab.
         pub(crate) selected_filter: Cell<accounts::AccountFilter>,
 
-        /// True while `refresh_sidebar` rebuilds the account sidebar, so
+        /// The account sidebar's rows, updated in place where they can be.
+        pub(crate) sidebar_rows: RefCell<accounts::SidebarRows>,
+
+        /// True while `refresh_sidebar` updates the account sidebar, so
         /// the selections that removing and restoring rows emit don't each
         /// refresh the view.
         pub(crate) rebuilding_sidebar: Cell<bool>,
@@ -719,7 +722,7 @@ impl KontofuxWindow {
         self.update_reports_if_needed();
     }
 
-    /// Rebuilds the account sidebar. Returns whether the selection had to
+    /// Updates the account sidebar. Returns whether the selection had to
     /// change (the selected account or group is gone).
     fn refresh_sidebar(&self) -> bool {
         let imp = self.imp();
@@ -730,11 +733,6 @@ impl KontofuxWindow {
         };
         let database = &session.database;
 
-        // Removing and restoring rows emits `row-selected`; ignored here.
-        imp.rebuilding_sidebar.set(true);
-        while let Some(child) = imp.account_list.first_child() {
-            imp.account_list.remove(&child);
-        }
         let marks = accounts::AccountMarks {
             last_syncs: database.account_links.iter().map(|link| (link.account_id, link.last_sync)).collect(),
             statement_counts: database.statement_counts(),
@@ -755,14 +753,11 @@ impl KontofuxWindow {
         let has_accounts = database.account_groups.iter().any(|group| !group.accounts.is_empty());
         imp.content_stack.set_visible_child_name(if has_accounts { "views" } else { "no-accounts" });
         let previous = imp.selected_filter.get();
-        let resolved = accounts::populate(
-            &imp.account_list,
-            &database.account_groups,
-            app.settings(),
-            previous,
-            &marks,
-            self.sidebar_callbacks(),
-        );
+        let data = accounts::SidebarData { groups: &database.account_groups, settings: app.settings(), marks: &marks };
+        // Removing and restoring rows emits `row-selected`; ignored here.
+        imp.rebuilding_sidebar.set(true);
+        let resolved =
+            imp.sidebar_rows.borrow_mut().update(&imp.account_list, &data, previous, || self.sidebar_callbacks());
         imp.rebuilding_sidebar.set(false);
         imp.selected_filter.set(resolved);
         drop(session_ref);
@@ -975,9 +970,7 @@ impl KontofuxWindow {
         }
         imp.toast_overlay.dismiss_all();
         imp.rebuilding_sidebar.set(true);
-        while let Some(child) = imp.account_list.first_child() {
-            imp.account_list.remove(&child);
-        }
+        imp.sidebar_rows.borrow_mut().clear(&imp.account_list);
         imp.rebuilding_sidebar.set(false);
         imp.selected_filter.set(accounts::AccountFilter::All);
         self.transactions_view().clear();

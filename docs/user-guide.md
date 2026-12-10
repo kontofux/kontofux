@@ -14,7 +14,9 @@ forget. It can be changed later under main menu → **Change Password…**.
 
 Accounts can be added by hand (**Add Account** on the overview), sorted into
 groups, and filled with transactions manually, from statement files or by
-bank synchronization. Transactions can be given a category and a comment
+bank synchronization. The sidebar lists **All Accounts**, then each group
+with its accounts indented below it; selecting a row shows that account,
+group or all accounts. Transactions can be given a category and a comment
 (see [Reports](#reports)). A new database comes with a list of common
 categories (salary, rent, groceries, mobility, …); subcategories are shown
 with their category, as in "Groceries › Supermarket". The overview shows the total balance, income and spending of the current
