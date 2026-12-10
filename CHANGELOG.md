@@ -7,6 +7,12 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+
+- The online banking progress dialog no longer opens on top of a question
+  of the bank operation (such as the PIN, when it is not stored), where it
+  blocked the question and the operation could not go on.
+
 ## [0.0.1] - 2026-12-09
 
 The first release.

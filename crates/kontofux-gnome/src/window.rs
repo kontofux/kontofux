@@ -1236,6 +1236,8 @@ impl KontofuxWindow {
                 }
             }
         });
+        // The operation's progress, due later, must not cover the question.
+        self.app().bank_service().keep_progress_below(&dialog);
         dialog.present(Some(self));
     }
 

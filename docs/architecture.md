@@ -824,7 +824,12 @@ protocol and that a challenge can't outlive its operation (see
   writer); no blocking calls. The app is held while the helper runs.
   Prompts open `AdwAlertDialog`s; a prompt that expires or outlives its
   operation is closed. Progress appears in a dialog after a short delay (not
-  for quick queries). Cancel sends `Cancel`; if the helper hasn't finished
+  for quick queries), but never on top of what the user has to deal with:
+  while a prompt, a notice between the operations of a series or the
+  window's "Cancel the Bank Operation?" question is open, it waits until
+  that is closed; a prompt asked while it shows opens on top of it. One
+  owner (`ProgressDisplay` in `bank_progress.rs`) presents and closes it.
+  Cancel sends `Cancel`; if the helper hasn't finished
   10 s later it is killed. Closing a window during an operation asks first
   ("Cancel the Bank Operation?"), except for quick queries (capabilities),
   which are just stopped.
