@@ -938,7 +938,7 @@ fn a_transaction_moved_to_another_account_is_still_recognised_on_its_own() {
     let rent = with_text(booked("Landlord", -90_000, day(1), Some("BREF-1")), "Miete Mai Wohnung 3 links", None);
     db.apply_sync_batch(batch(account, vec![rent.clone()])).unwrap();
     let id = of_account(&db, account)[0].id;
-    db.transactions.iter_mut().find(|tx| tx.id == id).unwrap().account_id = other;
+    db.transactions.by_id_mut(id).unwrap().account_id = other;
 
     let summary = db.apply_sync_batch(batch(account, vec![rent])).unwrap();
 
@@ -955,7 +955,7 @@ fn a_transaction_moved_in_from_another_account_does_not_hide_this_accounts_booki
     let booking = booked("Shop", -1_000, day(12), Some("BREF-1"));
     db.apply_sync_batch(batch(account, vec![booking.clone()])).unwrap();
     let id = of_account(&db, account)[0].id;
-    db.transactions.iter_mut().find(|tx| tx.id == id).unwrap().account_id = savings;
+    db.transactions.by_id_mut(id).unwrap().account_id = savings;
 
     // The savings account's own booking with the same reference.
     let summary = db.apply_sync_batch(batch(savings, vec![booking])).unwrap();

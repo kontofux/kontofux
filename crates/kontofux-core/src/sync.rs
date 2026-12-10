@@ -76,6 +76,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use crate::depot::merge::{HoldingsUpdate, SyncHoldings, SyncedMovements};
 use crate::fingerprint::{FingerprintKey, OccurrenceCounter, TransactionFingerprint};
@@ -413,9 +414,7 @@ impl Database {
                 && (pending_window.is_some_and(|from| tx.booking_date >= from)
                     || (superseding.supersedes(tx) && !is_listed(tx)))
         };
-        let (stale, kept): (Vec<Transaction>, Vec<Transaction>) =
-            std::mem::take(&mut self.transactions).into_iter().partition(is_stale);
-        self.transactions = kept;
+        let stale = self.transactions.extract(is_stale);
 
         // What this account's data brought in before, wherever the user has
         // moved it since (and nothing other accounts' data brought in).
@@ -444,7 +443,7 @@ impl Database {
         // clearly succeeds them replaces.
         let mut taken = vec![false; self.transactions.len() - first_inserted];
         let successors = find_successors(&stale, &self.transactions[first_inserted..], &mut taken, Replacement::Due);
-        let remaining_pending: Vec<Transaction> = self.transactions[..first_inserted]
+        let remaining_pending: Vec<Arc<Transaction>> = self.transactions[..first_inserted]
             .iter()
             .filter(|tx| tx.account_id == account_id && is_synced_pending(tx) && !is_listed(tx))
             .cloned()
@@ -471,7 +470,7 @@ impl Database {
                     outcome.successors += 1;
                 }
                 None if self.has_user_data(&old) => {
-                    self.transactions.push(old);
+                    self.transactions.push(Arc::unwrap_or_clone(old));
                     outcome.kept_pending += 1;
                 }
                 None => outcome.removed_pending += 1,
@@ -487,7 +486,7 @@ impl Database {
     /// the transaction at `index` that succeeds it.
     fn hand_over(&mut self, old: &Transaction, index: usize) {
         let new_id = self.transactions[index].id;
-        take_over_user_data(&mut self.transactions[index], old);
+        take_over_user_data(self.transactions.make_mut(index), old);
         for attachment in &mut self.attachments {
             if attachment.transaction_id == Some(old.id) {
                 attachment.transaction_id = Some(new_id);
@@ -966,8 +965,8 @@ enum Replacement {
 /// that time if it is the only candidate (card payments are often booked with a different
 /// amount, e.g. a tip).
 fn find_successors(
-    stale: &[Transaction],
-    inserted: &[Transaction],
+    stale: &[Arc<Transaction>],
+    inserted: &[Arc<Transaction>],
     taken: &mut [bool],
     replacement: Replacement,
 ) -> Vec<Option<usize>> {

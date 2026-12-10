@@ -47,8 +47,11 @@ mod schema;
 mod settings;
 mod storage;
 mod sync;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
 mod test_util;
+mod transactions;
 
 /// Records the largest allocation, for the mutation tests' allocation
 /// limits (`robustness`).
@@ -98,6 +101,7 @@ pub use storage::{DatabaseFile, UnlockedDatabase};
 pub use sync::{
     BalanceUpdate, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions, MAX_DISMISSED_PER_ACCOUNT,
 };
+pub use transactions::Transactions;
 
 /// Income and spending for the most recent month present in the transaction
 /// history, split by currency: amounts in different currencies are never

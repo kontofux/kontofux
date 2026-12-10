@@ -284,7 +284,7 @@ impl Migrate for Database {
     fn migrate(self) -> Result<current::Database, Invalid> {
         Ok(current::Database {
             account_groups: self.account_groups.migrate()?,
-            transactions: self.transactions.migrate()?,
+            transactions: self.transactions.migrate()?.into(),
             categories: self.categories.migrate()?,
             category_rules: self.category_rules.migrate()?,
             budgets: self.budgets.migrate()?,

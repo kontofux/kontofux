@@ -996,6 +996,20 @@ mod tests {
         assert_eq!(schema::decode(opened.schema_version, &opened.plaintext).unwrap(), sample_database());
     }
 
+    /// The in-memory representation may change without the format
+    /// changing (e.g. transactions shared between copies of the database):
+    /// the format guard's payload decodes and encodes again to exactly the
+    /// same bytes.
+    #[test]
+    fn current_format_fixture_encodes_again_to_the_same_bytes() {
+        let sealed = fs::read(current_format_fixture()).unwrap();
+        let opened = crypto::open(FIXTURE_PASSWORD, &sealed, schema::CURRENT_VERSION, KdfParams::RECOMMENDED).unwrap();
+
+        let decoded = schema::decode(opened.schema_version, &opened.plaintext).unwrap();
+
+        assert_eq!(*schema::encode(&decoded).unwrap(), *opened.plaintext);
+    }
+
     /// Writes the format guard fixture (`tests/fixtures/db-v<CURRENT>-sample.kfxdb`)
     /// with `cargo test -p kontofux-core generate_current_format_fixture -- --ignored`.
     /// Never overwrites an existing file: delete it first, deliberately.

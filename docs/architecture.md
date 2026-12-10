@@ -66,7 +66,7 @@ book in `contacts.rs`).
 |------------|------|-------|
 | `account_groups` | `AccountGroup { id, name, accounts: Vec<Account> }` | User-defined grouping; empty groups are removed. |
 | — | `Account` | `account_type` (`Checking`, `Savings`, `CreditCard`, `Cash`, `Loan`, `Investment`: an account with only a balance, `Depot`: a securities account, see "Securities accounts" below), `balance: Money` (its currency *is* the account currency), `available_balance: Option<Money>` (same currency), IBAN/BIC/local account number and bank code, `balance_date`, `reference: ReferenceChoice` (`Unset`, `Cleared` by the user, or `Account(id)`: the account its money moves to and from by default: a depot's clearing account, a savings account's account to transfer to; any other account that isn't a depot, set only through `Database::set_reference_account`, `Unset` again when that account is deleted; only an `Unset` one is ever preset). |
-| `transactions` | `Transaction` | `amount: Money` (signed), dates, `status: BookingStatus` (`Booked`, or provisional: `Pending`, `Future`), SEPA/bank fields, user fields (category, transfer mark `TransferMark::{Transfer \| NotTransfer}`, comment, checkmark), `provenance`. |
+| `transactions` | `Transaction` | `amount: Money` (signed), dates, `status: BookingStatus` (`Booked`, or provisional: `Pending`, `Future`), SEPA/bank fields, user fields (category, transfer mark `TransferMark::{Transfer \| NotTransfer}`, comment, checkmark), `provenance`. In memory a `Transactions` (`transactions.rs`): each transaction behind its own `Arc`, so copies of the database share them (see §7); stored exactly like a `Vec<Transaction>`. |
 | `categories` | `Category { id, parent_id, builtin, name, role, color }` | At most two levels. Default categories carry a `BuiltinCategory` key and `name: None` (the UI shows the translated label until the user renames them). `role` (Spending, Income, Saving, Excluded) is set on top-level categories; children copy it. Types in `reports/model.rs`. |
 | `category_rules` | `CategoryRule { id, category_id, conditions, enabled }` | The user's categorisation rules: 1–8 `RuleCondition`s (IBAN, creditor id, mandate, transaction code, counterparty is/contains, purpose/text contains, direction, amount range, account), at least one identifying. |
 | `budgets` | `Budget { id, category_id, limits, rollover }` | One per spending category: the amount per report period over time (`BudgetLimit { from, amount }`, sorted, a period's limit is the last starting by its end) and whether what is left carries over. |
@@ -799,9 +799,20 @@ Every format change follows this procedure:
   its refresh.
 - The session holds the database in an `Arc`; a change only counts a
   generation up, and a save reads the current version (an `Arc` clone) when it
-  starts. A mutation copies the database (`Arc::make_mut`) only while a save
-  still reads the previous version: at most one copy per save on the UI
-  thread, none per change.
+  starts. A mutation copies the database (`Arc::make_mut`) while a save, a
+  report analysis or an undo point still holds the previous version. That
+  copy is cheap: the transaction history, by far the largest part, is a
+  `Transactions` of one `Arc` per transaction, so a copy costs one pointer
+  per transaction and a change copies only the transactions it changes
+  (`Transactions::{make_mut, by_id_mut, filter_mut}`; there is deliberately
+  no `iter_mut`). Measured with a generated history of 150,000 transactions
+  (release build): copying the database took 30–80 ms and dropping a copy
+  12 ms before, copying and changing one transaction now takes about 2 ms,
+  dropping the copy under 1 ms. The other collections are bounded and small
+  or hold few heap values per entry, so they are copied as they are. The
+  stored format is unchanged (`Transactions` encodes like a
+  `Vec<Transaction>`; the format guard's fixture decodes and encodes again to
+  the same bytes).
 - At most one save runs at a time (`gio::spawn_blocking`); changes arriving
   meanwhile are coalesced — one follow-up save writes the newest version. The
   scheduling rules (`SaverState`: generations, waiters for `flush`, failures)

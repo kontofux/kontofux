@@ -32,7 +32,7 @@ use crate::MAX_BALANCE_POINTS;
 use crate::{
     Account, AccountGroup, AccountLink, AccountType, Attachment, BackendId, BackendState, BalancePeriod, BalancePoint,
     BankConnection, Category, Currency, CurrencyFlow, Date, DismissedBooking, FinancialSummary, Money, MoneyError,
-    PaymentOrder, Transaction, TransactionSource,
+    PaymentOrder, Transaction, TransactionSource, Transactions,
 };
 use kontofux_model::money::CurrencyTotals;
 
@@ -59,7 +59,8 @@ pub struct AccountDeletion {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Database {
     pub account_groups: Vec<AccountGroup>,
-    pub transactions: Vec<Transaction>,
+    /// Shared between copies of the database (see [`Transactions`]).
+    pub transactions: Transactions,
     /// Changed only through the methods of `crate::reports` (like the three
     /// fields after it).
     pub(crate) categories: Vec<Category>,
@@ -190,7 +191,7 @@ impl Database {
     pub(crate) fn seeded(today: Date) -> Self {
         let mut database = Database::empty();
         database.account_groups = demo_data::seed_account_groups();
-        database.transactions = demo_data::seed_transactions(&database.categories, today);
+        database.transactions = demo_data::seed_transactions(&database.categories, today).into();
         demo_data::seed_budgets(&mut database);
         demo_data::seed_contacts(&mut database);
         demo_data::seed_offline_demo_connection(&mut database);
@@ -439,10 +440,8 @@ impl Database {
         self.transactions.retain(|tx| tx.account_id != id);
         // Ids are not reused (`IdCounters`), but nothing may keep pointing
         // at an account that no longer exists.
-        for tx in &mut self.transactions {
-            if tx.provenance.origin_account_id == Some(id) {
-                tx.provenance.origin_account_id = None;
-            }
+        for tx in self.transactions.filter_mut(|tx| tx.provenance.origin_account_id == Some(id)) {
+            tx.provenance.origin_account_id = None;
         }
         // Their blobs become garbage, removed after the next unlock.
         self.attachments.retain(|attachment| {
@@ -686,7 +685,7 @@ impl Database {
     /// Finds the transaction with the given id, for in-place editing (e.g.
     /// from an "Edit Transaction" dialog).
     pub fn transaction_mut(&mut self, id: u64) -> Option<&mut Transaction> {
-        self.transactions.iter_mut().find(|tx| tx.id == id)
+        self.transactions.by_id_mut(id)
     }
 
     /// Adds a manually-entered `transaction` to `account_id`, assigning it
@@ -754,7 +753,7 @@ impl Database {
 
         transaction.id = id;
         transaction.account_id = account_id;
-        self.transactions[index] = transaction;
+        self.transactions.replace(index, transaction);
         self.commit_balances(staged);
         self.match_depot_payments();
         Ok(true)
@@ -793,7 +792,7 @@ impl Database {
     /// transactions changed.
     pub fn set_transactions_reviewed(&mut self, ids: &HashSet<u64>, reviewed: bool) -> usize {
         let mut changed = 0;
-        for tx in self.transactions.iter_mut().filter(|tx| ids.contains(&tx.id) && tx.checkmark != reviewed) {
+        for tx in self.transactions.filter_mut(|tx| ids.contains(&tx.id) && tx.checkmark != reviewed) {
             tx.checkmark = reviewed;
             changed += 1;
         }
@@ -818,9 +817,7 @@ impl Database {
         for tx in self.transactions.iter().filter(|tx| ids.contains(&tx.id) && moves_balance(tx)) {
             self.stage_balance_change(&mut staged, tx.account_id, tx.amount, BalanceEffect::Remove)?;
         }
-        let (removed, kept): (Vec<Transaction>, Vec<Transaction>) =
-            std::mem::take(&mut self.transactions).into_iter().partition(|tx| ids.contains(&tx.id));
-        self.transactions = kept;
+        let removed = self.transactions.extract(|tx| ids.contains(&tx.id));
         for tx in &removed {
             self.dismiss(tx);
         }
@@ -1200,7 +1197,7 @@ mod tests {
         let mut database = Database::seeded(DEMO_DAY);
         assert!(database.transactions.iter().any(|tx| tx.account_id == 1));
         let moved = database.transactions.iter().position(|tx| tx.account_id == 2).unwrap();
-        database.transactions[moved].provenance.origin_account_id = Some(1);
+        database.transactions.make_mut(moved).provenance.origin_account_id = Some(1);
 
         database.remove_account(1);
 
@@ -1421,7 +1418,8 @@ mod tests {
                 named_tx("Old Employer", eur(100_000), (2026, 4, 1)),
                 named_tx("Employer", eur(200_000), (2026, 5, 1)),
                 named_tx("Landlord", eur(-50_000), (2026, 5, 2)),
-            ],
+            ]
+            .into(),
             ..Database::default()
         };
 
@@ -1437,7 +1435,8 @@ mod tests {
             transactions: vec![
                 Transaction { account_id: 1, ..tx(eur(100_000), (2026, 5, 1)) },
                 Transaction { account_id: 2, ..tx(eur(200_000), (2026, 6, 1)) },
-            ],
+            ]
+            .into(),
             ..Database::default()
         };
 
@@ -1452,7 +1451,7 @@ mod tests {
     #[test]
     fn financial_summary_never_merges_different_currencies_in_the_same_month() {
         let database = Database {
-            transactions: vec![tx(eur(100_000), (2026, 5, 1)), tx(usd(20_000), (2026, 5, 2))],
+            transactions: vec![tx(eur(100_000), (2026, 5, 1)), tx(usd(20_000), (2026, 5, 2))].into(),
             ..Database::default()
         };
 
@@ -1483,7 +1482,8 @@ mod tests {
                 tx(eur(10_000), (2026, 3, 1)),
                 tx(eur(-5_000), (2026, 4, 1)),
                 tx(eur(2_500), (2026, 4, 15)),
-            ],
+            ]
+            .into(),
             ..Database::default()
         };
 
@@ -1502,7 +1502,7 @@ mod tests {
     fn balance_history_fills_a_gap_period_with_a_flat_carried_over_balance() {
         let database = Database {
             // February has no transactions at all.
-            transactions: vec![tx(eur(1_000), (2026, 1, 15)), tx(eur(3_000), (2026, 3, 15))],
+            transactions: vec![tx(eur(1_000), (2026, 1, 15)), tx(eur(3_000), (2026, 3, 15))].into(),
             ..Database::default()
         };
 
@@ -1522,7 +1522,8 @@ mod tests {
                 tx(eur(1_000), (2026, 1, 5)),
                 tx(eur(2_000), (2026, 2, 10)),
                 tx(eur(3_000), (2027, 1, 1)),
-            ],
+            ]
+            .into(),
             ..Database::default()
         };
 
@@ -1543,7 +1544,7 @@ mod tests {
 
     #[test]
     fn balance_history_daily_and_weekly_grouping_agree_on_a_single_transaction() {
-        let database = Database { transactions: vec![tx(eur(4_200), (2026, 5, 6))], ..Database::default() };
+        let database = Database { transactions: vec![tx(eur(4_200), (2026, 5, 6))].into(), ..Database::default() };
 
         let daily = database.balance_history(None, BalancePeriod::Day).unwrap();
         assert_eq!(daily.len(), 1);
@@ -1610,7 +1611,8 @@ mod tests {
                 named_tx("B", eur(-5_000), (2026, 4, 15)),
                 named_tx("C", eur(2_500), (2026, 4, 15)),
                 named_tx("D", eur(2_500), (2026, 4, 1)),
-            ],
+            ]
+            .into(),
             ..Database::default()
         };
 
@@ -1626,7 +1628,8 @@ mod tests {
             transactions: vec![
                 named_tx("Employer", eur(200_000), (2026, 5, 1)),
                 named_tx("Scheduled", eur(-50_000), (2027, 1, 2)),
-            ],
+            ]
+            .into(),
             ..Database::default()
         };
 

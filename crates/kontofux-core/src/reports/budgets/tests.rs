@@ -295,7 +295,7 @@ fn suggestions_take_the_median_rounded_up_and_need_two_complete_periods() {
     // December starts on the earliest transaction (1st): three complete
     // periods before March.
     let mut database_dec1 = database.clone();
-    database_dec1.transactions[0].booking_date = date(2025, 12, 1);
+    database_dec1.transactions.make_mut(0).booking_date = date(2025, 12, 1);
     let complete = Analysis::build(&database_dec1, today());
     let suggestion = complete.budget_suggestion(ReportScope::All, groceries).unwrap().unwrap();
     assert_eq!(

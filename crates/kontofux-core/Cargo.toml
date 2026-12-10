@@ -25,6 +25,11 @@ quick-xml = { version = "0.41.0", features = ["serialize"] }
 serde = { workspace = true, features = ["derive"] }
 zeroize.workspace = true
 
+[features]
+# Test helpers for this crate's and the app's tests (`test_support`: big
+# generated databases); enabled only from `[dev-dependencies]`.
+test-support = []
+
 [dev-dependencies]
 # Mutation tests of the parsers (src/robustness.rs).
 kontofux-fuzz = { path = "../kontofux-fuzz" }

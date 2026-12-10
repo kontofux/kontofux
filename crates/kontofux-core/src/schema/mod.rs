@@ -252,7 +252,8 @@ pub(crate) mod tests {
                 transaction(2, TransactionSource::FileImport(ImportFormat::Camt)),
                 transaction(3, TransactionSource::FileImport(ImportFormat::Mt940)),
                 transaction(4, TransactionSource::BankSync { connection_id: 1 }),
-            ],
+            ]
+            .into(),
             categories: sample_categories(),
             category_rules: vec![
                 CategoryRule {

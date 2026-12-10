@@ -73,6 +73,10 @@ A release's section is also its release notes on GitHub.
 - "Import Bank Statements…" is now called "Import Transactions from File…"
   (still Ctrl+I): it reads CAMT and MT940 files into transactions, while
   "Statements" now always means the documents your bank sends.
+- Kontofux stays responsive with a long history: changing, undoing or
+  saving no longer copies every transaction, which kept the window from
+  reacting for a moment after an edit and used a copy's worth of memory
+  for each undo, save and report in progress.
 - Preferences no longer has an "Online Banking" page. The banking
   library's version is now part of the troubleshooting information (About
   Kontofux → Troubleshooting), and the About dialog's legal section names

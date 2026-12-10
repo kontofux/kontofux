@@ -435,7 +435,7 @@ fn trends_and_drill_downs_follow_the_periods() {
 #[test]
 fn every_amount_lands_in_exactly_one_figure() {
     let mut database = four_months(1);
-    for row in february().transactions {
+    for row in february().transactions.iter().cloned() {
         push(&mut database, row);
     }
     let analysis = Analysis::build(&database, date(2026, 3, 20));
@@ -464,7 +464,7 @@ fn every_amount_lands_in_exactly_one_figure() {
 #[test]
 fn category_lines_add_up_to_the_totals() {
     let mut database = four_months(1);
-    for row in february().transactions {
+    for row in february().transactions.iter().cloned() {
         push(&mut database, row);
     }
     // A refund larger than the purchases.
