@@ -25,10 +25,13 @@
 // is recorded in the authenticated envelope header, outside the encoding,
 // so a reader knows what it is about to decode.
 //
-// Kontofux 0.0.1, the first release, writes schema version 1: users have
-// such databases. Every change of the encoding needs a version bump and a
-// tested migration — see docs/architecture.md, "Schema versioning and
-// migration policy", and `tests/fixtures/README.md`.
+// Kontofux 0.0.1, the first release, wrote schema version 1: users have
+// such databases. It is frozen in `v1`, which migrates it to the current
+// version when it is opened. Every change of the encoding needs a version
+// bump and a tested migration — see docs/architecture.md, "Schema
+// versioning and migration policy", and `tests/fixtures/README.md`.
+
+mod v1;
 
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
@@ -36,15 +39,17 @@ use zeroize::Zeroizing;
 use crate::error::{Corruption, DatabaseError};
 use crate::Database;
 
-/// The schema version this build writes (and the only one it reads).
-pub(crate) const CURRENT_VERSION: u32 = 1;
+/// The schema version this build writes. It reads this one and every
+/// older one, migrating them.
+pub(crate) const CURRENT_VERSION: u32 = 2;
 
-/// Decodes a payload of `schema_version`. Newer versions were already
-/// refused by the envelope; anything else that isn't [`CURRENT_VERSION`] was
-/// never written by any build.
+/// Decodes a payload of `schema_version`, migrating an older version to the
+/// current one. Newer versions were already refused by the envelope;
+/// anything else was never written by any build.
 pub(crate) fn decode(schema_version: u32, plaintext: &[u8]) -> Result<Database, DatabaseError> {
     match schema_version {
         CURRENT_VERSION => decode_exact(plaintext),
+        1 => v1::decode(plaintext),
         other => Err(DatabaseError::Corrupted(Corruption::UnknownSchema(other))),
     }
 }
@@ -78,7 +83,12 @@ fn decode_exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DatabaseError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::depot::{
+        DepotSettings, DepotSnapshot, DividendLink, EntryKind, EntrySource, EntryState, KindSource, PaymentLink,
+        Security, SecurityEntry, SecurityKind, SnapshotPosition, SnapshotSource, Trade,
+    };
     use crate::fingerprint::FingerprintKey;
+    use crate::model::ReferenceChoice;
     use crate::reports::{
         Budget, BudgetLimit, BuiltinCategory, Cadence, CategoryColor, CategoryRole, CategoryRule, Direction,
         ManualRecurring, OtherAccount, OtherAccountKind, PayeeKey, PayerKey, PeriodMode, PeriodOwner,
@@ -88,7 +98,7 @@ pub(crate) mod tests {
     use crate::*;
 
     /// A database exercising every persisted type and enum variant, with
-    /// deterministic content. `tests/fixtures/db-v1-sample.kfxdb` holds
+    /// deterministic content. `tests/fixtures/db-v2-sample.kfxdb` holds
     /// exactly this, so any change to the encoding of `crate::model` makes
     /// the format guard (`current_format_fixture_decodes_to_the_sample`)
     /// fail. Extend it whenever a persisted type or variant is added.
@@ -112,8 +122,34 @@ pub(crate) mod tests {
             bank_code: Some("10000000".to_string()),
             comment: Some("Comment".to_string()),
             balance_date: Some(date(31)),
+            reference: match id {
+                2 => ReferenceChoice::Cleared,
+                7 => ReferenceChoice::Account(1),
+                _ => ReferenceChoice::Unset,
+            },
         };
         let some = |s: &str| Some(s.to_string());
+        let decimal = |text: &str| text.parse::<Decimal>().unwrap();
+        let units = |text| Quantity { kind: QuantityKind::Units, value: decimal(text) };
+        let face = |text| Quantity { kind: QuantityKind::FaceAmount(Currency::EUR), value: decimal(text) };
+        let per_unit = |text| SecurityPrice { value: decimal(text), unit: PriceUnit::PerUnit(Currency::EUR) };
+        let entry = |id, kind, source, state| SecurityEntry {
+            id,
+            account_id: 7,
+            security_id: if id % 2 == 1 { 1 } else { 2 },
+            date: date(10),
+            settlement_date: (id == 1).then(|| date(12)),
+            kind,
+            payment: match id {
+                1 => PaymentLink::Chosen(1),
+                2 => PaymentLink::Matched(2),
+                3 => PaymentLink::Removed,
+                _ => PaymentLink::Open,
+            },
+            source,
+            state,
+            note: (id == 3).then(|| "Depot transfer".to_string()),
+        };
         let backend = || BackendId::new("example-backend").unwrap();
         let transaction = |id, source| Transaction {
             id,
@@ -199,6 +235,7 @@ pub(crate) mod tests {
                     AccountType::Cash,
                     AccountType::Loan,
                     AccountType::Investment,
+                    AccountType::Depot,
                 ]
                 .into_iter()
                 .zip(1..)
@@ -439,6 +476,7 @@ pub(crate) mod tests {
                 sub_account_id: some("00"),
                 last_sync: Some(Timestamp(1_780_000_100)),
                 synced_through: Some(date(30)),
+                depot_synced_through: Some(date(29)),
                 services: Some(AccountServices {
                     balance: Availability::Offered,
                     transactions: Availability::Offered,
@@ -465,6 +503,9 @@ pub(crate) mod tests {
                     standing_order_dated_changes: Some(LeadDays { min: 2, max: 90 }),
                     standing_order_dated_deletions: None,
                     retention_days: Some(450),
+                    holdings: Availability::Offered,
+                    holdings_tan_required: true,
+                    depot_movements: Availability::NotOffered,
                 }),
             }],
             payment_orders: vec![
@@ -612,7 +653,7 @@ pub(crate) mod tests {
                 cross_keys: vec!["e2e:E2E".to_string(), "iban:DE00500000000098760001".to_string()],
             }],
             next_ids: IdCounters {
-                account: 7,
+                account: 8,
                 group: 2,
                 transaction: 9,
                 attachment: 4,
@@ -622,8 +663,185 @@ pub(crate) mod tests {
                 rule: 3,
                 budget: 3,
                 other_account: 3,
+                security: 4,
+                security_entry: 6,
             },
+            securities: vec![
+                Security {
+                    id: 1,
+                    isin: Some(Isin::new("DE0005140008").unwrap()),
+                    wkn: Some(Wkn::new("514000").unwrap()),
+                    name: "Example Share".to_string(),
+                    currency: Some(Currency::EUR),
+                    quantity_kind: QuantityKind::Units,
+                    kind: SecurityKind::Stock,
+                    kind_source: KindSource::User,
+                    bank_type_code: Some("1".to_string()),
+                },
+                Security {
+                    id: 2,
+                    isin: None,
+                    wkn: None,
+                    name: "Example Bond".to_string(),
+                    currency: None,
+                    quantity_kind: QuantityKind::FaceAmount(Currency::EUR),
+                    kind: SecurityKind::Bond,
+                    kind_source: KindSource::Guessed,
+                    bank_type_code: None,
+                },
+                Security {
+                    id: 3,
+                    isin: None,
+                    wkn: None,
+                    name: "Example ETF".to_string(),
+                    currency: None,
+                    quantity_kind: QuantityKind::Units,
+                    kind: SecurityKind::Etf,
+                    kind_source: KindSource::Bank,
+                    bank_type_code: None,
+                },
+            ],
+            depot_settings: vec![DepotSettings {
+                account_id: 7,
+                dividends: vec![DividendLink { transaction_id: 4, security_id: 1 }],
+                rejected_payments: vec![3],
+            }],
+            depot_snapshots: vec![
+                DepotSnapshot {
+                    account_id: 7,
+                    as_of: date(30),
+                    as_of_minutes: Some(600),
+                    source: SnapshotSource::Bank,
+                    total: Some(eur(1_234_567)),
+                    incomplete: true,
+                    positions: vec![
+                        SnapshotPosition {
+                            security_id: 1,
+                            quantity: units("1.5"),
+                            price: Some(per_unit("123.45")),
+                            price_date: Some(date(29)),
+                            value: Some(eur(18_518)),
+                            bank_cost_price: Some(per_unit("100")),
+                            bank_purchase_date: Some(date(2)),
+                        },
+                        SnapshotPosition {
+                            security_id: 2,
+                            quantity: face("10000"),
+                            price: Some(SecurityPrice { value: decimal("98.765"), unit: PriceUnit::PercentOfFace }),
+                            price_date: None,
+                            value: Some(eur(987_650)),
+                            bank_cost_price: None,
+                            bank_purchase_date: None,
+                        },
+                    ],
+                },
+                DepotSnapshot {
+                    account_id: 7,
+                    as_of: date(31),
+                    as_of_minutes: None,
+                    source: SnapshotSource::Manual,
+                    total: None,
+                    incomplete: false,
+                    positions: vec![SnapshotPosition {
+                        security_id: 1,
+                        quantity: units("0.412345"),
+                        price: None,
+                        price_date: None,
+                        value: None,
+                        bank_cost_price: None,
+                        bank_purchase_date: None,
+                    }],
+                },
+            ],
+            security_entries: vec![
+                entry(
+                    1,
+                    EntryKind::Buy(Trade {
+                        quantity: units("10"),
+                        price: Some(per_unit("100")),
+                        settlement: Some(eur(100_500)),
+                        fees: Some(eur(500)),
+                        taxes: None,
+                    }),
+                    EntrySource::Manual,
+                    EntryState::Counted,
+                ),
+                entry(
+                    2,
+                    EntryKind::Sell(Trade {
+                        quantity: units("2"),
+                        price: None,
+                        settlement: None,
+                        fees: None,
+                        taxes: Some(eur(-500)),
+                    }),
+                    EntrySource::Bank { key: [0x11; 16], occurrence: 2 },
+                    EntryState::Excluded,
+                ),
+                entry(
+                    3,
+                    EntryKind::TransferIn { quantity: face("5000"), cost: Some(eur(490_000)) },
+                    EntrySource::Manual,
+                    EntryState::Reversed,
+                ),
+                entry(4, EntryKind::TransferOut { quantity: face("1000") }, EntrySource::Manual, EntryState::Counted),
+                entry(5, EntryKind::Split { new: 4, old: 1 }, EntrySource::Manual, EntryState::Counted),
+            ],
         }
+    }
+
+    /// What the version 1 fixture (`tests/fixtures/db-v1-sample.kfxdb`,
+    /// the 0.0.1 `sample_database()`) migrates to: [`sample_database`]
+    /// without what version 2 added.
+    pub(crate) fn sample_database_v1_migrated() -> Database {
+        let mut database = sample_database();
+        for group in &mut database.account_groups {
+            group.accounts.retain(|account| account.account_type != AccountType::Depot);
+            for account in &mut group.accounts {
+                account.reference = ReferenceChoice::Unset;
+            }
+        }
+        for link in &mut database.account_links {
+            link.depot_synced_through = None;
+            if let Some(services) = &mut link.services {
+                services.holdings = Availability::BankDecides;
+                services.holdings_tan_required = false;
+                services.depot_movements = Availability::BankDecides;
+            }
+        }
+        database.next_ids.account = 7;
+        database.next_ids.security = 0;
+        database.next_ids.security_entry = 0;
+        database.securities.clear();
+        database.depot_settings.clear();
+        database.depot_snapshots.clear();
+        database.security_entries.clear();
+        database
+    }
+
+    /// The password of every database fixture in `tests/fixtures`.
+    pub(crate) const FIXTURE_PASSWORD: &str = "kontofux-fixture-password";
+
+    /// The committed sample fixture of schema `version`
+    /// (`tests/fixtures/db-v<version>-sample.kfxdb`).
+    pub(crate) fn fixture_path(version: u32) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(format!("db-v{version}-sample.kfxdb"))
+    }
+
+    /// The decrypted payload of the version 1 fixture, the format of
+    /// Kontofux 0.0.1 (one key derivation per test run).
+    pub(crate) fn v1_fixture_plaintext() -> &'static [u8] {
+        static PLAINTEXT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        PLAINTEXT.get_or_init(|| {
+            let sealed = std::fs::read(fixture_path(1)).unwrap();
+            let opened =
+                crate::crypto::open(FIXTURE_PASSWORD, &sealed, CURRENT_VERSION, crate::crypto::KdfParams::RECOMMENDED)
+                    .unwrap();
+            assert_eq!(opened.schema_version, 1);
+            opened.plaintext.to_vec()
+        })
     }
 
     /// One category per built-in key (every key, role and colour), and one
@@ -671,6 +889,25 @@ pub(crate) mod tests {
         assert_eq!(cadences, [[0], [1], [2], [3], [4], [5], [6]]);
     }
 
+    /// The sample holds only some kinds of security: the others' encoding,
+    /// which only grows by appending.
+    #[test]
+    fn security_kinds_keep_their_encoding() {
+        let kinds = [
+            SecurityKind::Unknown,
+            SecurityKind::Stock,
+            SecurityKind::Etf,
+            SecurityKind::Fund,
+            SecurityKind::Bond,
+            SecurityKind::Certificate,
+            SecurityKind::Warrant,
+            SecurityKind::Etc,
+            SecurityKind::Other,
+        ];
+        let encoded: Vec<Vec<u8>> = kinds.iter().map(|kind| postcard::to_allocvec(kind).unwrap()).collect();
+        assert_eq!(encoded, [[0], [1], [2], [3], [4], [5], [6], [7], [8]]);
+    }
+
     #[test]
     fn encode_then_decode_round_trips_every_type() {
         let database = sample_database();
@@ -692,6 +929,65 @@ pub(crate) mod tests {
             decode(CURRENT_VERSION, &encoded[..encoded.len() / 2]),
             Err(DatabaseError::Corrupted(Corruption::Encoding))
         ));
+    }
+
+    /// Every 0.0.1 database opens and loses nothing: the 0.0.1 sample
+    /// migrates to the same content in the current schema.
+    #[test]
+    fn the_version_1_fixture_migrates_to_the_sample_without_what_version_2_added() {
+        assert_eq!(decode(1, v1_fixture_plaintext()).unwrap(), sample_database_v1_migrated());
+    }
+
+    #[test]
+    fn migrating_keeps_every_account_type_and_starts_the_depot_data_empty() {
+        let migrated = decode(1, v1_fixture_plaintext()).unwrap();
+        let types: Vec<AccountType> = migrated.accounts().map(|account| account.account_type).collect();
+        assert_eq!(
+            types,
+            [
+                AccountType::Checking,
+                AccountType::Savings,
+                AccountType::CreditCard,
+                AccountType::Cash,
+                AccountType::Loan,
+                AccountType::Investment
+            ]
+        );
+        let services = migrated.account_links[0].services.unwrap();
+        assert_eq!(services.holdings, Availability::BankDecides);
+        assert_eq!(services.depot_movements, Availability::BankDecides);
+        assert!(!services.holdings_tan_required);
+        assert_eq!(services.retention_days, Some(450), "the version 1 fields are kept");
+        assert_eq!(migrated.account_links[0].depot_synced_through, None);
+        assert!(migrated.securities.is_empty() && migrated.security_entries.is_empty());
+        assert!(migrated.depot_snapshots.is_empty() && migrated.depot_settings.is_empty());
+        assert_eq!((migrated.next_ids.security, migrated.next_ids.security_entry), (0, 0));
+        assert_eq!(migrated.next_ids.account, 7);
+    }
+
+    /// Version 2 appended fields to `IdCounters` and four lists to
+    /// `Database`, so an empty version 1 database is an empty version 2
+    /// one without its last six bytes (two zero counters, four empty
+    /// lists).
+    #[test]
+    fn an_empty_version_1_database_migrates_to_an_empty_one() {
+        let v2 = encode(&Database::default()).unwrap();
+        assert_eq!(&v2[v2.len() - 6..], &[0; 6]);
+        let v1 = &v2[..v2.len() - 6];
+        assert_eq!(decode(1, v1).unwrap(), Database::default());
+        assert!(matches!(decode(1, &v2), Err(DatabaseError::Corrupted(Corruption::Encoding))), "trailing bytes");
+    }
+
+    #[test]
+    fn a_damaged_version_1_payload_is_refused() {
+        let plaintext = v1_fixture_plaintext();
+        assert!(matches!(
+            decode(1, &plaintext[..plaintext.len() - 1]),
+            Err(DatabaseError::Corrupted(Corruption::Encoding))
+        ));
+        let mut extended = plaintext.to_vec();
+        extended.push(0);
+        assert!(matches!(decode(1, &extended), Err(DatabaseError::Corrupted(Corruption::Encoding))));
     }
 
     #[test]

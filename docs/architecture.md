@@ -53,28 +53,32 @@ alone. A test checks
 both on the resolved dependency graph
 (`crates/kontofux-bank-helper/tests/dependencies.rs`).
 
-## 2. Data model (schema 1)
+## 2. Data model (schema 2)
 
 The whole database is one in-memory value, `kontofux_core::Database`, loaded
 at unlock and saved as a whole. Types live in `crates/kontofux-core/src/model.rs`
-(plus `Database` in `database.rs`, and categories, rules and report settings in
-`reports/model.rs`).
+(plus `Database` in `database.rs`, categories, rules and report settings in
+`reports/model.rs`, and securities accounts in `depot/model.rs`).
 
 | Collection | Type | Notes |
 |------------|------|-------|
 | `account_groups` | `AccountGroup { id, name, accounts: Vec<Account> }` | User-defined grouping; empty groups are removed. |
-| — | `Account` | `balance: Money` (its currency *is* the account currency), `available_balance: Option<Money>` (same currency), IBAN/BIC/local account number and bank code, `balance_date`. |
+| — | `Account` | `account_type` (`Checking`, `Savings`, `CreditCard`, `Cash`, `Loan`, `Investment`: an account with only a balance, `Depot`: a securities account, see "Securities accounts" below), `balance: Money` (its currency *is* the account currency), `available_balance: Option<Money>` (same currency), IBAN/BIC/local account number and bank code, `balance_date`, `reference: ReferenceChoice` (`Unset`, `Cleared` by the user, or `Account(id)`: the account its money moves to and from by default: a depot's clearing account, a savings account's account to transfer to; any other account that isn't a depot, set only through `Database::set_reference_account`, `Unset` again when that account is deleted; only an `Unset` one is ever preset). |
 | `transactions` | `Transaction` | `amount: Money` (signed), dates, `status: BookingStatus` (`Booked`, or provisional: `Pending`, `Future`), SEPA/bank fields, user fields (category, transfer mark `TransferMark::{Transfer \| NotTransfer}`, comment, checkmark), `provenance`. |
 | `categories` | `Category { id, parent_id, builtin, name, role, color }` | At most two levels. Default categories carry a `BuiltinCategory` key and `name: None` (the UI shows the translated label until the user renames them). `role` (Spending, Income, Saving, Excluded) is set on top-level categories; children copy it. Types in `reports/model.rs`. |
 | `category_rules` | `CategoryRule { id, category_id, conditions, enabled }` | The user's categorisation rules: 1–8 `RuleCondition`s (IBAN, creditor id, mandate, transaction code, counterparty is/contains, purpose/text contains, direction, amount range, account), at least one identifying. |
 | `budgets` | `Budget { id, category_id, limits, rollover }` | One per spending category: the amount per report period over time (`BudgetLimit { from, amount }`, sorted, a period's limit is the last starting by its end) and whether what is left carries over. |
 | `report_settings` | `ReportSettings` | Period mode of all accounts (salary, calendar month, fixed day) and those of groups and accounts with their own (`ScopePeriod { owner: PeriodOwner::{Group \| Account}, mode }`), salary choice, switched-off built-in rules, decisions about recurring payments (`RecurringOverride { key: SeriesKey { payee, direction, amount }, decision: NotRecurring \| Ended { last } }`), payments marked as recurring (`ManualRecurring { key, cadence, next, transaction }`), the user's accounts outside Kontofux (`OtherAccount { id, name, iban, kind: Savings \| Everyday }`, at most 100, unique IBANs no account in Kontofux has) and payees rejected as own accounts (`rejected_transfers: Vec<PayeeKey>`, IBAN or name keys, at most 1,000). |
 | `bank_connections` | `BankConnection` | One online-banking login: `kind: ConnectionKind`, `backend: BackendId`, `backend_ref`, `last_sync`, `pin: PinStorage` (`Off` by default, `Pending`, or `Stored(LoginSecret)` — the login PIN, only if the user turned on "Remember PIN"; see §9 "Remembered PINs"). Never holds a TAN. |
-| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`). |
+| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements). |
 | `payment_orders` | `PaymentOrder` | Outgoing transfers and standing orders (new or changed) with an explicit state machine (`Draft ⇄ Validated → Sending → Accepted/Rejected/NotSent/Unknown/Cancelled`, `Unknown → Accepted/Cancelled`, a booking proving `Rejected/NotSent/Cancelled → Accepted`) and its history (whose last entry is the state; fields private, made only by validation), the unique end-to-end reference, the backend's reserved job reference (`backend_ref`), the Verification-of-Payee result, whether the user sent despite the payee warning, and the booking it was matched with. See §9 "Payments". |
 | `attachments` | `Attachment` | Metadata of encrypted documents (e-statements: `StatementInfo` with year/number/period, `acknowledged`, `viewed`); size + BLAKE2s-256 `content_hash`; content in a separate encrypted blob (`BlobId`, see §5 "Attachment blobs"). |
 | `backend_states` | `Vec<BackendState>` | Persistent data of the banking backend, one per login (`(backend, login)`, `Database::set_backend_state`), kept only inside the encrypted database. `Debug` never prints the content. |
 | `dismissed_bookings` | `DismissedBooking` | Bank or file bookings the user deleted (origin account, date, amount, status, `bank_ref`, fingerprint), so an overlapping sync or re-import doesn't bring them back; at most 1000 per account (newest booking dates), removed with the account. See §9 "Sync and duplicate detection". |
+| `securities` | `Security { id, isin, wkn, name, currency, quantity_kind, kind, kind_source, bank_type_code }` | Shared by every depot; unique by ISIN, by WKN and (without either) by normalised name; at most 10,000. `kind: SecurityKind` (`Unknown`, `Stock`, `Etf`, `Fund`, `Bond`, `Certificate`, `Warrant`, `Etc`, `Other`; only ever appended) groups it in reports; `kind_source` (`Guessed`, `Bank`, `User`) says who decided it: a choice of the user's is never replaced, a guess (`depot::guess_kind`: only the words "ETF", "ETC" and "ETN" in the name count) follows the name. `bank_type_code` keeps the bank's own code for the type ("Wertpapierart", capped at 35 characters), not mapped to a kind. |
+| `depot_settings` | `DepotSettings { account_id, dividends, rejected_payments }` | At most one per depot (none: the defaults): dividend payments attributed to a security by automatic matching, each payment to at most one (at most 10,000), and transactions the user said pay for nothing in it (at most 10,000). The clearing account is the depot's reference account (`Account::reference_account_id`). |
+| `depot_snapshots` | `DepotSnapshot { account_id, as_of, source: Bank \| Manual, total, incomplete, positions }` | A depot's holdings on one day (`SnapshotPosition`: quantity, price, value, the bank's average purchase price and purchase date); one per day, thinned (below). |
+| `security_entries` | `SecurityEntry` | A depot's movements: `Buy`/`Sell` (`Trade`: quantity, price, settlement, fees, taxes), `TransferIn`/`TransferOut`, `Split`; from the user or the bank (`EntrySource::Bank { key, occurrence }`), `Counted`, `Excluded` or `Reversed`; the paying cash transaction (`PaymentLink`: `Open`, `Matched`, `Chosen` or `Removed`, see "Cash payments" below). |
 
 Every `Date` (`date.rs`) is a real day between 1900-01-01 and 9999-12-31:
 its fields are private, `Date::new` checks them, and decoding (database,
@@ -84,6 +88,131 @@ typed dates
 (`Date::parse_input`: `YYYY-MM-DD` or `DD.MM.YYYY`) all go through it.
 
 `payment_orders` stays empty until milestone 7.
+
+### Securities accounts
+
+A securities account ("Depot", `AccountType::Depot`) holds securities, not
+money. It has no transactions: its movements live in `security_entries` and
+its value in `depot_snapshots`, so reports, budgets, salary periods,
+recurring payments and the forecast (which work only on transactions) never
+see its price changes. Money paid into it from a cash account counts as
+saved (`Analysis::is_savings`), like a savings account. `crate::depot` has
+the only mutators; they validate everything and keep these invariants:
+
+- **Exact values.** Quantities and prices are `Decimal`s (an `i64` mantissa
+  with 0–18 decimal places, checked arithmetic, numeric equality;
+  `kontofux-model`'s `securities.rs`), in a `Quantity` of units or a nominal
+  amount and a `SecurityPrice` per unit or in percent of the nominal amount.
+  A value is rounded half away from zero to the minor unit; nothing is ever
+  converted between currencies. ISINs (check digit verified) and WKNs are
+  validated newtypes.
+- **Valuation and balance.** A depot's valuation is its newest snapshot with
+  a total; whenever that total is in the account's currency, the account's
+  balance and balance date are the valuation's. `total_balances` counts a
+  depot with its valuation (else its balance); `balance_history` adds each
+  depot's snapshot totals per period (the newest on or before the period's
+  end, carried forward) and nothing before its first one: the chart jumps
+  once rather than invent a history.
+- **Manual depots.** A manual snapshot holds the prices the user entered;
+  its quantities are what the depot's counted entries (by trade date) add up
+  to on its day, re-derived whenever the entries change; a held security
+  without a new price keeps the newest earlier one, with its date. The total
+  is known if every held position's value is.
+- **Entries.** Amounts are in the depot's currency (settlement, fees and
+  cost not negative; taxes may be refunds), quantities above zero and of the
+  security's kind, splits of units with two different ratios; a change after
+  which the holdings can't be computed (out of range, a split that isn't
+  exact) is refused. A sale beyond the holdings is kept (a negative
+  quantity, shown as a mismatch). Of a bank entry only what the bank left
+  open changes (price, fees, taxes, payment, note, an unreported settlement
+  or cost); it can't be deleted, only excluded.
+- **Retention.** One snapshot per day (a newer one replaces it); counted
+  back from the newest: every day of 92 days, then the newest per ISO week
+  for two years, then per calendar month; at most 1,000 per depot (ten years
+  of daily syncs keep about 280). Prices entered for a day retention would
+  drop right away are refused (`DepotError::SnapshotNotKept`). A manual
+  snapshot keeps a price it carried even when the snapshot the price came
+  from is thinned away.
+- **Deletion.** Deleting a depot removes its entries, snapshots, settings
+  and the securities only it used; deleting a transaction or account drops
+  the links to it. A depot without entries may become another type; its
+  snapshots and settings go with the change (the account dialog asks first,
+  naming how many snapshots). One with entries keeps its type.
+- **Figures** (`depot/calc.rs`, pure). Per security: FIFO lots in the order
+  the entries took effect (trade date, settlement date, id); the part of a
+  lot used costs `cost × used / quantity`, rounded half away from zero, and
+  the lot keeps the rest, so no cent is lost (`i128`, checked). Buy fees are
+  part of the settlement and so of the cost; a sale's proceeds before taxes
+  are its settlement plus the taxes withheld; splits multiply the open lots.
+  Units taken beyond the holdings are owed and covered by the next
+  purchases. Realised gains (in total and per calendar year), remaining cost,
+  average price (4 places), unrealised gain and its percentage; anything
+  that depends on an unknown cost is unknown, never partial. The cost basis
+  comes from the entries where they explain the bank's quantity (or there is
+  no bank) and every open lot's cost is known, else from the bank's average
+  purchase price, else it is unknown. Entries count in a bank statement from
+  their settlement date (else T+2 business days); a statement matches if
+  either the settled or the traded quantity equals the bank's. Fewer units
+  than the bank's suggest a split if the ratio is simple (old at most 4, new
+  at most 1,000), dated the first statement in which the bank's quantity
+  changed without an entry. `Database::depot_position` combines this with
+  the snapshot that tells about the security (`position_statement`): the
+  newest that lists it or is complete, since an incomplete statement that
+  leaves a position out says nothing about it. The cost compared with a
+  statement's value is that of the entries the statement counts (settled or
+  traded by its day, as the quantity matched), so a purchase or sale after
+  its day doesn't show as a gain or loss.
+- **Bank data** (`depot/merge.rs`; see §9 "Sync and duplicate detection").
+  `apply_sync_batch` turns a statement of holdings into a bank snapshot (the
+  bank's total, else the sum of the position values if all are known and
+  the statement complete; a position's value is the bank's in the depot's
+  currency, else quantity × price; positions listed twice are added up) and
+  movements into entries. Securities are found by ISIN, WKN or a unique
+  name, else added (through an index built once per merge: merging runs on
+  the main thread and never scans every stored security or entry per item
+  of the bank's). So that the next sync finds them again,
+  `Database::update_security` keeps the ISIN and WKN a security that a bank
+  snapshot or bank entry refers to has, and without either its normalised
+  name (`IdentityLocks`); an identifier it lacks may be added. A cash
+  balance or transactions never change a depot; an
+  account without transactions for which the bank reports at least one
+  position or movement becomes a depot (an empty statement converts
+  nothing), one with transactions doesn't.
+- **Cash payments** (`depot/cash.rs`). `SecurityEntry::payment` links the
+  transaction that paid for an entry or received its proceeds
+  (`PaymentLink`: `Open`, `Matched` by automatic matching, `Chosen` or
+  `Removed` by the user); a transaction pays for at most one entry. A
+  transaction linked to a purchase, sale or transfer of a depot is a
+  transfer to or from that depot (`TransferFound::DepotEntry`, see
+  "Transfers between own accounts"), so it is saved money, never spending
+  or income. `Database::match_depot_payments` recomputes every `Matched`
+  link and the dividend attributions (`DepotSettings::dividends`) from
+  scratch, so the result depends only on the data; the mutators of entries,
+  transactions, transfer marks and reference accounts, `apply_sync_batch`
+  and statement imports run it. Candidates are booked transactions on the
+  depot's reference account (without one: on the other accounts of its
+  bank connections), never one marked "Not a Transfer", linked by the user
+  or rejected for the depot (`DepotSettings::rejected_payments`). A counted
+  purchase or sale with a settlement links to a candidate of exactly ±the
+  settlement at most `PAYMENT_WINDOW_DAYS` (5) days from its settlement
+  date (else trade date) if the purpose names the depot number, the ISIN
+  or the WKN and the two are each other's only such match; else, on the
+  reference account, if the transaction looks like a securities trade (the
+  depot's bank is its counterparty, by BIC or by the bank code of a German
+  IBAN, or its purpose speaks of a securities trade) and they are each
+  other's only such candidate. Amount and date alone are only a
+  suggestion: linking would take a payment out of spending.
+  Candidates are bucketed by currency and amount and searched by date, as
+  pair matching does. A positive booking there (whatever its transfer
+  mark) whose purpose has a dividend word and names the ISIN or WKN of a
+  security of exactly one depot is attributed to it (display only). What isn't linked is suggested
+  (`Database::depot_payment_suggestions`, in `Analysis`): fitting
+  transactions that are ambiguous or show no sign of a trade, and those of the last 90 days whose text speaks
+  of a securities trade; "No" rejects one for the depot. The payment picker
+  offers `Database::payment_candidates` (±10 days, the right sign, linked
+  to no other entry, the reference account first). A pending entry's
+  booked successor takes over its links and rejections; deleting a
+  transaction drops them.
 
 ### Categorisation
 
@@ -131,9 +260,11 @@ assignment also records what the rules would give
 `reports/transfers.rs` decides whether a transaction only moved money
 between the user's accounts (`Assignment::transfer: Option<Transfer {
 counterpart: Account(id) | OtherAccount(id) | Unknown, found: Iban | Pair |
-Marked }>`), independent of its category. The first that applies: the user's
-mark (`Transaction::transfer`, "Transfer Between My Accounts" / "Not a
-Transfer", per transaction or for a selection; carried to a pending entry's
+Marked | DepotEntry }>`), independent of its category. The first that
+applies: the user's "Not a Transfer" mark; a link to a depot's purchase,
+sale or transfer (counterpart the depot, see "Securities accounts"); the
+user's "Transfer Between My Accounts" mark (`Transaction::transfer`, per
+transaction or for a selection; both marks are carried to a pending entry's
 booked successor like the category); the counterparty IBAN is that of
 another account in Kontofux (or a bank link; sub-accounts may share one) or
 of an `OtherAccount`; pair matching (in `Analysis::build`, it needs all
@@ -155,7 +286,9 @@ transfers get "Own Accounts" unless the user chose a category. Weaker signs
 words; "Umbuchung", "Übertrag" … in the purpose or booking text; no direct
 debits) are only suggestions (`Analysis::transfer_suggestions`, grouped by
 payee key, without rejected payees), which the user confirms (marks, or adds
-the IBAN as an `OtherAccount`) or rejects (`Database::set_transfer_rejected`).
+the IBAN as an `OtherAccount`) or rejects (`Database::set_transfer_rejected`);
+possible payments of depot entries are listed with them
+(`Analysis::depot_payment_suggestions`).
 Mutators: `set_transfer_marks`, `add_other_account`, `update_other_account`,
 `remove_other_account`, `set_transfer_rejected`, `is_own_iban`.
 
@@ -441,7 +574,12 @@ arithmetic.
   only if no other reading gives a different amount, so `1.000` with a
   decimal period is refused for EUR instead of guessed, and never after the
   other convention's lone decimal separator (`1.0000` with a decimal comma
-  may be a mistyped `10.000`).
+  may be a mistyped `10.000`). Quantities and prices of securities, which
+  have any number of decimals up to 18, are read by
+  `NumberFormat::parse_decimal` with the same rules; only zeros after the
+  decimals such a number usually has (none for a quantity, the minor unit
+  for a price) count as surplus there, so `1.000` units with a decimal
+  period are refused while `152.341` are read as they stand.
 - Display: `NumberFormat::format_amount` (exact, exponent-many decimals; via
   `Settings::number_format`/`format_money`), also used to re-render amount
   fields once the user is done with them (`kontofux-gnome`'s `amount_entry`).
@@ -489,7 +627,14 @@ Files next to `database.kfxdb` (`storage.rs`):
   afterwards, so it never keeps an old password or a forgotten PIN alive; a
   crash in between leaves no backup, never a stale one. To use it, rename it
   to `database.kfxdb` while Kontofux is closed.
-- Leftover `.database.kfxdb.tmp-*` and `.database.kfxdb.bak.tmp-*` files of
+- `database.kfxdb.v1.bak`: the original file of a database an older Kontofux
+  wrote (schema version 1, 0.0.1), copied byte for byte before the migrated
+  database is first saved (§6). Never overwritten; deleted together with the
+  backup above when a save changes the secrets, for the same reason, and
+  never made if the first save already changes them (a key derivation
+  upgraded when opening, a password or PIN change as the first action).
+- Leftover `.database.kfxdb.tmp-*`, `.database.kfxdb.bak.tmp-*` and
+  `.database.kfxdb.v1.bak.tmp-*` files of
   interrupted saves (complete old copies) are deleted after the next
   successful unlock, under the lock.
 - A save refuses (`ChangedOnDisk`) to overwrite a file whose payload nonce
@@ -585,32 +730,51 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
 
 ## 6. Schema versioning and migration policy
 
-`schema/mod.rs` owns `CURRENT_VERSION` (1) and the encoding; `crypto.rs` owns
+`schema/mod.rs` owns `CURRENT_VERSION` (2) and the encoding; `crypto.rs` owns
 the envelope version (1).
 
 postcard is positional: **adding, removing, reordering or retyping any field of
 any type in `model.rs`/`Database`, or reordering enum variants, changes the
 format.** The format guard `current_format_fixture_decodes_to_the_sample`
-(`storage.rs`) opens the committed `tests/fixtures/db-v1-sample.kfxdb` and
-compares it with `schema::tests::sample_database()`, which covers every
+(`storage.rs`) opens the committed `tests/fixtures/db-v<CURRENT>-sample.kfxdb`
+and compares it with `schema::tests::sample_database()`, which covers every
 persisted type and variant; `decode` also rejects trailing bytes and unknown
 versions. So a format change can't slip through unnoticed.
 
-**Status: released.** Version 0.0.1, the first release, writes format
-version 1; its fixture is the first released one. Every format change
-follows this procedure:
+**Status: released.** Version 0.0.1, the first release, writes schema version
+1; its fixture `db-v1-sample.kfxdb` is the first released one and is never
+changed. Schema version 2 (securities accounts) is the current one.
+
+| Version | Written by | Frozen in | Migration |
+|---------|------------|-----------|-----------|
+| 1 | 0.0.1 | `schema/v1.rs` | `v1::migrate` → 2: `AccountType::Depot`, the depot fields of `AccountServices` (`holdings`, `depot_movements`: `BankDecides` until the bank's next report; `holdings_tan_required: false`) and `AccountLink.depot_synced_through` (`None`), `Account.reference` (`ReferenceChoice::Unset`), the counters `security` and `security_entry` (0) and the four depot collections (empty) are new; nothing else changes meaning. |
+| 2 | current | — | — |
+
+Every format change follows this procedure:
 
 1. Never edit or regenerate a released version's fixture.
 2. Copy the current types into a frozen module `schema/vN.rs` (self-contained,
-   `Deserialize` only, never edited again).
+   `Deserialize` only, never edited again but for the type its migration
+   produces). Value types with their own encoding are frozen as their wire
+   form and checked by the migration; secrets are decoded straight into
+   their wiping types.
 3. Change `model.rs`, bump `CURRENT_VERSION` (or the envelope version for a
    layout change), write `vN::migrate` (pure, explicit field by field) and
-   dispatch on the header's version in `schema::decode`.
-4. Test the migration against the committed fixtures of every older version,
-   plus unit tests for edge cases; add the new version's sample fixture.
+   dispatch on the header's version in `schema::decode`. An older version
+   migrates through every newer one.
+4. Test the migration against the committed fixtures of every older version
+   (`schema::tests::sample_database_v1_migrated` is what the version 1
+   fixture becomes), plus unit tests for edge cases; add the new version's
+   sample fixture.
 5. At runtime, keep a byte-identical backup of the original file before the
    migrated database is first saved, and never drop data silently: values
-   that can't be represented are reported to the user.
+   that can't be represented are reported to the user. `storage` copies the
+   original to `<name>.v<N>.bak` (e.g. `database.kfxdb.v1.bak`) before the
+   first save of a migrated database. It is never overwritten (a later
+   migration of the same file keeps the first copy) and is deleted only
+   together with the rolling backup, by a save that changes the secrets
+   (password, key derivation parameters, remembered PINs; §4): a backup must
+   not keep alive what the user revoked.
 6. Update this document and `tests/fixtures/README.md`.
 
 ## 7. Saving model
@@ -620,7 +784,8 @@ follows this procedure:
   `KontofuxApplication::mutate` (`try_mutate` for changes that may be
   refused, `mutate_with_undo` for ones an "Undo" toast can revert): it applies
   the change, tells the saver and refreshes in every window only the views the
-  change touched (`change.rs`: `Change` → sidebar, overview, transaction list).
+  change touched (`change.rs`: `Change` → sidebar, overview, transaction list,
+  holdings, reports).
   Nothing else writes the session database, so no change can miss its save or
   its refresh.
 - The session holds the database in an `Arc`; a change only counts a
@@ -705,6 +870,41 @@ Transactions" heading, each time it opens) and the keys
 root the rest, so they work with the focus anywhere on the tab except in a
 text field or a popover (`focus_keeps_keys`); a selecting click moves the
 focus to its row, as clicks on list items do.
+
+Pages follow what the sidebar's selection holds (`depot_rows::Pages`,
+GTK-free and tested): one securities account has Overview and Holdings,
+a group of only securities accounts Overview and an empty Transactions page,
+anything with a cash account Overview, Transactions and Reports; a page that
+disappears falls back to the Overview. The Holdings tab
+(`holdings_view.rs`) and the depot cards of the Overview
+(`depot_overview.rs`) only show what `depot_rows.rs` computes from the
+database (`Database::depot_position`, `depot_position_history`,
+`depot_dividends`): rows, texts, accessible labels, price age, header
+figures, the distribution by security type. Positions and movements are
+virtualized `GtkListView`s like the transaction list, updated only while
+the tab is visible; a position's detail is an `AdwNavigationView` page
+inside the tab, built once and refilled, that lists the newest 100 entries
+itself and the rest on the Movements list (filtered to the security).
+Unknown figures are "—", never partial sums presented as the whole: the
+header's gains leave out the positions whose gain isn't known and say so.
+What the user changes there (an entry opened or added, a mismatch
+action, Add Security, Update Prices, older movements, a security's type)
+goes to the window as a `holdings_view::HoldingsAction` and from there to
+the dialogs of `depot_dialogs.rs`, whose decisions are GTK-free in
+`depot_edit.rs`: the entry dialog's rows, what of a bank entry is locked
+(its security, kind, dates, quantity and a settlement the bank reported;
+`Database::update_security_entry` refuses the rest anyway), the settlement
+computed from quantity, price, fees and taxes (`calc::trade_settlement`,
+half away from zero to the cent, overridable), validation with the row to
+fix, the "+" menu per depot, the mismatch actions with their prefill
+(`Database::missing_entry_date`, `suggested_split`,
+`bank_average_estimate`) and the duplicate hint. A split that doesn't
+divide every lot exactly is refused when it is entered (`DepotError::
+InexactSplit`), so a position's FIFO stays computable. An account's type
+changes through `Database::set_account_type` (`depot::account_type_change`:
+to a securities account only without transactions, away from one only
+without depot data), which the account dialog applies to the choices it
+offers.
 
 The balance chart (`chart.rs`, `overview.rs`) sets its scroll position for a
 new series before the layout (`chart::scroll_to_end_of`): a value changed
@@ -868,7 +1068,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (23). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (24). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -892,7 +1092,8 @@ stored data has (§6).
   service exits.
 - **Session**: `ClientMessage::{Request, Answer, Cancel, Shutdown,
   CheckpointDone}`, `ServiceMessage::{Ready, Event, Prompt, PromptClosed,
-  Statement, Response, State, Transactions, Checkpoint, LoginReport}`.
+  Statement, Response, State, Transactions, DepotMovements, Checkpoint,
+  LoginReport}`.
   Request and prompt ids strictly increase; one request at a time. A
   request carries the state of its own login only (`Request::state_login`:
   none, an existing login, or a new one for `CreateLogin`) and, for an
@@ -901,7 +1102,15 @@ stored data has (§6).
   it as `Transactions { account, transactions }` batches (≤ 10 000 and about
   4 MiB each), which `ClientSession` appends in order (≤ 200 000 per
   response, ≤ 100 000 per account), so a first sync of a busy account never
-  has to fit one 8 MiB frame. A prompt waits up to 15 minutes, then
+  has to fit one 8 MiB frame. A depot's movements travel the same way
+  (`DepotMovements`, ≤ 5 000 per frame, ≤ 20 000 per response); its
+  holdings stay in the response (≤ 5 000 positions per depot, ≤ 10 000 per
+  response: with names ≤ 256 and type codes ≤ 35 bytes and at most four
+  market values they fit its frame). Depot data is validated like the
+  rest: decimals with at most 18 places and never an `i64::MIN` mantissa,
+  ISIN (check digit) and WKN checked when decoded, currencies, a movement's
+  text ≤ 1 KiB, at least one date per movement, ranges that lie within the
+  one asked for; a violation refuses the whole response. A prompt waits up to 15 minutes, then
   `PromptClosed` and the operation fails with `TimedOut`; the backend also
   closes a prompt it no longer needs (an approval the bank has). An answer
   that doesn't fit its prompt, an answer to a prompt never sent, decreasing
@@ -1225,6 +1434,48 @@ and reach back to the oldest stored provisional entry (within the
 first-sync range) so it gets replaced; "Fetch Older Transactions…" lowers
 the start to a chosen day. Every range ends today (local date).
 
+Securities accounts (depots) are planned differently (`sync::plan`): no
+balances or transactions, but the statement of holdings and the movements
+where the backend supports them (`SupportedOperations::holdings`,
+`depot_movements`) and the bank offers them (`AccountServices::holdings`,
+`depot_movements`; tried while unknown). The movements' range
+(`sync::depot_movement_range`) follows the transactions' rule on the
+link's `depot_synced_through`: the first sync covers 90 days, older ones
+come only with a chosen start (`SyncOptions::history_from`, for the depot it
+was chosen for: older transactions of a connection don't fetch its depots'
+older movements), where the bank may ask for a TAN. Without one the range
+never starts before the first sync's, even after a long pause or reads that
+never completed, so a sync doesn't grow into one the bank asks a TAN for
+every time. Whether HKWDU itself needs a TAN isn't known (the library
+reports TAN needs only for its own services), so "sync all" gates a depot
+on its holdings' TAN need alone. A depot whose holdings need a TAN every time
+(`holdings_tan_required`, from the bank's parameters) is left out of "sync
+all" and synced only on its own or with its connection. A linked account
+that isn't a depot, has no transactions, and for which the bank explicitly
+offers holdings (`Availability::Offered`, not `BankDecides`, which a bank
+that leaves its permissions open reports for every account) is synced as a
+depot and becomes one once the bank reports a position or movement for it
+(`SyncSummary::converted_to_depot`, said in the summary); it then gets the
+connection's only checking account as its reference account if it never had
+one (`reference::preset`, as after linking at setup, `reference::preset_all`;
+one the user cleared is never preset again, `Account::reference_unset`).
+`sync::batches` turns the neutral holdings and movements into the core's
+`SyncHoldings` and `SyncedMovements`: holdings complete only if the backend
+left nothing out, movements unless the bank's answer was incomplete
+(movements the backend couldn't use are counted, but would be left out
+again on every sync).
+
+The adapter reads a depot's holdings (HKWPD, MT 535) and movements (HKWDU,
+MT 536) in the dialog of the sync, after its balances and transactions:
+offered where the bank's parameters offer the depot statement for the
+account (with their TAN need) and where the user parameter data permit
+HKWDU for it (left to the bank where they don't say). Lists of depots come
+from the library (`Bank::depots`: accounts that permit HKWPD), which the
+setup reports as `AccountType::Depot`. A request the bank doesn't offer
+gives no data, an incomplete one the part read, marked incomplete; any
+other failure fails that account. `mapping/securities.rs` maps exactly
+(see "Data mapping"); only counts and dates are logged.
+
 `Database::apply_sync_batch(SyncBatch) -> Result<SyncSummary, SyncError>`
 (refuses — changing nothing — if the account or its link to the connection
 vanished meanwhile):
@@ -1292,6 +1543,38 @@ vanished meanwhile):
   transactions in the account's currency do (`Database::add_transaction`).
 - **Progress**: `AccountLink::last_sync` and `synced_through` (only on
   success), `BankConnection::last_sync` = latest successful account sync.
+- **Depots** (`depot/merge.rs`; the batch's `holdings` and
+  `security_movements`). A securities account ignores cash balances and
+  transactions: its balance is its valuation. The statement of holdings
+  becomes its bank snapshot of the statement's day (fetch day if undated
+  or later); `BalanceUpdate` reports whether its total is now the balance
+  (`Updated`), was in another currency or missing, or is older than the
+  valuation (`Outdated`). Movements become entries keyed by a frozen
+  BLAKE2s content key ("kontofux depot movement v1": the security's ISIN,
+  else WKN, else name; direction, indicator, quantity, settlement amount,
+  trade and settlement date; not the reversal flag) and an occurrence index
+  per statement, so a statement read again duplicates nothing and an entry
+  the user excluded stays excluded. A reversal marks the entry with its key
+  and occurrence `Reversed`; one without a stored original is stored as
+  that movement, already reversed (never counted), which keeps the
+  original away when it arrives. A receipt or delivery with an amount
+  (settlement or other) is a purchase or sale (cost unknown if the amount is
+  in another currency), anything else (no amount, corporate actions,
+  collateral, lending) a transfer in or out with the bank's narrative as
+  note. A new bank entry that matches exactly one counted manual entry
+  (same security, kind and quantity, trade dates at most 3 days apart, the
+  same settlement where both know one), which matches no other new bank
+  entry, takes its place and id, keeping the user's fees, taxes, note,
+  payment and a price or settlement the bank didn't give; ambiguous ones
+  keep both (`Database::possible_duplicate_entries`). Unusable movements
+  and positions (no positive quantity, no date, no usable name, another
+  quantity kind than the security's, beyond the limits) are skipped and
+  counted; `depot_synced_through` advances for a complete read even with
+  unusable movements skipped (they would be skipped again on every sync and
+  hold the range back forever). Movements with an amount of zero are
+  transfers. A merge after which the holdings can't be computed is undone
+  completely: entries taken over or reversed are restored, and everything
+  the bank sent counts as skipped.
 
 ### File import (CAMT, MT940, MT942)
 
@@ -1599,7 +1882,29 @@ the order.
   transfers, standing orders and their changes as `Availability::{Offered,
   NotOffered, BankDecides}`, payee verification, lead days, standing order
   change rules and dated changes/deletions, retention days of the format
-  read) replaces any knowledge of library or bank versions.
+  read, statements of holdings with their TAN need and depot movements)
+  replaces any knowledge of library or bank versions.
+- A depot's holdings and movements (`mapping/securities.rs`): the
+  library's decimals are the model's `Decimal` one to one (scale kept),
+  amounts go through the same exact `money()`; a price per unit keeps its
+  currency, a percent price has none; a nominal amount is in the currency
+  the position's details name ("Depotwährung", not `STK`/`KON`), else that
+  of its last market value (banks list the security's own currency last),
+  and a movement's in the currency of its security in the holdings read
+  in the same dialog, else that of its settlement amount. ISIN and WKN are
+  kept where valid, the name is the bank's description (≤ 256 bytes), the
+  bank's type code ("Wertpapierart") is kept unmapped (≤ 35 bytes); the
+  price of a movement is the price its security has in the statement;
+  the price date is the price's quote date; the bank's purchase price and
+  date come from the position's details. What can't be represented (a
+  value beyond the range, a nominal amount without a currency, a movement
+  without a date, a security neither identified nor named) is left out and
+  counted, as is what the library couldn't read; a market value that
+  can't be represented is left out of its position and makes the holdings
+  incomplete, as does anything the reader noticed about a value or an item
+  (`Severity` above `Notice`). Over a response, positions and movements
+  beyond the protocol's limits are left out, counted and mark the data
+  incomplete.
 
 ### Dev mode: the demo bank
 

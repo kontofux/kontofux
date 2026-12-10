@@ -46,6 +46,7 @@ use super::transfers::{
     TransferCounterpart, TransferFound, TransferSuggestion,
 };
 use super::uncategorised::{Collected, Collector, Member};
+use crate::depot::DepotPaymentSuggestion;
 use crate::{AccountType, Currency, Database, Date, Money};
 
 /// No index (no category, no own-transfer counterpart).
@@ -174,6 +175,8 @@ pub struct Analysis {
     pub(super) other_accounts: Vec<(u64, OtherAccountKind)>,
     /// Transactions that may be transfers, by payee.
     pub(super) transfer_suggestions: Vec<TransferSuggestion>,
+    /// Transactions that may pay for a securities account's entries.
+    pub(super) depot_payment_suggestions: Vec<DepotPaymentSuggestion>,
     /// The recurring payments over all accounts, sorted (see
     /// `RecurringReport::series`).
     pub(super) recurring: Vec<Detected>,
@@ -302,6 +305,12 @@ impl Analysis {
             });
         }
         rows.sort_unstable_by_key(|row| (row.day, row.transaction));
+        let depot_payment_suggestions: Vec<DepotPaymentSuggestion> = database
+            .depot_payment_suggestions(today)
+            .into_iter()
+            // Money already moved between own accounts another way.
+            .filter(|suggestion| assignments.get(&suggestion.transaction).is_none_or(|a| a.transfer.is_none()))
+            .collect();
 
         account_groups.resize(accounts.len(), None);
         let (uncategorised, uncategorised_ungrouped) = uncategorised.finish();
@@ -334,6 +343,7 @@ impl Analysis {
             uncategorised_ungrouped,
             other_accounts,
             transfer_suggestions: group_suggestions(suggestions),
+            depot_payment_suggestions,
             recurring: Vec::new(),
             series_of: HashMap::new(),
         };
@@ -507,13 +517,22 @@ impl Analysis {
         &self.transfer_suggestions
     }
 
-    /// Whether money moved to or from `counterpart` is saved: a savings or
-    /// investment account in Kontofux, or an account outside it the user
-    /// keeps savings on.
+    /// Transactions that may be the payment of a securities account's
+    /// purchase or sale (see `depot::cash`), the most recent first: never
+    /// linked automatically, the user confirms or rejects them. Leaves out
+    /// transactions that are transfers between own accounts already.
+    pub fn depot_payment_suggestions(&self) -> &[DepotPaymentSuggestion] {
+        &self.depot_payment_suggestions
+    }
+
+    /// Whether money moved to or from `counterpart` is saved: a savings,
+    /// investment or securities account in Kontofux, or an account outside
+    /// it the user keeps savings on.
     pub(super) fn is_savings(&self, counterpart: Counterpart) -> bool {
         match counterpart {
-            Counterpart::Account(index) => self.account_info[index as usize]
-                .is_some_and(|info| matches!(info.account_type, AccountType::Savings | AccountType::Investment)),
+            Counterpart::Account(index) => self.account_info[index as usize].is_some_and(|info| {
+                matches!(info.account_type, AccountType::Savings | AccountType::Investment | AccountType::Depot)
+            }),
             Counterpart::Other(index) => self.other_accounts[index as usize].1 == OtherAccountKind::Savings,
             Counterpart::None | Counterpart::Unknown => false,
         }

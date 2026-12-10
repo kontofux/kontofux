@@ -23,6 +23,8 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::demo_data;
+use crate::depot::{DepotSettings, DepotSnapshot, Security, SecurityEntry};
+use crate::model::ReferenceChoice;
 use crate::reports::{default_categories, Budget, CategoryRule, ReportSettings, RuleCondition};
 use crate::sepa::normalize_iban;
 use crate::MAX_BALANCE_POINTS;
@@ -44,6 +46,10 @@ pub struct AccountDeletion {
     /// Linked to an account at a bank.
     pub linked: bool,
     pub payment_orders: usize,
+    /// A securities account's purchases, sales, transfers and splits.
+    pub security_entries: usize,
+    /// A securities account's recorded holdings (statements and prices).
+    pub depot_snapshots: usize,
 }
 
 /// The plaintext contents of a Kontofux database: the current schema's root
@@ -73,6 +79,14 @@ pub struct Database {
     pub dismissed_bookings: Vec<DismissedBooking>,
     /// The next id of each kind of entity.
     pub next_ids: IdCounters,
+    /// Changed only through the methods of `crate::depot` (like the three
+    /// fields after it).
+    pub(crate) securities: Vec<Security>,
+    /// At most one per depot account.
+    pub(crate) depot_settings: Vec<DepotSettings>,
+    /// Sorted by account and day, one per day and account.
+    pub(crate) depot_snapshots: Vec<DepotSnapshot>,
+    pub(crate) security_entries: Vec<SecurityEntry>,
 }
 
 /// For each kind of entity, one above the highest id ever handed out.
@@ -91,13 +105,15 @@ pub struct IdCounters {
     pub(crate) rule: u64,
     pub(crate) budget: u64,
     pub(crate) other_account: u64,
+    pub(crate) security: u64,
+    pub(crate) security_entry: u64,
 }
 
 /// The id to hand out next: above every id in `in_use` (also covers
 /// entities added without a counter, e.g. by tests) and never below
 /// `counter`. Ids near `u64::MAX` only come from a hand-made file; there
 /// the last id is reused rather than wrapping around to 0.
-fn next_free_id(counter: u64, in_use: impl Iterator<Item = u64>) -> u64 {
+pub(crate) fn next_free_id(counter: u64, in_use: impl Iterator<Item = u64>) -> u64 {
     in_use.max().map_or(1, |max| max.saturating_add(1)).max(counter).max(1)
 }
 
@@ -131,6 +147,26 @@ impl std::fmt::Display for GroupNameError {
 
 impl std::error::Error for GroupNameError {}
 
+/// Why a reference account was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReferenceAccountError {
+    UnknownAccount,
+    /// A reference account must be another account that isn't a
+    /// securities account.
+    InvalidReference,
+}
+
+impl std::fmt::Display for ReferenceAccountError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ReferenceAccountError::UnknownAccount => "no such account",
+            ReferenceAccountError::InvalidReference => "not a valid reference account",
+        })
+    }
+}
+
+impl std::error::Error for ReferenceAccountError {}
+
 /// Whether an amount is added to or removed from an account's balance.
 #[derive(Clone, Copy)]
 enum BalanceEffect {
@@ -153,10 +189,13 @@ impl Database {
         demo_data::seed_budgets(&mut database);
         // Valid by construction: a valid IBAN no account in Kontofux has.
         let _ = database.add_other_account(
-            "Broker Depot",
-            demo_data::DEPOT_IBAN,
+            "Building Savings",
+            demo_data::BUILDING_SAVINGS_IBAN,
             crate::reports::OtherAccountKind::Savings,
         );
+        // Valid by construction (the demo tests check it).
+        let seeded = demo_data::seed_depot(&mut database, today);
+        debug_assert!(seeded.is_ok(), "{seeded:?}");
         // The demo entities come with fixed ids: count them as handed out,
         // or deleting the newest one would make its id available again.
         database.next_ids.account = next_free_id(0, database.accounts().map(|a| a.id));
@@ -185,19 +224,18 @@ impl Database {
     /// account holding USD and one holding EUR produce two separate totals,
     /// not one meaningless sum.
     ///
+    /// A depot counts with its valuation (see `crate::depot`), in the
+    /// currency it is in; without one, with its balance.
+    ///
     /// `account_ids` restricts this to the given accounts (e.g. every
     /// account in one group); `None` includes every account, for the "show
     /// everything" view.
     pub fn total_balances(&self, account_ids: Option<&[u64]>) -> Result<Vec<Money>, MoneyError> {
-        self.balance_totals(account_ids)?.into_money()
-    }
-
-    fn balance_totals(&self, account_ids: Option<&[u64]>) -> Result<CurrencyTotals, MoneyError> {
         let mut totals = CurrencyTotals::default();
         for account in self.accounts().filter(|account| matches_filter(account.id, account_ids)) {
-            totals.add(account.balance)?;
+            totals.add(self.current_value(account))?;
         }
-        Ok(totals)
+        totals.into_money()
     }
 
     /// Finds the account with the given IBAN, if any. Comparison ignores
@@ -240,6 +278,7 @@ impl Database {
             bank_code: None,
             comment: None,
             balance_date: None,
+            reference: ReferenceChoice::Unset,
         };
 
         self.put_into_group(group_name, account);
@@ -267,6 +306,43 @@ impl Database {
     /// editing (e.g. from an "Edit Account" dialog).
     pub fn account_mut(&mut self, id: u64) -> Option<&mut Account> {
         self.account_groups.iter_mut().flat_map(|group| &mut group.accounts).find(|a| a.id == id)
+    }
+
+    /// The reference account of the account `account_id`: where its money
+    /// moves to and from by default (a depot's clearing account, a savings
+    /// account's account to transfer to). `None` if it has none, or the
+    /// stored one is no longer valid (see [`Self::set_reference_account`]).
+    pub fn reference_account(&self, account_id: u64) -> Option<&Account> {
+        let reference = self.account(account_id)?.reference_account_id()?;
+        self.account(reference).filter(|account| is_valid_reference(account_id, account))
+    }
+
+    /// Sets (or with `None` clears) the reference account of the account
+    /// `account_id`, of any type: any other account that isn't a
+    /// securities account, of any bank connection or none. Clearing one
+    /// the account had is remembered ([`Account::reference_unset`]): no
+    /// bank setup or sync presets one again. Changes nothing on error.
+    pub fn set_reference_account(
+        &mut self,
+        account_id: u64,
+        reference: Option<u64>,
+    ) -> Result<(), ReferenceAccountError> {
+        self.account(account_id).ok_or(ReferenceAccountError::UnknownAccount)?;
+        if let Some(reference) = reference {
+            if !self.account(reference).is_some_and(|account| is_valid_reference(account_id, account)) {
+                return Err(ReferenceAccountError::InvalidReference);
+            }
+        }
+        if let Some(account) = self.account_mut(account_id) {
+            account.reference = match (reference, account.reference) {
+                (Some(id), _) => ReferenceChoice::Account(id),
+                (None, ReferenceChoice::Unset) => ReferenceChoice::Unset,
+                (None, ReferenceChoice::Cleared | ReferenceChoice::Account(_)) => ReferenceChoice::Cleared,
+            };
+        }
+        // A depot's payments are matched on its reference account.
+        self.match_depot_payments();
+        Ok(())
     }
 
     /// Renames the group with the given id to `new_name` (trimmed). Group
@@ -329,7 +405,8 @@ impl Database {
     /// since an empty group carries no information beyond its name.
     ///
     /// Its bank account link, if any, goes with it, and so do rules that
-    /// only apply to it.
+    /// only apply to it, and a depot's securities data (see
+    /// `crate::depot`). Accounts that had it as reference account lose it.
     ///
     /// Returns whether an account with that id was found and removed.
     pub fn remove_account(&mut self, id: u64) -> bool {
@@ -366,9 +443,16 @@ impl Database {
         });
         self.remove_payment_orders_of(id);
         self.dismissed_bookings.retain(|dismissed| dismissed.account_id != id);
+        self.remove_depot_data_of(id, &removed);
+        for account in self.account_groups.iter_mut().flat_map(|group| &mut group.accounts) {
+            if account.reference_account_id() == Some(id) {
+                account.reference = ReferenceChoice::Unset;
+            }
+        }
         // A rule only for this account can never apply again.
         self.category_rules.retain(|rule| !rule.conditions.contains(&RuleCondition::Account(id)));
         self.prune_scope_periods();
+        self.match_depot_payments();
         true
     }
 
@@ -386,6 +470,8 @@ impl Database {
                 .count(),
             linked: self.account_links.iter().any(|link| link.account_id == id),
             payment_orders: self.payment_orders.iter().filter(|order| order.account_id() == id).count(),
+            security_entries: self.security_entries(id).count(),
+            depot_snapshots: self.depot_snapshots.iter().filter(|snapshot| snapshot.account_id == id).count(),
         })
     }
 
@@ -452,21 +538,25 @@ impl Database {
     }
 
     /// One data point per (currency, period) pair for *every* period
-    /// between the currency's earliest and latest transaction at the given
-    /// granularity — including periods with no transactions at all, whose
-    /// balance is simply carried over unchanged from the period before, so
-    /// a chart plotting this renders a flat line across any gap rather
-    /// than skipping straight over it. Currencies are never mixed: each
-    /// currency's series is reconstructed independently, starting from
-    /// that currency's own current total (see [`Self::total_balances`]).
-    /// At most the newest [`MAX_BALANCE_POINTS`] periods per currency.
+    /// between the currency's earliest and latest data at the given
+    /// granularity — including periods without any, whose balance is
+    /// simply carried over unchanged from the period before, so a chart
+    /// plotting this renders a flat line across any gap rather than
+    /// skipping straight over it. Currencies are never mixed: each
+    /// currency's series is computed independently. At most the newest
+    /// [`MAX_BALANCE_POINTS`] periods per currency.
     ///
-    /// Only current account balances and individual transactions are
-    /// stored, not historical snapshots, so those balances are
-    /// reconstructed backwards from the current total: the most recent
-    /// period's end-balance is the current balance, and each earlier
-    /// period's end-balance is the next period's end-balance minus that
-    /// next period's transactions (zero, for a period with none).
+    /// Cash accounts store only their current balance and individual
+    /// transactions, so their history is reconstructed backwards from the
+    /// current total: the most recent period's end-balance is the current
+    /// balance, and each earlier period's end-balance is the next period's
+    /// end-balance minus that next period's transactions (zero, for a
+    /// period with none).
+    ///
+    /// Depots (see `crate::depot`) have no transactions but snapshots of
+    /// their holdings: each period adds the total of the newest snapshot on
+    /// or before its end. Before a depot's first snapshot with a total it
+    /// adds nothing; history is never invented for it.
     ///
     /// `account_ids` restricts this to the given accounts, same as
     /// [`Self::financial_summary`].
@@ -475,10 +565,22 @@ impl Database {
         account_ids: Option<&[u64]>,
         period: BalancePeriod,
     ) -> Result<Vec<BalancePoint>, MoneyError> {
-        let current_totals = self.balance_totals(account_ids)?;
+        let accounts: Vec<&Account> =
+            self.accounts().filter(|account| matches_filter(account.id, account_ids)).collect();
+        let is_depot = |account: &Account| account.account_type == AccountType::Depot;
+        let depots: HashSet<u64> =
+            accounts.iter().filter(|account| is_depot(account)).map(|account| account.id).collect();
 
+        let mut cash_totals = CurrencyTotals::default();
+        for account in accounts.iter().filter(|account| !is_depot(account)) {
+            cash_totals.add(account.balance)?;
+        }
         let mut sums_by_currency: BTreeMap<Currency, BTreeMap<i64, i128>> = BTreeMap::new();
-        for tx in self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)) {
+        for tx in self
+            .transactions
+            .iter()
+            .filter(|tx| matches_filter(tx.account_id, account_ids) && !depots.contains(&tx.account_id))
+        {
             let sum = sums_by_currency
                 .entry(tx.amount.currency())
                 .or_default()
@@ -486,30 +588,64 @@ impl Database {
                 .or_insert(0);
             *sum = sum.checked_add(i128::from(tx.amount.minor())).ok_or(MoneyError::Overflow)?;
         }
+        // Per currency, each depot's (period, total) in date order.
+        let mut depot_series: BTreeMap<Currency, Vec<Vec<(i64, i128)>>> = BTreeMap::new();
+        for &depot in &depots {
+            let mut by_currency: BTreeMap<Currency, Vec<(i64, i128)>> = BTreeMap::new();
+            for snapshot in self.depot_snapshots(depot) {
+                if let Some(total) = snapshot.total {
+                    let point = (period_key(snapshot.as_of, period), i128::from(total.minor()));
+                    by_currency.entry(total.currency()).or_default().push(point);
+                }
+            }
+            for (currency, series) in by_currency {
+                depot_series.entry(currency).or_default().push(series);
+            }
+        }
 
+        let currencies: std::collections::BTreeSet<Currency> =
+            sums_by_currency.keys().chain(depot_series.keys()).copied().collect();
         let mut result = Vec::new();
-        for (currency, period_sums) in sums_by_currency {
-            // Every currency in the map got there through a transaction,
-            // so there's always at least one key.
-            let (Some(&min_key), Some(&max_key)) = (period_sums.keys().next(), period_sums.keys().next_back()) else {
+        for currency in currencies {
+            let no_sums = BTreeMap::new();
+            let period_sums = sums_by_currency.get(&currency).unwrap_or(&no_sums);
+            let depots = depot_series.get(&currency).map(Vec::as_slice).unwrap_or_default();
+            let keys =
+                period_sums.keys().copied().chain(depots.iter().flat_map(|series| series.iter().map(|(key, _)| *key)));
+            let (Some(min_key), Some(max_key)) = (keys.clone().min(), keys.max()) else {
                 continue;
             };
 
             // Only the newest periods: one absurd date (e.g. year 999999)
             // must not make this allocate and draw millions of points.
             let first_key = min_key.max(max_key.saturating_sub(MAX_BALANCE_POINTS as i64 - 1));
-            let mut series = Vec::with_capacity(usize::try_from(max_key - first_key + 1).unwrap_or(0));
-            let mut running = current_totals.get(currency);
+            let len = usize::try_from(max_key - first_key + 1).unwrap_or(0);
+            let mut balances = Vec::with_capacity(len);
+            let mut running = cash_totals.get(currency);
             for key in (first_key..=max_key).rev() {
-                series.push(BalancePoint {
-                    period_start: period_start(key, period),
-                    balance: Money::from_minor_i128(running, currency)?,
-                });
+                balances.push(running);
                 let period_sum = period_sums.get(&key).copied().unwrap_or(0);
                 running = running.checked_sub(period_sum).ok_or(MoneyError::Overflow)?;
             }
-            series.reverse();
-            result.extend(series);
+            balances.reverse();
+            for series in depots {
+                let mut points = series.iter().peekable();
+                let mut value = None;
+                for (key, balance) in (first_key..=max_key).zip(&mut balances) {
+                    while let Some((_, total)) = points.next_if(|(snapshot_key, _)| *snapshot_key <= key) {
+                        value = Some(*total);
+                    }
+                    if let Some(value) = value {
+                        *balance = balance.checked_add(value).ok_or(MoneyError::Overflow)?;
+                    }
+                }
+            }
+            for (key, balance) in (first_key..=max_key).zip(balances) {
+                result.push(BalancePoint {
+                    period_start: period_start(key, period),
+                    balance: Money::from_minor_i128(balance, currency)?,
+                });
+            }
         }
         Ok(result)
     }
@@ -575,6 +711,7 @@ impl Database {
         transaction.account_id = account_id;
         self.transactions.push(transaction);
         self.commit_balances(staged);
+        self.match_depot_payments();
         Ok(id)
     }
 
@@ -612,6 +749,7 @@ impl Database {
         transaction.account_id = account_id;
         self.transactions[index] = transaction;
         self.commit_balances(staged);
+        self.match_depot_payments();
         Ok(true)
     }
 
@@ -637,7 +775,9 @@ impl Database {
         self.dismiss(&removed);
         self.commit_balances(staged);
         self.unmatch_payment_orders(|matched| matched == id);
+        self.unlink_depot_payments(|linked| linked == id);
         self.attachments.retain(|attachment| attachment.transaction_id != Some(id));
+        self.match_depot_payments();
         Ok(true)
     }
 
@@ -680,7 +820,9 @@ impl Database {
         self.commit_balances(staged);
         let removed_ids: HashSet<u64> = removed.iter().map(|tx| tx.id).collect();
         self.unmatch_payment_orders(|id| removed_ids.contains(&id));
+        self.unlink_depot_payments(|id| removed_ids.contains(&id));
         self.attachments.retain(|attachment| attachment.transaction_id.is_none_or(|id| !removed_ids.contains(&id)));
+        self.match_depot_payments();
         Ok(removed.len())
     }
 
@@ -776,7 +918,7 @@ fn matches_filter(account_id: u64, account_ids: Option<&[u64]>) -> bool {
 /// keys sort in the same chronological order as the dates themselves.
 /// Paired with [`period_start`], which turns a key back into the date that
 /// bucket starts on.
-fn period_key(date: Date, period: BalancePeriod) -> i64 {
+pub(crate) fn period_key(date: Date, period: BalancePeriod) -> i64 {
     match period {
         BalancePeriod::Day => date.day_number(),
         BalancePeriod::Week => (date.week_start().day_number() - FIRST_MONDAY).div_euclid(7),
@@ -793,7 +935,7 @@ const FIRST_MONDAY: i64 = 4;
 /// Inverse of [`period_key`]: the first date covered by the bucket `key`
 /// identifies. Keys come from valid dates, so the date always exists; the
 /// fallback only keeps this total.
-fn period_start(key: i64, period: BalancePeriod) -> Date {
+pub(crate) fn period_start(key: i64, period: BalancePeriod) -> Date {
     let first_of = |year: i64, month: i64| {
         i32::try_from(year).ok().and_then(|year| Date::new(year, month as u32, 1)).unwrap_or(Date::MIN)
     };
@@ -804,6 +946,12 @@ fn period_start(key: i64, period: BalancePeriod) -> Date {
         BalancePeriod::Quarter => first_of(key.div_euclid(4), key.rem_euclid(4) * 3 + 1),
         BalancePeriod::Year => first_of(key, 1),
     }
+}
+
+/// Whether `candidate` may be the reference account of the account
+/// `account_id`: another account that isn't a securities account.
+fn is_valid_reference(account_id: u64, candidate: &Account) -> bool {
+    candidate.id != account_id && candidate.account_type != AccountType::Depot
 }
 
 #[cfg(test)]
@@ -897,8 +1045,11 @@ mod tests {
     #[test]
     fn total_balances_sums_every_account_across_every_group_within_its_own_currency() {
         let database = Database::seeded(DEMO_DAY);
-        // All seeded accounts are EUR: 2345.67 + 1230.00 + 8000.00 + 1200.00 - 432.10.
-        assert_eq!(database.total_balances(None), Ok(vec![eur(1_234_357)]));
+        // All seeded accounts are EUR: 2345.67 + 1230.00 + 8000.00 + 1200.00 - 432.10,
+        // and the depot's valuation.
+        let depot = database.accounts().find(|account| account.account_type == AccountType::Depot).unwrap();
+        let valuation = database.depot_valuation(depot.id).unwrap().total.unwrap();
+        assert_eq!(database.total_balances(None), Ok(vec![eur(1_234_357 + valuation.minor())]));
     }
 
     #[test]
@@ -1489,7 +1640,16 @@ mod tests {
 
         let deletion = database.account_deletion(giro).unwrap();
 
-        assert_eq!(deletion, AccountDeletion { transactions: 2, documents: 0, linked: false, payment_orders: 0 });
+        assert_eq!(
+            deletion,
+            AccountDeletion {
+                transactions: 2,
+                documents: 0,
+                linked: false,
+                payment_orders: 0,
+                ..AccountDeletion::default()
+            }
+        );
         assert_eq!(database.account_deletion(999), None);
     }
 

@@ -36,7 +36,14 @@ pub enum AccountType {
     CreditCard,
     Cash,
     Loan,
+    /// An account with only a balance that grows as an investment
+    /// (building savings, a pension, a crypto account); it behaves like a
+    /// cash account. Securities are held in a [`Self::Depot`].
     Investment,
+    /// A securities account ("Depot"): holds securities, not money. Its
+    /// balance is the value of its holdings; it has no transactions.
+    /// Appended: variants are stored by position.
+    Depot,
 }
 
 /// An account reported by the bank through a connection, in the terms the

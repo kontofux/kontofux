@@ -12,6 +12,7 @@
 #![allow(dead_code)]
 
 pub mod app;
+pub mod depot;
 
 use kontofux_banking::testing::ScriptedInteraction;
 use kontofux_banking::types::ClientInfo;

@@ -191,6 +191,8 @@ mod tests {
                     entries: vec![to_transaction(remote("BREF-1", BookingStatus::Booked))],
                     complete: true,
                 }),
+                holdings: None,
+                security_movements: None,
             })
             .unwrap();
 

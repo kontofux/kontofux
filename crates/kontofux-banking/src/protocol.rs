@@ -29,14 +29,15 @@ use crate::sandbox::SandboxReport;
 use crate::types::{
     validate_new_fints_login, validate_tan_medium, AccountFetchResult, AccountRef, AccountStatementsResult,
     BankDirectoryEntry, Capabilities, ClientInfo, ConnectionRef, FetchRequest, ImportFileRequest, ImportedFile,
-    LoginInfo, LoginReport, RemoteAccount, RemoteTransaction, Statement, StatementsRequest, TanMediumInfo,
+    LoginInfo, LoginReport, RemoteAccount, RemoteSecurityMovement, RemoteTransaction, Statement, StatementsRequest,
+    TanMediumInfo,
 };
 use crate::validate::{self, ensure, Validate};
 
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 23;
+pub const PROTOCOL_VERSION: u32 = 24;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -620,6 +621,17 @@ pub enum ServiceMessage {
         account: u32,
         transactions: Vec<RemoteTransaction>,
     },
+    /// Depot movements of one account of the running request's response,
+    /// sent ahead of it in batches (at most
+    /// [`validate::MAX_MOVEMENTS_PER_FRAME`] each) like
+    /// [`ServiceMessage::Transactions`]. Only for
+    /// [`Request::FetchAccountData`] with a successful response: `account`
+    /// indexes its results, whose movement lists arrive empty.
+    DepotMovements {
+        request: RequestId,
+        account: u32,
+        movements: Vec<RemoteSecurityMovement>,
+    },
     /// The backend waits until the client has stored everything the
     /// request returned so far (the latest state) durably, and answered
     /// with [`ClientMessage::CheckpointDone`]. Only for requests that [may
@@ -730,7 +742,10 @@ impl Validate for Response {
         match self {
             Response::Capabilities(capabilities) => capabilities.validate(),
             Response::Setup(setup) => setup.validate(),
-            Response::AccountData(data) => validate::items("account_data", data, validate::MAX_CHOICES),
+            Response::AccountData(data) => {
+                validate::items("account_data", data, validate::MAX_CHOICES)?;
+                crate::types::validate_account_data_totals(data)
+            }
             Response::Statements(results) => results.as_slice().validate(),
             Response::Imported(file) => file.validate(),
             Response::Prepared(prepared) => prepared.validate(),
@@ -800,6 +815,11 @@ impl Validate for ServiceMessage {
                 ensure((*account as usize) < validate::MAX_CHOICES, "transactions.account", "out of range")?;
                 ensure(!transactions.is_empty(), "transactions", "empty")?;
                 validate::items("transactions", transactions, validate::MAX_TRANSACTIONS_PER_FRAME)
+            }
+            ServiceMessage::DepotMovements { account, movements, .. } => {
+                ensure((*account as usize) < validate::MAX_CHOICES, "depot_movements.account", "out of range")?;
+                ensure(!movements.is_empty(), "depot_movements", "empty")?;
+                validate::items("depot_movements", movements, validate::MAX_MOVEMENTS_PER_FRAME)
             }
             ServiceMessage::Checkpoint { id, .. } => checkpoint_id("checkpoint.id", *id),
             ServiceMessage::LoginReport { report, .. } => report.validate(),

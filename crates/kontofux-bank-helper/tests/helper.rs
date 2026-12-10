@@ -278,9 +278,10 @@ fn connection() -> ConnectionRef {
     }
 }
 
-/// A sync request over the pipes for a login the backend never handed out
-/// fails closed, before any contact; a malformed fetch request can't even
-/// be sent.
+/// A sync request over the pipes (a depot's holdings and movements
+/// included, which need nothing else of the helper) for a login the backend
+/// never handed out fails closed, before any contact; a malformed fetch
+/// request can't even be sent.
 #[test]
 fn a_fetch_for_an_unknown_login_fails_closed_and_a_malformed_fetch_is_never_sent() {
     let mut child = spawn_helper();
@@ -292,8 +293,17 @@ fn a_fetch_for_an_unknown_login_fails_closed_and_a_malformed_fetch_is_never_sent
         account: AccountRef { backend_ref: Some("3".into()), ..AccountRef::default() },
         balances: true,
         transactions: Some(DateRange { from: Date::new(2026, 2, 20).unwrap(), to: None }),
+        holdings: false,
+        depot_movements: None,
     };
-    let request = fetch(vec![account.clone()]);
+    let depot = AccountFetch {
+        account: AccountRef { backend_ref: Some("4".into()), ..AccountRef::default() },
+        balances: false,
+        transactions: None,
+        holdings: true,
+        depot_movements: Some(DateRange { from: Date::new(2026, 2, 20).unwrap(), to: None }),
+    };
+    let request = fetch(vec![account.clone(), depot]);
     write_message(
         &mut stdin,
         &ClientMessage::Request {

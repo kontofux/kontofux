@@ -5,21 +5,35 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! Mutation tests of what the adapter reads back from the app and from
-//! files: the references to held orders it handed out (stored in the app's
-//! database), and statement files (camt, MT940/MT942) read by the library
-//! and mapped by the adapter.
+//! Mutation tests of what the adapter reads back from the app, from files
+//! and from the bank: the references to held orders it handed out (stored
+//! in the app's database), statement files (camt, MT940/MT942) read by the
+//! library and mapped by the adapter, and a depot's statements of holdings
+//! (MT 535) and movements (MT 536) a bank sends, read in a sync against
+//! the library's mock bank and mapped by the adapter.
 //! Whatever the bytes, reading returns, in bounded time and memory, and
 //! what it reads is within the bounds it promises.
 
+mod support;
+
 use base64ct::{Base64UrlUnpadded, Encoding};
-use kontofux_banking::types::{FileFormat, ImportFileRequest};
+use kontofux_banking::testing::ScriptedInteraction;
+use kontofux_banking::types::{
+    AccountFetch, AccountRef as RemoteAccountRef, DateRange, FetchRequest, FileFormat, ImportFileRequest,
+};
 use kontofux_banking::validate::{Validate, MAX_IMPORT_FILE_LEN};
+use kontofux_banking::{BankBackend, SetupRequest, SetupResponse};
 use kontofux_banking_fints::held_ref;
 use kontofux_banking_fints::import::read_file;
 use kontofux_fints_banking::ops::{Payload, PayloadFormat, StandingOrder, StandingOrderSchedule};
 use kontofux_fints_banking::{AccountRef, Iban, OrderId, SepaDescriptor, Time, VirtualDate};
+use kontofux_fints_testkit::bank::{MockBank, MockDepot, Scenario};
+use kontofux_fints_testkit::fixtures;
 use kontofux_fuzz::{xml, Campaign, TrackingAllocator};
+use kontofux_model::{BackendState, Date};
+
+use crate::support::app::{answers, connection, App};
+use crate::support::depot::{bond, shares_and_fund, total, DEPOT_IBAN, DEPOT_NUMBER, MOVEMENTS};
 
 #[global_allocator]
 static ALLOCATOR: TrackingAllocator = TrackingAllocator;
@@ -217,4 +231,137 @@ fn import_of_deeply_nested_camt_returns() {
     document.push_str("</BkToCstmrStmt></Document>");
     assert!(document.len() < MAX_IMPORT_FILE_LEN);
     read_safely(document.as_bytes(), None);
+}
+
+/// MT 535 and MT 536 fields and values, so mutations reach the readers
+/// of each field and the adapter's mapping behind them.
+const DEPOT_TOKENS: &[&str] = &[
+    ":16R:FIN\r\n",
+    ":16S:FIN\r\n",
+    ":16R:TRAN\r\n",
+    ":16R:SUBBAL\r\n",
+    ":28E:1/MORE",
+    ":35B:ISIN DE0005140008\r\n",
+    ":35B:/DE/A0RPWH\r\n",
+    ":93B::AGGR//UNIT/",
+    ":93B::AGGR//FAMT/",
+    ":36B::PSTA//UNIT/",
+    ":36B::PSTA//FAMT/",
+    ":90B::MRKT//ACTU/EUR",
+    ":90A::MRKT//PRCT/",
+    ":19A::HOLD//EUR",
+    ":19A::HOLD//NUSD",
+    ":19A::PSTA//NEUR",
+    ":19A::HOLP//EUR",
+    ":98A::PRIC//",
+    ":98A::ESET//",
+    ":98A::SETT//",
+    ":98C::STAT//",
+    ":69A::STAT//",
+    ":70E::HOLD//1STK+111+00081+DE+20250115\r\n",
+    ":70E::HOLD//1XYZ+",
+    ":22H::REDE//RECE",
+    ":22H::REDE//DELI",
+    ":22F::TRAN//CORP",
+    ":25D::MOVE//REVE",
+    "99999999999999999999,99",
+    "9223372036854775807,",
+    "0,000000000000000001",
+    "0,",
+    "-1,",
+    "20260230",
+    "\r\n-",
+];
+
+/// What the mock bank's login looks like to the app once set up: the
+/// login's state and the depot's reference, read once (a setup per input
+/// would take most of the time).
+struct DepotLogin {
+    state: BackendState,
+    depot: RemoteAccountRef,
+}
+
+fn depot_scenario(holdings: Vec<u8>, movements: Vec<u8>) -> Scenario {
+    Scenario::new()
+        .depot(MockDepot::new(fixtures::iban(DEPOT_IBAN)).holdings(vec![holdings]).transactions(vec![movements]))
+}
+
+fn holdings_document() -> Vec<u8> {
+    (shares_and_fund("1/MORE", &total("3679,45")) + &bond("2/LAST", "")).into_bytes()
+}
+
+fn depot_login() -> DepotLogin {
+    let mut app = App::new(depot_scenario(holdings_document(), MOVEMENTS.as_bytes().to_vec()));
+    let request = SetupRequest::RefreshAccounts { connection: connection() };
+    let response = app.run(|script| answers(script, &[fixtures::PIN]), |backend, op| backend.setup(op, &request));
+    let Ok(SetupResponse::Accounts(accounts)) = response else { panic!("not accounts: {response:?}") };
+    let depot = accounts
+        .into_iter()
+        .find(|account| account.reference.account_number.as_deref() == Some(DEPOT_NUMBER))
+        .expect("the depot is listed")
+        .reference;
+    DepotLogin { state: app.state.expect("the login's state"), depot }
+}
+
+/// Syncs the depot's holdings and movements from a bank sending
+/// `holdings` and `movements`; whatever they hold, the result is what the
+/// protocol carries. Returns how many positions and movements came through.
+fn sync_depot_safely(login: &DepotLogin, holdings: Vec<u8>, movements: Vec<u8>) -> usize {
+    let mut app = App {
+        mock: MockBank::new(depot_scenario(holdings, movements)),
+        state: Some(login.state.clone()),
+        settled: Vec::new(),
+        report: None,
+        script: ScriptedInteraction::new(),
+    };
+    let november = DateRange { from: Date::new(2026, 11, 1).unwrap(), to: Some(Date::new(2026, 11, 30).unwrap()) };
+    let fetch = AccountFetch {
+        account: login.depot.clone(),
+        balances: false,
+        transactions: None,
+        holdings: true,
+        depot_movements: Some(november),
+    };
+    let request = FetchRequest { accounts: vec![fetch] };
+    let results = app.run(
+        |script| answers(script, &[fixtures::PIN, fixtures::TAN, fixtures::TAN]),
+        |backend, op| backend.fetch_account_data(op, &connection(), &request),
+    );
+    let Ok(results) = results else { return 0 };
+    let mut read = 0;
+    for result in &results {
+        assert_eq!(result.validate(), Ok(()), "within the protocol's bounds: {result:?}");
+        if let Ok(data) = &result.outcome {
+            read += data.holdings.as_ref().map_or(0, |holdings| holdings.positions.len());
+            read += data.depot_movements.as_ref().map_or(0, |movements| movements.entries.len());
+        }
+    }
+    read
+}
+
+#[test]
+fn depot_statements_from_the_bank_read_safely() {
+    let login = depot_login();
+    let movements = MOVEMENTS.as_bytes().to_vec();
+    assert_eq!(sync_depot_safely(&login, holdings_document(), movements.clone()), 3 + 3, "the unchanged statements");
+
+    // Inputs of which something was read: the mutations reach the mapping.
+    let mut mapped = 0;
+    Campaign::new("MT 535 holdings", [holdings_document()])
+        .dictionary(DEPOT_TOKENS)
+        .iterations(300)
+        .max_len(16 << 10)
+        .max_allocation(16 << 20)
+        .run(|data| {
+            mapped += usize::from(sync_depot_safely(&login, data.to_vec(), movements.clone()) > 3);
+        });
+    Campaign::new("MT 536 movements", [movements])
+        .dictionary(DEPOT_TOKENS)
+        .iterations(300)
+        .max_len(16 << 10)
+        .max_allocation(16 << 20)
+        .run(|data| {
+            mapped += usize::from(sync_depot_safely(&login, holdings_document(), data.to_vec()) > 3);
+        });
+    assert!(mapped > 100, "only {mapped} inputs got through to the mapping");
 }

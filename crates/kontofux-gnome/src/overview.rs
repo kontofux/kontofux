@@ -27,11 +27,14 @@
 // following the end as long as the user hasn't scrolled away from it.
 
 use adw::subclass::prelude::*;
+use gettextrs::gettext;
 use gtk::glib;
 use gtk::prelude::*;
 use kontofux_core::Money;
 
+use crate::accounts::AccountFilter;
 use crate::chart;
+use crate::depot_rows::{self, Pages, ScopeContent};
 use crate::window::KontofuxWindow;
 
 /// Shown instead of a figure that couldn't be computed (an overflow,
@@ -116,6 +119,8 @@ impl KontofuxWindow {
         let database = &session.database;
         let account_ids = self.selected_account_ids(database);
         let account_ids = account_ids.as_deref();
+        let content = self.update_pages(database);
+        self.show_depot_cards(database, content, settings);
 
         // Amounts in different currencies are never added together (see
         // `Database::financial_summary`/`total_balances`); each currency
@@ -150,6 +155,74 @@ impl KontofuxWindow {
         };
         self.show_total(&totals);
         self.draw_chart(database, account_ids, settings);
+    }
+
+    /// Shows the pages the selection has (see [`Pages`]), switching to the
+    /// Overview if the page shown disappears. Returns what the selection
+    /// holds.
+    fn update_pages(&self, database: &kontofux_core::Database) -> ScopeContent {
+        let imp = self.imp();
+        let filter = imp.selected_filter.get();
+        let accounts: Vec<(u64, kontofux_core::AccountType)> = database
+            .account_groups
+            .iter()
+            .filter(|group| match filter {
+                AccountFilter::Group(id) => group.id == id,
+                AccountFilter::All | AccountFilter::Account(_) => true,
+            })
+            .flat_map(|group| &group.accounts)
+            .filter(|account| !matches!(filter, AccountFilter::Account(id) if account.id != id))
+            .map(|account| (account.id, account.account_type))
+            .collect();
+        let content = depot_rows::scope_content(&accounts, matches!(filter, AccountFilter::Account(_)));
+        imp.scope_content.set(content);
+        let pages = Pages::of(content);
+        let stack = &imp.view_stack;
+        if let Some(fallback) = stack.visible_child_name().and_then(|shown| pages.fallback(&shown)) {
+            stack.set_visible_child_name(fallback);
+        }
+        for (name, child) in [
+            (depot_rows::HOLDINGS_PAGE, imp.holdings_box.upcast_ref::<gtk::Widget>()),
+            (depot_rows::TRANSACTIONS_PAGE, imp.transactions_box.upcast_ref()),
+            (depot_rows::REPORTS_PAGE, imp.reports_view.upcast_ref()),
+        ] {
+            stack.page(child).set_visible(pages.shows(name));
+        }
+        self.transactions_view().set_only_depots(content == ScopeContent::OnlyDepots);
+        content
+    }
+
+    /// Shows the Overview's cards for what the selection holds: of one
+    /// securities account its value, gain and distribution; no income and
+    /// spending where there can't be any.
+    fn show_depot_cards(
+        &self,
+        database: &kontofux_core::Database,
+        content: ScopeContent,
+        settings: kontofux_core::Settings,
+    ) {
+        let imp = self.imp();
+        let depot = self.depot_overview();
+        let one_depot = matches!(content, ScopeContent::OneDepot(_));
+        imp.summary_cards.set_visible(!one_depot);
+        imp.income_card.set_visible(content == ScopeContent::Mixed);
+        depot.set_shown(one_depot);
+        if let ScopeContent::OneDepot(account_id) = content {
+            depot.update(database, account_id, settings, crate::dates::today());
+        }
+        let (title, empty) = if content == ScopeContent::Mixed {
+            (
+                gettext("Financial Development"),
+                gettext("Your balance’s development shows here once there are transactions in at least two periods."),
+            )
+        } else {
+            (
+                gettext("Value Development"),
+                gettext("The value’s development shows here once there are prices from at least two periods."),
+            )
+        };
+        imp.chart_title_label.set_label(&title);
+        imp.chart_empty_label.set_label(&empty);
     }
 
     /// Redraws just the balance chart (the period changed).

@@ -843,18 +843,15 @@ impl KontofuxReportsView {
             );
         }
 
-        // Possible transfers between the user's accounts to confirm.
-        let suggestions = analysis.transfer_suggestions().len();
-        imp.transfers_hint.set_visible(suggestions > 0);
-        if suggestions > 0 {
-            imp.transfers_label.set_label(
-                &ngettext(
-                    "Money to or from {n} payee may have moved between your own accounts.",
-                    "Money to or from {n} payees may have moved between your own accounts.",
-                    u32::try_from(suggestions).unwrap_or(u32::MAX),
-                )
-                .replace("{n}", &suggestions.to_string()),
-            );
+        // Possible transfers between the user's accounts and payments of
+        // securities trades to confirm.
+        let hint = crate::depot_payments::suggestions_hint(
+            analysis.transfer_suggestions().len(),
+            analysis.depot_payment_suggestions().len(),
+        );
+        imp.transfers_hint.set_visible(hint.is_some());
+        if let Some(hint) = hint {
+            imp.transfers_label.set_label(&hint);
         }
 
         let context = RowContext { view: self.downgrade(), input, period, title: &title };

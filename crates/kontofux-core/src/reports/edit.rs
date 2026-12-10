@@ -669,6 +669,10 @@ impl Database {
             tx.transfer = mark;
             changed += 1;
         }
+        // "Not a Transfer" keeps a transaction from being a depot's payment.
+        if changed > 0 {
+            self.match_depot_payments();
+        }
         changed
     }
 

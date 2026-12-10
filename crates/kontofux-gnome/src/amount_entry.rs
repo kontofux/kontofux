@@ -41,7 +41,7 @@ pub(crate) fn parse_amount_text(
 
 /// `text` without the display symbol of `currency` before or after the
 /// number, keeping a minus sign written before the symbol ("-€5" → "-5").
-fn strip_currency_symbol(text: &str, currency: Currency) -> String {
+pub(crate) fn strip_currency_symbol(text: &str, currency: Currency) -> String {
     let symbol = crate::i18n::currency_symbol(currency.as_str());
     let text = text.trim();
     if symbol == currency.as_str() {

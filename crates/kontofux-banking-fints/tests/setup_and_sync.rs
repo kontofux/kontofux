@@ -136,7 +136,13 @@ fn eur(cents: i64) -> Money {
 
 /// A whole fetch of `account` from `from` on.
 fn fetch_of(account: &AccountRef, from: Date) -> AccountFetch {
-    AccountFetch { account: account.clone(), balances: true, transactions: Some(DateRange { from, to: None }) }
+    AccountFetch {
+        account: account.clone(),
+        balances: true,
+        transactions: Some(DateRange { from, to: None }),
+        holdings: false,
+        depot_movements: None,
+    }
 }
 
 /// The transactions of `account` from `from` on.

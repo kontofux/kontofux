@@ -10,20 +10,37 @@
 //! ([`ConnectionPlan::request`]), turning the backend's per-account results
 //! into the database's [`SyncBatch`]es ([`batches`]) and applying them
 //! ([`apply`]). The app runs one [`ConnectionPlan`] per helper run; the
-//! database rules (duplicates, pending entries, balances) are in
+//! database rules (duplicates, pending entries, balances, a depot's
+//! snapshots and entries) are in
 //! [`kontofux_core::Database::apply_sync_batch`].
+//!
+//! A securities account (depot) is synced for its holdings and its
+//! movements, never for balances or transactions; its movements from the
+//! end of its last complete read of them on, like transactions, but never
+//! from further back than a first sync unless asked for that depot
+//! ([`depot_movement_range`]). A depot whose holdings need a TAN every time
+//! is left out of "sync all" (it would ask for a TAN on every sync) and
+//! synced only on its own or with its connection. A linked account without
+//! transactions for which the bank offers holdings is synced as a depot,
+//! and becomes one once the bank reports a position or movement for it.
 
+use kontofux_core::depot::merge::{
+    MovementDirection, MovementIndicator, SyncHoldings, SyncMovement, SyncPosition, SyncSecurity, SyncedMovements,
+};
 use kontofux_core::{
-    AccountLink, AccountServices, Availability, BankConnection, Database, Date, SyncBalance, SyncBatch, SyncError,
-    SyncSummary, SyncedTransactions, Timestamp, Transaction, TransactionProvenance,
+    AccountLink, AccountServices, AccountType, Availability, BankConnection, Database, Date, SyncBalance, SyncBatch,
+    SyncError, SyncSummary, SyncedTransactions, Timestamp, Transaction, TransactionProvenance,
 };
 
 use kontofux_banking::error::{BankError, BankErrorKind};
 use kontofux_banking::protocol::Request;
 use kontofux_banking::types::{
-    AccountData, AccountFetch, AccountFetchResult, AccountRef, Balance, ConnectionRef, DateRange, FetchRequest,
-    RemoteTransaction, SupportedOperations,
+    self as remote, AccountData, AccountFetch, AccountFetchResult, AccountRef, Balance, ConnectionRef, DateRange,
+    FetchRequest, RemoteDepotMovements, RemoteHoldings, RemoteSecurity, RemoteSecurityMovement, RemoteTransaction,
+    SupportedOperations,
 };
+
+use crate::reference;
 
 /// How many days before the end of the last successful sync the next one
 /// starts: banks book with a delay and sometimes backdate bookings, so the
@@ -31,10 +48,10 @@ use kontofux_banking::types::{
 /// recognised and skipped).
 pub const OVERLAP_DAYS: i64 = 10;
 
-/// How many days (including today) the first sync of an account fetches.
-/// Many banks ask for a TAN for transactions older than 90 days (PSD2), so
-/// this stays within that; older ones can be requested explicitly
-/// ([`SyncOptions::history_from`]).
+/// How many days (including today) the first sync of an account fetches
+/// (transactions, or a depot's movements). Many banks ask for a TAN for
+/// transactions older than 90 days (PSD2), so this stays within that;
+/// older ones can be requested explicitly ([`SyncOptions::history_from`]).
 pub const FIRST_SYNC_DAYS: i64 = 90;
 
 /// Which accounts to sync.
@@ -53,8 +70,8 @@ pub enum SyncScope {
 pub struct SyncOptions {
     /// Today's (local) date: the end of every range.
     pub today: Date,
-    /// Fetch transactions from this day on at least, e.g. to fill in older
-    /// history; the bank may ask for a TAN for that.
+    /// Fetch transactions (a depot's movements) from this day on at least,
+    /// e.g. to fill in older history; the bank may ask for a TAN for that.
     pub history_from: Option<Date>,
 }
 
@@ -84,17 +101,16 @@ impl ConnectionPlan {
 }
 
 /// What to fetch for `scope`: one plan per connection that has linked
-/// accounts in scope, with the balances and transactions `operations`
-/// allows and the bank offers the account (as its link's services say;
-/// everything is tried while they are unknown). Empty if there is nothing
-/// to fetch.
+/// accounts in scope, with the data `operations` allows and the bank
+/// offers the account (as its link's services say; everything is tried
+/// while they are unknown). Empty if there is nothing to fetch.
 pub fn plan(
     database: &Database,
     scope: SyncScope,
     options: SyncOptions,
     operations: SupportedOperations,
 ) -> Vec<ConnectionPlan> {
-    if !operations.balances && !operations.transactions {
+    if !operations.balances && !operations.transactions && !operations.holdings && !operations.depot_movements {
         return Vec::new();
     }
     database
@@ -107,27 +123,13 @@ pub fn plan(
         .filter_map(|connection| {
             let accounts: Vec<PlannedAccount> = database
                 .account_links_of(connection.id)
-                .filter(|link| database.account(link.account_id).is_some())
                 .filter(|link| match scope {
                     SyncScope::Account(id) => link.account_id == id,
                     SyncScope::All | SyncScope::Connection(_) => true,
                 })
                 .filter_map(|link| {
-                    let offered = |service: fn(&AccountServices) -> Availability| {
-                        link.services.as_ref().is_none_or(|services| service(services).is_usable())
-                    };
-                    let balances = operations.balances && offered(|services| services.balance);
-                    let transactions = operations.transactions && offered(|services| services.transactions);
-                    (balances || transactions).then(|| PlannedAccount {
-                        account_id: link.account_id,
-                        fetch: AccountFetch {
-                            account: account_ref(connection, link),
-                            balances,
-                            transactions: transactions.then(|| {
-                                transaction_range(link, database.oldest_synced_pending(link.account_id), options)
-                            }),
-                        },
-                    })
+                    let fetch = account_fetch(database, connection, link, scope, options, operations)?;
+                    Some(PlannedAccount { account_id: link.account_id, fetch })
                 })
                 .collect();
             (!accounts.is_empty()).then(|| ConnectionPlan {
@@ -140,6 +142,91 @@ pub fn plan(
             })
         })
         .collect()
+}
+
+/// What to fetch for the linked account of `link`, if anything.
+fn account_fetch(
+    database: &Database,
+    connection: &BankConnection,
+    link: &AccountLink,
+    scope: SyncScope,
+    options: SyncOptions,
+    operations: SupportedOperations,
+) -> Option<AccountFetch> {
+    database.account(link.account_id)?;
+    let offered = |service: fn(&AccountServices) -> Availability| {
+        link.services.as_ref().is_none_or(|services| service(services).is_usable())
+    };
+    let account_ref = account_ref(connection, link);
+    if is_synced_as_depot(database, link) {
+        if scope == SyncScope::All && holdings_need_tan(link) {
+            return None;
+        }
+        let holdings = operations.holdings && offered(|services| services.holdings);
+        let movements = operations.depot_movements && offered(|services| services.depot_movements);
+        // Older movements only for the depot they were asked for, not for
+        // every depot of a connection whose older transactions were.
+        let options = if scope == SyncScope::Account(link.account_id) {
+            options
+        } else {
+            SyncOptions { history_from: None, ..options }
+        };
+        return (holdings || movements).then(|| AccountFetch {
+            account: account_ref,
+            balances: false,
+            transactions: None,
+            holdings,
+            depot_movements: movements.then(|| depot_movement_range(link, options)),
+        });
+    }
+    let balances = operations.balances && offered(|services| services.balance);
+    let transactions = operations.transactions && offered(|services| services.transactions);
+    (balances || transactions).then(|| AccountFetch {
+        account: account_ref,
+        balances,
+        transactions: transactions
+            .then(|| transaction_range(link, database.oldest_synced_pending(link.account_id), options)),
+        holdings: false,
+        depot_movements: None,
+    })
+}
+
+/// The linked securities accounts that "Sync All" (`scope`
+/// [`SyncScope::All`]) leaves out because their bank asks for a TAN for
+/// their holdings every time; they are synced only on their own or with
+/// their connection. Empty for any other scope.
+pub fn left_out_for_tan(database: &Database, scope: SyncScope) -> Vec<u64> {
+    if scope != SyncScope::All {
+        return Vec::new();
+    }
+    database
+        .account_links
+        .iter()
+        .filter(|link| holdings_need_tan(link) && is_synced_as_depot(database, link))
+        .map(|link| link.account_id)
+        .collect()
+}
+
+/// Whether the linked account of `link` is synced as a securities account:
+/// it is one, or becomes one ([`becomes_depot`]).
+fn is_synced_as_depot(database: &Database, link: &AccountLink) -> bool {
+    database.account(link.account_id).is_some_and(|account| account.account_type == AccountType::Depot)
+        || becomes_depot(database, link)
+}
+
+/// Whether the bank asks for a TAN every time it sends the holdings of the
+/// linked account of `link`.
+fn holdings_need_tan(link: &AccountLink) -> bool {
+    link.services.as_ref().is_some_and(|services| services.holdings_tan_required)
+}
+
+/// Whether the linked account of `link`, which isn't a depot, is synced as
+/// one (and becomes one): the bank says it offers holdings for it, and it
+/// has no transactions. Only an explicit offer counts: where the bank
+/// leaves it open, every account would look like a depot.
+fn becomes_depot(database: &Database, link: &AccountLink) -> bool {
+    link.services.as_ref().is_some_and(|services| services.holdings == Availability::Offered)
+        && !database.transactions.iter().any(|transaction| transaction.account_id == link.account_id)
 }
 
 pub(crate) fn account_ref(connection: &BankConnection, link: &AccountLink) -> AccountRef {
@@ -159,14 +246,36 @@ pub(crate) fn account_ref(connection: &BankConnection, link: &AccountLink) -> Ac
 /// entry, so that gets replaced, as long as that stays within the first
 /// sync's range, and to `history_from` if given.
 pub fn transaction_range(link: &AccountLink, oldest_pending: Option<Date>, options: SyncOptions) -> DateRange {
-    let today = options.today;
-    let default_from = today.add_days(1 - FIRST_SYNC_DAYS);
-    let mut from = link.synced_through.map_or(default_from, |through| through.add_days(-OVERLAP_DAYS));
-    if let Some(pending) = oldest_pending.filter(|pending| *pending >= default_from) {
-        from = from.min(pending);
+    let first_sync_from = options.today.add_days(1 - FIRST_SYNC_DAYS);
+    let reach_back = oldest_pending.filter(|pending| *pending >= first_sync_from);
+    sync_range(link.synced_through, reach_back, options)
+}
+
+/// The movements to fetch for a linked depot: from [`OVERLAP_DAYS`] before
+/// the end of its last complete read of them (the last [`FIRST_SYNC_DAYS`]
+/// days for the first one) until today, and from `history_from` if given.
+/// Without `history_from` it never starts before the last
+/// [`FIRST_SYNC_DAYS`] days, so an automatic sync asks for no TAN for older
+/// movements, even after a long pause or reads that never completed;
+/// older ones are fetched when asked for.
+pub fn depot_movement_range(link: &AccountLink, options: SyncOptions) -> DateRange {
+    let range = sync_range(link.depot_synced_through, None, options);
+    if options.history_from.is_some() {
+        return range;
     }
-    if let Some(history) = options.history_from {
-        from = from.min(history);
+    let first_sync_from = options.today.add_days(1 - FIRST_SYNC_DAYS);
+    DateRange { from: range.from.max(first_sync_from), ..range }
+}
+
+/// From [`OVERLAP_DAYS`] before `synced_through` (the last
+/// [`FIRST_SYNC_DAYS`] days without it), or the earlier `reach_back` or
+/// `history_from`, until today.
+fn sync_range(synced_through: Option<Date>, reach_back: Option<Date>, options: SyncOptions) -> DateRange {
+    let today = options.today;
+    let mut from =
+        synced_through.map_or(today.add_days(1 - FIRST_SYNC_DAYS), |through| through.add_days(-OVERLAP_DAYS));
+    for earlier in [reach_back, options.history_from].into_iter().flatten() {
+        from = from.min(earlier);
     }
     DateRange { from: from.min(today), to: Some(today) }
 }
@@ -179,11 +288,12 @@ pub struct AccountSyncOutcome {
     pub notes: SyncNotes,
 }
 
-/// What the user should know about the transactions of a sync that
-/// worked, even though nothing failed.
+/// What the user should know about the data of a sync that worked, even
+/// though nothing failed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SyncNotes {
-    /// See [`kontofux_banking::AccountData::skipped_entries`].
+    /// See [`kontofux_banking::AccountData::skipped_entries`]; with the
+    /// positions and movements of a depot the backend left out.
     pub skipped_entries: u32,
     /// The bank reported fewer transactions than it holds
     /// ([`kontofux_banking::AccountData::incomplete`]): its booked entries
@@ -192,16 +302,29 @@ pub struct SyncNotes {
     /// The bank reported transactions only from this day on, later than
     /// asked: it keeps them for a limited time only.
     pub kept_since: Option<Date>,
+    /// The bank reported a depot's holdings or movements incompletely:
+    /// what it sent was taken, the movements are synced again next time.
+    pub depot_incomplete: bool,
 }
 
 impl SyncNotes {
     /// The notes of `data`, fetched for `fetch`.
     fn of(fetch: &AccountFetch, data: &AccountData) -> Self {
+        // Only for transactions: the period a bank names for a depot's
+        // movements may start at the first movement.
         let kept_since = fetch
             .transactions
             .zip(data.read_range)
             .and_then(|(asked, read)| (read.from > asked.from).then_some(read.from));
-        Self { skipped_entries: data.skipped_entries, incomplete: data.incomplete, kept_since }
+        let holdings = data.holdings.as_ref();
+        let movements = data.depot_movements.as_ref();
+        let skipped = [holdings.map(|h| h.skipped), movements.map(|m| m.skipped)].into_iter().flatten();
+        Self {
+            skipped_entries: skipped.fold(data.skipped_entries, u32::saturating_add),
+            incomplete: data.incomplete,
+            kept_since,
+            depot_incomplete: holdings.is_some_and(|h| h.incomplete) || movements.is_some_and(|m| m.incomplete),
+        }
     }
 }
 
@@ -243,6 +366,8 @@ pub fn batches(
                         entries: entries.into_iter().map(to_transaction).collect(),
                         complete: !data.incomplete,
                     }),
+                    holdings: data.holdings.map(sync_holdings),
+                    security_movements: data.depot_movements.map(|movements| sync_movements(movements, fetched_on)),
                 }
             });
             AccountSyncOutcome { account_id: planned.account_id, result, notes }
@@ -252,6 +377,73 @@ pub fn batches(
 
 fn sync_balance(balance: Balance) -> SyncBalance {
     SyncBalance { amount: balance.amount, date: balance.date }
+}
+
+/// A depot's holdings as the database takes them: complete only if the
+/// backend left nothing out.
+pub fn sync_holdings(holdings: RemoteHoldings) -> SyncHoldings {
+    SyncHoldings {
+        as_of: holdings.as_of,
+        as_of_minutes: holdings.as_of_minutes,
+        total_value: holdings.total_value,
+        complete: !holdings.incomplete && holdings.skipped == 0,
+        positions: holdings
+            .positions
+            .into_iter()
+            .map(|position| SyncPosition {
+                security: sync_security(position.security),
+                quantity: position.quantity,
+                price: position.price,
+                price_date: position.price_date,
+                market_values: position.market_values,
+                cost_price: position.cost_price,
+                purchase_date: position.purchase_date,
+            })
+            .collect(),
+    }
+}
+
+/// A depot's movements as the database takes them, fetched on
+/// `fetched_on` (the end of a range the bank left open): complete unless
+/// the bank's answer was (the backend says so). Movements the backend
+/// couldn't use are counted in the sync's notes, but don't make it
+/// incomplete: they would be left out again on every sync, and the range
+/// would never advance.
+pub fn sync_movements(movements: RemoteDepotMovements, fetched_on: Date) -> SyncedMovements {
+    SyncedMovements {
+        from: movements.read_range.from,
+        to: movements.read_range.to.unwrap_or(fetched_on),
+        complete: !movements.incomplete,
+        entries: movements.entries.into_iter().map(sync_movement).collect(),
+    }
+}
+
+fn sync_movement(movement: RemoteSecurityMovement) -> SyncMovement {
+    SyncMovement {
+        security: sync_security(movement.security),
+        direction: match movement.direction {
+            remote::MovementDirection::Receipt => MovementDirection::Receipt,
+            remote::MovementDirection::Delivery => MovementDirection::Delivery,
+        },
+        indicator: match movement.indicator {
+            remote::MovementIndicator::Settlement => MovementIndicator::Settlement,
+            remote::MovementIndicator::CorporateAction => MovementIndicator::CorporateAction,
+            remote::MovementIndicator::Collateral => MovementIndicator::Collateral,
+            remote::MovementIndicator::Lending => MovementIndicator::Lending,
+            remote::MovementIndicator::Other => MovementIndicator::Other,
+        },
+        quantity: movement.quantity,
+        settlement: movement.settlement,
+        price: movement.price,
+        trade_date: movement.trade_date,
+        settlement_date: movement.settlement_date,
+        reversal: movement.reversal,
+        narrative: movement.narrative,
+    }
+}
+
+fn sync_security(security: RemoteSecurity) -> SyncSecurity {
+    SyncSecurity { isin: security.isin, wkn: security.wkn, name: security.name, type_code: security.type_code }
 }
 
 /// A bank's booking as a (not yet stored) Kontofux transaction.
@@ -306,17 +498,22 @@ pub struct AccountReport {
 }
 
 /// Applies the successful outcomes to the database, each on its own: one
-/// failing account doesn't keep the others from being updated.
+/// failing account doesn't keep the others from being updated. An account
+/// that became a depot gets its connection's only checking account as its
+/// reference account, as at setup ([`reference::preset`]).
 pub fn apply(database: &mut Database, outcomes: Vec<AccountSyncOutcome>) -> Vec<AccountReport> {
     outcomes
         .into_iter()
-        .map(|outcome| AccountReport {
-            account_id: outcome.account_id,
-            result: outcome
-                .result
-                .map_err(AccountFailure::Bank)
-                .and_then(|batch| database.apply_sync_batch(batch).map_err(AccountFailure::Database)),
-            notes: outcome.notes,
+        .map(|outcome| {
+            let result = outcome.result.map_err(AccountFailure::Bank).and_then(|batch| {
+                let connection_id = batch.connection_id;
+                let summary = database.apply_sync_batch(batch).map_err(AccountFailure::Database)?;
+                if summary.converted_to_depot {
+                    reference::preset(database, outcome.account_id, connection_id);
+                }
+                Ok(summary)
+            });
+            AccountReport { account_id: outcome.account_id, result, notes: outcome.notes }
         })
         .collect()
 }

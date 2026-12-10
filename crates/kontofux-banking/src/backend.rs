@@ -250,6 +250,8 @@ mod tests {
             account: AccountRef { backend_ref: Some(r.into()), ..AccountRef::default() },
             balances: true,
             transactions: (!balances_only).then_some(DateRange { from: Date::new(2026, 1, 1).unwrap(), to: None }),
+            holdings: false,
+            depot_movements: None,
         };
         Request::FetchAccountData {
             connection: ConnectionRef {

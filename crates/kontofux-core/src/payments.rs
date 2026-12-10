@@ -227,24 +227,24 @@ pub struct PaymentOrder {
 
 /// [`PaymentOrder`] as decoded, before its invariants are checked.
 #[derive(Deserialize)]
-struct StoredPaymentOrder {
-    id: u64,
-    account_id: u64,
-    kind: PaymentOrderKind,
-    payee_name: String,
-    payee_iban: String,
-    payee_bic: Option<String>,
-    amount: Money,
-    purpose: String,
-    end_to_end_reference: String,
-    requested_execution_date: Option<Date>,
-    payee_verification: Option<PayeeVerification>,
-    payee_warning_accepted: bool,
+pub(crate) struct StoredPaymentOrder {
+    pub(crate) id: u64,
+    pub(crate) account_id: u64,
+    pub(crate) kind: PaymentOrderKind,
+    pub(crate) payee_name: String,
+    pub(crate) payee_iban: String,
+    pub(crate) payee_bic: Option<String>,
+    pub(crate) amount: Money,
+    pub(crate) purpose: String,
+    pub(crate) end_to_end_reference: String,
+    pub(crate) requested_execution_date: Option<Date>,
+    pub(crate) payee_verification: Option<PayeeVerification>,
+    pub(crate) payee_warning_accepted: bool,
     /// Where an instant transfer stood when the bank last said.
-    instant_status: Option<InstantStatus>,
-    matched_transaction_id: Option<u64>,
-    created_at: Timestamp,
-    history: Vec<PaymentOrderEvent>,
+    pub(crate) instant_status: Option<InstantStatus>,
+    pub(crate) matched_transaction_id: Option<u64>,
+    pub(crate) created_at: Timestamp,
+    pub(crate) history: Vec<PaymentOrderEvent>,
 }
 
 impl TryFrom<StoredPaymentOrder> for PaymentOrder {

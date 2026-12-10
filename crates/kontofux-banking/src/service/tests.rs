@@ -959,6 +959,8 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
         read_range: None,
         incomplete: false,
         skipped_entries: 0,
+        holdings: None,
+        depot_movements: None,
     };
     let account = |iban: &str| AccountRef { iban: Some(iban.into()), ..AccountRef::default() };
     let results = vec![
@@ -978,14 +980,20 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
     let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
     session.receive_handshake(&reply).unwrap();
     session.receive(ServiceMessage::Ready { backend: fake_id(), sandbox: SandboxReport::TurnedOff }).unwrap();
-    let fetch = AccountFetch { account: account("DE1"), balances: true, transactions: None };
+    let fetch = AccountFetch {
+        account: account("DE1"),
+        balances: true,
+        transactions: None,
+        holdings: false,
+        depot_movements: None,
+    };
     let request = Request::FetchAccountData { connection: connection(), fetch: FetchRequest { accounts: vec![fetch] } };
     let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap() else {
         panic!("not a request")
     };
 
     let mut outcome = original.clone();
-    let batches = take_transactions(&mut outcome);
+    let batches = take_ahead(&mut outcome).transactions;
     assert!(batches.len() > 2);
     assert!(batches.iter().all(|(account, _)| [0, 3].contains(account)), "result indexes, not counts");
     for (account, transactions) in batches {
@@ -999,8 +1007,148 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
     assert_eq!(outcome, original);
 }
 
+/// A depot movement with the longest narrative, the `n`th.
+fn long_movement(n: usize) -> crate::types::RemoteSecurityMovement {
+    let mut narrative = format!("{n:016} ");
+    narrative.push_str(&"Wertpapierkauf ".repeat(validate::MAX_NARRATIVE_LEN));
+    narrative.truncate(validate::MAX_NARRATIVE_LEN);
+    crate::types::RemoteSecurityMovement {
+        security: crate::types::RemoteSecurity {
+            isin: Some(kontofux_model::Isin::new("DE0005140008").unwrap()),
+            wkn: Some(kontofux_model::Wkn::new("514000").unwrap()),
+            name: "N".repeat(validate::MAX_SECURITY_NAME_LEN),
+            type_code: Some("1".repeat(validate::MAX_SECURITY_TYPE_CODE_LEN)),
+        },
+        direction: crate::types::MovementDirection::Delivery,
+        indicator: crate::types::MovementIndicator::Settlement,
+        quantity: kontofux_model::Quantity {
+            kind: kontofux_model::QuantityKind::Units,
+            value: kontofux_model::Decimal::new(i64::MAX, 18).unwrap(),
+        },
+        settlement: Some(kontofux_model::Money::from_minor(i64::MIN + 1, kontofux_model::Currency::EUR)),
+        price: Some(kontofux_model::SecurityPrice {
+            value: kontofux_model::Decimal::new(i64::MAX, 18).unwrap(),
+            unit: kontofux_model::PriceUnit::PerUnit(kontofux_model::Currency::EUR),
+        }),
+        trade_date: Some(kontofux_model::Date::new(2026, 5, 4).unwrap()),
+        settlement_date: Some(kontofux_model::Date::new(2026, 5, 6).unwrap()),
+        reversal: false,
+        narrative,
+    }
+}
+
+/// Depot movements as large as the protocol allows, more than one frame
+/// holds: they travel in batches that each fit, and arrive complete and in
+/// order.
+#[test]
+fn depot_movements_larger_than_one_frame_arrive_complete() {
+    use crate::client::{ClientEvent, ClientSession};
+    use crate::types::{AccountData, AccountFetch, AccountFetchResult, AccountRef, DateRange, FetchRequest};
+
+    let read_range = DateRange { from: kontofux_model::Date::new(2026, 1, 1).unwrap(), to: None };
+    let movements = (0..8_000).map(long_movement).collect();
+    let data = AccountData {
+        depot_movements: Some(crate::types::RemoteDepotMovements {
+            read_range,
+            entries: movements,
+            incomplete: false,
+            skipped: 0,
+        }),
+        ..AccountData::default()
+    };
+    let account = AccountRef { account_number: Some("9900000001".into()), ..AccountRef::default() };
+    let original = Ok(Response::AccountData(vec![AccountFetchResult { account: account.clone(), outcome: Ok(data) }]));
+    assert!(original.as_ref().unwrap().validate().is_ok());
+    let whole = ServiceMessage::Response { request: RequestId(1), outcome: original.clone() };
+    assert!(matches!(framing::encode_message(&whole), Err(FrameError::Encode)), "more than one frame");
+
+    let mut session = ClientSession::new();
+    let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
+    session.receive_handshake(&reply).unwrap();
+    session.receive(ServiceMessage::Ready { backend: fake_id(), sandbox: SandboxReport::TurnedOff }).unwrap();
+    let fetch = AccountFetch {
+        account,
+        balances: false,
+        transactions: None,
+        holdings: false,
+        depot_movements: Some(read_range),
+    };
+    let request = Request::FetchAccountData { connection: connection(), fetch: FetchRequest { accounts: vec![fetch] } };
+    let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap() else {
+        panic!("not a request")
+    };
+
+    let mut outcome = original.clone();
+    let ahead = take_ahead(&mut outcome);
+    assert!(ahead.transactions.is_empty());
+    assert!(ahead.movements.len() > 2);
+    for (account, movements) in ahead.movements {
+        assert!(movements.len() <= validate::MAX_MOVEMENTS_PER_FRAME);
+        let frame = framing::encode_message(&ServiceMessage::DepotMovements { request: id, account, movements });
+        let message = framing::decode_message(&frame.unwrap()[framing::HEADER_LEN..]).unwrap();
+        assert_eq!(session.receive(message), Ok(ClientEvent::Received));
+    }
+    let frame = framing::encode_message(&ServiceMessage::Response { request: id, outcome }).unwrap();
+    let message = framing::decode_message(&frame[framing::HEADER_LEN..]).unwrap();
+    let Ok(ClientEvent::Finished { outcome, .. }) = session.receive(message) else { panic!("not finished") };
+    assert_eq!(outcome, original);
+}
+
+/// The most positions a response may carry, each as large as the protocol
+/// allows, fit in the response's frame.
+#[test]
+fn the_most_positions_fit_one_response() {
+    use crate::types::{AccountData, AccountFetchResult, AccountRef, RemoteHoldings, RemotePosition};
+
+    let euros = |minor| kontofux_model::Money::from_minor(minor, kontofux_model::Currency::EUR);
+    let largest = kontofux_model::Decimal::new(i64::MIN + 1, 18).unwrap();
+    let position = |n: usize| RemotePosition {
+        security: crate::types::RemoteSecurity {
+            name: format!("{n:016}{}", "N".repeat(validate::MAX_SECURITY_NAME_LEN - 16)),
+            ..long_movement(n).security
+        },
+        quantity: kontofux_model::Quantity {
+            kind: kontofux_model::QuantityKind::FaceAmount(kontofux_model::Currency::EUR),
+            value: largest,
+        },
+        price: Some(kontofux_model::SecurityPrice { value: largest, unit: kontofux_model::PriceUnit::PercentOfFace }),
+        price_date: Some(kontofux_model::Date::MAX),
+        market_values: vec![euros(i64::MIN + 1); validate::MAX_MARKET_VALUES],
+        cost_price: Some(kontofux_model::SecurityPrice {
+            value: largest,
+            unit: kontofux_model::PriceUnit::PerUnit(kontofux_model::Currency::EUR),
+        }),
+        purchase_date: Some(kontofux_model::Date::MAX),
+    };
+    let depot = |range: std::ops::Range<usize>| AccountData {
+        holdings: Some(RemoteHoldings {
+            as_of: Some(kontofux_model::Date::MAX),
+            as_of_minutes: Some(1439),
+            total_value: Some(euros(i64::MIN + 1)),
+            positions: range.map(position).collect(),
+            incomplete: true,
+            skipped: u32::MAX,
+        }),
+        ..AccountData::default()
+    };
+    let per_depot = validate::MAX_DEPOT_POSITIONS;
+    let results: Vec<_> = (0..validate::MAX_POSITIONS_TOTAL / per_depot)
+        .map(|depot_index| AccountFetchResult {
+            account: AccountRef { account_number: Some(format!("99{depot_index:08}")), ..AccountRef::default() },
+            outcome: Ok(depot(depot_index * per_depot..(depot_index + 1) * per_depot)),
+        })
+        .collect();
+    let response = Response::AccountData(results);
+    assert!(response.validate().is_ok());
+
+    let frame = framing::encode_message(&ServiceMessage::Response { request: RequestId(1), outcome: Ok(response) });
+    let len = frame.unwrap().len();
+    assert!(len < framing::MAX_MESSAGE_LEN * 3 / 4, "{len}: leaves room for the rest of the response");
+}
+
 #[test]
 fn transaction_batches_keep_their_order_and_limits() {
+    let batch_transactions = |items| batch(items, validate::MAX_TRANSACTIONS_PER_FRAME);
     let batches = batch_transactions((0..25_000).map(busy_account_transaction).collect());
     let flat: Vec<_> = batches.iter().flatten().cloned().collect();
     assert_eq!(flat, (0..25_000).map(busy_account_transaction).collect::<Vec<_>>());

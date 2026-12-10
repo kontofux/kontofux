@@ -934,6 +934,9 @@ pub(crate) fn transfer_found_text(found: TransferFound) -> String {
         TransferFound::Iban => gettext("A transfer between your accounts, found by its IBAN"),
         TransferFound::Pair => gettext("A transfer between your accounts, matched with its booking on the other one"),
         TransferFound::Marked => gettext("A transfer between your accounts, marked by you"),
+        TransferFound::DepotEntry => {
+            gettext("Money moved to or from a securities account, linked to a purchase or sale")
+        }
     }
 }
 

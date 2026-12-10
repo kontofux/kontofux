@@ -342,7 +342,13 @@ impl Database {
             self.account_links.retain(|link| {
                 let refers = link.connection_id == connection_id && link_refers_to(link, account);
                 if refers {
-                    replaced.push((link.account_id, link.last_sync, link.synced_through, link.services));
+                    replaced.push((
+                        link.account_id,
+                        link.last_sync,
+                        link.synced_through,
+                        link.services,
+                        link.depot_synced_through,
+                    ));
                 }
                 !refers
             });
@@ -351,6 +357,11 @@ impl Database {
                 LinkDecision::Link(id) => {
                     if let Some(existing) = self.account_mut(*id) {
                         fill_missing_details(existing, account);
+                    }
+                    // A securities account linked to an account without
+                    // transactions makes it one (never one with any).
+                    if account.account_type == Some(AccountType::Depot) {
+                        self.convert_to_depot(*id);
                     }
                     Some(*id)
                 }
@@ -366,11 +377,11 @@ impl Database {
                 }
             };
             if let Some(account_id) = target {
-                let (last_sync, synced_through, services) = replaced
+                let (last_sync, synced_through, services, depot_synced_through) = replaced
                     .iter()
                     .find(|(id, ..)| *id == account_id)
-                    .map_or((None, None, None), |&(_, last_sync, synced_through, services)| {
-                        (last_sync, synced_through, services)
+                    .map_or((None, None, None, None), |&(_, last_sync, synced_through, services, depot)| {
+                        (last_sync, synced_through, services, depot)
                     });
                 self.account_links.push(AccountLink {
                     account_id,
@@ -382,6 +393,7 @@ impl Database {
                     last_sync,
                     synced_through,
                     services,
+                    depot_synced_through,
                 });
             }
             result.push(target);
@@ -601,6 +613,9 @@ mod tests {
             standing_order_dated_changes: None,
             standing_order_dated_deletions: None,
             retention_days: None,
+            holdings: Availability::NotOffered,
+            holdings_tan_required: false,
+            depot_movements: Availability::NotOffered,
         }
     }
 
@@ -636,6 +651,7 @@ mod tests {
             last_sync: None,
             synced_through: None,
             services: None,
+            depot_synced_through: None,
         };
         assert!(link_refers_to(&link, &remote("7", None, None)));
         assert!(link_refers_to(&link, &remote("8", Some(IBAN), None)), "the IBAN outranks a renumbered reference");
@@ -691,6 +707,25 @@ mod tests {
         assert_eq!(account.owner.as_deref(), Some("Me"));
         assert_eq!(account.iban.as_deref(), Some(IBAN));
         assert_eq!(account.balance, eur(100), "linking never touches the balance");
+    }
+
+    #[test]
+    fn linking_a_securities_account_converts_an_account_without_transactions() {
+        let (mut db, connection) = database();
+        let empty = add(&mut db, "Empty", |_| {});
+        let busy = add(&mut db, "Busy", |_| {});
+        db.add_transaction(busy, crate::Transaction::default()).unwrap();
+        let depot =
+            |number: &str| BankAccount { account_type: Some(AccountType::Depot), ..remote(number, None, Some(number)) };
+
+        db.link_bank_accounts(
+            connection,
+            &[(depot("1"), LinkDecision::Link(empty)), (depot("2"), LinkDecision::Link(busy))],
+        )
+        .unwrap();
+
+        assert_eq!(db.account(empty).unwrap().account_type, AccountType::Depot);
+        assert_eq!(db.account(busy).unwrap().account_type, AccountType::Checking, "it has transactions");
     }
 
     #[test]

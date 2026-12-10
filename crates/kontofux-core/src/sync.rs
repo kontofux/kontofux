@@ -77,8 +77,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use crate::depot::merge::{HoldingsUpdate, SyncHoldings, SyncedMovements};
 use crate::fingerprint::{FingerprintKey, OccurrenceCounter, TransactionFingerprint};
-use crate::{Database, Date, DismissedBooking, Money, Timestamp, Transaction, TransactionSource};
+use crate::{AccountType, Database, Date, DismissedBooking, Money, Timestamp, Transaction, TransactionSource};
 
 /// References banks put in place of a missing one; never used to recognise
 /// a booking.
@@ -138,8 +139,12 @@ pub struct SyncBatch {
     pub booked_balance: Option<SyncBalance>,
     /// The balance including pending entries, if the bank reported one.
     pub available_balance: Option<SyncBalance>,
-    /// The transactions, if they were fetched.
+    /// The transactions, if they were fetched (ignored for a depot).
     pub transactions: Option<SyncedTransactions>,
+    /// A depot's statement of holdings, if fetched.
+    pub holdings: Option<SyncHoldings>,
+    /// A depot's movements, if fetched.
+    pub security_movements: Option<SyncedMovements>,
 }
 
 /// What happened to the account's balance in [`Database::apply_sync_batch`].
@@ -180,6 +185,19 @@ pub struct SyncSummary {
     /// Of those, orders that were recorded as not executed: the booking
     /// shows they were (see [`crate::PaymentOrder::executed_despite`]).
     pub payments_executed_despite: usize,
+    /// A depot's movements not seen before, stored as entries.
+    pub new_security_entries: usize,
+    /// Of the depot's movements, those that took the place of an entry the
+    /// user had made for them.
+    pub absorbed_security_entries: usize,
+    /// Of the depot's entries, those the bank reversed.
+    pub reversed_security_entries: usize,
+    /// Of the depot's movements, those that couldn't be used.
+    pub skipped_security_movements: usize,
+    pub holdings: HoldingsUpdate,
+    /// The account had no transactions and the bank reported depot data
+    /// for it: it is a securities account now.
+    pub converted_to_depot: bool,
 }
 
 /// Why a [`SyncBatch`] was not applied. Nothing is changed then.
@@ -189,7 +207,7 @@ pub enum SyncError {
     UnknownAccount(u64),
     /// The account isn't linked to the connection (any more).
     NotLinked { account_id: u64, connection_id: u64 },
-    /// The transactions' date range ends before it starts.
+    /// The transactions' or movements' date range ends before it starts.
     InvalidRange,
 }
 
@@ -228,6 +246,17 @@ impl Database {
     /// it. The link's and connection's last sync time is updated: only call
     /// this for data that was fetched successfully.
     ///
+    /// For a securities account, the holdings become its snapshot and its
+    /// balance is their total (see `crate::depot`); the movements join its
+    /// entries (`crate::depot::merge`), and only a complete read of them
+    /// advances `depot_synced_through` (movements that can't be used are
+    /// skipped and counted, but don't hold it back: they would be skipped
+    /// again on every sync). A cash balance or transactions never change a
+    /// depot. An account without transactions for which the bank reports
+    /// at least one position or movement becomes a depot (an empty
+    /// statement is no evidence of one, and changes nothing); one with
+    /// transactions doesn't, and the depot data is left out.
+    ///
     /// Fails, changing nothing, if the account or its link to the batch's
     /// connection no longer exists (it may have been removed while the
     /// data was being fetched).
@@ -240,18 +269,46 @@ impl Database {
             booked_balance,
             available_balance,
             transactions,
+            holdings,
+            security_movements,
         } = batch;
         let currency = self.account(account_id).ok_or(SyncError::UnknownAccount(account_id))?.currency();
         if !self.account_links.iter().any(|l| l.account_id == account_id && l.connection_id == connection_id) {
             return Err(SyncError::NotLinked { account_id, connection_id });
         }
-        if transactions.as_ref().is_some_and(|t| t.to < t.from) {
+        if transactions.as_ref().is_some_and(|t| t.to < t.from)
+            || security_movements.as_ref().is_some_and(|m| m.to < m.from)
+        {
             return Err(SyncError::InvalidRange);
         }
 
         let mut summary = SyncSummary::default();
+        let has_depot_data = holdings.as_ref().is_some_and(|holdings| !holdings.positions.is_empty())
+            || security_movements.as_ref().is_some_and(|movements| !movements.entries.is_empty());
+        if has_depot_data && self.account(account_id).is_some_and(|a| a.account_type != AccountType::Depot) {
+            summary.converted_to_depot = self.convert_to_depot(account_id);
+            if !summary.converted_to_depot {
+                summary.holdings = HoldingsUpdate::NotADepot;
+            }
+        }
+        let is_depot = self.account(account_id).is_some_and(|a| a.account_type == AccountType::Depot);
+        let mut depot_synced_to = None;
+        if is_depot {
+            if let Some(holdings) = holdings {
+                (summary.holdings, summary.balance) = self.record_bank_holdings(account_id, holdings, fetched_on);
+            }
+            if let Some(SyncedMovements { to, entries, complete, .. }) = security_movements {
+                let outcome = self.merge_security_movements(account_id, entries);
+                summary.new_security_entries = outcome.inserted;
+                summary.absorbed_security_entries = outcome.absorbed;
+                summary.reversed_security_entries = outcome.reversed;
+                summary.skipped_security_movements = outcome.skipped;
+                depot_synced_to = complete.then_some(to);
+            }
+        }
+
         let mut synced_to = None;
-        if let Some(SyncedTransactions { from, to, mut entries, complete }) = transactions {
+        if let Some(SyncedTransactions { from, to, mut entries, complete }) = transactions.filter(|_| !is_depot) {
             if !complete {
                 entries.retain(|entry| entry.status.is_booked());
             }
@@ -272,6 +329,8 @@ impl Database {
         }
 
         summary.balance = match booked_balance {
+            // A depot's balance is its valuation.
+            _ if is_depot => summary.balance,
             None => BalanceUpdate::NotReported,
             Some(balance) if balance.amount.currency() != currency => BalanceUpdate::CurrencyMismatch,
             Some(balance) => {
@@ -292,7 +351,7 @@ impl Database {
             }
         };
         let current = summary.balance == BalanceUpdate::Updated || booked_balance.is_none();
-        if let Some(available) = available_balance.filter(|b| b.amount.currency() == currency && current) {
+        if let Some(available) = available_balance.filter(|b| b.amount.currency() == currency && current && !is_depot) {
             if let Some(account) = self.account_mut(account_id) {
                 account.available_balance = Some(available.amount);
             }
@@ -303,6 +362,7 @@ impl Database {
         {
             link.last_sync = link.last_sync.max(Some(fetched_at));
             link.synced_through = link.synced_through.max(synced_to);
+            link.depot_synced_through = link.depot_synced_through.max(depot_synced_to);
         }
         if let Some(connection) = self.bank_connection_mut(connection_id) {
             connection.last_sync = connection.last_sync.max(Some(fetched_at));
@@ -310,6 +370,7 @@ impl Database {
         let reconciled = self.reconcile_payment_orders(account_id, fetched_at);
         summary.reconciled_payments = reconciled.matched.len();
         summary.payments_executed_despite = reconciled.executed_despite.len();
+        self.match_depot_payments();
         Ok(summary)
     }
 
@@ -432,6 +493,7 @@ impl Database {
                 attachment.transaction_id = Some(new_id);
             }
         }
+        self.move_depot_payment(old.id, new_id);
     }
 
     /// Remembers the deleted transaction `tx` if it came from a bank or a
@@ -468,6 +530,7 @@ impl Database {
             || tx.comment.is_some()
             || tx.checkmark
             || self.attachments.iter().any(|attachment| attachment.transaction_id == Some(tx.id))
+            || self.has_depot_decision(tx.id)
     }
 }
 

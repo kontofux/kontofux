@@ -1,0 +1,298 @@
+/* depot_payments.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// What linking cash payments to securities entries decides, free of GTK so
+// that it can be tested (see `kontofux_core::depot` for the matching
+// itself):
+//
+// - the entry dialog's Payment row and its picker (`crate::depot_dialogs`);
+// - "Record as Securities Purchase/Sale…" on a transaction: whether a row
+//   offers it, which securities account it asks for and what the entry
+//   dialog starts with;
+// - the possible payments in "Transfers Between Your Accounts"
+//   (`crate::transfers_dialog`) and the Reports tab's hint about them.
+
+use gettextrs::{gettext, ngettext};
+use kontofux_core::depot::{DepotPaymentSuggestion, EntryKind, PaymentDirection, PaymentLink};
+use kontofux_core::reports::TransferFound;
+use kontofux_core::{Currency, Database, Date, Money, Settings, Transaction};
+
+use crate::dates;
+use crate::depot_edit::{EntryChoice, EntryForm, EntryPrefill};
+use crate::depot_rows::money_text;
+use crate::transaction_rows::TransferLabel;
+
+// ---------------------------------------------------------------------------
+// The entry dialog's Payment row
+// ---------------------------------------------------------------------------
+
+/// What the entry dialog's Payment row shows (only for an entry that has
+/// a [`payment_direction`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PaymentRow {
+    pub(crate) subtitle: String,
+    /// The picker offers "Remove Link".
+    pub(crate) can_remove: bool,
+}
+
+/// The Payment row of an entry linked by `payment`; `text` describes the
+/// linked transaction (see [`transaction_text`]).
+pub(crate) fn payment_row(payment: PaymentLink, text: Option<String>) -> PaymentRow {
+    let subtitle = match (payment, text) {
+        (PaymentLink::Matched(_), Some(text)) => {
+            // Translators: an entry's payment Kontofux found itself,
+            // {payment} e.g. "Main Account · 04.12.2026 · −151,50 €".
+            gettext("{payment} · found by Kontofux").replace("{payment}", &text)
+        }
+        (PaymentLink::Chosen(_), Some(text)) => text,
+        (PaymentLink::Open, _) => gettext("None yet: Kontofux links it once the payment arrives"),
+        (PaymentLink::Removed | PaymentLink::Matched(_) | PaymentLink::Chosen(_), _) => gettext("None"),
+    };
+    PaymentRow { subtitle, can_remove: payment.transaction().is_some() }
+}
+
+/// The link after "Remove Link", for an entry whose link was `original`
+/// when the dialog opened: one the entry had stays removed (automatic
+/// matching won't link it again); one chosen only now goes back to what
+/// the entry had.
+pub(crate) fn removed_payment(original: PaymentLink) -> PaymentLink {
+    match original {
+        PaymentLink::Open => PaymentLink::Open,
+        PaymentLink::Matched(_) | PaymentLink::Chosen(_) | PaymentLink::Removed => PaymentLink::Removed,
+    }
+}
+
+/// The link the entry dialog shows and saves for an entry of kind
+/// `choice` whose payment the user left at `wanted`: a linked transaction
+/// whose money goes the other way (`amount`, in minor units) gives way to
+/// automatic matching, and so does any link of a split, which has none.
+/// Choosing the type back brings it back. A transaction gone meanwhile
+/// (`amount` `None`) is left for saving to report.
+pub(crate) fn effective_payment(wanted: PaymentLink, amount: Option<i64>, choice: EntryChoice) -> PaymentLink {
+    if wanted.transaction().is_none() {
+        return wanted;
+    }
+    match (payment_direction(choice), amount) {
+        (Some(direction), Some(minor)) if !direction.fits(minor) => PaymentLink::Open,
+        (Some(_), _) => wanted,
+        (None, _) => PaymentLink::Open,
+    }
+}
+
+/// Which way the payment of an entry of kind `choice` goes; `None` for a
+/// split, which has none.
+pub(crate) fn payment_direction(choice: EntryChoice) -> Option<PaymentDirection> {
+    match choice {
+        EntryChoice::Buy => Some(PaymentDirection::Out),
+        EntryChoice::Sell => Some(PaymentDirection::In),
+        EntryChoice::TransferIn | EntryChoice::TransferOut => Some(PaymentDirection::Either),
+        EntryChoice::Split => None,
+    }
+}
+
+/// The day the picker looks for payments around: the form's settlement
+/// date, else its trade date, else today.
+pub(crate) fn payment_day(form: &EntryForm, today: Date) -> Date {
+    let latest = dates::latest_booking_date(today);
+    [&form.settlement_date, &form.date]
+        .into_iter()
+        .find_map(|text| dates::parse_entry(text, latest).ok())
+        .unwrap_or(today)
+}
+
+/// A transaction as the picker and the suggestions name it: its
+/// counterparty, else its purpose.
+pub(crate) fn transaction_title(transaction: &Transaction) -> String {
+    [&transaction.counterparty, &transaction.purpose]
+        .into_iter()
+        .map(|text| text.trim())
+        .find(|text| !text.is_empty())
+        .map_or_else(|| gettext("Transaction"), str::to_owned)
+}
+
+/// The transaction with `id` in a line: "Main Account · 04.12.2026 ·
+/// −151,50 €"; `None` if it is gone.
+pub(crate) fn transaction_text(database: &Database, id: u64, settings: Settings) -> Option<String> {
+    let transaction = database.transaction(id)?;
+    let account = database.account(transaction.account_id).map(|account| account.name.clone()).unwrap_or_default();
+    Some([account, dates::format_date(transaction.booking_date), money_text(transaction.amount, settings)].join(" · "))
+}
+
+/// The picker's empty list.
+pub(crate) fn no_candidates_text(day: Date) -> String {
+    // Translators: {days} is a number of days, {date} a date.
+    gettext("No transaction without a link within {days} days of {date}.")
+        .replace("{days}", &kontofux_core::depot::PICKER_WINDOW_DAYS.to_string())
+        .replace("{date}", &dates::format_date(day))
+}
+
+// ---------------------------------------------------------------------------
+// "Record as Securities Purchase/Sale…"
+// ---------------------------------------------------------------------------
+
+/// What a transaction can be recorded as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordKind {
+    Purchase,
+    Sale,
+}
+
+/// What a transaction's menu offers to record it as: nothing without a
+/// securities account, for a zero amount or a transaction already linked
+/// to a securities entry (as `transfer` shows); money out is a purchase,
+/// money in a sale.
+pub(crate) fn record_kind(has_depots: bool, amount: Money, transfer: Option<&TransferLabel>) -> Option<RecordKind> {
+    if !has_depots || amount.minor() == 0 || transfer.is_some_and(|label| label.found == TransferFound::DepotEntry) {
+        return None;
+    }
+    Some(if amount.is_negative() { RecordKind::Purchase } else { RecordKind::Sale })
+}
+
+/// The menu item that records a transaction as `kind`.
+pub(crate) fn record_label(kind: RecordKind) -> String {
+    match kind {
+        RecordKind::Purchase => gettext("Record as Securities _Purchase…"),
+        RecordKind::Sale => gettext("Record as Securities _Sale…"),
+    }
+}
+
+/// The securities accounts "Record as…" may record a transaction on
+/// `account` in, from `depots` (id and reference account, in sidebar
+/// order): the only one, or the only one paid from `account`; else all,
+/// those paid from `account` first, for the user to choose.
+pub(crate) fn record_depots(depots: &[(u64, Option<u64>)], account: u64) -> Vec<u64> {
+    let paid_from: Vec<u64> =
+        depots.iter().filter(|(_, reference)| *reference == Some(account)).map(|(id, _)| *id).collect();
+    if let [only] = paid_from[..] {
+        return vec![only];
+    }
+    let others = depots.iter().filter(|(_, reference)| *reference != Some(account)).map(|(id, _)| *id);
+    paid_from.into_iter().chain(others).collect()
+}
+
+/// The answer naming the securities account `name` when "Record as…"
+/// asks which one: its name as typed (an underscore is no mnemonic), or a
+/// generic one for a name left empty.
+pub(crate) fn depot_response_label(name: &str) -> String {
+    if name.trim().is_empty() {
+        gettext("Securities Account")
+    } else {
+        crate::plain_text::without_mnemonics(name)
+    }
+}
+
+/// What the entry dialog starts with for `transaction` recorded in a
+/// securities account of `currency`: a purchase for money out, a sale for
+/// money in, on its day, for its amount (in the account's currency only),
+/// paid by it.
+pub(crate) fn record_start(transaction: &Transaction, currency: Currency) -> (EntryChoice, EntryPrefill) {
+    let choice = if transaction.amount.is_negative() { EntryChoice::Buy } else { EntryChoice::Sell };
+    let settlement = Some(transaction.amount)
+        .filter(|amount| amount.currency() == currency)
+        .and_then(|amount| amount.checked_abs().ok());
+    let prefill = EntryPrefill {
+        date: Some(transaction.booking_date),
+        settlement,
+        payment: PaymentLink::Chosen(transaction.id),
+        ..EntryPrefill::default()
+    };
+    (choice, prefill)
+}
+
+// ---------------------------------------------------------------------------
+// Suggestions
+// ---------------------------------------------------------------------------
+
+/// What "Transfers Between Your Accounts" shows of a possible payment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SuggestionTexts {
+    pub(crate) title: String,
+    pub(crate) subtitle: String,
+    /// The accessible names of "Yes" and "No".
+    pub(crate) yes: String,
+    pub(crate) no: String,
+}
+
+/// The texts of `suggestion`; `None` if its transaction or securities
+/// account is gone.
+pub(crate) fn suggestion_texts(
+    database: &Database,
+    suggestion: &DepotPaymentSuggestion,
+    settings: Settings,
+) -> Option<SuggestionTexts> {
+    let transaction = database.transaction(suggestion.transaction)?;
+    let depot = database.account(suggestion.depot)?.name.clone();
+    let entry = suggestion.entry.and_then(|id| database.security_entry(id));
+    let security = entry.and_then(|entry| database.security(entry.security_id)).map(|s| s.name.clone());
+    let question = match (entry.map(|entry| &entry.kind), security) {
+        // Translators: a possible payment, {security} a security's name,
+        // {account} a securities account's.
+        (Some(EntryKind::Buy(_)), Some(security)) => gettext("Paid for “{security}” in “{account}”?")
+            .replace("{security}", &security)
+            .replace("{account}", &depot),
+        (Some(EntryKind::Sell(_)), Some(security)) => gettext("Received for “{security}” from “{account}”?")
+            .replace("{security}", &security)
+            .replace("{account}", &depot),
+        _ if transaction.amount.is_negative() => {
+            gettext("A securities purchase in “{account}”?").replace("{account}", &depot)
+        }
+        _ => gettext("A securities sale from “{account}”?").replace("{account}", &depot),
+    };
+    let line = transaction_text(database, transaction.id, settings)?;
+    let title = transaction_title(transaction);
+    Some(SuggestionTexts {
+        subtitle: format!("{line}\n{question}"),
+        // Translators: the accessible names of the buttons answering
+        // whether a transaction paid for a securities trade, {name} the
+        // transaction's counterparty.
+        yes: gettext("“{name}” Is a Securities Payment").replace("{name}", &title),
+        no: gettext("“{name}” Isn’t a Securities Payment").replace("{name}", &title),
+        title,
+    })
+}
+
+/// The Reports tab's hint about what "Transfers Between Your Accounts"
+/// asks: `payees` possible transfers and `payments` possible payments of
+/// securities trades; `None` without either.
+pub(crate) fn suggestions_hint(payees: usize, payments: usize) -> Option<String> {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    match (payees, payments) {
+        (0, 0) => None,
+        (0, n) => Some(
+            ngettext(
+                "{n} transaction may be the payment of a securities purchase or sale.",
+                "{n} transactions may be payments of securities purchases or sales.",
+                count(n),
+            )
+            .replace("{n}", &n.to_string()),
+        ),
+        (n, _) => Some(
+            ngettext(
+                "Money to or from {n} payee may have moved between your own accounts.",
+                "Money to or from {n} payees may have moved between your own accounts.",
+                count(n),
+            )
+            .replace("{n}", &n.to_string()),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests;

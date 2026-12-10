@@ -44,7 +44,7 @@ use crate::protocol::{
     StateGuard, StateLogin, MAX_CHECKPOINTS, PROTOCOL_VERSION,
 };
 use crate::sandbox::SandboxReport;
-use crate::types::{AccountData, ClientInfo, LoginReport, RemoteTransaction, Statement};
+use crate::types::{AccountData, ClientInfo, LoginReport, RemoteSecurityMovement, RemoteTransaction, Statement};
 use crate::validate::{self, Validate};
 
 /// Settings of the service.
@@ -526,17 +526,26 @@ fn finish_outcome(result: Result<Response, BankError>, op: &Operation, cancelled
     }
 }
 
-/// Encoded size up to which transactions are put into one
-/// [`ServiceMessage::Transactions`] frame: half the limit of such a frame,
-/// so one more transaction (at most a few dozen KiB) always fits.
+/// Encoded size up to which transactions (depot movements) are put into
+/// one [`ServiceMessage::Transactions`] ([`ServiceMessage::DepotMovements`])
+/// frame: half the limit of such a frame, so one more item (at most a few
+/// dozen KiB) always fits.
 const TRANSACTION_BATCH_LEN: usize = framing::MAX_MESSAGE_LEN / 2;
 
-/// Takes the transactions out of a successful account data or import
-/// response: they are sent ahead of it in batches (see
-/// [`ServiceMessage::Transactions`]), as `(account index, batch)`. An
-/// account's list stays in the response, empty, so the client knows where
-/// they belong (and `None` stays `None`).
-fn take_transactions(outcome: &mut Result<Response, BankError>) -> Vec<(u32, Vec<RemoteTransaction>)> {
+/// The lists of a successful account data or import response that are
+/// sent ahead of it in batches, as `(result index, batch)`.
+#[derive(Debug, Default)]
+struct Ahead {
+    transactions: Vec<(u32, Vec<RemoteTransaction>)>,
+    movements: Vec<(u32, Vec<RemoteSecurityMovement>)>,
+}
+
+/// Takes the transactions and depot movements out of a successful account
+/// data or import response: they are sent ahead of it in batches (see
+/// [`ServiceMessage::Transactions`], [`ServiceMessage::DepotMovements`]).
+/// An account's lists stay in the response, empty, so the client knows
+/// where they belong (and `None` stays `None`).
+fn take_ahead(outcome: &mut Result<Response, BankError>) -> Ahead {
     // By the index of the result (imported account) they belong to.
     let data: Vec<(usize, &mut AccountData)> = match outcome {
         Ok(Response::AccountData(results)) => results
@@ -545,39 +554,40 @@ fn take_transactions(outcome: &mut Result<Response, BankError>) -> Vec<(u32, Vec
             .filter_map(|(index, result)| result.outcome.as_mut().ok().map(|data| (index, data)))
             .collect(),
         Ok(Response::Imported(file)) => file.accounts.iter_mut().map(|account| &mut account.data).enumerate().collect(),
-        _ => return Vec::new(),
+        _ => return Ahead::default(),
     };
-    let mut batches = Vec::new();
+    let mut ahead = Ahead::default();
     for (index, data) in data {
-        let Some(transactions) = data.transactions.as_mut() else {
-            continue;
-        };
         // At most MAX_CHOICES accounts (validated), so the index fits.
         let index = u32::try_from(index).expect("validated account count");
-        batches.extend(batch_transactions(std::mem::take(transactions)).into_iter().map(|batch| (index, batch)));
+        if let Some(transactions) = data.transactions.as_mut() {
+            let batches = batch(std::mem::take(transactions), validate::MAX_TRANSACTIONS_PER_FRAME);
+            ahead.transactions.extend(batches.into_iter().map(|batch| (index, batch)));
+        }
+        if let Some(movements) = data.depot_movements.as_mut() {
+            let batches = batch(std::mem::take(&mut movements.entries), validate::MAX_MOVEMENTS_PER_FRAME);
+            ahead.movements.extend(batches.into_iter().map(|batch| (index, batch)));
+        }
     }
-    batches
+    ahead
 }
 
-/// Splits `transactions` (in order) into batches of at most
-/// [`validate::MAX_TRANSACTIONS_PER_FRAME`] transactions and, unless a
-/// single one is larger, [`TRANSACTION_BATCH_LEN`] encoded bytes.
-fn batch_transactions(transactions: Vec<RemoteTransaction>) -> Vec<Vec<RemoteTransaction>> {
+/// Splits `items` (in order) into batches of at most `max_items` and,
+/// unless a single one is larger, [`TRANSACTION_BATCH_LEN`] encoded bytes.
+fn batch<T: serde::Serialize>(items: Vec<T>, max_items: usize) -> Vec<Vec<T>> {
     let mut batches = Vec::new();
     let mut batch = Vec::new();
     let mut batch_len = 0;
-    for transaction in transactions {
-        // Validated transactions always encode; should one not, its frame
-        // fails to encode and the session ends, as for any such frame.
-        let len = postcard::serialize_with_flavor(&transaction, postcard::ser_flavors::Size::default()).unwrap_or(0);
-        if !batch.is_empty()
-            && (batch.len() >= validate::MAX_TRANSACTIONS_PER_FRAME || batch_len + len > TRANSACTION_BATCH_LEN)
-        {
+    for item in items {
+        // Validated items always encode; should one not, its frame fails
+        // to encode and the session ends, as for any such frame.
+        let len = postcard::serialize_with_flavor(&item, postcard::ser_flavors::Size::default()).unwrap_or(0);
+        if !batch.is_empty() && (batch.len() >= max_items || batch_len + len > TRANSACTION_BATCH_LEN) {
             batches.push(std::mem::take(&mut batch));
             batch_len = 0;
         }
         batch_len += len;
-        batch.push(transaction);
+        batch.push(item);
     }
     if !batch.is_empty() {
         batches.push(batch);
@@ -592,16 +602,22 @@ fn batch_transactions(transactions: Vec<RemoteTransaction>) -> Vec<Vec<RemoteTra
 /// registrations. Such a response is replaced by an error response.
 fn respond<W: Write>(session: &Session<W>, id: RequestId, mut outcome: Result<Response, BankError>, finish: Finish) {
     let Finish { state, report } = finish;
-    let transactions = take_transactions(&mut outcome);
+    let Ahead { transactions, movements } = take_ahead(&mut outcome);
     let mut out = lock(&session.outbox);
     out.busy = None;
-    // Each transaction was validated with the response, so it fits a
-    // frame; failing to write one means the connection is gone.
-    let parts = transactions.into_iter().map(|(account, transactions)| ServiceMessage::Transactions {
+    // Each item was validated with the response, so it fits a frame;
+    // failing to write one means the connection is gone.
+    let transactions = transactions.into_iter().map(|(account, transactions)| ServiceMessage::Transactions {
         request: id,
         account,
         transactions,
     });
+    let movements = movements.into_iter().map(|(account, movements)| ServiceMessage::DepotMovements {
+        request: id,
+        account,
+        movements,
+    });
+    let parts = transactions.chain(movements);
     for part in parts {
         if let Err(e) = out.send(&part) {
             drop(out);

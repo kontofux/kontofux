@@ -42,6 +42,12 @@ pub(crate) fn action_row(title: &str, subtitle: &str) -> adw::ActionRow {
     row
 }
 
+/// `text` for a label that reads mnemonics (a button, an alert's
+/// response): its underscores shown as they are, none underlining a key.
+pub(crate) fn without_mnemonics(text: &str) -> String {
+    text.replace('_', "__")
+}
+
 /// An expander row showing `title` and `subtitle` (if not empty) as plain
 /// text.
 pub(crate) fn expander_row(title: &str, subtitle: &str) -> adw::ExpanderRow {
@@ -200,6 +206,13 @@ mod tests {
         ] {
             assert_ne!(shown(text).as_deref(), Ok(text), "not a markup sample");
             assert_eq!(shown(&escape(text)).as_deref(), Ok(text));
+        }
+    }
+
+    #[test]
+    fn underscores_show_as_they_are_where_labels_read_mnemonics() {
+        for (text, label) in [("Depot", "Depot"), ("my_depot", "my__depot"), ("__", "____"), ("", "")] {
+            assert_eq!(without_mnemonics(text), label, "{text:?}");
         }
     }
 

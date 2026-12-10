@@ -605,7 +605,12 @@ impl Connections {
             let Some(app) = connections.app() else {
                 return;
             };
-            match app.try_mutate(Change::Ledger, |database| database.link_bank_accounts(id, &decisions)) {
+            let link = |database: &mut kontofux_core::Database| {
+                let linked = database.link_bank_accounts(id, &decisions)?;
+                kontofux_banking_app::reference::preset_all(database, id);
+                Ok::<_, kontofux_core::LinkError>(linked)
+            };
+            match app.try_mutate(Change::Ledger, link) {
                 Some(Ok(_)) => {
                     connections.rebuild(Some(id));
                 }

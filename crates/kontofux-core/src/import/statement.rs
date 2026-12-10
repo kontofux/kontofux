@@ -142,6 +142,7 @@ impl Database {
         }
 
         let reconciled = self.reconcile_payment_orders(account_id, now);
+        self.match_depot_payments();
         ImportSummary {
             imported: merged.inserted - merged.successors,
             replaced_pending: merged.successors,

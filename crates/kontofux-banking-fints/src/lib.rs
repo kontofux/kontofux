@@ -113,6 +113,8 @@ impl<C: Connector> BankBackend for FintsBackend<C> {
                 balances: true,
                 transactions: true,
                 statements: true,
+                holdings: true,
+                depot_movements: true,
                 import_files: true,
                 transfers: true,
                 instant_transfers: true,
@@ -211,6 +213,7 @@ mod tests {
         assert_eq!(capabilities.backend, backend.id());
         let operations = capabilities.operations;
         assert!(operations.setup && operations.balances && operations.transactions);
+        assert!(operations.holdings && operations.depot_movements);
         assert!(operations.transfers && operations.instant_transfers && operations.dated_transfers);
         assert!(capabilities.verification_of_payee);
         assert!(operations.standing_orders && operations.standing_order_changes);

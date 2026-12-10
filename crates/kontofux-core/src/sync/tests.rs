@@ -73,6 +73,8 @@ fn batch(account_id: u64, entries: Vec<Transaction>) -> SyncBatch {
         booked_balance: Some(SyncBalance { amount: eur(50_000), date: Some(day(20)) }),
         available_balance: Some(SyncBalance { amount: eur(45_000), date: Some(day(20)) }),
         transactions: Some(SyncedTransactions { from: day(10), to: day(20), entries, complete: true }),
+        holdings: None,
+        security_movements: None,
     }
 }
 
@@ -427,6 +429,52 @@ fn a_pending_entry_that_gets_booked_is_not_duplicated_and_keeps_the_users_change
     assert_eq!((cafe[0].category_id, cafe[0].comment.as_deref()), (Some(5), Some("with Anna")));
     assert_eq!(cafe[0].transfer, Some(crate::reports::TransferMark::NotTransfer));
     assert_eq!(db.attachments[0].transaction_id, Some(cafe[0].id));
+}
+
+#[test]
+fn a_booking_takes_over_the_depot_link_and_rejection_of_its_pending_entry() {
+    use crate::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, Trade};
+    let (mut db, account) = setup();
+    db.apply_sync_batch(batch(account, vec![pending("Broker", -10_000, day(18)), pending("Fund", -5_000, day(18))]))
+        .unwrap();
+    let (paid, rejected) = (find(&db, "Broker")[0].id, find(&db, "Fund")[0].id);
+    let depot = db.add_account("Broker", "Depot".into(), AccountType::Depot, eur(0));
+    let security = db
+        .add_security(SecurityDraft {
+            isin: None,
+            wkn: None,
+            name: "Example Share".into(),
+            currency: None,
+            quantity_kind: crate::QuantityKind::Units,
+            kind: None,
+        })
+        .unwrap();
+    let trade = Trade {
+        quantity: crate::Quantity { kind: crate::QuantityKind::Units, value: crate::Decimal::from_integer(1).unwrap() },
+        price: None,
+        settlement: Some(eur(10_000)),
+        fees: None,
+        taxes: None,
+    };
+    let draft = EntryDraft {
+        security_id: security,
+        date: day(17),
+        settlement_date: None,
+        kind: EntryKind::Buy(trade),
+        payment: PaymentLink::Chosen(paid),
+        note: None,
+    };
+    let entry = db.add_security_entry(depot, draft).unwrap();
+    db.reject_depot_payment(depot, rejected).unwrap();
+
+    let bookings = vec![booked("Broker", -10_000, day(19), Some("B1")), booked("Fund", -5_000, day(19), Some("B2"))];
+    db.apply_sync_batch(batch(account, bookings)).unwrap();
+
+    let (broker, fund) = (find(&db, "Broker"), find(&db, "Fund"));
+    assert_eq!((broker.len(), fund.len()), (1, 1));
+    assert!(broker[0].status.is_booked() && broker[0].id != paid);
+    assert_eq!(db.security_entry(entry).unwrap().payment, PaymentLink::Chosen(broker[0].id));
+    assert_eq!(db.depot_settings(depot).unwrap().rejected_payments, [fund[0].id]);
 }
 
 #[test]

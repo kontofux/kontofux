@@ -25,8 +25,8 @@
 /// The kind of a change to the session database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Change {
-    /// Accounts, groups or transactions, and with them balances: everything
-    /// the main window shows may differ.
+    /// Accounts, groups, transactions or securities account data, and with
+    /// them balances: everything the main window shows may differ.
     Ledger,
     /// What transactions count under in reports: categories, rules, a
     /// transaction's chosen category, switched-off built-in rules.
@@ -51,16 +51,31 @@ pub(crate) struct Views {
     /// The summary and the balance chart.
     pub(crate) overview: bool,
     pub(crate) transactions: bool,
+    /// The Holdings tab of a securities account.
+    pub(crate) holdings: bool,
     /// The Reports tab, which shows the analysis (`crate::analysis`): a
     /// change it shows needs a new one.
     pub(crate) reports: bool,
 }
 
 impl Views {
-    pub(crate) const ALL: Views = Views { sidebar: true, overview: true, transactions: true, reports: true };
+    pub(crate) const ALL: Views =
+        Views { sidebar: true, overview: true, transactions: true, holdings: true, reports: true };
 }
 
 impl Change {
+    /// The change of marking transactions as transfers or as none: with a
+    /// securities account, a mark can also link or unlink the payment of
+    /// one of its entries (`Database::match_depot_payments`), which its
+    /// Holdings tab shows.
+    pub(crate) fn of_transfer_marks(has_depots: bool) -> Change {
+        if has_depots {
+            Change::Ledger
+        } else {
+            Change::Categorisation
+        }
+    }
+
     /// The views that show what this change touched.
     pub(crate) fn views(self) -> Views {
         match self {
@@ -82,12 +97,25 @@ mod tests {
     #[test]
     fn each_change_refreshes_exactly_the_views_that_show_it() {
         assert_eq!(Change::Ledger.views(), Views::ALL);
-        let views = |sidebar, overview, transactions, reports| Views { sidebar, overview, transactions, reports };
+        let views = |sidebar, overview, transactions, reports| Views {
+            sidebar,
+            overview,
+            transactions,
+            // Depot data changes with the ledger only.
+            holdings: sidebar && overview && transactions && reports,
+            reports,
+        };
         assert_eq!(Change::Ledger.views(), views(true, true, true, true));
         assert_eq!(Change::Categorisation.views(), views(false, false, true, true));
         assert_eq!(Change::ReportSettings.views(), views(false, false, false, true));
         assert_eq!(Change::TransactionMarks.views(), views(false, false, true, false));
         assert_eq!(Change::Sidebar.views(), views(true, false, false, false));
         assert_eq!(Change::Hidden.views(), Views::default());
+    }
+
+    #[test]
+    fn transfer_marks_refresh_the_holdings_only_with_a_securities_account() {
+        assert_eq!(Change::of_transfer_marks(false), Change::Categorisation);
+        assert_eq!(Change::of_transfer_marks(true), Change::Ledger);
     }
 }

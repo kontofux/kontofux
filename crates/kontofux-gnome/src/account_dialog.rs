@@ -28,22 +28,30 @@
 // account that might actually have them).
 //
 // Self-contained — it only needs the list of existing group names to
-// populate its Group dropdown, and reports the finished result via a plain
-// callback rather than a full GObject signal, since nothing outside this
-// dialog needs to observe it.
+// populate its Group dropdown, the accounts that can be its reference
+// account and, when editing, what the account holds (see `AccountFacts`),
+// and reports the finished result via a plain callback rather than a full
+// GObject signal, since nothing outside this dialog needs to observe it.
+//
+// A securities account's type rules (`kontofux_core::depot::
+// account_type_change`) decide which types the Type row offers; its value
+// comes from its holdings once they are valued, so its balance can't be
+// typed then. These decisions are GTK-free functions with tests below.
 
 use std::cell::{Cell, RefCell};
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gettextrs::gettext;
+use gettextrs::{gettext, ngettext};
 use gtk::glib;
-use kontofux_core::{sepa, Account, Date, Money, NumberFormat};
+use kontofux_core::depot::account_type_change;
+use kontofux_core::{sepa, Account, AccountType, Date, Money, NumberFormat};
 
 use crate::amount_entry::{amount_error_message, connect_amount_with_currency_row, parse_amount_text, parse_currency};
 use crate::dates;
 use crate::i18n::gettext_noop;
 use crate::payment_form::iban_problem;
+use crate::plain_text::PlainDescriptionExt;
 
 /// The account types offered in the dialog's Type dropdown, paired with
 /// their (untranslated) display labels; translated at the point of use,
@@ -55,7 +63,136 @@ const ACCOUNT_TYPES: &[(kontofux_core::AccountType, &str)] = &[
     (kontofux_core::AccountType::Cash, gettext_noop("Cash")),
     (kontofux_core::AccountType::Loan, gettext_noop("Loan")),
     (kontofux_core::AccountType::Investment, gettext_noop("Investment")),
+    (kontofux_core::AccountType::Depot, gettext_noop("Securities Account")),
 ];
+
+/// What the Type row offers an account: the types it may change to (see
+/// `account_type_change`), whether it can change at all, and why not or
+/// what it can't become.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TypeChoices {
+    pub(crate) types: Vec<AccountType>,
+    pub(crate) sensitive: bool,
+    pub(crate) subtitle: Option<String>,
+}
+
+/// The Type row of a new account (`current` `None`) or of one of type
+/// `current` with or without transactions and securities entries.
+pub(crate) fn type_choices(current: Option<AccountType>, has_transactions: bool, has_entries: bool) -> TypeChoices {
+    let types: Vec<AccountType> = ACCOUNT_TYPES
+        .iter()
+        .map(|(account_type, _)| *account_type)
+        .filter(|target| {
+            current.is_none_or(|current| account_type_change(current, *target, has_transactions, has_entries).is_ok())
+        })
+        .collect();
+    let subtitle = match current {
+        Some(AccountType::Depot) if has_entries => Some(gettext("A securities account with entries keeps its type.")),
+        Some(current) if current != AccountType::Depot && has_transactions => {
+            Some(gettext("Only an account without transactions can become a securities account."))
+        }
+        _ => None,
+    };
+    TypeChoices { sensitive: types.len() > 1, types, subtitle }
+}
+
+/// What the user confirms before a securities account of `current` type
+/// becomes one of `target` type: that its `snapshots` records of holdings
+/// and prices are deleted with the change; `None` if nothing is lost.
+pub(crate) fn type_change_warning(current: AccountType, target: AccountType, snapshots: usize) -> Option<String> {
+    if current != AccountType::Depot || target == AccountType::Depot || snapshots == 0 {
+        return None;
+    }
+    let n = u32::try_from(snapshots).unwrap_or(u32::MAX);
+    Some(
+        ngettext(
+            "Its record of holdings and prices will be deleted.",
+            "Its {n} records of holdings and prices will be deleted.",
+            n,
+        )
+        .replace("{n}", &snapshots.to_string()),
+    )
+}
+
+/// Where a new account goes unless the user picks a group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GroupDefault {
+    /// The Group row's first choice, as the dialog opens.
+    First,
+    /// The existing group at this index.
+    Existing(u32),
+    /// A new group of this name.
+    New(String),
+}
+
+/// The group a new account of `account_type` goes to by default: a
+/// securities account to the first of `names` (an "Investments" group,
+/// translated first) that exists, else to a new group of the first name;
+/// other types to the first group (also after the type was a securities
+/// account for a moment).
+pub(crate) fn default_group(account_type: AccountType, existing: &[String], names: &[&str]) -> GroupDefault {
+    if account_type != AccountType::Depot {
+        return GroupDefault::First;
+    }
+    let found = names.iter().find_map(|name| existing.iter().position(|group| group == name));
+    match (found.and_then(|index| u32::try_from(index).ok()), names.first()) {
+        (Some(index), _) => GroupDefault::Existing(index),
+        (None, Some(name)) => GroupDefault::New(name.to_string()),
+        (None, None) => GroupDefault::First,
+    }
+}
+
+/// Whether an account of `account_type` has a reference account to
+/// choose: a securities account's clearing account, a savings account's
+/// account to transfer to.
+pub(crate) fn has_reference(account_type: AccountType) -> bool {
+    matches!(account_type, AccountType::Depot | AccountType::Savings)
+}
+
+/// An account that can be another's reference account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReferenceCandidate {
+    pub(crate) id: u64,
+    /// "Giro (Bank)".
+    pub(crate) label: String,
+    pub(crate) account_type: AccountType,
+}
+
+/// The Reference Account row's choices for the account `own` (`None`: a
+/// new one): none, then every other account that isn't a securities
+/// account.
+pub(crate) fn reference_choices(candidates: &[ReferenceCandidate], own: Option<u64>) -> Vec<(Option<u64>, String)> {
+    std::iter::once((None, gettext("None")))
+        .chain(
+            candidates
+                .iter()
+                .filter(|candidate| Some(candidate.id) != own && candidate.account_type != AccountType::Depot)
+                .map(|candidate| (Some(candidate.id), candidate.label.clone())),
+        )
+        .collect()
+}
+
+/// What the account edited holds, for the rules of its Type and Balance
+/// rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AccountFacts {
+    pub(crate) has_transactions: bool,
+    /// Entries, snapshots or dividends of a securities account.
+    pub(crate) has_depot_data: bool,
+    /// Entries of a securities account: it keeps its type then.
+    pub(crate) has_entries: bool,
+    /// A securities account whose holdings are valued: its balance is
+    /// their value.
+    pub(crate) has_valuation: bool,
+    pub(crate) reference: Option<u64>,
+}
+
+/// Why the balance rows can't be edited, `None` if they can: a securities
+/// account's value comes from its valued holdings.
+pub(crate) fn balance_lock(account_type: AccountType, facts: AccountFacts) -> Option<String> {
+    (account_type == AccountType::Depot && facts.has_valuation)
+        .then(|| gettext("The value comes from the holdings and their prices."))
+}
 
 /// The user's input from a completed dialog, whether creating or editing.
 pub(crate) struct AccountDraft {
@@ -73,6 +210,9 @@ pub(crate) struct AccountDraft {
     pub bank_code: Option<String>,
     pub comment: Option<String>,
     pub balance_date: Option<Date>,
+    /// The chosen reference account, for a type that has one (see
+    /// [`has_reference`]).
+    pub reference_account: Option<u64>,
 }
 
 /// Callback run once the user successfully submits the dialog.
@@ -95,7 +235,11 @@ mod imp {
         #[template_child]
         pub type_row: TemplateChild<adw::ComboRow>,
         #[template_child]
+        pub reference_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
         pub group_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub balance_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub new_group_row: TemplateChild<adw::EntryRow>,
         #[template_child]
@@ -125,6 +269,25 @@ mod imp {
 
         /// How the balances are shown and read.
         pub(crate) number_format: Cell<NumberFormat>,
+
+        /// The types `type_row` offers, in its order.
+        pub(crate) types: RefCell<Vec<kontofux_core::AccountType>>,
+
+        /// The accounts `reference_row` offers, in its order.
+        pub(crate) references: RefCell<Vec<Option<u64>>>,
+
+        /// What the edited account holds.
+        pub(crate) facts: Cell<super::AccountFacts>,
+
+        /// Whether an existing account is edited.
+        pub(crate) editing: Cell<bool>,
+
+        /// The user picked the group (a new account's default group then
+        /// stays as picked), and whether the dialog is picking it.
+        pub(crate) group_chosen: Cell<bool>,
+        pub(crate) choosing_group: Cell<bool>,
+        /// The new group's name is the default's, not the user's.
+        pub(crate) group_name_defaulted: Cell<bool>,
 
         /// The edited account's stored IBAN, as shown in `iban_row`.
         pub(crate) original_iban: RefCell<Option<String>>,
@@ -162,9 +325,13 @@ impl KontofuxAccountDialog {
     /// A blank "New Account" dialog offering `existing_groups` (in this
     /// order) plus a "New Group…" option in the Group dropdown.
     /// Balances are shown and read in `format`.
-    pub(crate) fn new_for_create(existing_groups: &[String], format: NumberFormat) -> Self {
+    pub(crate) fn new_for_create(
+        existing_groups: &[String],
+        references: &[ReferenceCandidate],
+        format: NumberFormat,
+    ) -> Self {
         let dialog: Self = glib::Object::builder().build();
-        dialog.setup(existing_groups, None, format);
+        dialog.setup(existing_groups, None, AccountFacts::default(), references, format);
         dialog
     }
 
@@ -176,10 +343,12 @@ impl KontofuxAccountDialog {
         account: &Account,
         current_group_name: &str,
         existing_groups: &[String],
+        facts: AccountFacts,
+        references: &[ReferenceCandidate],
         format: NumberFormat,
     ) -> Self {
         let dialog: Self = glib::Object::builder().build();
-        dialog.setup(existing_groups, Some((account, current_group_name)), format);
+        dialog.setup(existing_groups, Some((account, current_group_name)), facts, references, format);
         dialog
     }
 
@@ -189,14 +358,45 @@ impl KontofuxAccountDialog {
         self.imp().on_submit.replace(Some(Box::new(f)));
     }
 
-    fn setup(&self, existing_groups: &[String], editing: Option<(&Account, &str)>, format: NumberFormat) {
+    fn setup(
+        &self,
+        existing_groups: &[String],
+        editing: Option<(&Account, &str)>,
+        facts: AccountFacts,
+        references: &[ReferenceCandidate],
+        format: NumberFormat,
+    ) {
         let imp = self.imp();
         imp.number_format.set(format);
         imp.existing_groups.replace(existing_groups.to_vec());
+        imp.facts.set(facts);
+        imp.editing.set(editing.is_some());
 
-        let type_labels: Vec<String> = ACCOUNT_TYPES.iter().map(|(_, label)| gettext(*label)).collect();
+        let current = editing.map(|(account, _)| account.account_type);
+        let choices = type_choices(current, facts.has_transactions, facts.has_entries);
+        let type_labels: Vec<String> = choices
+            .types
+            .iter()
+            .filter_map(|t| ACCOUNT_TYPES.iter().find(|(offered, _)| offered == t))
+            .map(|(_, label)| gettext(*label))
+            .collect();
         let type_items: Vec<&str> = type_labels.iter().map(String::as_str).collect();
         imp.type_row.set_model(Some(&gtk::StringList::new(&type_items)));
+        imp.type_row.set_sensitive(choices.sensitive);
+        if let Some(subtitle) = &choices.subtitle {
+            imp.type_row.set_subtitle(subtitle);
+        }
+        imp.types.replace(choices.types);
+
+        let own = editing.map(|(account, _)| account.id);
+        let reference_choices = reference_choices(references, own);
+        let reference_labels: Vec<&str> = reference_choices.iter().map(|(_, label)| label.as_str()).collect();
+        imp.reference_row.set_model(Some(&gtk::StringList::new(&reference_labels)));
+        imp.reference_row.set_expression(Some(crate::widgets::string_expression()));
+        let reference_index =
+            reference_choices.iter().position(|(id, _)| *id == facts.reference && facts.reference.is_some());
+        imp.reference_row.set_selected(reference_index.unwrap_or(0) as u32);
+        imp.references.replace(reference_choices.into_iter().map(|(id, _)| id).collect());
 
         let new_group_index = existing_groups.len() as u32;
         let mut group_labels: Vec<String> = existing_groups.to_vec();
@@ -235,8 +435,10 @@ impl KontofuxAccountDialog {
                 imp.account_number_row.set_text(account.account_number.as_deref().unwrap_or_default());
                 imp.bank_code_row.set_text(account.bank_code.as_deref().unwrap_or_default());
 
-                let type_index = ACCOUNT_TYPES.iter().position(|(t, _)| *t == account.account_type).unwrap_or(0);
+                let type_index = imp.types.borrow().iter().position(|t| *t == account.account_type).unwrap_or(0);
                 imp.type_row.set_selected(type_index as u32);
+                // Its currency is that of its entries and holdings.
+                imp.currency_row.set_sensitive(!facts.has_depot_data);
             }
             None => {
                 imp.type_row.set_selected(0);
@@ -249,9 +451,34 @@ impl KontofuxAccountDialog {
         imp.group_row.set_selected(current_group_index as u32);
         imp.new_group_row.set_visible(imp.group_row.selected() == new_group_index);
 
+        self.show_type_rows();
+        let dialog = self.downgrade();
+        imp.type_row.connect_selected_notify(move |_| {
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.show_type_rows();
+                dialog.apply_default_group();
+            }
+        });
+
+        let dialog = self.downgrade();
+        imp.new_group_row.connect_changed(move |_| {
+            if let Some(dialog) = dialog.upgrade() {
+                let imp = dialog.imp();
+                if !imp.choosing_group.get() {
+                    imp.group_chosen.set(true);
+                }
+            }
+        });
         let new_group_row = imp.new_group_row.clone();
+        let dialog = self.downgrade();
         imp.group_row.connect_selected_notify(move |row| {
             new_group_row.set_visible(row.selected() == new_group_index);
+            if let Some(dialog) = dialog.upgrade() {
+                let imp = dialog.imp();
+                if !imp.choosing_group.get() {
+                    imp.group_chosen.set(true);
+                }
+            }
         });
 
         // Enter submits the form regardless of which field has focus: each
@@ -304,6 +531,61 @@ impl KontofuxAccountDialog {
         // with them, and again for a newly entered currency.
         for balance_row in [&*imp.balance_row, &*imp.available_balance_row] {
             connect_amount_with_currency_row(balance_row, &imp.currency_row, format);
+        }
+    }
+
+    /// The type chosen in the Type row.
+    fn selected_type(&self) -> AccountType {
+        let imp = self.imp();
+        imp.types.borrow().get(imp.type_row.selected() as usize).copied().unwrap_or(AccountType::Checking)
+    }
+
+    /// Shows the rows the chosen type has: the Reference Account row, and
+    /// the balance rows unless the value comes from the holdings.
+    fn show_type_rows(&self) {
+        let imp = self.imp();
+        let account_type = self.selected_type();
+        imp.reference_row.set_visible(has_reference(account_type));
+        let lock = balance_lock(account_type, imp.facts.get());
+        for row in [&*imp.balance_row, &*imp.balance_date_row] {
+            row.set_sensitive(lock.is_none());
+        }
+        imp.available_balance_row.set_visible(imp.editing.get() && account_type != AccountType::Depot);
+        imp.balance_group.set_plain_description(lock.as_deref().unwrap_or_default());
+    }
+
+    /// Puts a new securities account into the "Investments" group, and an
+    /// account of another type back into the first group (see
+    /// [`default_group`]), unless the user picked a group.
+    fn apply_default_group(&self) {
+        let imp = self.imp();
+        if imp.editing.get() || imp.group_chosen.get() {
+            return;
+        }
+        let investments = gettext("Investments");
+        let default =
+            default_group(self.selected_type(), &imp.existing_groups.borrow(), &[&investments, "Investments"]);
+        imp.choosing_group.set(true);
+        match default {
+            GroupDefault::First => self.select_existing_group(0),
+            GroupDefault::Existing(index) => self.select_existing_group(index),
+            GroupDefault::New(name) => {
+                let new_group_index = u32::try_from(imp.existing_groups.borrow().len()).unwrap_or(u32::MAX);
+                imp.group_row.set_selected(new_group_index);
+                imp.new_group_row.set_text(&name);
+                imp.group_name_defaulted.set(true);
+            }
+        }
+        imp.choosing_group.set(false);
+    }
+
+    /// Selects the group row's choice `index`, and forgets a new group's
+    /// name the dialog filled in.
+    fn select_existing_group(&self, index: u32) {
+        let imp = self.imp();
+        imp.group_row.set_selected(index);
+        if imp.group_name_defaulted.replace(false) {
+            imp.new_group_row.set_text("");
         }
     }
 
@@ -392,10 +674,8 @@ impl KontofuxAccountDialog {
             }
         };
 
-        let account_type = ACCOUNT_TYPES
-            .get(imp.type_row.selected() as usize)
-            .map(|(account_type, _)| *account_type)
-            .unwrap_or(kontofux_core::AccountType::Checking);
+        let account_type = self.selected_type();
+        let reference_account = imp.references.borrow().get(imp.reference_row.selected() as usize).copied().flatten();
 
         let selected = imp.group_row.selected() as usize;
         let group = if selected < imp.existing_groups.borrow().len() {
@@ -423,6 +703,7 @@ impl KontofuxAccountDialog {
             bank_code: optional_text(&imp.bank_code_row),
             comment: optional_text(&imp.comment_row),
             balance_date,
+            reference_account,
         };
 
         if let Some(callback) = imp.on_submit.borrow_mut().take() {
@@ -440,5 +721,120 @@ fn optional_text(row: &adw::EntryRow) -> Option<String> {
         None
     } else {
         Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_securities_account_goes_to_the_investments_group() {
+        let groups = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let names = ["Geldanlagen", "Investments"];
+        let cases = [
+            (AccountType::Depot, groups(&["Bank", "Geldanlagen"]), GroupDefault::Existing(1)),
+            (AccountType::Depot, groups(&["Investments", "Bank"]), GroupDefault::Existing(0)),
+            (AccountType::Depot, groups(&["Investments", "Geldanlagen"]), GroupDefault::Existing(1)),
+            (AccountType::Depot, groups(&["Bank"]), GroupDefault::New("Geldanlagen".into())),
+            (AccountType::Depot, groups(&[]), GroupDefault::New("Geldanlagen".into())),
+            // Another type (also after a securities account was chosen)
+            // goes back to where the dialog started.
+            (AccountType::Savings, groups(&["Bank", "Investments"]), GroupDefault::First),
+            (AccountType::Checking, groups(&["Bank", "Geldanlagen"]), GroupDefault::First),
+            (AccountType::Checking, groups(&[]), GroupDefault::First),
+        ];
+        for (account_type, existing, expected) in cases {
+            assert_eq!(default_group(account_type, &existing, &names), expected, "{account_type:?} {existing:?}");
+        }
+    }
+
+    #[test]
+    fn every_account_type_is_offered_once() {
+        let all = [
+            AccountType::Checking,
+            AccountType::Savings,
+            AccountType::CreditCard,
+            AccountType::Cash,
+            AccountType::Loan,
+            AccountType::Investment,
+            AccountType::Depot,
+        ];
+        for account_type in all {
+            // Exhaustive: a new type doesn't compile until it is listed here.
+            match account_type {
+                AccountType::Checking
+                | AccountType::Savings
+                | AccountType::CreditCard
+                | AccountType::Cash
+                | AccountType::Loan
+                | AccountType::Investment
+                | AccountType::Depot => {}
+            }
+            assert_eq!(ACCOUNT_TYPES.iter().filter(|(offered, _)| *offered == account_type).count(), 1);
+        }
+        assert_eq!(ACCOUNT_TYPES.len(), all.len());
+    }
+
+    #[test]
+    fn an_account_can_become_a_securities_account_only_without_transactions() {
+        use AccountType::{Checking, Depot};
+        let all: Vec<AccountType> = ACCOUNT_TYPES.iter().map(|(t, _)| *t).collect();
+        let without_depot: Vec<AccountType> = all.iter().copied().filter(|t| *t != Depot).collect();
+        let cases = [
+            (None, true, true, all.clone(), true, false),
+            (Some(Checking), false, false, all.clone(), true, false),
+            (Some(Checking), true, false, without_depot, true, true),
+            (Some(Depot), false, false, all.clone(), true, false),
+            (Some(Depot), false, true, vec![Depot], false, true),
+        ];
+        for (current, transactions, entries, types, sensitive, explained) in cases {
+            let choices = type_choices(current, transactions, entries);
+            assert_eq!(choices.types, types, "{current:?} {transactions} {entries}");
+            assert_eq!(choices.sensitive, sensitive, "{current:?}");
+            assert_eq!(choices.subtitle.is_some(), explained, "{current:?}");
+        }
+    }
+
+    #[test]
+    fn converting_a_securities_account_back_names_the_records_it_deletes() {
+        use AccountType::{Checking, Depot, Savings};
+        assert_eq!(type_change_warning(Depot, Depot, 3), None, "no change");
+        assert_eq!(type_change_warning(Checking, Savings, 3), None, "no securities account");
+        assert_eq!(type_change_warning(Depot, Checking, 0), None, "nothing to delete");
+        assert_eq!(
+            type_change_warning(Depot, Checking, 1).as_deref(),
+            Some("Its record of holdings and prices will be deleted.")
+        );
+        assert_eq!(
+            type_change_warning(Depot, Savings, 52).as_deref(),
+            Some("Its 52 records of holdings and prices will be deleted.")
+        );
+    }
+
+    #[test]
+    fn a_reference_account_is_any_other_account_but_a_securities_account() {
+        let candidate = |id, account_type| ReferenceCandidate { id, label: format!("Account {id}"), account_type };
+        let candidates = [
+            candidate(1, AccountType::Checking),
+            candidate(2, AccountType::Depot),
+            candidate(3, AccountType::Savings),
+            candidate(4, AccountType::Cash),
+        ];
+        let ids = |own| reference_choices(&candidates, own).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids(Some(3)), [None, Some(1), Some(4)]);
+        assert_eq!(ids(None), [None, Some(1), Some(3), Some(4)]);
+        assert_eq!(reference_choices(&candidates, None)[1].1, "Account 1");
+        let with_reference: Vec<AccountType> =
+            ACCOUNT_TYPES.iter().map(|(t, _)| *t).filter(|t| has_reference(*t)).collect();
+        assert_eq!(with_reference, [AccountType::Savings, AccountType::Depot]);
+    }
+
+    #[test]
+    fn a_valued_securities_account_s_balance_is_locked() {
+        let valued = AccountFacts { has_valuation: true, ..AccountFacts::default() };
+        assert!(balance_lock(AccountType::Depot, valued).is_some());
+        assert_eq!(balance_lock(AccountType::Depot, AccountFacts::default()), None);
+        assert_eq!(balance_lock(AccountType::Checking, valued), None);
     }
 }

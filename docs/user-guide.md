@@ -110,8 +110,8 @@ day.
 accounts is neither income nor spending where both accounts are counted:
 with **All Accounts** every such move cancels out. For one account (or a
 group) a move to an account outside it shows as its own line, **To Savings
-and Investments** (a savings or investment account, or one you keep savings
-on) or **To Your Other Accounts**, and money coming back as **From …**, so
+and Investments** (a savings, investment or securities account, or one you
+keep savings on) or **To Your Other Accounts**, and money coming back as **From …**, so
 you never seem to have received more than you did. Kontofux finds such
 transfers by itself when the counterparty's IBAN is one of your accounts, or
 when an opposite booking of the same amount is on another of your accounts
@@ -129,7 +129,9 @@ Accounts**), saying whether you keep savings there. Transactions named like an
 account holder or described as a transfer ("Umbuchung", "Übertrag") are only
 suggested there (and in a hint on the Reports tab): **Yes** marks them as
 transfers (with an IBAN, it adds the account, so later ones are found too),
-**No** means Kontofux won't suggest that payee again. In the transaction
+**No** means Kontofux won't suggest that payee again. Possible payments of
+securities purchases and sales are suggested there too (see "Payments and
+dividends" under "Securities accounts"). In the transaction
 list, a transfer shows a transfer icon and its other account ("To
 “Tagesgeld”"); **Transfer Between My Accounts** in its menu or details, or
 **Mark as Transfer Between My Accounts** / **Mark as Not a Transfer** for a
@@ -216,6 +218,168 @@ opens first so you can check it.
 categories, decide what a category counts as (spending, income, savings or
 not counted), and edit your rules or switch off built-in ones.
 
+## Securities accounts
+
+A securities account (depot) holds securities instead of money. Its value
+in the sidebar is the value of its holdings; when its prices are more than
+three days old, the sidebar names their day ("prices from 2 Dec"). Price
+changes are never income or spending: a securities account has no
+transactions, and its purchases and sales are paid from another account,
+where they count as money saved or taken back.
+
+With a securities account selected, the main view shows **Overview** and
+**Holdings**:
+
+- **Overview** shows the account's value with the day of its prices (with a
+  warning once they are more than five days old), its unrealised gain (what
+  the securities held gained since they were bought) and what was realised
+  this year, how the value is spread over the types of security (shares,
+  ETFs, funds, bonds and others), and the value over time, from the
+  holdings recorded for it.
+- **Holdings** lists the **Positions** (sorted by value, name or gain, and
+  for one type of security only if you choose; sold ones under **Closed
+  Positions**) or the **Movements**: the purchases, sales, transfers and
+  splits, newest first. A position's price is named with its day when it is
+  older than the statement.
+
+Choose a position to see its detail: its value and gain, where its cost
+comes from ("from your entries": the purchases recorded, first in, first
+out, fees included; or "from your bank": the average purchase price your
+bank reports), its value over time, what it realised and the taxes
+withheld, the dividends attributed to it, and its purchases and sales. A
+figure Kontofux can't know is shown as "—", never estimated; for example
+the gain of securities transferred in without a known cost. When your
+entries don't explain the quantity your bank reports, the detail says by
+how much, and a warning sign marks the position in the list. Gains are
+shown before taxes: Kontofux doesn't compute taxes, and its figures are no
+tax statement. Losses are shown in red, and every gain has its sign.
+
+A group with only securities accounts has no Reports, and its Transactions
+page says where purchases and sales are.
+
+### Purchases, sales and prices
+
+Kontofux computes a position's cost and gains itself from its purchases
+and sales, also when your bank reports only an average purchase price or
+none: keep the list of a position's purchases, sales, transfers and splits
+complete, and its cost comes "from your entries".
+
+- **Add Purchase…** in the **+** menu of **Holdings**, or the **+** next to
+  **Purchases and Sales** in a position's detail (purchase, sale, transfer
+  in, transfer out or split), adds an entry; choosing an entry in either
+  list opens it. Quantities and prices are read exactly as typed, in your
+  number format, with as many decimal places as they have (never rounded);
+  a number that could also be read with a thousands separator, such as
+  "1.000" with a decimal point, is refused rather than guessed.
+- For a purchase or sale, the **Amount Paid** or **Amount Received** (what
+  moved on the account that paid) is computed from quantity × price plus
+  the fees (minus the fees and the taxes withheld for a sale), rounded to
+  the cent; enter another amount where your statement says so.
+- A split is entered as the units before and after it (1 and 4 for a 1:4
+  split); a split that doesn't divide every purchase exactly is refused.
+- An entry from your bank keeps its security, type, dates, quantity and the
+  amount the bank reported; you can add its price, fees, taxes and a note.
+  It can't be deleted (the next synchronization would bring it back), but
+  switching off **Count This Entry** (saved with the entry) leaves it out
+  until you switch it on again. Your own entries can be deleted.
+- When your entries don't explain the quantity your bank reports, the
+  position's detail offers what may be missing: **Add Purchase**, **Add
+  Sale**, **Add Split** (with the ratio and day that would explain it) or
+  **Use Bank's Average Price**, which prepares a transfer in of the
+  missing units at the bank's average purchase price, marked as an
+  estimate. When an entry of yours may describe the same movement as one
+  from your bank, the detail says so; **Review Entry** opens yours.
+- **Security Type** in a position's detail sets its type; **Automatic**
+  goes back to the guess from its name.
+- **Add Security…** adds a security (name, optionally its ISIN, which is
+  checked, and WKN; bonds are held as a nominal amount) and then asks for
+  its first purchase (or another first entry); cancelling that doesn't
+  keep the security, which would show nowhere without an entry.
+- **Edit Security** (the pencil in a position's detail, or next to the
+  security in an entry) changes a security's name, ISIN, WKN and type; its
+  currency and whether it is held as a nominal amount only while no entry
+  or recorded price uses it. Of a security your bank reports, the ISIN and
+  WKN it has stay as they are (the bank finds it by them; one it lacks can
+  be added once), and without either its name; an ISIN, WKN or name
+  another security has already is refused. A security nothing uses any
+  more can be removed there (**Remove Security**). A security is shared
+  by all your securities accounts.
+- **Update Prices…** (a securities account whose prices don't come from
+  your bank) records a price for each position on a day: its value is the
+  quantity held then times the price. Kontofux keeps every day of the last
+  three months, before that the newest prices of each week, and after two
+  years those of each month: prices for a day that wouldn't be kept are
+  refused.
+- **Get Older Movements From Bank…** (a linked securities account) fetches
+  purchases, sales and transfers from a day you choose; most banks ask for
+  a TAN for that.
+
+### Payments and dividends
+
+A purchase is paid from one of your accounts and a sale's proceeds arrive
+on one: Kontofux links that transaction to the entry. A linked payment is
+money moved to or from the securities account, not spending or income: the
+transaction list shows it with the transfer icon as "To “Broker Depot”" (or
+"From …"), and for that account alone the Reports show it as **To Savings
+and Investments**. Dividends stay income (**Interest & Dividends**); a
+dividend that names the security is also counted in its position's
+**Dividends received**.
+
+- Kontofux links a payment by itself when it is booked on the securities
+  account's **Reference Account** (without one: on the other accounts of
+  its bank connection) within five days of the settlement date, for
+  exactly the amount paid or received, when nothing else fits and it shows
+  that it is the trade: its text names the depot number, the ISIN or the
+  WKN, or (on the reference account) the securities account's bank is the
+  other party, or its text speaks of a securities trade. A transaction
+  that fits only by its amount and day could be anything, rent for
+  example: it is suggested, not linked. If two could fit, it doesn't
+  guess. A dividend is
+  attributed when it is booked there, its text names the ISIN or WKN of a
+  security of that account and says it is a dividend ("Dividende",
+  "Ausschüttung", "Ertrag").
+- **Payment** in an entry shows the linked transaction; **Change…** lists
+  the transactions within ten days of its date that went the right way
+  and pay for no other entry, and **Remove Link** removes the link (and
+  Kontofux won't link one by itself again). A payment always goes the
+  entry's way: changing a purchase into a sale leaves its payment
+  unlinked (until you change it back), and Kontofux looks for the right
+  one by itself.
+- **Record as Securities Purchase…** (or **Sale…**) in a transaction's menu
+  adds an entry for it, with its day and amount, linked to it: the main
+  way for a securities account you keep by hand. With several securities
+  accounts it is recorded in the one paid from that account, or asks.
+- Payments Kontofux isn't sure about are suggested under **Transfers
+  Between Your Accounts…** (and in the hint on the Reports tab): a
+  transaction that fits an entry only by its amount and day, or not as the
+  only one, and recent ones whose text speaks of a securities trade ("Wertpapierkauf", "WP-Kauf",
+  "Sparplan"). **Yes** links it (or records it as a new entry), **No**
+  means it won't be suggested for that account again.
+- Your own choices always win: **Mark as Not a Transfer** keeps a
+  transaction from being a payment, and links you made or removed stay as
+  they are when Kontofux looks for payments again (after a
+  synchronization, an import, a change of entries or of the reference
+  account). Deleting a transaction removes its link; a pending payment
+  that gets booked keeps it.
+
+### Account settings of a securities account
+
+In the account's settings (**Edit Account**), **Type** can become
+**Securities Account** only for an account without transactions, and a
+securities account keeps its type once it has entries. Without entries it
+can become another type again, for example after your bank's account was
+taken for a securities account: its recorded holdings and prices are
+deleted with the change, and Kontofux asks before. Its
+balance is the value of its holdings once they have prices and can't be
+typed then. **Reference Account** (also for savings accounts) is the
+account its money moves to and from: any other account that isn't a
+securities account, of any bank or none. Changing it looks for the
+payments of the securities account there anew; links you made stay. If
+you set it to none, Kontofux doesn't choose one again by itself. A
+securities account you add by hand goes to the group **Investments**
+unless you choose another. Deleting a securities account
+names how many entries and recorded holdings go with it.
+
 ## Locking
 
 Main menu → **Lock** (Ctrl+L) closes the database and asks for the password
@@ -238,7 +402,13 @@ website. Then enter your online banking login name (and customer ID if
 your bank uses one) and connect: your bank
 asks for your PIN and usually a TAN. Then choose your TAN method (and, where
 your bank asks for one, your TAN device) and decide for each account whether
-to add it, link it to an existing account, or leave it out. Connections are
+to add it, link it to an existing account, or leave it out. A securities
+account (depot) your bank lists is added as a securities account, in the
+group **Investments**; it can be linked only to a securities account or to
+an account without transactions, which then becomes one. If the
+connection has exactly one checking account, it becomes the securities
+account's reference account (the account purchases are paid from), which
+you can change in the account's settings at any time. Connections are
 managed (TAN method, account list, removal) under **Bank Connections**.
 Removing a connection keeps your accounts and transactions.
 
@@ -283,6 +453,18 @@ balance, which is the one your bank reported. Kontofux remembers up to 1000
 deleted transactions per account (the oldest are forgotten beyond that); the
 account's menu → **Allow Deleted Transactions Again…** forgets them, so that
 the next synchronization or import may bring them back.
+
+A securities account linked to your bank gets the securities it holds and
+their value, and the purchases, sales and transfers of the last 90 days
+(later on, since the last synchronization); older ones come when you ask
+for older history (most banks want a TAN for that). If your bank asks for a
+TAN every time it sends the holdings, **Synchronize** leaves that account
+out, so that a TAN isn't needed for every synchronization, and its summary
+and the account's **Holdings** say so: synchronize it from its context menu
+or with its connection. An account linked earlier
+that has no transactions and that your bank reports as a securities
+account becomes one with its next synchronization, and Kontofux tells you
+so; an account with transactions is never changed.
 
 ## TAN procedures
 
@@ -362,7 +544,9 @@ comparison.
 
 `database.kfxdb` (the encrypted database), `database.kfxdb.bak` (the
 version from before your last session, as protection against damage),
-`attachments/` (encrypted statements) and `settings.xml` (preferences, not
+`database.kfxdb.v1.bak` (if you used Kontofux 0.0.1: your database as that
+version left it, kept when a newer version first saved it, until you change
+your password or the remembered PINs), `attachments/` (encrypted statements) and `settings.xml` (preferences, not
 secret). Back up the directory to back up Kontofux; the backup is as safe as
 your password. If `database.kfxdb` is ever damaged, the password page
 offers **Restore Backup…**: it puts the backup in its place and keeps the

@@ -70,6 +70,7 @@ pub use salary::{
     MAX_REJECTED_PAYERS,
 };
 pub use scope::{PeriodSource, ReportScope, ScopePeriodMode};
+pub(crate) use text::normalize_capped;
 pub use text::{normalize_text, MAX_TRANSACTION_TEXT_LEN};
 pub use transfers::{
     SuggestionReason, Transfer, TransferCounterpart, TransferFound, TransferSuggestion, MAX_TRANSFER_SUGGESTIONS,

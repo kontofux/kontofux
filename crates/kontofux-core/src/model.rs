@@ -84,12 +84,47 @@ pub struct Account {
     /// Date `balance` is known to be accurate as of. `None` until an
     /// import or bank sync establishes one.
     pub balance_date: Option<Date>,
+    /// The account money moves to and from by default: a depot's clearing
+    /// account ("Verrechnungskonto"), a savings account's reference
+    /// account. Changed only through [`crate::Database::set_reference_account`];
+    /// read through [`crate::Database::reference_account`], which ignores
+    /// one a file may hold that is no longer valid.
+    pub(crate) reference: ReferenceChoice,
+}
+
+/// An account's reference account as stored (see
+/// [`Account::reference_account_id`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum ReferenceChoice {
+    /// None chosen: setting up or syncing a bank connection may preset
+    /// one.
+    #[default]
+    Unset,
+    /// The user removed the one it had: nothing presets one again.
+    Cleared,
+    /// The account with this id.
+    Account(u64),
 }
 
 impl Account {
     /// The account's currency, i.e. that of its balance.
     pub fn currency(&self) -> Currency {
         self.balance.currency()
+    }
+
+    /// The id of its reference account as stored (see
+    /// [`crate::Database::reference_account`] for the validated one).
+    pub fn reference_account_id(&self) -> Option<u64> {
+        match self.reference {
+            ReferenceChoice::Account(id) => Some(id),
+            ReferenceChoice::Unset | ReferenceChoice::Cleared => None,
+        }
+    }
+
+    /// Whether no reference account was ever chosen for it, nor one the
+    /// user removed: only then may one be preset.
+    pub fn reference_unset(&self) -> bool {
+        self.reference == ReferenceChoice::Unset
     }
 }
 
@@ -156,6 +191,9 @@ pub struct AccountLink {
     /// What the bank offers this account, as the backend last reported it;
     /// `None` until it did (everything is tried then).
     pub services: Option<AccountServices>,
+    /// For a depot: the last day covered by the most recent complete fetch
+    /// of its movements; the next one continues from shortly before it.
+    pub depot_synced_through: Option<Date>,
 }
 
 /// File formats a transaction can have been imported from.

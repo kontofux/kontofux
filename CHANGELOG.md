@@ -7,6 +7,95 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+### Added
+
+- Securities accounts: a new account type, "Securities Account", for a
+  depot. Its value is that of the securities it holds, not a sum of
+  transactions, so price changes never count as income or spending. Its
+  purchases, sales, transfers and splits give the cost of what is held
+  (first in, first out, fees included) and the gains before taxes,
+  realised per year and unrealised; quantities and prices are kept
+  exactly, never rounded. Every security has a type (share, ETF, fund,
+  bond and others).
+- Views of a securities account: its Overview shows its value with the day
+  of its prices (and a warning when they are stale), its gains, how its
+  value is spread over security types and its value over time; its
+  Holdings page lists its positions (sorted by value, name or gain,
+  filtered by type, closed ones apart) and its purchases and sales. A
+  position's detail shows where its cost comes from, its value over time,
+  what it realised, its dividends and a quantity that differs from the
+  bank's. The sidebar names the day of old prices; a group of only
+  securities accounts has no Reports.
+- Editing securities accounts: add and edit purchases, sales, transfers
+  and splits, with the amount paid or received computed from quantity,
+  price, fees and taxes unless entered; entries from the bank keep what
+  the bank reported and can be left uncounted, the user's own can be
+  deleted; a split that isn't exact is refused. A position's detail
+  offers what may explain a quantity that differs from the bank's (a
+  purchase, a sale, a split with its ratio and day, or an estimate at the
+  bank's average price), points out an entry that may duplicate one from
+  the bank, and sets the security's type. "Add Security…" (a security
+  added without saving its first entry isn't kept), "Edit Security" in a
+  position's detail or next to an entry's security (name, ISIN, WKN and
+  type; its currency and whether it is held as a nominal amount only while
+  nothing uses it; the ISIN and WKN a bank-reported security has, or
+  without either its name, stay; "Remove Security" once nothing uses it),
+  "Update Prices…" for securities accounts whose prices don't come from
+  the bank, and "Get Older Movements From Bank…" for linked ones.
+- Payments of securities accounts: the transaction that paid for a
+  purchase, or received a sale's proceeds, is linked to it, so it counts
+  as money moved to or from the securities account (saved, or taken back)
+  rather than spending or income, and the transaction list shows it as
+  "To “…”" with the transfer icon. Kontofux links a payment by itself
+  when it is sure: on the securities account's reference account (or its
+  bank connection) within five days, for the exact amount, and naming the
+  depot number, ISIN or WKN, or the only one that fits and shows it is a
+  trade (the securities account's bank pays or is paid, or its text speaks
+  of a securities trade). Payments it isn't sure about, such as one that
+  fits only by amount and day, are suggested under "Transfers Between
+  Your Accounts…".
+  "Record as Securities Purchase…" (or "Sale…") in a transaction's menu
+  adds an entry for it, the main way for a securities account kept by
+  hand, and an entry's "Payment" can be chosen or its link removed. The
+  user's links and "Not a Transfer" always win. Dividends stay income; one
+  that names a security is also counted in its position's dividends.
+- Online banking for securities accounts (FinTS): a depot the bank lists
+  is set up as a securities account in the group "Investments", with the
+  connection's only checking account as its reference account (unless
+  the user cleared it);
+  synchronizing fetches its holdings with their prices and values, and its
+  purchases, sales and transfers (the last 90 days at first, older ones on
+  request, never more than 90 days back by itself), merged with the
+  entries made by hand without duplicates. Movements that can't be used
+  are counted and reported, and don't hold the next synchronization back.
+  A depot whose bank asks for a TAN every time is left out of
+  "Synchronize" and synchronized on its own; the synchronization summary
+  says so. An account linked before that has no transactions and for
+  which the bank reports holdings or movements becomes a securities
+  account; the summary says so too.
+- Every account can have a reference account, where its money moves to and
+  from by default (for a securities account its clearing account, where
+  its payments are looked for).
+- Account settings: an account without transactions can become a
+  securities account by hand, and a securities account another type while
+  it has no entries (its recorded holdings and prices are deleted with
+  the change, after asking); a securities account added by hand goes to the group
+  "Investments"; a valued securities account's balance can't be typed; a
+  reference account can be chosen for securities and savings accounts;
+  deleting a securities account names its entries and recorded holdings.
+
+### Changed
+
+- The database format is now version 2. A database of Kontofux 0.0.1 is
+  converted when it is opened, without losing anything; before it is first
+  saved in the new format, the original file is kept next to it as
+  `database.kfxdb.v1.bak` (until the password or the remembered PINs
+  change). No such copy is kept if that first save already changes them,
+  or strengthens the password's key derivation, which Kontofux does when
+  opening a database whose settings are weaker than today's: the copy
+  would keep the old secrets. Kontofux 0.0.1 can't open a database once a
+  newer version has saved it.
+
 ### Fixed
 
 - The online banking progress dialog no longer opens on top of a question

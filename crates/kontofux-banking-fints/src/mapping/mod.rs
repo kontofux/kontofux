@@ -7,7 +7,8 @@
 
 //! The library's data as the app's (docs/architecture.md, "File import"): amounts
 //! and dates here, statements in [`transactions`], a statement file's
-//! accounts in [`accounts`]. Used for everything the bank reports and every
+//! accounts in [`accounts`], a depot's holdings and movements in
+//! [`securities`]. Used for everything the bank reports and every
 //! file read, so that the same booking always maps the same way (its
 //! fingerprint included).
 //!
@@ -16,6 +17,7 @@
 //! 64 bits, a currency code that is none.
 
 pub mod accounts;
+pub mod securities;
 pub mod transactions;
 
 use kontofux_fints_banking::{Amount, Date as BankDate};
