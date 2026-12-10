@@ -142,6 +142,26 @@ impl std::fmt::Display for GroupNameError {
 
 impl std::error::Error for GroupNameError {}
 
+/// Why a reference account was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReferenceAccountError {
+    UnknownAccount,
+    /// A reference account must be another account that isn't a
+    /// securities account.
+    InvalidReference,
+}
+
+impl std::fmt::Display for ReferenceAccountError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ReferenceAccountError::UnknownAccount => "no such account",
+            ReferenceAccountError::InvalidReference => "not a valid reference account",
+        })
+    }
+}
+
+impl std::error::Error for ReferenceAccountError {}
+
 /// Whether an amount is added to or removed from an account's balance.
 #[derive(Clone, Copy)]
 enum BalanceEffect {
@@ -164,10 +184,13 @@ impl Database {
         demo_data::seed_budgets(&mut database);
         // Valid by construction: a valid IBAN no account in Kontofux has.
         let _ = database.add_other_account(
-            "Broker Depot",
-            demo_data::DEPOT_IBAN,
+            "Building Savings",
+            demo_data::BUILDING_SAVINGS_IBAN,
             crate::reports::OtherAccountKind::Savings,
         );
+        // Valid by construction (the demo tests check it).
+        let seeded = demo_data::seed_depot(&mut database, today);
+        debug_assert!(seeded.is_ok(), "{seeded:?}");
         // The demo entities come with fixed ids: count them as handed out,
         // or deleting the newest one would make its id available again.
         database.next_ids.account = next_free_id(0, database.accounts().map(|a| a.id));
@@ -250,6 +273,7 @@ impl Database {
             bank_code: None,
             comment: None,
             balance_date: None,
+            reference_account_id: None,
         };
 
         self.put_into_group(group_name, account);
@@ -277,6 +301,36 @@ impl Database {
     /// editing (e.g. from an "Edit Account" dialog).
     pub fn account_mut(&mut self, id: u64) -> Option<&mut Account> {
         self.account_groups.iter_mut().flat_map(|group| &mut group.accounts).find(|a| a.id == id)
+    }
+
+    /// The reference account of the account `account_id`: where its money
+    /// moves to and from by default (a depot's clearing account, a savings
+    /// account's account to transfer to). `None` if it has none, or the
+    /// stored one is no longer valid (see [`Self::set_reference_account`]).
+    pub fn reference_account(&self, account_id: u64) -> Option<&Account> {
+        let reference = self.account(account_id)?.reference_account_id?;
+        self.account(reference).filter(|account| is_valid_reference(account_id, account))
+    }
+
+    /// Sets (or with `None` clears) the reference account of the account
+    /// `account_id`, of any type: any other account that isn't a
+    /// securities account, of any bank connection or none. Changes nothing
+    /// on error.
+    pub fn set_reference_account(
+        &mut self,
+        account_id: u64,
+        reference: Option<u64>,
+    ) -> Result<(), ReferenceAccountError> {
+        self.account(account_id).ok_or(ReferenceAccountError::UnknownAccount)?;
+        if let Some(reference) = reference {
+            if !self.account(reference).is_some_and(|account| is_valid_reference(account_id, account)) {
+                return Err(ReferenceAccountError::InvalidReference);
+            }
+        }
+        if let Some(account) = self.account_mut(account_id) {
+            account.reference_account_id = reference;
+        }
+        Ok(())
     }
 
     /// Renames the group with the given id to `new_name` (trimmed). Group
@@ -340,7 +394,7 @@ impl Database {
     ///
     /// Its bank account link, if any, goes with it, and so do rules that
     /// only apply to it, and a depot's securities data (see
-    /// `crate::depot`). Depots paid from it lose it as clearing account.
+    /// `crate::depot`). Accounts that had it as reference account lose it.
     ///
     /// Returns whether an account with that id was found and removed.
     pub fn remove_account(&mut self, id: u64) -> bool {
@@ -378,6 +432,11 @@ impl Database {
         self.remove_payment_orders_of(id);
         self.dismissed_bookings.retain(|dismissed| dismissed.account_id != id);
         self.remove_depot_data_of(id, &removed);
+        for account in self.account_groups.iter_mut().flat_map(|group| &mut group.accounts) {
+            if account.reference_account_id == Some(id) {
+                account.reference_account_id = None;
+            }
+        }
         // A rule only for this account can never apply again.
         self.category_rules.retain(|rule| !rule.conditions.contains(&RuleCondition::Account(id)));
         self.prune_scope_periods();
@@ -870,6 +929,12 @@ fn period_start(key: i64, period: BalancePeriod) -> Date {
     }
 }
 
+/// Whether `candidate` may be the reference account of the account
+/// `account_id`: another account that isn't a securities account.
+fn is_valid_reference(account_id: u64, candidate: &Account) -> bool {
+    candidate.id != account_id && candidate.account_type != AccountType::Depot
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -961,8 +1026,11 @@ mod tests {
     #[test]
     fn total_balances_sums_every_account_across_every_group_within_its_own_currency() {
         let database = Database::seeded(DEMO_DAY);
-        // All seeded accounts are EUR: 2345.67 + 1230.00 + 8000.00 + 1200.00 - 432.10.
-        assert_eq!(database.total_balances(None), Ok(vec![eur(1_234_357)]));
+        // All seeded accounts are EUR: 2345.67 + 1230.00 + 8000.00 + 1200.00 - 432.10,
+        // and the depot's valuation.
+        let depot = database.accounts().find(|account| account.account_type == AccountType::Depot).unwrap();
+        let valuation = database.depot_valuation(depot.id).unwrap().total.unwrap();
+        assert_eq!(database.total_balances(None), Ok(vec![eur(1_234_357 + valuation.minor())]));
     }
 
     #[test]

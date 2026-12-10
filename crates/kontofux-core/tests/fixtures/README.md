@@ -5,7 +5,7 @@ All database fixtures use the password `kontofux-fixture-password`.
 | File | Used by | Contents |
 |------|---------|----------|
 | `db-v1-sample.kfxdb` | `schema::tests` (`the_version_1_fixture_migrates_to_the_sample_without_what_version_2_added` and others), `storage::tests::the_version_1_fixture_opens_and_its_first_save_keeps_it`, `robustness` | The format of Kontofux 0.0.1: its `sample_database()` (every persisted type and enum variant then) in envelope version 1, schema version 1. Released: never regenerate or edit it. It migrates to `schema::tests::sample_database_v1_migrated()`. |
-| `db-v2-sample.kfxdb` | `storage::tests::current_format_fixture_decodes_to_the_sample` | The format guard: `schema::tests::sample_database()` (every persisted type and enum variant, securities accounts included) in envelope version 1, schema version 2. |
+| `db-v2-sample.kfxdb` | `storage::tests::current_format_fixture_decodes_to_the_sample` | The format guard: `schema::tests::sample_database()` (every persisted type and enum variant, securities accounts included; the kinds of security it doesn't hold are covered by `schema::tests::security_kinds_keep_their_encoding`) in envelope version 1, schema version 2. Version 2 is unreleased: regenerated whenever its format changes before the release. |
 
 ## The format guard
 

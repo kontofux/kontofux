@@ -50,11 +50,19 @@ fn share_draft(isin: &str, name: &str) -> SecurityDraft {
         name: name.to_string(),
         currency: Some(Currency::EUR),
         quantity_kind: QuantityKind::Units,
+        kind: None,
     }
 }
 
 fn named_draft(name: &str) -> SecurityDraft {
-    SecurityDraft { isin: None, wkn: None, name: name.to_string(), currency: None, quantity_kind: QuantityKind::Units }
+    SecurityDraft {
+        isin: None,
+        wkn: None,
+        name: name.to_string(),
+        currency: None,
+        quantity_kind: QuantityKind::Units,
+        kind: None,
+    }
 }
 
 /// A checking account (1), a depot (2), a share and a bond.
@@ -70,6 +78,7 @@ fn database() -> (Database, u64, u64) {
             name: "Example Bond".into(),
             currency: Some(Currency::EUR),
             quantity_kind: QuantityKind::FaceAmount(Currency::EUR),
+            kind: Some(SecurityKind::Bond),
         })
         .unwrap();
     (database, share, bond)
@@ -489,6 +498,7 @@ fn bank_snapshots_are_checked() {
         price_date: None,
         value: None,
         bank_cost_price: None,
+        bank_purchase_date: None,
     };
     let duplicate = bank_snapshot(1, None, vec![position.clone(), position.clone()]);
     assert_eq!(database.add_depot_snapshot(duplicate), Err(DepotError::DuplicatePosition));
@@ -513,20 +523,35 @@ fn depot_data_is_only_used_while_the_account_is_a_depot() {
 }
 
 #[test]
-fn a_clearing_account_is_another_account_that_is_no_depot() {
+fn a_reference_account_is_another_account_that_is_no_depot() {
+    use crate::ReferenceAccountError;
     let (mut database, ..) = database();
     let other_depot = database.add_account("Bank", "Depot 2".into(), AccountType::Depot, eur(0));
-    for clearing in [DEPOT, other_depot, 99] {
-        assert_eq!(database.set_depot_clearing_account(DEPOT, Some(clearing)), Err(DepotError::InvalidClearingAccount));
+    let savings = database.add_account("Other Bank", "Savings".into(), AccountType::Savings, eur(0));
+    for reference in [DEPOT, other_depot, 99] {
+        assert_eq!(
+            database.set_reference_account(DEPOT, Some(reference)),
+            Err(ReferenceAccountError::InvalidReference)
+        );
     }
-    assert_eq!(database.set_depot_clearing_account(GIRO, Some(DEPOT)), Err(DepotError::NotADepot));
-    assert_eq!(database.depot_settings(DEPOT), None);
+    assert_eq!(database.set_reference_account(99, Some(GIRO)), Err(ReferenceAccountError::UnknownAccount));
+    assert_eq!(database.set_reference_account(GIRO, Some(DEPOT)), Err(ReferenceAccountError::InvalidReference));
+    assert!(database.reference_account(DEPOT).is_none());
 
-    assert_eq!(database.set_depot_clearing_account(DEPOT, Some(GIRO)), Ok(()));
-    assert_eq!(database.depot_settings(DEPOT).unwrap().clearing_account_id, Some(GIRO));
-    assert_eq!(database.set_depot_clearing_account(DEPOT, None), Ok(()));
-    assert_eq!(database.depot_settings(DEPOT).unwrap().clearing_account_id, None);
-    assert_eq!(database.depot_settings.len(), 1, "one per depot");
+    // A depot's clearing account, of any connection or none.
+    assert_eq!(database.set_reference_account(DEPOT, Some(savings)), Ok(()));
+    assert_eq!(database.reference_account(DEPOT).map(|account| account.id), Some(savings));
+    assert_eq!(database.set_reference_account(DEPOT, Some(GIRO)), Ok(()));
+    assert_eq!(database.reference_account(DEPOT).map(|account| account.id), Some(GIRO));
+    // A savings account's account to transfer to.
+    assert_eq!(database.set_reference_account(savings, Some(GIRO)), Ok(()));
+    assert_eq!(database.account(savings).unwrap().reference_account_id(), Some(GIRO));
+    assert_eq!(database.set_reference_account(DEPOT, None), Ok(()));
+    assert!(database.reference_account(DEPOT).is_none());
+
+    // One that became a depot no longer counts.
+    database.account_mut(GIRO).unwrap().account_type = AccountType::Depot;
+    assert!(database.reference_account(savings).is_none());
 }
 
 #[test]
@@ -539,7 +564,9 @@ fn deleting_a_depot_takes_its_data_and_the_securities_only_it_used() {
     database.add_security_entry(DEPOT, buy(shared, 1, "1", 100)).unwrap();
     database.add_security_entry(other_depot, buy(shared, 1, "1", 100)).unwrap();
     database.record_manual_snapshot(DEPOT, date(2), &[(share, per_unit("1"))]).unwrap();
-    database.set_depot_clearing_account(DEPOT, Some(GIRO)).unwrap();
+    database.set_reference_account(DEPOT, Some(GIRO)).unwrap();
+    let dividend = database.add_transaction(GIRO, Transaction { amount: eur(100), ..Transaction::default() }).unwrap();
+    database.set_dividend_link(DEPOT, dividend, Some(share)).unwrap();
 
     assert!(database.remove_account(DEPOT));
 
@@ -551,7 +578,7 @@ fn deleting_a_depot_takes_its_data_and_the_securities_only_it_used() {
 }
 
 #[test]
-fn deleting_the_clearing_account_or_a_payment_drops_the_links_to_it() {
+fn deleting_the_reference_account_or_a_payment_drops_the_links_to_it() {
     let (mut database, share, _) = database();
     let pay = |database: &mut Database| {
         database.add_transaction(GIRO, Transaction { amount: eur(-100), ..Transaction::default() }).unwrap()
@@ -560,8 +587,8 @@ fn deleting_the_clearing_account_or_a_payment_drops_the_links_to_it() {
     let second = pay(&mut database);
     let entry =
         database.add_security_entry(DEPOT, EntryDraft { payment: Some(first), ..buy(share, 1, "1", 100) }).unwrap();
-    database.set_depot_clearing_account(DEPOT, Some(GIRO)).unwrap();
-    database.depot_settings[0].dividends.push(DividendLink { transaction_id: second, security_id: share });
+    database.set_reference_account(DEPOT, Some(GIRO)).unwrap();
+    database.set_dividend_link(DEPOT, second, Some(share)).unwrap();
 
     database.remove_transaction(first).unwrap();
     assert_eq!(database.security_entry(entry).unwrap().payment, None);
@@ -572,7 +599,7 @@ fn deleting_the_clearing_account_or_a_payment_drops_the_links_to_it() {
     let third = pay(&mut database);
     database.update_security_entry(entry, EntryDraft { payment: Some(third), ..buy(share, 1, "1", 100) }).unwrap();
     assert!(database.remove_account(GIRO));
-    assert_eq!(database.depot_settings(DEPOT).unwrap().clearing_account_id, None);
+    assert_eq!(database.account(DEPOT).unwrap().reference_account_id(), None);
     assert_eq!(database.security_entry(entry).unwrap().payment, None);
 }
 
@@ -614,4 +641,114 @@ fn a_depot_without_snapshots_adds_nothing_to_the_history() {
     let history = database.balance_history(None, BalancePeriod::Month).unwrap();
     assert_eq!(history, [BalancePoint { period_start: date(1), balance: eur(1_000) }]);
     assert_eq!(database.total_balances(None).unwrap(), [eur(51_000)], "its balance still counts");
+}
+
+#[test]
+fn a_dividend_payment_is_attributed_to_at_most_one_security() {
+    let (mut database, share, bond) = database();
+    let payment = database.add_transaction(GIRO, Transaction { amount: eur(500), ..Transaction::default() }).unwrap();
+
+    assert_eq!(database.set_dividend_link(GIRO, payment, Some(share)), Err(DepotError::NotADepot));
+    assert_eq!(database.set_dividend_link(DEPOT, 99, Some(share)), Err(DepotError::UnknownTransaction));
+    assert_eq!(database.set_dividend_link(DEPOT, payment, Some(99)), Err(DepotError::UnknownSecurity));
+    assert_eq!(database.set_dividend_link(DEPOT, payment, Some(share)), Ok(()));
+    assert_eq!(database.set_dividend_link(DEPOT, payment, Some(share)), Ok(()), "again: nothing changes");
+    assert_eq!(database.set_dividend_link(DEPOT, payment, Some(bond)), Err(DepotError::DividendTaken));
+    assert_eq!(
+        database.depot_settings(DEPOT).unwrap().dividends,
+        [DividendLink { transaction_id: payment, security_id: share }]
+    );
+    assert_eq!(database.set_dividend_link(DEPOT, payment, None), Ok(()));
+    assert!(database.depot_settings(DEPOT).unwrap().dividends.is_empty());
+    assert_eq!(database.set_dividend_link(DEPOT, payment, Some(bond)), Ok(()));
+}
+
+#[test]
+fn a_security_s_kind_is_guessed_until_the_user_chooses_one() {
+    let (mut database, share, bond) = database();
+    let kind = |database: &Database, id| {
+        let security = database.security(id).unwrap();
+        (security.kind, security.kind_source)
+    };
+    assert_eq!(kind(&database, share), (SecurityKind::Unknown, KindSource::Guessed));
+    assert_eq!(kind(&database, bond), (SecurityKind::Bond, KindSource::User));
+
+    let etf = database.add_security(share_draft("IE00B4L5Y983", "Core World UCITS ETF")).unwrap();
+    assert_eq!(kind(&database, etf), (SecurityKind::Etf, KindSource::Guessed));
+    // A guess follows the name.
+    database.update_security(etf, share_draft("IE00B4L5Y983", "Physical Gold ETC")).unwrap();
+    assert_eq!(kind(&database, etf), (SecurityKind::Etc, KindSource::Guessed));
+
+    database.set_security_kind(etf, Some(SecurityKind::Fund)).unwrap();
+    assert_eq!(kind(&database, etf), (SecurityKind::Fund, KindSource::User));
+    // A choice of the user's stays, whatever the name.
+    database.update_security(etf, share_draft("IE00B4L5Y983", "Core World UCITS ETF")).unwrap();
+    assert_eq!(kind(&database, etf), (SecurityKind::Fund, KindSource::User));
+    database
+        .update_security(etf, SecurityDraft { kind: Some(SecurityKind::Stock), ..share_draft("IE00B4L5Y983", "X") })
+        .unwrap();
+    assert_eq!(kind(&database, etf), (SecurityKind::Stock, KindSource::User));
+
+    // Back to the guess.
+    database.update_security(etf, share_draft("IE00B4L5Y983", "Core World UCITS ETF")).unwrap();
+    database.set_security_kind(etf, None).unwrap();
+    assert_eq!(kind(&database, etf), (SecurityKind::Etf, KindSource::Guessed));
+    assert_eq!(database.set_security_kind(99, None), Err(DepotError::UnknownSecurity));
+}
+
+#[test]
+fn a_manual_depot_s_position_is_what_the_entries_hold_at_the_newest_price() {
+    use calc::{CostBasis, CostSource};
+    let (mut database, share, _) = database();
+    database.add_security_entry(DEPOT, buy(share, 1, "10", 100_500)).unwrap();
+    database.record_manual_snapshot(DEPOT, date(10), &[(share, per_unit("110"))]).unwrap();
+    database.add_security_entry(DEPOT, buy(share, 12, "5", 60_500)).unwrap();
+
+    let figures = database.depot_position(DEPOT, share).unwrap().unwrap();
+    assert_eq!(figures.quantity_match, None);
+    assert_eq!(
+        figures.cost_basis,
+        CostBasis { source: CostSource::Entries, cost: Some(eur(161_000)), bank_unused: None }
+    );
+    assert_eq!(figures.value, Some(eur(165_000)), "15 × 110,00");
+    assert_eq!(figures.unrealised.unwrap().amount, eur(4_000));
+    assert_eq!(database.depot_position(GIRO, share), None);
+    assert_eq!(database.depot_position_ids(DEPOT), [share]);
+}
+
+#[test]
+fn a_bank_depot_s_position_compares_the_entries_with_the_statement() {
+    use calc::{CostSource, QuantityMatch};
+    let (mut database, share, _) = database();
+    database.add_security_entry(DEPOT, buy(share, 1, "15", 72_300)).unwrap();
+    let listed = SnapshotPosition {
+        security_id: share,
+        quantity: units("25"),
+        price: Some(per_unit("50")),
+        price_date: None,
+        value: Some(eur(125_000)),
+        bank_cost_price: Some(per_unit("48.20")),
+        bank_purchase_date: None,
+    };
+    database.add_depot_snapshot(bank_snapshot(20, Some(eur(125_000)), vec![listed])).unwrap();
+
+    let figures = database.depot_position(DEPOT, share).unwrap().unwrap();
+    assert!(matches!(figures.quantity_match, Some(QuantityMatch::Fewer { .. })), "{figures:?}");
+    assert_eq!((figures.cost_basis.source, figures.cost_basis.cost), (CostSource::Bank, Some(eur(120_500))));
+    assert_eq!(figures.unrealised.unwrap().amount, eur(4_500));
+
+    let missing = EntryDraft {
+        kind: EntryKind::TransferIn { quantity: units("10"), cost: Some(eur(48_200)) },
+        ..buy(share, 2, "1", 0)
+    };
+    database.add_security_entry(DEPOT, missing).unwrap();
+    let figures = database.depot_position(DEPOT, share).unwrap().unwrap();
+    assert_eq!(figures.quantity_match, Some(QuantityMatch::Equal));
+    assert_eq!((figures.cost_basis.source, figures.cost_basis.cost), (CostSource::Entries, Some(eur(120_500))));
+
+    // The bank no longer lists it.
+    database.add_depot_snapshot(bank_snapshot(21, Some(eur(0)), vec![])).unwrap();
+    let figures = database.depot_position(DEPOT, share).unwrap().unwrap();
+    assert_eq!(figures.quantity_match, Some(QuantityMatch::NotListed { entries: dec("25") }));
+    assert_eq!((figures.cost_basis.source, figures.value, figures.unrealised), (CostSource::Unknown, None, None));
 }

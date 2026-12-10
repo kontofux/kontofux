@@ -84,8 +84,8 @@ fn decode_exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DatabaseError> {
 pub(crate) mod tests {
     use super::*;
     use crate::depot::{
-        DepotSettings, DepotSnapshot, DividendLink, EntryKind, EntrySource, EntryState, Security, SecurityEntry,
-        SnapshotPosition, SnapshotSource, Trade,
+        DepotSettings, DepotSnapshot, DividendLink, EntryKind, EntrySource, EntryState, KindSource, Security,
+        SecurityEntry, SecurityKind, SnapshotPosition, SnapshotSource, Trade,
     };
     use crate::fingerprint::FingerprintKey;
     use crate::reports::{
@@ -121,6 +121,7 @@ pub(crate) mod tests {
             bank_code: Some("10000000".to_string()),
             comment: Some("Comment".to_string()),
             balance_date: Some(date(31)),
+            reference_account_id: (id == 7).then_some(1),
         };
         let some = |s: &str| Some(s.to_string());
         let decimal = |text: &str| text.parse::<Decimal>().unwrap();
@@ -652,7 +653,7 @@ pub(crate) mod tests {
                 rule: 3,
                 budget: 3,
                 other_account: 3,
-                security: 3,
+                security: 4,
                 security_entry: 6,
             },
             securities: vec![
@@ -663,6 +664,9 @@ pub(crate) mod tests {
                     name: "Example Share".to_string(),
                     currency: Some(Currency::EUR),
                     quantity_kind: QuantityKind::Units,
+                    kind: SecurityKind::Stock,
+                    kind_source: KindSource::User,
+                    bank_type_code: Some("1".to_string()),
                 },
                 Security {
                     id: 2,
@@ -671,11 +675,24 @@ pub(crate) mod tests {
                     name: "Example Bond".to_string(),
                     currency: None,
                     quantity_kind: QuantityKind::FaceAmount(Currency::EUR),
+                    kind: SecurityKind::Bond,
+                    kind_source: KindSource::Guessed,
+                    bank_type_code: None,
+                },
+                Security {
+                    id: 3,
+                    isin: None,
+                    wkn: None,
+                    name: "Example ETF".to_string(),
+                    currency: None,
+                    quantity_kind: QuantityKind::Units,
+                    kind: SecurityKind::Etf,
+                    kind_source: KindSource::Bank,
+                    bank_type_code: None,
                 },
             ],
             depot_settings: vec![DepotSettings {
                 account_id: 7,
-                clearing_account_id: Some(1),
                 dividends: vec![DividendLink { transaction_id: 4, security_id: 1 }],
             }],
             depot_snapshots: vec![
@@ -694,6 +711,7 @@ pub(crate) mod tests {
                             price_date: Some(date(29)),
                             value: Some(eur(18_518)),
                             bank_cost_price: Some(per_unit("100")),
+                            bank_purchase_date: Some(date(2)),
                         },
                         SnapshotPosition {
                             security_id: 2,
@@ -702,6 +720,7 @@ pub(crate) mod tests {
                             price_date: None,
                             value: Some(eur(987_650)),
                             bank_cost_price: None,
+                            bank_purchase_date: None,
                         },
                     ],
                 },
@@ -719,6 +738,7 @@ pub(crate) mod tests {
                         price_date: None,
                         value: None,
                         bank_cost_price: None,
+                        bank_purchase_date: None,
                     }],
                 },
             ],
@@ -766,6 +786,9 @@ pub(crate) mod tests {
         let mut database = sample_database();
         for group in &mut database.account_groups {
             group.accounts.retain(|account| account.account_type != AccountType::Depot);
+            for account in &mut group.accounts {
+                account.reference_account_id = None;
+            }
         }
         for link in &mut database.account_links {
             link.depot_synced_through = None;
@@ -853,6 +876,25 @@ pub(crate) mod tests {
         );
         let cadences: Vec<Vec<u8>> = Cadence::ALL.iter().map(encoded).collect();
         assert_eq!(cadences, [[0], [1], [2], [3], [4], [5], [6]]);
+    }
+
+    /// The sample holds only some kinds of security: the others' encoding,
+    /// which only grows by appending.
+    #[test]
+    fn security_kinds_keep_their_encoding() {
+        let kinds = [
+            SecurityKind::Unknown,
+            SecurityKind::Stock,
+            SecurityKind::Etf,
+            SecurityKind::Fund,
+            SecurityKind::Bond,
+            SecurityKind::Certificate,
+            SecurityKind::Warrant,
+            SecurityKind::Etc,
+            SecurityKind::Other,
+        ];
+        let encoded: Vec<Vec<u8>> = kinds.iter().map(|kind| postcard::to_allocvec(kind).unwrap()).collect();
+        assert_eq!(encoded, [[0], [1], [2], [3], [4], [5], [6], [7], [8]]);
     }
 
     #[test]

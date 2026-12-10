@@ -84,12 +84,24 @@ pub struct Account {
     /// Date `balance` is known to be accurate as of. `None` until an
     /// import or bank sync establishes one.
     pub balance_date: Option<Date>,
+    /// The account money moves to and from by default: a depot's clearing
+    /// account ("Verrechnungskonto"), a savings account's reference
+    /// account. Changed only through [`crate::Database::set_reference_account`];
+    /// read through [`crate::Database::reference_account`], which ignores
+    /// one a file may hold that is no longer valid.
+    pub(crate) reference_account_id: Option<u64>,
 }
 
 impl Account {
     /// The account's currency, i.e. that of its balance.
     pub fn currency(&self) -> Currency {
         self.balance.currency()
+    }
+
+    /// The id of its reference account as stored (see
+    /// [`crate::Database::reference_account`] for the validated one).
+    pub fn reference_account_id(&self) -> Option<u64> {
+        self.reference_account_id
     }
 }
 

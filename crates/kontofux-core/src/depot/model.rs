@@ -53,16 +53,60 @@ pub struct Security {
     /// Whether it is held in units or as a nominal amount; every quantity
     /// of it has this kind.
     pub quantity_kind: QuantityKind,
+    /// What kind of security it is, for grouping it in reports.
+    pub kind: SecurityKind,
+    /// Who decided `kind`: a choice of the user's is never replaced.
+    pub kind_source: KindSource,
+    /// The bank's own code for the type of security, if it gave one (in a
+    /// statement of holdings, the "Wertpapierart" of the WM data service),
+    /// kept as reported; it isn't mapped to `kind`.
+    pub bank_type_code: Option<String>,
+}
+
+/// What kind of security a [`Security`] is.
+///
+/// Part of the on-disk format: new kinds are only ever appended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SecurityKind {
+    /// Not known (yet).
+    #[default]
+    Unknown,
+    /// A share of a company.
+    Stock,
+    /// An exchange-traded fund.
+    Etf,
+    /// An actively managed (mutual) fund.
+    Fund,
+    /// A bond or other debt security.
+    Bond,
+    /// A certificate (structured product).
+    Certificate,
+    /// A warrant, option or other leverage product.
+    Warrant,
+    /// An exchange-traded commodity or note (ETC, ETN).
+    Etc,
+    /// Anything else.
+    Other,
+}
+
+/// Who decided a [`Security`]'s kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KindSource {
+    /// Guessed from its name (see `depot::guess_kind`); guessed again when
+    /// the name changes.
+    Guessed,
+    /// Reported by the bank.
+    Bank,
+    /// Chosen by the user; never replaced by a guess or a sync.
+    User,
 }
 
 /// The settings of one depot account; at most one per account (none means
-/// the defaults: no clearing account, no dividends attributed).
+/// the defaults: no dividends attributed). Its clearing account is the
+/// account's reference account (`crate::Account::reference_account_id`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DepotSettings {
     pub account_id: u64,
-    /// The cash account the depot's purchases are paid from and its sales
-    /// and dividends paid to ("Verrechnungskonto").
-    pub clearing_account_id: Option<u64>,
     /// Dividend payments (cash transactions) attributed to a security, for
     /// display; they stay income on their cash account.
     pub dividends: Vec<DividendLink>,
@@ -116,6 +160,9 @@ pub struct SnapshotPosition {
     pub value: Option<Money>,
     /// The bank's average purchase price, if it reported one.
     pub bank_cost_price: Option<SecurityPrice>,
+    /// The day the bank says the position was bought, if it reported one
+    /// (for an estimated entry of what the entries don't explain).
+    pub bank_purchase_date: Option<Date>,
 }
 
 /// A movement of a security in a depot: a purchase, sale, transfer or

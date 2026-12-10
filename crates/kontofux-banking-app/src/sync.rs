@@ -243,6 +243,8 @@ pub fn batches(
                         entries: entries.into_iter().map(to_transaction).collect(),
                         complete: !data.incomplete,
                     }),
+                    holdings: None,
+                    security_movements: None,
                 }
             });
             AccountSyncOutcome { account_id: planned.account_id, result, notes }

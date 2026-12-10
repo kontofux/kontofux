@@ -73,6 +73,8 @@ fn batch(account_id: u64, entries: Vec<Transaction>) -> SyncBatch {
         booked_balance: Some(SyncBalance { amount: eur(50_000), date: Some(day(20)) }),
         available_balance: Some(SyncBalance { amount: eur(45_000), date: Some(day(20)) }),
         transactions: Some(SyncedTransactions { from: day(10), to: day(20), entries, complete: true }),
+        holdings: None,
+        security_movements: None,
     }
 }
 

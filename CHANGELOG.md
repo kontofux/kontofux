@@ -12,7 +12,14 @@ A release's section is also its release notes on GitHub.
 - Securities accounts: a new account type, "Securities Account", for a
   depot. Its value comes from the holdings recorded for it, not from
   transactions, so price changes never count as income or spending; money
-  paid into it counts as saved.
+  paid into it counts as saved. Its purchases, sales, transfers and splits
+  give the cost of what is held (first in, first out, fees included) and
+  the gains before taxes, realised per year and unrealised; where the
+  bank reports holdings and movements, they are merged with the entries
+  made by hand without duplicates. Every security has a kind (share, ETF,
+  fund, bond and others) for reports.
+- Every account can have a reference account, where its money moves to and
+  from by default (for a securities account its clearing account).
 
 ### Changed
 

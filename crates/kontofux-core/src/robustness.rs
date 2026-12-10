@@ -94,6 +94,8 @@ fn apply_as_sync(db: &mut Database, account_id: u64, entries: Vec<Transaction>) 
         booked_balance: None,
         available_balance: None,
         transactions: Some(SyncedTransactions { from, to, entries, complete: true }),
+        holdings: None,
+        security_movements: None,
     })
     .unwrap()
 }

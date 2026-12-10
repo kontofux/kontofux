@@ -33,6 +33,7 @@
 // `migrate` turns a version 1 database into the current one, field by
 // field; what version 2 added starts empty or as the bank's default:
 // - `AccountType` gained `Depot` (no existing type changes meaning);
+// - `Account` gained `reference_account_id` (`None`);
 // - `AccountServices` gained `holdings`, `depot_movements` (both
 //   `BankDecides` until the bank's next report) and
 //   `holdings_tan_required` (`false`);
@@ -327,10 +328,26 @@ pub(super) struct Account {
     balance_date: Option<Date>,
 }
 
-migrate_struct!(Account => current::Account {
-    id, name, account_type, balance, available_balance, owner, iban, bic, account_number, bank_code, comment,
-    balance_date,
-});
+impl Migrate for Account {
+    type Current = current::Account;
+    fn migrate(self) -> Result<current::Account, Invalid> {
+        Ok(current::Account {
+            id: self.id,
+            name: self.name,
+            account_type: self.account_type.migrate()?,
+            balance: self.balance.migrate()?,
+            available_balance: self.available_balance.migrate()?,
+            owner: self.owner,
+            iban: self.iban,
+            bic: self.bic,
+            account_number: self.account_number,
+            bank_code: self.bank_code,
+            comment: self.comment,
+            balance_date: self.balance_date.migrate()?,
+            reference_account_id: None,
+        })
+    }
+}
 
 #[derive(Deserialize)]
 pub(super) enum AccountType {

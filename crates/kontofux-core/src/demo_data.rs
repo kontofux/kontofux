@@ -24,9 +24,13 @@
 // layer the UI reads directly. The default categories are in
 // `reports::builtin`.
 
+use crate::depot::{EntryDraft, EntryKind, SecurityDraft, SecurityKind, Trade};
 use crate::reports::BuiltinCategory;
 use crate::BookingStatus;
-use crate::{Account, AccountGroup, AccountType, Category, Currency, Database, Date, Money, Transaction};
+use crate::{
+    Account, AccountGroup, AccountType, Category, Currency, Database, Date, Decimal, Isin, Money, PriceUnit, Quantity,
+    QuantityKind, SecurityPrice, Transaction,
+};
 
 /// The fake-but-plausible bank behind every seeded account, so IBAN/BIC
 /// fields have something to show without pointing at a real institution.
@@ -97,6 +101,28 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 bank_code: None,
                 comment: None,
                 balance_date: None,
+                reference_account_id: None,
+            }],
+        },
+        AccountGroup {
+            id: 4,
+            name: "Investments".to_string(),
+            accounts: vec![Account {
+                id: DEPOT,
+                name: "Broker Depot".to_string(),
+                account_type: AccountType::Depot,
+                // Its valuation, once the demo depot has its snapshots.
+                balance: eur(0),
+                available_balance: None,
+                owner: Some(HOLDER.to_string()),
+                iban: None,
+                bic: None,
+                account_number: Some("0004711815".to_string()),
+                bank_code: None,
+                comment: None,
+                balance_date: None,
+                // Paid from and to the main account.
+                reference_account_id: Some(MAIN_ACCOUNT),
             }],
         },
     ]
@@ -127,6 +153,7 @@ fn account(
         bank_code: None,
         comment: None,
         balance_date: None,
+        reference_account_id: None,
     }
 }
 
@@ -137,11 +164,16 @@ const MAIN_ACCOUNT: u64 = 1;
 const JOINT_ACCOUNT: u64 = 2;
 const EMERGENCY_FUND: u64 = 3;
 const VISA: u64 = 5;
+/// A securities account the user keeps by hand (no bank connection).
+const DEPOT: u64 = 6;
 /// The holder of the main account.
 const HOLDER: &str = "Alex Example";
-/// A depot outside Kontofux (an "other account" of the user's), with a
-/// valid IBAN at a made-up bank code.
-pub(crate) const DEPOT_IBAN: &str = "DE37123456780000004200";
+/// A building savings contract outside Kontofux (an "other account" of
+/// the user's), with a valid IBAN at a made-up bank code.
+pub(crate) const BUILDING_SAVINGS_IBAN: &str = "DE37123456780000004200";
+/// The broker the depot is at; not an account of the user's.
+const BROKER: &str = "Demo Broker";
+const BROKER_IBAN: &str = "DE02123456780000004299";
 /// The holder's account at another bank, unknown to Kontofux: payments
 /// from it are suggested as transfers.
 const ELSEWHERE_IBAN: &str = "DE10123456780000004201";
@@ -254,15 +286,47 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
         });
 
         // Household money to the joint account (neither side names the
-        // other: pair matching finds it), a savings plan to the depot
-        // outside Kontofux, and now and then money back from the
-        // holder's account elsewhere (a suggested transfer).
+        // other: pair matching finds it), a building savings contract
+        // outside Kontofux, the depot's savings plan, and now and then
+        // money back from the holder's account elsewhere (a suggested
+        // transfer).
         demo.push(tx(MAIN_ACCOUNT, "Joint Account", "Haushaltsgeld", eur(-30_000), day(1)));
         demo.push(tx(JOINT_ACCOUNT, HOLDER, "Haushaltsgeld", eur(30_000), day(2)));
         demo.push(Transaction {
-            counterparty_iban: Some(DEPOT_IBAN.to_string()),
-            ..tx(MAIN_ACCOUNT, "Broker Depot", "Sparplan ETF", eur(-15_000), day(4))
+            counterparty_iban: Some(BUILDING_SAVINGS_IBAN.to_string()),
+            ..tx(MAIN_ACCOUNT, "Demo Bausparkasse", "Sparrate Bausparvertrag", eur(-5_000), day(15))
         });
+        demo.push(Transaction {
+            counterparty_iban: Some(BROKER_IBAN.to_string()),
+            ..tx(MAIN_ACCOUNT, BROKER, SAVINGS_PLAN_PURPOSE, eur(-SAVINGS_PLAN), day(SAVINGS_PLAN_DAY))
+        });
+        // The depot's share: bought, partly sold, and its dividends.
+        let offset = index - first_month;
+        if offset == STOCK_BUY_MONTH {
+            demo.push(Transaction {
+                counterparty_iban: Some(BROKER_IBAN.to_string()),
+                ..tx(MAIN_ACCOUNT, BROKER, STOCK_BUY_PURPOSE, eur(-STOCK_BUY_SETTLEMENT), day(STOCK_BUY_DAY))
+            });
+        }
+        if offset == STOCK_SALE_MONTH {
+            demo.push(Transaction {
+                counterparty_iban: Some(BROKER_IBAN.to_string()),
+                ..tx(MAIN_ACCOUNT, BROKER, STOCK_SALE_PURPOSE, eur(STOCK_SALE_SETTLEMENT), day(STOCK_SALE_DAY))
+            });
+        }
+        if month == DIVIDEND_MONTH && offset >= STOCK_BUY_MONTH {
+            let held = if offset > STOCK_SALE_MONTH { STOCK_BUY_UNITS - STOCK_SALE_UNITS } else { STOCK_BUY_UNITS };
+            demo.push(Transaction {
+                counterparty_iban: Some(BROKER_IBAN.to_string()),
+                ..tx(
+                    MAIN_ACCOUNT,
+                    BROKER,
+                    &format!("{DIVIDEND_PURPOSE} {STOCK_ISIN} {held} Stk"),
+                    eur(held * DIVIDEND_NET_PER_UNIT),
+                    day(DIVIDEND_DAY),
+                )
+            });
+        }
         if month % 4 == 0 {
             demo.push(Transaction {
                 counterparty_iban: Some(ELSEWHERE_IBAN.to_string()),
@@ -367,6 +431,177 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
         tx.checkmark = tx.status.is_booked() && tx.booking_date.days_until(today) > 30;
     }
     transactions
+}
+
+/// The monthly savings plan of the depot's ETF, on the 4th.
+const SAVINGS_PLAN: i64 = 15_000;
+const SAVINGS_PLAN_DAY: u32 = 4;
+const SAVINGS_PLAN_PURPOSE: &str = "Sparplan ETF";
+
+/// The demo securities: made-up names and ISINs (in the user-assigned
+/// country code "QZ", so no real security has them) with valid check
+/// digits.
+const ETF_ISIN: &str = "QZ000DEMO015";
+const STOCK_ISIN: &str = "QZ000DEMO023";
+const UTILITY_ISIN: &str = "QZ000DEMO031";
+
+/// The share: 20 bought at 45,00 in the second demo month (fee 4,90), 8
+/// sold at 58,40 in the ninth (fee 4,90, taxes withheld 26,46: a realised
+/// gain of 100,34), and a dividend every May.
+const STOCK_BUY_MONTH: i64 = 1;
+const STOCK_BUY_DAY: u32 = 10;
+const STOCK_BUY_UNITS: i64 = 20;
+const STOCK_BUY_PRICE: i64 = 4_500;
+const STOCK_FEE: i64 = 490;
+const STOCK_BUY_SETTLEMENT: i64 = STOCK_BUY_UNITS * STOCK_BUY_PRICE + STOCK_FEE;
+const STOCK_BUY_PURPOSE: &str = "Wertpapierkauf Example Industries AG";
+const STOCK_SALE_MONTH: i64 = 8;
+const STOCK_SALE_DAY: u32 = 15;
+const STOCK_SALE_UNITS: i64 = 8;
+const STOCK_SALE_PRICE: i64 = 5_840;
+const STOCK_SALE_TAXES: i64 = 2_646;
+const STOCK_SALE_SETTLEMENT: i64 = STOCK_SALE_UNITS * STOCK_SALE_PRICE - STOCK_FEE - STOCK_SALE_TAXES;
+const STOCK_SALE_PURPOSE: &str = "Wertpapierverkauf Example Industries AG";
+const DIVIDEND_MONTH: u32 = 5;
+const DIVIDEND_DAY: u32 = 12;
+/// After taxes.
+const DIVIDEND_NET_PER_UNIT: i64 = 88;
+const DIVIDEND_PURPOSE: &str = "Dividende Example Industries AG";
+
+/// The units of the utility share transferred in from an earlier depot,
+/// at what cost nobody remembers.
+const UTILITY_UNITS: i64 = 15;
+
+/// The demo depot: an ETF bought monthly by the savings plan, the share
+/// bought, sold in part and paying dividends, and the utility share
+/// transferred in without a cost; payments and dividends are linked to
+/// their transactions on the main account, and every Friday (and today)
+/// has prices, so the depot has a value history. Prices are made up and
+/// deterministic.
+pub(crate) fn seed_depot(database: &mut Database, today: Date) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(start) = database.transactions.iter().map(|tx| tx.booking_date).min() else { return Ok(()) };
+    let security = |isin: &str, name: &str, kind| SecurityDraft {
+        isin: Some(Isin::new(isin).expect("a valid ISIN")),
+        wkn: None,
+        name: name.to_string(),
+        currency: Some(Currency::EUR),
+        quantity_kind: QuantityKind::Units,
+        kind,
+    };
+    // The ETF's kind is guessed from its name.
+    let etf = database.add_security(security(ETF_ISIN, "Demo World Equity UCITS ETF", None))?;
+    let stock = database.add_security(security(STOCK_ISIN, "Example Industries AG", Some(SecurityKind::Stock)))?;
+    let utility = database.add_security(security(UTILITY_ISIN, "Sample Utilities SE", Some(SecurityKind::Stock)))?;
+
+    database.add_security_entry(
+        DEPOT,
+        EntryDraft {
+            security_id: utility,
+            date: start,
+            settlement_date: None,
+            kind: EntryKind::TransferIn { quantity: units(UTILITY_UNITS, 0)?, cost: None },
+            payment: None,
+            note: Some("Transferred from my previous depot".to_string()),
+        },
+    )?;
+
+    let payments = |purpose: &str| -> Vec<(u64, Date)> {
+        database
+            .transactions
+            .iter()
+            .filter(|tx| tx.account_id == MAIN_ACCOUNT && tx.purpose.starts_with(purpose))
+            .map(|tx| (tx.id, tx.booking_date))
+            .collect()
+    };
+    let plan = payments(SAVINGS_PLAN_PURPOSE);
+    let bought = payments(STOCK_BUY_PURPOSE);
+    let sold = payments(STOCK_SALE_PURPOSE);
+    let dividends = payments(DIVIDEND_PURPOSE);
+
+    for (payment, date) in plan {
+        // As many units as 150,00 buy, to six places, without fees.
+        let price = price_on(etf_price, start, date);
+        let quantity = units(i64::try_from(i128::from(SAVINGS_PLAN) * 1_000_000 / i128::from(price))?, 6)?;
+        let trade = Trade {
+            quantity,
+            price: Some(per_unit(price)?),
+            settlement: Some(eur(SAVINGS_PLAN)),
+            fees: None,
+            taxes: None,
+        };
+        database.add_security_entry(DEPOT, trade_entry(etf, date, EntryKind::Buy(trade), payment))?;
+    }
+    for (payment, date) in bought {
+        let trade = Trade {
+            quantity: units(STOCK_BUY_UNITS, 0)?,
+            price: Some(per_unit(STOCK_BUY_PRICE)?),
+            settlement: Some(eur(STOCK_BUY_SETTLEMENT)),
+            fees: Some(eur(STOCK_FEE)),
+            taxes: None,
+        };
+        database.add_security_entry(DEPOT, trade_entry(stock, date, EntryKind::Buy(trade), payment))?;
+    }
+    for (payment, date) in sold {
+        let trade = Trade {
+            quantity: units(STOCK_SALE_UNITS, 0)?,
+            price: Some(per_unit(STOCK_SALE_PRICE)?),
+            settlement: Some(eur(STOCK_SALE_SETTLEMENT)),
+            fees: Some(eur(STOCK_FEE)),
+            taxes: Some(eur(STOCK_SALE_TAXES)),
+        };
+        database.add_security_entry(DEPOT, trade_entry(stock, date, EntryKind::Sell(trade), payment))?;
+    }
+    for (payment, _) in dividends {
+        database.set_dividend_link(DEPOT, payment, Some(stock))?;
+    }
+
+    let mut day = start.add_days(i64::from((5 + 7 - start.weekday()) % 7));
+    let mut days = Vec::new();
+    while day < today {
+        days.push(day);
+        day = day.add_days(7);
+    }
+    days.push(today);
+    for day in days {
+        let prices = [
+            (etf, per_unit(price_on(etf_price, start, day))?),
+            (stock, per_unit(price_on(stock_price, start, day))?),
+            (utility, per_unit(price_on(utility_price, start, day))?),
+        ];
+        database.record_manual_snapshot(DEPOT, day, &prices)?;
+    }
+    Ok(())
+}
+
+/// The price in cents of a security on `date`, by its price curve over
+/// the weeks since `start`.
+fn price_on(curve: fn(i64) -> i64, start: Date, date: Date) -> i64 {
+    curve(start.days_until(date).div_euclid(7))
+}
+
+fn etf_price(week: i64) -> i64 {
+    9_000 + 35 * week + jitter(week as u64 * 3 + 1, -250, 250)
+}
+
+fn stock_price(week: i64) -> i64 {
+    4_400 + 32 * week + jitter(week as u64 * 3 + 2, -200, 200)
+}
+
+fn utility_price(week: i64) -> i64 {
+    2_200 + 3 * week + jitter(week as u64 * 3 + 3, -80, 80)
+}
+
+fn units(mantissa: i64, scale: u8) -> Result<Quantity, crate::DecimalError> {
+    Ok(Quantity { kind: QuantityKind::Units, value: Decimal::new(mantissa, scale)? })
+}
+
+/// A price per unit in euro of `cents`.
+fn per_unit(cents: i64) -> Result<SecurityPrice, crate::DecimalError> {
+    Ok(SecurityPrice { value: Decimal::new(cents, 2)?, unit: PriceUnit::PerUnit(Currency::EUR) })
+}
+
+fn trade_entry(security_id: u64, date: Date, kind: EntryKind, payment: u64) -> EntryDraft {
+    EntryDraft { security_id, date, settlement_date: None, kind, payment: Some(payment), note: None }
 }
 
 /// Collects the demo transactions, leaving out any after `today`.
@@ -551,6 +786,89 @@ mod tests {
         assert_eq!(last_business_day(2026, 5), Date::new(2026, 5, 29).unwrap());
         // 31 Jan 2026 is a Saturday.
         assert_eq!(last_business_day(2026, 1), Date::new(2026, 1, 30).unwrap());
+    }
+
+    #[test]
+    fn the_demo_depot_links_resolve_to_its_payments() {
+        let database = Database::seeded(DEMO_DAY);
+        let entries: Vec<_> = database.security_entries(DEPOT).collect();
+        assert!(entries.len() > 14, "a year of savings plan and more: {}", entries.len());
+        for entry in &entries {
+            let (settlement, sign) = match &entry.kind {
+                EntryKind::Buy(trade) => (trade.settlement, -1),
+                EntryKind::Sell(trade) => (trade.settlement, 1),
+                _ => {
+                    assert_eq!(entry.payment, None);
+                    continue;
+                }
+            };
+            let payment = database.transaction(entry.payment.expect("linked")).unwrap();
+            assert_eq!(payment.account_id, MAIN_ACCOUNT);
+            assert_eq!(payment.booking_date, entry.date);
+            assert_eq!(payment.amount.minor(), sign * settlement.unwrap().minor(), "{entry:?}");
+        }
+        let dividends = &database.depot_settings(DEPOT).unwrap().dividends;
+        assert_eq!(dividends.len(), 2, "May 2025 and May 2026");
+        for dividend in dividends {
+            let payment = database.transaction(dividend.transaction_id).unwrap();
+            assert!(payment.purpose.starts_with("Dividende") && !payment.amount.is_negative());
+            assert_eq!(database.security(dividend.security_id).unwrap().isin.as_ref().unwrap().as_str(), STOCK_ISIN);
+        }
+        assert_eq!(database.reference_account(DEPOT).map(|account| account.id), Some(MAIN_ACCOUNT));
+    }
+
+    #[test]
+    fn the_demo_depot_is_worth_its_newest_snapshot() {
+        let database = Database::seeded(DEMO_DAY);
+        let snapshots = database.depot_snapshots(DEPOT);
+        assert!(snapshots.len() > 50, "weekly for 14 months: {}", snapshots.len());
+        let newest = snapshots.last().unwrap();
+        assert_eq!(newest.as_of, DEMO_DAY);
+        let account = database.account(DEPOT).unwrap();
+        assert_eq!((account.balance, account.balance_date), (newest.total.unwrap(), Some(DEMO_DAY)));
+        assert!(account.balance.minor() > 200_000, "{:?}", account.balance);
+        assert!(snapshots.iter().all(|snapshot| snapshot.total.is_some()), "every security priced every week");
+    }
+
+    #[test]
+    fn the_demo_depot_shows_a_savings_plan_a_realised_gain_and_an_unknown_cost() {
+        use crate::depot::calc::CostSource;
+        use crate::depot::KindSource;
+        let database = Database::seeded(DEMO_DAY);
+        let by_isin =
+            |isin: &str| database.securities().iter().find(|s| s.isin.as_ref().unwrap().as_str() == isin).unwrap();
+        let figures = |isin| database.depot_position(DEPOT, by_isin(isin).id).unwrap().unwrap();
+
+        let etf = figures(ETF_ISIN);
+        assert_eq!(etf.cost_basis.source, CostSource::Entries);
+        let plan_payments = database.transactions.iter().filter(|tx| tx.purpose == SAVINGS_PLAN_PURPOSE).count();
+        assert_eq!(etf.cost_basis.cost, Some(eur(SAVINGS_PLAN * plan_payments as i64)));
+        assert_eq!(etf.ledger.quantity().unwrap().scale(), 6, "fractional units");
+        assert!(etf.unrealised.is_some());
+
+        let stock = figures(STOCK_ISIN);
+        assert_eq!(stock.ledger.realised_gain().unwrap(), Some(eur(10_034)));
+        assert_eq!(stock.ledger.taxes_withheld().unwrap(), eur(STOCK_SALE_TAXES));
+        assert_eq!(stock.ledger.quantity().unwrap(), Decimal::from_integer(12).unwrap());
+        assert_eq!(stock.cost_basis.cost, Some(eur(54_294)), "12/20 of 904,90");
+
+        let utility = figures(UTILITY_ISIN);
+        assert_eq!((utility.cost_basis.source, utility.unrealised), (CostSource::Unknown, None));
+        assert_eq!(utility.ledger.unknown_cost_quantity().unwrap(), Decimal::from_integer(UTILITY_UNITS).unwrap());
+        assert!(utility.value.is_some());
+
+        let kinds: Vec<(SecurityKind, KindSource)> = [ETF_ISIN, STOCK_ISIN, UTILITY_ISIN]
+            .iter()
+            .map(|isin| (by_isin(isin).kind, by_isin(isin).kind_source))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (SecurityKind::Etf, KindSource::Guessed),
+                (SecurityKind::Stock, KindSource::User),
+                (SecurityKind::Stock, KindSource::User)
+            ]
+        );
     }
 
     #[test]

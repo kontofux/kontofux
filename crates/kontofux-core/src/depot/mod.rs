@@ -42,7 +42,10 @@
 // Depot data stays with its account if the account's type changes, but is
 // only used while the account is a depot.
 
+pub mod calc;
+mod kind;
 mod ledger;
+pub mod merge;
 mod model;
 mod retention;
 #[cfg(test)]
@@ -51,9 +54,11 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
+pub use calc::CalcError;
+pub use kind::guess_kind;
 pub use model::{
-    DepotSettings, DepotSnapshot, DividendLink, EntryKind, EntrySource, EntryState, Security, SecurityEntry,
-    SnapshotPosition, SnapshotSource, Trade,
+    DepotSettings, DepotSnapshot, DividendLink, EntryKind, EntrySource, EntryState, KindSource, Security,
+    SecurityEntry, SecurityKind, SnapshotPosition, SnapshotSource, Trade,
 };
 pub use retention::{DAILY_DAYS, MAX_SNAPSHOTS_PER_ACCOUNT};
 
@@ -130,8 +135,9 @@ pub enum DepotError {
     TooManyPositions,
     /// A security is listed twice.
     DuplicatePosition,
-    /// A clearing account must be another account that isn't a depot.
-    InvalidClearingAccount,
+    /// The dividend payment is already attributed to a security.
+    DividendTaken,
+    TooManyDividendLinks,
 }
 
 impl fmt::Display for DepotError {
@@ -164,7 +170,8 @@ impl fmt::Display for DepotError {
             DepotError::EntryReversed => "the entry was reversed",
             DepotError::TooManyPositions => "too many positions",
             DepotError::DuplicatePosition => "a security is listed twice",
-            DepotError::InvalidClearingAccount => "not a valid clearing account",
+            DepotError::DividendTaken => "the payment is already attributed to a security",
+            DepotError::TooManyDividendLinks => "too many dividend payments attributed",
         })
     }
 }
@@ -180,6 +187,25 @@ pub struct SecurityDraft {
     pub name: String,
     pub currency: Option<Currency>,
     pub quantity_kind: QuantityKind,
+    /// The kind the user chose; `None` leaves it to a guess from the name
+    /// (or keeps an earlier choice of the user's).
+    pub kind: Option<SecurityKind>,
+}
+
+/// The figures of one security in a depot ([`Database::depot_position`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionFigures {
+    pub security_id: u64,
+    /// The FIFO bookkeeping of its entries: lots, sales, realised gains.
+    pub ledger: calc::PositionLedger,
+    /// How the entries compare with the newest statement of the bank, if
+    /// the newest snapshot is one.
+    pub quantity_match: Option<calc::QuantityMatch>,
+    pub cost_basis: calc::CostBasis,
+    /// What it is worth now, where known.
+    pub value: Option<Money>,
+    /// Value minus cost basis, where both are known.
+    pub unrealised: Option<calc::Gain>,
 }
 
 /// An entry as the user describes it, for [`Database::add_security_entry`]
@@ -211,6 +237,10 @@ impl Database {
         }
         let name = self.checked_security(&draft, None)?;
         let id = allocate_id(&mut self.next_ids.security, self.securities.iter().map(|security| security.id));
+        let (kind, kind_source) = match draft.kind {
+            Some(kind) => (kind, KindSource::User),
+            None => (guess_kind(&name), KindSource::Guessed),
+        };
         self.securities.push(Security {
             id,
             isin: draft.isin,
@@ -218,12 +248,16 @@ impl Database {
             name,
             currency: draft.currency,
             quantity_kind: draft.quantity_kind,
+            kind,
+            kind_source,
+            bank_type_code: None,
         });
         Ok(id)
     }
 
     /// Changes the security with `id`. Its quantity kind can only change
-    /// while nothing uses it.
+    /// while nothing uses it. Without a kind in `draft`, a kind the user or
+    /// the bank set stays and a guessed one is guessed again.
     pub fn update_security(&mut self, id: u64, draft: SecurityDraft) -> Result<(), DepotError> {
         let current = self.security(id).ok_or(DepotError::UnknownSecurity)?;
         if current.quantity_kind != draft.quantity_kind && self.security_in_use(id) {
@@ -232,6 +266,11 @@ impl Database {
         let name = self.checked_security(&draft, Some(id))?;
         let security =
             self.securities.iter_mut().find(|security| security.id == id).ok_or(DepotError::UnknownSecurity)?;
+        let (kind, kind_source) = match (draft.kind, security.kind_source) {
+            (Some(kind), _) => (kind, KindSource::User),
+            (None, KindSource::Guessed) => (guess_kind(&name), KindSource::Guessed),
+            (None, source) => (security.kind, source),
+        };
         *security = Security {
             id,
             isin: draft.isin,
@@ -239,6 +278,22 @@ impl Database {
             name,
             currency: draft.currency,
             quantity_kind: draft.quantity_kind,
+            kind,
+            kind_source,
+            bank_type_code: security.bank_type_code.take(),
+        };
+        Ok(())
+    }
+
+    /// Sets the kind of the security with `id` as the user chose it
+    /// (never replaced by a guess or a sync), or with `None` leaves it to
+    /// a guess from the name again.
+    pub fn set_security_kind(&mut self, id: u64, kind: Option<SecurityKind>) -> Result<(), DepotError> {
+        let security =
+            self.securities.iter_mut().find(|security| security.id == id).ok_or(DepotError::UnknownSecurity)?;
+        (security.kind, security.kind_source) = match kind {
+            Some(kind) => (kind, KindSource::User),
+            None => (guess_kind(&security.name), KindSource::Guessed),
         };
         Ok(())
     }
@@ -294,23 +349,40 @@ impl Database {
         self.depot_settings.iter().find(|settings| settings.account_id == account_id)
     }
 
-    /// Sets the cash account the depot `account_id` is paid from and to.
-    pub fn set_depot_clearing_account(&mut self, account_id: u64, clearing: Option<u64>) -> Result<(), DepotError> {
+    /// Attributes the dividend payment `transaction_id` to the security
+    /// `security_id` of the depot `account_id`, for its "dividends
+    /// received" (the payment stays income on its cash account); with
+    /// `None`, drops the payment's attribution. A payment is attributed to
+    /// at most one security.
+    pub fn set_dividend_link(
+        &mut self,
+        account_id: u64,
+        transaction_id: u64,
+        security_id: Option<u64>,
+    ) -> Result<(), DepotError> {
         self.depot_account(account_id)?;
-        if let Some(clearing) = clearing {
-            let valid = clearing != account_id
-                && self.account(clearing).is_some_and(|account| account.account_type != AccountType::Depot);
-            if !valid {
-                return Err(DepotError::InvalidClearingAccount);
+        self.transaction(transaction_id).ok_or(DepotError::UnknownTransaction)?;
+        let Some(security_id) = security_id else {
+            for settings in &mut self.depot_settings {
+                settings.dividends.retain(|dividend| dividend.transaction_id != transaction_id);
             }
+            return Ok(());
+        };
+        self.security(security_id).ok_or(DepotError::UnknownSecurity)?;
+        let links = self.depot_settings.iter().flat_map(|settings| &settings.dividends);
+        if links.clone().any(|d| d.transaction_id == transaction_id && d.security_id != security_id) {
+            return Err(DepotError::DividendTaken);
         }
+        if links.clone().any(|d| d.transaction_id == transaction_id) {
+            return Ok(());
+        }
+        if links.count() >= MAX_DIVIDEND_LINKS {
+            return Err(DepotError::TooManyDividendLinks);
+        }
+        let link = DividendLink { transaction_id, security_id };
         match self.depot_settings.iter_mut().find(|settings| settings.account_id == account_id) {
-            Some(settings) => settings.clearing_account_id = clearing,
-            None => self.depot_settings.push(DepotSettings {
-                account_id,
-                clearing_account_id: clearing,
-                dividends: Vec::new(),
-            }),
+            Some(settings) => settings.dividends.push(link),
+            None => self.depot_settings.push(DepotSettings { account_id, dividends: vec![link] }),
         }
         Ok(())
     }
@@ -420,6 +492,83 @@ impl Database {
         through: Option<Date>,
     ) -> Result<BTreeMap<u64, Decimal>, DecimalError> {
         ledger::holdings(&ledger::counted_in_order(self.security_entries(account_id)), through)
+    }
+
+    /// The securities of the depot `account_id` that have figures: those
+    /// of its entries and of its newest snapshot, by id.
+    pub fn depot_position_ids(&self, account_id: u64) -> Vec<u64> {
+        let newest = self.depot_snapshots(account_id).last().map(|snapshot| &snapshot.positions);
+        let ids: BTreeSet<u64> = self
+            .security_entries(account_id)
+            .map(|entry| entry.security_id)
+            .chain(newest.into_iter().flatten().map(|position| position.security_id))
+            .collect();
+        ids.into_iter().collect()
+    }
+
+    /// The figures of the security `security_id` in the depot `account_id`
+    /// (see [`calc`]); `None` if the account isn't a depot.
+    ///
+    /// The value: for a bank statement, the bank's; for a manual depot,
+    /// what the entries hold now at the newest price entered. The
+    /// entries are compared with the newest snapshot only if the bank made
+    /// it.
+    pub fn depot_position(&self, account_id: u64, security_id: u64) -> Option<Result<PositionFigures, CalcError>> {
+        let currency = self.depot_account(account_id).ok()?.currency();
+        Some(self.position_figures(account_id, security_id, currency))
+    }
+
+    fn position_figures(
+        &self,
+        account_id: u64,
+        security_id: u64,
+        currency: Currency,
+    ) -> Result<PositionFigures, CalcError> {
+        let entries: Vec<&SecurityEntry> =
+            self.security_entries(account_id).filter(|entry| entry.security_id == security_id).collect();
+        let ledger = calc::fifo(entries.iter().copied(), security_id, currency)?;
+        let quantity_kind = self.security(security_id).map_or(QuantityKind::Units, |security| security.quantity_kind);
+        let snapshots = self.depot_snapshots(account_id);
+        let newest = snapshots.last();
+        let listed = newest.and_then(|snapshot| snapshot.positions.iter().find(|p| p.security_id == security_id));
+        let entries_cost = ledger.remaining_cost()?;
+        let (quantity_match, bank, value) = match newest {
+            Some(snapshot) if snapshot.source == SnapshotSource::Bank => {
+                let quantities = calc::ledger_quantities(entries.iter().copied(), security_id, snapshot.as_of)?;
+                let matched = calc::quantity_match(quantities, listed.map(|position| position.quantity.value));
+                let bank = listed.map(|position| calc::BankPosition {
+                    quantity: position.quantity,
+                    cost_price: position.bank_cost_price,
+                    matches_entries: matched == calc::QuantityMatch::Equal,
+                });
+                // Not listed: the bank holds none, so nothing it has costs.
+                let bank = bank.or(Some(calc::BankPosition {
+                    quantity: Quantity { kind: quantity_kind, value: Decimal::ZERO },
+                    cost_price: None,
+                    matches_entries: matched == calc::QuantityMatch::Equal,
+                }));
+                (Some(matched), bank, listed.and_then(|position| position.value))
+            }
+            _ => {
+                let quantity = Quantity { kind: quantity_kind, value: ledger.quantity()? };
+                let price = snapshots
+                    .iter()
+                    .rev()
+                    .find_map(|snapshot| snapshot.positions.iter().find(|p| p.security_id == security_id)?.price);
+                let value = if quantity.value.is_zero() {
+                    Some(Money::zero(currency))
+                } else {
+                    calc::position_value(&[], &quantity, price.as_ref(), currency)
+                };
+                (None, None, value)
+            }
+        };
+        let cost_basis = calc::cost_basis(entries_cost, bank.as_ref(), currency);
+        let unrealised = match (value, cost_basis.cost) {
+            (Some(value), Some(cost)) => calc::unrealised_gain(value, cost)?,
+            _ => None,
+        };
+        Ok(PositionFigures { security_id, ledger, quantity_match, cost_basis, value, unrealised })
     }
 
     /// The account with `id` if it is a depot.
@@ -543,6 +692,7 @@ impl Database {
                     price_date: None,
                     value: None,
                     bank_cost_price: None,
+                    bank_purchase_date: None,
                 })
             })
             .collect();
@@ -693,11 +843,6 @@ impl Database {
         self.security_entries.retain(|entry| entry.account_id != account_id);
         self.depot_snapshots.retain(|snapshot| snapshot.account_id != account_id);
         self.depot_settings.retain(|settings| settings.account_id != account_id);
-        for settings in &mut self.depot_settings {
-            if settings.clearing_account_id == Some(account_id) {
-                settings.clearing_account_id = None;
-            }
-        }
         self.unlink_depot_payments(|id| removed.contains(&id));
         let orphaned: Vec<u64> = used_before.into_iter().filter(|&id| !self.security_in_use(id)).collect();
         self.securities.retain(|security| !orphaned.contains(&security.id));
@@ -801,7 +946,15 @@ fn manual_positions(
             (Some(total), Some(value)) => total.checked_add(value).ok(),
             _ => None,
         };
-        positions.push(SnapshotPosition { security_id, quantity, price, price_date, value, bank_cost_price: None });
+        positions.push(SnapshotPosition {
+            security_id,
+            quantity,
+            price,
+            price_date,
+            value,
+            bank_cost_price: None,
+            bank_purchase_date: None,
+        });
     }
     (positions, total)
 }
