@@ -946,8 +946,12 @@ the texts the rows lack on a worker thread, which hands them to the rows;
 a search typed before they are there is held back (typing on replaces it)
 and applied once they are; closing the search cancels a build and frees
 the texts. A row relabelled by a new analysis keeps its transaction's
-text. Only rows added by a reload while a search is applied (another
-account selection) still build theirs on the spot.
+text. A reload while a search is applied (another account selection)
+whose new rows lack more than a couple of thousand texts
+(`search_warmup::defers_reload`) builds them on a worker first and then
+reloads with them (`RowList::reload_with_search_texts`), the list showing
+its rows until then; a change arriving meanwhile starts that reload anew
+from the session.
 
 Binding a row to a recycled widget while scrolling only sets texts made
 once per row: the purpose summary, the amount in the number format and the
@@ -1889,6 +1893,14 @@ execution date and instant transfers where offered; "Standing Orders"
 date, delete from a date) and "Scheduled Transfers" (change, delete) per
 account (`held_orders.rs`, `standing_orders_view.rs`,
 `scheduled_transfers_view.rs`); parts the bank won't change are greyed out.
+These dialogs open through `payment_dialog::open_payment_dialog`: the
+backend's capabilities are asked from the helper when first needed in a
+run (not at unlock, which would start a helper in every run), callers
+arriving meanwhile sharing that answer (`asked_once.rs`), and while they
+are asked the dialog is already open with a "checking" page. "Payment
+Orders" (`payment_orders_view.rs`) lists the newest 50 orders and older
+ones a page at a time, building an order's detail rows on its first
+expansion.
 The three forms share their payee rows (`payment_form.rs::PayeeFields`; the
 IBAN, Bank and BIC rows with the bank directory lookup are `iban_rows.rs`,
 which the address book's editor uses too). Its "Choose…" picker
@@ -1936,9 +1948,10 @@ accessible texts are never copied.
 The address book (`address_book.rs`, main menu and "Edit Address Book…" in
 the picker) lists the contacts sorted by name in a filtered `GtkListView`
 (search by name, note or IBAN; a `rich-list` with separators, since
-`boxed-list` styles only `GtkListBox`), listed anew after every database change
-while open (`KontofuxWindow::database_changed`, which an undo also
-triggers). Its editor adds, changes and removes contacts through
+`boxed-list` styles only `GtkListBox`), listed anew while open after a
+database change that may have touched contacts
+(`Changed::may_touch_contacts`: `Change::Hidden`, or the whole ledger, as
+after an undo; `KontofuxWindow::database_changed`). Its editor adds, changes and removes contacts through
 `Database::{add,update,remove}_contact` with `mutate_with_undo`
 (`Change::Hidden`: nothing in the main window shows contacts) and an undo
 toast; a refusal marks the row of `ContactError::field()`. The same editor,
