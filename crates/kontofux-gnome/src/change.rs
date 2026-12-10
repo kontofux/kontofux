@@ -45,7 +45,8 @@ pub(crate) enum Change {
     /// statements, bank links, remembered deletions.
     Sidebar,
     /// Nothing the main window shows: payment orders, connection settings,
-    /// banking backend state.
+    /// banking backend state, the address book's contacts (changed only
+    /// as `Hidden`, see [`Changed::may_touch_contacts`]).
     Hidden,
 }
 
@@ -71,6 +72,20 @@ pub(crate) struct Changed {
 impl From<Change> for Changed {
     fn from(kind: Change) -> Self {
         Changed { kind, transactions: Touched::Any }
+    }
+}
+
+impl Changed {
+    /// Whether the address book's contacts may differ after this change:
+    /// they are changed only as [`Change::Hidden`], and a change of the
+    /// whole ledger (an undo restores everything) may bring them back.
+    /// An open address book lists them anew only then.
+    pub(crate) fn may_touch_contacts(&self) -> bool {
+        match self.kind {
+            Change::Hidden => true,
+            Change::Ledger => self.transactions == Touched::Any,
+            Change::Categorisation | Change::ReportSettings | Change::TransactionMarks | Change::Sidebar => false,
+        }
     }
 }
 
@@ -156,6 +171,23 @@ mod tests {
             Change::TransactionMarks.on([3, 1, 3]),
             Changed { kind: Change::TransactionMarks, transactions: Touched::Only(Rc::new([1, 3].into())) }
         );
+    }
+
+    #[test]
+    fn only_hidden_changes_and_changes_of_everything_may_touch_contacts() {
+        let touching = [
+            (Changed::from(Change::Hidden), true),
+            (Changed::from(Change::Ledger), true),
+            (Change::Ledger.on([1]), false),
+            (Changed::from(Change::Categorisation), false),
+            (Change::TransactionMarks.on([1]), false),
+            (Changed::from(Change::TransactionMarks), false),
+            (Changed::from(Change::ReportSettings), false),
+            (Changed::from(Change::Sidebar), false),
+        ];
+        for (change, may) in touching {
+            assert_eq!(change.may_touch_contacts(), may, "{change:?}");
+        }
     }
 
     #[test]

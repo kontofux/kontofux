@@ -168,8 +168,9 @@ pub(crate) struct AddressBook {
     stack: gtk::Stack,
 }
 
-/// Lists the open address book of `window` anew, if any (after every
-/// change to the database, including an undo).
+/// Lists the open address book of `window` anew, if any (after a change
+/// to the database that may have touched the contacts, including an
+/// undo).
 pub(crate) fn database_changed(window: &KontofuxWindow) {
     let book = window.imp().address_book.borrow().upgrade();
     if let Some(book) = book {

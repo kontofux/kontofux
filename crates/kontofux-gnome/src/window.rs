@@ -680,7 +680,9 @@ impl KontofuxWindow {
     /// change to the database).
     pub(crate) fn database_changed(&self, change: &Changed) {
         self.refresh_changed(change.kind.views(), &change.transactions);
-        crate::address_book::database_changed(self);
+        if change.may_touch_contacts() {
+            crate::address_book::database_changed(self);
+        }
     }
 
     /// Re-renders everything so it picks up a just-changed setting (e.g.
