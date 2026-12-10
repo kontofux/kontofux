@@ -23,7 +23,7 @@
 // dividends attributed to it, and what its entries may lack compared with
 // the bank's statement (the mismatch banner's suggestions, D.5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::calc::{self, QuantityMatch};
 use super::{ledger, EntryDraft, EntryKind, PaymentLink, SnapshotSource};
@@ -92,11 +92,14 @@ impl Database {
         let Some(settings) = self.depot_settings(account_id) else {
             return Ok(None);
         };
+        let linked: HashSet<u64> = settings
+            .dividends
+            .iter()
+            .filter(|link| link.security_id == security_id)
+            .map(|link| link.transaction_id)
+            .collect();
         let mut total: Option<Money> = None;
-        for link in settings.dividends.iter().filter(|link| link.security_id == security_id) {
-            let Some(amount) = self.transaction(link.transaction_id).map(|transaction| transaction.amount) else {
-                continue;
-            };
+        for amount in self.transactions_with_ids(&linked).map(|transaction| transaction.amount) {
             if amount.currency() == currency {
                 total = Some(total.unwrap_or(Money::zero(currency)).checked_add(amount)?);
             }

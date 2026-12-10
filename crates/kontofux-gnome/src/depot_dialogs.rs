@@ -38,6 +38,7 @@
 // `crate::depot_payments`.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -45,7 +46,7 @@ use gettextrs::gettext;
 use gtk::glib;
 use kontofux_banking_app::sync::SyncScope;
 use kontofux_core::depot::{PaymentLink, SecurityEntry};
-use kontofux_core::{Currency, Date, PriceUnit, QuantityKind, Settings};
+use kontofux_core::{Currency, Date, PriceUnit, QuantityKind, Settings, Transaction};
 
 use crate::change::Change;
 use crate::depot_edit::{
@@ -664,12 +665,14 @@ impl EntryDialog {
             let Some(session) = session.as_ref() else { return };
             let database = &session.database;
             let entry = self.original.as_ref().map(|entry| entry.id);
-            database
-                .payment_candidates(self.account_id, entry, day, direction)
-                .into_iter()
+            let ids = database.payment_candidates(self.account_id, entry, day, direction);
+            let wanted: HashSet<u64> = ids.iter().copied().collect();
+            let found: HashMap<u64, &Transaction> =
+                database.transactions_with_ids(&wanted).map(|transaction| (transaction.id, transaction)).collect();
+            ids.into_iter()
                 .filter_map(|id| {
-                    let transaction = database.transaction(id)?;
-                    let text = depot_payments::transaction_text(database, id, self.settings)?;
+                    let transaction = found.get(&id)?;
+                    let text = depot_payments::transaction_line(database, transaction, self.settings);
                     Some((id, depot_payments::transaction_title(transaction), text))
                 })
                 .collect()

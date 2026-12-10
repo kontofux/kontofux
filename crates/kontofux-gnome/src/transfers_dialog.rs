@@ -40,7 +40,7 @@
 // every published analysis, so it never shows a stale suggestion.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -49,7 +49,7 @@ use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use kontofux_core::depot::{DepotPaymentSuggestion, PaymentLink};
 use kontofux_core::reports::{OtherAccount, OtherAccountKind, TransferMark, TransferSuggestion};
-use kontofux_core::Settings;
+use kontofux_core::{Settings, Transaction};
 
 use crate::change::Change;
 use crate::depot_payments::{self, SuggestionTexts};
@@ -102,11 +102,14 @@ impl Transfers {
             let session = app.session();
             let Some(session) = session.as_ref() else { return };
             let database = &session.database;
-            let payments = analysis
-                .iter()
-                .flat_map(|analysis| analysis.depot_payment_suggestions())
+            let suggested = analysis.iter().flat_map(|analysis| analysis.depot_payment_suggestions());
+            let wanted: HashSet<u64> = suggested.clone().map(|suggestion| suggestion.transaction).collect();
+            let found: HashMap<u64, &Transaction> =
+                database.transactions_with_ids(&wanted).map(|transaction| (transaction.id, transaction)).collect();
+            let payments = suggested
                 .filter_map(|suggestion| {
-                    Some((*suggestion, depot_payments::suggestion_texts(database, suggestion, settings)?))
+                    let transaction = found.get(&suggestion.transaction)?;
+                    Some((*suggestion, depot_payments::suggestion_texts(database, transaction, suggestion, settings)?))
                 })
                 .collect();
             (database.other_accounts().to_vec(), payments)

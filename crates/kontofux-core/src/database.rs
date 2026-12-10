@@ -19,6 +19,7 @@
  */
 
 use std::collections::{BTreeMap, HashSet};
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -672,6 +673,18 @@ impl Database {
     /// Finds the transaction with the given id.
     pub fn transaction(&self, id: u64) -> Option<&Transaction> {
         self.transactions.iter().find(|tx| tx.id == id)
+    }
+
+    /// The transactions whose ids are in `ids`, in stored order; unknown ids
+    /// are skipped. One pass over the transactions (ending once all are
+    /// found), where looking each id up with [`Self::transaction`] would
+    /// pass over them once per id.
+    pub fn transactions_with_ids<'a, S: BuildHasher>(
+        &'a self,
+        ids: &'a HashSet<u64, S>,
+    ) -> impl Iterator<Item = &'a Transaction> + 'a {
+        // Ids are unique: once `ids.len()` are found, no other can match.
+        self.transactions.iter().filter(move |tx| ids.contains(&tx.id)).take(ids.len())
     }
 
     /// Finds the transaction with the given id, for in-place editing (e.g.
@@ -1939,6 +1952,23 @@ mod tests {
     #[test]
     fn remove_transaction_returns_false_for_an_unknown_id() {
         assert_eq!(Database::default().remove_transaction(999_999), Ok(false));
+    }
+
+    #[test]
+    fn transactions_with_ids_finds_exactly_the_stored_ones_in_stored_order() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(0));
+        let ids: Vec<u64> =
+            (1..=4).map(|day| database.add_transaction(account_id, tx(eur(100), (2026, 5, day))).unwrap()).collect();
+        let found = |wanted: &[u64]| -> Vec<u64> {
+            let wanted: HashSet<u64> = wanted.iter().copied().collect();
+            database.transactions_with_ids(&wanted).map(|tx| tx.id).collect()
+        };
+
+        assert_eq!(found(&[ids[3], 999_999, ids[1]]), [ids[1], ids[3]], "unknown ids skipped");
+        assert_eq!(found(&ids), ids);
+        assert_eq!(found(&[]), Vec::<u64>::new());
+        assert_eq!(found(&[999_999]), Vec::<u64>::new());
     }
 
     #[test]

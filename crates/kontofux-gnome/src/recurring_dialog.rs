@@ -25,6 +25,7 @@
 // once (`ManualRecurring`). Saving can be undone.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -82,7 +83,8 @@ pub(crate) fn present(window: &KontofuxWindow, ids: &[u64]) {
     let proposal = {
         let session = app.session();
         let Some(session) = session.as_ref() else { return };
-        let transactions: Vec<&Transaction> = ids.iter().filter_map(|&id| session.database.transaction(id)).collect();
+        let ids: HashSet<u64> = ids.iter().copied().collect();
+        let transactions: Vec<&Transaction> = session.database.transactions_with_ids(&ids).collect();
         analysis.recurring_proposal(&transactions)
     };
     match proposal {

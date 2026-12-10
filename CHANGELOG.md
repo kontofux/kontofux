@@ -99,6 +99,10 @@ A release's section is also its release notes on GitHub.
   which spares the disk and the battery. Quitting, closing the window and
   locking still save everything first; sending a payment and what the bank
   reports are saved at once.
+- "Mark as Recurring…" for many selected transactions, a position's
+  dividends, the payment picker of a securities entry and the securities
+  payments in "Transfers Between Your Accounts" no longer search the whole
+  history once per transaction, which made them slow with a long history.
 - Preferences no longer has an "Online Banking" page. The banking
   library's version is now part of the troubleshooting information (About
   Kontofux → Troubleshooting), and the About dialog's legal section names

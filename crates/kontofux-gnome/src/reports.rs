@@ -623,7 +623,7 @@ impl KontofuxWindow {
             let session = app.session();
             let Some(session) = session.as_ref() else { return };
             let database = &session.database;
-            let would_change = database.transactions.iter().any(|tx| ids.contains(&tx.id) && tx.transfer != Some(mark));
+            let would_change = database.transactions_with_ids(&ids).any(|tx| tx.transfer != Some(mark));
             let single = ids.len() == 1;
             let change = Change::of_transfer_marks(crate::transaction_rows::RowNames::has_depots(database));
             ((transfer && single).then(|| always_account(database, &ids)).flatten(), would_change, change)
@@ -684,7 +684,7 @@ impl KontofuxWindow {
 /// if it isn't the user's yet.
 pub(crate) fn always_account(database: &Database, ids: &HashSet<u64>) -> Option<(String, String)> {
     let mut found: Option<(String, String)> = None;
-    for tx in database.transactions.iter().filter(|tx| ids.contains(&tx.id)) {
+    for tx in database.transactions_with_ids(ids) {
         let iban = kontofux_core::sepa::validate_any_iban(tx.counterparty_iban.as_deref()?).ok()?;
         match &found {
             Some((_, known)) if *known != iban => return None,
