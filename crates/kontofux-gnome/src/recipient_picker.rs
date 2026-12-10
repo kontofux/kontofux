@@ -12,6 +12,11 @@
 // (`fill_plan`); after that they are ordinary text, sent and reviewed as
 // shown. "Edit Address Book…" at the bottom opens the address book.
 //
+// What the app fills in (a choice's name, BIC and purpose, a recognised
+// IBAN's name and BIC, a looked-up BIC) is remembered while the row still
+// holds it: the next choice replaces it and another IBAN removes it, while
+// whatever the user typed stays (`RowText`).
+//
 // The list is built from the database each time the popover opens and
 // dropped when it closes: at most about 1,100 rows, so no cache to keep
 // up to date. It is a virtualised `GtkListView` over one model per section
@@ -27,6 +32,8 @@ use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 use kontofux_core::recipients::{RecipientChoice, RecipientSearch, RecipientSection, RecipientSource};
 use kontofux_core::sepa;
+
+use crate::iban_rows::is_auto_filled;
 
 // ---------------------------------------------------------------------------
 // What the picker shows
@@ -79,6 +86,14 @@ pub(crate) fn empty_text(searching: bool) -> String {
     }
 }
 
+/// The first of `choices` (in the order shown) that `search` finds: what
+/// Enter in the search picks. Matched against the text the entry holds
+/// when Enter is pressed, not the list as last filtered (the entry tells
+/// of changes with a delay).
+pub(crate) fn first_match<'a>(choices: &'a [RecipientChoice], search: &RecipientSearch) -> Option<&'a RecipientChoice> {
+    choices.iter().find(|choice| choice.matches(search))
+}
+
 /// `choices` grouped by section, in the order sections are shown; within
 /// a section in the order given.
 pub(crate) fn sections(mut choices: Vec<RecipientChoice>) -> Vec<Vec<RecipientChoice>> {
@@ -106,6 +121,28 @@ pub(crate) enum FillFocus {
     Amount,
 }
 
+/// A row the app may fill in: its text, and what the app last filled in
+/// (`None` if nothing since the user could have typed in it).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RowText<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) filled: Option<&'a str>,
+}
+
+impl RowText<'_> {
+    /// Whether the user typed what the row holds: it is neither empty nor
+    /// what the app filled in.
+    pub(crate) fn is_typed(&self) -> bool {
+        !self.text.trim().is_empty() && !self.is_app_filled()
+    }
+
+    /// Whether the row still holds what the app filled in: it goes when
+    /// the IBAN changes, and the next choice replaces it.
+    pub(crate) fn is_app_filled(&self) -> bool {
+        is_auto_filled(self.text, self.filled)
+    }
+}
+
 /// What choosing a recipient puts into the form's rows.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct FillPlan {
@@ -115,23 +152,31 @@ pub(crate) struct FillPlan {
     pub(crate) iban: String,
     /// Replaces the BIC (empty if not known: a bank lookup may fill it).
     pub(crate) bic: String,
-    /// Into the purpose row, which is empty; `None`: leave it.
+    /// The purpose row's new text, empty to remove what the app filled in
+    /// before; `None`: leave the row as it is.
     pub(crate) purpose: Option<String>,
     pub(crate) focus: FillFocus,
 }
 
-/// How choosing `choice` fills a form whose purpose row holds
-/// `purpose_text`. The recipient is replaced as a whole; a proposed
-/// purpose goes only into an empty row; amount, reference and dates are
-/// never touched.
-pub(crate) fn fill_plan(purpose_text: &str, choice: &RecipientChoice) -> FillPlan {
+/// How choosing `choice` fills a form whose purpose row is `purpose`, and
+/// may be changed only with `purpose_editable` (a standing order's change
+/// may not allow it). The recipient is replaced as a whole. The choice's
+/// default purpose replaces an empty purpose or one the app filled in (a
+/// choice without one removes the latter); a purpose the user typed stays.
+/// Amount, reference and dates are never touched.
+pub(crate) fn fill_plan(purpose: RowText<'_>, purpose_editable: bool, choice: &RecipientChoice) -> FillPlan {
     let name = choice.holder.clone().unwrap_or_default();
     let focus = if name.is_empty() { FillFocus::Name } else { FillFocus::Amount };
+    let replaces_purpose = purpose_editable && !purpose.is_typed();
+    let new_purpose = choice.purpose.clone().unwrap_or_default();
+    // Nothing to do for an empty row that stays empty.
+    let purpose =
+        (replaces_purpose && !(purpose.text.trim().is_empty() && new_purpose.is_empty())).then_some(new_purpose);
     FillPlan {
         name,
         iban: sepa::format_iban(&choice.iban),
         bic: choice.bic.clone().unwrap_or_default(),
-        purpose: choice.purpose.clone().filter(|_| purpose_text.trim().is_empty()),
+        purpose,
         focus,
     }
 }
@@ -145,18 +190,18 @@ pub(crate) struct RecognizedFill {
 }
 
 /// What to fill in after the user typed the IBAN of `known`, with the
-/// name row holding `name_text` and the BIC row `bic_text`: only into
-/// empty rows, and only with a holder's name to fill in. A typed name
-/// never leads to an IBAN.
+/// name row `name` and the BIC row `bic`: only into rows the user didn't
+/// type in, and only with a holder's name to fill in. A typed name never
+/// leads to an IBAN.
 pub(crate) fn recognized_fill(
-    name_text: &str,
-    bic_text: &str,
+    name: RowText<'_>,
+    bic: RowText<'_>,
     known: Option<&RecipientChoice>,
 ) -> Option<RecognizedFill> {
-    let known = known.filter(|_| name_text.trim().is_empty())?;
-    let name = known.holder.clone()?;
-    let bic = known.bic.clone().filter(|_| bic_text.trim().is_empty());
-    Some(RecognizedFill { name, bic })
+    let known = known.filter(|_| !name.is_typed())?;
+    let holder = known.holder.clone()?;
+    let bic = known.bic.clone().filter(|_| !bic.is_typed());
+    Some(RecognizedFill { name: holder, bic })
 }
 
 /// Whether the IBAN `text` is one of the sending account's `sender_ibans`
@@ -250,6 +295,9 @@ struct Picker {
     list: gtk::ListView,
     /// One `gio::ListStore` of `RecipientChoice`s per section.
     sections: gio::ListStore,
+    /// The same choices in the order shown, unfiltered (see
+    /// [`first_match`]).
+    shown: RefCell<Vec<RecipientChoice>>,
     filtered: gtk::FilterListModel,
     filter: gtk::CustomFilter,
     query: Rc<RefCell<RecipientSearch>>,
@@ -309,7 +357,9 @@ impl Picker {
         content.append(&edit);
         let popover = gtk::Popover::builder().child(&content).build();
 
-        let picker = Rc::new(Self { popover, search, list, sections, filtered, filter, query, stack, empty, edit });
+        let shown = RefCell::new(Vec::new());
+        let picker =
+            Rc::new(Self { popover, search, list, sections, shown, filtered, filter, query, stack, empty, edit });
         picker.connect_signals();
         picker
     }
@@ -318,8 +368,7 @@ impl Picker {
         let weak = Rc::downgrade(self);
         self.search.connect_search_changed(move |entry| {
             if let Some(picker) = weak.upgrade() {
-                picker.query.replace(RecipientSearch::new(&entry.text()));
-                picker.filter.changed(gtk::FilterChange::Different);
+                picker.apply_search(&entry.text());
             }
         });
         let weak = Rc::downgrade(self);
@@ -371,22 +420,45 @@ impl Picker {
             }
         });
         let weak = Rc::downgrade(self);
-        let pick = Rc::new(move |position: u32| {
-            let Some(picker) = weak.upgrade() else { return };
-            let Some(choice) = picker.choice_at(position) else { return };
-            picker.popover.popdown();
+        let pick = Rc::new(move |choice: RecipientChoice| {
+            if let Some(picker) = weak.upgrade() {
+                picker.popover.popdown();
+            }
             on_pick(choice);
         });
-        let activated = Rc::clone(&pick);
-        self.list.connect_activate(move |_, position| activated(position));
-        self.search.connect_activate(move |_| pick(0));
+        let (weak, picked) = (Rc::downgrade(self), Rc::clone(&pick));
+        self.list.connect_activate(move |_, position| {
+            if let Some(choice) = weak.upgrade().and_then(|picker| picker.choice_at(position)) {
+                picked(choice);
+            }
+        });
+        // Enter picks the first match of the text typed now: the entry's
+        // `search-changed` for the last keystrokes may still be pending.
+        let weak = Rc::downgrade(self);
+        self.search.connect_activate(move |entry| {
+            let Some(picker) = weak.upgrade() else { return };
+            let text = entry.text();
+            picker.apply_search(&text);
+            let choice = first_match(&picker.shown.borrow(), &RecipientSearch::new(&text)).cloned();
+            if let Some(choice) = choice {
+                pick(choice);
+            }
+        });
+    }
+
+    /// Filters the list by the search `text`.
+    fn apply_search(&self, text: &str) {
+        self.query.replace(RecipientSearch::new(text));
+        self.filter.changed(gtk::FilterChange::Different);
     }
 
     /// Lists `choices` afresh, unfiltered.
     fn fill(&self, choices: Vec<RecipientChoice>) {
         self.search.set_text("");
         self.query.replace(RecipientSearch::default());
-        let models: Vec<gio::ListModel> = sections(choices)
+        let grouped = sections(choices);
+        self.shown.replace(grouped.iter().flatten().cloned().collect());
+        let models: Vec<gio::ListModel> = grouped
             .into_iter()
             .map(|section| {
                 let store = gio::ListStore::new::<glib::BoxedAnyObject>();
@@ -404,6 +476,7 @@ impl Picker {
     /// Drops the list (it holds names and IBANs) once the popover closed.
     fn clear(&self) {
         self.sections.remove_all();
+        self.shown.take();
         self.search.set_text("");
     }
 
@@ -602,14 +675,86 @@ mod tests {
                 },
             ),
         ] {
-            assert_eq!(fill_plan(purpose_text, choice), expected, "{purpose_text:?} {choice:?}");
+            let purpose = RowText { text: purpose_text, filled: None };
+            assert_eq!(fill_plan(purpose, true, choice), expected, "{purpose_text:?} {choice:?}");
+        }
+    }
+
+    fn contact(id: u64, purpose: Option<&str>) -> RecipientChoice {
+        RecipientChoice { purpose: purpose.map(str::to_owned), ..choice(RecipientSource::Contact(id), Some("Erika")) }
+    }
+
+    #[test]
+    fn the_next_choice_replaces_the_purpose_the_app_filled_in() {
+        const A: &str = "Kundennr. 4711 / Miete Whg. 3";
+        let b = contact(2, Some("Mitgliedsbeitrag"));
+        let without = contact(3, None);
+        let filled_a = RowText { text: A, filled: Some(A) };
+
+        for (name, purpose, editable, chosen, expected) in [
+            ("A's purpose, then B: B's", filled_a, true, &b, Some("Mitgliedsbeitrag")),
+            ("A's purpose, then one without: removed", filled_a, true, &without, Some("")),
+            ("typed: stays", RowText { text: "Rechnung 12", filled: None }, true, &b, None),
+            ("A's, edited by the user: stays", RowText { text: "Kundennr. 4712", filled: Some(A) }, true, &b, None),
+            ("empty: B's", RowText::default(), true, &b, Some("Mitgliedsbeitrag")),
+            ("empty and none to fill: untouched", RowText::default(), true, &without, None),
+            ("can't be changed: untouched", RowText::default(), false, &b, None),
+            ("can't be changed, A's: untouched", filled_a, false, &without, None),
+        ] {
+            let plan = fill_plan(purpose, editable, chosen);
+            assert_eq!(plan.purpose.as_deref(), expected, "{name}");
+        }
+    }
+
+    /// The name, BIC and purpose the app filled in go when the IBAN
+    /// changes; what the user typed stays.
+    #[test]
+    fn another_iban_removes_exactly_what_the_app_filled_in() {
+        for (row, goes) in [
+            (RowText { text: "Erika Mustermann", filled: Some("Erika Mustermann") }, true),
+            (RowText { text: " Erika Mustermann ", filled: Some("Erika Mustermann") }, true),
+            (RowText { text: "Erika Musterfrau", filled: Some("Erika Mustermann") }, false),
+            (RowText { text: "Max Mustermann", filled: None }, false),
+            (RowText::default(), false),
+        ] {
+            assert_eq!(row.is_app_filled(), goes, "{row:?}");
+            assert_eq!(row.is_typed(), !goes && !row.text.trim().is_empty(), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn enter_picks_the_first_match_of_the_text_typed() {
+        let named = |source: RecipientSource, label: &str, iban: &str| RecipientChoice {
+            label: label.into(),
+            iban: iban.into(),
+            ..choice(source, None)
+        };
+        let shown = [
+            named(RecipientSource::Account(1), "Giro", "DE89370400440532013000"),
+            named(RecipientSource::Account(2), "Tagesgeld", IBAN),
+            named(RecipientSource::Contact(3), "Lisa Schmidt", "DE53123456780000004300"),
+            named(RecipientSource::Contact(4), "Lisa Weber", "DE26123456780000004301"),
+        ];
+        let picked = |text: &str| first_match(&shown, &RecipientSearch::new(text)).map(|choice| choice.source);
+
+        for (text, expected) in [
+            ("", Some(RecipientSource::Account(1))),
+            ("lisa", Some(RecipientSource::Contact(3))),
+            ("lisa w", Some(RecipientSource::Contact(4))),
+            ("de26 1234 5678", Some(RecipientSource::Contact(4))),
+            ("tages", Some(RecipientSource::Account(2))),
+            ("nobody", None),
+        ] {
+            assert_eq!(picked(text), expected, "{text:?}");
         }
     }
 
     #[test]
     fn a_typed_known_iban_fills_only_empty_rows() {
         let known = choice(RecipientSource::Account(1), Some("Erika Mustermann"));
-        let filled = |name: &str, bic: &str, known: Option<&RecipientChoice>| recognized_fill(name, bic, known);
+        let filled = |name: &str, bic: &str, known: Option<&RecipientChoice>| {
+            recognized_fill(RowText { text: name, filled: None }, RowText { text: bic, filled: None }, known)
+        };
 
         assert_eq!(
             filled("", "", Some(&known)),
@@ -623,6 +768,13 @@ mod tests {
         assert_eq!(filled("Max Mustermann", "", Some(&known)), None, "a typed name stays");
         assert_eq!(filled("", "", None), None, "unknown IBAN");
         assert_eq!(filled("", "", Some(&choice(RecipientSource::Account(1), None))), None, "no holder known");
+        // What the app filled in for an earlier recipient is replaced.
+        let earlier = RowText { text: "Max Mustermann", filled: Some("Max Mustermann") };
+        let looked_up = RowText { text: "COBADEFFXXX", filled: Some("COBADEFFXXX") };
+        assert_eq!(
+            recognized_fill(earlier, looked_up, Some(&known)),
+            Some(RecognizedFill { name: "Erika Mustermann".into(), bic: Some("BYLADEM1001".into()) })
+        );
     }
 
     #[test]

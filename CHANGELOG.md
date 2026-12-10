@@ -28,8 +28,8 @@ A release's section is also its release notes on GitHub.
   an optional default purpose for new transfers and a private note,
   searchable and sorted by name; adding, changing and removing a contact
   can be undone. **Choose…** in a transfer, standing order or scheduled
-  transfer lists the contacts after your own accounts (and fills in an
-  empty purpose with a contact's default purpose), and a typed IBAN of a
+  transfer lists the contacts after your own accounts (and fills in a
+  contact's default purpose unless you typed one), and a typed IBAN of a
   contact is named too. After a transfer your bank accepted, "Save to
   Address Book…" adds its payee; a transaction's menu offers "Add Payee to
   Address Book…". The demo database (`--dev`) has a few made-up contacts.

@@ -15,9 +15,11 @@
 // its own.
 //
 // Every change can be undone from its toast. The list is a virtualised
-// `GtkListView` over the contacts, filtered in its model, and is listed
-// anew after every change to the database (including an undo) while the
-// dialog is open. Names, IBANs and notes are third parties' personal data:
+// `GtkListView` over the contacts (up to `MAX_CONTACTS`, too many for a
+// `GtkListBox`), filtered in its model, and is listed anew after every
+// change to the database (including an undo) while the dialog is open. It
+// is styled as a `rich-list` with separators spanning the dialog's width:
+// `boxed-list` styles only `GtkListBox`. Names, IBANs and notes are third parties' personal data:
 // they are shown as plain text and never logged.
 
 use std::cell::RefCell;
@@ -33,7 +35,7 @@ use kontofux_core::{sepa, PaymentProblem};
 
 use crate::application::UndoToken;
 use crate::change::Change;
-use crate::iban_rows::IbanRows;
+use crate::iban_rows::{IbanHooks, IbanRows};
 use crate::payment_form::{problem_text, problems_label, show_problems};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::mark_invalid;
@@ -176,8 +178,9 @@ pub(crate) fn database_changed(window: &KontofuxWindow) {
     }
 }
 
-/// Opens the address book of `window`, over `parent`.
-pub(crate) fn present(window: &KontofuxWindow, parent: &impl IsA<gtk::Widget>) {
+/// Opens the address book of `window`, over `parent`; returns its dialog
+/// (for telling when it closes).
+pub(crate) fn present(window: &KontofuxWindow, parent: &impl IsA<gtk::Widget>) -> adw::Dialog {
     let book = AddressBook::new(window);
     window.imp().address_book.replace(Rc::downgrade(&book));
     book.load();
@@ -187,6 +190,7 @@ pub(crate) fn present(window: &KontofuxWindow, parent: &impl IsA<gtk::Widget>) {
         keep.take();
     });
     book.dialog.present(Some(parent));
+    book.dialog.clone()
 }
 
 impl AddressBook {
@@ -205,10 +209,8 @@ impl AddressBook {
             .model(&gtk::NoSelection::new(Some(filtered.clone())))
             .factory(&row_factory())
             .single_click_activate(true)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_bottom(12)
-            .css_classes(["boxed-list"])
+            .show_separators(true)
+            .css_classes(["rich-list"])
             .build();
         list.update_property(&[gtk::accessible::Property::Label(&gettext("Contacts"))]);
         let scrolled =
@@ -372,8 +374,8 @@ fn row_factory() -> gtk::SignalListItemFactory {
         labels.append(&subtitle);
         let arrow = gtk::Image::from_icon_name("go-next-symbolic");
         arrow.set_accessible_role(gtk::AccessibleRole::Presentation);
-        let row =
-            gtk::Box::builder().spacing(12).margin_start(12).margin_end(12).margin_top(8).margin_bottom(8).build();
+        // `rich-list` gives the row its padding.
+        let row = gtk::Box::builder().spacing(12).build();
         row.append(&labels);
         row.append(&arrow);
         item.set_child(Some(&row));
@@ -436,7 +438,7 @@ pub(crate) fn present_editor(
     let name = plain_text::entry_row(&gettext("Account Holder"));
     name.set_text(&draft.name);
     name.set_max_length(sepa::MAX_NAME_LEN as i32);
-    let account = IbanRows::new(&app, &draft.iban, &draft.bic);
+    let account = IbanRows::new(&app, &draft.iban, &draft.bic, IbanHooks::default());
     let purpose = plain_text::entry_row(&gettext("Default Purpose (Optional)"));
     purpose.set_text(&draft.purpose);
     purpose.set_max_length(sepa::MAX_PURPOSE_LEN as i32);

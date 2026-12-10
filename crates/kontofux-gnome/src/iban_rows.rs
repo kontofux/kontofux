@@ -14,7 +14,13 @@
 // The rows never change what the user entered behind their back: a BIC the
 // app filled in (from the bank directory, or by whoever uses the rows, see
 // `IbanRows::fill_bic`) is removed again when the IBAN changes; one the
-// user typed stays.
+// user typed stays. Formatting the IBAN (spaces, case) is no change.
+//
+// Whoever uses the rows hears of both events through `IbanHooks`, called
+// by the rows' own handlers after they are done: a change to another IBAN,
+// and the focus leaving the IBAN row once it is formatted. One handler per
+// event, so the order never depends on GTK's order of signal handlers or
+// event controllers.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -34,6 +40,12 @@ pub(crate) fn is_auto_filled(text: &str, auto: Option<&str>) -> bool {
     auto.is_some_and(|auto| auto == text.trim())
 }
 
+/// Whether the IBAN row's `text` is another IBAN than `previous`
+/// (normalised). Formatting it (spaces, case) is no change.
+pub(crate) fn is_other_iban(previous: &str, text: &str) -> bool {
+    sepa::normalize_iban(text) != previous
+}
+
 /// The BIC to fill in after a lookup found `found` for the IBAN's bank:
 /// only into an empty row.
 fn bic_to_fill(text: &str, found: Option<&str>) -> Option<String> {
@@ -41,10 +53,21 @@ fn bic_to_fill(text: &str, found: Option<&str>) -> Option<String> {
 }
 
 /// Calls `on_leave` whenever the keyboard focus leaves `row`.
-pub(crate) fn on_focus_leave(row: &impl IsA<gtk::Widget>, on_leave: impl Fn() + 'static) {
+fn on_focus_leave(row: &impl IsA<gtk::Widget>, on_leave: impl Fn() + 'static) {
     let focus = gtk::EventControllerFocus::new();
     focus.connect_leave(move |_| on_leave());
     row.add_controller(focus);
+}
+
+/// What the owner of [`IbanRows`] is told, after the rows handled it.
+#[derive(Default)]
+pub(crate) struct IbanHooks {
+    /// The IBAN changed to another one; what the app filled in for the old
+    /// one is gone from the BIC row already.
+    pub(crate) changed: Option<Box<dyn Fn()>>,
+    /// The keyboard focus left the IBAN row; a valid IBAN is formatted
+    /// already, so recognising it can't be undone by the formatting.
+    pub(crate) left: Option<Box<dyn Fn()>>,
 }
 
 /// The IBAN row with the Bank and BIC rows it fills in (see the module
@@ -59,11 +82,15 @@ pub(crate) struct IbanRows {
     looked_up: RefCell<Option<String>>,
     /// The BIC the app filled in, while the BIC row still holds it.
     auto_bic: RefCell<Option<String>>,
+    /// The IBAN the row holds, normalised, to tell a change from formatting.
+    current: RefCell<String>,
+    hooks: IbanHooks,
 }
 
 impl IbanRows {
-    /// The rows, holding `iban` (shown formatted) and `bic`.
-    pub(crate) fn new(app: &KontofuxApplication, iban: &str, bic: &str) -> Rc<Self> {
+    /// The rows, holding `iban` (shown formatted) and `bic`, telling
+    /// `hooks`.
+    pub(crate) fn new(app: &KontofuxApplication, iban: &str, bic: &str, hooks: IbanHooks) -> Rc<Self> {
         let rows = Rc::new(Self {
             app: app.downgrade(),
             iban: plain_text::entry_row(&gettext("IBAN")),
@@ -71,6 +98,8 @@ impl IbanRows {
             bic: plain_text::entry_row(&gettext("BIC (Optional)")),
             looked_up: RefCell::new(None),
             auto_bic: RefCell::new(None),
+            current: RefCell::new(sepa::normalize_iban(iban)),
+            hooks,
         });
         rows.iban.set_text(&sepa::format_iban(iban));
         rows.bic.set_text(bic);
@@ -89,9 +118,17 @@ impl IbanRows {
         on_focus_leave(&rows.iban, move || {
             if let Some(rows) = weak.upgrade() {
                 rows.iban_left();
+                if let Some(left) = &rows.hooks.left {
+                    left();
+                }
             }
         });
         rows
+    }
+
+    /// The BIC the app filled in, while the BIC row still holds it.
+    pub(crate) fn filled_bic(&self) -> Option<String> {
+        self.auto_bic.borrow().clone()
     }
 
     /// Puts `bic` into the BIC row as filled in by the app: it goes when
@@ -101,16 +138,25 @@ impl IbanRows {
         self.auto_bic.replace(Some(bic.to_owned()).filter(|bic| !bic.is_empty()));
     }
 
-    /// The IBAN changed: what was looked up or filled in for the old one no
-    /// longer applies. A BIC the app filled in goes; leaving the row looks
-    /// the bank up again.
+    /// The IBAN row's text changed. If it is another IBAN (not only
+    /// formatted), what was looked up or filled in for the old one no
+    /// longer applies: a BIC the app filled in goes, leaving the row looks
+    /// the bank up again, and the owner is told.
     fn iban_changed(&self) {
+        let text = self.iban.text();
+        if !is_other_iban(&self.current.borrow(), &text) {
+            return;
+        }
+        self.current.replace(sepa::normalize_iban(&text));
         let auto = self.auto_bic.take();
         if is_auto_filled(&self.bic.text(), auto.as_deref()) {
             self.bic.set_text("");
         }
         self.bank.set_visible(false);
         self.looked_up.replace(None);
+        if let Some(changed) = &self.hooks.changed {
+            changed();
+        }
     }
 
     /// Formats a valid IBAN (marks an invalid one) and looks up its bank
@@ -202,5 +248,23 @@ mod tests {
         assert_eq!(bic_to_fill("  ", Some("BYLADEM1001")).as_deref(), Some("BYLADEM1001"));
         assert_eq!(bic_to_fill("COBADEFFXXX", Some("BYLADEM1001")), None);
         assert_eq!(bic_to_fill("", None), None);
+    }
+
+    #[test]
+    fn formatting_the_iban_is_no_change() {
+        const IBAN: &str = "DE02120300000000202051";
+        for (previous, text, other) in [
+            (IBAN, "DE02 1203 0000 0000 2020 51", false),
+            (IBAN, "de02120300000000202051", false),
+            (IBAN, " DE02 1203 0000 0000 2020 51 ", false),
+            (IBAN, "DE02 1203 0000 0000 2020 5", true),
+            (IBAN, "DE89370400440532013000", true),
+            (IBAN, "", true),
+            ("", "", false),
+            ("", "D", true),
+            ("DE0212", "de02 12", false),
+        ] {
+            assert_eq!(is_other_iban(previous, text), other, "{previous:?} → {text:?}");
+        }
     }
 }

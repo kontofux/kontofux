@@ -42,9 +42,9 @@ use kontofux_core::{
 use crate::amount_entry::{amount_error_message, connect_amount_formatting, parse_amount_text};
 use crate::application::KontofuxApplication;
 use crate::dates;
-use crate::iban_rows::{is_auto_filled, on_focus_leave, IbanRows};
+use crate::iban_rows::{IbanHooks, IbanRows};
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
-use crate::recipient_picker::{self, FillFocus, RecipientPicker};
+use crate::recipient_picker::{self, FillFocus, RecipientPicker, RowText};
 use crate::widgets::{is_marked_invalid, mark_invalid};
 
 // ---------------------------------------------------------------------------
@@ -252,9 +252,26 @@ pub(crate) struct PayeeFields {
     pub(crate) reference: adw::EntryRow,
     /// How the amount is shown and read.
     format: NumberFormat,
-    /// The name the app filled in for a recognised IBAN, while the name row
-    /// still holds it.
-    auto_name: RefCell<Option<String>>,
+    /// What the app filled into the name and purpose rows (the IBAN rows
+    /// keep their BIC's).
+    filled: RefCell<AppFilled>,
+}
+
+/// The name and purpose the app filled in (by a choice or a recognised
+/// IBAN), each while its row still holds it: another IBAN removes them and
+/// the next choice replaces them (see [`recipient_picker::RowText`]).
+#[derive(Debug, Default)]
+struct AppFilled {
+    name: Option<String>,
+    purpose: Option<String>,
+}
+
+impl AppFilled {
+    /// `name` and `purpose` as filled in; empty ones are nothing filled in.
+    fn new(name: &str, purpose: Option<&str>) -> Self {
+        let filled = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        AppFilled { name: filled(name), purpose: purpose.and_then(filled) }
+    }
 }
 
 /// What a payment form's input is wrong in: the texts to show (one per
@@ -376,7 +393,7 @@ impl PayeeFields {
             picker: recipient_picker_of(weak),
             sender: RefCell::new(Sender::default()),
             name: entry_row(&gettext("Recipient"), &values.name),
-            account: IbanRows::new(app, &values.iban, values.bic.as_deref().unwrap_or_default()),
+            account: IbanRows::new(app, &values.iban, values.bic.as_deref().unwrap_or_default(), iban_hooks(weak)),
             amount: entry_row(&gettext("Amount in Euro"), &amount_text),
             purpose: entry_row(&gettext("Purpose"), &values.purpose),
             reference: entry_row(
@@ -384,7 +401,7 @@ impl PayeeFields {
                 values.reference.as_deref().unwrap_or_default(),
             ),
             format,
-            auto_name: RefCell::new(None),
+            filled: RefCell::new(AppFilled::default()),
         });
         fields.payee.set_plain_title(&gettext("Recipient"));
         fields.payee.set_header_suffix(Some(&fields.picker.button));
@@ -400,19 +417,6 @@ impl PayeeFields {
         for row in [&fields.name, iban, bic, &fields.amount, &fields.purpose, &fields.reference] {
             row.connect_changed(|row| mark_invalid(row, false));
         }
-        // After the IBAN rows' own handlers.
-        let weak = Rc::downgrade(&fields);
-        iban.connect_changed(move |_| {
-            if let Some(fields) = weak.upgrade() {
-                fields.iban_changed();
-            }
-        });
-        let weak = Rc::downgrade(&fields);
-        on_focus_leave(iban, move || {
-            if let Some(fields) = weak.upgrade() {
-                fields.recognize_iban();
-            }
-        });
         fields.set_sender(sender);
         fields
     }
@@ -458,33 +462,46 @@ impl PayeeFields {
     }
 
     /// Opens the address book over the form; the picker lists what it
-    /// holds the next time it opens.
-    fn edit_address_book(&self) {
+    /// holds the next time it opens, and the recipient's description is
+    /// brought up to date when it closes (every change to the address book
+    /// meanwhile, an undo included, is made in it).
+    fn edit_address_book(self: &Rc<Self>) {
         let Some(app) = self.app.upgrade() else { return };
         let button = &self.picker.button;
         let window = button
             .ancestor(crate::KontofuxWindow::static_type())
             .and_downcast::<crate::KontofuxWindow>()
             .or_else(|| app.active_window().and_downcast());
-        if let Some(window) = window {
-            crate::address_book::present(&window, button);
-        }
+        let Some(window) = window else { return };
+        let dialog = crate::address_book::present(&window, button);
+        let weak = Rc::downgrade(self);
+        dialog.connect_closed(move |_| {
+            if let Some(fields) = weak.upgrade() {
+                fields.update_known_recipient();
+            }
+        });
     }
 
     /// Fills the recipient rows with `choice` (see
     /// [`recipient_picker::fill_plan`]), looks its bank up and moves on to
     /// the first row left to fill in.
     pub(crate) fn choose(self: &Rc<Self>, choice: &RecipientChoice) {
-        let plan = recipient_picker::fill_plan(&self.purpose.text(), choice);
-        self.auto_name.replace(None);
+        let plan = {
+            let purpose_text = self.purpose.text();
+            let filled = self.filled.borrow();
+            let purpose = RowText { text: &purpose_text, filled: filled.purpose.as_deref() };
+            recipient_picker::fill_plan(purpose, self.purpose.is_sensitive(), choice)
+        };
         // First: changing the IBAN removes what was filled in for the old
         // one.
         self.account.iban.set_text(&plan.iban);
         self.name.set_text(&plan.name);
         self.account.fill_bic(&plan.bic);
-        if let Some(purpose) = plan.purpose {
-            self.purpose.set_text(&purpose);
+        if let Some(purpose) = &plan.purpose {
+            self.purpose.set_text(purpose);
         }
+        // A purpose left alone was typed (or can't change): none filled in.
+        self.filled.replace(AppFilled::new(&plan.name, plan.purpose.as_deref()));
         self.account.iban_left();
         let row = match plan.focus {
             FillFocus::Name => self.name.downgrade(),
@@ -498,27 +515,34 @@ impl PayeeFields {
         });
     }
 
-    /// The IBAN changed: a name the app filled in for the old one goes
-    /// (what the user typed stays; the IBAN rows do the same with the
-    /// BIC).
+    /// The IBAN changed to another one: the name and purpose the app
+    /// filled in for the old one go (what the user typed stays; the IBAN
+    /// rows do the same with the BIC).
     fn iban_changed(&self) {
-        let auto = self.auto_name.take();
-        if is_auto_filled(&self.name.text(), auto.as_deref()) {
-            self.name.set_text("");
+        let filled = self.filled.take();
+        for (row, filled) in [(&self.name, filled.name), (&self.purpose, filled.purpose)] {
+            let text = row.text();
+            if (RowText { text: &text, filled: filled.as_deref() }).is_app_filled() {
+                row.set_text("");
+            }
         }
         self.update_known_recipient();
     }
 
-    /// Fills the name (and an empty BIC) in for a typed IBAN of a recipient
-    /// the picker offers, if the name row is empty.
+    /// Fills the name (and the BIC) in for a typed IBAN of a recipient the
+    /// picker offers, into rows the user didn't type in. Called once the
+    /// IBAN is formatted, so formatting can't remove it again.
     fn recognize_iban(&self) {
         let known = self.known_recipient();
-        let bic = &self.account.bic;
-        let Some(fill) = recipient_picker::recognized_fill(&self.name.text(), &bic.text(), known.as_ref()) else {
+        let (name_text, bic_text) = (self.name.text(), self.account.bic.text());
+        let (name_filled, bic_filled) = (self.filled.borrow().name.clone(), self.account.filled_bic());
+        let name = RowText { text: &name_text, filled: name_filled.as_deref() };
+        let bic = RowText { text: &bic_text, filled: bic_filled.as_deref() };
+        let Some(fill) = recipient_picker::recognized_fill(name, bic, known.as_ref()) else {
             return;
         };
         self.name.set_text(&fill.name);
-        self.auto_name.replace(Some(fill.name));
+        self.filled.borrow_mut().name = Some(fill.name);
         if let Some(bic) = fill.bic {
             self.account.fill_bic(&bic);
         }
@@ -595,6 +619,25 @@ impl PayeeFields {
             };
             mark_invalid(row, true);
         }
+    }
+}
+
+/// What the IBAN rows of the rows `fields` will be tell them: another
+/// IBAN, and the focus leaving the IBAN row (once it is formatted). Held
+/// weakly.
+fn iban_hooks(fields: &Weak<PayeeFields>) -> IbanHooks {
+    let (changed, left) = (fields.clone(), fields.clone());
+    IbanHooks {
+        changed: Some(Box::new(move || {
+            if let Some(fields) = changed.upgrade() {
+                fields.iban_changed();
+            }
+        })),
+        left: Some(Box::new(move || {
+            if let Some(fields) = left.upgrade() {
+                fields.recognize_iban();
+            }
+        })),
     }
 }
 

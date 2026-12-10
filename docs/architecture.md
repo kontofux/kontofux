@@ -1751,16 +1751,24 @@ euro with a SEPA IBAN, not depots, then the accounts outside Kontofux
 ("Your Accounts"), then the contacts by name ("Address Book"); never the
 sending account, by id or IBAN; each IBAN once, so a contact whose IBAN
 became an own account's shows as own). A choice only fills the rows
-(`fill_plan`: name, IBAN and BIC replaced, a contact's default purpose only
-into an empty purpose row, focus on the amount); a typed IBAN of one of
-them is named below the heading and fills an empty name (removed again if
-the IBAN changes, like a BIC filled in from the bank directory). A payee
+(`fill_plan`: name, IBAN and BIC replaced, a contact's default purpose
+into a purpose row the user didn't type in and may change, focus on the
+amount); a typed IBAN of one of them is named below the heading and fills
+in the name unless the user typed one. What the app filled in (name, BIC
+and purpose, `RowText`) is remembered while the row holds it: the next
+choice replaces it and another IBAN removes it, like a BIC filled in from
+the bank directory; formatting the IBAN is no change. `IbanRows` tells
+`PayeeFields` of another IBAN and of the focus leaving the IBAN row, after
+formatting it (`IbanHooks`), so recognition never depends on the order of
+GTK's handlers; Enter in the picker's search picks the first match of the
+text typed then (`first_match`), not of the list as last filtered. A payee
 IBAN of the sending account is refused (`validate_input`). Names, IBANs and
 notes are never logged; `RecipientChoice`'s `Debug` leaves them out.
 
 The address book (`address_book.rs`, main menu and "Edit Address Book…" in
 the picker) lists the contacts sorted by name in a filtered `GtkListView`
-(search by name, note or IBAN), listed anew after every database change
+(search by name, note or IBAN; a `rich-list` with separators, since
+`boxed-list` styles only `GtkListBox`), listed anew after every database change
 while open (`KontofuxWindow::database_changed`, which an undo also
 triggers). Its editor adds, changes and removes contacts through
 `Database::{add,update,remove}_contact` with `mutate_with_undo`

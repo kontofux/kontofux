@@ -456,7 +456,9 @@ impl KontofuxWindow {
             .activate(move |win: &Self, _, _| crate::payment_orders_view::present(win))
             .build();
         let address_book_action = gio::ActionEntry::builder("address-book")
-            .activate(move |win: &Self, _, _| crate::address_book::present(win, win))
+            .activate(move |win: &Self, _, _| {
+                crate::address_book::present(win, win);
+            })
             .build();
         let change_password_action = gio::ActionEntry::builder("change-password")
             .activate(move |win: &Self, _, _| crate::password_dialog::present(win))

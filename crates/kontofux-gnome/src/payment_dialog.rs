@@ -402,11 +402,7 @@ impl TransferDialog {
             review.set_can_pop(false);
         }
         let outcome = send_order(&app, &self.dialog, order, prepared).await;
-        let is_new_payee = {
-            let session = app.session();
-            session.as_ref().is_some_and(|session| recipients::is_new_payee(&session.database, &payee.iban))
-        };
-        let save = offers_save(&outcome, is_new_payee).then_some(payee);
+        let save = offers_save(&outcome, is_new_payee(&app, &payee.iban)).then_some(payee);
         let result = result_page(&summary, &outcome, &self.dialog, self.window.clone(), save);
         self.navigation.push(&result);
     }
@@ -919,7 +915,8 @@ pub(crate) fn result_page(
 }
 
 /// "Save to Address Book…": opens the contact editor filled in with the
-/// payee; once saved, the button goes and `toasts` offers to undo it.
+/// payee; once saved, the button goes and `toasts` offers to undo it. An
+/// undo brings the button back if the payee is new again.
 fn save_payee_button(
     draft: ContactDraft,
     window: glib::WeakRef<KontofuxWindow>,
@@ -932,17 +929,32 @@ fn save_payee_button(
     button.connect_clicked(move |button| {
         let Some(window) = window.upgrade() else { return };
         let (shown, toasts, toast_window) = (button.downgrade(), toasts.clone(), window.downgrade());
+        let iban = draft.iban.clone();
         let editing = address_book::Editing::New(draft.clone());
         address_book::present_editor(&window, button, editing, move |message, token| {
             if let Some(button) = shown.upgrade() {
                 button.set_visible(false);
             }
-            if let (Some(toasts), Some(window)) = (toasts.upgrade(), toast_window.upgrade()) {
-                toasts.add_toast(window.undo_toast(&message, token));
-            }
+            let (Some(toasts), Some(window)) = (toasts.upgrade(), toast_window.upgrade()) else { return };
+            let toast = window.undo_toast(&message, token);
+            // After the toast's own handler, which undoes the change.
+            let (shown, undo_window, iban) = (shown.clone(), window.downgrade(), iban.clone());
+            toast.connect_button_clicked(move |_| {
+                if let (Some(button), Some(window)) = (shown.upgrade(), undo_window.upgrade()) {
+                    button.set_visible(is_new_payee(&window.app(), &iban));
+                }
+            });
+            toasts.add_toast(toast);
         });
     });
     button
+}
+
+/// Whether the payee with `iban` could be added to the address book now
+/// (see [`recipients::is_new_payee`]).
+fn is_new_payee(app: &KontofuxApplication, iban: &str) -> bool {
+    let session = app.session();
+    session.as_ref().is_some_and(|session| recipients::is_new_payee(&session.database, iban))
 }
 
 #[cfg(test)]

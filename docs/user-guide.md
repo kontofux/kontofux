@@ -521,11 +521,13 @@ and your accounts outside Kontofux (**Your Other Accounts** under
 **Transfers Between Your Accounts…**) under **Your Accounts**, then your
 contacts under **Address Book** (see "Address book"), and you can search it
 by name, note or IBAN. Choosing one fills in the account holder's name, the
-IBAN and the BIC, and a contact's default purpose if the purpose is still
-empty; you can still change everything before the review. **Edit Address
+IBAN and the BIC, and a contact's default purpose unless you typed a
+purpose; you can still change everything before the review. Choosing
+another recipient replaces what Kontofux filled in, and changing the IBAN
+removes it (a purpose and a BIC you typed stay). **Edit Address
 Book…** at the bottom of the list opens the address book. If you type the
 IBAN of one of your accounts or contacts, Kontofux names it below
-**Recipient** and fills in the holder's name if that row is empty. The
+**Recipient** and fills in the holder's name unless you typed one. The
 account the money leaves from is never offered, and a transfer to it is
 refused.
 
