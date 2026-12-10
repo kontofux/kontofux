@@ -193,6 +193,7 @@ impl Database {
         database.transactions = demo_data::seed_transactions(&database.categories, today);
         demo_data::seed_budgets(&mut database);
         demo_data::seed_contacts(&mut database);
+        demo_data::seed_offline_demo_connection(&mut database);
         // Valid by construction: a valid IBAN no account in Kontofux has.
         let _ = database.add_other_account(
             "Building Savings",
@@ -1087,13 +1088,13 @@ mod tests {
     #[test]
     fn account_by_iban_finds_the_matching_account() {
         let database = Database::seeded(DEMO_DAY);
-        assert_eq!(database.account_by_iban("DE00100000000012340001").unwrap().id, 1);
+        assert_eq!(database.account_by_iban("DE79123456780012340001").unwrap().id, 1);
     }
 
     #[test]
     fn account_by_iban_ignores_spacing_and_case() {
         let database = Database::seeded(DEMO_DAY);
-        assert_eq!(database.account_by_iban(" de00 1000 0000 0012 3400 01 ").unwrap().id, 1);
+        assert_eq!(database.account_by_iban(" de79 1234 5678 0012 3400 01 ").unwrap().id, 1);
     }
 
     #[test]
@@ -1106,9 +1107,9 @@ mod tests {
     fn account_by_iban_mut_allows_updating_the_matched_account() {
         let mut database = Database::seeded(DEMO_DAY);
 
-        database.account_by_iban_mut("DE00100000000012340001").unwrap().balance = eur(100);
+        database.account_by_iban_mut("DE79123456780012340001").unwrap().balance = eur(100);
 
-        assert_eq!(database.account_by_iban("DE00100000000012340001").unwrap().balance, eur(100));
+        assert_eq!(database.account_by_iban("DE79123456780012340001").unwrap().balance, eur(100));
     }
 
     #[test]

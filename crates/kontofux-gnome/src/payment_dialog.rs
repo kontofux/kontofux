@@ -993,6 +993,7 @@ mod tests {
             BankFailure::Locked,
             BankFailure::Unavailable("no helper".into()),
             BankFailure::DemoBankOnly,
+            BankFailure::DemoOnly,
             BankFailure::NoSandbox,
             // Regression: these exits before the request was sent recorded
             // the order as unknown.

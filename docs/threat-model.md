@@ -200,9 +200,10 @@ checks keep it to the demo: the app passes the flag only in dev mode and
 only for a connection of the demo backend (`kontofux-demo`), and refuses
 such a connection outside dev mode before starting any helper
 (`BankFailure::DemoOnly`); the app sends a request only to a helper
-reporting the backend its connection belongs to (`admit`), so a real
-connection never reaches the demo backend and the demo connection never
-reaches kontofux-fints; and the demo backend serves only the demo
+running the backend its mode is for and its connection belongs to
+(`runs_expected_backend`, `admit`), so a real connection never reaches the
+demo backend and the demo connection never reaches kontofux-fints; and
+the demo backend serves only the demo
 connection (server `https://demo.invalid/`, a reserved name that never
 resolves, and its own login) and refuses anything else before asking
 anything. The helper itself can't tell dev mode (it never gets `--dev`);

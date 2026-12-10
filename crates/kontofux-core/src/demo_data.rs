@@ -24,19 +24,17 @@
 // layer the UI reads directly. The default categories are in
 // `reports::builtin`.
 
+use kontofux_model::offline_demo;
+
 use crate::contacts::ContactInput;
 use crate::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, SecurityKind, Trade};
 use crate::model::ReferenceChoice;
 use crate::reports::BuiltinCategory;
 use crate::BookingStatus;
 use crate::{
-    Account, AccountGroup, AccountType, Category, Currency, Database, Date, Decimal, Isin, Money, PriceUnit, Quantity,
-    QuantityKind, SecurityPrice, Transaction,
+    Account, AccountGroup, AccountType, BackendId, BankAccount, Category, Currency, Database, Date, Decimal, Isin,
+    LinkDecision, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice, Transaction,
 };
-
-/// The fake-but-plausible bank behind every seeded account, so IBAN/BIC
-/// fields have something to show without pointing at a real institution.
-const DEMO_BIC: &str = "DEMODEFFXXX";
 
 /// An amount in euro cents, e.g. `eur(320_000)` for 3,200.00 €.
 fn eur(minor: i64) -> Money {
@@ -53,23 +51,9 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 // booked balance, demonstrating the two aren't always equal.
                 Account {
                     owner: Some(HOLDER.to_string()),
-                    ..account(
-                        1,
-                        "Main Account",
-                        AccountType::Checking,
-                        eur(234_567),
-                        Some(eur(220_000)),
-                        "DE00100000000012340001",
-                    )
+                    ..account(1, "Main Account", AccountType::Checking, eur(234_567), Some(eur(220_000)), MAIN_IBAN)
                 },
-                account(
-                    2,
-                    "Joint Account",
-                    AccountType::Checking,
-                    eur(123_000),
-                    Some(eur(123_000)),
-                    "DE00100000000012340002",
-                ),
+                account(2, "Joint Account", AccountType::Checking, eur(123_000), Some(eur(123_000)), JOINT_IBAN),
             ],
         },
         AccountGroup {
@@ -79,8 +63,8 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 // Banks don't typically report a separate available balance
                 // for savings accounts, so it's left unknown rather than
                 // guessed at.
-                account(3, "Emergency Fund", AccountType::Savings, eur(800_000), None, "DE00100000000012340003"),
-                account(4, "Holiday Savings", AccountType::Savings, eur(120_000), None, "DE00100000000012340004"),
+                account(3, "Emergency Fund", AccountType::Savings, eur(800_000), None, EMERGENCY_FUND_IBAN),
+                account(4, "Holiday Savings", AccountType::Savings, eur(120_000), None, HOLIDAY_SAVINGS_IBAN),
             ],
         },
         AccountGroup {
@@ -130,10 +114,10 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
     ]
 }
 
-/// A seeded checking/savings account with a fake IBAN at [`DEMO_BIC`] and no
-/// other identifying details yet (as if the user typed name/balance in by
-/// hand and hasn't imported a statement for it) — and no bank connection,
-/// since a manually entered account has no live FinTS/HBCI login behind it.
+/// A seeded checking/savings account with its IBAN at the offline demo bank
+/// ([`offline_demo::BIC`]) and no other identifying details yet (as if the
+/// user typed name/balance in by hand). [`seed_offline_demo_connection`]
+/// links it to the demo bank's connection.
 fn account(
     id: u64,
     name: &str,
@@ -150,7 +134,7 @@ fn account(
         available_balance,
         owner: None,
         iban: Some(iban.to_string()),
-        bic: Some(DEMO_BIC.to_string()),
+        bic: Some(offline_demo::BIC.to_string()),
         account_number: None,
         bank_code: None,
         comment: None,
@@ -159,9 +143,12 @@ fn account(
     }
 }
 
-/// The demo accounts' IBANs, for transfers between them.
-const MAIN_IBAN: &str = "DE00100000000012340001";
-const EMERGENCY_FUND_IBAN: &str = "DE00100000000012340003";
+/// The demo accounts' IBANs: the offline demo bank's accounts (valid IBANs
+/// at a made-up bank code), so transfers between them can be tried.
+const MAIN_IBAN: &str = offline_demo::ACCOUNTS[0].iban;
+const JOINT_IBAN: &str = offline_demo::ACCOUNTS[1].iban;
+const EMERGENCY_FUND_IBAN: &str = offline_demo::ACCOUNTS[2].iban;
+const HOLIDAY_SAVINGS_IBAN: &str = offline_demo::ACCOUNTS[3].iban;
 const MAIN_ACCOUNT: u64 = 1;
 const JOINT_ACCOUNT: u64 = 2;
 const EMERGENCY_FUND: u64 = 3;
@@ -661,6 +648,43 @@ pub(crate) const DEMO_CONTACTS: [ContactInput<'static>; 3] = [
     },
 ];
 
+/// The offline demo bank's connection "Demo Bank (offline)" (see
+/// [`offline_demo`]), linked to the checking and savings accounts, so
+/// transfers can be tried in dev mode: the app runs it in the bank helper's
+/// offline demo backend, which sends nothing. No backend state: the demo
+/// backend keeps none.
+pub(crate) fn seed_offline_demo_connection(database: &mut Database) {
+    let Ok(backend) = BackendId::new(offline_demo::BACKEND_ID) else {
+        debug_assert!(false, "the demo backend's id is valid (tested in kontofux-model)");
+        return;
+    };
+    let connection = database.add_bank_connection(
+        offline_demo::CONNECTION_NAME.to_string(),
+        offline_demo::connection_kind(),
+        backend,
+        Some(offline_demo::LOGIN.to_string()),
+    );
+    let decisions: Vec<(BankAccount, LinkDecision)> = offline_demo::ACCOUNTS
+        .iter()
+        .filter_map(|demo| {
+            let account = database.account_by_iban(demo.iban)?;
+            let bank_account = BankAccount {
+                iban: Some(demo.iban.to_string()),
+                bic: Some(offline_demo::BIC.to_string()),
+                bank_code: Some(offline_demo::BANK_CODE.to_string()),
+                name: Some(demo.product.to_string()),
+                currency: Some(Currency::EUR),
+                account_type: Some(demo.account_type),
+                ..BankAccount::default()
+            };
+            Some((bank_account, LinkDecision::Link(account.id)))
+        })
+        .collect();
+    // Valid by construction (the demo tests check it).
+    let linked = database.link_bank_accounts(connection, &decisions);
+    debug_assert!(linked.is_ok(), "{linked:?}");
+}
+
 /// The demo address book ([`DEMO_CONTACTS`]).
 pub(crate) fn seed_contacts(database: &mut Database) {
     for contact in &DEMO_CONTACTS {
@@ -797,6 +821,47 @@ mod tests {
         assert_eq!(database.contacts().len(), DEMO_CONTACTS.len());
         let rent = database.contact_by_iban("DE70500105170000000002").expect("the landlord");
         assert!(database.transactions.iter().any(|tx| tx.counterparty_iban.as_deref() == Some(rent.iban.as_str())));
+    }
+
+    /// The offline demo bank serves the checking and savings accounts, so
+    /// transfers (also "Transfer To" between them) can be tried in dev mode.
+    #[test]
+    fn the_demo_links_its_checking_and_savings_accounts_to_the_offline_demo_bank() {
+        let database = Database::seeded(DEMO_DAY);
+
+        let [connection] = &database.bank_connections[..] else { panic!("{:?}", database.bank_connections) };
+        assert_eq!(connection.name, offline_demo::CONNECTION_NAME);
+        assert_eq!(connection.backend.as_str(), offline_demo::BACKEND_ID);
+        assert_eq!(connection.backend_ref.as_deref(), Some(offline_demo::LOGIN));
+        assert!(offline_demo::is_demo_connection(&connection.kind));
+        let links: Vec<_> = database.account_links_of(connection.id).collect();
+        let linked: Vec<u64> = links.iter().map(|link| link.account_id).collect();
+        assert_eq!(linked, [MAIN_ACCOUNT, JOINT_ACCOUNT, EMERGENCY_FUND, 4]);
+        for link in links {
+            let account = database.account(link.account_id).unwrap();
+            assert_eq!(link.iban, account.iban, "{}", account.name);
+            assert!(crate::sepa::validate_iban(link.iban.as_deref().unwrap()).is_ok());
+        }
+        assert!(database.backend_states.is_empty(), "the demo backend keeps no state");
+        assert!(crate::recipients::sends_transfers(&database, MAIN_ACCOUNT));
+        let targets = crate::recipients::transfer_targets(&database, MAIN_ACCOUNT);
+        assert!(targets.iter().any(|target| target.iban == EMERGENCY_FUND_IBAN), "Transfer To");
+    }
+
+    /// Verification of Payee at the offline demo bank says "match" for the
+    /// demo's contacts and the holder of the main account.
+    #[test]
+    fn the_offline_demo_bank_knows_the_demo_payees() {
+        for contact in &DEMO_CONTACTS {
+            assert_eq!(offline_demo::holder(contact.iban).map(|holder| holder.name), Some(contact.name));
+        }
+        assert_eq!(offline_demo::holder(MAIN_IBAN).map(|holder| holder.name), Some(HOLDER));
+        assert_eq!(offline_demo::holder(BUILDING_SAVINGS_IBAN).map(|holder| holder.name), Some(HOLDER));
+    }
+
+    #[test]
+    fn a_real_database_starts_without_a_connection() {
+        assert!(Database::empty().bank_connections.is_empty());
     }
 
     #[test]

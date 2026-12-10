@@ -50,6 +50,10 @@
 // In dev mode the helper reaches only the local demo bank: it gets the demo
 // bank's certificate authority (`KONTOFUX_DEMOBANK_CA`), and requests to any
 // other server are refused (docs/architecture.md, "Dev mode: the demo bank").
+// The demo database's connection "Demo Bank (offline)" runs in the helper's
+// offline demo backend (`--demo-offline`), only in dev mode
+// (docs/architecture.md, "Dev mode: the offline demo bank"): see
+// `helper_mode`.
 // Closing a window during an operation asks first (see `KontofuxWindow`),
 // except for quick queries.
 //
@@ -63,7 +67,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
@@ -83,7 +87,9 @@ use kontofux_banking::{
 use kontofux_banking_app::finished::{self, FinishedRequest, StateStored};
 use kontofux_banking_app::login_states;
 use kontofux_banking_app::remembered_pin::{login_outcome, PinKeeper, PinPrompt};
-use kontofux_core::{BackendId, BackendState, ConnectionKind, Database, PinStorage, Timestamp};
+use kontofux_core::{
+    offline_demo, BackendId, BackendState, BankConnection, ConnectionKind, Database, PinStorage, Timestamp,
+};
 use zeroize::Zeroizing;
 
 use crate::application::KontofuxApplication;
@@ -126,6 +132,9 @@ pub(crate) enum BankFailure {
     /// Dev mode reaches only the local demo bank: its certificate isn't
     /// configured, or the request names another server.
     DemoBankOnly,
+    /// The connection belongs to dev mode's offline demo bank, which runs
+    /// only in dev mode: nothing was started.
+    DemoOnly,
     /// The helper could apply none of its sandbox (neither Landlock nor
     /// seccomp), so it got no request: a compromised helper would have the
     /// user's files.
@@ -159,6 +168,7 @@ impl fmt::Display for BankFailure {
                 f,
                 "dev mode only reaches the local demo bank: set {DEMO_BANK_CA_ENV_VAR} and use its server on this machine"
             ),
+            BankFailure::DemoOnly => f.write_str("the offline demo bank's connection works only in dev mode"),
             BankFailure::NoSandbox => {
                 f.write_str("online banking unavailable: the bank helper can't be sandboxed here")
             }
@@ -183,6 +193,9 @@ impl BankFailure {
             }
             BankFailure::DemoBankOnly => gettext(
                 "In demo mode, online banking only works with the demo bank on this computer. Start it, set KONTOFUX_DEMOBANK_CA to its certificate (var/tls/ca.der) and use its server address.",
+            ),
+            BankFailure::DemoOnly => gettext(
+                "This bank connection belongs to the demo mode. It only works when Kontofux is started with --dev.",
             ),
             BankFailure::NoSandbox => gettext(
                 "Online banking is not available: this system cannot isolate the bank helper from your files. See About Kontofux → Troubleshooting.",
@@ -333,6 +346,7 @@ impl BankFailure {
             | BankFailure::Locked
             | BankFailure::Unavailable(_)
             | BankFailure::DemoBankOnly
+            | BankFailure::DemoOnly
             | BankFailure::NoSandbox
             | BankFailure::CancelledBeforeStart
             | BankFailure::OtherBackend
@@ -698,18 +712,36 @@ pub(crate) async fn run_storing(
 
 /// The name Kontofux has for the stored connection `connection` refers to.
 fn connection_name(database: &Database, connection: &ConnectionRef) -> Option<String> {
+    stored_connections(database, connection).next().map(|stored| stored.name.clone())
+}
+
+/// The stored bank connections `connection` names: its login (backend
+/// reference, bank code and user id).
+fn stored_connections<'a>(
+    database: &'a Database,
+    connection: &'a ConnectionRef,
+) -> impl Iterator<Item = &'a BankConnection> + Clone {
     let ConnectionKind::FinTsPinTan(wanted) = &connection.kind;
-    database
-        .bank_connections
-        .iter()
-        .find(|stored| {
-            let ConnectionKind::FinTsPinTan(login) = &stored.kind;
-            stored.backend_ref.is_some()
-                && stored.backend_ref == connection.backend_ref
-                && login.bank_code == wanted.bank_code
-                && login.user_id == wanted.user_id
-        })
-        .map(|stored| stored.name.clone())
+    database.bank_connections.iter().filter(move |stored| {
+        let ConnectionKind::FinTsPinTan(login) = &stored.kind;
+        stored.backend_ref.is_some()
+            && stored.backend_ref == connection.backend_ref
+            && login.bank_code == wanted.bank_code
+            && login.user_id == wanted.user_id
+    })
+}
+
+/// The backend the stored connection `connection` names belongs to: the
+/// offline demo backend if any such connection is the demo's (fail
+/// closed), else the first one's; `None` if none is stored.
+fn stored_backend<'a>(database: &'a Database, connection: &'a ConnectionRef) -> Option<&'a BackendId> {
+    let mut backends = stored_connections(database, connection).map(|stored| &stored.backend);
+    backends.clone().find(|backend| is_offline_demo(backend)).or_else(|| backends.next())
+}
+
+/// Whether `backend` is dev mode's offline demo backend.
+fn is_offline_demo(backend: &BackendId) -> bool {
+    backend.as_str() == offline_demo::BACKEND_ID
 }
 
 /// The remembered-PIN handling of an operation's login.
@@ -749,8 +781,12 @@ async fn run_with_pin(
         return (Err(BankFailure::Locked), setup_pin);
     }
     let ca = demo_bank_ca(std::env::var_os(DEMO_BANK_CA_ENV_VAR));
-    let demo_bank = match demo_bank_for(&request, crate::dev_mode::is_dev_mode(), ca) {
-        Ok(demo_bank) => demo_bank,
+    let backend = request.connection().and_then(|connection| {
+        let session = app.session();
+        session.as_ref().and_then(|session| stored_backend(&session.database, connection).cloned())
+    });
+    let mode = match helper_mode(&request, backend.as_ref(), crate::dev_mode::is_dev_mode(), ca) {
+        Ok(mode) => mode,
         Err(failure) => return (Err(failure), setup_pin),
     };
 
@@ -759,7 +795,7 @@ async fn run_with_pin(
             .or_else(|| app.session().as_ref().and_then(|session| connection_name(&session.database, connection)));
         PinContext::of(connection, name.as_deref())
     });
-    let active = match Active::start(app, &request, pin_context, demo_bank.as_deref()) {
+    let active = match Active::start(app, &request, pin_context, mode) {
         Ok(active) => active,
         Err(detail) => return (Err(BankFailure::Unavailable(detail)), setup_pin),
     };
@@ -958,12 +994,63 @@ fn demo_bank_for(request: &Request, dev_mode: bool, ca: Option<PathBuf>) -> Resu
     Ok(ca)
 }
 
+/// How the helper of a request runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HelperMode {
+    /// The kontofux-fints backend with the system's trusted certificates.
+    Banks,
+    /// Dev mode: the kontofux-fints backend trusting only the demo bank's
+    /// certificate authority at this path, and only loopback servers.
+    DemoBank(PathBuf),
+    /// Dev mode: the offline demo backend, for the demo connection; no
+    /// network at all.
+    OfflineDemo,
+}
+
+/// The helper mode of `request`, whose connection belongs to `backend` as
+/// the database has it (`None`: no connection, or none stored). A
+/// connection of the offline demo backend runs in it, only in dev mode
+/// (outside it the request fails before any helper starts); every other
+/// request as [`demo_bank_for`] says, with the certificate `ca` in dev mode.
+fn helper_mode(
+    request: &Request,
+    backend: Option<&BackendId>,
+    dev_mode: bool,
+    ca: Option<PathBuf>,
+) -> Result<HelperMode, BankFailure> {
+    match backend {
+        Some(backend) if is_offline_demo(backend) => {
+            if dev_mode {
+                Ok(HelperMode::OfflineDemo)
+            } else {
+                Err(BankFailure::DemoOnly)
+            }
+        }
+        _ => Ok(demo_bank_for(request, dev_mode, ca)?.map_or(HelperMode::Banks, HelperMode::DemoBank)),
+    }
+}
+
+/// Whether a helper started in `mode` runs the backend that mode is for:
+/// the offline demo backend exactly when it was asked for.
+fn runs_expected_backend(mode: &HelperMode, backend: &BackendId) -> bool {
+    is_offline_demo(backend) == (*mode == HelperMode::OfflineDemo)
+}
+
 /// The helper's arguments besides the program: protocol, what its sandbox
 /// lets it reach (nothing for a request that never talks to the bank, else
 /// the request's bank server ports) and, in dev mode, the demo bank's
-/// certificate.
-fn helper_arguments(request: &Request, demo_bank: Option<&Path>) -> Vec<OsString> {
+/// certificate; for the offline demo backend only that (no network at
+/// all).
+fn helper_arguments(request: &Request, mode: &HelperMode) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["--protocol".into(), PROTOCOL_VERSION.to_string().into()];
+    let demo_bank = match mode {
+        HelperMode::Banks => None,
+        HelperMode::DemoBank(ca) => Some(ca.as_path()),
+        HelperMode::OfflineDemo => {
+            args.push("--demo-offline".into());
+            return args;
+        }
+    };
     if request.contacts_bank() {
         // 443 is always allowed, except to the demo bank, which gets only
         // the ports named.
@@ -983,6 +1070,8 @@ fn helper_arguments(request: &Request, demo_bank: Option<&Path>) -> Vec<OsString
 /// One running helper process and the operation in it.
 struct Active {
     process: gio::Subprocess,
+    /// How the helper was started.
+    mode: HelperMode,
     stdout: gio::InputStream,
     writer: FrameWriter,
     session: RefCell<ClientSession>,
@@ -1031,9 +1120,9 @@ impl Active {
         app: &KontofuxApplication,
         request: &Request,
         pin_context: Option<PinContext>,
-        demo_bank: Option<&Path>,
+        mode: HelperMode,
     ) -> Result<Rc<Self>, String> {
-        let args = helper_arguments(request, demo_bank);
+        let args = helper_arguments(request, &mode);
         let argv: Vec<&OsStr> =
             std::iter::once(OsStr::new(BANK_HELPER)).chain(args.iter().map(OsString::as_os_str)).collect();
         let flags =
@@ -1073,6 +1162,7 @@ impl Active {
         };
         let active = Rc::new(Self {
             process,
+            mode,
             stdout,
             writer: FrameWriter::new(stdin),
             session: RefCell::new(ClientSession::new()),
@@ -1382,6 +1472,11 @@ async fn drive(
     hooks: Hooks<'_>,
 ) -> Result<Response, BankFailure> {
     let backend = handshake(app, active).await?;
+    if !runs_expected_backend(&active.mode, &backend) {
+        return Err(BankFailure::Unavailable(format!(
+            "the bank helper runs backend {backend}, not the one it was started for"
+        )));
+    }
     admit(app, active, &backend, &request)?;
     let (state, settled) = login_data(app, &backend, &request)?;
     let context = RequestContext::of(backend, &request);
@@ -1854,6 +1949,8 @@ fn forward_line(bytes: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     fn message(subject: &str, text: &str) -> BankMessage {
@@ -1910,6 +2007,7 @@ mod tests {
             BankFailure::Locked,
             BankFailure::Unavailable("detail".into()),
             BankFailure::DemoBankOnly,
+            BankFailure::DemoOnly,
             BankFailure::NoSandbox,
             BankFailure::CancelledBeforeStart,
             BankFailure::OtherBackend,
@@ -2005,9 +2103,9 @@ mod tests {
     #[test]
     fn the_helper_is_told_which_ports_to_allow() {
         let version = PROTOCOL_VERSION.to_string();
-        let args = helper_arguments(&sync("https://fints.example:8443/"), None);
+        let args = helper_arguments(&sync("https://fints.example:8443/"), &HelperMode::Banks);
         assert_eq!(args, ["--protocol", &version, "--connect-port", "8443"].map(OsString::from));
-        let args = helper_arguments(&sync("https://fints.example/"), None);
+        let args = helper_arguments(&sync("https://fints.example/"), &HelperMode::Banks);
         assert_eq!(args, ["--protocol", &version].map(OsString::from), "443 is always allowed");
     }
 
@@ -2018,10 +2116,13 @@ mod tests {
             name: "Bank".into(),
             kind: kontofux_core::ConnectionKind::FinTsPinTan(login("https://fints.example:8443/")),
         });
-        assert_eq!(helper_arguments(&create, None), ["--protocol", &version, "--offline"].map(OsString::from));
+        assert_eq!(
+            helper_arguments(&create, &HelperMode::Banks),
+            ["--protocol", &version, "--offline"].map(OsString::from)
+        );
         let ca = Path::new("/home/dev/kontofux-demobank/var/tls/ca.der");
         assert_eq!(
-            helper_arguments(&Request::Capabilities, Some(ca)),
+            helper_arguments(&Request::Capabilities, &HelperMode::DemoBank(ca.into())),
             ["--protocol", &version, "--offline", "--demo-bank", ca.to_str().unwrap()].map(OsString::from)
         );
     }
@@ -2030,7 +2131,7 @@ mod tests {
     fn the_demo_bank_helper_gets_its_certificate_and_only_the_ports_named() {
         let ca = Path::new("/home/dev/kontofux-demobank/var/tls/ca.der");
         let version = PROTOCOL_VERSION.to_string();
-        let args = helper_arguments(&sync("https://127.0.0.1:443/fints/demo"), Some(ca));
+        let args = helper_arguments(&sync("https://127.0.0.1:443/fints/demo"), &HelperMode::DemoBank(ca.into()));
         assert_eq!(
             args,
             ["--protocol", &version, "--connect-port", "443", "--demo-bank", ca.to_str().unwrap()].map(OsString::from)
@@ -2082,6 +2183,85 @@ mod tests {
         assert_eq!(demo_bank_for(&lookup, true, None), Err(BankFailure::DemoBankOnly));
         assert_eq!(demo_bank_for(&lookup, true, ca()), Ok(ca()));
         assert_eq!(demo_bank_for(&lookup, false, None), Ok(None));
+    }
+
+    fn demo_sync() -> Request {
+        let connection = ConnectionRef { kind: offline_demo::connection_kind(), backend_ref: Some("demo".into()) };
+        Request::Setup(SetupRequest::RefreshAccounts { connection })
+    }
+
+    /// The demo connection runs in the offline demo backend, only in dev
+    /// mode; everything else as before, in both modes.
+    #[test]
+    fn the_helper_mode_follows_the_connection_s_backend_and_dev_mode() {
+        let ca = || Some(PathBuf::from("/srv/demobank/ca.der"));
+        let demo = BackendId::new(offline_demo::BACKEND_ID).unwrap();
+        let fints = BackendId::new("kontofux-fints").unwrap();
+        let loopback = sync("https://127.0.0.1:3443/fints/demo");
+        let real = sync("https://fints.example.com/");
+        for (request, backend, dev_mode, ca, expected) in [
+            (demo_sync(), Some(&demo), true, None, Ok(HelperMode::OfflineDemo)),
+            (demo_sync(), Some(&demo), true, ca(), Ok(HelperMode::OfflineDemo)),
+            (demo_sync(), Some(&demo), false, None, Err(BankFailure::DemoOnly)),
+            (demo_sync(), Some(&demo), false, ca(), Err(BankFailure::DemoOnly)),
+            // A demo connection's server never reaches a bank otherwise.
+            (demo_sync(), Some(&fints), true, ca(), Err(BankFailure::DemoBankOnly)),
+            (demo_sync(), None, true, ca(), Err(BankFailure::DemoBankOnly)),
+            (real.clone(), Some(&fints), false, None, Ok(HelperMode::Banks)),
+            (real.clone(), None, false, ca(), Ok(HelperMode::Banks)),
+            (real, Some(&fints), true, ca(), Err(BankFailure::DemoBankOnly)),
+            (loopback.clone(), Some(&fints), true, ca(), Ok(HelperMode::DemoBank(ca().unwrap()))),
+            (loopback, Some(&fints), true, None, Err(BankFailure::DemoBankOnly)),
+            (Request::Capabilities, None, true, None, Ok(HelperMode::Banks)),
+            (Request::Capabilities, None, false, None, Ok(HelperMode::Banks)),
+        ] {
+            assert_eq!(helper_mode(&request, backend, dev_mode, ca), expected, "{request:?} {backend:?} {dev_mode}");
+        }
+    }
+
+    #[test]
+    fn the_offline_demo_helper_gets_no_network_and_nothing_else() {
+        let version = PROTOCOL_VERSION.to_string();
+        let expected = ["--protocol", &version, "--demo-offline"].map(OsString::from);
+        assert_eq!(helper_arguments(&demo_sync(), &HelperMode::OfflineDemo), expected, "talks to the \"bank\"");
+        assert_eq!(helper_arguments(&Request::Capabilities, &HelperMode::OfflineDemo), expected);
+    }
+
+    #[test]
+    fn a_helper_must_run_the_backend_it_was_started_for() {
+        let demo = BackendId::new(offline_demo::BACKEND_ID).unwrap();
+        let fints = BackendId::new("kontofux-fints").unwrap();
+        assert!(runs_expected_backend(&HelperMode::OfflineDemo, &demo));
+        assert!(runs_expected_backend(&HelperMode::Banks, &fints));
+        assert!(runs_expected_backend(&HelperMode::DemoBank("/ca.der".into()), &fints));
+        assert!(!runs_expected_backend(&HelperMode::OfflineDemo, &fints));
+        assert!(!runs_expected_backend(&HelperMode::Banks, &demo));
+        assert!(!runs_expected_backend(&HelperMode::DemoBank("/ca.der".into()), &demo));
+    }
+
+    /// The backend of a request's connection comes from the database; a
+    /// login the demo connection shares with another one counts as the
+    /// demo's.
+    #[test]
+    fn the_connection_s_backend_is_looked_up_fail_closed() {
+        let demo = BackendId::new(offline_demo::BACKEND_ID).unwrap();
+        let fints = BackendId::new("kontofux-fints").unwrap();
+        let mut database = Database::default();
+        let real = ConnectionRef {
+            kind: ConnectionKind::FinTsPinTan(login("https://fints.example/")),
+            backend_ref: Some("1".into()),
+        };
+        database.add_bank_connection("Bank".into(), real.kind.clone(), fints.clone(), Some("1".into()));
+        assert_eq!(stored_backend(&database, &real), Some(&fints));
+        let Request::Setup(SetupRequest::RefreshAccounts { connection: demo_connection }) = demo_sync() else {
+            unreachable!()
+        };
+        assert_eq!(stored_backend(&database, &demo_connection), None, "not stored");
+
+        database.add_bank_connection("Copy".into(), demo_connection.kind.clone(), fints.clone(), Some("demo".into()));
+        database.add_bank_connection("Demo".into(), demo_connection.kind.clone(), demo.clone(), Some("demo".into()));
+        assert_eq!(stored_backend(&database, &demo_connection), Some(&demo));
+        assert_eq!(connection_name(&database, &demo_connection).as_deref(), Some("Copy"), "the first one's name");
     }
 
     #[test]

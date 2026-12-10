@@ -632,5 +632,11 @@ written are not in it.
 Start Kontofux with `--dev` (Flatpak: `flatpak run io.github.kontofux.Kontofux
 --dev`) to get a separate database filled with demo accounts and
 transactions. It never touches your real data, and its window title starts
-with "DEMO". Online banking in this mode talks to no real bank, only to a
-demo bank on the same computer (for developers, see `docs/development.md`).
+with "DEMO". Online banking in this mode talks to no real bank. The demo
+database comes with a bank connection "Demo Bank (offline)" for its
+checking and savings accounts, so you can try transfers and standing
+orders with every step a bank asks for: any PIN and any six-digit TAN are
+accepted (except `000000`, which the demo bank refuses), larger amounts
+are approved "on another device" by themselves after a few seconds, and
+the payee check warns about a name that doesn't fit. Nothing is ever sent.
+Developers can also use a local demo bank (see `docs/development.md`).

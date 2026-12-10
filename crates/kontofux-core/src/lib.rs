@@ -62,9 +62,9 @@ use std::path::Path;
 // helper uses without this crate's storage and cryptography; re-exported so
 // the app sees one crate.
 pub use kontofux_model::{
-    exact_bytes, fints, sepa, BankAccount, BookingStatus, Currency, CurrencyError, DateInputError, Decimal,
-    DecimalError, InvalidDate, InvalidIdentifier, Isin, Money, MoneyError, ParseMoneyError, PriceUnit, Quantity,
-    QuantityKind, SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
+    exact_bytes, fints, offline_demo, sepa, BankAccount, BookingStatus, Currency, CurrencyError, DateInputError,
+    Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin, Money, MoneyError, ParseMoneyError, PriceUnit,
+    Quantity, QuantityKind, SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
 };
 
 pub use attachments::{

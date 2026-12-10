@@ -39,6 +39,12 @@ A release's section is also its release notes on GitHub.
   sidebar's badge of new statements is a button that opens the account's
   statements, and the message after "Fetch Electronic Statements" has a
   "Show" button when new ones arrived.
+- Demo mode (`--dev`): a newly created demo database has a bank
+  connection "Demo Bank (offline)" for its checking and savings accounts,
+  so transfers, standing orders, the payee check and the PIN, TAN and
+  approval dialogs can be tried without any bank. Nothing is sent; the
+  demo bank runs inside Kontofux's sandboxed bank helper without network
+  access and works only in demo mode.
 
 ### Changed
 

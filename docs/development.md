@@ -49,6 +49,20 @@ In `--dev` mode:
   the helper then trusts only that certificate and connects only to
   loopback servers. Without it, bank operations that name a server are
   refused in dev mode (fail closed).
+- A freshly created dev database also has the bank connection "Demo Bank
+  (offline)", linked to the demo checking and savings accounts. It runs in
+  the bank helper's offline demo backend (`--demo-offline`, no network at
+  all), which answers like a bank and sends nothing: any PIN; Verification
+  of Payee from a built-in table (the demo contacts and accounts match, a
+  slightly different name such as "Erika Musterman" is a close match,
+  another name no match, an unknown IBAN can't be checked); any six-digit
+  TAN, `000000` refused; from 1,000.00 € on an approval that arrives by
+  itself after three seconds; the main account holds one standing order.
+  So New Transfer, "Transfer To", the recipient picker and the standing
+  order views can be tried without the demo bank. The connection works
+  only in dev mode; outside it, it is refused before anything starts.
+  A dev database created before this connection existed doesn't get it:
+  delete `~/.local/share/kontofux_dev` once (see below) to get a new one.
 - A freshly created database is filled with demo accounts and about 14
   months of transactions ending on the day it is created (salary, rent,
   fixed costs, groceries, card spending, transfers between the demo

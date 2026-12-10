@@ -2065,6 +2065,25 @@ accounts and the holders) is `kontofux_model::offline_demo`. The backend
 serves only connections naming that server and login and refuses any
 other before asking anything.
 
+A newly created dev database (`Database::seeded`) has the connection
+"Demo Bank (offline)" of backend `kontofux-demo` (no backend state: the
+backend keeps none), linked to the demo's checking and savings accounts,
+whose IBANs are the demo login's; so New Transfer, "Transfer To" and the
+recipient picker work in dev mode. Dev databases created before keep
+what they have (no migration adds it). The app chooses the helper's mode
+in one pure function, `bank_service::helper_mode`, from the backend the
+database names for the request's connection (`stored_backend`; a login the
+demo connection shares with another connection counts as the demo's) and
+dev mode: a connection of `kontofux-demo` runs with `--demo-offline` in
+dev mode and fails with `BankFailure::DemoOnly` outside it, before any
+helper starts; every other request goes the way described above, in both
+modes. After the handshake the app checks that the helper runs the
+backend its mode is for (`runs_expected_backend`: the demo backend exactly
+for `--demo-offline`), and `admit` sends a request only to the backend
+its connection belongs to. Capabilities (and with them the payment
+dialogs' choices and About → Troubleshooting) always come from a helper
+without `--demo-offline`.
+
 ### Security
 
 The threat model (assets, attackers, trust boundaries, mitigations and
