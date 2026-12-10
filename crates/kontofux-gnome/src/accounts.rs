@@ -200,9 +200,7 @@ impl SidebarRows {
 
     /// Removes every row (the database locked).
     pub(crate) fn clear(&mut self, account_list: &gtk::ListBox) {
-        while let Some(child) = account_list.first_child() {
-            account_list.remove(&child);
-        }
+        account_list.remove_all();
         self.shape.clear();
         self.accounts.clear();
     }

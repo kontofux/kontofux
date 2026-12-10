@@ -47,6 +47,7 @@ use crate::reports_view::{
     CategoryDisplay, DrillDown, DrillTarget, RecurringChoice, ReportInput, ReportsCallbacks, SeriesEdit,
 };
 use crate::transactions::TransactionSelection;
+use crate::widgets;
 use crate::window::KontofuxWindow;
 
 /// The `win.report-period` state of a period mode.
@@ -419,9 +420,7 @@ impl KontofuxWindow {
         };
         let spin = plain_text::spin_row(&gettext("Day of the Month"), 1.0, 28.0, 1.0);
         spin.set_value(f64::from(current));
-        let list = gtk::ListBox::new();
-        list.add_css_class("boxed-list");
-        list.set_selection_mode(gtk::SelectionMode::None);
+        let list = widgets::boxed_list();
         list.append(&spin);
         let dialog = adw::AlertDialog::new(
             Some(&gettext("Periods Starting on a Fixed Day")),
@@ -542,7 +541,7 @@ impl KontofuxWindow {
             let session = app.session();
             session
                 .as_ref()
-                .and_then(|session| crate::categories::full_names(session.database.categories()).remove(&category))
+                .and_then(|session| crate::categories::full_name(session.database.categories(), category))
                 .unwrap_or_default()
         };
         // Translators: {category} e.g. "Groceries".
@@ -588,9 +587,7 @@ impl KontofuxWindow {
                     let session = app.session();
                     session
                         .as_ref()
-                        .and_then(|session| {
-                            crate::categories::full_names(session.database.categories()).remove(&category)
-                        })
+                        .and_then(|session| crate::categories::full_name(session.database.categories(), category))
                         .unwrap_or_default()
                 };
                 // Translators: {category} e.g. "Groceries".

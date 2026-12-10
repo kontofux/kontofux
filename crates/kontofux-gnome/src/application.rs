@@ -235,6 +235,14 @@ impl KontofuxApplication {
         self.imp().session.borrow()
     }
 
+    /// What `read` reads from the session's database; `None` while the
+    /// database is locked. The session stays borrowed only while `read`
+    /// runs, so nothing done with its result can meet the borrow (a
+    /// `mutate` during a borrow of the session would panic).
+    pub(crate) fn with_database<R>(&self, read: impl FnOnce(&Database) -> R) -> Option<R> {
+        self.session().as_ref().map(|session| read(&session.database))
+    }
+
     /// Records the just-unlocked (or just-created) database as the current
     /// session and shows it in every window.
     pub(crate) fn set_session(&self, session: Session) {

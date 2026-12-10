@@ -1186,7 +1186,7 @@ impl KontofuxWindow {
         };
         let accounts = account_options(database);
         let automatic = crate::reports::automatic_category(app.analysis().as_deref(), id)
-            .and_then(|category| crate::categories::full_names(database.categories()).remove(&category));
+            .and_then(|category| crate::categories::full_name(database.categories(), category));
 
         let dialog = KontofuxTransactionDialog::new_for_edit(
             transaction,

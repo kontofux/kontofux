@@ -1331,9 +1331,7 @@ fn salary_periods(input: &ReportInput) -> bool {
 
 /// Shows `badge` in `slot` (hidden without one).
 fn show_badge(slot: &gtk::Box, badge: Option<&Badge>) {
-    while let Some(child) = slot.first_child() {
-        slot.remove(&child);
-    }
+    crate::widgets::remove_children(slot);
     slot.set_visible(badge.is_some());
     if let Some(badge) = badge {
         slot.append(&style::badge(badge));
@@ -1343,9 +1341,7 @@ fn show_badge(slot: &gtk::Box, badge: Option<&Badge>) {
 /// Fills `legend` with a mark and a label per entry (replacing what it
 /// showed).
 fn build_legend(legend: &gtk::Box, entries: &[(String, LegendMark)]) {
-    while let Some(child) = legend.first_child() {
-        legend.remove(&child);
-    }
+    crate::widgets::remove_children(legend);
     for (label, mark) in entries {
         let item = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         item.append(&legend_mark(*mark));

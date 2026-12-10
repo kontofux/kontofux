@@ -80,13 +80,12 @@ pub(crate) fn present(window: &KontofuxWindow, ids: &[u64]) {
         window.show_toast(&gettext("Kontofux is still analysing your transactions"));
         return;
     };
-    let proposal = {
-        let session = app.session();
-        let Some(session) = session.as_ref() else { return };
-        let ids: HashSet<u64> = ids.iter().copied().collect();
-        let transactions: Vec<&Transaction> = session.database.transactions_with_ids(&ids).collect();
+    let ids: HashSet<u64> = ids.iter().copied().collect();
+    let proposal = app.with_database(|database| {
+        let transactions: Vec<&Transaction> = database.transactions_with_ids(&ids).collect();
         analysis.recurring_proposal(&transactions)
-    };
+    });
+    let Some(proposal) = proposal else { return };
     match proposal {
         Ok(proposal) => show(window, proposal),
         Err(error) => window.show_toast(&proposal_error_message(error)),

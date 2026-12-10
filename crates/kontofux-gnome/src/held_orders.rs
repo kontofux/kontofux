@@ -31,7 +31,7 @@ use crate::payment_dialog::{
     open_payment_dialog, result_page, scrolled, send_order, OrderSummary, PaymentDialog, PaymentFeature,
 };
 use crate::plain_text::{self, PlainDescriptionExt};
-use crate::widgets::alert;
+use crate::widgets::{self, alert};
 use crate::KontofuxWindow;
 
 /// The texts that tell one kind of view from the other.
@@ -120,9 +120,7 @@ pub(crate) struct HeldOrdersView {
 
 impl HeldOrdersView {
     pub(crate) fn new(window: &KontofuxWindow, opened: Opened, account_id: u64) -> Rc<Self> {
-        let list = gtk::ListBox::new();
-        list.add_css_class("boxed-list");
-        list.set_selection_mode(gtk::SelectionMode::None);
+        let list = widgets::boxed_list();
         let fetch_button = gtk::Button::from_icon_name("view-refresh-symbolic");
         fetch_button.set_tooltip_text(Some(&gettext("Fetch from Bank")));
         fetch_button.update_property(&[gtk::accessible::Property::Label(&gettext("Fetch from Bank"))]);
@@ -156,10 +154,7 @@ impl HeldOrdersView {
         fetch: impl Fn() + 'static,
         keep: Rc<dyn std::any::Any>,
     ) {
-        let keep = std::cell::RefCell::new(Some(keep));
-        self.dialog.connect_closed(move |_| {
-            keep.take();
-        });
+        crate::widgets::keep_until_closed(&self.dialog, keep);
         let frame = PaymentDialog { dialog: self.dialog.clone(), navigation: self.navigation.clone() };
         frame.show(window, &self.list_page(new, fetch));
     }
@@ -259,9 +254,7 @@ impl HeldOrdersView {
 
     /// Shows `rows` as the list (or that there is nothing).
     pub(crate) fn show_rows(&self, rows: Vec<adw::ActionRow>) {
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
-        }
+        self.list.remove_all();
         self.stack.set_visible_child_name(if rows.is_empty() { "empty" } else { "list" });
         for row in rows {
             self.list.append(&row);

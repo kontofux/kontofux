@@ -38,6 +38,7 @@ use crate::dates::{format_date, format_timestamp};
 use crate::payment_dialog::payee_result_text;
 use crate::payment_form::{format_amount, schedule_text};
 use crate::plain_text::{self, PlainDescriptionExt};
+use crate::widgets;
 use crate::KontofuxWindow;
 
 /// A state's label.
@@ -126,9 +127,7 @@ pub(crate) fn present(window: &KontofuxWindow) {
     if app.session().is_none() {
         return;
     }
-    let list = gtk::ListBox::new();
-    list.add_css_class("boxed-list");
-    list.set_selection_mode(gtk::SelectionMode::None);
+    let list = widgets::boxed_list();
     let empty = adw::StatusPage::builder()
         .icon_name("mail-send-symbolic")
         .title(gettext("No Payment Orders"))
@@ -156,10 +155,7 @@ pub(crate) fn present(window: &KontofuxWindow) {
         older: RefCell::new(None),
     });
     view.refresh();
-    let keep = RefCell::new(Some(view));
-    dialog.connect_closed(move |_| {
-        keep.take();
-    });
+    crate::widgets::keep_until_closed(&dialog, view);
     dialog.present(Some(window));
 }
 
@@ -229,18 +225,18 @@ pub(crate) fn present_unsettled(window: &KontofuxWindow, parent: &impl IsA<gtk::
 
 /// The orders the user has to check, one line each.
 fn unsettled_lines(app: &KontofuxApplication) -> Vec<String> {
-    let session = app.session();
-    let Some(session) = session.as_ref() else { return Vec::new() };
-    let database = &session.database;
-    let unknown = database
-        .payment_orders()
-        .filter(|order| *order.state() == PaymentOrderState::Unknown)
-        .map(|order| crate::payment_dialog::similar_order_line(&format_amount(app, order.amount()), order));
-    let unrecognised = orders::unrecognised(database)
-        .into_iter()
-        .filter(|found| !found.dismissed)
-        .map(|found| unrecognised_title(&found));
-    unknown.chain(unrecognised).collect()
+    app.with_database(|database| {
+        let unknown = database
+            .payment_orders()
+            .filter(|order| *order.state() == PaymentOrderState::Unknown)
+            .map(|order| crate::payment_dialog::similar_order_line(&format_amount(app, order.amount()), order));
+        let unrecognised = orders::unrecognised(database)
+            .into_iter()
+            .filter(|found| !found.dismissed)
+            .map(|found| unrecognised_title(&found));
+        unknown.chain(unrecognised).collect()
+    })
+    .unwrap_or_default()
 }
 
 /// "Bank order of (date): outcome unknown", for an order the bank keeps

@@ -69,13 +69,11 @@ pub(crate) async fn synchronize(window: &KontofuxWindow, scope: SyncScope, histo
         }
     };
     let options = SyncOptions { today: today(), history_from };
-    let (plans, left_out) = {
-        let session = app.session();
-        let Some(session) = session.as_ref() else {
-            return;
-        };
-        let database = &session.database;
+    let planned = app.with_database(|database| {
         (sync::plan(database, scope, options, capabilities.operations), sync::left_out_for_tan(database, scope).len())
+    });
+    let Some((plans, left_out)) = planned else {
+        return;
     };
     if plans.is_empty() {
         window.show_toast(

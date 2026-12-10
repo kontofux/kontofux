@@ -357,10 +357,7 @@ pub(crate) fn present(window: &KontofuxWindow) {
     }
     let import = Rc::new(Import::new(&app, window));
     import.connect();
-    let keep = RefCell::new(Some(Rc::clone(&import)));
-    import.dialog.connect_closed(move |_| {
-        keep.take();
-    });
+    crate::widgets::keep_until_closed(&import.dialog, Rc::clone(&import));
     import.dialog.present(Some(window));
 }
 

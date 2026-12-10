@@ -61,6 +61,7 @@ use crate::application::KontofuxApplication;
 use crate::flicker::{self, FlickerView};
 use crate::plain_text;
 use crate::tan_image::TanImageView;
+use crate::widgets::boxed_list;
 
 /// Response id of declining; also the close response of most dialogs.
 const CANCEL: &str = "cancel";
@@ -500,13 +501,6 @@ fn manual_entry_rows(code: &FlickerCode) -> Vec<adw::ActionRow> {
             row
         })
         .collect()
-}
-
-fn boxed_list() -> gtk::ListBox {
-    let list = gtk::ListBox::new();
-    list.set_selection_mode(gtk::SelectionMode::None);
-    list.add_css_class("boxed-list");
-    list
 }
 
 /// The bank's text under a small heading, selectable.

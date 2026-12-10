@@ -235,9 +235,7 @@ impl KontofuxWindow {
     /// negative ones red.
     fn show_total(&self, lines: &[(String, bool)]) {
         let container = &self.imp().total_balance_box;
-        while let Some(child) = container.first_child() {
-            container.remove(&child);
-        }
+        crate::widgets::remove_children(container);
         for (text, negative) in lines {
             let label = gtk::Label::builder().label(text).halign(gtk::Align::Center).build();
             label.add_css_class("title-1");

@@ -191,19 +191,17 @@ pub(crate) async fn open_payment_dialog(
 /// The accounts payments can leave from: linked to a bank connection, in
 /// euro. (id, name, IBAN)
 pub(crate) fn payment_accounts(app: &KontofuxApplication) -> Vec<(u64, String, Option<String>)> {
-    let session = app.session();
-    let Some(session) = session.as_ref() else {
-        return Vec::new();
-    };
-    let db = &session.database;
-    db.account_groups
-        .iter()
-        .flat_map(|group| &group.accounts)
-        .filter(|account| account.currency() == kontofux_core::Currency::EUR)
-        .filter_map(|account| {
-            db.account_link(account.id).map(|link| (account.id, account.name.clone(), link.iban.clone()))
-        })
-        .collect()
+    app.with_database(|db| {
+        db.account_groups
+            .iter()
+            .flat_map(|group| &group.accounts)
+            .filter(|account| account.currency() == kontofux_core::Currency::EUR)
+            .filter_map(|account| {
+                db.account_link(account.id).map(|link| (account.id, account.name.clone(), link.iban.clone()))
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -335,10 +333,7 @@ impl TransferDialog {
                 this.update_services();
             }
         });
-        let keep = RefCell::new(Some(Rc::clone(&this)));
-        this.dialog.connect_closed(move |_| {
-            keep.take();
-        });
+        crate::widgets::keep_until_closed(&this.dialog, Rc::clone(&this));
         frame.show(window, &this.form_page());
         if let Some(choice) = recipient.and_then(|source| this.offered_recipient(app, source)) {
             this.fields.choose(&choice);
@@ -507,16 +502,14 @@ pub(crate) async fn confirm_no_double_payment(
     parent: &impl IsA<gtk::Widget>,
     order: &PaymentOrder,
 ) -> bool {
-    let lines: Vec<String> = {
-        let session = app.session();
-        let Some(session) = session.as_ref() else { return false };
-        session
-            .database
+    let lines = app.with_database(|database| {
+        database
             .similar_orders(order, Timestamp::now())
             .into_iter()
             .map(|similar| similar_order_line(&format_amount(app, similar.amount()), similar))
-            .collect()
-    };
+            .collect::<Vec<String>>()
+    });
+    let Some(lines) = lines else { return false };
     if lines.is_empty() {
         return true;
     }

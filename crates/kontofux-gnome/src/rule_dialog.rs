@@ -419,16 +419,15 @@ pub(crate) fn present(window: &KontofuxWindow, rule: CategoryRule) {
 /// [`present`], with something to do after saving.
 pub(crate) fn present_with(window: &KontofuxWindow, rule: CategoryRule, on_saved: impl Fn() + 'static) {
     let app = window.app();
-    let (category_ids, names) = {
-        let session = app.session();
-        let Some(session) = session.as_ref() else { return };
-        let categories = session.database.categories();
+    let categories = app.with_database(|database| {
+        let categories = database.categories();
         let full_names = crate::categories::full_names(categories);
         let ordered = crate::categories::tree_order(categories);
         let ids: Vec<u64> = ordered.iter().map(|c| c.id).collect();
         let names: Vec<String> = ids.iter().map(|id| full_names.get(id).cloned().unwrap_or_default()).collect();
         (ids, names)
-    };
+    });
+    let Some((category_ids, names)) = categories else { return };
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let category = plain_text::combo_row(&gettext("Category"));
     category.set_model(Some(&gtk::StringList::new(&name_refs)));

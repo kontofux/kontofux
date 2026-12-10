@@ -184,11 +184,8 @@ pub(crate) fn present(window: &KontofuxWindow, parent: &impl IsA<gtk::Widget>) -
     let book = AddressBook::new(window);
     window.imp().address_book.replace(Rc::downgrade(&book));
     book.load();
-    let keep = RefCell::new(Some(Rc::clone(&book)));
-    book.dialog.connect_closed(move |_| {
-        // Drops the contacts it lists.
-        keep.take();
-    });
+    // Closing drops the address book and the contacts it lists.
+    crate::widgets::keep_until_closed(&book.dialog, Rc::clone(&book));
     book.dialog.present(Some(parent));
     book.dialog.clone()
 }
@@ -318,15 +315,13 @@ impl AddressBook {
     /// Lists the address book as it is now.
     fn load(&self) {
         let Some(window) = self.window.upgrade() else { return };
-        let contacts: Vec<glib::BoxedAnyObject> = {
-            let app = window.app();
-            let session = app.session();
-            let Some(session) = session.as_ref() else { return };
-            recipients::contacts_by_name(&session.database)
+        let contacts = window.app().with_database(|database| {
+            recipients::contacts_by_name(database)
                 .into_iter()
                 .map(|contact| glib::BoxedAnyObject::new(contact.clone()))
-                .collect()
-        };
+                .collect::<Vec<_>>()
+        });
+        let Some(contacts) = contacts else { return };
         self.store.splice(0, self.store.n_items(), &contacts);
         self.update_state();
     }
@@ -519,10 +514,7 @@ pub(crate) fn present_editor(
             editor.save(&*on_saved);
         }
     });
-    let keep = RefCell::new(Some(Rc::clone(&editor)));
-    dialog.connect_closed(move |_| {
-        keep.take();
-    });
+    crate::widgets::keep_until_closed(&dialog, Rc::clone(&editor));
     dialog.present(Some(parent));
     editor.name.grab_focus();
 }

@@ -586,12 +586,9 @@ impl Connections {
         let Some(app) = self.app() else {
             return;
         };
-        let form = {
-            let session = app.session();
-            let Some(session) = session.as_ref() else {
-                return;
-            };
-            Rc::new(AccountLinkForm::new(&session.database, Some(id), &accounts))
+        let Some(form) = app.with_database(|database| Rc::new(AccountLinkForm::new(database, Some(id), &accounts)))
+        else {
+            return;
         };
         let apply = action_button(&gettext("_Apply"));
         let group = connection.name.clone();

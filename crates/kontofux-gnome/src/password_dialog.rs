@@ -146,10 +146,7 @@ impl PasswordDialog {
             row.set_activates_default(true);
         }
         // Keeps the controller alive as long as the dialog is open.
-        let keep = std::cell::RefCell::new(Some(Rc::clone(self)));
-        self.dialog.connect_closed(move |_| {
-            keep.borrow_mut().take();
-        });
+        crate::widgets::keep_until_closed(&self.dialog, Rc::clone(self));
     }
 
     fn show_error(&self, message: &str, focus: &adw::PasswordEntryRow) {

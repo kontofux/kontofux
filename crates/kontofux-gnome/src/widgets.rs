@@ -6,7 +6,8 @@
  */
 
 // Small widget helpers shared by the forms, dialogs and lists: error marks
-// on rows, plain alerts with a "Close" button and list item factories.
+// on rows, plain alerts with a "Close" button, boxed lists, list item
+// factories, and keeping a dialog's state alive while it is open.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -69,6 +70,32 @@ pub(crate) fn release_focus_within(widget: &impl IsA<gtk::Widget>) {
 /// The text of a `GtkStringList` item, for searching a combo row.
 pub(crate) fn string_expression() -> gtk::PropertyExpression {
     gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<&gtk::Expression>, "string")
+}
+
+/// A `GtkListBox` styled as a boxed list, without selection.
+pub(crate) fn boxed_list() -> gtk::ListBox {
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list
+}
+
+/// Removes every child of `container` (a `gtk::Box`; a `GtkListBox` has
+/// `remove_all`).
+pub(crate) fn remove_children(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+/// Keeps `state` (a dialog's view, holding its widgets and handlers)
+/// alive until `dialog` closes, then drops it. The dialog holds it only
+/// through this handler, so nothing keeps the two alive in a cycle.
+pub(crate) fn keep_until_closed<T: 'static>(dialog: &impl IsA<adw::Dialog>, state: T) {
+    let keep = RefCell::new(Some(state));
+    dialog.as_ref().connect_closed(move |_| {
+        keep.take();
+    });
 }
 
 /// A list item factory that builds `W` (the item's widgets) once per list

@@ -45,6 +45,7 @@ use kontofux_core::{Category, Database};
 
 use crate::change::Change;
 use crate::plain_text;
+use crate::widgets::boxed_list;
 use crate::window::KontofuxWindow;
 
 /// Most rules a rule page lists at once.
@@ -848,13 +849,6 @@ impl Manager {
     }
 }
 
-fn boxed_list() -> gtk::ListBox {
-    let list = gtk::ListBox::new();
-    list.add_css_class("boxed-list");
-    list.set_selection_mode(gtk::SelectionMode::None);
-    list
-}
-
 /// Keeps a name entry within the allowed length.
 fn limit_name(entry: &adw::EntryRow) {
     if let Some(text) = entry.delegate().and_downcast::<gtk::Text>() {
@@ -1002,10 +996,7 @@ pub(crate) fn present(window: &KontofuxWindow) {
             manager.refresh_builtins();
         }
     });
-    let keep = RefCell::new(Some(manager));
-    dialog.connect_closed(move |_| {
-        keep.take();
-    });
+    crate::widgets::keep_until_closed(&dialog, manager);
     dialog.present(Some(window));
 }
 

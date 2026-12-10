@@ -113,7 +113,7 @@ pub(crate) fn present(window: &KontofuxWindow, id: u64) {
         let database = &session.database;
         let Some(tx) = database.transaction(id) else { return };
         let automatic = crate::reports::automatic_category(app.analysis().as_deref(), id)
-            .and_then(|category| crate::categories::full_names(database.categories()).remove(&category));
+            .and_then(|category| crate::categories::full_name(database.categories(), category));
         picker_entries(database.categories(), tx.category_id, automatic.as_deref())
     };
     let weak = window.downgrade();
@@ -128,15 +128,12 @@ pub(crate) fn present(window: &KontofuxWindow, id: u64) {
 /// edit): "Automatic" leaves them to the rules again. Their common choice,
 /// if they share one, is marked.
 pub(crate) fn present_batch(window: &KontofuxWindow, ids: std::collections::HashSet<u64>) {
-    let entries = {
-        let app = window.app();
-        let session = app.session();
-        let Some(session) = session.as_ref() else { return };
-        let database = &session.database;
+    let entries = window.app().with_database(|database| {
         let selection = crate::transaction_rows::RowSelection::from_ids(ids.clone());
         let common = selection.common_choice(database.transactions_with_ids(&ids).map(|tx| (tx.id, tx.category_id)));
         batch_entries(database.categories(), common)
-    };
+    });
+    let Some(entries) = entries else { return };
     let n = u32::try_from(ids.len()).unwrap_or(u32::MAX);
     // Translators: the title of the category picker for several
     // transactions.

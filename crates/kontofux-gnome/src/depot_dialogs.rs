@@ -50,8 +50,8 @@ use kontofux_core::{Currency, Date, PriceUnit, QuantityKind, Settings, Transacti
 
 use crate::change::Change;
 use crate::depot_edit::{
-    self, EntryChoice, EntryContext, EntryExtra, EntryField, EntryForm, EntryPrefill, PriceRow, SecurityField,
-    SecurityForm, SecurityUsage, ENTRY_CHOICES,
+    self, EntryChoice, EntryContext, EntryExtra, EntryField, EntryForm, EntryPrefill, SecurityField, SecurityForm,
+    SecurityUsage, ENTRY_CHOICES,
 };
 use crate::depot_payments;
 use crate::holdings_view::HoldingsAction;
@@ -71,12 +71,9 @@ pub(crate) fn handle(window: &KontofuxWindow, action: HoldingsAction) {
             EntryDialog::present(window, account, Start::New { choice, security, prefill, added_security: false })
         }
         HoldingsAction::Mismatch { account, security, action } => {
-            let start = {
-                let app = window.app();
-                let session = app.session();
-                let Some(session) = session.as_ref() else { return };
-                depot_edit::mismatch_entry(&session.database, account, security, action)
-            };
+            let start =
+                window.app().with_database(|database| depot_edit::mismatch_entry(database, account, security, action));
+            let Some(start) = start else { return };
             match start {
                 Some((choice, prefill)) => {
                     let start = Start::New { choice, security: Some(security), prefill, added_security: false };
@@ -1266,10 +1263,8 @@ fn confirm_remove_security(
 fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
     let app = window.app();
     let settings = app.settings();
-    let rows: Vec<PriceRow> = {
-        let session = app.session();
-        let Some(session) = session.as_ref() else { return };
-        depot_edit::price_rows(&session.database, account_id, settings)
+    let Some(rows) = app.with_database(|database| depot_edit::price_rows(database, account_id, settings)) else {
+        return;
     };
     if rows.is_empty() {
         window.show_toast(&gettext("This securities account holds nothing to price."));

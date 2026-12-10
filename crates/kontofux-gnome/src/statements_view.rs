@@ -12,7 +12,6 @@
 // (`kontofux_core::BlobStore`); encryption, decryption and file I/O run on
 // worker threads. New statements are highlighted until opened or saved.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -212,10 +211,7 @@ pub(crate) fn present(window: &KontofuxWindow, filter: AccountFilter) {
         });
     });
     // The view lives as long as the dialog.
-    let keep = RefCell::new(Some(view));
-    dialog.connect_closed(move |_| {
-        keep.take();
-    });
+    crate::widgets::keep_until_closed(&dialog, view);
     dialog.present(Some(window));
 }
 
@@ -231,9 +227,7 @@ struct View {
 
 impl View {
     fn refresh(self: &Rc<Self>) {
-        while let Some(child) = self.content.first_child() {
-            self.content.remove(&child);
-        }
+        crate::widgets::remove_children(&self.content);
         let Some(app) = self.app.upgrade() else {
             return;
         };

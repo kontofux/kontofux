@@ -1205,8 +1205,7 @@ impl Detail {
         let identifiers = wrapping_label(&["dim-label"]);
         identifiers.set_selectable(true);
         let kind = plain_text::combo_row(&gettext("Security Type"));
-        let kind_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
-        kind_list.add_css_class("boxed-list");
+        let kind_list = widgets::boxed_list();
         kind_list.append(&kind);
         let value = heading_label("title-2");
         value.add_css_class("numeric");
@@ -1307,8 +1306,7 @@ impl Detail {
         let entries_header = gtk::Box::builder().spacing(8).margin_top(12).build();
         entries_header.append(&entries_heading);
         entries_header.append(&add_entry);
-        let entries = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
-        entries.add_css_class("boxed-list");
+        let entries = widgets::boxed_list();
         entries.update_property(&[gtk::accessible::Property::Label(&gettext("Purchases and Sales"))]);
         let entries_empty = wrapping_label(&["dim-label"]);
         entries_empty.set_label(&gettext(
@@ -1401,9 +1399,7 @@ impl Detail {
     /// Puts a button per action into the mismatch banner.
     fn show_mismatch_actions(&self, actions: &[MismatchAction]) {
         crate::widgets::release_focus_within(&self.mismatch_buttons);
-        while let Some(child) = self.mismatch_buttons.first_child() {
-            self.mismatch_buttons.remove(&child);
-        }
+        widgets::remove_children(&self.mismatch_buttons);
         for action in actions {
             let button = gtk::Button::with_label(&action.label());
             let handler = Rc::downgrade(&self.on_mismatch);

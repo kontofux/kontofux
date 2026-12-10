@@ -98,22 +98,20 @@ impl Transfers {
         let analysis = app.analysis();
         let suggestions: Vec<TransferSuggestion> =
             analysis.as_ref().map(|analysis| analysis.transfer_suggestions().to_vec()).unwrap_or_default();
-        let (others, payments): (Vec<OtherAccount>, Vec<(DepotPaymentSuggestion, SuggestionTexts)>) = {
-            let session = app.session();
-            let Some(session) = session.as_ref() else { return };
-            let database = &session.database;
+        let listed = app.with_database(|database| {
             let suggested = analysis.iter().flat_map(|analysis| analysis.depot_payment_suggestions());
             let wanted: HashSet<u64> = suggested.clone().map(|suggestion| suggestion.transaction).collect();
             let found: HashMap<u64, &Transaction> =
                 database.transactions_with_ids(&wanted).map(|transaction| (transaction.id, transaction)).collect();
-            let payments = suggested
+            let payments: Vec<(DepotPaymentSuggestion, SuggestionTexts)> = suggested
                 .filter_map(|suggestion| {
                     let transaction = found.get(&suggestion.transaction)?;
                     Some((*suggestion, depot_payments::suggestion_texts(database, transaction, suggestion, settings)?))
                 })
                 .collect();
             (database.other_accounts().to_vec(), payments)
-        };
+        });
+        let Some((others, payments)) = listed else { return };
         for (group, row) in self.rows.take() {
             group.remove(&row);
         }
@@ -308,12 +306,10 @@ impl Transfers {
         }
         let Some(window) = self.window.upgrade() else { return false };
         let ids: HashSet<u64> = suggestion.transactions.iter().copied().collect();
-        let change = {
-            let app = window.app();
-            let session = app.session();
-            let Some(session) = session.as_ref() else { return false };
-            Change::of_transfer_marks(crate::transaction_rows::RowNames::has_depots(&session.database))
-        };
+        let change = window.app().with_database(|database| {
+            Change::of_transfer_marks(crate::transaction_rows::RowNames::has_depots(database))
+        });
+        let Some(change) = change else { return false };
         let result = window.app().mutate_with_undo(change.on(ids.iter().copied()), |db| {
             Ok::<_, std::convert::Infallible>(db.set_transfer_marks(&ids, Some(TransferMark::Transfer)))
         });
@@ -443,10 +439,7 @@ pub(crate) fn present(window: &KontofuxWindow) {
     });
     transfers.load();
     window.imp().transfers.replace(Rc::downgrade(&transfers));
-    let keep = RefCell::new(Some(transfers));
-    dialog.connect_closed(move |_| {
-        keep.take();
-    });
+    crate::widgets::keep_until_closed(&dialog, transfers);
     dialog.present(Some(window));
 }
 

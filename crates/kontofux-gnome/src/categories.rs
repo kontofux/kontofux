@@ -141,6 +141,18 @@ pub(crate) fn full_names(categories: &[Category]) -> HashMap<u64, String> {
         .collect()
 }
 
+/// The full name of the category `id` (see [`full_names`]), without
+/// naming every other category; `None` if there is none.
+pub(crate) fn full_name(categories: &[Category], id: u64) -> Option<String> {
+    let find = |id: u64| categories.iter().find(|category| category.id == id);
+    let category = find(id)?;
+    let own = display_name(category);
+    Some(match category.parent_id.and_then(find) {
+        Some(parent) => format!("{} › {own}", display_name(parent)),
+        None => own,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use kontofux_core::reports::{CategoryColor, CategoryRole};
@@ -214,5 +226,9 @@ mod tests {
         assert_eq!(names[&1], "Groceries");
         assert_eq!(names[&2], "Groceries › Supermarket");
         assert_eq!(names[&3], "Orphan");
+        for category in &categories {
+            assert_eq!(full_name(&categories, category.id).as_ref(), names.get(&category.id), "{}", category.id);
+        }
+        assert_eq!(full_name(&categories, 99), None);
     }
 }
