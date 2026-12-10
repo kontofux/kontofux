@@ -308,7 +308,7 @@ impl Transfers {
             let Some(session) = session.as_ref() else { return false };
             Change::of_transfer_marks(crate::transaction_rows::RowNames::has_depots(&session.database))
         };
-        let result = window.app().mutate_with_undo(change, |db| {
+        let result = window.app().mutate_with_undo(change.on(ids.iter().copied()), |db| {
             Ok::<_, std::convert::Infallible>(db.set_transfer_marks(&ids, Some(TransferMark::Transfer)))
         });
         if let Some(Ok((changed, token))) = result {

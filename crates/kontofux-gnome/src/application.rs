@@ -30,7 +30,7 @@ use kontofux_core::Database;
 use crate::analysis::AnalysisService;
 use crate::auto_lock::{IdleMonitor, SleepWatch};
 use crate::bank_service::BankService;
-use crate::change::Change;
+use crate::change::{Change, Changed, Touched};
 use crate::config::{APP_ID, RESOURCE_BASE_PATH, VERSION};
 use crate::lifecycle::{lock_decision, LockDecision, LockState};
 use crate::paths::settings_path;
@@ -267,9 +267,12 @@ impl KontofuxApplication {
     /// result in the background and refreshes what `change` touched in
     /// every window. `None` (and `f` is not called) if the database is
     /// locked. `f` must not touch the session itself.
-    pub(crate) fn mutate<R>(&self, change: Change, f: impl FnOnce(&mut Database) -> R) -> Option<R> {
+    ///
+    /// A `change` that names the transactions it touched
+    /// ([`Change::on`]) must name every one `f` may add, edit or remove.
+    pub(crate) fn mutate<R>(&self, change: impl Into<Changed>, f: impl FnOnce(&mut Database) -> R) -> Option<R> {
         let result = self.apply(f)?;
-        self.database_changed(change);
+        self.database_changed(&change.into());
         Some(result)
     }
 
@@ -278,12 +281,12 @@ impl KontofuxApplication {
     /// unchanged when it fails).
     pub(crate) fn try_mutate<T, E>(
         &self,
-        change: Change,
+        change: impl Into<Changed>,
         f: impl FnOnce(&mut Database) -> Result<T, E>,
     ) -> Option<Result<T, E>> {
         let result = self.apply(f)?;
         if result.is_ok() {
-            self.database_changed(change);
+            self.database_changed(&change.into());
         }
         Some(result)
     }
@@ -292,7 +295,7 @@ impl KontofuxApplication {
     /// (see [`Self::undo`]); only the newest such change can be undone.
     pub(crate) fn mutate_with_undo<T, E>(
         &self,
-        change: Change,
+        change: impl Into<Changed>,
         f: impl FnOnce(&mut Database) -> Result<T, E>,
     ) -> Option<Result<(T, UndoToken), E>> {
         // Shares everything with the session's version, and keeps it from
@@ -321,7 +324,7 @@ impl KontofuxApplication {
         if !restored {
             return UndoOutcome::Gone;
         }
-        self.database_changed(Change::Ledger);
+        self.database_changed(&Change::Ledger.into());
         UndoOutcome::Restored
     }
 
@@ -337,11 +340,11 @@ impl KontofuxApplication {
         Some(f(Arc::make_mut(&mut session.database)))
     }
 
-    fn database_changed(&self, change: Change) {
+    fn database_changed(&self, change: &Changed) {
         self.imp().saver.changed(self);
         // An older undo point can't be restored any more.
         self.imp().undo.borrow_mut().changed(self.saver().generation());
-        if change.views().reports {
+        if change.kind.views().reports {
             self.imp().analysis.request(self);
         }
         for window in self.kontofux_windows() {
@@ -418,10 +421,11 @@ impl KontofuxApplication {
     }
 
     /// Called by the analysis service when a new analysis is ready: every
-    /// window shows it.
-    pub(crate) fn analysis_published(&self) {
+    /// window shows it. `touched` are the transactions whose categories,
+    /// transfers or recurring payments may differ from the previous one.
+    pub(crate) fn analysis_published(&self, touched: &Touched) {
         for window in self.kontofux_windows() {
-            window.analysis_changed();
+            window.analysis_changed(touched);
         }
     }
 

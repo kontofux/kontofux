@@ -46,7 +46,7 @@ use crate::account_dialog::{
 };
 use crate::accounts;
 use crate::application::{KontofuxApplication, LockTrigger, UndoOutcome, UndoToken};
-use crate::change::{Change, Views};
+use crate::change::{Change, Changed, Touched, Views};
 use crate::depot_edit;
 use crate::depot_overview::DepotOverview;
 use crate::depot_rows::{self, ScopeContent};
@@ -55,6 +55,7 @@ use crate::holdings_view::{DetailData, HoldingsView};
 use crate::lifecycle::{close_after_save, close_decision, CloseAction, CloseState, PendingClose};
 use crate::plain_text;
 use crate::reports_view::{DrillDown, KontofuxReportsView};
+use crate::row_list::Pending;
 use crate::saver::SaveFailure;
 use crate::transaction_dialog::{AccountChoice, KontofuxTransactionDialog, TransactionDraft};
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
@@ -190,9 +191,12 @@ mod imp {
 
         /// The Transactions tab's content, built once.
         pub(crate) transactions_view: OnceCell<Rc<TransactionsView>>,
-        /// Whether the Transactions tab must catch up with the data before
-        /// it is next shown (it is updated only while visible).
-        pub(crate) transactions_dirty: Cell<bool>,
+        /// What the Transactions tab must catch up with before it is next
+        /// shown (it is updated only while visible).
+        pub(crate) transactions_pending: RefCell<Pending>,
+        /// Whether the Overview's figures must catch up before it is next
+        /// shown.
+        pub(crate) overview_dirty: Cell<bool>,
         /// Whether that update should scroll to the top (a different
         /// account selection).
         pub(crate) transactions_scroll_to_top: Cell<bool>,
@@ -269,7 +273,7 @@ mod imp {
                     win.update_adaptive_chrome();
                 }
             });
-            self.transactions_dirty.set(true);
+            self.overview_dirty.set(true);
             let view = obj.build_transactions_view();
             self.transactions_box.append(view.widget());
             let _ = self.transactions_view.set(view);
@@ -298,10 +302,11 @@ mod imp {
                 }
             });
 
-            // The Transactions tab catches up once it is shown.
+            // A tab catches up once it is shown.
             let win = obj.downgrade();
             self.view_stack.connect_visible_child_name_notify(move |_| {
                 if let Some(win) = win.upgrade() {
+                    win.update_overview_if_needed();
                     win.update_transactions_if_needed();
                     win.update_holdings_if_needed();
                     win.update_reports_if_needed();
@@ -560,7 +565,7 @@ impl KontofuxWindow {
         let weak = self.downgrade();
         let on_reviewed_changed = Box::new(move |id, reviewed| {
             if let Some(win) = weak.upgrade() {
-                win.app().mutate(Change::TransactionMarks, |db| {
+                win.app().mutate(Change::TransactionMarks.on([id]), |db| {
                     if let Some(tx) = db.transaction_mut(id) {
                         tx.checkmark = reviewed;
                     }
@@ -673,8 +678,8 @@ impl KontofuxWindow {
 
     /// Shows what `change` touched (called by the application after every
     /// change to the database).
-    pub(crate) fn database_changed(&self, change: Change) {
-        self.refresh(change.views());
+    pub(crate) fn database_changed(&self, change: &Changed) {
+        self.refresh_changed(change.kind.views(), &change.transactions);
         crate::address_book::database_changed(self);
     }
 
@@ -686,6 +691,11 @@ impl KontofuxWindow {
 
     /// Refreshes `views` from the session. A no-op while locked.
     pub(crate) fn refresh(&self, views: Views) {
+        self.refresh_changed(views, &Touched::Any);
+    }
+
+    /// Refreshes `views` after a change that touched `touched`.
+    fn refresh_changed(&self, views: Views, touched: &Touched) {
         if self.app().session().is_none() {
             return;
         }
@@ -698,7 +708,7 @@ impl KontofuxWindow {
             self.refresh_overview();
         }
         if views.transactions {
-            self.imp().transactions_dirty.set(true);
+            self.imp().transactions_pending.borrow_mut().changed(touched);
             self.update_transactions_if_needed();
         }
         if views.holdings {
@@ -717,7 +727,7 @@ impl KontofuxWindow {
         let imp = self.imp();
         self.update_transfer_sender();
         self.refresh_overview();
-        imp.transactions_dirty.set(true);
+        imp.transactions_pending.replace(Pending::reload());
         imp.transactions_scroll_to_top.set(true);
         self.apply_drill_down();
         self.update_transactions_if_needed();
@@ -861,7 +871,9 @@ impl KontofuxWindow {
     /// stale and actually visible.
     pub(crate) fn update_transactions_if_needed(&self) {
         let imp = self.imp();
-        if !imp.transactions_dirty.get() || imp.view_stack.visible_child_name().as_deref() != Some("transactions") {
+        if imp.transactions_pending.borrow().is_none()
+            || imp.view_stack.visible_child_name().as_deref() != Some(depot_rows::TRANSACTIONS_PAGE)
+        {
             return;
         }
         let app = self.app();
@@ -871,16 +883,15 @@ impl KontofuxWindow {
         };
         let database = &session.database;
         let account_ids = self.selected_account_ids(database);
-        let transactions = database.transactions_newest_first(account_ids.as_deref());
         let analysis = app.analysis();
-        self.transactions_view().update(
-            &transactions,
-            &crate::transaction_rows::RowNames::of(database),
-            analysis.as_deref(),
-            app.settings(),
-            imp.transactions_scroll_to_top.replace(false),
-        );
-        imp.transactions_dirty.set(false);
+        let source = transactions::Source {
+            database,
+            account_ids: account_ids.as_deref(),
+            analysis: analysis.as_deref(),
+            settings: app.settings(),
+        };
+        let catch_up = imp.transactions_pending.borrow_mut().take();
+        self.transactions_view().catch_up(catch_up, &source, imp.transactions_scroll_to_top.replace(false));
     }
 
     fn holdings_view(&self) -> &Rc<HoldingsView> {
@@ -981,7 +992,8 @@ impl KontofuxWindow {
         imp.rebuilding_sidebar.set(false);
         imp.selected_filter.set(accounts::AccountFilter::All);
         self.transactions_view().clear();
-        imp.transactions_dirty.set(true);
+        imp.transactions_pending.replace(Pending::reload());
+        imp.overview_dirty.set(true);
         self.holdings_view().clear();
         imp.holdings_dirty.set(true);
         self.depot_overview().clear();
@@ -1189,7 +1201,7 @@ impl KontofuxWindow {
                 // Applied on top of the stored transaction, so everything
                 // the dialog doesn't show (bank/SEPA references, provenance
                 // used for duplicate detection) is kept.
-                let result = win.app().try_mutate(Change::Ledger, |db| {
+                let result = win.app().try_mutate(Change::Ledger.on([id]), |db| {
                     let Some(existing) = db.transaction(id).cloned() else {
                         return Ok(false);
                     };
@@ -1211,7 +1223,7 @@ impl KontofuxWindow {
             };
             transaction.counterparty.clone()
         };
-        let result = app.mutate_with_undo(Change::Ledger, |db| db.remove_transaction(id));
+        let result = app.mutate_with_undo(Change::Ledger.on([id]), |db| db.remove_transaction(id));
         match result {
             Some(Ok((_, token))) => {
                 let message = if label.is_empty() {
@@ -1243,7 +1255,7 @@ impl KontofuxWindow {
                     });
                     return;
                 }
-                let result = self.app().mutate_with_undo(Change::TransactionMarks, |db| {
+                let result = self.app().mutate_with_undo(Change::TransactionMarks.on(ids.iter().copied()), |db| {
                     Ok::<_, std::convert::Infallible>(db.set_transactions_reviewed(&ids, reviewed))
                 });
                 if let Some(Ok((changed, token))) = result {
@@ -1287,7 +1299,8 @@ impl KontofuxWindow {
         let weak = self.downgrade();
         dialog.connect_response(Some("delete"), move |_, _| {
             let Some(win) = weak.upgrade() else { return };
-            match win.app().mutate_with_undo(Change::Ledger, |db| db.remove_transactions(&ids)) {
+            let change = Change::Ledger.on(ids.iter().copied());
+            match win.app().mutate_with_undo(change, |db| db.remove_transactions(&ids)) {
                 Some(Ok((removed, token))) => {
                     let n = u32::try_from(removed).unwrap_or(u32::MAX);
                     let message = ngettext("{n} transaction deleted", "{n} transactions deleted", n)

@@ -25,10 +25,12 @@
 // whole history, grouped by month (collapsible) and day.
 //
 // The view is built once per window and kept. Its rows come from
-// `crate::transaction_rows` (light row data, the filters and the diff); a
-// refresh after a change replaces only the range of rows that differs, so
-// the scroll position, collapsed months and expanded transactions survive
-// every edit, import or sync.
+// `crate::row_list` (the rows, filters and what changes on screen, over
+// `crate::transaction_rows`), shown through `crate::row_model`, which
+// makes list items only for the rows on screen. A change replaces only the
+// rows it touched (the window says which, see `crate::change::Touched`),
+// so the scroll position, collapsed months and expanded transactions
+// survive every edit, import or sync.
 //
 // The list has three kinds of rows in one flat `GListModel` (a heading per
 // month, a heading per day, then that day's transactions), each a small
@@ -59,20 +61,21 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gettextrs::{gettext, ngettext, pgettext};
+use gettextrs::{gettext, ngettext};
 use gtk::{gdk, gio, glib};
 use kontofux_core::reports::Analysis;
-use kontofux_core::{BookingStatus, Settings, Transaction};
+use kontofux_core::{Database, Settings};
 
 use crate::dates;
 use crate::depot_payments::{record_kind, record_label, RecordKind};
-use crate::i18n;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::purpose_text;
+use crate::row_list::{CatchUp, RowList};
+use crate::row_model::RowModel;
 use crate::style;
 use crate::transaction_rows::{
-    build_rows, changed_range, is_visible, neighbour, reversed, rows_by_id, CategoryLabel, CategorySource, Matches,
-    MonthKey, Row, RowFilter, RowNames, RowSelection, SortOrder, Splice, TransferLabel,
+    neighbour, provisional_label, CategoryLabel, CategorySource, MonthKey, Row, RowFilter, RowNames, RowSelection,
+    SortOrder, TransferLabel,
 };
 use crate::transfer_shortcut::{AddButton, TargetsSource};
 
@@ -229,22 +232,54 @@ pub(crate) struct TransactionSelection {
     pub(crate) ids: HashSet<u64>,
 }
 
+/// What the Transactions tab shows, read from the session when it catches
+/// up (see [`TransactionsView::catch_up`]).
+pub(crate) struct Source<'a> {
+    pub(crate) database: &'a Database,
+    /// The selected accounts; `None` for all.
+    pub(crate) account_ids: Option<&'a [u64]>,
+    pub(crate) analysis: Option<&'a Analysis>,
+    pub(crate) settings: Settings,
+}
+
+/// The texts of the day and month headings, each made once (a few
+/// thousand days at most), not each time a heading is bound.
+#[derive(Default)]
+struct Headings {
+    days: RefCell<HashMap<kontofux_core::Date, Rc<str>>>,
+    months: RefCell<HashMap<MonthKey, Rc<str>>>,
+}
+
+impl Headings {
+    fn day(&self, date: kontofux_core::Date) -> Rc<str> {
+        Rc::clone(self.days.borrow_mut().entry(date).or_insert_with(|| dates::format_long_date(date).into()))
+    }
+
+    fn month(&self, (year, month): MonthKey) -> Rc<str> {
+        let mut months = self.months.borrow_mut();
+        Rc::clone(months.entry((year, month)).or_insert_with(|| dates::format_month(year, month).into()))
+    }
+
+    fn clear(&self) {
+        self.days.take();
+        self.months.take();
+    }
+}
+
 /// State shared by the view and its row widgets.
 struct State {
-    /// The rows in the store, in the same order.
-    rows: RefCell<Vec<Row>>,
-    collapsed: RefCell<HashSet<MonthKey>>,
+    /// The headings' texts.
+    headings: Headings,
+    /// The rows; changed only through `model`.
+    list: Rc<RefCell<RowList>>,
+    /// The list view's model of the rows `list` shows.
+    model: RowModel,
     /// Ids of transactions the user expanded.
     expanded: RefCell<HashSet<u64>>,
-    filter: RefCell<RowFilter>,
-    /// What an active filter matches; `None` without one.
-    matches: RefCell<Option<Matches>>,
-    order: Cell<SortOrder>,
     settings: Cell<Settings>,
     callbacks: TransactionsCallbacks,
     /// The widgets of every list item, to fill in on bind.
     items: RefCell<HashMap<gtk::ListItem, Rc<ItemWidgets>>>,
-    list_filter: OnceCell<glib::WeakRef<gtk::CustomFilter>>,
     list_view: OnceCell<glib::WeakRef<gtk::ListView>>,
     /// The transactions selected for a batch edit.
     selected: RefCell<RowSelection>,
@@ -258,26 +293,18 @@ struct State {
 }
 
 impl State {
-    /// Re-evaluates which rows are shown.
-    fn refilter(&self) {
-        let matches = {
-            let filter = self.filter.borrow();
-            filter.is_active().then(|| Matches::of(&self.rows.borrow(), &filter))
-        };
-        self.matches.replace(matches);
-        if let Some(filter) = self.list_filter.get().and_then(glib::WeakRef::upgrade) {
-            filter.changed(gtk::FilterChange::Different);
-        }
+    /// Narrows the list to what the filter changed by `change` matches.
+    fn change_filter(&self, change: impl FnOnce(&mut RowFilter)) {
+        let mut filter = self.list.borrow().filter().clone();
+        change(&mut filter);
+        self.model.change(|list| (list.set_filter(filter), ()));
         self.prune_selection();
     }
 
     /// Runs `f` with the rows and whether each is shown.
     fn with_shown<R>(&self, f: impl FnOnce(&[Row], &dyn Fn(&Row) -> bool) -> R) -> R {
-        let filter = self.filter.borrow();
-        let matches = self.matches.borrow();
-        let collapsed = self.collapsed.borrow();
-        let rows = self.rows.borrow();
-        f(&rows, &|row| is_visible(row, &filter, matches.as_ref(), &collapsed))
+        let list = self.list.borrow();
+        f(list.rows(), &|row| list.is_shown(row))
     }
 
     /// Drops the selected transactions that are gone or hidden: a batch
@@ -332,7 +359,7 @@ impl State {
     /// Marks the selected transactions reviewed, or all unreviewed if they
     /// all are.
     fn batch_toggle_reviewed(&self) {
-        let reviewed = self.selected.borrow().reviewed_target(&self.rows.borrow());
+        let reviewed = self.selected.borrow().reviewed_target(self.list.borrow().rows());
         self.batch(BatchEdit::Reviewed(reviewed));
     }
 
@@ -357,26 +384,11 @@ impl State {
         self.items.borrow().values().any(|widgets| widgets.in_details(widget))
     }
 
-    /// Moves the keyboard focus to transaction `id`, the next shown one
-    /// after (`forward`) or before the list item at `near`.
-    fn focus_transaction(&self, id: u64, near: u32, forward: bool) {
+    /// Moves the keyboard focus to transaction `id`, if it is shown.
+    fn focus_transaction(&self, id: u64) {
         let Some(list_view) = self.list_view.get().and_then(glib::WeakRef::upgrade) else { return };
-        let Some(model) = list_view.model() else { return };
-        let is_target = |position: &u32| {
-            model
-                .item(*position)
-                .and_downcast::<glib::BoxedAnyObject>()
-                .is_some_and(|boxed| matches!(&*boxed.borrow::<Row>(), Row::Transaction(row) if row.id == id))
-        };
-        // Usually a day or a month heading lies in between, but any number
-        // of collapsed months' headings can.
-        let found = if forward {
-            (near.saturating_add(1)..model.n_items()).find(is_target)
-        } else {
-            (0..near).rev().find(is_target)
-        };
-        let Some(position) = found else { return };
-        list_view.scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
+        let Some(position) = self.list.borrow().position_of(id) else { return };
+        list_view.scroll_to(to_u32(position), gtk::ListScrollFlags::FOCUS, None);
         let widgets = self.items.borrow().values().find(|widgets| widgets.bound_transaction() == Some(id)).cloned();
         if let Some(widgets) = widgets {
             widgets.focus_row();
@@ -384,30 +396,40 @@ impl State {
     }
 
     fn set_collapsed(&self, month: MonthKey, collapsed: bool) {
-        if collapsed {
-            self.collapsed.borrow_mut().insert(month);
-        } else {
-            self.collapsed.borrow_mut().remove(&month);
-        }
-        self.refilter();
+        self.model.change(|list| (list.set_collapsed(month, collapsed), ()));
+        self.prune_selection();
+    }
+
+    /// Collapses (`collapse`) or expands every month.
+    fn set_all_collapsed(&self, collapse: bool) {
+        self.model.change(|list| (if collapse { list.collapse_all() } else { list.expand_all() }, ()));
+        self.update_chevrons();
+        self.prune_selection();
     }
 
     /// Updates the chevrons of the month headings on screen.
     fn update_chevrons(&self) {
-        let collapsed = self.collapsed.borrow();
+        let list = self.list.borrow();
         for widgets in self.items.borrow().values() {
             if let Some(Row::Month(key)) = &*widgets.bound.borrow() {
-                widgets.chevron.set_icon_name(Some(chevron_icon_name(collapsed.contains(key))));
+                widgets.chevron.set_icon_name(Some(chevron_icon_name(list.is_collapsed(*key))));
             }
         }
+    }
+
+    /// After the rows changed: forgets expanded and selected transactions
+    /// that are gone or hidden.
+    fn rows_changed(&self) {
+        let list = self.list.borrow();
+        self.expanded.borrow_mut().retain(|&id| list.contains(id));
+        drop(list);
+        self.prune_selection();
     }
 }
 
 /// The Transactions tab's content; see the module documentation.
 pub(crate) struct TransactionsView {
     root: gtk::Box,
-    store: gio::ListStore,
-    filter_model: gtk::FilterListModel,
     scrolled: gtk::ScrolledWindow,
     content: gtk::Stack,
     empty: adw::StatusPage,
@@ -424,24 +446,22 @@ pub(crate) struct TransactionsView {
 
 impl std::fmt::Debug for TransactionsView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TransactionsView").field("rows", &self.state.rows.borrow().len()).finish_non_exhaustive()
+        f.debug_struct("TransactionsView").field("shown", &self.state.list.borrow().len()).finish_non_exhaustive()
     }
 }
 
 impl TransactionsView {
     pub(crate) fn new(callbacks: TransactionsCallbacks) -> Rc<Self> {
         crate::style::ensure_loaded();
+        let list = Rc::new(RefCell::new(RowList::default()));
         let state = Rc::new(State {
-            rows: RefCell::default(),
-            collapsed: RefCell::default(),
+            headings: Headings::default(),
+            model: RowModel::new(Rc::clone(&list)),
+            list,
             expanded: RefCell::default(),
-            filter: RefCell::default(),
-            matches: RefCell::default(),
-            order: Cell::default(),
             settings: Cell::default(),
             callbacks,
             items: RefCell::default(),
-            list_filter: OnceCell::new(),
             list_view: OnceCell::new(),
             selected: RefCell::default(),
             selection_mode: Cell::new(false),
@@ -449,23 +469,7 @@ impl TransactionsView {
             selection_bar: OnceCell::new(),
         });
 
-        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let weak = Rc::downgrade(&state);
-        let filter = gtk::CustomFilter::new(move |item| {
-            let Some(state) = weak.upgrade() else {
-                return true;
-            };
-            let Some(boxed) = item.downcast_ref::<glib::BoxedAnyObject>() else {
-                return false;
-            };
-            let row = boxed.borrow::<Row>();
-            let visible =
-                is_visible(&row, &state.filter.borrow(), state.matches.borrow().as_ref(), &state.collapsed.borrow());
-            visible
-        });
-        let _ = state.list_filter.set(filter.downgrade());
-        let filter_model = gtk::FilterListModel::new(Some(store.clone()), Some(filter));
-        let selection_model = gtk::NoSelection::new(Some(filter_model.clone()));
+        let selection_model = gtk::NoSelection::new(Some(state.model.clone()));
 
         let list_view = gtk::ListView::builder()
             .model(&selection_model)
@@ -510,8 +514,6 @@ impl TransactionsView {
         );
         let view = Rc::new(TransactionsView {
             root,
-            store,
-            filter_model,
             scrolled,
             content,
             empty,
@@ -540,7 +542,7 @@ impl TransactionsView {
         view.root.insert_action_group("transactions", Some(&view.actions));
         view.connect_keys();
         let weak = Rc::downgrade(&view);
-        view.filter_model.connect_items_changed(move |_, _, _, _| {
+        view.state.model.connect_items_changed(move |_, _, _, _| {
             if let Some(view) = weak.upgrade() {
                 view.update_empty_state();
             }
@@ -568,69 +570,45 @@ impl TransactionsView {
         &self.root
     }
 
-    /// Shows `transactions` (newest first, see
-    /// `Database::transactions_newest_first`), changing only the rows that
-    /// differ from what is shown. `scroll_to_top` after a different
-    /// account selection; the position is kept otherwise. Categories are
-    /// the user's choices and what `analysis` found.
-    pub(crate) fn update(
-        &self,
-        transactions: &[&Transaction],
-        names: &RowNames,
-        analysis: Option<&Analysis>,
-        settings: Settings,
-        scroll_to_top: bool,
-    ) {
+    /// Catches up with what changed in `source` since the rows were made
+    /// (see `crate::row_list::Pending`), changing only the rows that
+    /// differ. `scroll_to_top` after a different account selection; the
+    /// position is kept otherwise.
+    pub(crate) fn catch_up(&self, catch_up: CatchUp, source: &Source<'_>, scroll_to_top: bool) {
+        let names = RowNames::of(source.database);
         // Rows show amounts in the number format; colours follow the CSS.
         // Their menus offer recording as purchases once there is a
         // securities account.
-        let reformat = self.state.settings.replace(settings).number_format() != settings.number_format()
+        let reformat = self.state.settings.replace(source.settings).number_format() != source.settings.number_format()
             || self.state.has_depots.replace(names.has_depots) != names.has_depots;
-        let rows = {
-            let old = self.state.rows.borrow();
-            build_rows(transactions, self.state.order.get(), names, analysis, &rows_by_id(&old))
-        };
-        self.show_rows(rows, reformat);
-        if scroll_to_top {
-            self.scrolled.vadjustment().set_value(0.0);
-        }
-    }
-
-    /// Replaces the shown rows by `rows`; only the range that differs,
-    /// unless `everything` (e.g. the number format changed).
-    fn show_rows(&self, rows: Vec<Row>, everything: bool) {
-        let splice = {
-            let old = self.state.rows.borrow();
-            if everything {
-                Some(Splice { position: 0, removed: old.len(), added: rows.len() })
-            } else {
-                changed_range(&old, &rows)
+        let in_scope =
+            |tx: &kontofux_core::Transaction| source.account_ids.is_none_or(|ids| ids.contains(&tx.account_id));
+        let model = &self.state.model;
+        let reload = match catch_up {
+            CatchUp::Nothing => false,
+            CatchUp::Reload => true,
+            CatchUp::Update { relabel, rows } => {
+                if relabel {
+                    model.change(|list| (list.relabel(names.clone(), source.analysis), ()));
+                }
+                model.change(|list| {
+                    match list.update(source.database, in_scope, &rows, names.clone(), source.analysis) {
+                        Ok(splices) => (splices, false),
+                        Err(_) => (Vec::new(), true),
+                    }
+                })
             }
         };
-        let Some(Splice { position, removed, added }) = splice else {
-            return;
-        };
-        let items: Vec<glib::BoxedAnyObject> =
-            rows[position..position + added].iter().map(|row| glib::BoxedAnyObject::new(row.clone())).collect();
-        let ids: HashSet<u64> = rows
-            .iter()
-            .filter_map(|row| match row {
-                Row::Transaction(row) => Some(row.id),
-                _ => None,
-            })
-            .collect();
-        self.state.expanded.borrow_mut().retain(|id| ids.contains(id));
-        self.state.rows.replace(rows);
-        if self.state.filter.borrow().is_active() {
-            // New rows are judged by the new matches.
-            self.state.matches.replace(Some(Matches::of(&self.state.rows.borrow(), &self.state.filter.borrow())));
+        if reload {
+            let transactions = source.database.transactions_newest_first(source.account_ids);
+            model.change(|list| (list.reload(&transactions, names, source.analysis), ()));
         }
-        self.store.splice(to_u32(position), to_u32(removed), &items);
-        if self.state.filter.borrow().is_active() {
-            // Headings elsewhere may have gained or lost their last match.
-            self.state.refilter();
-        } else {
-            self.state.prune_selection();
+        if reformat {
+            model.change(|list| (list.everything(), ()));
+        }
+        self.state.rows_changed();
+        if scroll_to_top {
+            self.scrolled.vadjustment().set_value(0.0);
         }
     }
 
@@ -655,8 +633,8 @@ impl TransactionsView {
                 self.selection_banner.set_title("");
             }
         }
-        self.state.filter.borrow_mut().selection = selection.map(|selection| Rc::new(selection.ids));
-        self.state.refilter();
+        let selection = selection.map(|selection| Rc::new(selection.ids));
+        self.state.change_filter(|filter| filter.selection = selection);
     }
 
     /// Forgets everything shown (the database locked).
@@ -665,17 +643,14 @@ impl TransactionsView {
         self.set_selection(None);
         self.search_bar.set_search_mode(false);
         self.search_entry.set_text("");
-        self.state.filter.replace(RowFilter::default());
-        self.state.matches.replace(None);
         for name in ["unreviewed", "pending"] {
             if let Some(action) = self.actions.lookup_action(name) {
                 action.change_state(&false.to_variant());
             }
         }
-        self.state.collapsed.borrow_mut().clear();
         self.state.expanded.borrow_mut().clear();
-        self.state.rows.borrow_mut().clear();
-        self.store.remove_all();
+        self.state.model.change(|list| (list.clear(), ()));
+        self.state.headings.clear();
         for widgets in self.state.items.borrow().values() {
             widgets.blank();
         }
@@ -688,14 +663,17 @@ impl TransactionsView {
     }
 
     fn update_empty_state(&self) {
-        let empty = self.filter_model.n_items() == 0;
+        let (empty, no_rows) = {
+            let list = self.state.list.borrow();
+            (list.is_empty(), list.has_no_rows())
+        };
         if empty {
-            if self.state.rows.borrow().is_empty() && self.only_depots.get() {
+            if no_rows && self.only_depots.get() {
                 self.empty.set_title(&gettext("No Transactions"));
                 self.empty.set_plain_description(&gettext(
                     "Securities accounts have no transactions: purchases and sales appear on the paying account, and each securities account shows its own on its Holdings page.",
                 ));
-            } else if self.state.rows.borrow().is_empty() {
+            } else if no_rows {
                 self.empty.set_title(&gettext("No Transactions"));
                 self.empty.set_plain_description(&gettext(
                     "Add one with the + button, import a statement file or synchronize with your bank.",
@@ -712,8 +690,8 @@ impl TransactionsView {
         let weak = Rc::downgrade(&self.state);
         self.search_entry.connect_search_changed(move |entry| {
             if let Some(state) = weak.upgrade() {
-                state.filter.borrow_mut().set_search(&entry.text());
-                state.refilter();
+                let text = entry.text();
+                state.change_filter(|filter| filter.set_search(&text));
             }
         });
         let entry = self.search_entry.downgrade();
@@ -798,18 +776,7 @@ impl TransactionsView {
         let weak = Rc::downgrade(&self.state);
         collapse_all.connect_clicked(move |_| {
             if let Some(state) = weak.upgrade() {
-                let months: Vec<MonthKey> = state
-                    .rows
-                    .borrow()
-                    .iter()
-                    .filter_map(|row| match row {
-                        Row::Month(key) => Some(*key),
-                        _ => None,
-                    })
-                    .collect();
-                state.collapsed.borrow_mut().extend(months);
-                state.update_chevrons();
-                state.refilter();
+                state.set_all_collapsed(true);
             }
         });
         let expand_all = gtk::Button::with_mnemonic(&gettext("_Expand All"));
@@ -818,9 +785,7 @@ impl TransactionsView {
         let weak = Rc::downgrade(&self.state);
         expand_all.connect_clicked(move |_| {
             if let Some(state) = weak.upgrade() {
-                state.collapsed.borrow_mut().clear();
-                state.update_chevrons();
-                state.refilter();
+                state.set_all_collapsed(false);
             }
         });
 
@@ -854,8 +819,7 @@ impl TransactionsView {
                     return;
                 };
                 action.set_state(&on.to_variant());
-                set(&mut state.filter.borrow_mut(), on);
-                state.refilter();
+                state.change_filter(|filter| set(filter, on));
             });
             action.connect_activate(|action, _| {
                 let on = action.state().and_then(|state| state.get::<bool>()).unwrap_or(false);
@@ -872,9 +836,9 @@ impl TransactionsView {
             };
             let order = if value == "oldest" { SortOrder::OldestFirst } else { SortOrder::NewestFirst };
             action.set_state(&value.to_variant());
-            if view.state.order.replace(order) != order {
-                let rows = reversed(&view.state.rows.borrow());
-                view.show_rows(rows, false);
+            if view.state.list.borrow().order() != order {
+                view.state.model.change(|list| (list.set_order(order), ()));
+                view.state.rows_changed();
                 view.scrolled.vadjustment().set_value(0.0);
             }
         });
@@ -1013,7 +977,7 @@ fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         item.set_selectable(false);
         item.set_activatable(false);
         item.set_focusable(false);
-        let widgets = ItemWidgets::new(&state, item);
+        let widgets = ItemWidgets::new(&state);
         item.set_child(Some(&widgets.stack));
         state.items.borrow_mut().insert(item.clone(), widgets);
     });
@@ -1022,13 +986,23 @@ fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         let (Some(state), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>()) else {
             return;
         };
-        let Some(row) = item.item().and_downcast::<glib::BoxedAnyObject>().map(|boxed| boxed.borrow::<Row>().clone())
-        else {
+        let Some(row) = item.item().as_ref().and_then(RowModel::row_of) else {
             return;
         };
         let widgets = state.items.borrow().get(item).cloned();
         if let Some(widgets) = widgets {
             widgets.bind(row, &state);
+        }
+    });
+    // The row goes with its item: a recycled widget keeps no transaction.
+    let weak = Rc::downgrade(state);
+    factory.connect_unbind(move |_, item| {
+        let (Some(state), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>()) else {
+            return;
+        };
+        let widgets = state.items.borrow().get(item).cloned();
+        if let Some(widgets) = widgets {
+            widgets.unbind();
         }
     });
     let weak = Rc::downgrade(state);
@@ -1042,8 +1016,6 @@ fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
 
 /// The widgets of one list item: one of each row kind, the bound one shown.
 struct ItemWidgets {
-    /// The list item, for its position.
-    item: glib::WeakRef<gtk::ListItem>,
     stack: gtk::Stack,
     month: gtk::Button,
     month_label: gtk::Label,
@@ -1079,7 +1051,7 @@ struct ItemWidgets {
 }
 
 impl ItemWidgets {
-    fn new(state: &Rc<State>, item: &gtk::ListItem) -> Rc<Self> {
+    fn new(state: &Rc<State>) -> Rc<Self> {
         let month_label = gtk::Label::builder().halign(gtk::Align::Start).hexpand(true).build();
         // Scrolling past a month boundary should be obvious at a glance.
         month_label.add_css_class("title-4");
@@ -1169,7 +1141,6 @@ impl ItemWidgets {
         stack.add_child(&transaction);
 
         let widgets = Rc::new(ItemWidgets {
-            item: item.downgrade(),
             stack,
             month,
             month_label,
@@ -1218,7 +1189,7 @@ impl ItemWidgets {
             let Some(Row::Month(key)) = this.bound.borrow().clone() else {
                 return;
             };
-            let collapse = !state.collapsed.borrow().contains(&key);
+            let collapse = !state.list.borrow().is_collapsed(key);
             this.chevron.set_icon_name(Some(chevron_icon_name(collapse)));
             state.set_collapsed(key, collapse);
         });
@@ -1412,7 +1383,7 @@ impl ItemWidgets {
             match command {
                 KeyCommand::ToggleRow => state.change_selection(|selection, _, _| selection.toggle(row.id)),
                 KeyCommand::Extend { forward } => this.extend_to_neighbour(&state, row.id, forward),
-                KeyCommand::MarkRow => (state.callbacks.on_reviewed_changed)(row.id, !row.reviewed),
+                KeyCommand::MarkRow => (state.callbacks.on_reviewed_changed)(row.id, !row.reviewed()),
                 KeyCommand::DeleteRow => (state.callbacks.on_delete_requested)(row.id),
                 KeyCommand::SelectAll | KeyCommand::MarkSelection | KeyCommand::DeleteSelection => {
                     state.run_selection_command(command);
@@ -1428,9 +1399,7 @@ impl ItemWidgets {
     fn extend_to_neighbour(&self, state: &State, id: u64, forward: bool) {
         let Some(next) = state.with_shown(|rows, shown| neighbour(rows, shown, id, forward)) else { return };
         state.change_selection(|selection, rows, shown| selection.extend_to(rows, shown, Some(id), next, false));
-        if let Some(position) = self.item.upgrade().map(|item| item.position()) {
-            state.focus_transaction(next, position, forward);
-        }
+        state.focus_transaction(next);
     }
 
     /// Gives this row the keyboard focus.
@@ -1444,47 +1413,41 @@ impl ItemWidgets {
         self.bound.replace(Some(row.clone()));
         match row {
             Row::Month((year, month)) => {
-                self.month_label.set_label(&dates::format_month(year, month));
-                let collapsed = state.collapsed.borrow().contains(&(year, month));
+                self.month_label.set_label(&state.headings.month((year, month)));
+                let collapsed = state.list.borrow().is_collapsed((year, month));
                 self.chevron.set_icon_name(Some(chevron_icon_name(collapsed)));
                 self.stack.set_visible_child(&self.month);
             }
             Row::Day(date) => {
-                self.day.set_label(&dates::format_long_date(date));
+                self.day.set_label(&state.headings.day(date));
                 self.stack.set_visible_child(&self.day);
             }
             Row::Transaction(row) => {
                 self.clear_details();
-                self.transaction.set_title(&row.counterparty);
-                self.transaction.set_subtitle(&purpose_text::purpose_summary(&row.purpose));
-                let settings = state.settings.get();
-                self.amount.set_label(&format!(
-                    "{} {}",
-                    settings.format_money(row.amount),
-                    i18n::currency_symbol(row.amount.currency().as_str())
-                ));
-                style::mark_negative(&self.amount, row.amount.is_negative());
-                show_category(&self.category, &self.transfer_icon, row.category.as_ref(), row.transfer.as_ref());
-                self.transfer_action.set_state(&row.transfer.is_some().to_variant());
-                let record = record_kind(state.has_depots.get(), row.amount, row.transfer.as_ref());
+                let (tx, labels) = (&*row.tx, &row.labels);
+                // Made once per row, not on every bind while scrolling.
+                let texts = row.texts(state.settings.get());
+                self.transaction.set_title(&tx.counterparty);
+                self.transaction.set_subtitle(row.summary());
+                self.amount.set_label(&texts.amount);
+                style::mark_negative(&self.amount, tx.amount.is_negative());
+                show_category(&self.category, &self.transfer_icon, labels.category.as_ref(), labels.transfer.as_ref());
+                self.transfer_action.set_state(&labels.transfer.is_some().to_variant());
+                let record = record_kind(state.has_depots.get(), tx.amount, labels.transfer.as_ref());
                 if self.record_kind.replace(record) != record {
                     self.record_section.remove_all();
                     if let Some(record) = record {
                         self.record_section.append(Some(&record_label(record)), Some("row.record-depot"));
                     }
                 }
-                let provisional = provisional_label(row.status);
+                let provisional = texts.provisional.as_deref();
                 self.pending.set_visible(provisional.is_some());
-                self.pending.set_label(provisional.as_deref().unwrap_or_default());
+                self.pending.set_label(provisional.unwrap_or_default());
                 set_class(&self.transaction, "kontofux-pending-transaction", provisional.is_some());
-                self.unreviewed.set_visible(!row.reviewed);
-                self.reviewed_action.set_state(&row.reviewed.to_variant());
-                self.transaction
-                    .update_property(&[gtk::accessible::Property::Description(&row_states(row.reviewed, row.status))]);
-                // Translators: the check box selecting a transaction, e.g.
-                // "Select “REWE Markt”".
-                let select = gettext("Select “{name}”").replace("{name}", &row.counterparty);
-                self.select.update_property(&[gtk::accessible::Property::Label(&select)]);
+                self.unreviewed.set_visible(!tx.checkmark);
+                self.reviewed_action.set_state(&tx.checkmark.to_variant());
+                self.transaction.update_property(&[gtk::accessible::Property::Description(&texts.states)]);
+                self.select.update_property(&[gtk::accessible::Property::Label(&texts.select)]);
                 let expanded = state.expanded.borrow().contains(&row.id);
                 self.transaction.set_expanded(expanded);
                 self.show_expansion(row.id, state);
@@ -1516,9 +1479,12 @@ impl ItemWidgets {
             return;
         }
         let (purpose, category, transfer, recurring) = match &*self.bound.borrow() {
-            Some(Row::Transaction(row)) => {
-                (purpose_detail_row(&row.purpose), row.category.clone(), row.transfer.clone(), row.recurring)
-            }
+            Some(Row::Transaction(row)) => (
+                purpose_detail_row(&row.tx.purpose),
+                row.labels.category.clone(),
+                row.labels.transfer.clone(),
+                row.labels.recurring,
+            ),
             _ => (None, None, None, None),
         };
         let recurring = recurring.map(crate::report_text::series_membership);
@@ -1533,6 +1499,12 @@ impl ItemWidgets {
             self.transaction.add_row(row);
         }
         self.details.replace(rows);
+    }
+
+    /// Lets go of the bound row (its texts stay until the next bind).
+    fn unbind(&self) {
+        self.bound.replace(None);
+        self.clear_details();
     }
 
     /// Removes every text a recycled item may still hold.
@@ -1563,31 +1535,6 @@ fn set_class(widget: &impl IsA<gtk::Widget>, name: &str, on: bool) {
         widget.add_css_class(name);
     } else {
         widget.remove_css_class(name);
-    }
-}
-
-/// What a transaction row says beyond its texts, for screen readers (the
-/// dot and the stripes are only seen).
-fn row_states(reviewed: bool, status: BookingStatus) -> String {
-    let mut states = Vec::new();
-    if !reviewed {
-        states.push(gettext("Unreviewed"));
-    }
-    states.extend(provisional_label(status));
-    // Translators: separates states of a transaction, e.g. "Unreviewed,
-    // Pending".
-    states.join(&gettext(", "))
-}
-
-/// What a row says about an entry the bank hasn't booked yet; `None` for a
-/// booked one.
-fn provisional_label(status: BookingStatus) -> Option<String> {
-    match status {
-        BookingStatus::Booked => None,
-        BookingStatus::Pending => Some(gettext("Pending")),
-        // Translators: a transaction the bank has on its books for a later
-        // date (not booked yet), shown like "Pending".
-        BookingStatus::Future => Some(pgettext("transaction status", "Future")),
     }
 }
 
@@ -1805,6 +1752,8 @@ pub(crate) fn transaction_details(tx: &kontofux_core::Transaction) -> Vec<(Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transaction_rows::row_states;
+    use kontofux_core::{BookingStatus, Transaction};
 
     const CTRL: gdk::ModifierType = gdk::ModifierType::CONTROL_MASK;
     const SHIFT: gdk::ModifierType = gdk::ModifierType::SHIFT_MASK;

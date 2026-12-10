@@ -20,24 +20,81 @@
 
 // The data behind the Transactions tab's list, free of GTK so it can be
 // tested: one flat sequence of rows (a heading per month, a heading per
-// day, then that day's transactions), the search and filters, and the
-// smallest change that turns the list on screen into the new one.
+// day, then that day's transactions), the search and filters, and which
+// rows they show. `crate::row_list` keeps them and works out what changes
+// on screen.
 //
-// Rows are light: a transaction row holds only what the collapsed row
-// shows and what the search looks at; the details of an expanded row are
-// looked up in the database by id. Unchanged transactions keep their row
-// (`build_rows` reuses it), so a refresh after one edit allocates for that
-// edit only, and `changed_range` finds the one place the list differs.
+// Rows are light: a transaction row shares the stored transaction (an
+// `Arc`, see `kontofux_core::Transactions`) and adds only the labels the
+// analysis gives it; the details of an expanded row are looked up in the
+// database by id. Unchanged transactions keep their row (`build_rows`
+// reuses it: the database changes a transaction by replacing its `Arc`,
+// so a row whose `Arc` is still the stored one still shows it).
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
+use gettextrs::{gettext, pgettext};
 use kontofux_core::reports::{Analysis, AssignmentSource, TransferCounterpart, TransferFound};
-use kontofux_core::{BookingStatus, Category, Database, Date, Money, NumberFormat, Transaction};
+use kontofux_core::{BookingStatus, Category, Database, Date, NumberFormat, Settings, Transaction};
 
 use crate::purpose_text::{collapse_whitespace, purpose_summary};
 use crate::report_text::SeriesMembership;
+
+/// A fast hasher for the list's own keys: transaction ids, dates and
+/// months. They are Kontofux's own numbers, never chosen by someone who
+/// could make them collide on purpose, so the list needs none of the
+/// standard hasher's protection against that, and hashing them is most of
+/// the cost of a pass over a long list (a multiply per value, as in
+/// rustc's FxHash).
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct IdHasher(u64);
+
+impl IdHasher {
+    fn add(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for IdHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.add(u64::from(byte));
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.add(u64::from(value));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.add(u64::from(value));
+    }
+
+    fn write_i32(&mut self, value: i32) {
+        self.add(u64::from(value.cast_unsigned()));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.add(value);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.add(value as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+/// A map keyed by ids, dates or months, hashed with [`IdHasher`].
+pub(crate) type IdMap<K, V> = HashMap<K, V, BuildHasherDefault<IdHasher>>;
+/// A set of ids, dates or months, hashed with [`IdHasher`].
+pub(crate) type IdSet<K> = HashSet<K, BuildHasherDefault<IdHasher>>;
 
 /// A month as (year, month).
 pub(crate) type MonthKey = (i32, u32);
@@ -98,7 +155,7 @@ pub(crate) fn shared_names(categories: &[Category]) -> HashMap<u64, Rc<str>> {
 
 /// The names rows show, shared among them: categories' full names, and the
 /// user's accounts (in Kontofux and outside it) for transfers.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct RowNames {
     pub(crate) categories: HashMap<u64, Rc<str>>,
     pub(crate) accounts: HashMap<TransferCounterpart, Rc<str>>,
@@ -166,120 +223,180 @@ pub(crate) fn transfer_label(tx: &Transaction, names: &RowNames, analysis: Optio
     Some(TransferLabel { account: names.accounts.get(&counterpart).cloned(), incoming: tx.amount.minor() > 0, found })
 }
 
+/// What a transaction row shows besides the transaction itself: what the
+/// analysis (and the names of categories and accounts) make of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RowLabels {
+    pub(crate) category: Option<CategoryLabel>,
+    /// It moved money between the user's accounts.
+    pub(crate) transfer: Option<TransferLabel>,
+    /// The recurring payment it belongs to (in its details).
+    pub(crate) recurring: Option<SeriesMembership>,
+}
+
+impl RowLabels {
+    /// The labels of `tx` as stored now, with what `analysis` found.
+    pub(crate) fn of(tx: &Transaction, names: &RowNames, analysis: Option<&Analysis>) -> Self {
+        RowLabels {
+            category: effective_category(tx, &names.categories, analysis),
+            transfer: transfer_label(tx, names, analysis),
+            recurring: analysis.and_then(|analysis| analysis.series_of_transaction(tx.id)).map(SeriesMembership::of),
+        }
+    }
+}
+
 /// What the list shows of one transaction.
 #[derive(Debug)]
 pub(crate) struct TransactionRow {
     pub(crate) id: u64,
+    /// The booking date (also in `tx`; here for ordering without
+    /// following the pointer).
     pub(crate) date: Date,
-    pub(crate) counterparty: String,
-    pub(crate) purpose: String,
-    pub(crate) amount: Money,
-    pub(crate) status: BookingStatus,
-    pub(crate) reviewed: bool,
-    /// Not on the row, but in its details: an edit must rebind the row.
-    value_date: Option<Date>,
-    counterparty_iban: Option<String>,
-    comment: Option<String>,
-    pub(crate) category: Option<CategoryLabel>,
-    /// It moved money between the user's accounts.
-    pub(crate) transfer: Option<TransferLabel>,
-    /// The recurring payment it belongs to (in its details, so a new
-    /// analysis that changes it rebinds the row).
-    pub(crate) recurring: Option<SeriesMembership>,
+    /// The transaction as stored when the row was made: shared with the
+    /// database, never copied. The database replaces the `Arc` of a
+    /// transaction it changes (the row's clone keeps it from changing in
+    /// place), so `Arc::ptr_eq` with the stored one says it is unchanged.
+    pub(crate) tx: Arc<Transaction>,
+    pub(crate) labels: RowLabels,
+    /// The purpose as the row shows it (`purpose_summary`), made the first
+    /// time the row is shown or searched.
+    summary: OnceCell<String>,
+    /// What the row's widgets show, made the first time it is shown in a
+    /// number format (see [`TransactionRow::texts`]).
+    texts: RefCell<Option<(NumberFormat, Rc<RowTexts>)>>,
     /// Lower-case text the search looks in, built on the first search: the
     /// fields one per line, each with its whitespace runs one space (the
     /// stored texts stay as they are).
     search_text: OnceCell<String>,
 }
 
+/// The texts of a transaction row's widgets besides its counterparty and
+/// category: made once per row, not each time the list view binds it to a
+/// widget while scrolling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RowTexts {
+    /// "-12,34 €".
+    pub(crate) amount: String,
+    /// "Pending" or "Future"; `None` for a booked one.
+    pub(crate) provisional: Option<String>,
+    /// The row's states for screen readers ("Unreviewed, Pending").
+    pub(crate) states: String,
+    /// The accessible label of its check box ("Select “REWE”").
+    pub(crate) select: String,
+}
+
+impl RowTexts {
+    pub(crate) fn of(tx: &Transaction, settings: Settings) -> Self {
+        RowTexts {
+            amount: format!(
+                "{} {}",
+                settings.format_money(tx.amount),
+                crate::i18n::currency_symbol(tx.amount.currency().as_str())
+            ),
+            provisional: provisional_label(tx.status),
+            states: row_states(tx.checkmark, tx.status),
+            // Translators: the check box selecting a transaction, e.g.
+            // "Select “REWE Markt”".
+            select: gettext("Select “{name}”").replace("{name}", &tx.counterparty),
+        }
+    }
+}
+
+/// What a transaction row says beyond its texts, for screen readers (the
+/// dot and the stripes are only seen).
+pub(crate) fn row_states(reviewed: bool, status: BookingStatus) -> String {
+    let mut states = Vec::new();
+    if !reviewed {
+        states.push(gettext("Unreviewed"));
+    }
+    states.extend(provisional_label(status));
+    // Translators: separates states of a transaction, e.g. "Unreviewed,
+    // Pending".
+    states.join(&gettext(", "))
+}
+
+/// What a row says about an entry the bank hasn't booked yet; `None` for a
+/// booked one.
+pub(crate) fn provisional_label(status: BookingStatus) -> Option<String> {
+    match status {
+        BookingStatus::Booked => None,
+        BookingStatus::Pending => Some(gettext("Pending")),
+        // Translators: a transaction the bank has on its books for a later
+        // date (not booked yet), shown like "Pending".
+        BookingStatus::Future => Some(pgettext("transaction status", "Future")),
+    }
+}
+
 impl PartialEq for TransactionRow {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-            && self.date == other.date
-            && self.counterparty == other.counterparty
-            && self.purpose == other.purpose
-            && self.amount == other.amount
-            && self.status == other.status
-            && self.reviewed == other.reviewed
-            && self.value_date == other.value_date
-            && self.counterparty_iban == other.counterparty_iban
-            && self.comment == other.comment
-            && self.category == other.category
-            && self.transfer == other.transfer
-            && self.recurring == other.recurring
+        Arc::ptr_eq(&self.tx, &other.tx) && self.labels == other.labels
     }
 }
 
 impl TransactionRow {
-    fn new(
-        tx: &Transaction,
-        category: Option<CategoryLabel>,
-        transfer: Option<TransferLabel>,
-        recurring: Option<SeriesMembership>,
-    ) -> Self {
+    pub(crate) fn new(tx: &Arc<Transaction>, labels: RowLabels) -> Self {
         TransactionRow {
             id: tx.id,
             date: tx.booking_date,
-            counterparty: tx.counterparty.clone(),
-            purpose: tx.purpose.clone(),
-            amount: tx.amount,
-            status: tx.status,
-            reviewed: tx.checkmark,
-            value_date: tx.value_date,
-            counterparty_iban: tx.counterparty_iban.clone(),
-            comment: tx.comment.clone(),
-            category,
-            transfer,
-            recurring,
+            tx: Arc::clone(tx),
+            labels,
+            summary: OnceCell::new(),
+            texts: RefCell::default(),
             search_text: OnceCell::new(),
         }
     }
 
-    /// Whether this row still shows `tx` as it is now.
-    fn shows(
-        &self,
-        tx: &Transaction,
-        category: Option<&CategoryLabel>,
-        transfer: Option<&TransferLabel>,
-        recurring: Option<SeriesMembership>,
-    ) -> bool {
-        self.id == tx.id
-            && self.date == tx.booking_date
-            && self.counterparty == tx.counterparty
-            && self.purpose == tx.purpose
-            && self.amount == tx.amount
-            && self.status == tx.status
-            && self.reviewed == tx.checkmark
-            && self.value_date == tx.value_date
-            && self.counterparty_iban == tx.counterparty_iban
-            && self.comment == tx.comment
-            && self.category.as_ref() == category
-            && self.transfer.as_ref() == transfer
-            && self.recurring == recurring
+    /// The purpose as the row shows it: at most two lines' worth of the
+    /// bank's lines as one paragraph (see `purpose_text`).
+    pub(crate) fn summary(&self) -> &str {
+        self.summary.get_or_init(|| purpose_summary(&self.tx.purpose))
+    }
+
+    /// The texts of the row's widgets in `settings`' number format, made
+    /// once (again only if the number format changes).
+    pub(crate) fn texts(&self, settings: Settings) -> Rc<RowTexts> {
+        let format = settings.number_format();
+        if let Some((made_in, texts)) = &*self.texts.borrow() {
+            if *made_in == format {
+                return Rc::clone(texts);
+            }
+        }
+        let texts = Rc::new(RowTexts::of(&self.tx, settings));
+        self.texts.replace(Some((format, Rc::clone(&texts))));
+        texts
+    }
+
+    /// Whether this row still shows `tx` as it is now, with `labels`.
+    pub(crate) fn shows(&self, tx: &Arc<Transaction>, labels: &RowLabels) -> bool {
+        Arc::ptr_eq(&self.tx, tx) && self.labels == *labels
+    }
+
+    pub(crate) fn reviewed(&self) -> bool {
+        self.tx.checkmark
     }
 
     fn search_text(&self) -> &str {
         self.search_text.get_or_init(|| {
-            let minor = self.amount.minor().checked_abs().unwrap_or(i64::MAX);
-            let exponent = self.amount.currency().exponent();
+            let tx = &*self.tx;
+            let minor = tx.amount.minor().checked_abs().unwrap_or(i64::MAX);
+            let exponent = tx.amount.currency().exponent();
             // The amount as typed with either decimal separator, without
             // grouping: "1234,50" and "1234.50".
             let amounts = [
                 NumberFormat::new(kontofux_core::DecimalSeparator::Comma, false).format_fixed(minor, exponent),
                 NumberFormat::new(kontofux_core::DecimalSeparator::Period, false).format_fixed(minor, exponent),
             ];
-            let iban = self.counterparty_iban.as_deref().map(|iban| iban.replace(' ', ""));
+            let iban = tx.counterparty_iban.as_deref().map(|iban| iban.replace(' ', ""));
             // The purpose also as the row shows it: a word cut between two
             // of the bank's pieces is whole there.
-            let summary = purpose_summary(&self.purpose);
             let mut fields: Vec<String> = [
-                Some(self.counterparty.as_str()),
-                Some(self.purpose.as_str()),
-                Some(summary.as_str()),
+                Some(tx.counterparty.as_str()),
+                Some(tx.purpose.as_str()),
+                Some(self.summary()),
                 iban.as_deref(),
-                self.comment.as_deref(),
-                self.category.as_ref().map(|category| &*category.name),
-                self.transfer.as_ref().and_then(|transfer| transfer.account.as_deref()),
+                tx.comment.as_deref(),
+                self.labels.category.as_ref().map(|category| &*category.name),
+                self.labels.transfer.as_ref().and_then(|transfer| transfer.account.as_deref()),
                 Some(amounts[0].as_str()),
                 Some(amounts[1].as_str()),
             ]
@@ -314,6 +431,14 @@ impl PartialEq for Row {
 }
 
 impl Row {
+    /// The transaction row, if it is one.
+    pub(crate) fn transaction(&self) -> Option<&Rc<TransactionRow>> {
+        match self {
+            Row::Transaction(row) => Some(row),
+            Row::Month(_) | Row::Day(_) => None,
+        }
+    }
+
     /// The month the row belongs to.
     pub(crate) fn month(&self) -> MonthKey {
         match self {
@@ -338,24 +463,30 @@ pub(crate) enum SortOrder {
 /// they belong to. Rows in `previous` (by transaction id) that still show
 /// their transaction are reused.
 pub(crate) fn build_rows(
-    transactions: &[&Transaction],
+    transactions: &[&Arc<Transaction>],
     order: SortOrder,
     names: &RowNames,
     analysis: Option<&Analysis>,
-    previous: &HashMap<u64, Rc<TransactionRow>>,
+    previous: &IdMap<u64, Rc<TransactionRow>>,
 ) -> Vec<Row> {
-    let row_of = |tx: &&Transaction| {
-        let category = effective_category(tx, &names.categories, analysis);
-        let transfer = transfer_label(tx, names, analysis);
-        let recurring = analysis.and_then(|analysis| analysis.series_of_transaction(tx.id)).map(SeriesMembership::of);
-        match previous.get(&tx.id) {
-            Some(row) if row.shows(tx, category.as_ref(), transfer.as_ref(), recurring) => Rc::clone(row),
-            _ => Rc::new(TransactionRow::new(tx, category, transfer, recurring)),
-        }
-    };
+    let row_of = |tx: &&Arc<Transaction>| row_for(tx, names, analysis, previous.get(&tx.id));
     match order {
         SortOrder::NewestFirst => group(transactions.iter().map(row_of), transactions.len()),
         SortOrder::OldestFirst => group(transactions.iter().rev().map(row_of), transactions.len()),
+    }
+}
+
+/// The row of `tx`: `previous` if it still shows it, else a new one.
+pub(crate) fn row_for(
+    tx: &Arc<Transaction>,
+    names: &RowNames,
+    analysis: Option<&Analysis>,
+    previous: Option<&Rc<TransactionRow>>,
+) -> Rc<TransactionRow> {
+    let labels = RowLabels::of(tx, names, analysis);
+    match previous {
+        Some(row) if row.shows(tx, &labels) => Rc::clone(row),
+        _ => Rc::new(TransactionRow::new(tx, labels)),
     }
 }
 
@@ -375,7 +506,7 @@ pub(crate) fn reversed(rows: &[Row]) -> Vec<Row> {
 
 /// Puts a month heading and a day heading before the first transaction of
 /// each month and day of `transactions` (already in display order).
-fn group(transactions: impl Iterator<Item = Rc<TransactionRow>>, count: usize) -> Vec<Row> {
+pub(crate) fn group(transactions: impl Iterator<Item = Rc<TransactionRow>>, count: usize) -> Vec<Row> {
     let mut rows = Vec::with_capacity(count * 5 / 4 + 2);
     let mut last_date: Option<Date> = None;
     for row in transactions {
@@ -393,33 +524,13 @@ fn group(transactions: impl Iterator<Item = Rc<TransactionRow>>, count: usize) -
 }
 
 /// The transaction rows of `rows` by id, for the next [`build_rows`].
-pub(crate) fn rows_by_id(rows: &[Row]) -> HashMap<u64, Rc<TransactionRow>> {
+pub(crate) fn rows_by_id(rows: &[Row]) -> IdMap<u64, Rc<TransactionRow>> {
     rows.iter()
         .filter_map(|row| match row {
             Row::Transaction(row) => Some((row.id, Rc::clone(row))),
             _ => None,
         })
         .collect()
-}
-
-/// The one contiguous range in which `old` and `new` differ: at
-/// `position`, `removed` old rows are replaced by `added` new ones. `None`
-/// if they are equal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Splice {
-    pub(crate) position: usize,
-    pub(crate) removed: usize,
-    pub(crate) added: usize,
-}
-
-pub(crate) fn changed_range(old: &[Row], new: &[Row]) -> Option<Splice> {
-    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    if prefix == old.len() && prefix == new.len() {
-        return None;
-    }
-    let max_suffix = old.len().min(new.len()) - prefix;
-    let suffix = old.iter().rev().zip(new.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
-    Some(Splice { position: prefix, removed: old.len() - prefix - suffix, added: new.len() - prefix - suffix })
 }
 
 /// What the list is narrowed to.
@@ -445,54 +556,166 @@ impl RowFilter {
     }
 
     pub(crate) fn matches(&self, row: &TransactionRow) -> bool {
-        (!self.unreviewed_only || !row.reviewed)
-            && (!self.pending_only || !row.status.is_booked())
+        (!self.unreviewed_only || !row.reviewed())
+            && (!self.pending_only || !row.tx.status.is_booked())
             && self.selection.as_ref().is_none_or(|ids| ids.contains(&row.id))
             && (self.needle.is_empty() || row.search_text().contains(&self.needle))
     }
 }
 
-/// The months and days that have a transaction matching a filter: only
-/// their headings are shown.
+/// How a filter relates to the one before: what it matches can only have
+/// shrunk (`Stricter`), only have grown (`Looser`), stayed the same, or
+/// any of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Strictness {
+    Same,
+    Stricter,
+    Looser,
+    Different,
+}
+
+impl Strictness {
+    /// Both changes at once.
+    fn and(self, other: Strictness) -> Strictness {
+        match (self, other) {
+            (Strictness::Same, other) | (other, Strictness::Same) => other,
+            (a, b) if a == b => a,
+            _ => Strictness::Different,
+        }
+    }
+
+    /// Of turning a condition on (`Stricter`) or off.
+    fn of_switch(old: bool, new: bool) -> Strictness {
+        match (old, new) {
+            (false, true) => Strictness::Stricter,
+            (true, false) => Strictness::Looser,
+            _ => Strictness::Same,
+        }
+    }
+}
+
+/// How `new` relates to `old`: a longer search text containing the old one
+/// matches only rows the old one did, a filter or selection turned on
+/// only hides rows, and so on.
+pub(crate) fn strictness(old: &RowFilter, new: &RowFilter) -> Strictness {
+    let needle = if old.needle == new.needle {
+        Strictness::Same
+    } else if new.needle.contains(&old.needle) {
+        Strictness::Stricter
+    } else if old.needle.contains(&new.needle) {
+        Strictness::Looser
+    } else {
+        Strictness::Different
+    };
+    let selection = match (&old.selection, &new.selection) {
+        (None, None) => Strictness::Same,
+        (None, Some(_)) => Strictness::Stricter,
+        (Some(_), None) => Strictness::Looser,
+        (Some(old), Some(new)) if Rc::ptr_eq(old, new) || old == new => Strictness::Same,
+        (Some(old), Some(new)) if new.is_subset(old) => Strictness::Stricter,
+        (Some(old), Some(new)) if old.is_subset(new) => Strictness::Looser,
+        _ => Strictness::Different,
+    };
+    needle
+        .and(Strictness::of_switch(old.unreviewed_only, new.unreviewed_only))
+        .and(Strictness::of_switch(old.pending_only, new.pending_only))
+        .and(selection)
+}
+
+/// The transactions matching a filter, and how many of them each month and
+/// day has: only headings with one are shown. Kept up to date row by row
+/// (see [`Matches::add`]).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Matches {
-    months: HashSet<MonthKey>,
-    days: HashSet<Date>,
-    pub(crate) transactions: usize,
+    ids: IdSet<u64>,
+    months: IdMap<MonthKey, u32>,
+    days: IdMap<Date, u32>,
 }
 
 impl Matches {
+    /// What `filter` matches of `rows`.
     pub(crate) fn of(rows: &[Row], filter: &RowFilter) -> Self {
+        Self::of_rows(rows.iter().filter_map(Row::transaction), filter)
+    }
+
+    /// What `filter` matches of `rows` (transaction rows).
+    pub(crate) fn of_rows<'a>(rows: impl Iterator<Item = &'a Rc<TransactionRow>>, filter: &RowFilter) -> Self {
         let mut matches = Matches::default();
         for row in rows {
-            if let Row::Transaction(row) = row {
-                if filter.matches(row) {
-                    matches.months.insert(month_of(row.date));
-                    matches.days.insert(row.date);
-                    matches.transactions += 1;
-                }
-            }
+            matches.add(row, filter);
         }
         matches
+    }
+
+    /// Counts `row` if `filter` matches it. Returns whether it does.
+    pub(crate) fn add(&mut self, row: &TransactionRow, filter: &RowFilter) -> bool {
+        if !filter.matches(row) {
+            return false;
+        }
+        if self.ids.insert(row.id) {
+            *self.months.entry(month_of(row.date)).or_insert(0) += 1;
+            *self.days.entry(row.date).or_insert(0) += 1;
+        }
+        true
+    }
+
+    /// Stops counting `row` (gone or changed). Returns whether it was
+    /// counted.
+    pub(crate) fn remove(&mut self, row: &TransactionRow) -> bool {
+        if !self.ids.remove(&row.id) {
+            return false;
+        }
+        for count in [self.months.get_mut(&month_of(row.date)), self.days.get_mut(&row.date)].into_iter().flatten() {
+            *count = count.saturating_sub(1);
+        }
+        if self.months.get(&month_of(row.date)) == Some(&0) {
+            self.months.remove(&month_of(row.date));
+        }
+        if self.days.get(&row.date) == Some(&0) {
+            self.days.remove(&row.date);
+        }
+        true
+    }
+
+    pub(crate) fn contains(&self, id: u64) -> bool {
+        self.ids.contains(&id)
+    }
+
+    /// How many transactions match.
+    pub(crate) fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// The matching ids.
+    pub(crate) fn ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.ids.iter().copied()
     }
 }
 
 /// Whether `row` is shown: months whose rows the user collapsed show only
 /// their heading, and with an active filter only matching transactions and
 /// their headings are shown (`matches` is `None` without one).
-pub(crate) fn is_visible(
-    row: &Row,
-    filter: &RowFilter,
-    matches: Option<&Matches>,
-    collapsed: &HashSet<MonthKey>,
-) -> bool {
+pub(crate) fn is_visible(row: &Row, matches: Option<&Matches>, collapsed: &IdSet<MonthKey>) -> bool {
     let shown_by_filter = match (row, matches) {
         (_, None) => true,
-        (Row::Month(key), Some(matches)) => matches.months.contains(key),
-        (Row::Day(date), Some(matches)) => matches.days.contains(date),
-        (Row::Transaction(row), Some(_)) => filter.matches(row),
+        (Row::Month(key), Some(matches)) => matches.months.contains_key(key),
+        (Row::Day(date), Some(matches)) => matches.days.contains_key(date),
+        (Row::Transaction(row), Some(matches)) => matches.contains(row.id),
     };
-    shown_by_filter && (matches!(row, Row::Month(_)) || !collapsed.contains(&row.month()))
+    shown_by_filter && (matches!(row, Row::Month(_)) || collapsed.is_empty() || !collapsed.contains(&row.month()))
+}
+
+/// The transactions whose row may show differently with the analysis
+/// `new` than with `old`: their category, transfer or recurring payment
+/// differs. Made on the analysis worker, so the list updates only them.
+pub(crate) fn analysis_changes(database: &Database, old: &Analysis, new: &Analysis) -> HashSet<u64> {
+    let series = |analysis: &Analysis, id| analysis.series_of_transaction(id).map(SeriesMembership::of);
+    database
+        .transactions
+        .iter()
+        .map(|tx| tx.id)
+        .filter(|&id| old.assignment(id) != new.assignment(id) || series(old, id) != series(new, id))
+        .collect()
 }
 
 /// The transactions the user selected for a batch edit, by id, so the
@@ -633,7 +856,7 @@ impl RowSelection {
     /// What "Mark Reviewed or Unreviewed" does to the selection: marks
     /// every one reviewed, unless all of them already are.
     pub(crate) fn reviewed_target(&self, rows: &[Row]) -> bool {
-        rows.iter().any(|row| matches!(row, Row::Transaction(t) if self.ids.contains(&t.id) && !t.reviewed))
+        rows.iter().any(|row| matches!(row, Row::Transaction(t) if self.ids.contains(&t.id) && !t.reviewed()))
     }
 
     /// The category every selected transaction has as the user's choice,
@@ -680,7 +903,7 @@ pub(crate) fn neighbour(rows: &[Row], shown: impl Fn(&Row) -> bool, id: u64, for
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kontofux_core::Currency;
+    use kontofux_core::{BookingStatus, Currency, Money};
 
     fn tx(id: u64, (year, month, day): (i32, u32, u32), counterparty: &str) -> Transaction {
         Transaction {
@@ -693,9 +916,19 @@ mod tests {
         }
     }
 
+    fn shared(transactions: &[Transaction]) -> Vec<Arc<Transaction>> {
+        transactions.iter().cloned().map(Arc::new).collect()
+    }
+
+    fn build(transactions: &[Arc<Transaction>], previous: &IdMap<u64, Rc<TransactionRow>>) -> Vec<Row> {
+        let refs: Vec<&Arc<Transaction>> = transactions.iter().collect();
+        build_rows(&refs, SortOrder::NewestFirst, &RowNames::default(), None, previous)
+    }
+
     fn rows_of(transactions: &[Transaction], order: SortOrder) -> Vec<Row> {
-        let refs: Vec<&Transaction> = transactions.iter().collect();
-        build_rows(&refs, order, &RowNames::default(), None, &HashMap::new())
+        let shared = shared(transactions);
+        let refs: Vec<&Arc<Transaction>> = shared.iter().collect();
+        build_rows(&refs, order, &RowNames::default(), None, &IdMap::default())
     }
 
     fn shape(rows: &[Row]) -> Vec<String> {
@@ -725,72 +958,43 @@ mod tests {
 
     #[test]
     fn reversing_the_rows_gives_the_other_order() {
-        let txs = [tx(1, (2026, 5, 3), "a"), tx(2, (2026, 5, 3), "b"), tx(3, (2026, 4, 30), "c")];
+        let txs = shared(&[tx(1, (2026, 5, 3), "a"), tx(2, (2026, 5, 3), "b"), tx(3, (2026, 4, 30), "c")]);
+        let refs: Vec<&Arc<Transaction>> = txs.iter().collect();
+        let names = RowNames::default();
 
-        let newest = rows_of(&txs, SortOrder::NewestFirst);
+        let newest = build_rows(&refs, SortOrder::NewestFirst, &names, None, &IdMap::default());
 
-        assert_eq!(reversed(&newest), rows_of(&txs, SortOrder::OldestFirst));
+        assert_eq!(reversed(&newest), build_rows(&refs, SortOrder::OldestFirst, &names, None, &IdMap::default()));
         assert_eq!(reversed(&reversed(&newest)), newest);
     }
 
     #[test]
     fn unchanged_transactions_keep_their_rows() {
-        let mut txs = vec![tx(1, (2026, 5, 3), "a"), tx(2, (2026, 5, 2), "b")];
-        let first = rows_of(&txs, SortOrder::NewestFirst);
-        txs[1].checkmark = true;
-        let refs: Vec<&Transaction> = txs.iter().collect();
+        let mut txs = shared(&[tx(1, (2026, 5, 3), "a"), tx(2, (2026, 5, 2), "b")]);
+        let first = build(&txs, &IdMap::default());
+        Arc::make_mut(&mut txs[1]).checkmark = true;
 
-        let second = build_rows(&refs, SortOrder::NewestFirst, &RowNames::default(), None, &rows_by_id(&first));
+        let second = build(&txs, &rows_by_id(&first));
 
         let (Row::Transaction(a1), Row::Transaction(a2)) = (&first[2], &second[2]) else { panic!() };
         assert!(Rc::ptr_eq(a1, a2), "reused");
         let (Row::Transaction(b1), Row::Transaction(b2)) = (&first[4], &second[4]) else { panic!() };
         assert!(!Rc::ptr_eq(b1, b2), "rebuilt");
-        assert!(b2.reviewed);
+        assert!(b2.reviewed());
     }
 
     #[test]
-    fn an_edit_of_a_shown_detail_rebuilds_the_row() {
-        let mut txs = vec![tx(1, (2026, 5, 3), "a")];
-        let first = rows_of(&txs, SortOrder::NewestFirst);
-        txs[0].value_date = Date::new(2026, 5, 4);
-        let refs: Vec<&Transaction> = txs.iter().collect();
+    fn a_row_shows_its_transaction_while_it_holds_the_stored_one() {
+        let mut txs = shared(&[tx(1, (2026, 5, 3), "a")]);
+        let first = build(&txs, &IdMap::default());
+        let Row::Transaction(row) = &first[2] else { panic!() };
 
-        let second = build_rows(&refs, SortOrder::NewestFirst, &RowNames::default(), None, &rows_by_id(&first));
+        // The row's clone keeps the stored one from changing in place.
+        Arc::make_mut(&mut txs[0]).value_date = Date::new(2026, 5, 4);
 
-        assert_eq!(changed_range(&first, &second), Some(Splice { position: 2, removed: 1, added: 1 }));
-    }
-
-    #[test]
-    fn one_edit_changes_one_row() {
-        let mut txs = vec![tx(1, (2026, 5, 3), "a"), tx(2, (2026, 5, 2), "b"), tx(3, (2026, 5, 1), "c")];
-        let old = rows_of(&txs, SortOrder::NewestFirst);
-        txs[1].counterparty = "edited".into();
-        let new = rows_of(&txs, SortOrder::NewestFirst);
-
-        assert_eq!(changed_range(&old, &new), Some(Splice { position: 4, removed: 1, added: 1 }));
-        assert_eq!(changed_range(&old, &old.clone()), None);
-    }
-
-    #[test]
-    fn deleting_the_last_entry_of_a_day_removes_its_heading_too() {
-        let txs = vec![tx(1, (2026, 5, 3), "a"), tx(2, (2026, 5, 2), "b"), tx(3, (2026, 5, 1), "c")];
-        let old = rows_of(&txs, SortOrder::NewestFirst);
-        let new = rows_of(&[txs[0].clone(), txs[2].clone()], SortOrder::NewestFirst);
-
-        assert_eq!(changed_range(&old, &new), Some(Splice { position: 3, removed: 2, added: 0 }));
-    }
-
-    #[test]
-    fn changed_range_handles_growing_shrinking_and_emptying() {
-        let txs = vec![tx(1, (2026, 5, 3), "a"), tx(2, (2026, 5, 2), "b")];
-        let full = rows_of(&txs, SortOrder::NewestFirst);
-        let none: Vec<Row> = Vec::new();
-
-        assert_eq!(changed_range(&none, &full), Some(Splice { position: 0, removed: 0, added: full.len() }));
-        assert_eq!(changed_range(&full, &none), Some(Splice { position: 0, removed: full.len(), added: 0 }));
-        let one = rows_of(&txs[..1], SortOrder::NewestFirst);
-        assert_eq!(changed_range(&one, &full), Some(Splice { position: 3, removed: 0, added: 2 }));
+        assert!(!row.shows(&txs[0], &row.labels), "an edit of a detail only is seen too");
+        assert_ne!(build(&txs, &rows_by_id(&first)), first);
+        assert!(row.shows(&Arc::clone(&row.tx), &row.labels));
     }
 
     #[test]
@@ -798,7 +1002,7 @@ mod tests {
         let mut rent = tx(1, (2026, 1, 2), "Hausverwaltung");
         let padded = format!("{:<35}{:<35}", "Miete     Januar", "Wohnung 3");
         rent.purpose = format!("{padded}\nAbschlagszahlung Strom Janu\nar");
-        let rows = build_rows(&[&rent], SortOrder::NewestFirst, &RowNames::default(), None, &HashMap::new());
+        let rows = rows_of(std::slice::from_ref(&rent), SortOrder::NewestFirst);
         let Row::Transaction(row) = &rows[2] else { panic!() };
         let search = |text: &str| {
             let mut filter = RowFilter::default();
@@ -810,7 +1014,7 @@ mod tests {
             assert!(search(needle), "{needle}");
         }
         assert!(!search("hausverwaltung miete"), "a search doesn't span two fields");
-        assert_eq!(row.purpose, rent.purpose);
+        assert_eq!(row.tx.purpose, rent.purpose);
     }
 
     #[test]
@@ -828,11 +1032,11 @@ mod tests {
         insurance.counterparty_iban = Some("DE89 3704 0044 0532 0130 00".into());
         insurance.category_id = Some(9);
         let rows = build_rows(
-            &[&insurance],
+            &[&Arc::new(insurance)],
             SortOrder::NewestFirst,
             &RowNames::of_categories(&[category]),
             None,
-            &HashMap::new(),
+            &IdMap::default(),
         );
         let Row::Transaction(row) = &rows[2] else { panic!() };
         let search = |text: &str| {
@@ -929,7 +1133,7 @@ mod tests {
         let account = database.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
         let netflix = database.add_transaction(account, tx(0, (2026, 5, 3), "Netflix")).unwrap();
         let today = Date::new(2026, 5, 10).unwrap();
-        let rows = |database: &Database, previous: &HashMap<u64, Rc<TransactionRow>>| {
+        let rows = |database: &Database, previous: &IdMap<u64, Rc<TransactionRow>>| {
             let refs = database.transactions_newest_first(None);
             build_rows(
                 &refs,
@@ -943,8 +1147,8 @@ mod tests {
             Some(Row::Transaction(row)) => Rc::clone(row),
             other => panic!("{other:?}"),
         };
-        let before = rows(&database, &HashMap::new());
-        assert_eq!(transaction_row(&before).recurring, None);
+        let before = rows(&database, &IdMap::default());
+        assert_eq!(transaction_row(&before).labels.recurring, None);
         let same = rows(&database, &rows_by_id(&before));
         assert!(Rc::ptr_eq(&transaction_row(&before), &transaction_row(&same)), "unchanged rows are kept");
 
@@ -955,8 +1159,36 @@ mod tests {
         let after = rows(&database, &rows_by_id(&before));
 
         let row = transaction_row(&after);
-        assert_eq!(row.recurring, Some(SeriesMembership { cadence: Cadence::Monthly, manual: true }));
+        assert_eq!(row.labels.recurring, Some(SeriesMembership { cadence: Cadence::Monthly, manual: true }));
         assert_ne!(before, after, "the row is rebound, so its details show the new series");
+    }
+
+    #[test]
+    fn a_new_analysis_names_only_the_transactions_it_labels_differently() {
+        use kontofux_core::reports::{CategoryColor, CategoryPlacement, CategoryRole, CategoryRule, RuleCondition};
+        use kontofux_core::{AccountType, Database};
+
+        let mut database = Database::default();
+        let groceries = database
+            .add_category(CategoryPlacement::TopLevel(CategoryRole::Spending), "Groceries", CategoryColor::Green)
+            .unwrap();
+        let account = database.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        let mut add =
+            |counterparty: &str| database.add_transaction(account, tx(0, (2026, 5, 3), counterparty)).unwrap();
+        let (rewe, _unknown) = (add("REWE Markt"), add("Erika Mustermann"));
+        let today = Date::new(2026, 5, 10).unwrap();
+        let before = Analysis::build(&database, today);
+
+        assert!(analysis_changes(&database, &before, &Analysis::build(&database, today)).is_empty());
+        let rule = CategoryRule {
+            id: 0,
+            category_id: groceries,
+            conditions: vec![RuleCondition::CounterpartyContains("REWE".into())],
+            enabled: true,
+        };
+        database.add_rule(rule).unwrap();
+        let after = Analysis::build(&database, today);
+        assert_eq!(analysis_changes(&database, &before, &after), [rewe].into());
     }
 
     #[test]
@@ -966,17 +1198,98 @@ mod tests {
         let mut filter = RowFilter::default();
         filter.set_search("food");
         let matches = Matches::of(&rows, &filter);
-        let visible = |collapsed: &HashSet<MonthKey>, matches: Option<&Matches>| -> Vec<String> {
-            let shown: Vec<Row> =
-                rows.iter().filter(|row| is_visible(row, &filter, matches, collapsed)).cloned().collect();
+        let visible = |collapsed: &IdSet<MonthKey>, matches: Option<&Matches>| -> Vec<String> {
+            let shown: Vec<Row> = rows.iter().filter(|row| is_visible(row, matches, collapsed)).cloned().collect();
             shape(&shown)
         };
 
-        assert_eq!(matches.transactions, 1);
-        assert_eq!(visible(&HashSet::new(), Some(&matches)), ["M2026-5", "D2", "T2"]);
-        let may: HashSet<MonthKey> = [(2026, 5)].into();
+        assert_eq!(matches.ids().collect::<Vec<_>>(), [2]);
+        assert_eq!(visible(&IdSet::default(), Some(&matches)), ["M2026-5", "D2", "T2"]);
+        let may: IdSet<MonthKey> = [(2026, 5)].into_iter().collect();
         assert_eq!(visible(&may, Some(&matches)), ["M2026-5"]);
         assert_eq!(visible(&may, None), ["M2026-5", "M2026-4", "D1", "T3"]);
+    }
+
+    #[test]
+    fn matches_follow_rows_added_and_removed_one_by_one() {
+        let txs = [tx(1, (2026, 5, 3), "food"), tx(2, (2026, 5, 3), "food"), tx(3, (2026, 4, 1), "food")];
+        let rows = rows_of(&txs, SortOrder::NewestFirst);
+        let transaction_rows: Vec<&Rc<TransactionRow>> = rows.iter().filter_map(Row::transaction).collect();
+        let mut filter = RowFilter::default();
+        filter.set_search("food");
+        let mut matches = Matches::of(&rows, &filter);
+        let shown = |matches: &Matches| -> Vec<String> {
+            let shown: Vec<Row> =
+                rows.iter().filter(|row| is_visible(row, Some(matches), &IdSet::default())).cloned().collect();
+            shape(&shown)
+        };
+
+        assert!(matches.remove(transaction_rows[0]));
+        assert!(!matches.remove(transaction_rows[0]), "counted once");
+        assert_eq!(shown(&matches), ["M2026-5", "D3", "T2", "M2026-4", "D1", "T3"]);
+        matches.remove(transaction_rows[1]);
+        assert_eq!(shown(&matches), ["M2026-4", "D1", "T3"], "the day and month lost their last match");
+        assert!(matches.add(transaction_rows[1], &filter));
+        assert_eq!(matches, {
+            let mut expected = Matches::of(&rows, &filter);
+            expected.remove(transaction_rows[0]);
+            expected
+        });
+    }
+
+    /// `(old, new)` search texts, unreviewed and pending switches.
+    fn filters(old: (&str, bool, bool), new: (&str, bool, bool)) -> Strictness {
+        let filter = |(search, unreviewed_only, pending_only): (&str, bool, bool)| {
+            let mut filter = RowFilter { unreviewed_only, pending_only, ..RowFilter::default() };
+            filter.set_search(search);
+            filter
+        };
+        strictness(&filter(old), &filter(new))
+    }
+
+    #[test]
+    fn a_longer_search_or_another_condition_is_stricter_and_the_reverse_looser() {
+        use Strictness::{Different, Looser, Same, Stricter};
+        let cases = [
+            (("rew", false, false), ("rew", false, false), Same),
+            (("rew", false, false), ("rewe", false, false), Stricter),
+            (("", false, false), ("r", false, false), Stricter),
+            (("rewe", false, false), ("rew", false, false), Looser),
+            (("rewe", false, false), ("", false, false), Looser),
+            (("rewe", false, false), ("aral", false, false), Different),
+            (("ewe", false, false), ("rewe", false, false), Stricter),
+            (("Rewe  Markt", false, false), ("rewe markt", false, false), Same),
+            (("", false, false), ("", true, false), Stricter),
+            (("", true, false), ("", false, false), Looser),
+            (("", true, false), ("", true, true), Stricter),
+            (("rew", false, false), ("rewe", true, false), Stricter),
+            (("rewe", false, false), ("rew", true, false), Different),
+            (("", true, false), ("", false, true), Different),
+        ];
+        for (old, new, expected) in cases {
+            assert_eq!(filters(old, new), expected, "{old:?} → {new:?}");
+        }
+    }
+
+    #[test]
+    fn a_smaller_selection_is_stricter() {
+        use Strictness::{Different, Looser, Same, Stricter};
+        let selection = |ids: Option<&[u64]>| RowFilter {
+            selection: ids.map(|ids| Rc::new(ids.iter().copied().collect())),
+            ..RowFilter::default()
+        };
+        type Selection = Option<&'static [u64]>;
+        let cases: [(Selection, Selection, Strictness); 6] = [
+            (None, Some(&[1]), Stricter),
+            (Some(&[1]), None, Looser),
+            (Some(&[1, 2]), Some(&[2, 1]), Same),
+            (Some(&[1, 2]), Some(&[2]), Stricter),
+            (Some(&[2]), Some(&[1, 2]), Looser),
+            (Some(&[1]), Some(&[2]), Different),
+        ];
+        for (old, new, expected) in cases {
+            assert_eq!(strictness(&selection(old), &selection(new)), expected, "{old:?} → {new:?}");
+        }
     }
 
     /// Five transactions over two days: T1 T2 | T3 T4 T5.
@@ -1057,8 +1370,7 @@ mod tests {
         // Transaction 2 edited (a new row), 3 deleted.
         let mut edited = txs[1].clone();
         edited.checkmark = true;
-        let refs = [&txs[0], &edited];
-        let rebuilt = build_rows(&refs, SortOrder::NewestFirst, &RowNames::default(), None, &rows_by_id(&rows));
+        let rebuilt = build(&shared(&[txs[0].clone(), edited]), &rows_by_id(&rows));
         assert!(selection.retain_shown(&rebuilt, all));
         assert_eq!(sorted(&selection), [1, 2]);
         assert!(!selection.retain_shown(&rebuilt, all), "nothing more to drop");
@@ -1066,10 +1378,10 @@ mod tests {
         // "Only Unreviewed" hides the edited one; a collapsed month all.
         let filter = RowFilter { unreviewed_only: true, ..RowFilter::default() };
         let matches = Matches::of(&rebuilt, &filter);
-        selection.retain_shown(&rebuilt, |row| is_visible(row, &filter, Some(&matches), &HashSet::new()));
+        selection.retain_shown(&rebuilt, |row| is_visible(row, Some(&matches), &IdSet::default()));
         assert_eq!(sorted(&selection), [1]);
-        let may: HashSet<MonthKey> = [(2026, 5)].into();
-        selection.retain_shown(&rebuilt, |row| is_visible(row, &RowFilter::default(), None, &may));
+        let may: IdSet<MonthKey> = [(2026, 5)].into_iter().collect();
+        selection.retain_shown(&rebuilt, |row| is_visible(row, None, &may));
         assert!(selection.is_empty());
     }
 
@@ -1173,12 +1485,12 @@ mod tests {
             SortOrder::NewestFirst,
             &names,
             Some(&analysis),
-            &HashMap::new(),
+            &IdMap::default(),
         );
         let found: Vec<bool> = rows
             .iter()
             .filter_map(|row| match row {
-                Row::Transaction(row) => Some(row.transfer.is_some()),
+                Row::Transaction(row) => Some(row.labels.transfer.is_some()),
                 _ => None,
             })
             .collect();

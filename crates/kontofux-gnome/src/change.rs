@@ -20,7 +20,12 @@
 
 // What a change to the session database touched, so that each window
 // refreshes only the views that show it (see
-// `KontofuxApplication::mutate`).
+// `KontofuxApplication::mutate`), and, where the change knows them, which
+// transactions: the Transactions tab then updates only their rows (see
+// `crate::row_list`).
+
+use std::collections::HashSet;
+use std::rc::Rc;
 
 /// The kind of a change to the session database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +47,31 @@ pub(crate) enum Change {
     /// Nothing the main window shows: payment orders, connection settings,
     /// banking backend state.
     Hidden,
+}
+
+/// Which transactions a change touched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Touched {
+    /// Not known: any transaction, and what rows show besides them
+    /// (category and account names), may differ.
+    Any,
+    /// Only these transactions were added, edited or removed; nothing
+    /// else a transaction row shows changed.
+    Only(Rc<HashSet<u64>>),
+}
+
+/// A change to the session database: its kind and the transactions it
+/// touched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Changed {
+    pub(crate) kind: Change,
+    pub(crate) transactions: Touched,
+}
+
+impl From<Change> for Changed {
+    fn from(kind: Change) -> Self {
+        Changed { kind, transactions: Touched::Any }
+    }
 }
 
 /// Which parts of the main window need refreshing.
@@ -74,6 +104,12 @@ impl Change {
         } else {
             Change::Categorisation
         }
+    }
+
+    /// This change, made to the transactions `ids` only (see
+    /// [`Touched::Only`]).
+    pub(crate) fn on(self, ids: impl IntoIterator<Item = u64>) -> Changed {
+        Changed { kind: self, transactions: Touched::Only(Rc::new(ids.into_iter().collect())) }
     }
 
     /// The views that show what this change touched.
@@ -111,6 +147,15 @@ mod tests {
         assert_eq!(Change::TransactionMarks.views(), views(false, false, true, false));
         assert_eq!(Change::Sidebar.views(), views(true, false, false, false));
         assert_eq!(Change::Hidden.views(), Views::default());
+    }
+
+    #[test]
+    fn a_change_names_the_transactions_it_touched_only_when_asked_to() {
+        assert_eq!(Changed::from(Change::Ledger), Changed { kind: Change::Ledger, transactions: Touched::Any });
+        assert_eq!(
+            Change::TransactionMarks.on([3, 1, 3]),
+            Changed { kind: Change::TransactionMarks, transactions: Touched::Only(Rc::new([1, 3].into())) }
+        );
     }
 
     #[test]

@@ -41,7 +41,7 @@ use kontofux_core::reports::{
 };
 use kontofux_core::Database;
 
-use crate::change::Change;
+use crate::change::{Change, Touched};
 use crate::plain_text;
 use crate::reports_view::{
     CategoryDisplay, DrillDown, DrillTarget, RecurringChoice, ReportInput, ReportsCallbacks, SeriesEdit,
@@ -261,11 +261,11 @@ impl KontofuxWindow {
         }
     }
 
-    /// A new analysis was published: the views showing categories and
-    /// figures catch up.
-    pub(crate) fn analysis_changed(&self) {
+    /// A new analysis was published that changed `touched`: the views
+    /// showing categories and figures catch up.
+    pub(crate) fn analysis_changed(&self, touched: &Touched) {
         let imp = self.imp();
-        imp.transactions_dirty.set(true);
+        imp.transactions_pending.borrow_mut().analysis_changed(touched);
         self.apply_drill_down();
         self.update_transactions_if_needed();
         imp.reports_dirty.set(true);
@@ -528,7 +528,7 @@ impl KontofuxWindow {
             let Some(tx) = session.database.transaction(id).cloned() else { return };
             (automatic_category(app.analysis().as_deref(), id), tx)
         };
-        let result = app.try_mutate(Change::Categorisation, |db| db.set_transaction_category(id, category));
+        let result = app.try_mutate(Change::Categorisation.on([id]), |db| db.set_transaction_category(id, category));
         match result {
             Some(Ok(())) => {}
             Some(Err(error)) => {
@@ -570,7 +570,8 @@ impl KontofuxWindow {
     /// (`None`: automatic), as one change the user can undo.
     pub(crate) fn set_transactions_category(&self, ids: &std::collections::HashSet<u64>, category: Option<u64>) {
         let app = self.app();
-        let result = app.mutate_with_undo(Change::Categorisation, |db| db.set_transactions_category(ids, category));
+        let change = Change::Categorisation.on(ids.iter().copied());
+        let result = app.mutate_with_undo(change, |db| db.set_transactions_category(ids, category));
         let (changed, token) = match result {
             Some(Ok(done)) => done,
             Some(Err(error)) => {
@@ -636,6 +637,7 @@ impl KontofuxWindow {
             });
             return;
         }
+        let change = change.on(ids.iter().copied());
         let mark_them = |db: &mut Database| Ok::<_, std::convert::Infallible>(db.set_transfer_marks(&ids, Some(mark)));
         let message = |changed: usize| {
             let n = u32::try_from(changed).unwrap_or(u32::MAX);

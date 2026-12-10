@@ -31,6 +31,10 @@ libc.workspace = true
 log.workspace = true
 zeroize.workspace = true
 
+[dev-dependencies]
+# Big generated databases for the tests of the transaction list.
+kontofux-core = { path = "../kontofux-core", features = ["test-support"] }
+
 [dependencies.adw]
 package = "libadwaita"
 version = "0.7"

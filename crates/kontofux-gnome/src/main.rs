@@ -76,6 +76,8 @@ mod report_charts;
 mod report_text;
 mod reports;
 mod reports_view;
+mod row_list;
+mod row_model;
 mod rule_dialog;
 mod salary_dialog;
 mod saver;

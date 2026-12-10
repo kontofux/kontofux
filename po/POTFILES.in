@@ -59,6 +59,7 @@ crates/kontofux-gnome/src/standing_orders_view.rs
 crates/kontofux-gnome/src/statements_view.rs
 crates/kontofux-gnome/src/tan_image.rs
 crates/kontofux-gnome/src/transaction_dialog.rs
+crates/kontofux-gnome/src/transaction_rows.rs
 crates/kontofux-gnome/src/transactions.rs
 crates/kontofux-gnome/src/transfer_shortcut.rs
 crates/kontofux-gnome/src/transfers_dialog.rs

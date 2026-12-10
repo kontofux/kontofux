@@ -427,9 +427,13 @@ count on today), then:
   saver's generation and a session epoch: a result is published only for the
   open session and if nothing newer was published (`AnalysisState`, a GTK-free
   state machine with unit tests). Locking drops the analysis and ignores a
-  build still running. A published `Arc<Analysis>` refreshes every window
-  (`KontofuxWindow::analysis_changed`); the analysis is rebuilt when the
-  Reports tab shows after midnight.
+  build still running. The build also compares the new analysis with the
+  published one (`transaction_rows::analysis_changes`, on the worker): the
+  transactions whose category, transfer or recurring payment differs. A
+  published `Arc<Analysis>` refreshes every window
+  (`KontofuxWindow::analysis_changed`), whose transaction list updates only
+  those rows; the analysis is rebuilt when the Reports tab shows after
+  midnight.
 - **Transactions tab**: rows show the effective category: the user's choice
   from the database (so it shows at once), else the analysis's assignment
   (dimmed, with why in a tooltip and in the details). A transfer between the
@@ -794,9 +798,19 @@ Every format change follows this procedure:
   refused, `mutate_with_undo` for ones an "Undo" toast can revert): it applies
   the change, tells the saver and refreshes in every window only the views the
   change touched (`change.rs`: `Change` → sidebar, overview, transaction list,
-  holdings, reports).
+  holdings, reports). A change that knows which transactions it added,
+  edited or removed names them (`Change::on(ids)`, `Touched::Only`: a mark, a
+  category, a transfer mark, an edit, a deletion), and the transaction list
+  updates only their rows; any other change (`Touched::Any`: an import, a
+  sync, an undo) reloads the list.
   Nothing else writes the session database, so no change can miss its save or
   its refresh.
+- Tabs update only while shown: the Overview, Transactions, Holdings and
+  Reports tabs keep what they must catch up with (a dirty flag;
+  `row_list::Pending` for the transaction list: reload, relabel, or the
+  rows of some ids) and catch up when they become visible. The Overview's
+  figures come from one pass over the transactions
+  (`Database::overview_figures`: summary, totals, balance history).
 - The session holds the database in an `Arc`; a change only counts a
   generation up, and a save reads the current version (an `Arc` clone) when it
   starts. A mutation copies the database (`Arc::make_mut`) while a save, a
@@ -896,6 +910,50 @@ and spending figures are red everywhere (`style::mark_negative`, the theme's
 error colour; in charts `ChartStyle::negative`), never colour alone: the minus
 sign or the figure's name says it too. The app's few own style classes are in
 `style.rs` (theme colour variables only).
+
+The transaction list (`transactions.rs`) is a `GtkListView` over
+`row_model::RowModel`, a `GListModel` that holds no items: it makes one
+when the view asks for a position, which it does only for the rows on
+screen, so a long history costs no object per row. The rows and which of
+them are shown live in `row_list::RowList` (GTK-free and tested): every row
+of the selected accounts in display order (month and day headings, then
+transactions; `transaction_rows.rs`), the transaction rows by id, what the
+filter matches (ids, and counts per month and day for the headings), the
+collapsed months, and the indices of the rows shown. A transaction row
+shares the stored transaction (its `Arc`, see §7) and adds only the labels
+the analysis gives it; since the database replaces the `Arc` of a
+transaction it changes, `Arc::ptr_eq` tells whether a row still shows its
+transaction. Every operation returns the splices that turn the rows the
+list view has into the new ones (either all of the same size, or one), so
+the scroll position, collapsed months and expanded rows survive:
+
+- the rows of named transactions (see §7) are found by date (a binary
+  search, then the day) and replaced in place; a deletion regroups the
+  headings; a change that moves a row (its date, a new transaction) reloads;
+- a reload (another account selection, any other change) rebuilds the rows
+  of the selected accounts, keeping those that still show their transaction;
+- a stricter search (a longer text, a filter switched on) looks only at the
+  transactions that matched before (`transaction_rows::strictness`), and
+  collapsing a month or switching filters is one pass over the rows in Rust.
+
+Binding a row to a recycled widget while scrolling only sets texts made
+once per row: the purpose summary, the amount in the number format and the
+accessible texts are cached on the row (`TransactionRow::{summary, texts}`,
+made the first time it is shown) and the headings' dates per view;
+widgets are built in the factory's `setup`, details only on expansion, and
+`unbind` lets go of the row. Nothing outside the list follows the scroll
+position.
+
+A test runs a generated history through random edits, deletions, moves,
+filters, collapsed months and orders and checks after each step that the
+list equals one loaded from scratch and that the splices kept a copy of the
+shown rows equal to them. Measured with 150,000 transactions (release
+build, `row_list::tests::the_list_of_a_huge_history_changes_quickly`; the
+earlier figures are only the Rust part of the old full refresh, without
+the per-row objects and filter calls of GTK's models): marking one
+transaction 1.5 ms (62 ms), deleting one 6 ms (54 ms), loading the list
+47 ms (104 ms), one account and back to all 62 ms (116 ms), collapsing a
+month 1 ms, a search letter that narrows to a few rows 0.3 ms (11 ms).
 
 The Transactions tab keeps a selection for batch edits by transaction id
 (`transaction_rows::RowSelection`, GTK-free and tested), not by list position,

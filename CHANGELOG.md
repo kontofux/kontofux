@@ -77,6 +77,11 @@ A release's section is also its release notes on GitHub.
   saving no longer copies every transaction, which kept the window from
   reacting for a moment after an edit and used a copy's worth of memory
   for each undo, save and report in progress.
+- The transaction list stays quick with a long history: marking,
+  categorising, editing or deleting a transaction updates only its row,
+  searching, filtering, collapsing a month and switching between accounts
+  no longer slow down with the number of transactions, and the list takes
+  less memory. The Overview is recalculated only while it is shown.
 - An edit that can no longer be undone (because something else changed
   since, or no Undo was offered) frees the memory kept for undoing it at
   once.

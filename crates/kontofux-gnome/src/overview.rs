@@ -58,26 +58,49 @@ impl KontofuxWindow {
         self.imp().balance_chart_pan.get()
     }
 
-    /// Recomputes the summary labels and the chart from the session,
-    /// scoped to the sidebar's selection.
+    /// Shows the pages the sidebar's selection has, and recomputes the
+    /// Overview's figures for it, now if the Overview is shown, else once
+    /// it is (see [`Self::update_overview_if_needed`]).
     pub(crate) fn refresh_overview(&self) {
+        let app = self.app();
+        {
+            let session = app.session();
+            let Some(session) = session.as_ref() else {
+                return;
+            };
+            self.update_pages(&session.database);
+        }
+        self.imp().overview_dirty.set(true);
+        self.update_overview_if_needed();
+    }
+
+    /// Recomputes the summary labels, the cards and the chart from the
+    /// session, scoped to the sidebar's selection, if they are stale and
+    /// the Overview is shown.
+    pub(crate) fn update_overview_if_needed(&self) {
         let imp = self.imp();
+        if !imp.overview_dirty.get()
+            || imp.view_stack.visible_child_name().as_deref() != Some(depot_rows::OVERVIEW_PAGE)
+        {
+            return;
+        }
         let app = self.app();
         let settings = app.settings();
         let session = app.session();
         let Some(session) = session.as_ref() else {
             return;
         };
+        imp.overview_dirty.set(false);
         let database = &session.database;
         let account_ids = self.selected_account_ids(database);
         let account_ids = account_ids.as_deref();
-        let content = self.update_pages(database);
-        self.show_depot_cards(database, content, settings);
+        self.show_depot_cards(database, imp.scope_content.get(), settings);
 
         // Amounts in different currencies are never added together (see
-        // `Database::financial_summary`/`total_balances`); each currency
-        // present is rendered side by side in the same label.
-        match database.financial_summary(account_ids, crate::dates::today()) {
+        // `Database::overview_figures`); each currency present is rendered
+        // side by side in the same label.
+        let figures = database.overview_figures(account_ids, imp.selected_period.get(), crate::dates::today());
+        match figures.summary {
             Ok(summary) => {
                 let period_label =
                     summary.period.map(|(year, month)| crate::dates::format_month(year, month)).unwrap_or_default();
@@ -98,7 +121,7 @@ impl KontofuxWindow {
                 crate::style::mark_negative(&*imp.spending_label, false);
             }
         }
-        let totals = match database.total_balances(account_ids) {
+        let totals = match figures.totals {
             Ok(totals) => amount_lines(totals, settings),
             Err(e) => {
                 log::error!("Failed to compute the total balance: {e}");
@@ -106,13 +129,13 @@ impl KontofuxWindow {
             }
         };
         self.show_total(&totals);
-        self.draw_chart(database, account_ids, settings);
+        self.show_chart(figures.history, settings);
     }
 
     /// Shows the pages the selection has (see [`Pages`]), switching to the
-    /// Overview if the page shown disappears. Returns what the selection
-    /// holds.
-    fn update_pages(&self, database: &kontofux_core::Database) -> ScopeContent {
+    /// Overview if the page shown disappears, and keeps what the selection
+    /// holds in `scope_content`.
+    fn update_pages(&self, database: &kontofux_core::Database) {
         let imp = self.imp();
         let filter = imp.selected_filter.get();
         let accounts: Vec<(u64, kontofux_core::AccountType)> = database
@@ -141,7 +164,6 @@ impl KontofuxWindow {
             stack.page(child).set_visible(pages.shows(name));
         }
         self.transactions_view().set_only_depots(content == ScopeContent::OnlyDepots);
-        content
     }
 
     /// Shows the Overview's cards for what the selection holds: of one
@@ -235,9 +257,20 @@ impl KontofuxWindow {
         account_ids: Option<&[u64]>,
         settings: kontofux_core::Settings,
     ) {
+        let history = database.balance_history(account_ids, self.imp().selected_period.get());
+        self.show_chart(history, settings);
+    }
+
+    /// Draws `balance_history` (of the selected period) in the chart; see
+    /// [`Self::draw_chart`].
+    fn show_chart(
+        &self,
+        balance_history: Result<Vec<kontofux_core::BalancePoint>, kontofux_core::MoneyError>,
+        settings: kontofux_core::Settings,
+    ) {
         let imp = self.imp();
         let period = imp.selected_period.get();
-        let balance_history = database.balance_history(account_ids, period).unwrap_or_else(|e| {
+        let balance_history = balance_history.unwrap_or_else(|e| {
             log::error!("Failed to compute the balance history: {e}");
             Vec::new()
         });

@@ -19,6 +19,7 @@
  */
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -514,33 +515,33 @@ impl Database {
     /// filtering to an account whose latest activity was two months ago
     /// shows that month, not whatever the globally-latest one happens to be.
     pub fn financial_summary(&self, account_ids: Option<&[u64]>, today: Date) -> Result<FinancialSummary, MoneyError> {
-        let Some((year, month)) = self.latest_transaction_month(account_ids, today) else {
-            return Ok(FinancialSummary { period: None, by_currency: vec![] });
-        };
-
-        // (income, spending) per currency, both as positive i128 sums.
-        let mut flows: BTreeMap<Currency, (i128, i128)> = BTreeMap::new();
-        for tx in self.transactions.iter().filter(|tx| {
-            tx.booking_date.year() == year
-                && tx.booking_date.month() == month
-                && matches_filter(tx.account_id, account_ids)
-        }) {
-            let (income, spending) = flows.entry(tx.amount.currency()).or_insert((0, 0));
-            let minor = i128::from(tx.amount.minor());
-            let total = if minor < 0 { spending } else { income };
-            *total = total.checked_add(minor.abs()).ok_or(MoneyError::Overflow)?;
+        let mut flows = LatestMonthFlows::new(today);
+        for tx in self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)) {
+            flows.add(tx);
         }
+        flows.summary()
+    }
 
-        let by_currency = flows
-            .into_iter()
-            .map(|(currency, (income, spending))| {
-                Ok(CurrencyFlow {
-                    income: Money::from_minor_i128(income, currency)?,
-                    spending: Money::from_minor_i128(spending, currency)?,
-                })
-            })
-            .collect::<Result<_, MoneyError>>()?;
-        Ok(FinancialSummary { period: Some((year, month)), by_currency })
+    /// What the Overview shows of the given accounts: the
+    /// [`Self::financial_summary`] up to `today`, the
+    /// [`Self::total_balances`] and the [`Self::balance_history`] by
+    /// `period`, from one pass over the transactions instead of one per
+    /// figure. Each figure fails on its own, as the separate functions do.
+    pub fn overview_figures(&self, account_ids: Option<&[u64]>, period: BalancePeriod, today: Date) -> OverviewFigures {
+        let scope = BalanceScope::of(self, account_ids);
+        let mut flows = LatestMonthFlows::new(today);
+        let mut sums = PeriodSums::new(period);
+        for tx in self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)) {
+            flows.add(tx);
+            if !scope.depots.contains(&tx.account_id) {
+                sums.add(tx);
+            }
+        }
+        OverviewFigures {
+            summary: flows.summary(),
+            totals: self.total_balances(account_ids),
+            history: sums.finish().and_then(|sums| self.history_from(&scope, &sums, period)),
+        }
     }
 
     /// One data point per (currency, period) pair for *every* period
@@ -571,32 +572,33 @@ impl Database {
         account_ids: Option<&[u64]>,
         period: BalancePeriod,
     ) -> Result<Vec<BalancePoint>, MoneyError> {
-        let accounts: Vec<&Account> =
-            self.accounts().filter(|account| matches_filter(account.id, account_ids)).collect();
-        let is_depot = |account: &Account| account.account_type == AccountType::Depot;
-        let depots: HashSet<u64> =
-            accounts.iter().filter(|account| is_depot(account)).map(|account| account.id).collect();
-
-        let mut cash_totals = CurrencyTotals::default();
-        for account in accounts.iter().filter(|account| !is_depot(account)) {
-            cash_totals.add(account.balance)?;
-        }
-        let mut sums_by_currency: BTreeMap<Currency, BTreeMap<i64, i128>> = BTreeMap::new();
+        let scope = BalanceScope::of(self, account_ids);
+        let mut sums = PeriodSums::new(period);
         for tx in self
             .transactions
             .iter()
-            .filter(|tx| matches_filter(tx.account_id, account_ids) && !depots.contains(&tx.account_id))
+            .filter(|tx| matches_filter(tx.account_id, account_ids) && !scope.depots.contains(&tx.account_id))
         {
-            let sum = sums_by_currency
-                .entry(tx.amount.currency())
-                .or_default()
-                .entry(period_key(tx.booking_date, period))
-                .or_insert(0);
-            *sum = sum.checked_add(i128::from(tx.amount.minor())).ok_or(MoneyError::Overflow)?;
+            sums.add(tx);
+        }
+        self.history_from(&scope, &sums.finish()?, period)
+    }
+
+    /// [`Self::balance_history`] of `scope`, given the sums of its cash
+    /// accounts' transactions per currency and period.
+    fn history_from(
+        &self,
+        scope: &BalanceScope<'_>,
+        sums_by_currency: &BTreeMap<Currency, BTreeMap<i64, i128>>,
+        period: BalancePeriod,
+    ) -> Result<Vec<BalancePoint>, MoneyError> {
+        let mut cash_totals = CurrencyTotals::default();
+        for account in scope.accounts.iter().filter(|account| !scope.depots.contains(&account.id)) {
+            cash_totals.add(account.balance)?;
         }
         // Per currency, each depot's (period, total) in date order.
         let mut depot_series: BTreeMap<Currency, Vec<Vec<(i64, i128)>>> = BTreeMap::new();
-        for &depot in &depots {
+        for &depot in &scope.depots {
             let mut by_currency: BTreeMap<Currency, Vec<(i64, i128)>> = BTreeMap::new();
             for snapshot in self.depot_snapshots(depot) {
                 if let Some(total) = snapshot.total {
@@ -656,23 +658,13 @@ impl Database {
         Ok(result)
     }
 
-    fn latest_transaction_month(&self, account_ids: Option<&[u64]>, today: Date) -> Option<(i32, u32)> {
-        let this_month = (today.year(), today.month());
-        self.transactions
-            .iter()
-            .filter(|tx| matches_filter(tx.account_id, account_ids))
-            .map(|tx| (tx.booking_date.year(), tx.booking_date.month()))
-            .filter(|month| *month <= this_month)
-            .max()
-    }
-
     /// The transactions of the given accounts (`None`: all), newest booking
-    /// date first; entries of the same day keep their stored order. Borrows
+    /// date first; entries of the same day keep their stored order. Shares
     /// instead of cloning, so building a view of a long history costs no
     /// copies of the transactions.
-    pub fn transactions_newest_first(&self, account_ids: Option<&[u64]>) -> Vec<&Transaction> {
-        let mut transactions: Vec<&Transaction> =
-            self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)).collect();
+    pub fn transactions_newest_first(&self, account_ids: Option<&[u64]>) -> Vec<&Arc<Transaction>> {
+        let mut transactions: Vec<&Arc<Transaction>> =
+            self.transactions.iter_shared().filter(|tx| matches_filter(tx.account_id, account_ids)).collect();
         transactions.sort_by_key(|tx| std::cmp::Reverse(tx.booking_date));
         transactions
     }
@@ -908,6 +900,121 @@ impl Database {
 /// [`Database::add_transaction`].
 fn moves_balance(tx: &Transaction) -> bool {
     tx.status.is_booked() && tx.provenance.source == TransactionSource::Manual
+}
+
+/// What the Overview shows of some accounts; see
+/// [`Database::overview_figures`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverviewFigures {
+    /// See [`Database::financial_summary`].
+    pub summary: Result<FinancialSummary, MoneyError>,
+    /// See [`Database::total_balances`].
+    pub totals: Result<Vec<Money>, MoneyError>,
+    /// See [`Database::balance_history`].
+    pub history: Result<Vec<BalancePoint>, MoneyError>,
+}
+
+/// The accounts a balance history covers, and which of them are depots
+/// (valued by their snapshots, not their transactions).
+struct BalanceScope<'a> {
+    accounts: Vec<&'a Account>,
+    depots: HashSet<u64>,
+}
+
+impl<'a> BalanceScope<'a> {
+    fn of(database: &'a Database, account_ids: Option<&[u64]>) -> Self {
+        let accounts: Vec<&Account> =
+            database.accounts().filter(|account| matches_filter(account.id, account_ids)).collect();
+        let depots = accounts
+            .iter()
+            .filter(|account| account.account_type == AccountType::Depot)
+            .map(|account| account.id)
+            .collect();
+        BalanceScope { accounts, depots }
+    }
+}
+
+/// Income and spending per currency of the latest month with a
+/// transaction, not after today's month, collected in one pass in any
+/// order (see [`Database::financial_summary`]).
+struct LatestMonthFlows {
+    this_month: (i32, u32),
+    month: Option<(i32, u32)>,
+    /// (income, spending) per currency of `month`, both as positive sums;
+    /// `None` once one overflowed.
+    flows: Option<BTreeMap<Currency, (i128, i128)>>,
+}
+
+impl LatestMonthFlows {
+    fn new(today: Date) -> Self {
+        LatestMonthFlows { this_month: (today.year(), today.month()), month: None, flows: Some(BTreeMap::new()) }
+    }
+
+    fn add(&mut self, tx: &Transaction) {
+        let month = (tx.booking_date.year(), tx.booking_date.month());
+        if month > self.this_month || self.month.is_some_and(|latest| month < latest) {
+            return;
+        }
+        if self.month != Some(month) {
+            // A later month: what the earlier one had doesn't count.
+            self.month = Some(month);
+            self.flows = Some(BTreeMap::new());
+        }
+        let Some(flows) = &mut self.flows else { return };
+        let (income, spending) = flows.entry(tx.amount.currency()).or_insert((0, 0));
+        let minor = i128::from(tx.amount.minor());
+        let total = if minor < 0 { spending } else { income };
+        match total.checked_add(minor.abs()) {
+            Some(sum) => *total = sum,
+            None => self.flows = None,
+        }
+    }
+
+    fn summary(self) -> Result<FinancialSummary, MoneyError> {
+        let Some(period) = self.month else {
+            return Ok(FinancialSummary { period: None, by_currency: vec![] });
+        };
+        let by_currency = self
+            .flows
+            .ok_or(MoneyError::Overflow)?
+            .into_iter()
+            .map(|(currency, (income, spending))| {
+                Ok(CurrencyFlow {
+                    income: Money::from_minor_i128(income, currency)?,
+                    spending: Money::from_minor_i128(spending, currency)?,
+                })
+            })
+            .collect::<Result<_, MoneyError>>()?;
+        Ok(FinancialSummary { period: Some(period), by_currency })
+    }
+}
+
+/// The sums of transactions per currency and `period` bucket (see
+/// [`period_key`]), for a balance history.
+struct PeriodSums {
+    period: BalancePeriod,
+    /// `None` once a sum overflowed.
+    sums: Option<BTreeMap<Currency, BTreeMap<i64, i128>>>,
+}
+
+impl PeriodSums {
+    fn new(period: BalancePeriod) -> Self {
+        PeriodSums { period, sums: Some(BTreeMap::new()) }
+    }
+
+    fn add(&mut self, tx: &Transaction) {
+        let Some(sums) = &mut self.sums else { return };
+        let sum =
+            sums.entry(tx.amount.currency()).or_default().entry(period_key(tx.booking_date, self.period)).or_insert(0);
+        match sum.checked_add(i128::from(tx.amount.minor())) {
+            Some(new) => *sum = new,
+            None => self.sums = None,
+        }
+    }
+
+    fn finish(self) -> Result<BTreeMap<Currency, BTreeMap<i64, i128>>, MoneyError> {
+        self.sums.ok_or(MoneyError::Overflow)
+    }
 }
 
 /// Whether `account_id` passes an optional account-id filter: every id
@@ -1401,6 +1508,47 @@ mod tests {
         assert!(!just_main.is_empty());
         assert!(just_main.len() < all.len());
         assert!(just_main.iter().all(|tx| tx.account_id == 1));
+    }
+
+    #[test]
+    fn the_overviews_figures_from_one_pass_equal_the_separate_ones() {
+        let generated = crate::test_support::big_database(crate::test_support::BigDatabase {
+            accounts: 3,
+            years: 2,
+            per_month: 10,
+        });
+        for database in [Database::seeded(DEMO_DAY), generated, Database::default()] {
+            for scope in [None, Some(&[1][..]), Some(&[2, 3][..])] {
+                for period in [BalancePeriod::Day, BalancePeriod::Month, BalancePeriod::Year] {
+                    for today in [DEMO_DAY, SUMMARY_DAY, Date::new(2025, 6, 15).unwrap()] {
+                        let figures = database.overview_figures(scope, period, today);
+
+                        assert_eq!(figures.summary, database.financial_summary(scope, today));
+                        assert_eq!(figures.totals, database.total_balances(scope));
+                        assert_eq!(figures.history, database.balance_history(scope, period));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_overflow_in_an_earlier_month_doesnt_spoil_the_summary() {
+        let huge =
+            |date| Transaction { amount: Money::from_minor(i64::MAX, Currency::EUR), ..named_tx("big", eur(0), date) };
+        let database = Database {
+            transactions: vec![huge((2026, 3, 1)), huge((2026, 3, 2)), named_tx("late", eur(-500), (2026, 4, 1))]
+                .into(),
+            ..Database::default()
+        };
+        let mut overflowing = database.clone();
+        overflowing.transactions.push(huge((2026, 4, 2)));
+        overflowing.transactions.push(huge((2026, 4, 3)));
+
+        let summary = database.financial_summary(None, SUMMARY_DAY).unwrap();
+
+        assert_eq!(summary.period, Some((2026, 4)));
+        assert_eq!(overflowing.financial_summary(None, SUMMARY_DAY), Err(MoneyError::Overflow));
     }
 
     #[test]

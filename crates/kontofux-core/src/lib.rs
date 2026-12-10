@@ -76,7 +76,7 @@ pub use attachments::{
 };
 pub use bank_link::{LinkDecision, LinkError, LinkProposal};
 pub use crypto::{BlobKey, DatabaseKey};
-pub use database::{AccountDeletion, Database, GroupNameError, IdCounters, ReferenceAccountError};
+pub use database::{AccountDeletion, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError};
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
 pub use import::{ImportAccountMatch, ImportSummary, ParsedStatement, MAX_IMPORT_FILE_LEN};
