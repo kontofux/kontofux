@@ -45,6 +45,11 @@ A release's section is also its release notes on GitHub.
   changes them, or strengthens the password's key derivation: the copy
   would keep the old secrets. Kontofux 0.0.2 and older can't open a
   database once a newer version has saved it.
+- A transaction's purpose reads as text: the row shows it as one paragraph
+  of at most two lines, without the runs of spaces banks pad lines with, and
+  the expanded row has a "Purpose" row with the bank's lines. The search
+  finds a purpose whatever spaces separate its words. The stored text is
+  unchanged.
 - Preferences no longer has an "Online Banking" page. The banking
   library's version is now part of the troubleshooting information (About
   Kontofux → Troubleshooting), and the About dialog's legal section names

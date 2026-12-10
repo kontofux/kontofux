@@ -68,6 +68,7 @@ use crate::dates;
 use crate::depot_payments::{record_kind, record_label, RecordKind};
 use crate::i18n;
 use crate::plain_text::{self, PlainDescriptionExt};
+use crate::purpose_text;
 use crate::style;
 use crate::transaction_rows::{
     build_rows, changed_range, is_visible, neighbour, reversed, rows_by_id, CategoryLabel, CategorySource, Matches,
@@ -1103,6 +1104,8 @@ impl ItemWidgets {
         day.add_css_class("dim-label");
 
         let transaction = plain_text::expander_row("", "");
+        // The purpose in a paragraph; the expanded row has all of it.
+        transaction.set_subtitle_lines(2);
         // A click on the row selects (see `connect`); the check box shows
         // and, from the keyboard, changes it.
         let select = gtk::CheckButton::builder().valign(gtk::Align::Center).can_target(false).visible(false).build();
@@ -1453,7 +1456,7 @@ impl ItemWidgets {
             Row::Transaction(row) => {
                 self.clear_details();
                 self.transaction.set_title(&row.counterparty);
-                self.transaction.set_subtitle(&row.purpose);
+                self.transaction.set_subtitle(&purpose_text::purpose_summary(&row.purpose));
                 let settings = state.settings.get();
                 self.amount.set_label(&format!(
                     "{} {}",
@@ -1512,16 +1515,19 @@ impl ItemWidgets {
         if !expanded || !self.details.borrow().is_empty() {
             return;
         }
-        let (category, transfer, recurring) = match &*self.bound.borrow() {
-            Some(Row::Transaction(row)) => (row.category.clone(), row.transfer.clone(), row.recurring),
-            _ => (None, None, None),
+        let (purpose, category, transfer, recurring) = match &*self.bound.borrow() {
+            Some(Row::Transaction(row)) => {
+                (purpose_detail_row(&row.purpose), row.category.clone(), row.transfer.clone(), row.recurring)
+            }
+            _ => (None, None, None, None),
         };
         let recurring = recurring.map(crate::report_text::series_membership);
-        let mut rows = vec![
+        let mut rows: Vec<adw::ActionRow> = purpose.into_iter().collect();
+        rows.extend([
             category_detail_row(category.as_ref()),
             transfer_detail_row(transfer.as_ref()),
             recurring_detail_row(recurring.as_deref()),
-        ];
+        ]);
         rows.extend((state.callbacks.details)(id).iter().map(|(label, value)| detail_row(label, value)));
         for row in &rows {
             self.transaction.add_row(row);
@@ -1707,6 +1713,20 @@ fn recurring_detail_row(series: Option<&str>) -> adw::ActionRow {
 /// A "label: value" row for a transaction's expanded detail area. The value
 /// is selectable so the user can copy e.g. an IBAN or a mandate reference
 /// out of it.
+/// The purpose row of a transaction's details: the bank's text in its
+/// lines (see [`purpose_text::purpose_lines`]), selectable; `None` without
+/// a purpose.
+fn purpose_detail_row(purpose: &str) -> Option<adw::ActionRow> {
+    let lines = purpose_text::purpose_lines(purpose);
+    if lines.is_empty() {
+        return None;
+    }
+    let row = plain_text::action_row(&gettext("Purpose"), &lines.join("\n"));
+    row.add_css_class("property");
+    row.set_subtitle_selectable(true);
+    Some(row)
+}
+
 fn detail_row(label: &str, value: &str) -> adw::ActionRow {
     let row = plain_text::action_row(label, "");
 

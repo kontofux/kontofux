@@ -36,6 +36,7 @@ use std::rc::Rc;
 use kontofux_core::reports::{Analysis, AssignmentSource, TransferCounterpart, TransferFound};
 use kontofux_core::{BookingStatus, Category, Database, Date, Money, NumberFormat, Transaction};
 
+use crate::purpose_text::{collapse_whitespace, purpose_summary};
 use crate::report_text::SeriesMembership;
 
 /// A month as (year, month).
@@ -185,7 +186,9 @@ pub(crate) struct TransactionRow {
     /// The recurring payment it belongs to (in its details, so a new
     /// analysis that changes it rebinds the row).
     pub(crate) recurring: Option<SeriesMembership>,
-    /// Lower-case text the search looks in, built on the first search.
+    /// Lower-case text the search looks in, built on the first search: the
+    /// fields one per line, each with its whitespace runs one space (the
+    /// stored texts stay as they are).
     search_text: OnceCell<String>,
 }
 
@@ -266,9 +269,13 @@ impl TransactionRow {
                 NumberFormat::new(kontofux_core::DecimalSeparator::Period, false).format_fixed(minor, exponent),
             ];
             let iban = self.counterparty_iban.as_deref().map(|iban| iban.replace(' ', ""));
-            [
+            // The purpose also as the row shows it: a word cut between two
+            // of the bank's pieces is whole there.
+            let summary = purpose_summary(&self.purpose);
+            let mut fields: Vec<String> = [
                 Some(self.counterparty.as_str()),
                 Some(self.purpose.as_str()),
+                Some(summary.as_str()),
                 iban.as_deref(),
                 self.comment.as_deref(),
                 self.category.as_ref().map(|category| &*category.name),
@@ -278,9 +285,11 @@ impl TransactionRow {
             ]
             .into_iter()
             .flatten()
-            .collect::<Vec<_>>()
-            .join("\n")
-            .to_lowercase()
+            .map(collapse_whitespace)
+            .collect();
+            // Mostly the summary is the purpose again.
+            fields.dedup();
+            fields.join("\n").to_lowercase()
         })
     }
 }
@@ -416,7 +425,9 @@ pub(crate) fn changed_range(old: &[Row], new: &[Row]) -> Option<Splice> {
 /// What the list is narrowed to.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct RowFilter {
-    /// Lower-case search text; empty matches everything.
+    /// Lower-case search text, its whitespace collapsed like the text it is
+    /// looked for in (see [`TransactionRow::search_text`]); empty matches
+    /// everything.
     needle: String,
     pub(crate) unreviewed_only: bool,
     pub(crate) pending_only: bool,
@@ -426,7 +437,7 @@ pub(crate) struct RowFilter {
 
 impl RowFilter {
     pub(crate) fn set_search(&mut self, text: &str) {
-        self.needle = text.trim().to_lowercase();
+        self.needle = collapse_whitespace(text).to_lowercase();
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -780,6 +791,26 @@ mod tests {
         assert_eq!(changed_range(&full, &none), Some(Splice { position: 0, removed: full.len(), added: 0 }));
         let one = rows_of(&txs[..1], SortOrder::NewestFirst);
         assert_eq!(changed_range(&one, &full), Some(Splice { position: 3, removed: 0, added: 2 }));
+    }
+
+    #[test]
+    fn the_search_finds_padded_and_cut_purposes_without_changing_them() {
+        let mut rent = tx(1, (2026, 1, 2), "Hausverwaltung");
+        let padded = format!("{:<35}{:<35}", "Miete     Januar", "Wohnung 3");
+        rent.purpose = format!("{padded}\nAbschlagszahlung Strom Janu\nar");
+        let rows = build_rows(&[&rent], SortOrder::NewestFirst, &RowNames::default(), None, &HashMap::new());
+        let Row::Transaction(row) = &rows[2] else { panic!() };
+        let search = |text: &str| {
+            let mut filter = RowFilter::default();
+            filter.set_search(text);
+            filter.matches(row)
+        };
+
+        for needle in ["miete januar", "januar wohnung", "Miete  Januar", "strom januar", "strom janu ar", "wohnung"] {
+            assert!(search(needle), "{needle}");
+        }
+        assert!(!search("hausverwaltung miete"), "a search doesn't span two fields");
+        assert_eq!(row.purpose, rent.purpose);
     }
 
     #[test]

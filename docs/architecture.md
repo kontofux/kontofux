@@ -879,6 +879,17 @@ root the rest, so they work with the focus anywhere on the tab except in a
 text field or a popover (`focus_keeps_keys`); a selecting click moves the
 focus to its row, as clicks on list items do.
 
+A transaction's purpose is shown as the bank's lines, at display time only
+(`purpose_text.rs`, GTK-free and tested): the stored text stays as sent,
+because search, rules and the fingerprints read it. The pieces the adapter
+joined with `\n` are lines, and inside a piece a run of two or more
+whitespace characters is the padding of a fixed-width entry form, so a line
+break; nothing is cut by position. The collapsed row shows the lines as one
+paragraph of at most two lines (`purpose_summary`: a piece of exactly 27 or
+35 characters ending inside a word continues in the next without a space),
+the expanded row the lines themselves. The search compares texts with their
+whitespace runs collapsed, the needle too, and also looks in the summary.
+
 Pages follow what the sidebar's selection holds (`depot_rows::Pages`,
 GTK-free and tested): one securities account has Overview and Holdings,
 a group of only securities accounts Overview and an empty Transactions page,

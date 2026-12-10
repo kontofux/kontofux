@@ -68,6 +68,7 @@ mod payment_dialog;
 mod payment_form;
 mod payment_orders_view;
 mod plain_text;
+mod purpose_text;
 mod recipient_picker;
 mod recurring_dialog;
 mod report_charts;

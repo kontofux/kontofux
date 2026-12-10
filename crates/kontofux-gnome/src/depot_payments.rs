@@ -37,6 +37,7 @@ use kontofux_core::{Currency, Database, Date, Money, Settings, Transaction};
 use crate::dates;
 use crate::depot_edit::{EntryChoice, EntryForm, EntryPrefill};
 use crate::depot_rows::money_text;
+use crate::purpose_text;
 use crate::transaction_rows::TransferLabel;
 
 // ---------------------------------------------------------------------------
@@ -118,13 +119,18 @@ pub(crate) fn payment_day(form: &EntryForm, today: Date) -> Date {
 }
 
 /// A transaction as the picker and the suggestions name it: its
-/// counterparty, else its purpose.
+/// counterparty, else its purpose (as one paragraph).
 pub(crate) fn transaction_title(transaction: &Transaction) -> String {
-    [&transaction.counterparty, &transaction.purpose]
-        .into_iter()
-        .map(|text| text.trim())
-        .find(|text| !text.is_empty())
-        .map_or_else(|| gettext("Transaction"), str::to_owned)
+    let counterparty = transaction.counterparty.trim();
+    if !counterparty.is_empty() {
+        return counterparty.to_owned();
+    }
+    let purpose = purpose_text::purpose_summary(&transaction.purpose);
+    if purpose.is_empty() {
+        gettext("Transaction")
+    } else {
+        purpose
+    }
 }
 
 /// The transaction with `id` in a line: "Main Account · 04.12.2026 ·
