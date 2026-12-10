@@ -33,6 +33,7 @@ use crate::bank_setup::{
     TanMediumForm, TanMethodForm,
 };
 use crate::change::Change;
+use crate::iban_text::{self, IbanText, Piece};
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::alert;
 use crate::KontofuxWindow;
@@ -293,11 +294,15 @@ impl Connections {
             for link in database.account_links_of(id) {
                 if let Some(account) = database.account(link.account_id) {
                     let sync = crate::bank_sync::last_sync_text(link.last_sync);
-                    let detail = match link.iban.as_deref().or(link.account_number.as_deref()) {
-                        Some(number) => format!("{number}\n{sync}"),
-                        None => sync,
+                    let number = match (&link.iban, &link.account_number) {
+                        (Some(iban), _) => Some(Piece::Iban(iban.clone())),
+                        (None, number) => number.clone().map(Piece::Text),
                     };
-                    accounts_group.add(&plain_row(&account.name, Some(&detail)));
+                    let detail = IbanText::join(number.into_iter().chain([Piece::Text(sync)]), "\n");
+                    let row = plain_row(&account.name, None);
+                    iban_text::set_subtitle(&row, &detail);
+                    row.set_subtitle_selectable(true);
+                    accounts_group.add(&row);
                     any_linked = true;
                 }
             }

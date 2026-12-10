@@ -303,8 +303,9 @@ mod imp {
         /// The new group's name is the default's, not the user's.
         pub(crate) group_name_defaulted: Cell<bool>,
 
-        /// The edited account's stored IBAN, as shown in `iban_row`.
-        pub(crate) original_iban: RefCell<Option<String>>,
+        /// The edited account's stored IBAN: as shown in `iban_row` (plain,
+        /// see `crate::iban_text`) and as stored.
+        pub(crate) original_iban: RefCell<Option<(String, String)>>,
 
         pub(crate) on_submit: RefCell<Option<OnSubmit>>,
     }
@@ -381,6 +382,7 @@ impl KontofuxAccountDialog {
         format: NumberFormat,
     ) {
         let imp = self.imp();
+        crate::iban_text::connect_entry(&imp.iban_row, |_| true);
         imp.number_format.set(format);
         imp.existing_groups.replace(existing_groups.to_vec());
         imp.facts.set(facts);
@@ -444,7 +446,8 @@ impl KontofuxAccountDialog {
                 imp.comment_row.set_text(account.comment.as_deref().unwrap_or_default());
                 imp.currency_row.set_text(account.currency().as_str());
                 imp.iban_row.set_text(account.iban.as_deref().unwrap_or_default());
-                imp.original_iban.replace(optional_text(&imp.iban_row));
+                let shown = optional_text(&imp.iban_row);
+                imp.original_iban.replace(shown.zip(account.iban.clone()));
                 imp.bic_row.set_text(account.bic.as_deref().unwrap_or_default());
                 imp.account_number_row.set_text(account.account_number.as_deref().unwrap_or_default());
                 imp.bank_code_row.set_text(account.bank_code.as_deref().unwrap_or_default());
@@ -678,8 +681,11 @@ impl KontofuxAccountDialog {
         // the bank, a statement or the demo data) is kept as it is, so
         // editing anything else never fails over it.
         let typed = optional_text(&imp.iban_row);
-        let unchanged = typed.is_some() && typed == *imp.original_iban.borrow();
-        let checked = if unchanged { Ok(typed) } else { typed.map(|text| sepa::validate_any_iban(&text)).transpose() };
+        let original = imp.original_iban.borrow().clone();
+        let checked = match (typed, original) {
+            (Some(typed), Some((shown, stored))) if typed == shown => Ok(Some(stored)),
+            (typed, _) => typed.map(|text| sepa::validate_any_iban(&text)).transpose(),
+        };
         let iban = match checked {
             Ok(iban) => iban,
             Err(error) => {

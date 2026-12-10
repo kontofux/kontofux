@@ -53,6 +53,7 @@ use kontofux_core::Settings;
 
 use crate::change::Change;
 use crate::depot_payments::{self, SuggestionTexts};
+use crate::iban_text::{self, IbanText, Piece};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::window::KontofuxWindow;
 
@@ -77,13 +78,14 @@ pub(crate) fn analysis_changed(window: &KontofuxWindow) {
 }
 
 /// How an account outside Kontofux is described under its name, e.g.
-/// "DE02 1203 0000 0000 2020 51 · Savings and investments".
-pub(crate) fn other_account_subtitle(other: &OtherAccount) -> String {
+/// "DE02120300000000202051 · Savings and investments" (the IBAN shown in
+/// blocks).
+pub(crate) fn other_account_subtitle(other: &OtherAccount) -> IbanText {
     let kind = match other.kind {
         OtherAccountKind::Savings => gettext("Savings and investments"),
         OtherAccountKind::Everyday => gettext("Everyday account"),
     };
-    format!("{} · {kind}", kontofux_core::sepa::format_iban(&other.iban))
+    IbanText::join([Piece::Iban(other.iban.clone()), Piece::Text(kind)], " · ")
 }
 
 impl Transfers {
@@ -135,8 +137,8 @@ impl Transfers {
     }
 
     fn suggestion_row(self: &Rc<Self>, suggestion: TransferSuggestion, settings: Settings) -> adw::ActionRow {
-        let row =
-            plain_text::action_row(&suggestion.name, &crate::report_text::suggestion_subtitle(&suggestion, settings));
+        let row = plain_text::action_row(&suggestion.name, "");
+        iban_text::set_subtitle(&row, &crate::report_text::suggestion_subtitle(&suggestion, settings));
         row.set_subtitle_lines(0);
         row.set_activatable(true);
         row.set_tooltip_text(Some(&gettext("Show Transactions")));
@@ -262,7 +264,8 @@ impl Transfers {
     }
 
     fn other_row(self: &Rc<Self>, other: OtherAccount) -> adw::ActionRow {
-        let row = plain_text::action_row(&other.name, &other_account_subtitle(&other));
+        let row = plain_text::action_row(&other.name, "");
+        iban_text::set_subtitle(&row, &other_account_subtitle(&other));
         row.set_activatable(true);
         row.set_tooltip_text(Some(&gettext("Edit Account")));
         let remove = gtk::Button::builder()
@@ -456,6 +459,7 @@ pub(crate) fn present_other_account(
 ) {
     let name_row = plain_text::entry_row(&gettext("Name"));
     let iban_row = plain_text::entry_row(&gettext("IBAN"));
+    iban_text::connect_entry(&iban_row, |_| true);
     let savings_row = plain_text::switch_row(&gettext("Savings or Investments"));
     savings_row.set_subtitle(&gettext("Money moved there counts as saved."));
     let (name, iban, savings) = match (editing, &prefill) {
@@ -464,7 +468,7 @@ pub(crate) fn present_other_account(
         (None, None) => (String::new(), String::new(), false),
     };
     name_row.set_text(&name);
-    iban_row.set_text(&kontofux_core::sepa::format_iban(&iban));
+    iban_row.set_text(&iban);
     savings_row.set_active(savings);
     let group = adw::PreferencesGroup::new();
     group.set_plain_description(&gettext(
@@ -547,8 +551,10 @@ mod tests {
             iban: "DE02120300000000202051".to_string(),
             kind: OtherAccountKind::Savings,
         };
-        assert_eq!(other_account_subtitle(&other), "DE02 1203 0000 0000 2020 51 · Savings and investments");
+        let subtitle = other_account_subtitle(&other);
+        assert_eq!(subtitle.text, "DE02120300000000202051 · Savings and investments");
+        assert_eq!(subtitle.iban, Some(0..22));
         let everyday = OtherAccount { kind: OtherAccountKind::Everyday, ..other };
-        assert!(other_account_subtitle(&everyday).ends_with(" · Everyday account"));
+        assert!(other_account_subtitle(&everyday).text.ends_with(" · Everyday account"));
     }
 }

@@ -82,6 +82,11 @@ A release's section is also its release notes on GitHub.
   searching, filtering, collapsing a month and switching between accounts
   no longer slow down with the number of transactions, and the list takes
   less memory. The Overview is recalculated only while it is shown.
+- IBANs are shown in blocks of four characters everywhere, every second
+  block lighter, without spaces in the text: copying or selecting an IBAN
+  gives it as banks take it, letters and digits only. IBAN fields take a
+  pasted or typed IBAN without its spaces, dashes or dots and in upper
+  case, and no longer insert spaces when you leave them.
 - The first letter typed into the transaction search no longer makes the
   window stall for a moment with a long history: what the search looks in
   is prepared in the background as soon as the search opens, and the

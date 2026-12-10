@@ -36,6 +36,7 @@ use kontofux_core::{sepa, PaymentProblem};
 use crate::application::UndoToken;
 use crate::change::Change;
 use crate::iban_rows::{IbanHooks, IbanRows};
+use crate::iban_text::{self, IbanText, Piece};
 use crate::payment_form::{problem_text, problems_label, show_problems};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::mark_invalid;
@@ -45,14 +46,12 @@ use crate::window::KontofuxWindow;
 // Texts
 // ---------------------------------------------------------------------------
 
-/// What a contact's row says under its name: the IBAN, formatted, and the
-/// note, if any.
-pub(crate) fn contact_subtitle(iban: &str, note: Option<&str>) -> String {
-    let iban = sepa::format_iban(iban);
-    match note.map(str::trim).filter(|note| !note.is_empty()) {
-        Some(note) => format!("{iban} · {note}"),
-        None => iban,
-    }
+/// What a contact's row says under its name: the IBAN (plain, shown in
+/// blocks) and the note, if any.
+pub(crate) fn contact_subtitle(iban: &str, note: Option<&str>) -> IbanText {
+    let note = note.map(str::trim).filter(|note| !note.is_empty());
+    let pieces = std::iter::once(Piece::Iban(iban.to_owned())).chain(note.map(|note| Piece::Text(note.to_owned())));
+    IbanText::join(pieces, " · ")
 }
 
 /// Why a note was refused, in the user's words.
@@ -390,9 +389,9 @@ fn row_factory() -> gtk::SignalListItemFactory {
         let (Some(title), Some(subtitle)) = (title, subtitle) else { return };
         let text = contact_subtitle(&contact.iban, contact.note.as_deref());
         title.set_text(&contact.name);
-        subtitle.set_text(&text);
+        iban_text::set_label(&subtitle, &text);
         item.set_accessible_label(&contact.name);
-        item.set_accessible_description(&text);
+        item.set_accessible_description(&text.spoken());
     });
     factory
 }
@@ -617,12 +616,12 @@ mod tests {
 
     #[test]
     fn a_row_shows_the_iban_and_the_note() {
-        assert_eq!(
-            contact_subtitle("DE53123456780000004300", Some("Nachbarin")),
-            "DE53 1234 5678 0000 0043 00 · Nachbarin"
-        );
-        assert_eq!(contact_subtitle("DE53123456780000004300", None), "DE53 1234 5678 0000 0043 00");
-        assert_eq!(contact_subtitle("DE53123456780000004300", Some("  ")), "DE53 1234 5678 0000 0043 00");
+        let shown = contact_subtitle("DE53 1234 5678 0000 0043 00", Some("Nachbarin"));
+        assert_eq!(shown.text, "DE53123456780000004300 · Nachbarin");
+        assert_eq!(shown.iban, Some(0..22));
+        assert_eq!(shown.spoken(), "DE53 1234 5678 0000 0043 00 · Nachbarin");
+        assert_eq!(contact_subtitle("DE53123456780000004300", None), IbanText::detect("DE53123456780000004300"));
+        assert_eq!(contact_subtitle("DE53123456780000004300", Some("  ")), IbanText::detect("DE53123456780000004300"));
     }
 
     #[test]

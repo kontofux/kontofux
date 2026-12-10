@@ -353,7 +353,7 @@ impl View {
         let details = [
             (gettext("Kind"), kind_label(order.kind())),
             (gettext("From Account"), account.to_owned()),
-            (gettext("IBAN"), kontofux_core::sepa::format_iban(order.payee_iban())),
+            (gettext("IBAN"), kontofux_core::sepa::normalize_iban(order.payee_iban())),
             (gettext("Purpose"), order.purpose().to_owned()),
             (gettext("End-to-End Reference"), order.end_to_end_reference().to_owned()),
         ];

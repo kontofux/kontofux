@@ -558,6 +558,12 @@ every other account, all your accounts are offered. Securities accounts have no 
 never lists contacts. Only this shortcut is restricted: **New Transfer…**
 and **Choose…** always offer all your accounts, since banks differ.
 
+Kontofux shows IBANs in blocks of four characters, every second block
+lighter, but holds them without spaces: copying an IBAN anywhere in
+Kontofux gives letters and digits only, and an IBAN typed or pasted with
+spaces, dashes or dots (or in lower case) is taken without them, in upper
+case.
+
 Kontofux checks the details (IBAN, characters SEPA allows, your bank's
 limits and lead times) and has the order written exactly as your bank will
 get it before showing everything for review: if a character had to be

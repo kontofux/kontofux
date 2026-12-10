@@ -34,6 +34,7 @@ use kontofux_core::recipients::{RecipientChoice, RecipientSearch, RecipientSecti
 use kontofux_core::sepa;
 
 use crate::iban_rows::is_auto_filled;
+use crate::iban_text::{self, IbanText};
 
 // ---------------------------------------------------------------------------
 // What the picker shows
@@ -43,20 +44,21 @@ use crate::iban_rows::is_auto_filled;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RowTexts {
     pub(crate) title: String,
-    pub(crate) subtitle: String,
+    pub(crate) subtitle: IbanText,
 }
 
 /// What a row shows for `choice`. Whose account it is is said in words,
 /// not only by the icon.
 pub(crate) fn row_texts(choice: &RecipientChoice) -> RowTexts {
-    let iban = sepa::format_iban(&choice.iban);
     let subtitle = match choice.source {
         // Translators: the subtitle of one of the user's accounts in the
         // recipient picker; {iban} is its IBAN.
-        RecipientSource::Account(_) => gettext("Your account · {iban}").replace("{iban}", &iban),
-        // Translators: the subtitle of one of the user's accounts that
-        // isn't in Kontofux (e.g. at another bank); {iban} is its IBAN.
-        RecipientSource::OtherAccount(_) => gettext("Your account outside Kontofux · {iban}").replace("{iban}", &iban),
+        RecipientSource::Account(_) => IbanText::fill(&gettext("Your account · {iban}"), "{iban}", &choice.iban),
+        RecipientSource::OtherAccount(_) => {
+            // Translators: the subtitle of one of the user's accounts that
+            // isn't in Kontofux (e.g. at another bank); {iban} is its IBAN.
+            IbanText::fill(&gettext("Your account outside Kontofux · {iban}"), "{iban}", &choice.iban)
+        }
         RecipientSource::Contact(_) => crate::address_book::contact_subtitle(&choice.iban, choice.note.as_deref()),
     };
     RowTexts { title: choice.label.clone(), subtitle }
@@ -148,7 +150,7 @@ impl RowText<'_> {
 pub(crate) struct FillPlan {
     /// Replaces the name (empty if the holder isn't known).
     pub(crate) name: String,
-    /// Replaces the IBAN, formatted.
+    /// Replaces the IBAN (plain).
     pub(crate) iban: String,
     /// Replaces the BIC (empty if not known: a bank lookup may fill it).
     pub(crate) bic: String,
@@ -174,7 +176,7 @@ pub(crate) fn fill_plan(purpose: RowText<'_>, purpose_editable: bool, choice: &R
         (replaces_purpose && !(purpose.text.trim().is_empty() && new_purpose.is_empty())).then_some(new_purpose);
     FillPlan {
         name,
-        iban: sepa::format_iban(&choice.iban),
+        iban: sepa::normalize_iban(&choice.iban),
         bic: choice.bic.clone().unwrap_or_default(),
         purpose,
         focus,
@@ -529,7 +531,7 @@ fn row_factory() -> gtk::SignalListItemFactory {
         let texts = row_texts(&choice);
         icon.set_icon_name(Some(row_icon(choice.source)));
         title.set_text(&texts.title);
-        subtitle.set_text(&texts.subtitle);
+        iban_text::set_label(&subtitle, &texts.subtitle);
     });
     factory
 }
@@ -577,13 +579,14 @@ mod tests {
     fn rows_say_whose_account_it_is() {
         let own = row_texts(&choice(RecipientSource::Account(1), None));
         assert_eq!(own.title, "Tagesgeld");
-        assert_eq!(own.subtitle, "Your account · DE02 1203 0000 0000 2020 51");
+        assert_eq!(own.subtitle.text, "Your account · DE02120300000000202051");
+        assert_eq!(own.subtitle.spoken(), "Your account · DE02 1203 0000 0000 2020 51");
         let other = row_texts(&choice(RecipientSource::OtherAccount(1), None));
-        assert_eq!(other.subtitle, "Your account outside Kontofux · DE02 1203 0000 0000 2020 51");
+        assert_eq!(other.subtitle.text, "Your account outside Kontofux · DE02120300000000202051");
         let contact = RecipientChoice { note: Some("Vermieter".into()), ..choice(RecipientSource::Contact(1), None) };
-        assert_eq!(row_texts(&contact).subtitle, "DE02 1203 0000 0000 2020 51 · Vermieter");
+        assert_eq!(row_texts(&contact).subtitle.text, "DE02120300000000202051 · Vermieter");
         let without_note = choice(RecipientSource::Contact(1), None);
-        assert_eq!(row_texts(&without_note).subtitle, "DE02 1203 0000 0000 2020 51");
+        assert_eq!(row_texts(&without_note).subtitle, IbanText::detect("DE02120300000000202051"));
         assert_eq!(section_title(RecipientSection::YourAccounts), "Your Accounts");
         assert_eq!(section_title(RecipientSection::AddressBook), "Address Book");
         assert_ne!(row_icon(RecipientSource::Account(1)), row_icon(RecipientSource::Contact(1)));
@@ -624,7 +627,7 @@ mod tests {
                 &account,
                 FillPlan {
                     name: "Erika Mustermann".into(),
-                    iban: "DE02 1203 0000 0000 2020 51".into(),
+                    iban: "DE02120300000000202051".into(),
                     bic: "BYLADEM1001".into(),
                     purpose: None,
                     focus: FillFocus::Amount,
@@ -635,7 +638,7 @@ mod tests {
                 &with_purpose,
                 FillPlan {
                     name: "Erika Mustermann".into(),
-                    iban: "DE02 1203 0000 0000 2020 51".into(),
+                    iban: "DE02120300000000202051".into(),
                     bic: "BYLADEM1001".into(),
                     purpose: Some("Rent".into()),
                     focus: FillFocus::Amount,
@@ -646,7 +649,7 @@ mod tests {
                 &with_purpose,
                 FillPlan {
                     name: "Erika Mustermann".into(),
-                    iban: "DE02 1203 0000 0000 2020 51".into(),
+                    iban: "DE02120300000000202051".into(),
                     bic: "BYLADEM1001".into(),
                     purpose: None,
                     focus: FillFocus::Amount,
@@ -657,7 +660,7 @@ mod tests {
                 &without_bic,
                 FillPlan {
                     name: "Erika Mustermann".into(),
-                    iban: "DE02 1203 0000 0000 2020 51".into(),
+                    iban: "DE02120300000000202051".into(),
                     bic: String::new(),
                     purpose: None,
                     focus: FillFocus::Amount,
@@ -668,7 +671,7 @@ mod tests {
                 &unnamed,
                 FillPlan {
                     name: String::new(),
-                    iban: "DE02 1203 0000 0000 2020 51".into(),
+                    iban: "DE02120300000000202051".into(),
                     bic: "BYLADEM1001".into(),
                     purpose: None,
                     focus: FillFocus::Name,

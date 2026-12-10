@@ -38,6 +38,7 @@ use kontofux_core::{Database, Date, Money, NumberFormat, Settings};
 
 use crate::dates;
 use crate::i18n;
+use crate::iban_text::{IbanText, Piece};
 
 /// Changes within this many thousandths of the average read as "about as
 /// usual".
@@ -1000,23 +1001,23 @@ pub(crate) fn composition_lines(report: &PeriodReport, settings: Settings) -> Ve
 /// Why Kontofux suggests a group of transactions as transfers, with how
 /// many and how recent: "Named like you · 3 transactions · latest 3 Nov
 /// 2026".
-pub(crate) fn suggestion_subtitle(suggestion: &TransferSuggestion, settings: Settings) -> String {
+pub(crate) fn suggestion_subtitle(suggestion: &TransferSuggestion, settings: Settings) -> IbanText {
     let reason = match suggestion.reason {
         SuggestionReason::OwnName => gettext("Named like an account holder"),
         SuggestionReason::TransferText => gettext("Its text says it is a transfer"),
     };
     let n = suggestion.transactions.len();
     let mut parts = vec![
-        reason,
-        ngettext("{n} transaction", "{n} transactions", count(n)).replace("{n}", &n.to_string()),
-        money_text(settings, suggestion.total),
+        Piece::Text(reason),
+        Piece::Text(ngettext("{n} transaction", "{n} transactions", count(n)).replace("{n}", &n.to_string())),
+        Piece::Text(money_text(settings, suggestion.total)),
         // Translators: {date} the newest transaction's date.
-        gettext("latest {date}").replace("{date}", &dates::format_date(suggestion.latest)),
+        Piece::Text(gettext("latest {date}").replace("{date}", &dates::format_date(suggestion.latest))),
     ];
     if let Some(iban) = &suggestion.iban {
-        parts.insert(1, kontofux_core::sepa::format_iban(iban));
+        parts.insert(1, Piece::Iban(iban.clone()));
     }
-    parts.join(" · ")
+    IbanText::join(parts, " · ")
 }
 
 #[cfg(test)]
@@ -1588,11 +1589,12 @@ mod tests {
         let subtitle = suggestion_subtitle(&suggestion, Settings::default());
         // The date follows the locale.
         assert!(
-            subtitle.starts_with(
-                "Named like an account holder · DE02 1203 0000 0000 2020 51 · 2 transactions · -200,00 € · latest "
+            subtitle.text.starts_with(
+                "Named like an account holder · DE02120300000000202051 · 2 transactions · -200,00 € · latest "
             ),
-            "{subtitle}"
+            "{subtitle:?}"
         );
+        assert_eq!(subtitle.iban.map(|iban| &subtitle.text[iban]), Some("DE02120300000000202051"));
     }
 
     #[test]

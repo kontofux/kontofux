@@ -6,19 +6,19 @@
  */
 
 // The IBAN, Bank and BIC rows that the payment forms and the address book's
-// editor share. Leaving the IBAN row formats a valid IBAN in groups of four
-// (an invalid one is marked) and looks a German IBAN's bank up in the bank
-// directory: its name is shown in the Bank row, and its BIC goes into an
-// empty BIC row.
+// editor share. The IBAN row holds the plain IBAN, shown in blocks (see
+// `crate::iban_text`). Leaving it marks an invalid IBAN and looks a German
+// IBAN's bank up in the bank directory: its name is shown in the Bank row,
+// and its BIC goes into an empty BIC row.
 //
 // The rows never change what the user entered behind their back: a BIC the
 // app filled in (from the bank directory, or by whoever uses the rows, see
 // `IbanRows::fill_bic`) is removed again when the IBAN changes; one the
-// user typed stays. Formatting the IBAN (spaces, case) is no change.
+// user typed stays. Spaces and case are no change of the IBAN.
 //
 // Whoever uses the rows hears of both events through `IbanHooks`, called
 // by the rows' own handlers after they are done: a change to another IBAN,
-// and the focus leaving the IBAN row once it is formatted. One handler per
+// and the focus leaving the IBAN row once it is checked. One handler per
 // event, so the order never depends on GTK's order of signal handlers or
 // event controllers.
 
@@ -31,6 +31,7 @@ use gtk::glib;
 use kontofux_core::sepa;
 
 use crate::application::KontofuxApplication;
+use crate::iban_text;
 use crate::plain_text;
 use crate::widgets::mark_invalid;
 
@@ -41,7 +42,7 @@ pub(crate) fn is_auto_filled(text: &str, auto: Option<&str>) -> bool {
 }
 
 /// Whether the IBAN row's `text` is another IBAN than `previous`
-/// (normalised). Formatting it (spaces, case) is no change.
+/// (normalised). Spaces and case are no change.
 pub(crate) fn is_other_iban(previous: &str, text: &str) -> bool {
     sepa::normalize_iban(text) != previous
 }
@@ -65,8 +66,7 @@ pub(crate) struct IbanHooks {
     /// The IBAN changed to another one; what the app filled in for the old
     /// one is gone from the BIC row already.
     pub(crate) changed: Option<Box<dyn Fn()>>,
-    /// The keyboard focus left the IBAN row; a valid IBAN is formatted
-    /// already, so recognising it can't be undone by the formatting.
+    /// The keyboard focus left the IBAN row, after the rows checked it.
     pub(crate) left: Option<Box<dyn Fn()>>,
 }
 
@@ -82,13 +82,14 @@ pub(crate) struct IbanRows {
     looked_up: RefCell<Option<String>>,
     /// The BIC the app filled in, while the BIC row still holds it.
     auto_bic: RefCell<Option<String>>,
-    /// The IBAN the row holds, normalised, to tell a change from formatting.
+    /// The IBAN the row holds, normalised, to tell another IBAN from the
+    /// same one (e.g. set again by the app).
     current: RefCell<String>,
     hooks: IbanHooks,
 }
 
 impl IbanRows {
-    /// The rows, holding `iban` (shown formatted) and `bic`, telling
+    /// The rows, holding `iban` (plain, in blocks) and `bic`, telling
     /// `hooks`.
     pub(crate) fn new(app: &KontofuxApplication, iban: &str, bic: &str, hooks: IbanHooks) -> Rc<Self> {
         let rows = Rc::new(Self {
@@ -101,7 +102,8 @@ impl IbanRows {
             current: RefCell::new(sepa::normalize_iban(iban)),
             hooks,
         });
-        rows.iban.set_text(&sepa::format_iban(iban));
+        iban_text::connect_entry(&rows.iban, |_| true);
+        rows.iban.set_text(iban);
         rows.bic.set_text(bic);
         rows.bank.set_subtitle_selectable(true);
         rows.bank.set_visible(false);
@@ -138,10 +140,10 @@ impl IbanRows {
         self.auto_bic.replace(Some(bic.to_owned()).filter(|bic| !bic.is_empty()));
     }
 
-    /// The IBAN row's text changed. If it is another IBAN (not only
-    /// formatted), what was looked up or filled in for the old one no
-    /// longer applies: a BIC the app filled in goes, leaving the row looks
-    /// the bank up again, and the owner is told.
+    /// The IBAN row's text changed. If it is another IBAN, what was looked
+    /// up or filled in for the old one no longer applies: a BIC the app
+    /// filled in goes, leaving the row looks the bank up again, and the
+    /// owner is told.
     fn iban_changed(&self) {
         let text = self.iban.text();
         if !is_other_iban(&self.current.borrow(), &text) {
@@ -159,22 +161,17 @@ impl IbanRows {
         }
     }
 
-    /// Formats a valid IBAN (marks an invalid one) and looks up its bank
-    /// (German IBANs only).
+    /// Marks an invalid IBAN, or looks up the bank of a valid one (German
+    /// IBANs only).
     pub(crate) fn iban_left(self: &Rc<Self>) {
         let text = self.iban.text();
         if text.trim().is_empty() {
             return;
         }
-        let Ok(iban) = sepa::validate_iban(&text) else {
-            mark_invalid(&self.iban, true);
-            return;
-        };
-        let formatted = sepa::format_iban(&iban);
-        if text != formatted {
-            self.iban.set_text(&formatted);
+        match sepa::validate_iban(&text) {
+            Ok(iban) => self.look_up_bank(&iban),
+            Err(_) => mark_invalid(&self.iban, true),
         }
-        self.look_up_bank(&iban);
     }
 
     fn look_up_bank(self: &Rc<Self>, iban: &str) {
@@ -251,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn formatting_the_iban_is_no_change() {
+    fn spaces_and_case_are_no_change_of_the_iban() {
         const IBAN: &str = "DE02120300000000202051";
         for (previous, text, other) in [
             (IBAN, "DE02 1203 0000 0000 2020 51", false),

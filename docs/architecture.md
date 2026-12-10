@@ -1905,13 +1905,33 @@ amount); a typed IBAN of one of them is named below the heading and fills
 in the name unless the user typed one. What the app filled in (name, BIC
 and purpose, `RowText`) is remembered while the row holds it: the next
 choice replaces it and another IBAN removes it, like a BIC filled in from
-the bank directory; formatting the IBAN is no change. `IbanRows` tells
-`PayeeFields` of another IBAN and of the focus leaving the IBAN row, after
-formatting it (`IbanHooks`), so recognition never depends on the order of
+the bank directory; spaces and case are no change of the IBAN. `IbanRows`
+tells `PayeeFields` of another IBAN and of the focus leaving the IBAN row,
+after checking it (`IbanHooks`), so recognition never depends on the order of
 GTK's handlers; Enter in the picker's search picks the first match of the
 text typed then (`first_match`), not of the list as last filtered. A payee
 IBAN of the sending account is refused (`validate_input`). Names, IBANs and
 notes are never logged; `RecipientChoice`'s `Debug` leaves them out.
+
+IBANs are shown and held plain, letters and digits only (`iban_text.rs`,
+GTK-free core and tested), so selecting, copying, dragging or the primary
+selection give what a bank takes. The blocks of four are Pango attributes
+only: every second block is dimmed (foreground alpha), in labels, row
+subtitles and titles (rows have no API for their labels' attributes, so
+the label is found by its stock style class and text; failing that the
+IBAN shows without blocks) and in combo items (a factory). Gaps can't be
+made that way: letter spacing puts half its space before and half after a
+character, so a gap after every fourth one would need corrections that grow
+with each block. IBAN fields (`connect_entry`) clean what is inserted on
+their text widget's `insert-text` (the delegate: a row doesn't pass that
+signal on), dropping spaces, dashes, dots and invisible joiners and
+upper-casing letters, also for text the app sets, so GTK keeps the cursor
+and undo right; they no longer reformat on leaving. Rows that show any
+value (`bank_setup::plain_row`, the transaction details, the bank prompts)
+group a value that is exactly a valid IBAN (`IbanText::detect`); texts
+that embed one build it with its range (`IbanText::fill`/`join`). Screen
+readers get the IBAN in printed form (`IbanText::spoken`, with spaces):
+accessible texts are never copied.
 
 The address book (`address_book.rs`, main menu and "Edit Address Book…" in
 the picker) lists the contacts sorted by name in a filtered `GtkListView`

@@ -51,6 +51,7 @@ use crate::bank_service::{self, BankFailure};
 use crate::bank_setup::{action_button, page};
 use crate::change::Change;
 use crate::dates::format_timestamp;
+use crate::iban_text::{self, IbanText, Piece};
 use crate::order_review::{self, review_page};
 use crate::payment_form::{
     business_day_hint, format_amount, problems_label, show_form_problems, show_problems, validate_input, DateRow,
@@ -207,15 +208,16 @@ impl TransferDialog {
         recipient: Option<RecipientSource>,
     ) {
         let account = plain_text::combo_row(&gettext("From Account"));
-        let labels: Vec<String> = accounts
+        let labels: Vec<IbanText> = accounts
             .iter()
-            .map(|(_, name, iban)| match iban {
-                Some(iban) => format!("{name} · {}", kontofux_core::sepa::format_iban(iban)),
-                None => name.clone(),
+            .map(|(_, name, iban)| {
+                let iban = iban.iter().map(|iban| Piece::Iban(iban.clone()));
+                IbanText::join(std::iter::once(Piece::Text(name.clone())).chain(iban), " · ")
             })
             .collect();
-        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-        account.set_model(Some(&gtk::StringList::new(&labels)));
+        let strings: Vec<&str> = labels.iter().map(|label| label.text.as_str()).collect();
+        account.set_model(Some(&gtk::StringList::new(&strings)));
+        account.set_factory(Some(&iban_text::combo_factory(Rc::new(labels))));
         let index = account_id.and_then(|id| accounts.iter().position(|(a, _, _)| *a == id)).unwrap_or(0);
         account.set_selected(index as u32);
 

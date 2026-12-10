@@ -57,6 +57,7 @@ mod held_orders;
 mod holdings_view;
 mod i18n;
 mod iban_rows;
+mod iban_text;
 mod import_dialog;
 mod lifecycle;
 mod logging;

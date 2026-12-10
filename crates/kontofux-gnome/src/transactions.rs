@@ -1772,7 +1772,8 @@ fn purpose_detail_row(purpose: &str) -> Option<adw::ActionRow> {
 fn detail_row(label: &str, value: &str) -> adw::ActionRow {
     let row = plain_text::action_row(label, "");
 
-    let value_label = gtk::Label::builder().label(value).valign(gtk::Align::Center).selectable(true).build();
+    let value_label = gtk::Label::builder().valign(gtk::Align::Center).selectable(true).build();
+    crate::iban_text::set_label(&value_label, &crate::iban_text::IbanText::detect(value));
     value_label.add_css_class("dim-label");
     row.add_suffix(&value_label);
 
@@ -1796,7 +1797,9 @@ pub(crate) fn transaction_details(tx: &kontofux_core::Transaction) -> Vec<(Strin
         details.push((gettext("Value Date"), dates::format_date(value_date)));
     }
     if let Some(iban) = &tx.counterparty_iban {
-        details.push((gettext("Counterparty IBAN"), iban.clone()));
+        // Plain, if it is an IBAN (as the bank sent it otherwise).
+        let shown = kontofux_core::sepa::validate_any_iban(iban).unwrap_or_else(|_| iban.clone());
+        details.push((gettext("Counterparty IBAN"), shown));
     }
     if let Some(bic) = &tx.counterparty_bic {
         details.push((gettext("Counterparty BIC"), bic.clone()));
