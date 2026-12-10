@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-10 11:41+0100\n"
+"POT-Creation-Date: 2026-12-10 12:06+0100\n"
 "PO-Revision-Date: 2026-12-07 12:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -31,6 +31,8 @@ msgstr "Abbrechen"
 
 #: crates/kontofux-gnome/resources/account-dialog.ui:21
 #: crates/kontofux-gnome/resources/transaction-dialog.ui:21
+#: crates/kontofux-gnome/src/holdings_view.rs:253
+#: crates/kontofux-gnome/src/holdings_view.rs:256
 msgid "Add"
 msgstr "Hinzufügen"
 
@@ -42,55 +44,66 @@ msgstr "Allgemein"
 #: crates/kontofux-gnome/resources/account-dialog.ui:48
 #: crates/kontofux-gnome/src/categories_dialog.rs:521
 #: crates/kontofux-gnome/src/categories_dialog.rs:564
+#: crates/kontofux-gnome/src/depot_dialogs.rs:669
 #: crates/kontofux-gnome/src/transfers_dialog.rs:352
 msgid "Name"
 msgstr "Name"
 
 #: crates/kontofux-gnome/resources/account-dialog.ui:54
+#: crates/kontofux-gnome/src/depot_dialogs.rs:256
 msgid "Type"
 msgstr "Typ"
 
 #: crates/kontofux-gnome/resources/account-dialog.ui:60
+msgid "Reference Account"
+msgstr "Referenzkonto"
+
+#: crates/kontofux-gnome/resources/account-dialog.ui:61
+msgid "Where its money moves to and from"
+msgstr "Wohin und woher sein Geld fließt"
+
+#: crates/kontofux-gnome/resources/account-dialog.ui:69
 msgid "Group"
 msgstr "Gruppe"
 
-#: crates/kontofux-gnome/resources/account-dialog.ui:66
+#: crates/kontofux-gnome/resources/account-dialog.ui:75
 msgid "New Group Name"
 msgstr "Name der neuen Gruppe"
 
-#: crates/kontofux-gnome/resources/account-dialog.ui:73
+#: crates/kontofux-gnome/resources/account-dialog.ui:82
 msgid "Owner"
 msgstr "Kontoinhaber"
 
-#: crates/kontofux-gnome/resources/account-dialog.ui:79
+#: crates/kontofux-gnome/resources/account-dialog.ui:88
 #: crates/kontofux-gnome/resources/transaction-dialog.ui:124
 #: crates/kontofux-gnome/src/transactions.rs:1679
 msgid "Comment"
 msgstr "Kommentar"
 
-#: crates/kontofux-gnome/resources/account-dialog.ui:87
-#: crates/kontofux-gnome/resources/account-dialog.ui:91
+#: crates/kontofux-gnome/resources/account-dialog.ui:96
+#: crates/kontofux-gnome/resources/account-dialog.ui:100
 #: crates/kontofux-gnome/src/reports_view.rs:429
 msgid "Balance"
 msgstr "Kontostand"
 
-#: crates/kontofux-gnome/resources/account-dialog.ui:98
+#: crates/kontofux-gnome/resources/account-dialog.ui:107
 msgid "Available Balance"
 msgstr "Verfügbarer Betrag"
 
-#: crates/kontofux-gnome/resources/account-dialog.ui:104
+#: crates/kontofux-gnome/resources/account-dialog.ui:113
 msgid "Balance Date"
 msgstr "Datum des Kontostands"
 
-#: crates/kontofux-gnome/resources/account-dialog.ui:112
+#: crates/kontofux-gnome/resources/account-dialog.ui:121
 msgid "Bank Details"
 msgstr "Bankverbindung"
 
-#: crates/kontofux-gnome/resources/account-dialog.ui:116
+#: crates/kontofux-gnome/resources/account-dialog.ui:125
+#: crates/kontofux-gnome/src/depot_dialogs.rs:672
 msgid "Currency"
 msgstr "Währung"
 
-#: crates/kontofux-gnome/resources/account-dialog.ui:123
+#: crates/kontofux-gnome/resources/account-dialog.ui:132
 #: crates/kontofux-gnome/src/bank_prompts.rs:195
 #: crates/kontofux-gnome/src/order_review.rs:245
 #: crates/kontofux-gnome/src/payment_form.rs:365
@@ -99,18 +112,18 @@ msgstr "Währung"
 msgid "IBAN"
 msgstr "IBAN"
 
-#: crates/kontofux-gnome/resources/account-dialog.ui:129
+#: crates/kontofux-gnome/resources/account-dialog.ui:138
 #: crates/kontofux-gnome/src/bank_connections.rs:267
 #: crates/kontofux-gnome/src/bank_setup.rs:1494
 #: crates/kontofux-gnome/src/order_review.rs:249
 msgid "BIC"
 msgstr "BIC"
 
-#: crates/kontofux-gnome/resources/account-dialog.ui:135
+#: crates/kontofux-gnome/resources/account-dialog.ui:144
 msgid "Account Number"
 msgstr "Kontonummer"
 
-#: crates/kontofux-gnome/resources/account-dialog.ui:141
+#: crates/kontofux-gnome/resources/account-dialog.ui:150
 #: crates/kontofux-gnome/src/bank_connections.rs:265
 #: crates/kontofux-gnome/src/bank_setup.rs:1297
 #: crates/kontofux-gnome/src/bank_setup.rs:1492
@@ -123,7 +136,7 @@ msgid "Edit Group"
 msgstr "Gruppe bearbeiten"
 
 #: crates/kontofux-gnome/resources/edit-group-dialog.ui:21
-#: crates/kontofux-gnome/src/account_dialog.rs:220
+#: crates/kontofux-gnome/src/account_dialog.rs:367
 #: crates/kontofux-gnome/src/transaction_dialog.rs:239
 msgid "Save"
 msgstr "Speichern"
@@ -677,7 +690,7 @@ msgstr ""
 "mindestens zwei Zeiträumen gibt."
 
 #: crates/kontofux-gnome/resources/window.ui:652
-#: crates/kontofux-gnome/src/holdings_view.rs:232
+#: crates/kontofux-gnome/src/holdings_view.rs:287
 msgid "Holdings"
 msgstr "Bestand"
 
@@ -762,74 +775,94 @@ msgstr "_Tastenkürzel"
 msgid "_About Kontofux"
 msgstr "_Info zu Kontofux"
 
-#: crates/kontofux-gnome/src/account_dialog.rs:52
+#: crates/kontofux-gnome/src/account_dialog.rs:60
 msgid "Checking"
 msgstr "Girokonto"
 
-#: crates/kontofux-gnome/src/account_dialog.rs:53
+#: crates/kontofux-gnome/src/account_dialog.rs:61
 #: crates/kontofux-gnome/src/categories_dialog.rs:68
 msgid "Savings"
 msgstr "Sparkonto"
 
-#: crates/kontofux-gnome/src/account_dialog.rs:54
+#: crates/kontofux-gnome/src/account_dialog.rs:62
 msgid "Credit Card"
 msgstr "Kreditkarte"
 
-#: crates/kontofux-gnome/src/account_dialog.rs:55
+#: crates/kontofux-gnome/src/account_dialog.rs:63
 msgid "Cash"
 msgstr "Bargeld"
 
-#: crates/kontofux-gnome/src/account_dialog.rs:56
+#: crates/kontofux-gnome/src/account_dialog.rs:64
 msgid "Loan"
 msgstr "Darlehen"
 
-#: crates/kontofux-gnome/src/account_dialog.rs:57
+#: crates/kontofux-gnome/src/account_dialog.rs:65
 msgid "Investment"
 msgstr "Investition"
 
-#: crates/kontofux-gnome/src/account_dialog.rs:58
+#: crates/kontofux-gnome/src/account_dialog.rs:66
 #: crates/kontofux-gnome/src/bank_setup.rs:649
 msgid "Securities Account"
 msgstr "Depot"
 
-#: crates/kontofux-gnome/src/account_dialog.rs:204
+#: crates/kontofux-gnome/src/account_dialog.rs:92
+msgid "A securities account with holdings or entries keeps its type."
+msgstr "Ein Depot mit Beständen oder Buchungen behält seinen Typ."
+
+#: crates/kontofux-gnome/src/account_dialog.rs:95
+msgid "Only an account without transactions can become a securities account."
+msgstr "Nur ein Konto ohne Transaktionen kann ein Depot werden."
+
+#: crates/kontofux-gnome/src/account_dialog.rs:122
+#: crates/kontofux-gnome/src/settings_dialog.rs:338
+msgid "None"
+msgstr "Keine"
+
+#: crates/kontofux-gnome/src/account_dialog.rs:149
+msgid "The value comes from the holdings and their prices."
+msgstr "Der Wert ergibt sich aus den Beständen und ihren Kursen."
+
+#: crates/kontofux-gnome/src/account_dialog.rs:351
 msgid "New Group…"
 msgstr "Neue Gruppe …"
 
-#: crates/kontofux-gnome/src/account_dialog.rs:219
+#: crates/kontofux-gnome/src/account_dialog.rs:366
 #: crates/kontofux-gnome/src/transfers_dialog.rs:169
 #: crates/kontofux-gnome/src/transfers_dialog.rs:385
 msgid "Edit Account"
 msgstr "Konto bearbeiten"
 
-#: crates/kontofux-gnome/src/account_dialog.rs:323
+#: crates/kontofux-gnome/src/account_dialog.rs:500
+#: crates/kontofux-gnome/src/depot_edit.rs:718
+#: crates/kontofux-gnome/src/depot_edit.rs:1009
 #: crates/kontofux-gnome/src/reports.rs:738
 msgid "Please enter a name."
 msgstr "Bitte geben Sie einen Namen ein."
 
-#: crates/kontofux-gnome/src/account_dialog.rs:331
+#: crates/kontofux-gnome/src/account_dialog.rs:508
+#: crates/kontofux-gnome/src/depot_edit.rs:1027
 msgid "Currency must be a 3-letter code, e.g. EUR."
 msgstr "Die Währung muss ein Code aus drei Buchstaben sein, z. B. EUR."
 
-#: crates/kontofux-gnome/src/account_dialog.rs:340
+#: crates/kontofux-gnome/src/account_dialog.rs:517
 msgid "Balance must be a number, for example {example}."
 msgstr "Der Kontostand muss eine Zahl sein, zum Beispiel {example}."
 
-#: crates/kontofux-gnome/src/account_dialog.rs:354
+#: crates/kontofux-gnome/src/account_dialog.rs:531
 msgid "Available balance must be a number, for example {example}."
 msgstr "Der verfügbare Betrag muss eine Zahl sein, zum Beispiel {example}."
 
-#: crates/kontofux-gnome/src/account_dialog.rs:372
+#: crates/kontofux-gnome/src/account_dialog.rs:549
 msgid "The balance date can't be in the future."
 msgstr "Das Datum des Kontostands darf nicht in der Zukunft liegen."
 
-#: crates/kontofux-gnome/src/account_dialog.rs:373
+#: crates/kontofux-gnome/src/account_dialog.rs:550
 msgid "Balance date"
 msgstr "Datum des Kontostands"
 
-#: crates/kontofux-gnome/src/account_dialog.rs:407
+#: crates/kontofux-gnome/src/account_dialog.rs:582
 #: crates/kontofux-gnome/src/edit_group_dialog.rs:127
-#: crates/kontofux-gnome/src/window.rs:1192
+#: crates/kontofux-gnome/src/window.rs:1232
 msgid "Please enter a group name."
 msgstr "Bitte geben Sie einen Gruppennamen ein."
 
@@ -910,7 +943,7 @@ msgstr[0] "Höchstens {n} Nachkommastelle, zum Beispiel {example}."
 msgstr[1] "Höchstens {n} Nachkommastellen, zum Beispiel {example}."
 
 #: crates/kontofux-gnome/src/amount_entry.rs:88
-#: crates/kontofux-gnome/src/window.rs:1506
+#: crates/kontofux-gnome/src/window.rs:1610
 msgid "This amount is too large."
 msgstr "Dieser Betrag ist zu groß."
 
@@ -1097,6 +1130,9 @@ msgstr ""
 #: crates/kontofux-gnome/src/categories_dialog.rs:534
 #: crates/kontofux-gnome/src/categories_dialog.rs:571
 #: crates/kontofux-gnome/src/categories_dialog.rs:632
+#: crates/kontofux-gnome/src/depot_dialogs.rs:99
+#: crates/kontofux-gnome/src/depot_dialogs.rs:612
+#: crates/kontofux-gnome/src/depot_dialogs.rs:882
 #: crates/kontofux-gnome/src/payment_dialog.rs:449
 #: crates/kontofux-gnome/src/payment_orders_view.rs:474
 #: crates/kontofux-gnome/src/recurring_dialog.rs:176
@@ -1105,10 +1141,10 @@ msgstr ""
 #: crates/kontofux-gnome/src/salary_dialog.rs:157
 #: crates/kontofux-gnome/src/transfers_dialog.rs:374
 #: crates/kontofux-gnome/src/unlock_page.rs:229
-#: crates/kontofux-gnome/src/window.rs:1099
-#: crates/kontofux-gnome/src/window.rs:1211
-#: crates/kontofux-gnome/src/window.rs:1252
-#: crates/kontofux-gnome/src/window.rs:1379
+#: crates/kontofux-gnome/src/window.rs:1139
+#: crates/kontofux-gnome/src/window.rs:1251
+#: crates/kontofux-gnome/src/window.rs:1292
+#: crates/kontofux-gnome/src/window.rs:1419
 msgid "_Cancel"
 msgstr "_Abbrechen"
 
@@ -1124,6 +1160,8 @@ msgstr "Zugang konnte nicht gelesen werden"
 #: crates/kontofux-gnome/src/bank_connections.rs:465
 #: crates/kontofux-gnome/src/bank_connections.rs:522
 #: crates/kontofux-gnome/src/budget_dialog.rs:139
+#: crates/kontofux-gnome/src/depot_dialogs.rs:347
+#: crates/kontofux-gnome/src/depot_dialogs.rs:816
 #: crates/kontofux-gnome/src/recurring_dialog.rs:177
 #: crates/kontofux-gnome/src/rule_dialog.rs:477
 #: crates/kontofux-gnome/src/transfers_dialog.rs:375
@@ -2268,7 +2306,7 @@ msgid "_Connect"
 msgstr "_Verbinden"
 
 #: crates/kontofux-gnome/src/bank_setup.rs:1081
-#: crates/kontofux-gnome/src/window.rs:1381
+#: crates/kontofux-gnome/src/window.rs:1421
 msgid "_Try Again"
 msgstr "_Erneut versuchen"
 
@@ -2992,6 +3030,7 @@ msgid "New Category"
 msgstr "Neue Kategorie"
 
 #: crates/kontofux-gnome/src/categories_dialog.rs:535
+#: crates/kontofux-gnome/src/depot_dialogs.rs:699
 #: crates/kontofux-gnome/src/transfers_dialog.rs:375
 msgid "_Add"
 msgstr "_Hinzufügen"
@@ -3023,14 +3062,15 @@ msgid "Automatic"
 msgstr "Automatisch"
 
 #: crates/kontofux-gnome/src/categories_dialog.rs:633
-#: crates/kontofux-gnome/src/window.rs:1100
-#: crates/kontofux-gnome/src/window.rs:1212
+#: crates/kontofux-gnome/src/depot_dialogs.rs:613
+#: crates/kontofux-gnome/src/window.rs:1140
+#: crates/kontofux-gnome/src/window.rs:1252
 msgid "_Delete"
 msgstr "_Löschen"
 
 #: crates/kontofux-gnome/src/categories_dialog.rs:642
-#: crates/kontofux-gnome/src/window.rs:1037
-#: crates/kontofux-gnome/src/window.rs:1225
+#: crates/kontofux-gnome/src/window.rs:1077
+#: crates/kontofux-gnome/src/window.rs:1265
 msgid "“{name}” deleted"
 msgstr "„{name}“ gelöscht"
 
@@ -3127,7 +3167,7 @@ msgstr "Kategorien und Regeln"
 #: crates/kontofux-gnome/src/report_text.rs:334
 #: crates/kontofux-gnome/src/report_text.rs:1008
 #: crates/kontofux-gnome/src/transactions.rs:603
-#: crates/kontofux-gnome/src/window.rs:1415
+#: crates/kontofux-gnome/src/window.rs:1455
 msgid "{n} transaction"
 msgid_plural "{n} transactions"
 msgstr[0] "{n} Transaktion"
@@ -3295,13 +3335,608 @@ msgstr "{field}: Diesen Tag gibt es nicht."
 msgid "{field}: the year must lie between 1900 and 9999."
 msgstr "{field}: Das Jahr muss zwischen 1900 und 9999 liegen."
 
+#
+#: crates/kontofux-gnome/src/depot_dialogs.rs:75
+msgid "The quantities of this position have changed meanwhile."
+msgstr "Die Stückzahlen dieser Position haben sich inzwischen geändert."
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:251
+msgid "Security"
+msgstr "Wertpapier"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:262
+msgid "Trade Date"
+msgstr "Handelstag"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:263
+msgid "Settlement Date (Optional)"
+msgstr "Valutatag (optional)"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:264
+#: crates/kontofux-gnome/src/depot_edit.rs:597
+msgid "Quantity"
+msgstr "Stückzahl"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:270
+#: crates/kontofux-gnome/src/depot_edit.rs:619
+msgid "Fees"
+msgstr "Gebühren"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:271
+msgid "Taxes Withheld"
+msgstr "Einbehaltene Steuern"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:275
+msgid "Original Cost (Optional)"
+msgstr "Ursprünglicher Einstand (optional)"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:276
+msgid "Units Before the Split"
+msgstr "Stücke vor dem Split"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:277
+msgid "Units After the Split"
+msgstr "Stücke nach dem Split"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:278
+msgid "Note"
+msgstr "Notiz"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:308
+#: crates/kontofux-gnome/src/payment_form.rs:488
+msgid "Payment"
+msgstr "Zahlung"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:322
+msgid "Don’t Count This Entry"
+msgstr "Diese Buchung nicht zählen"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:323
+msgid "Count This Entry"
+msgstr "Diese Buchung zählen"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:325
+msgid "Delete Entry"
+msgstr "Buchung löschen"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:330
+msgid "Your bank reversed this entry, so it doesn’t count."
+msgstr "Ihre Bank hat diese Buchung storniert, daher zählt sie nicht."
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:596
+msgid "The entry counts again"
+msgstr "Die Buchung zählt wieder"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:598
+msgid "The entry no longer counts"
+msgstr "Die Buchung zählt nicht mehr"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:609
+msgid "Delete Entry?"
+msgstr "Buchung löschen?"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:610
+msgid "The position’s quantity, cost and gains are computed without it."
+msgstr ""
+"Stückzahl, Einstand und Gewinne der Position werden ohne sie berechnet."
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:632
+msgid "Entry deleted"
+msgstr "Buchung gelöscht"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:670
+msgid "ISIN (Optional)"
+msgstr "ISIN (optional)"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:671
+msgid "WKN (Optional)"
+msgstr "WKN (optional)"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:674
+msgid "Held as Nominal Amount"
+msgstr "Als Nennbetrag gehalten"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:675
+msgid ""
+"For bonds: the quantity is an amount of money and the price is in percent."
+msgstr "Für Anleihen: Die Menge ist ein Geldbetrag und der Kurs in Prozent."
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:676
+#: crates/kontofux-gnome/src/holdings_view.rs:234
+#: crates/kontofux-gnome/src/holdings_view.rs:235
+#: crates/kontofux-gnome/src/holdings_view.rs:1087
+msgid "Security Type"
+msgstr "Wertpapierart"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:684
+msgid ""
+"Securities are shared by all your securities accounts. The ISIN is checked; "
+"without ISIN or WKN, the name identifies the security."
+msgstr ""
+"Wertpapiere gelten für alle Ihre Depots. Die ISIN wird geprüft; ohne ISIN "
+"oder WKN erkennt Kontofux das Wertpapier an seinem Namen."
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:699
+msgid "Add Security"
+msgstr "Wertpapier hinzufügen"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:780
+msgid "This securities account holds nothing to price."
+msgstr "Dieses Depot enthält nichts, für das ein Kurs eingegeben werden kann."
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:784
+#: crates/kontofux-gnome/src/depot_dialogs.rs:836
+msgid "Date"
+msgstr "Datum"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:789
+msgid "Prices"
+msgstr "Kurse"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:791
+msgid ""
+"The value of each position is its quantity on that day times its price. A "
+"position left empty keeps its last price."
+msgstr ""
+"Der Wert jeder Position ist ihre Stückzahl an diesem Tag mal ihr Kurs. Eine "
+"leer gelassene Position behält ihren letzten Kurs."
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:816
+msgid "Update Prices"
+msgstr "Kurse aktualisieren"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:835
+msgid "Prices can’t be entered for a day still to come."
+msgstr "Kurse können nicht für einen künftigen Tag eingegeben werden."
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:876
+msgid "Get Older Movements From Bank"
+msgstr "Ältere Bewegungen von der Bank abrufen"
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:878
+msgid ""
+"Choose the first day to get purchases, sales and transfers for. Banks "
+"usually ask for a TAN to send movements older than 90 days, and many keep "
+"them for a limited time only."
+msgstr ""
+"Wählen Sie den ersten Tag, ab dem Käufe, Verkäufe und Ein- und "
+"Auslieferungen abgerufen werden sollen. Für Bewegungen, die älter als 90 "
+"Tage sind, verlangen Banken meist eine TAN, und viele bewahren sie nur "
+"begrenzte Zeit auf."
+
+#: crates/kontofux-gnome/src/depot_dialogs.rs:883
+msgid "_Get Movements"
+msgstr "Bewegungen _abrufen"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:104
+msgid "Purchase"
+msgstr "Kauf"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:105
+msgid "Sale"
+msgstr "Verkauf"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:106
+msgid "Transfer In"
+msgstr "Einlieferung"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:107
+msgid "Transfer Out"
+msgstr "Auslieferung"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:108
+msgid "Split"
+msgstr "Split"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:115
+#: crates/kontofux-gnome/src/holdings_view.rs:579
+msgid "Add _Purchase…"
+msgstr "_Kauf hinzufügen …"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:116
+msgid "Add _Sale…"
+msgstr "_Verkauf hinzufügen …"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:117
+msgid "Add Transfer _In…"
+msgstr "_Einlieferung hinzufügen …"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:118
+msgid "Add Transfer _Out…"
+msgstr "_Auslieferung hinzufügen …"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:119
+msgid "Add Sp_lit…"
+msgstr "Sp_lit hinzufügen …"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:127
+#: crates/kontofux-gnome/src/depot_edit.rs:830
+msgid "Add Purchase"
+msgstr "Kauf hinzufügen"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:128
+#: crates/kontofux-gnome/src/depot_edit.rs:831
+msgid "Add Sale"
+msgstr "Verkauf hinzufügen"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:129
+msgid "Add Transfer In"
+msgstr "Einlieferung hinzufügen"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:130
+msgid "Add Transfer Out"
+msgstr "Auslieferung hinzufügen"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:131
+#: crates/kontofux-gnome/src/depot_edit.rs:832
+msgid "Add Split"
+msgstr "Split hinzufügen"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:132
+msgid "Edit Purchase"
+msgstr "Kauf bearbeiten"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:133
+msgid "Edit Sale"
+msgstr "Verkauf bearbeiten"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:134
+msgid "Edit Transfer In"
+msgstr "Einlieferung bearbeiten"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:135
+msgid "Edit Transfer Out"
+msgstr "Auslieferung bearbeiten"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:136
+msgid "Edit Split"
+msgstr "Split bearbeiten"
+
+#
+#: crates/kontofux-gnome/src/depot_edit.rs:179
+msgid "Amount Received"
+msgstr "Erhaltener Betrag"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:180
+msgid "Amount Paid"
+msgstr "Gezahlter Betrag"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:217
+msgid ""
+"From your bank: its security, type, dates, quantity and amount can’t be "
+"changed."
+msgstr ""
+"Von Ihrer Bank: Wertpapier, Art, Datum, Stückzahl und Betrag lassen sich "
+"nicht ändern."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:219
+msgid ""
+"From your bank: its security, type, dates and quantity can’t be changed."
+msgstr ""
+"Von Ihrer Bank: Wertpapier, Art, Datum und Stückzahl lassen sich nicht "
+"ändern."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:340
+msgid "Price per Unit"
+msgstr "Kurs je Stück"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:341
+msgid "Price in Percent"
+msgstr "Kurs in Prozent"
+
+#. Translators: {field} is e.g. "Quantity", {example} a number
+#. like "1,5".
+#: crates/kontofux-gnome/src/depot_edit.rs:470
+msgid "{field}: enter a number like {example}."
+msgstr "{field}: Bitte eine Zahl wie {example} eingeben."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:473
+msgid "{field}: the separators don’t fit together. Write it like {example}."
+msgstr ""
+"{field}: Die Trennzeichen passen nicht zusammen. Schreiben Sie die Zahl wie "
+"{example}."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:476
+msgid ""
+"{field}: this could be read as a thousands separator. Write the number like "
+"{example}, without zeros at its end."
+msgstr ""
+"{field}: Das ließe sich auch als Tausendertrennzeichen lesen. Schreiben Sie "
+"die Zahl wie {example}, ohne Nullen am Ende."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:478
+msgid "{field}: use at most 18 decimal places."
+msgstr "{field}: Höchstens 18 Nachkommastellen verwenden."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:479
+msgid "{field}: this number is too large."
+msgstr "{field}: Diese Zahl ist zu groß."
+
+#. Translators: the amount computed from quantity, price, fees and
+#. taxes, e.g. "Computed: 151,50 €".
+#: crates/kontofux-gnome/src/depot_edit.rs:511
+msgid "Computed: {amount}"
+msgstr "Berechnet: {amount}"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:576
+msgid "Choose a security."
+msgstr "Bitte wählen Sie ein Wertpapier."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:584
+msgid "{field} must be an amount, for example {example}."
+msgstr "{field} muss ein Betrag sein, zum Beispiel {example}."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:587
+msgid "{field} can’t be below zero."
+msgstr "{field} darf nicht unter null liegen."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:601
+#: crates/kontofux-gnome/src/depot_edit.rs:727
+msgid "The quantity must be above zero."
+msgstr "Die Stückzahl muss über null liegen."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:612
+msgid "Price"
+msgstr "Kurs"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:615
+msgid "The price can’t be below zero."
+msgstr "Der Kurs darf nicht unter null liegen."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:621
+msgid "Taxes withheld"
+msgstr "Einbehaltene Steuern"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:639
+msgid ""
+"The fees and taxes are more than the sale brought in. Enter the amount "
+"received."
+msgstr ""
+"Gebühren und Steuern sind höher als der Verkaufserlös. Geben Sie den "
+"erhaltenen Betrag ein."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:656
+msgid "Original cost"
+msgstr "Ursprünglicher Einstand"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:664
+msgid "Only securities held in units can be split."
+msgstr "Nur Wertpapiere in Stücken können gesplittet werden."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:669
+msgid ""
+"Enter the units before and after the split as whole numbers above zero, for "
+"example 1 and 4."
+msgstr ""
+"Geben Sie die Stücke vor und nach dem Split als ganze Zahlen über null ein, "
+"zum Beispiel 1 und 4."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:673
+msgid "A split changes the number of units."
+msgstr "Ein Split ändert die Zahl der Stücke."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:686
+msgid "The trade date can’t be in the future."
+msgstr "Der Handelstag darf nicht in der Zukunft liegen."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:687
+msgid "Trade date"
+msgstr "Handelstag"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:694
+msgid "The settlement date is too far in the future."
+msgstr "Der Valutatag liegt zu weit in der Zukunft."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:697
+msgid "Settlement date"
+msgstr "Valutatag"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:703
+#: crates/kontofux-gnome/src/depot_edit.rs:732
+msgid "The settlement date can’t be before the trade date."
+msgstr "Der Valutatag darf nicht vor dem Handelstag liegen."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:714
+msgid "This securities account no longer exists."
+msgstr "Dieses Depot gibt es nicht mehr."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:715
+msgid "This security no longer exists."
+msgstr "Dieses Wertpapier gibt es nicht mehr."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:716
+msgid "This entry no longer exists."
+msgstr "Diese Buchung gibt es nicht mehr."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:717
+msgid "Its payment no longer exists."
+msgstr "Ihre Zahlung gibt es nicht mehr."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:719
+msgid "The name is too long."
+msgstr "Der Name ist zu lang."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:720
+msgid "The name can’t contain control characters."
+msgstr "Der Name darf keine Steuerzeichen enthalten."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:721
+msgid "A security with this ISIN, WKN or name already exists."
+msgstr "Es gibt bereits ein Wertpapier mit dieser ISIN, WKN oder diesem Namen."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:722
+msgid "No more securities can be added."
+msgstr "Es können keine weiteren Wertpapiere hinzugefügt werden."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:723
+msgid "This security is in use."
+msgstr "Dieses Wertpapier wird verwendet."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:725
+msgid ""
+"The quantity doesn’t fit the security: it is held in units or as a nominal "
+"amount."
+msgstr ""
+"Die Menge passt nicht zum Wertpapier: Es wird in Stücken oder als Nennbetrag "
+"gehalten."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:728
+msgid "The price doesn’t fit the security."
+msgstr "Der Kurs passt nicht zum Wertpapier."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:729
+msgid "Amounts must be in the currency of the securities account."
+msgstr "Beträge müssen in der Währung des Depots sein."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:730
+msgid "Amounts can’t be below zero."
+msgstr "Beträge dürfen nicht unter null liegen."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:731
+msgid "This isn’t a valid split."
+msgstr "Das ist kein gültiger Split."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:733
+msgid "The note is too long."
+msgstr "Die Notiz ist zu lang."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:734
+msgid "The note can’t contain control characters."
+msgstr "Die Notiz darf keine Steuerzeichen enthalten."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:735
+msgid "No more entries can be added."
+msgstr "Es können keine weiteren Buchungen hinzugefügt werden."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:736
+msgid "The holdings would become too large to compute."
+msgstr "Der Bestand würde zu groß, um ihn zu berechnen."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:738
+msgid ""
+"This split doesn’t divide the units held exactly. Check the ratio, the date "
+"and the purchases before it."
+msgstr ""
+"Dieser Split teilt die gehaltenen Stücke nicht exakt. Prüfen Sie das "
+"Verhältnis, das Datum und die Käufe davor."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:740
+msgid "This part of an entry from your bank can’t be changed."
+msgstr "Dieser Teil einer Buchung Ihrer Bank lässt sich nicht ändern."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:742
+msgid ""
+"An entry from your bank can’t be deleted, but you can choose not to count it."
+msgstr ""
+"Eine Buchung Ihrer Bank lässt sich nicht löschen, aber Sie können sie nicht "
+"zählen lassen."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:744
+msgid "Your bank reversed this entry."
+msgstr "Ihre Bank hat diese Buchung storniert."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:745
+msgid "Too many securities for one record of prices."
+msgstr "Zu viele Wertpapiere für eine Kurserfassung."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:746
+msgid "A security is listed twice."
+msgstr "Ein Wertpapier ist doppelt aufgeführt."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:747
+msgid "This payment is already attributed to a security."
+msgstr "Diese Zahlung ist bereits einem Wertpapier zugeordnet."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:748
+msgid "No more dividends can be attributed."
+msgstr "Es können keine weiteren Dividenden zugeordnet werden."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:767
+msgid ""
+"Estimated from your bank’s average purchase price; replace it with the "
+"actual purchases if you know them."
+msgstr ""
+"Geschätzt aus dem durchschnittlichen Kaufkurs Ihrer Bank; ersetzen Sie dies "
+"durch die tatsächlichen Käufe, wenn Sie sie kennen."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:833
+msgid "Use Bank’s Average Price"
+msgstr "Durchschnittskurs der Bank verwenden"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:926
+msgid ""
+"An entry of yours may describe the same movement as one from your bank on "
+"{day}. If so, delete yours: the bank’s stays."
+msgstr ""
+"Eine Ihrer Buchungen beschreibt vielleicht dieselbe Bewegung wie eine Ihrer "
+"Bank vom {day}. Falls ja, löschen Sie Ihre: Die der Bank bleibt."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:939
+msgid "Stock"
+msgstr "Aktie"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:940
+msgid "ETF"
+msgstr "ETF"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:941
+msgid "Fund"
+msgstr "Fonds"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:942
+msgid "Bond"
+msgstr "Anleihe"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:943
+msgid "Certificate"
+msgstr "Zertifikat"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:944
+msgid "Warrant"
+msgstr "Optionsschein"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:945
+msgid "ETC or ETN"
+msgstr "ETC oder ETN"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:946
+msgid "Other"
+msgstr "Sonstiges"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:947
+#: crates/kontofux-gnome/src/i18n.rs:165
+msgid "Unknown"
+msgstr "Unbekannt"
+
+#. Translators: the security type guessed from its name, e.g.
+#. "Automatic (ETF)".
+#: crates/kontofux-gnome/src/depot_edit.rs:956
+msgid "Automatic ({kind})"
+msgstr "Automatisch ({kind})"
+
+#: crates/kontofux-gnome/src/depot_edit.rs:1014
+msgid "This ISIN isn’t valid: check its 12 letters and digits."
+msgstr "Diese ISIN ist ungültig: Prüfen Sie ihre 12 Buchstaben und Ziffern."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:1021
+msgid "A WKN has 6 letters and digits."
+msgstr "Eine WKN besteht aus 6 Buchstaben und Ziffern."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:1123
+msgid "{field}: the price can’t be below zero."
+msgstr "{field}: Der Kurs darf nicht unter null liegen."
+
+#: crates/kontofux-gnome/src/depot_edit.rs:1133
+msgid "Enter at least one price."
+msgstr "Geben Sie mindestens einen Kurs ein."
+
 #: crates/kontofux-gnome/src/depot_overview.rs:82
-#: crates/kontofux-gnome/src/holdings_view.rs:865
+#: crates/kontofux-gnome/src/holdings_view.rs:1099
 msgid "Value"
 msgstr "Wert"
 
 #: crates/kontofux-gnome/src/depot_overview.rs:96
-#: crates/kontofux-gnome/src/holdings_view.rs:866
+#: crates/kontofux-gnome/src/holdings_view.rs:1100
 msgid "Gain"
 msgstr "Gewinn"
 
@@ -3727,55 +4362,62 @@ msgstr ""
 msgid "Not Sent"
 msgstr "Nicht gesendet"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:182
+#: crates/kontofux-gnome/src/holdings_view.rs:230
 msgid "Positions"
 msgstr "Positionen"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:183
+#: crates/kontofux-gnome/src/holdings_view.rs:231
 msgid "Movements"
 msgstr "Bewegungen"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:186
-#: crates/kontofux-gnome/src/holdings_view.rs:187
-msgid "Security Type"
-msgstr "Wertpapierart"
-
-#: crates/kontofux-gnome/src/holdings_view.rs:190
+#: crates/kontofux-gnome/src/holdings_view.rs:238
 msgid "By _Value"
 msgstr "Nach _Wert"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:191
+#: crates/kontofux-gnome/src/holdings_view.rs:239
 msgid "By _Name"
 msgstr "Nach _Name"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:192
+#: crates/kontofux-gnome/src/holdings_view.rs:240
 msgid "By _Gain"
 msgstr "Nach _Gewinn"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:199
-#: crates/kontofux-gnome/src/holdings_view.rs:202
+#: crates/kontofux-gnome/src/holdings_view.rs:247
+#: crates/kontofux-gnome/src/holdings_view.rs:250
 msgid "Sort Positions"
 msgstr "Positionen sortieren"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:216
+#: crates/kontofux-gnome/src/holdings_view.rs:271
 #: crates/kontofux-gnome/src/transactions.rs:479
 msgid "Show _All"
 msgstr "_Alle anzeigen"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:419
+#: crates/kontofux-gnome/src/holdings_view.rs:582
+msgid "Add _Security…"
+msgstr "_Wertpapier hinzufügen …"
+
+#: crates/kontofux-gnome/src/holdings_view.rs:587
+msgid "_Update Prices…"
+msgstr "Kurse _aktualisieren …"
+
+#: crates/kontofux-gnome/src/holdings_view.rs:590
+msgid "Get _Older Movements From Bank…"
+msgstr "Ä_ltere Bewegungen von der Bank abrufen …"
+
+#: crates/kontofux-gnome/src/holdings_view.rs:604
 msgid "All Types"
 msgstr "Alle Arten"
 
 #. Translators: the Movements list shows one security's only.
-#: crates/kontofux-gnome/src/holdings_view.rs:463
+#: crates/kontofux-gnome/src/holdings_view.rs:651
 msgid "Only “{name}”"
 msgstr "Nur „{name}“"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:491
+#: crates/kontofux-gnome/src/holdings_view.rs:679
 msgid "No Purchases or Sales"
 msgstr "Keine Käufe oder Verkäufe"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:493
+#: crates/kontofux-gnome/src/holdings_view.rs:681
 msgid ""
 "Purchases, sales and transfers of this securities account show here. Their "
 "payments stay on the account that paid them."
@@ -3783,20 +4425,20 @@ msgstr ""
 "Käufe, Verkäufe, Ein- und Auslieferungen dieses Depots erscheinen hier. Ihre "
 "Zahlungen bleiben auf dem Konto, das sie bezahlt hat."
 
-#: crates/kontofux-gnome/src/holdings_view.rs:496
+#: crates/kontofux-gnome/src/holdings_view.rs:684
 msgid "No Positions"
 msgstr "Keine Positionen"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:498
+#: crates/kontofux-gnome/src/holdings_view.rs:686
 msgid "The securities this account holds show here, with their value and gain."
 msgstr ""
 "Die Wertpapiere dieses Depots erscheinen hier, mit ihrem Wert und Gewinn."
 
-#: crates/kontofux-gnome/src/holdings_view.rs:873
+#: crates/kontofux-gnome/src/holdings_view.rs:1107
 msgid "Value chart"
 msgstr "Wertdiagramm"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:885
+#: crates/kontofux-gnome/src/holdings_view.rs:1119
 msgid ""
 "The value’s development shows here once there are prices from at least two "
 "weeks."
@@ -3804,16 +4446,29 @@ msgstr ""
 "Die Entwicklung des Werts erscheint hier, sobald es Kurse aus mindestens "
 "zwei Wochen gibt."
 
-#: crates/kontofux-gnome/src/holdings_view.rs:921
-#: crates/kontofux-gnome/src/holdings_view.rs:925
+#: crates/kontofux-gnome/src/holdings_view.rs:1157
+msgid "_Review Entry"
+msgstr "Buchung _prüfen"
+
+#: crates/kontofux-gnome/src/holdings_view.rs:1179
+#: crates/kontofux-gnome/src/holdings_view.rs:1198
 msgid "Purchases and Sales"
 msgstr "Käufe und Verkäufe"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:927
-msgid "No purchases or sales yet."
-msgstr "Noch keine Käufe oder Verkäufe."
+#: crates/kontofux-gnome/src/holdings_view.rs:1188
+#: crates/kontofux-gnome/src/holdings_view.rs:1192
+msgid "Add Entry"
+msgstr "Buchung hinzufügen"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:942
+#: crates/kontofux-gnome/src/holdings_view.rs:1201
+msgid ""
+"No purchases or sales yet. Add them to have Kontofux compute the cost and "
+"gains of this position itself."
+msgstr ""
+"Noch keine Käufe oder Verkäufe. Fügen Sie sie hinzu, damit Kontofux Einstand "
+"und Gewinne dieser Position selbst berechnet."
+
+#: crates/kontofux-gnome/src/holdings_view.rs:1218
 #: crates/kontofux-gnome/src/overview.rs:220
 msgid "Value Development"
 msgstr "Wertentwicklung"
@@ -3865,10 +4520,6 @@ msgstr "November"
 #: crates/kontofux-gnome/src/i18n.rs:164
 msgid "December"
 msgstr "Dezember"
-
-#: crates/kontofux-gnome/src/i18n.rs:165
-msgid "Unknown"
-msgstr "Unbekannt"
 
 #: crates/kontofux-gnome/src/i18n.rs:179
 msgctxt "month abbreviation"
@@ -4973,10 +5624,6 @@ msgstr "Betrag in Euro"
 #: crates/kontofux-gnome/src/payment_form.rs:371
 msgid "End-to-End Reference (Optional)"
 msgstr "Ende-zu-Ende-Referenz (optional)"
-
-#: crates/kontofux-gnome/src/payment_form.rs:488
-msgid "Payment"
-msgstr "Zahlung"
 
 #: crates/kontofux-gnome/src/payment_form.rs:598
 #: crates/kontofux-gnome/src/payment_form.rs:599
@@ -6282,6 +6929,7 @@ msgstr "Zu viele Zahlungen wurden als regelmäßig markiert."
 #: crates/kontofux-gnome/src/reports.rs:766
 #: crates/kontofux-gnome/src/reports.rs:768
 #: crates/kontofux-gnome/src/rule_dialog.rs:203
+#: crates/kontofux-gnome/src/window.rs:1562
 msgid "This account no longer exists."
 msgstr "Dieses Konto gibt es nicht mehr."
 
@@ -6838,10 +7486,6 @@ msgstr "Nur Abrufen"
 #: crates/kontofux-gnome/src/settings_dialog.rs:336
 msgid "Payments"
 msgstr "Zahlungen"
-
-#: crates/kontofux-gnome/src/settings_dialog.rs:338
-msgid "None"
-msgstr "Keine"
 
 #: crates/kontofux-gnome/src/settings_dialog.rs:339
 msgid "TAN Procedures"
@@ -7773,37 +8417,37 @@ msgstr "_Anderes wählen"
 msgid "_Use Anyway"
 msgstr "Trotzdem _verwenden"
 
-#: crates/kontofux-gnome/src/window.rs:1035
+#: crates/kontofux-gnome/src/window.rs:1075
 msgid "Transaction deleted"
 msgstr "Transaktion gelöscht"
 
-#: crates/kontofux-gnome/src/window.rs:1057
+#: crates/kontofux-gnome/src/window.rs:1097
 msgid "The selected transactions are already marked as reviewed"
 msgstr "Die ausgewählten Transaktionen sind bereits als geprüft markiert"
 
-#: crates/kontofux-gnome/src/window.rs:1059
+#: crates/kontofux-gnome/src/window.rs:1099
 msgid "The selected transactions are already marked as unreviewed"
 msgstr "Die ausgewählten Transaktionen sind bereits als ungeprüft markiert"
 
-#: crates/kontofux-gnome/src/window.rs:1069
+#: crates/kontofux-gnome/src/window.rs:1109
 msgid "{n} transaction marked as reviewed"
 msgid_plural "{n} transactions marked as reviewed"
 msgstr[0] "{n} Transaktion als geprüft markiert"
 msgstr[1] "{n} Transaktionen als geprüft markiert"
 
-#: crates/kontofux-gnome/src/window.rs:1071
+#: crates/kontofux-gnome/src/window.rs:1111
 msgid "{n} transaction marked as unreviewed"
 msgid_plural "{n} transactions marked as unreviewed"
 msgstr[0] "{n} Transaktion als ungeprüft markiert"
 msgstr[1] "{n} Transaktionen als ungeprüft markiert"
 
-#: crates/kontofux-gnome/src/window.rs:1091
+#: crates/kontofux-gnome/src/window.rs:1131
 msgid "Delete {n} Transaction?"
 msgid_plural "Delete {n} Transactions?"
 msgstr[0] "{n} Transaktion löschen?"
 msgstr[1] "{n} Transaktionen löschen?"
 
-#: crates/kontofux-gnome/src/window.rs:1095
+#: crates/kontofux-gnome/src/window.rs:1135
 msgid ""
 "Bookings from your bank don’t come back with the next synchronization. You "
 "can undo this right afterwards."
@@ -7811,29 +8455,29 @@ msgstr ""
 "Buchungen Ihrer Bank kommen mit der nächsten Synchronisierung nicht zurück. "
 "Sie können das direkt danach rückgängig machen."
 
-#: crates/kontofux-gnome/src/window.rs:1110
+#: crates/kontofux-gnome/src/window.rs:1150
 msgid "{n} transaction deleted"
 msgid_plural "{n} transactions deleted"
 msgstr[0] "{n} Transaktion gelöscht"
 msgstr[1] "{n} Transaktionen gelöscht"
 
-#: crates/kontofux-gnome/src/window.rs:1152
+#: crates/kontofux-gnome/src/window.rs:1192
 msgid "_Undo"
 msgstr "_Rückgängig"
 
-#: crates/kontofux-gnome/src/window.rs:1161
+#: crates/kontofux-gnome/src/window.rs:1201
 msgid "Can't undo: other changes were made since"
 msgstr "Rückgängig nicht möglich: Seitdem wurde anderes geändert"
 
-#: crates/kontofux-gnome/src/window.rs:1191
+#: crates/kontofux-gnome/src/window.rs:1231
 msgid "A group with this name already exists."
 msgstr "Es gibt bereits eine Gruppe mit diesem Namen."
 
-#: crates/kontofux-gnome/src/window.rs:1210
+#: crates/kontofux-gnome/src/window.rs:1250
 msgid "Delete Account?"
 msgstr "Konto löschen?"
 
-#: crates/kontofux-gnome/src/window.rs:1244
+#: crates/kontofux-gnome/src/window.rs:1284
 msgid ""
 "Kontofux keeps {n} transaction you deleted from “{name}” from being imported "
 "again from your bank or a statement file. If you allow it again, the next "
@@ -7865,15 +8509,15 @@ msgstr[1] ""
 "Kontofux merkt sich bis zu {max} gelöschte Transaktionen pro Konto; darüber "
 "hinaus werden die ältesten vergessen."
 
-#: crates/kontofux-gnome/src/window.rs:1251
+#: crates/kontofux-gnome/src/window.rs:1291
 msgid "Allow Deleted Transactions Again?"
 msgstr "Gelöschte Transaktionen wieder zulassen?"
 
-#: crates/kontofux-gnome/src/window.rs:1253
+#: crates/kontofux-gnome/src/window.rs:1293
 msgid "_Allow Again"
 msgstr "Wieder _zulassen"
 
-#: crates/kontofux-gnome/src/window.rs:1322
+#: crates/kontofux-gnome/src/window.rs:1362
 msgid ""
 "Kontofux is still sending an order to your bank, which may already have "
 "received it. If you close Kontofux now, it can't tell whether the order will "
@@ -7884,7 +8528,7 @@ msgstr ""
 "feststellen, ob der Auftrag ausgeführt wird: Prüfen Sie Ihr Konto, bevor Sie "
 "ihn erneut senden."
 
-#: crates/kontofux-gnome/src/window.rs:1326
+#: crates/kontofux-gnome/src/window.rs:1366
 msgid ""
 "Kontofux is still communicating with your bank. If you close it now, the "
 "operation is cancelled and may remain incomplete."
@@ -7892,56 +8536,70 @@ msgstr ""
 "Kontofux kommuniziert noch mit Ihrer Bank. Wenn Sie es jetzt schließen, wird "
 "der Vorgang abgebrochen und bleibt möglicherweise unvollständig."
 
-#: crates/kontofux-gnome/src/window.rs:1329
+#: crates/kontofux-gnome/src/window.rs:1369
 msgid "Cancel the Bank Operation?"
 msgstr "Bankvorgang abbrechen?"
 
-#: crates/kontofux-gnome/src/window.rs:1330
+#: crates/kontofux-gnome/src/window.rs:1370
 msgid "_Keep Running"
 msgstr "_Weiterlaufen lassen"
 
-#: crates/kontofux-gnome/src/window.rs:1331
+#: crates/kontofux-gnome/src/window.rs:1371
 msgid "_Cancel Operation and Close"
 msgstr "Vorgang _abbrechen und schließen"
 
-#: crates/kontofux-gnome/src/window.rs:1377
+#: crates/kontofux-gnome/src/window.rs:1417
 msgid "{cause}. If you close Kontofux now, your latest changes will be lost."
 msgstr ""
 "{cause}. Wenn Sie Kontofux jetzt schließen, gehen Ihre letzten Änderungen "
 "verloren."
 
-#: crates/kontofux-gnome/src/window.rs:1378
+#: crates/kontofux-gnome/src/window.rs:1418
 msgid "Unsaved Changes"
 msgstr "Nicht gespeicherte Änderungen"
 
-#: crates/kontofux-gnome/src/window.rs:1380
+#: crates/kontofux-gnome/src/window.rs:1420
 msgid "Close _Without Saving"
 msgstr "_Ohne Speichern schließen"
 
-#: crates/kontofux-gnome/src/window.rs:1422
+#: crates/kontofux-gnome/src/window.rs:1462
 msgid "{n} stored document, such as a bank statement"
 msgid_plural "{n} stored documents, such as bank statements"
 msgstr[0] "{n} gespeichertes Dokument, etwa ein Kontoauszug"
 msgstr[1] "{n} gespeicherte Dokumente, etwa Kontoauszüge"
 
-#: crates/kontofux-gnome/src/window.rs:1430
+#: crates/kontofux-gnome/src/window.rs:1470
 msgid "its link to the bank account"
 msgstr "seine Verknüpfung mit dem Bankkonto"
 
-#: crates/kontofux-gnome/src/window.rs:1434
+#: crates/kontofux-gnome/src/window.rs:1474
 msgid "{n} payment order"
 msgid_plural "{n} payment orders"
 msgstr[0] "{n} Zahlungsauftrag"
 msgstr[1] "{n} Zahlungsaufträge"
 
-#: crates/kontofux-gnome/src/window.rs:1439
+#: crates/kontofux-gnome/src/window.rs:1481
+msgid "{n} purchase, sale, transfer or split of securities"
+msgid_plural "{n} purchases, sales, transfers and splits of securities"
+msgstr[0] ""
+"{n} Kauf, Verkauf, Ein- oder Auslieferung oder Split von Wertpapieren"
+msgstr[1] ""
+"{n} Käufe, Verkäufe, Ein- und Auslieferungen und Splits von Wertpapieren"
+
+#: crates/kontofux-gnome/src/window.rs:1491
+msgid "{n} record of its holdings and prices"
+msgid_plural "{n} records of its holdings and prices"
+msgstr[0] "{n} Erfassung seiner Bestände und Kurse"
+msgstr[1] "{n} Erfassungen seiner Bestände und Kurse"
+
+#: crates/kontofux-gnome/src/window.rs:1499
 msgid "“{name}” will be deleted. You can undo this right afterwards."
 msgstr ""
 "„{name}“ wird gelöscht. Sie können dies direkt danach rückgängig machen."
 
 #. Translators: {list} is a bulleted list, one item per line, e.g.
 #. "• 4213 transactions".
-#: crates/kontofux-gnome/src/window.rs:1444
+#: crates/kontofux-gnome/src/window.rs:1504
 msgid ""
 "“{name}” will be deleted together with:{list}\n"
 "\n"
@@ -7951,7 +8609,23 @@ msgstr ""
 "\n"
 "Sie können dies direkt danach rückgängig machen."
 
-#: crates/kontofux-gnome/src/window.rs:1507
+#: crates/kontofux-gnome/src/window.rs:1564
+msgid ""
+"The type wasn’t changed: only an account without transactions can become a "
+"securities account."
+msgstr ""
+"Der Typ wurde nicht geändert: Nur ein Konto ohne Transaktionen kann ein "
+"Depot werden."
+
+#: crates/kontofux-gnome/src/window.rs:1567
+msgid ""
+"The type wasn’t changed: a securities account with holdings or entries keeps "
+"its type."
+msgstr ""
+"Der Typ wurde nicht geändert: Ein Depot mit Beständen oder Buchungen behält "
+"seinen Typ."
+
+#: crates/kontofux-gnome/src/window.rs:1611
 msgid "Amounts in different currencies can’t be combined."
 msgstr ""
 "Beträge in verschiedenen Währungen können nicht miteinander verrechnet "
@@ -8060,6 +8734,9 @@ msgstr "HBCI"
 #: data/io.github.kontofux.Kontofux.metainfo.xml.in:61
 msgid "SEPA"
 msgstr "SEPA"
+
+#~ msgid "No purchases or sales yet."
+#~ msgstr "Noch keine Käufe oder Verkäufe."
 
 #~ msgid "Enter Password"
 #~ msgstr "Passwort eingeben"

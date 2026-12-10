@@ -41,10 +41,11 @@ use gtk::{gio, glib};
 use kontofux_banking_app::sync::SyncScope;
 use kontofux_core::{GroupNameError, MoneyError};
 
-use crate::account_dialog::{AccountDraft, KontofuxAccountDialog};
+use crate::account_dialog::{AccountDraft, AccountFacts, KontofuxAccountDialog, ReferenceCandidate};
 use crate::accounts;
 use crate::application::{KontofuxApplication, LockTrigger, UndoOutcome, UndoToken};
 use crate::change::{Change, Views};
+use crate::depot_edit;
 use crate::depot_overview::DepotOverview;
 use crate::depot_rows::{self, ScopeContent};
 use crate::edit_group_dialog::KontofuxEditGroupDialog;
@@ -783,23 +784,40 @@ impl KontofuxWindow {
     }
 
     /// The Holdings tab, which looks up a position's detail when it is
-    /// opened.
+    /// opened and hands what the user changes to `crate::depot_dialogs`.
     fn build_holdings_view(&self) -> Rc<HoldingsView> {
         let weak = self.downgrade();
-        HoldingsView::new(Box::new(move |account_id, security_id| {
+        let detail_source = Box::new(move |account_id, security_id| {
             let win = weak.upgrade()?;
             let app = win.app();
             let session = app.session();
             let database = &session.as_ref()?.database;
             let today = crate::dates::today();
             let detail = depot_rows::position_detail(database, account_id, security_id, today.year(), app.settings())?;
+            let security = database.security(security_id)?;
+            let matched = database
+                .depot_position(account_id, security_id)
+                .and_then(Result::ok)
+                .and_then(|figures| figures.quantity_match);
+            let can_estimate = database.bank_average_estimate(account_id, security_id).is_some();
             Some(DetailData {
-                name: database.security(security_id)?.name.clone(),
+                name: security.name.clone(),
                 detail,
                 entries: depot_rows::movement_rows(database, account_id, Some(security_id)),
                 history: database.depot_position_history(account_id, security_id, kontofux_core::BalancePeriod::Week),
+                kinds: depot_edit::kind_choices(&security.name),
+                kind_selected: depot_edit::kind_selection(security),
+                actions: depot_edit::mismatch_actions(matched, can_estimate),
+                duplicate: depot_edit::duplicate_hint(database, account_id, security_id),
             })
-        }))
+        });
+        let weak = self.downgrade();
+        let actions = Box::new(move |action| {
+            if let Some(win) = weak.upgrade() {
+                crate::depot_dialogs::handle(&win, action);
+            }
+        });
+        HoldingsView::new(detail_source, actions)
     }
 
     /// Brings the Holdings tab up to date with the session, if it is stale
@@ -879,15 +897,18 @@ impl KontofuxWindow {
             return;
         };
         let existing_groups: Vec<String> = session.database.account_groups.iter().map(|g| g.name.clone()).collect();
+        let references = reference_candidates(&session.database);
         drop(session_ref);
 
-        let dialog = KontofuxAccountDialog::new_for_create(&existing_groups, app.settings().number_format());
+        let dialog =
+            KontofuxAccountDialog::new_for_create(&existing_groups, &references, app.settings().number_format());
         let weak_win = self.downgrade();
         dialog.connect_submit(move |draft| {
             if let Some(win) = weak_win.upgrade() {
                 win.app().mutate(Change::Ledger, |db| {
                     let id = db.add_account(&draft.group, draft.name.clone(), draft.account_type, draft.balance);
-                    apply_account_draft_extras(db, id, &draft);
+                    apply_account_draft_extras(db, id, &draft, false);
+                    apply_reference_account(db, id, &draft);
                 });
             }
         });
@@ -913,26 +934,45 @@ impl KontofuxWindow {
         };
         let existing_groups: Vec<String> = database.account_groups.iter().map(|g| g.name.clone()).collect();
 
+        let facts = AccountFacts {
+            has_transactions: database.transactions.iter().any(|tx| tx.account_id == id),
+            has_depot_data: database.has_depot_data(id),
+            has_valuation: database.depot_valuation(id).is_some(),
+            reference: database.reference_account(id).map(|reference| reference.id),
+        };
         let dialog = KontofuxAccountDialog::new_for_edit(
             account,
             &current_group.name,
             &existing_groups,
+            facts,
+            &reference_candidates(database),
             app.settings().number_format(),
         );
         drop(session_ref);
 
         let weak_win = self.downgrade();
         dialog.connect_submit(move |draft| {
-            if let Some(win) = weak_win.upgrade() {
-                win.app().mutate(Change::Ledger, |db| {
-                    db.move_account_to_group(id, &draft.group);
-                    if let Some(account) = db.account_mut(id) {
-                        account.name = draft.name.clone();
-                        account.account_type = draft.account_type;
+            let Some(win) = weak_win.upgrade() else { return };
+            let refused = win.app().mutate(Change::Ledger, |db| {
+                db.move_account_to_group(id, &draft.group);
+                let refused = db.set_account_type(id, draft.account_type).err();
+                // A valued securities account's balance is its holdings'
+                // value; its currency is that of its entries.
+                let keeps_value = db.depot_valuation(id).is_some()
+                    || (db.has_depot_data(id)
+                        && db.account(id).is_some_and(|account| account.currency() != draft.balance.currency()));
+                if let Some(account) = db.account_mut(id) {
+                    account.name = draft.name.clone();
+                    if !keeps_value {
                         account.balance = draft.balance;
                     }
-                    apply_account_draft_extras(db, id, &draft);
-                });
+                }
+                apply_account_draft_extras(db, id, &draft, keeps_value);
+                apply_reference_account(db, id, &draft);
+                refused
+            });
+            if let Some(Some(error)) = refused {
+                win.show_toast(&account_type_error_text(error));
             }
         });
         dialog.present(Some(self));
@@ -1435,6 +1475,26 @@ fn account_deletion_text(name: &str, deletion: &kontofux_core::AccountDeletion) 
                 .replace("{n}", &deletion.payment_orders.to_string()),
         );
     }
+    if deletion.security_entries > 0 {
+        parts.push(
+            ngettext(
+                "{n} purchase, sale, transfer or split of securities",
+                "{n} purchases, sales, transfers and splits of securities",
+                count(deletion.security_entries),
+            )
+            .replace("{n}", &deletion.security_entries.to_string()),
+        );
+    }
+    if deletion.depot_snapshots > 0 {
+        parts.push(
+            ngettext(
+                "{n} record of its holdings and prices",
+                "{n} records of its holdings and prices",
+                count(deletion.depot_snapshots),
+            )
+            .replace("{n}", &deletion.depot_snapshots.to_string()),
+        );
+    }
     if parts.is_empty() {
         return gettext("“{name}” will be deleted. You can undo this right afterwards.").replace("{name}", name);
     }
@@ -1451,18 +1511,62 @@ fn account_deletion_text(name: &str, deletion: &kontofux_core::AccountDeletion) 
 /// with `id`. Shared by both the create and edit flows: a freshly created
 /// account starts with these all `None`/default, so overwriting them
 /// unconditionally is correct in both cases.
-fn apply_account_draft_extras(db: &mut kontofux_core::Database, id: u64, draft: &AccountDraft) {
+fn apply_account_draft_extras(db: &mut kontofux_core::Database, id: u64, draft: &AccountDraft, keeps_value: bool) {
     let Some(account) = db.account_mut(id) else {
         return;
     };
-    account.available_balance = draft.available_balance;
+    if !keeps_value {
+        account.available_balance =
+            draft.available_balance.filter(|_| account.account_type != kontofux_core::AccountType::Depot);
+        account.balance_date = draft.balance_date;
+    }
     account.owner = draft.owner.clone();
     account.iban = draft.iban.clone();
     account.bic = draft.bic.clone();
     account.account_number = draft.account_number.clone();
     account.bank_code = draft.bank_code.clone();
     account.comment = draft.comment.clone();
-    account.balance_date = draft.balance_date;
+}
+
+/// Sets the reference account the dialog chose, for a type that has one.
+fn apply_reference_account(db: &mut kontofux_core::Database, id: u64, draft: &AccountDraft) {
+    if !crate::account_dialog::has_reference(draft.account_type) {
+        return;
+    }
+    if let Err(error) = db.set_reference_account(id, draft.reference_account) {
+        // The choices were valid when the dialog opened; one may have
+        // changed since.
+        log::warn!("The reference account was not set: {error}");
+    }
+}
+
+/// The accounts the account dialog offers as reference accounts.
+fn reference_candidates(database: &kontofux_core::Database) -> Vec<ReferenceCandidate> {
+    database
+        .account_groups
+        .iter()
+        .flat_map(|group| {
+            group.accounts.iter().map(|account| ReferenceCandidate {
+                id: account.id,
+                label: format!("{} ({})", account.name, group.name),
+                account_type: account.account_type,
+            })
+        })
+        .collect()
+}
+
+/// Why an account's type wasn't changed.
+fn account_type_error_text(error: kontofux_core::depot::AccountTypeError) -> String {
+    use kontofux_core::depot::AccountTypeError;
+    match error {
+        AccountTypeError::UnknownAccount => gettext("This account no longer exists."),
+        AccountTypeError::HasTransactions => {
+            gettext("The type wasn’t changed: only an account without transactions can become a securities account.")
+        }
+        AccountTypeError::HoldsSecurities => {
+            gettext("The type wasn’t changed: a securities account with holdings or entries keeps its type.")
+        }
+    }
 }
 
 /// Every account across every group — the account picker every
@@ -1570,14 +1674,26 @@ mod tests {
 
     #[test]
     fn deleting_an_account_names_what_goes_with_it() {
-        let everything = AccountDeletion { transactions: 4213, documents: 36, linked: true, payment_orders: 1 };
+        let everything = AccountDeletion {
+            transactions: 4213,
+            documents: 36,
+            linked: true,
+            payment_orders: 1,
+            security_entries: 1,
+            depot_snapshots: 52,
+        };
 
         let text = account_deletion_text("Giro", &everything);
 
         assert!(text.starts_with("“Giro” will be deleted together with:"), "{text}");
-        for part in
-            ["• 4213 transactions", "• 36 stored documents", "• its link to the bank account", "• 1 payment order"]
-        {
+        for part in [
+            "• 4213 transactions",
+            "• 36 stored documents",
+            "• its link to the bank account",
+            "• 1 payment order",
+            "• 1 purchase, sale, transfer or split of securities",
+            "• 52 records of its holdings and prices",
+        ] {
             assert!(text.contains(part), "{part} in {text}");
         }
         assert_eq!(

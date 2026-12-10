@@ -123,8 +123,11 @@ pub enum DepotError {
     NoteInvalid,
     TooManyEntries,
     /// The change would make the holdings uncomputable: a quantity out of
-    /// range, or a split whose result isn't exact.
+    /// range.
     HoldingsUncomputable,
+    /// A split whose result isn't exact within 18 decimal places (for the
+    /// holdings or one of their purchases).
+    InexactSplit,
     /// A bank entry's kind, dates, security, quantity and reported
     /// settlement can't change.
     BankEntryLocked,
@@ -165,7 +168,8 @@ impl fmt::Display for DepotError {
             DepotError::NoteTooLong => "the note is too long",
             DepotError::NoteInvalid => "the note holds control characters",
             DepotError::TooManyEntries => "too many entries",
-            DepotError::HoldingsUncomputable => "the holdings would be out of range or not exact",
+            DepotError::HoldingsUncomputable => "the holdings would be out of range",
+            DepotError::InexactSplit => "the split's result isn't exact",
             DepotError::BankEntryLocked => "this part of a bank entry can't change",
             DepotError::BankEntryNotRemovable => "a bank entry can't be removed",
             DepotError::EntryReversed => "the entry was reversed",
@@ -178,6 +182,51 @@ impl fmt::Display for DepotError {
 }
 
 impl std::error::Error for DepotError {}
+
+/// Why an account's type can't change to or from a securities account;
+/// nothing was changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountTypeError {
+    UnknownAccount,
+    /// Only an account without transactions can become a securities
+    /// account: their amounts would no longer count.
+    HasTransactions,
+    /// A securities account with entries, snapshots or dividends can't
+    /// become another type: they would no longer count.
+    HoldsSecurities,
+}
+
+impl fmt::Display for AccountTypeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            AccountTypeError::UnknownAccount => "no such account",
+            AccountTypeError::HasTransactions => "an account with transactions can't become a securities account",
+            AccountTypeError::HoldsSecurities => "a securities account with holdings can't become another type",
+        })
+    }
+}
+
+impl std::error::Error for AccountTypeError {}
+
+/// Whether an account of type `current` may become one of type `target`:
+/// a securities account only without transactions, and another type only
+/// without depot data (see [`Database::has_depot_data`]).
+pub fn account_type_change(
+    current: AccountType,
+    target: AccountType,
+    has_transactions: bool,
+    has_depot_data: bool,
+) -> Result<(), AccountTypeError> {
+    if current == target {
+        Ok(())
+    } else if target == AccountType::Depot && has_transactions {
+        Err(AccountTypeError::HasTransactions)
+    } else if current == AccountType::Depot && has_depot_data {
+        Err(AccountTypeError::HoldsSecurities)
+    } else {
+        Ok(())
+    }
+}
 
 /// A security as the user or a bank describes it, for
 /// [`Database::add_security`] and [`Database::update_security`].
@@ -342,6 +391,36 @@ impl Database {
             return Err(DepotError::SecurityTaken);
         }
         Ok(name.to_string())
+    }
+
+    /// Whether the account `account_id` holds depot data: entries,
+    /// snapshots or attributed dividends.
+    pub fn has_depot_data(&self, account_id: u64) -> bool {
+        self.security_entries(account_id).next().is_some()
+            || self.depot_snapshots.iter().any(|snapshot| snapshot.account_id == account_id)
+            || self.depot_settings(account_id).is_some_and(|settings| !settings.dividends.is_empty())
+    }
+
+    /// Changes the type of the account `account_id` to `target`, if
+    /// [`account_type_change`] allows it. A new securities account loses
+    /// its available balance; an account that is no longer one, its depot
+    /// settings.
+    pub fn set_account_type(&mut self, account_id: u64, target: AccountType) -> Result<(), AccountTypeError> {
+        let current = self.account(account_id).ok_or(AccountTypeError::UnknownAccount)?.account_type;
+        let has_transactions = self.transactions.iter().any(|tx| tx.account_id == account_id);
+        account_type_change(current, target, has_transactions, self.has_depot_data(account_id))?;
+        if current == target {
+            return Ok(());
+        }
+        if target == AccountType::Depot {
+            self.convert_to_depot(account_id);
+            return Ok(());
+        }
+        if let Some(account) = self.account_mut(account_id) {
+            account.account_type = target;
+        }
+        self.depot_settings.retain(|settings| settings.account_id != account_id);
+        Ok(())
     }
 
     /// The settings of the depot `account_id`, if any differ from the
@@ -634,10 +713,27 @@ impl Database {
         changed: Option<&SecurityEntry>,
         replaced: Option<u64>,
     ) -> Result<(), DepotError> {
-        let entries = self.security_entries(account_id).filter(|entry| Some(entry.id) != replaced).chain(changed);
-        ledger::holdings(&ledger::counted_in_order(entries), None)
-            .map(|_| ())
-            .map_err(|_| DepotError::HoldingsUncomputable)
+        let entries: Vec<&SecurityEntry> =
+            self.security_entries(account_id).filter(|entry| Some(entry.id) != replaced).chain(changed).collect();
+        ledger::holdings(&ledger::counted_in_order(entries.iter().copied()), None).map_err(|error| match error {
+            DecimalError::Inexact => DepotError::InexactSplit,
+            DecimalError::OutOfRange | DecimalError::Invalid => DepotError::HoldingsUncomputable,
+        })?;
+        // A split must also divide each purchase exactly, which the sum
+        // alone doesn't show (0.1 and 0.2 split 1:3).
+        let currency = self.depot_account(account_id)?.currency();
+        let touched: BTreeSet<u64> = changed
+            .map(|entry| entry.security_id)
+            .into_iter()
+            .chain(replaced.and_then(|id| self.security_entry(id)).map(|entry| entry.security_id))
+            .collect();
+        for security_id in touched {
+            calc::fifo(entries.iter().copied(), security_id, currency).map_err(|error| match error {
+                CalcError::InexactSplit => DepotError::InexactSplit,
+                CalcError::Overflow | CalcError::InvalidQuantity => DepotError::HoldingsUncomputable,
+            })?;
+        }
+        Ok(())
     }
 
     /// The snapshots of the depot `account_id`, oldest first.

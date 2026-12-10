@@ -466,6 +466,33 @@ pub fn position_value(
         .or_else(|| quantity.value_at(price?, currency).ok().flatten())
 }
 
+/// The cash a purchase (`sale` false) or a sale of `quantity` at `price`
+/// moves, as its settlement amount: quantity × price rounded half away
+/// from zero to the minor unit of `currency`, plus the `fees` for a
+/// purchase, minus the `fees` and the `taxes` withheld for a sale (taxes
+/// below zero, a refund, add to it). Taxes count for sales only. `None`
+/// where the price or an amount isn't in `currency` (nothing is ever
+/// converted) or the price doesn't fit the quantity.
+pub fn trade_settlement(
+    sale: bool,
+    quantity: &Quantity,
+    price: &SecurityPrice,
+    fees: Option<Money>,
+    taxes: Option<Money>,
+    currency: Currency,
+) -> Result<Option<Money>, CalcError> {
+    let Some(gross) = quantity.value_at(price, currency)? else {
+        return Ok(None);
+    };
+    let fees = fees.unwrap_or(Money::zero(currency));
+    let taxes = if sale { taxes.unwrap_or(Money::zero(currency)) } else { Money::zero(currency) };
+    if fees.currency() != currency || taxes.currency() != currency {
+        return Ok(None);
+    }
+    let settlement = if sale { gross.checked_sub(fees)?.checked_sub(taxes)? } else { gross.checked_add(fees)? };
+    Ok(Some(settlement))
+}
+
 /// Where a position's cost basis comes from (D.2 of the design).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CostSource {

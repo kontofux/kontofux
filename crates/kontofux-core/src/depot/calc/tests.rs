@@ -498,3 +498,43 @@ fn quantities_are_compared_with_tolerance_for_the_statement_s_kind() {
         assert_eq!(quantity_match(ledger, bank.map(dec)), expected, "{ledger:?} {bank:?}");
     }
 }
+
+#[test]
+fn a_trade_s_settlement_is_quantity_times_price_with_fees_and_taxes() {
+    let price = |text: &str| SecurityPrice { value: dec(text), unit: PriceUnit::PerUnit(Currency::EUR) };
+    let percent = SecurityPrice { value: dec("109.91"), unit: PriceUnit::PercentOfFace };
+    let nominal = Quantity { kind: QuantityKind::FaceAmount(Currency::EUR), value: dec("2000") };
+    let cases = [
+        // D.3, example 1: a purchase includes its fees, a sale is paid out
+        // after fees and taxes.
+        (false, units("10"), price("100"), Some(eur(500)), None, Some(eur(100_500))),
+        (true, units("12"), price("130"), Some(eur(750)), Some(eur(5_000)), Some(eur(150_250))),
+        // Taxes count for sales only; a refund adds to the payout.
+        (false, units("1"), price("10"), None, Some(eur(100)), Some(eur(1_000))),
+        (true, units("1"), price("10"), None, Some(eur(-100)), Some(eur(1_100))),
+        // Rounded half away from zero to the cent: 121.25 × 0.412345 = 49.9968...
+        (false, units("0.412345"), price("121.25"), None, None, Some(eur(5_000))),
+        (false, units("0.5"), price("0.01"), None, None, Some(eur(1))),
+        (false, nominal, percent, None, None, Some(eur(219_820))),
+        // Nothing is converted.
+        (
+            false,
+            units("1"),
+            SecurityPrice { value: dec("10"), unit: PriceUnit::PerUnit(Currency::new("USD").unwrap()) },
+            None,
+            None,
+            None,
+        ),
+        (false, units("1"), price("10"), Some(usd(100)), None, None),
+        (false, units("1"), percent, None, None, None),
+    ];
+    for (sale, quantity, price, fees, taxes, expected) in cases {
+        assert_eq!(
+            trade_settlement(sale, &quantity, &price, fees, taxes, Currency::EUR),
+            Ok(expected),
+            "{sale} {quantity:?} {price:?}"
+        );
+    }
+    let huge = Quantity { kind: QuantityKind::Units, value: Decimal::new(i64::MAX, 0).unwrap() };
+    assert_eq!(trade_settlement(false, &huge, &price("1000"), None, None, Currency::EUR), Err(CalcError::Overflow));
+}

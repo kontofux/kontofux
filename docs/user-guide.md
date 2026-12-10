@@ -255,6 +255,61 @@ tax statement. Losses are shown in red, and every gain has its sign.
 A group with only securities accounts has no Reports, and its Transactions
 page says where purchases and sales are.
 
+### Purchases, sales and prices
+
+Kontofux computes a position's cost and gains itself from its purchases
+and sales, also when your bank reports only an average purchase price or
+none: keep the list of a position's purchases, sales, transfers and splits
+complete, and its cost comes "from your entries".
+
+- **Add Purchase…** in the **+** menu of **Holdings**, or the **+** next to
+  **Purchases and Sales** in a position's detail (purchase, sale, transfer
+  in, transfer out or split), adds an entry; choosing an entry in either
+  list opens it. Quantities and prices are read exactly as typed, in your
+  number format, with as many decimal places as they have (never rounded);
+  a number that could also be read with a thousands separator, such as
+  "1.000" with a decimal point, is refused rather than guessed.
+- For a purchase or sale, the **Amount Paid** or **Amount Received** (what
+  moved on the account that paid) is computed from quantity × price plus
+  the fees (minus the fees and the taxes withheld for a sale), rounded to
+  the cent; enter another amount where your statement says so.
+- A split is entered as the units before and after it (1 and 4 for a 1:4
+  split); a split that doesn't divide every purchase exactly is refused.
+- An entry from your bank keeps its security, type, dates, quantity and the
+  amount the bank reported; you can add its price, fees, taxes and a note.
+  It can't be deleted (the next synchronization would bring it back), but
+  **Don't Count This Entry** leaves it out until you count it again. Your
+  own entries can be deleted.
+- When your entries don't explain the quantity your bank reports, the
+  position's detail offers what may be missing: **Add Purchase**, **Add
+  Sale**, **Add Split** (with the ratio and day that would explain it) or
+  **Use Bank's Average Price**, which prepares a transfer in of the
+  missing units at the bank's average purchase price, marked as an
+  estimate. When an entry of yours may describe the same movement as one
+  from your bank, the detail says so; **Review Entry** opens yours.
+- **Security Type** in a position's detail sets its type; **Automatic**
+  goes back to the guess from its name.
+- **Add Security…** adds a security (name, optionally its ISIN, which is
+  checked, and WKN; bonds are held as a nominal amount) and then asks for
+  its first purchase.
+- **Update Prices…** (a securities account whose prices don't come from
+  your bank) records a price for each position on a day: its value is the
+  quantity held then times the price.
+- **Get Older Movements From Bank…** (a linked securities account) fetches
+  purchases, sales and transfers from a day you choose; most banks ask for
+  a TAN for that.
+
+### Account settings of a securities account
+
+In the account's settings (**Edit Account**), **Type** can become
+**Securities Account** only for an account without transactions, and a
+securities account keeps its type once it has holdings or entries. Its
+balance is the value of its holdings once they have prices and can't be
+typed then. **Reference Account** (also for savings accounts) is the
+account its money moves to and from: any other account that isn't a
+securities account, of any bank or none. Deleting a securities account
+names how many entries and recorded holdings go with it.
+
 ## Locking
 
 Main menu → **Lock** (Ctrl+L) closes the database and asks for the password

@@ -85,7 +85,7 @@ pub use model::{
     StandingOrderSuspension, StatementInfo, Timestamp, TrackedOrder, TrackedStatus, Transaction, TransactionProvenance,
     TransactionSource,
 };
-pub use number_format::NumberFormat;
+pub use number_format::{NumberFormat, ParseDecimalError};
 pub use payments::{
     generate_end_to_end_reference, PaymentDraft, PaymentOrderError, PaymentOutcome, PaymentProblem, PaymentRules,
     Reconciliation,

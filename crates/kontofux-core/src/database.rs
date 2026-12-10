@@ -45,6 +45,10 @@ pub struct AccountDeletion {
     /// Linked to an account at a bank.
     pub linked: bool,
     pub payment_orders: usize,
+    /// A securities account's purchases, sales, transfers and splits.
+    pub security_entries: usize,
+    /// A securities account's recorded holdings (statements and prices).
+    pub depot_snapshots: usize,
 }
 
 /// The plaintext contents of a Kontofux database: the current schema's root
@@ -457,6 +461,8 @@ impl Database {
                 .count(),
             linked: self.account_links.iter().any(|link| link.account_id == id),
             payment_orders: self.payment_orders.iter().filter(|order| order.account_id() == id).count(),
+            security_entries: self.security_entries(id).count(),
+            depot_snapshots: self.depot_snapshots.iter().filter(|snapshot| snapshot.account_id == id).count(),
         })
     }
 
@@ -1621,7 +1627,16 @@ mod tests {
 
         let deletion = database.account_deletion(giro).unwrap();
 
-        assert_eq!(deletion, AccountDeletion { transactions: 2, documents: 0, linked: false, payment_orders: 0 });
+        assert_eq!(
+            deletion,
+            AccountDeletion {
+                transactions: 2,
+                documents: 0,
+                linked: false,
+                payment_orders: 0,
+                ..AccountDeletion::default()
+            }
+        );
         assert_eq!(database.account_deletion(999), None);
     }
 

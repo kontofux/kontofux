@@ -40,6 +40,23 @@ A release's section is also its release notes on GitHub.
   depot is added to the group "Investments" and can be linked only to a
   securities account or an account without transactions; the
   synchronization summary says when one was left out for a TAN.
+- Editing securities accounts: add and edit purchases, sales, transfers
+  and splits (from the Holdings page or a position's detail), with
+  quantities and prices read exactly in the user's number format and the
+  amount paid or received computed from them unless entered; entries from
+  the bank keep what the bank reported and can be left uncounted, the
+  user's own can be deleted; a split that isn't exact is refused. A
+  position's detail offers what may explain a quantity that differs from
+  the bank's (a purchase, a sale, a split with its ratio and day, or an
+  estimate at the bank's average price), points out an entry that may
+  duplicate one from the bank, and sets the security's type. "Add
+  Security…", "Update Prices…" for securities accounts without prices
+  from the bank, and "Get Older Movements From Bank…" for linked ones.
+- Account settings: an account without transactions can become a
+  securities account by hand, and a securities account another type while
+  it holds nothing; a valued securities account's balance can't be typed;
+  a reference account can be chosen for securities and savings accounts;
+  deleting a securities account names its entries and recorded holdings.
 
 ### Changed
 

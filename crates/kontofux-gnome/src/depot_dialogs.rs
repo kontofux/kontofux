@@ -1,0 +1,892 @@
+/* depot_dialogs.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// The dialogs that change a securities account, opened from its Holdings
+// tab (see `crate::holdings_view::HoldingsAction`):
+//
+// - the entry dialog: add or edit a purchase, sale, transfer in or out, or
+//   split; of a bank entry only what the bank left open, plus "Don't Count
+//   This Entry"; a manual entry can be deleted;
+// - Add Security;
+// - Update Prices (a depot whose prices don't come from the bank);
+// - Get Older Movements From Bank.
+//
+// Each reads what it shows from the session when it opens and writes
+// through the validating `Database` mutators when saved; what it decides
+// (rows, locks, validation, messages) is in `crate::depot_edit`.
+
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gettextrs::gettext;
+use gtk::glib;
+use kontofux_banking_app::sync::SyncScope;
+use kontofux_core::depot::SecurityEntry;
+use kontofux_core::{Currency, Date, PriceUnit, QuantityKind, Settings};
+
+use crate::change::Change;
+use crate::depot_edit::{
+    self, EntryChoice, EntryContext, EntryExtra, EntryField, EntryForm, EntryPrefill, PriceRow, SecurityField,
+    SecurityForm, ENTRY_CHOICES,
+};
+use crate::holdings_view::HoldingsAction;
+use crate::plain_text::{self, PlainDescriptionExt};
+use crate::widgets::{self, mark_invalid};
+use crate::KontofuxWindow;
+
+/// How far back "Get Older Movements From Bank" suggests to go, in days.
+const HISTORY_PRESELECTION_DAYS: i64 = 365;
+
+/// Carries out what the user asked for on a depot's Holdings tab.
+pub(crate) fn handle(window: &KontofuxWindow, action: HoldingsAction) {
+    match action {
+        HoldingsAction::OpenEntry { account, entry } => EntryDialog::present(window, account, Start::Existing(entry)),
+        HoldingsAction::AddEntry { account, security, choice } => {
+            EntryDialog::present(window, account, Start::New { choice, security, prefill: EntryPrefill::default() })
+        }
+        HoldingsAction::Mismatch { account, security, action } => {
+            let start = {
+                let app = window.app();
+                let session = app.session();
+                let Some(session) = session.as_ref() else { return };
+                depot_edit::mismatch_entry(&session.database, account, security, action)
+            };
+            match start {
+                Some((choice, prefill)) => {
+                    EntryDialog::present(window, account, Start::New { choice, security: Some(security), prefill })
+                }
+                None => window.show_toast(&gettext("The quantities of this position have changed meanwhile.")),
+            }
+        }
+        HoldingsAction::AddSecurity { account } => present_security_dialog(window, account),
+        HoldingsAction::UpdatePrices { account } => present_prices_dialog(window, account),
+        HoldingsAction::OlderMovements { account } => {
+            let window = window.clone();
+            glib::spawn_future_local(async move { fetch_older_movements(&window, account).await });
+        }
+        HoldingsAction::SetKind { security, kind } => {
+            let result = window.app().try_mutate(Change::Ledger, |db| db.set_security_kind(security, kind));
+            if let Some(Err(error)) = result {
+                window.show_toast(&depot_edit::depot_error_text(error));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Building blocks
+// ---------------------------------------------------------------------------
+
+/// A dialog with Cancel and a suggested `confirm` button around `content`.
+fn form_dialog(title: &str, confirm: &str, content: &impl IsA<gtk::Widget>) -> (adw::Dialog, gtk::Button) {
+    let cancel = gtk::Button::with_mnemonic(&gettext("_Cancel"));
+    let save = gtk::Button::with_mnemonic(confirm);
+    save.add_css_class("suggested-action");
+    let header = adw::HeaderBar::builder().show_start_title_buttons(false).show_end_title_buttons(false).build();
+    header.pack_start(&cancel);
+    header.pack_end(&save);
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(content));
+    let dialog = adw::Dialog::builder().title(title).content_width(460).content_height(640).child(&toolbar).build();
+    dialog.set_default_widget(Some(&save));
+    let weak = dialog.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(dialog) = weak.upgrade() {
+            dialog.close();
+        }
+    });
+    (dialog, save)
+}
+
+/// A label for a form's error, hidden until there is one.
+fn error_label() -> gtk::Label {
+    let label = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.0)
+        .margin_start(12)
+        .margin_end(12)
+        .visible(false)
+        .accessible_role(gtk::AccessibleRole::Alert)
+        .build();
+    label.add_css_class("error");
+    label
+}
+
+fn show_error(label: &gtk::Label, message: &str) {
+    label.set_label(message);
+    label.set_visible(true);
+}
+
+/// A dim label after a row's text (a unit, a computed amount).
+fn suffix_label() -> gtk::Label {
+    let label = gtk::Label::builder().valign(gtk::Align::Center).build();
+    label.add_css_class("dim-label");
+    label.add_css_class("numeric");
+    label
+}
+
+/// Saves when Enter is pressed in `row`.
+fn submit_on_enter(row: &adw::EntryRow, button: &gtk::Button) {
+    let button = button.downgrade();
+    row.connect_entry_activated(move |_| {
+        if let Some(button) = button.upgrade() {
+            button.emit_clicked();
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// The entry dialog
+// ---------------------------------------------------------------------------
+
+/// What the entry dialog opens with.
+enum Start {
+    Existing(u64),
+    New { choice: EntryChoice, security: Option<u64>, prefill: EntryPrefill },
+}
+
+/// A security the entry dialog offers.
+struct SecurityChoice {
+    id: u64,
+    label: String,
+    quantity_kind: QuantityKind,
+}
+
+struct EntryDialog {
+    dialog: adw::Dialog,
+    window: glib::WeakRef<KontofuxWindow>,
+    account_id: u64,
+    currency: Currency,
+    settings: Settings,
+    today: Date,
+    original: Option<SecurityEntry>,
+    securities: Vec<SecurityChoice>,
+    security: adw::ComboRow,
+    kind: adw::ComboRow,
+    date: adw::EntryRow,
+    settlement_date: adw::EntryRow,
+    quantity: adw::EntryRow,
+    quantity_unit: gtk::Label,
+    price: adw::EntryRow,
+    price_unit: gtk::Label,
+    fees: adw::EntryRow,
+    taxes: adw::EntryRow,
+    settlement: adw::EntryRow,
+    computed: gtk::Label,
+    cost: adw::EntryRow,
+    split_old: adw::EntryRow,
+    split_new: adw::EntryRow,
+    note: adw::EntryRow,
+    error: gtk::Label,
+}
+
+impl EntryDialog {
+    fn present(window: &KontofuxWindow, account_id: u64, start: Start) {
+        let app = window.app();
+        let settings = app.settings();
+        let today = crate::dates::today();
+        let (currency, original, securities, payment) = {
+            let session = app.session();
+            let Some(session) = session.as_ref() else { return };
+            let database = &session.database;
+            let Some(account) = database.account(account_id) else { return };
+            let original = match &start {
+                Start::Existing(id) => match database.security_entry(*id) {
+                    Some(entry) => Some(entry.clone()),
+                    None => return,
+                },
+                Start::New { .. } => None,
+            };
+            let mut securities: Vec<SecurityChoice> = database
+                .securities()
+                .iter()
+                .map(|security| SecurityChoice {
+                    id: security.id,
+                    label: match (&security.isin, &security.wkn) {
+                        (Some(isin), _) => format!("{} ({})", security.name, isin.as_str()),
+                        (None, Some(wkn)) => format!("{} ({})", security.name, wkn.as_str()),
+                        (None, None) => security.name.clone(),
+                    },
+                    quantity_kind: security.quantity_kind,
+                })
+                .collect();
+            securities.sort_by_key(|choice| choice.label.to_lowercase());
+            let payment = original.as_ref().and_then(|entry| depot_edit::payment_text(database, entry, settings));
+            (account.currency(), original, securities, payment)
+        };
+        let (choice, form) = match (&start, &original) {
+            (Start::Existing(_), Some(entry)) => {
+                let kind = securities
+                    .iter()
+                    .find(|security| security.id == entry.security_id)
+                    .map_or(QuantityKind::Units, |security| security.quantity_kind);
+                let context =
+                    EntryContext::new(currency, kind, price_currency(Some(entry)), settings.number_format(), today);
+                (EntryChoice::of(&entry.kind), depot_edit::form_of(entry, &context, settings))
+            }
+            (Start::New { choice, security, prefill }, _) => {
+                (*choice, depot_edit::prefilled_form(*security, prefill, today, settings))
+            }
+            (Start::Existing(_), None) => return,
+        };
+
+        let security = plain_text::combo_row(&gettext("Security"));
+        let labels: Vec<&str> = securities.iter().map(|security| security.label.as_str()).collect();
+        security.set_model(Some(&gtk::StringList::new(&labels)));
+        security.set_enable_search(true);
+        security.set_expression(Some(widgets::string_expression()));
+        let kind = plain_text::combo_row(&gettext("Type"));
+        let kind_labels: Vec<String> = ENTRY_CHOICES.iter().map(|choice| choice.label()).collect();
+        let kind_labels: Vec<&str> = kind_labels.iter().map(String::as_str).collect();
+        kind.set_model(Some(&gtk::StringList::new(&kind_labels)));
+        kind.set_selected(choice.index());
+
+        let date = plain_text::entry_row(&gettext("Trade Date"));
+        let settlement_date = plain_text::entry_row(&gettext("Settlement Date (Optional)"));
+        let quantity = plain_text::entry_row(&gettext("Quantity"));
+        let quantity_unit = suffix_label();
+        quantity.add_suffix(&quantity_unit);
+        let price = plain_text::entry_row("");
+        let price_unit = suffix_label();
+        price.add_suffix(&price_unit);
+        let fees = plain_text::entry_row(&gettext("Fees"));
+        let taxes = plain_text::entry_row(&gettext("Taxes Withheld"));
+        let settlement = plain_text::entry_row("");
+        let computed = suffix_label();
+        settlement.add_suffix(&computed);
+        let cost = plain_text::entry_row(&gettext("Original Cost (Optional)"));
+        let split_old = plain_text::entry_row(&gettext("Units Before the Split"));
+        let split_new = plain_text::entry_row(&gettext("Units After the Split"));
+        let note = plain_text::entry_row(&gettext("Note"));
+        for row in [&quantity, &price, &fees, &taxes, &settlement, &cost, &split_old, &split_new] {
+            row.set_input_purpose(gtk::InputPurpose::Number);
+        }
+
+        let locks = depot_edit::locks(original.as_ref());
+        security.set_sensitive(!locks.security);
+        kind.set_sensitive(!locks.kind);
+        for row in [&date, &settlement_date] {
+            row.set_sensitive(!locks.dates);
+        }
+        for row in [&quantity, &split_old, &split_new] {
+            row.set_sensitive(!locks.quantity);
+        }
+        settlement.set_sensitive(!locks.settlement);
+
+        let what = adw::PreferencesGroup::new();
+        what.add(&security);
+        what.add(&kind);
+        what.add(&date);
+        what.add(&settlement_date);
+        if let Some(note) = depot_edit::lock_note(locks) {
+            what.set_plain_description(&note);
+        }
+        let figures = adw::PreferencesGroup::new();
+        for row in [&quantity, &price, &fees, &taxes, &settlement, &cost, &split_old, &split_new] {
+            figures.add(row);
+        }
+        let more = adw::PreferencesGroup::new();
+        if let Some(payment) = payment {
+            let row = plain_text::action_row(&gettext("Payment"), &payment);
+            row.add_css_class("property");
+            more.add(&row);
+        }
+        more.add(&note);
+        let error = error_label();
+        let page = adw::PreferencesPage::new();
+        page.add(&what);
+        page.add(&figures);
+        page.add(&more);
+
+        let extra = depot_edit::entry_extra(original.as_ref());
+        let extra_group = adw::PreferencesGroup::new();
+        let extra_button = match extra {
+            EntryExtra::Exclude => Some(plain_text::button_row(&gettext("Don’t Count This Entry"))),
+            EntryExtra::Include => Some(plain_text::button_row(&gettext("Count This Entry"))),
+            EntryExtra::Delete => {
+                let row = plain_text::button_row(&gettext("Delete Entry"));
+                row.add_css_class("destructive-action");
+                Some(row)
+            }
+            EntryExtra::Reversed => {
+                extra_group.set_plain_description(&gettext("Your bank reversed this entry, so it doesn’t count."));
+                None
+            }
+            EntryExtra::None => None,
+        };
+        if let Some(button) = &extra_button {
+            extra_group.add(button);
+        }
+        if extra != EntryExtra::None {
+            page.add(&extra_group);
+        }
+
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&page);
+        content.append(&error);
+        error.set_margin_bottom(12);
+        let editing = original.is_some();
+        let (dialog, save) = form_dialog(&depot_edit::entry_dialog_title(choice, editing), &gettext("_Save"), &content);
+        page.set_vexpand(true);
+
+        let view = Rc::new(EntryDialog {
+            dialog,
+            window: window.downgrade(),
+            account_id,
+            currency,
+            settings,
+            today,
+            original,
+            securities,
+            security,
+            kind,
+            date,
+            settlement_date,
+            quantity,
+            quantity_unit,
+            price,
+            price_unit,
+            fees,
+            taxes,
+            settlement,
+            computed,
+            cost,
+            split_old,
+            split_new,
+            note,
+            error,
+        });
+        view.fill(&form);
+        view.refresh();
+        view.connect(&save, extra_button.as_ref(), extra);
+        // The rows' handlers hold the view weakly; the dialog keeps it
+        // until it closes.
+        let keep = std::cell::RefCell::new(Some(Rc::clone(&view)));
+        view.dialog.connect_closed(move |_| {
+            keep.take();
+        });
+        view.dialog.present(Some(window));
+        if locks.dates {
+            view.price.grab_focus();
+        } else {
+            view.date.grab_focus();
+        }
+    }
+
+    fn entry_rows(&self) -> [&adw::EntryRow; 11] {
+        [
+            &self.date,
+            &self.settlement_date,
+            &self.quantity,
+            &self.price,
+            &self.fees,
+            &self.taxes,
+            &self.settlement,
+            &self.cost,
+            &self.split_old,
+            &self.split_new,
+            &self.note,
+        ]
+    }
+
+    fn fill(&self, form: &EntryForm) {
+        let index = form.security_id.and_then(|id| self.securities.iter().position(|security| security.id == id));
+        self.security.set_selected(index.map_or(gtk::INVALID_LIST_POSITION, |index| index as u32));
+        self.date.set_text(&form.date);
+        self.settlement_date.set_text(&form.settlement_date);
+        self.quantity.set_text(&form.quantity);
+        self.price.set_text(&form.price);
+        self.fees.set_text(&form.fees);
+        self.taxes.set_text(&form.taxes);
+        self.settlement.set_text(&form.settlement);
+        self.cost.set_text(&form.cost);
+        self.split_old.set_text(&form.split_old);
+        self.split_new.set_text(&form.split_new);
+        self.note.set_text(&form.note);
+    }
+
+    fn form(&self) -> EntryForm {
+        EntryForm {
+            security_id: self.selected_security().map(|security| security.id),
+            date: self.date.text().to_string(),
+            settlement_date: self.settlement_date.text().to_string(),
+            quantity: self.quantity.text().to_string(),
+            price: self.price.text().to_string(),
+            fees: self.fees.text().to_string(),
+            taxes: self.taxes.text().to_string(),
+            settlement: self.settlement.text().to_string(),
+            cost: self.cost.text().to_string(),
+            split_old: self.split_old.text().to_string(),
+            split_new: self.split_new.text().to_string(),
+            note: self.note.text().to_string(),
+        }
+    }
+
+    fn selected_security(&self) -> Option<&SecurityChoice> {
+        self.securities.get(self.security.selected() as usize)
+    }
+
+    fn choice(&self) -> EntryChoice {
+        EntryChoice::from_index(self.kind.selected())
+    }
+
+    fn context(&self) -> EntryContext {
+        let kind = self.selected_security().map_or(QuantityKind::Units, |security| security.quantity_kind);
+        EntryContext::new(
+            self.currency,
+            kind,
+            price_currency(self.original.as_ref()),
+            self.settings.number_format(),
+            self.today,
+        )
+    }
+
+    /// Shows the rows, titles and units of the chosen kind and security,
+    /// and the computed settlement.
+    fn refresh(&self) {
+        let choice = self.choice();
+        let rows = depot_edit::entry_rows(choice);
+        self.quantity.set_visible(rows.quantity);
+        self.price.set_visible(rows.price);
+        self.fees.set_visible(rows.fees);
+        self.taxes.set_visible(rows.taxes);
+        self.settlement.set_visible(rows.settlement);
+        self.cost.set_visible(rows.cost);
+        self.split_old.set_visible(rows.split);
+        self.split_new.set_visible(rows.split);
+        let context = self.context();
+        self.quantity_unit.set_label(&depot_edit::quantity_unit(context.quantity_kind));
+        self.price.set_title(&depot_edit::price_title(context.quantity_kind));
+        self.price_unit.set_label(&depot_edit::price_unit_text(context.price_unit));
+        self.settlement.set_title(&depot_edit::settlement_title(choice));
+        self.dialog.set_title(&depot_edit::entry_dialog_title(choice, self.original.is_some()));
+        self.refresh_computed();
+    }
+
+    fn refresh_computed(&self) {
+        let computed = depot_edit::computed_settlement(self.choice(), &self.form(), &self.context());
+        self.computed.set_label(&depot_edit::computed_text(computed, self.settings));
+    }
+
+    fn connect(self: &Rc<Self>, save: &gtk::Button, extra_button: Option<&adw::ButtonRow>, extra: EntryExtra) {
+        for row in [&self.security, &self.kind] {
+            let weak = Rc::downgrade(self);
+            row.connect_selected_notify(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.refresh();
+                }
+            });
+        }
+        for row in [&self.quantity, &self.price, &self.fees, &self.taxes] {
+            let weak = Rc::downgrade(self);
+            row.connect_changed(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.refresh_computed();
+                }
+            });
+        }
+        for row in self.entry_rows() {
+            submit_on_enter(row, save);
+        }
+        let weak = Rc::downgrade(self);
+        save.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.save();
+            }
+        });
+        if let Some(button) = extra_button {
+            let weak = Rc::downgrade(self);
+            button.connect_activated(move |_| {
+                let Some(view) = weak.upgrade() else { return };
+                match extra {
+                    EntryExtra::Exclude => view.set_counted(false),
+                    EntryExtra::Include => view.set_counted(true),
+                    EntryExtra::Delete => view.confirm_delete(),
+                    EntryExtra::Reversed | EntryExtra::None => {}
+                }
+            });
+        }
+    }
+
+    /// The row of `field`.
+    fn row_of(&self, field: EntryField) -> &gtk::Widget {
+        match field {
+            EntryField::Security => self.security.upcast_ref(),
+            EntryField::Date => self.date.upcast_ref(),
+            EntryField::SettlementDate => self.settlement_date.upcast_ref(),
+            EntryField::Quantity => self.quantity.upcast_ref(),
+            EntryField::Price => self.price.upcast_ref(),
+            EntryField::Fees => self.fees.upcast_ref(),
+            EntryField::Taxes => self.taxes.upcast_ref(),
+            EntryField::Settlement => self.settlement.upcast_ref(),
+            EntryField::Cost => self.cost.upcast_ref(),
+            EntryField::Split => self.split_new.upcast_ref(),
+            EntryField::Note => self.note.upcast_ref(),
+        }
+    }
+
+    fn report(&self, field: Option<EntryField>, message: &str) {
+        show_error(&self.error, message);
+        if let Some(field) = field {
+            let row = self.row_of(field);
+            mark_invalid(row, true);
+            row.grab_focus();
+        }
+    }
+
+    fn save(&self) {
+        let Some(window) = self.window.upgrade() else { return };
+        self.error.set_visible(false);
+        mark_invalid(&self.security, false);
+        for row in self.entry_rows() {
+            mark_invalid(row, false);
+        }
+        let draft = match depot_edit::entry_draft(self.choice(), &self.form(), &self.context(), self.original.as_ref())
+        {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.report(Some(error.field), &error.message);
+                return;
+            }
+        };
+        let account_id = self.account_id;
+        let original = self.original.as_ref().map(|entry| entry.id);
+        let result = window.app().try_mutate(Change::Ledger, move |db| match original {
+            Some(id) => db.update_security_entry(id, draft),
+            None => db.add_security_entry(account_id, draft).map(|_| ()),
+        });
+        match result {
+            Some(Ok(())) => {
+                self.dialog.close();
+            }
+            Some(Err(error)) => self.report(depot_edit::depot_error_field(error), &depot_edit::depot_error_text(error)),
+            None => {
+                self.dialog.close();
+            }
+        }
+    }
+
+    /// "Don't Count This Entry" or "Count This Entry".
+    fn set_counted(&self, counted: bool) {
+        let (Some(window), Some(entry)) = (self.window.upgrade(), self.original.as_ref()) else { return };
+        let id = entry.id;
+        match window.app().try_mutate(Change::Ledger, |db| db.set_security_entry_counted(id, counted)) {
+            Some(Err(error)) => self.report(None, &depot_edit::depot_error_text(error)),
+            Some(Ok(())) => {
+                self.dialog.close();
+                window.show_toast(&if counted {
+                    gettext("The entry counts again")
+                } else {
+                    gettext("The entry no longer counts")
+                });
+            }
+            None => {
+                self.dialog.close();
+            }
+        }
+    }
+
+    fn confirm_delete(self: &Rc<Self>) {
+        let alert = adw::AlertDialog::new(
+            Some(&gettext("Delete Entry?")),
+            Some(&gettext("The position’s quantity, cost and gains are computed without it.")),
+        );
+        alert.add_response("cancel", &gettext("_Cancel"));
+        alert.add_response("delete", &gettext("_Delete"));
+        alert.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        alert.set_default_response(Some("cancel"));
+        alert.set_close_response("cancel");
+        let weak = Rc::downgrade(self);
+        alert.connect_response(Some("delete"), move |_, _| {
+            if let Some(view) = weak.upgrade() {
+                view.delete();
+            }
+        });
+        alert.present(Some(&self.dialog));
+    }
+
+    fn delete(&self) {
+        let (Some(window), Some(entry)) = (self.window.upgrade(), self.original.as_ref()) else { return };
+        let id = entry.id;
+        match window.app().mutate_with_undo(Change::Ledger, |db| db.remove_security_entry(id)) {
+            Some(Ok(((), token))) => {
+                self.dialog.close();
+                window.show_undo_toast(&gettext("Entry deleted"), token);
+            }
+            Some(Err(error)) => self.report(None, &depot_edit::depot_error_text(error)),
+            None => {
+                self.dialog.close();
+            }
+        }
+    }
+}
+
+/// The currency of an entry's price per unit, if it has one (a bank's
+/// price may be in another currency than the depot's).
+fn price_currency(entry: Option<&SecurityEntry>) -> Option<Currency> {
+    match &entry?.kind {
+        kontofux_core::depot::EntryKind::Buy(trade) | kontofux_core::depot::EntryKind::Sell(trade) => {
+            match trade.price?.unit {
+                PriceUnit::PerUnit(currency) => Some(currency),
+                PriceUnit::PercentOfFace => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Add Security
+// ---------------------------------------------------------------------------
+
+fn present_security_dialog(window: &KontofuxWindow, account_id: u64) {
+    let Some(currency) = window
+        .app()
+        .session()
+        .as_ref()
+        .and_then(|session| session.database.account(account_id).map(|account| account.currency()))
+    else {
+        return;
+    };
+    let name = plain_text::entry_row(&gettext("Name"));
+    let isin = plain_text::entry_row(&gettext("ISIN (Optional)"));
+    let wkn = plain_text::entry_row(&gettext("WKN (Optional)"));
+    let currency_row = plain_text::entry_row(&gettext("Currency"));
+    currency_row.set_text(currency.as_str());
+    let nominal = plain_text::switch_row(&gettext("Held as Nominal Amount"));
+    nominal.set_subtitle(&gettext("For bonds: the quantity is an amount of money and the price is in percent."));
+    let kind = plain_text::combo_row(&gettext("Security Type"));
+    let kinds = gtk::StringList::new(&[]);
+    for label in depot_edit::kind_choices("") {
+        kinds.append(&label);
+    }
+    kind.set_model(Some(&kinds));
+    let group = adw::PreferencesGroup::new();
+    group.set_plain_description(&gettext(
+        "Securities are shared by all your securities accounts. The ISIN is checked; without ISIN or WKN, the name identifies the security.",
+    ));
+    for row in [name.upcast_ref::<gtk::Widget>(), isin.upcast_ref(), wkn.upcast_ref(), currency_row.upcast_ref()] {
+        group.add(row);
+    }
+    group.add(&nominal);
+    group.add(&kind);
+    let page = adw::PreferencesPage::new();
+    page.set_vexpand(true);
+    page.add(&group);
+    let error = error_label();
+    error.set_margin_bottom(12);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&page);
+    content.append(&error);
+    let (dialog, save) = form_dialog(&gettext("Add Security"), &gettext("_Add"), &content);
+
+    // The Automatic choice names the guess for the name typed.
+    let weak_kinds = kinds.downgrade();
+    name.connect_changed(move |row| {
+        if let Some(kinds) = weak_kinds.upgrade() {
+            let automatic = depot_edit::kind_choices(&row.text()).swap_remove(0);
+            kinds.splice(0, 1, &[automatic.as_str()]);
+        }
+    });
+    for row in [&name, &isin, &wkn, &currency_row] {
+        submit_on_enter(row, &save);
+    }
+    let weak_dialog = dialog.downgrade();
+    let weak_window = window.downgrade();
+    let rows = (name.clone(), isin, wkn, currency_row, nominal, kind);
+    save.connect_clicked(move |_| {
+        let (Some(dialog), Some(window)) = (weak_dialog.upgrade(), weak_window.upgrade()) else { return };
+        let (name, isin, wkn, currency_row, nominal, kind) = &rows;
+        error.set_visible(false);
+        for row in [name, isin, wkn, currency_row] {
+            mark_invalid(row, false);
+        }
+        let form = SecurityForm {
+            name: name.text().to_string(),
+            isin: isin.text().to_string(),
+            wkn: wkn.text().to_string(),
+            currency: currency_row.text().to_string(),
+            nominal: nominal.is_active(),
+            kind: kind.selected(),
+        };
+        let row_of = |field| match field {
+            SecurityField::Name => name,
+            SecurityField::Isin => isin,
+            SecurityField::Wkn => wkn,
+            SecurityField::Currency => currency_row,
+        };
+        let draft = match depot_edit::security_draft(&form, currency) {
+            Ok(draft) => draft,
+            Err(problem) => {
+                show_error(&error, &problem.message);
+                mark_invalid(row_of(problem.field), true);
+                row_of(problem.field).grab_focus();
+                return;
+            }
+        };
+        match window.app().try_mutate(Change::Ledger, |db| db.add_security(draft)) {
+            Some(Ok(security)) => {
+                dialog.close();
+                // A security shows in the depot once it has an entry.
+                let prefill = EntryPrefill::default();
+                let start = Start::New { choice: EntryChoice::Buy, security: Some(security), prefill };
+                EntryDialog::present(&window, account_id, start);
+            }
+            Some(Err(problem)) => {
+                show_error(&error, &depot_edit::depot_error_text(problem));
+                let row = row_of(depot_edit::security_error_field(problem));
+                mark_invalid(row, true);
+            }
+            None => {
+                dialog.close();
+            }
+        }
+    });
+    dialog.present(Some(window));
+    name.grab_focus();
+}
+
+// ---------------------------------------------------------------------------
+// Update Prices
+// ---------------------------------------------------------------------------
+
+fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
+    let app = window.app();
+    let settings = app.settings();
+    let rows: Vec<PriceRow> = {
+        let session = app.session();
+        let Some(session) = session.as_ref() else { return };
+        depot_edit::price_rows(&session.database, account_id, settings)
+    };
+    if rows.is_empty() {
+        window.show_toast(&gettext("This securities account holds nothing to price."));
+        return;
+    }
+    let today = crate::dates::today();
+    let date = plain_text::entry_row(&gettext("Date"));
+    date.set_text(&crate::dates::format_date(today));
+    let date_group = adw::PreferencesGroup::new();
+    date_group.add(&date);
+    let prices_group = plain_text::preferences_group(
+        &gettext("Prices"),
+        &gettext(
+            "The value of each position is its quantity on that day times its price. A position left empty keeps its last price.",
+        ),
+    );
+    let price_rows: Vec<adw::EntryRow> = rows
+        .iter()
+        .map(|row| {
+            let entry = plain_text::entry_row(&row.name);
+            entry.set_text(&row.text);
+            entry.set_input_purpose(gtk::InputPurpose::Number);
+            let unit = suffix_label();
+            unit.set_label(&depot_edit::price_unit_text(row.unit));
+            entry.add_suffix(&unit);
+            prices_group.add(&entry);
+            entry
+        })
+        .collect();
+    let page = adw::PreferencesPage::new();
+    page.set_vexpand(true);
+    page.add(&date_group);
+    page.add(&prices_group);
+    let error = error_label();
+    error.set_margin_bottom(12);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&page);
+    content.append(&error);
+    let (dialog, save) = form_dialog(&gettext("Update Prices"), &gettext("_Save"), &content);
+    submit_on_enter(&date, &save);
+    for row in &price_rows {
+        submit_on_enter(row, &save);
+    }
+
+    let weak_dialog = dialog.downgrade();
+    let weak_window = window.downgrade();
+    let date_row = date.clone();
+    save.connect_clicked(move |_| {
+        let (Some(dialog), Some(window)) = (weak_dialog.upgrade(), weak_window.upgrade()) else { return };
+        error.set_visible(false);
+        mark_invalid(&date_row, false);
+        for row in &price_rows {
+            mark_invalid(row, false);
+        }
+        let as_of = match crate::dates::parse_entry(&date_row.text(), today) {
+            Ok(day) => day,
+            Err(problem) => {
+                let too_late = gettext("Prices can’t be entered for a day still to come.");
+                show_error(&error, &crate::dates::entry_error_message(problem, &gettext("Date"), &too_late, today));
+                mark_invalid(&date_row, true);
+                return;
+            }
+        };
+        let texts: Vec<String> = price_rows.iter().map(|row| row.text().to_string()).collect();
+        let prices = match depot_edit::read_prices(&rows, &texts, settings.number_format()) {
+            Ok(prices) => prices,
+            Err(problem) => {
+                show_error(&error, &problem.message);
+                if let Some(row) = problem.row.and_then(|index| price_rows.get(index)) {
+                    mark_invalid(row, true);
+                    row.grab_focus();
+                }
+                return;
+            }
+        };
+        match window.app().try_mutate(Change::Ledger, |db| db.record_manual_snapshot(account_id, as_of, &prices)) {
+            Some(Err(problem)) => show_error(&error, &depot_edit::depot_error_text(problem)),
+            Some(Ok(())) | None => {
+                dialog.close();
+            }
+        }
+    });
+    dialog.present(Some(window));
+}
+
+// ---------------------------------------------------------------------------
+// Get Older Movements From Bank
+// ---------------------------------------------------------------------------
+
+/// Asks from which day on to fetch the depot's movements, then
+/// synchronizes it from then on.
+async fn fetch_older_movements(window: &KontofuxWindow, account_id: u64) {
+    let today = crate::dates::today();
+    let calendar = gtk::Calendar::new();
+    if let Some(date) = crate::dates::to_glib(today.add_days(-HISTORY_PRESELECTION_DAYS)) {
+        calendar.select_day(&date);
+    }
+    let dialog = adw::AlertDialog::new(
+        Some(&gettext("Get Older Movements From Bank")),
+        Some(&gettext(
+            "Choose the first day to get purchases, sales and transfers for. Banks usually ask for a TAN to send movements older than 90 days, and many keep them for a limited time only.",
+        )),
+    );
+    dialog.set_extra_child(Some(&calendar));
+    dialog.add_response("cancel", &gettext("_Cancel"));
+    dialog.add_response("fetch", &gettext("_Get Movements"));
+    dialog.set_response_appearance("fetch", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("fetch"));
+    dialog.set_close_response("cancel");
+    if dialog.choose_future(window).await != "fetch" {
+        return;
+    }
+    let from = crate::dates::from_glib(&calendar.date()).unwrap_or(today);
+    crate::bank_sync::synchronize(window, SyncScope::Account(account_id), Some(from.min(today))).await;
+}

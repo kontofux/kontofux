@@ -30,8 +30,11 @@
 // digits follows the configured convention, and everything else that could
 // mean two different amounts is refused with an error instead.
 
-use crate::{Currency, DecimalSeparator, Money, ParseMoneyError};
+use std::fmt;
+
+use crate::{Currency, Decimal, DecimalSeparator, Money, ParseMoneyError};
 use kontofux_model::money::{DecimalParts, ExtraZeros};
+use kontofux_model::securities::MAX_DECIMAL_SCALE;
 
 /// Characters accepted as digit grouping in either convention. They can't be
 /// a decimal separator, so they never make an amount ambiguous: a space,
@@ -189,6 +192,102 @@ impl NumberFormat {
         Ok(Money::from_minor(minor, currency))
     }
 }
+
+impl NumberFormat {
+    /// Reads a number that isn't money, such as a quantity of securities
+    /// or a price, typed or pasted by a user; exactly, never rounded.
+    ///
+    /// The notation follows [`Self::parse_amount`] (either convention where
+    /// only one reading makes sense, a lone separator before exactly three
+    /// digits in the configured one), without currency codes. Any number of
+    /// decimals up to [`MAX_DECIMAL_SCALE`] is kept, except that zeros after
+    /// the first `places` decimals (the decimals such a number usually has:
+    /// 0 for a quantity, 2 for a price in euros) are refused where another
+    /// reading of the text means another number: "1.000" with a decimal
+    /// period may be one thousand, and "1.0000" with a decimal comma a
+    /// mistyped "10.000". Trailing zeros don't change the value, so the
+    /// result has none.
+    pub fn parse_decimal(self, text: &str, places: u32) -> Result<Decimal, ParseDecimalError> {
+        let body = text.trim();
+        if body.is_empty() {
+            return Err(ParseDecimalError::Empty);
+        }
+        let (negative, unsigned) = match body.chars().next() {
+            Some(c) if MINUS_SIGNS.contains(&c) => (true, &body[c.len_utf8()..]),
+            Some('+') => (false, &body[1..]),
+            _ => (false, body),
+        };
+        let allowed = |c: char| c.is_ascii_digit() || c == '.' || c == ',' || NEUTRAL_GROUP_CHARS.contains(&c);
+        if !unsigned.chars().all(allowed)
+            || !unsigned.chars().any(|c| c.is_ascii_digit())
+            || unsigned.starts_with(NEUTRAL_GROUP_CHARS)
+        {
+            return Err(ParseDecimalError::Invalid);
+        }
+        let configured = Reading::of(unsigned, self.decimal);
+        let other = Reading::of(unsigned, self.decimal.other());
+        let (reading, extra_zeros) = match (configured, other) {
+            (Some(configured), Some(other)) if configured != other => (configured, ExtraZeros::Reject),
+            (Some(reading), _) => (reading, ExtraZeros::Accept),
+            // As in `parse_amount`: the other convention's decimal
+            // separator is the user's own grouping character.
+            (None, Some(reading)) if !unsigned.contains(self.decimal.as_char()) => (reading, ExtraZeros::Reject),
+            (None, Some(reading)) => (reading, ExtraZeros::Accept),
+            (None, None) => return Err(ParseDecimalError::MisplacedSeparator),
+        };
+        let places = usize::try_from(places).unwrap_or(usize::MAX);
+        if extra_zeros == ExtraZeros::Reject && reading.fraction.len() > places && reading.fraction.ends_with('0') {
+            return Err(ParseDecimalError::Ambiguous);
+        }
+        let fraction = reading.fraction.trim_end_matches('0');
+        if fraction.len() > usize::from(MAX_DECIMAL_SCALE) {
+            return Err(ParseDecimalError::TooManyDecimals);
+        }
+        let mut mantissa: i64 = 0;
+        for digit in reading.integer.bytes().chain(fraction.bytes()) {
+            mantissa = mantissa
+                .checked_mul(10)
+                .and_then(|m| m.checked_add(i64::from(digit - b'0')))
+                .ok_or(ParseDecimalError::OutOfRange)?;
+        }
+        let mantissa = if negative { -mantissa } else { mantissa };
+        // At most 18 places (checked above).
+        Decimal::new(mantissa, fraction.len() as u8).map_err(|_| ParseDecimalError::OutOfRange)
+    }
+}
+
+/// Why [`NumberFormat::parse_decimal`] refused a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseDecimalError {
+    Empty,
+    /// Not a number at all.
+    Invalid,
+    /// Digits and separators that don't form a number in either
+    /// convention.
+    MisplacedSeparator,
+    /// Zeros after the usual decimals that another reading of the text
+    /// would make digit grouping ("1.000" with a decimal period).
+    Ambiguous,
+    /// More than [`MAX_DECIMAL_SCALE`] decimals.
+    TooManyDecimals,
+    /// Too large to store.
+    OutOfRange,
+}
+
+impl fmt::Display for ParseDecimalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ParseDecimalError::Empty => "no number given",
+            ParseDecimalError::Invalid => "not a number",
+            ParseDecimalError::MisplacedSeparator => "misplaced decimal or thousands separator",
+            ParseDecimalError::Ambiguous => "the separator could be a decimal or a thousands separator",
+            ParseDecimalError::TooManyDecimals => "too many decimal places",
+            ParseDecimalError::OutOfRange => "the number is too large",
+        })
+    }
+}
+
+impl std::error::Error for ParseDecimalError {}
 
 /// The format of the default settings.
 impl Default for NumberFormat {
@@ -612,5 +711,69 @@ mod tests {
         assert_eq!(COMMA.parse_amount("-92.233.720.368.547.758,08", Currency::EUR), Ok(money(i64::MIN, "EUR")));
         assert_eq!(COMMA.parse_amount("92.233.720.368.547.758,08", Currency::EUR), Err(ParseMoneyError::OutOfRange));
         assert_eq!(PERIOD.parse_amount(&"9".repeat(500), Currency::EUR), Err(ParseMoneyError::OutOfRange));
+    }
+
+    fn assert_decimals(formats: &[NumberFormat], places: u32, cases: &[(&str, Result<&str, ParseDecimalError>)]) {
+        for format in formats {
+            for (text, expected) in cases {
+                let expected = expected.map(|value| value.parse::<Decimal>().unwrap());
+                assert_eq!(format.parse_decimal(text, places), expected, "{text:?} in {format:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn decimals_keep_every_place_and_follow_the_convention() {
+        assert_decimals(
+            &ALL_FORMATS,
+            0,
+            &[
+                ("152", Ok("152")),
+                ("  0,412345 ", Ok("0.412345")),
+                ("0.398765", Ok("0.398765")),
+                ("-1,5", Ok("-1.5")),
+                ("\u{2212}2", Ok("-2")),
+                ("+3", Ok("3")),
+                ("1.234,5678", Ok("1234.5678")),
+                ("1,234.5678", Ok("1234.5678")),
+                ("0,000000000000000001", Ok("0.000000000000000001")),
+            ],
+        );
+        // A lone separator before three digits follows the configuration.
+        assert_decimals(&[COMMA, COMMA_PLAIN], 0, &[("1.234", Ok("1234")), ("152,341", Ok("152.341"))]);
+        assert_decimals(&[PERIOD, PERIOD_PLAIN], 0, &[("1,234", Ok("1234")), ("152.341", Ok("152.341"))]);
+    }
+
+    #[test]
+    fn zeros_that_could_be_grouping_are_refused() {
+        let ambiguous = Err(ParseDecimalError::Ambiguous);
+        assert_decimals(&[PERIOD, PERIOD_PLAIN], 0, &[("1.000", ambiguous), ("1.500", ambiguous)]);
+        assert_decimals(&[COMMA, COMMA_PLAIN], 0, &[("1.0000", ambiguous), ("1.50", ambiguous), ("1.5", Ok("1.5"))]);
+        // Within the usual places (a price in euros) zeros are fine.
+        assert_decimals(&[COMMA, COMMA_PLAIN], 2, &[("121.50", Ok("121.5")), ("1.0000", ambiguous)]);
+        // Zeros nobody could read as grouping (or that are grouping).
+        assert_decimals(&[COMMA, COMMA_PLAIN], 0, &[("1,000", ambiguous), ("1,2500", Ok("1.25"))]);
+        assert_decimals(&[PERIOD, PERIOD_PLAIN], 0, &[("1.0000", Ok("1")), ("1.000,5", Ok("1000.5"))]);
+    }
+
+    #[test]
+    fn malformed_and_oversized_decimals_are_refused() {
+        assert_decimals(
+            &ALL_FORMATS,
+            0,
+            &[
+                ("", Err(ParseDecimalError::Empty)),
+                ("   ", Err(ParseDecimalError::Empty)),
+                ("abc", Err(ParseDecimalError::Invalid)),
+                ("1e5", Err(ParseDecimalError::Invalid)),
+                ("12 EUR", Err(ParseDecimalError::Invalid)),
+                (",", Err(ParseDecimalError::Invalid)),
+                ("1,2,3.4", Err(ParseDecimalError::MisplacedSeparator)),
+                ("0,0000000000000000001", Err(ParseDecimalError::TooManyDecimals)),
+                ("9223372036854775808", Err(ParseDecimalError::OutOfRange)),
+                ("92233720368547758,08", Err(ParseDecimalError::OutOfRange)),
+            ],
+        );
+        assert_decimals(&ALL_FORMATS, 0, &[("9223372036854775807", Ok("9223372036854775807"))]);
     }
 }

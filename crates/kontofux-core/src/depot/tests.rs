@@ -286,17 +286,26 @@ fn entries_that_make_the_holdings_uncomputable_are_refused() {
     let (mut database, share, _) = database();
     database.add_security_entry(DEPOT, buy(share, 1, "1", 100)).unwrap();
     let split = EntryDraft { kind: EntryKind::Split { new: 1, old: 3 }, ..buy(share, 2, "1", 0) };
-    assert_eq!(database.add_security_entry(DEPOT, split.clone()), Err(DepotError::HoldingsUncomputable));
-    database.add_security_entry(DEPOT, buy(share, 1, "2", 200)).unwrap();
+    assert_eq!(database.add_security_entry(DEPOT, split.clone()), Err(DepotError::InexactSplit), "1 / 3");
+    let two = database.add_security_entry(DEPOT, buy(share, 1, "2", 200)).unwrap();
+    assert_eq!(
+        database.add_security_entry(DEPOT, split.clone()),
+        Err(DepotError::InexactSplit),
+        "3 / 3 is exact, but the purchases 1 / 3 and 2 / 3 aren't"
+    );
+    database.update_security_entry(two, buy(share, 1, "3", 300)).unwrap();
+    let sale = database.add_security_entry(DEPOT, sell(share, 1, "1")).unwrap();
     let split = database.add_security_entry(DEPOT, split).unwrap();
     assert_eq!(database.depot_holdings(DEPOT, None).unwrap()[&share], dec("1"));
+    assert!(database.depot_position(DEPOT, share).unwrap().is_ok());
 
-    let removed = database.security_entries(DEPOT).find(|entry| entry.id != split).unwrap().id;
-    assert_eq!(database.remove_security_entry(removed), Err(DepotError::HoldingsUncomputable), "1 or 2 of 3");
-    assert_eq!(database.set_security_entry_counted(removed, false), Err(DepotError::HoldingsUncomputable));
+    assert_eq!(database.remove_security_entry(sale), Err(DepotError::InexactSplit), "4 / 3");
+    assert_eq!(database.set_security_entry_counted(sale, false), Err(DepotError::InexactSplit));
+    assert_eq!(database.update_security_entry(two, buy(share, 1, "4", 300)), Err(DepotError::InexactSplit));
+    database.remove_security_entry(split).unwrap();
 
     let huge = format!("{}", i64::MAX);
-    database.add_security_entry(DEPOT, buy(share, 9, &huge, 0)).unwrap_err();
+    assert_eq!(database.add_security_entry(DEPOT, buy(share, 9, &huge, 0)), Err(DepotError::HoldingsUncomputable));
 }
 
 #[test]
@@ -835,4 +844,117 @@ fn dividends_received_add_up_the_attributed_payments_in_the_depots_currency() {
     assert_eq!(database.depot_dividends(DEPOT, share), Ok(Some(eur(2_000))));
     assert_eq!(database.depot_dividends(DEPOT, bond), Ok(None));
     assert_eq!(database.depot_dividends(GIRO, share), Ok(None), "not a depot");
+}
+
+#[test]
+fn an_account_becomes_a_depot_only_without_transactions_and_stops_only_without_depot_data() {
+    use AccountType::{Checking, Depot, Savings};
+    let cases = [
+        (Checking, Depot, false, false, Ok(())),
+        (Checking, Depot, true, false, Err(AccountTypeError::HasTransactions)),
+        (Depot, Checking, false, false, Ok(())),
+        (Depot, Savings, false, true, Err(AccountTypeError::HoldsSecurities)),
+        (Depot, Depot, true, true, Ok(())),
+        (Checking, Savings, true, false, Ok(())),
+    ];
+    for (current, target, transactions, depot_data, expected) in cases {
+        assert_eq!(
+            account_type_change(current, target, transactions, depot_data),
+            expected,
+            "{current:?} → {target:?}"
+        );
+    }
+}
+
+#[test]
+fn changing_an_account_s_type_keeps_the_rules() {
+    let (mut database, share, _) = database();
+    database.account_mut(GIRO).unwrap().available_balance = Some(eur(100));
+    database.add_transaction(GIRO, Transaction { amount: eur(-500), ..Transaction::default() }).unwrap();
+    assert_eq!(database.set_account_type(GIRO, AccountType::Depot), Err(AccountTypeError::HasTransactions));
+    assert_eq!(database.set_account_type(99, AccountType::Depot), Err(AccountTypeError::UnknownAccount));
+
+    let empty = database.add_account("Bank", "Linked".into(), AccountType::Checking, eur(0));
+    database.account_mut(empty).unwrap().available_balance = Some(eur(100));
+    assert_eq!(database.set_account_type(empty, AccountType::Depot), Ok(()));
+    let account = database.account(empty).unwrap();
+    assert_eq!((account.account_type, account.available_balance), (AccountType::Depot, None));
+    assert!(!database.has_depot_data(empty));
+    assert_eq!(database.set_account_type(empty, AccountType::Investment), Ok(()));
+
+    database.add_security_entry(DEPOT, buy(share, 1, "1", 100)).unwrap();
+    assert!(database.has_depot_data(DEPOT));
+    assert_eq!(database.set_account_type(DEPOT, AccountType::Savings), Err(AccountTypeError::HoldsSecurities));
+    assert_eq!(database.account(DEPOT).unwrap().account_type, AccountType::Depot);
+}
+
+#[test]
+fn deleting_a_depot_names_its_entries_and_snapshots() {
+    let (mut database, share, _) = database();
+    database.add_security_entry(DEPOT, buy(share, 1, "1", 100)).unwrap();
+    database.add_security_entry(DEPOT, buy(share, 2, "1", 100)).unwrap();
+    database.record_manual_snapshot(DEPOT, date(3), &[(share, per_unit("2"))]).unwrap();
+    let deletion = database.account_deletion(DEPOT).unwrap();
+    assert_eq!((deletion.security_entries, deletion.depot_snapshots), (2, 1));
+    assert_eq!(database.account_deletion(GIRO).unwrap(), crate::AccountDeletion::default());
+}
+
+fn statement_position(security_id: u64, quantity: &str, cost_price: Option<&str>) -> SnapshotPosition {
+    SnapshotPosition {
+        security_id,
+        quantity: units(quantity),
+        price: None,
+        price_date: None,
+        value: None,
+        bank_cost_price: cost_price.map(per_unit),
+        bank_purchase_date: None,
+    }
+}
+
+#[test]
+fn what_the_entries_lack_is_estimated_from_the_bank_s_average_price() {
+    let (mut database, share, _) = database();
+    assert_eq!(database.missing_entry_date(DEPOT, share), None, "no statement");
+    database.add_security_entry(DEPOT, buy(share, 10, "15", 72_300)).unwrap();
+    database.add_depot_snapshot(bank_snapshot(20, None, vec![statement_position(share, "25", Some("48.20"))])).unwrap();
+
+    // The day before the oldest entry, settled then.
+    let estimate = database.bank_average_estimate(DEPOT, share).unwrap();
+    assert_eq!((estimate.date, estimate.settlement_date), (date(9), Some(date(9))));
+    assert_eq!(estimate.kind, EntryKind::TransferIn { quantity: units("10"), cost: Some(eur(48_200)) });
+    database.add_security_entry(DEPOT, estimate).unwrap();
+    let figures = database.depot_position(DEPOT, share).unwrap().unwrap();
+    assert_eq!(figures.quantity_match, Some(calc::QuantityMatch::Equal));
+    assert_eq!(database.bank_average_estimate(DEPOT, share), None, "nothing left to explain");
+
+    // The bank's purchase day wins; never after the statement.
+    let mut position = statement_position(share, "30", Some("48.20"));
+    position.bank_purchase_date = Some(date(28));
+    database.add_depot_snapshot(bank_snapshot(21, None, vec![position])).unwrap();
+    assert_eq!(database.missing_entry_date(DEPOT, share), Some(date(21)));
+    // Without an average price there is no estimate.
+    database.add_depot_snapshot(bank_snapshot(22, None, vec![statement_position(share, "30", None)])).unwrap();
+    assert_eq!(database.bank_average_estimate(DEPOT, share), None);
+    // A manual snapshot isn't a statement.
+    let (mut manual, share, _) = self::database();
+    manual.record_manual_snapshot(DEPOT, date(3), &[(share, per_unit("2"))]).unwrap();
+    assert_eq!(manual.missing_entry_date(DEPOT, share), None);
+}
+
+#[test]
+fn a_split_is_suggested_on_the_day_the_bank_s_quantity_changed_without_entries() {
+    let (mut database, share, _) = database();
+    database.add_security_entry(DEPOT, buy(share, 1, "10", 300_000)).unwrap();
+    database.add_depot_snapshot(bank_snapshot(6, None, vec![statement_position(share, "10", None)])).unwrap();
+    assert_eq!(database.suggested_split(DEPOT, share), None, "explained");
+    database.add_depot_snapshot(bank_snapshot(13, None, vec![statement_position(share, "40", None)])).unwrap();
+    database.add_depot_snapshot(bank_snapshot(20, None, vec![statement_position(share, "40", None)])).unwrap();
+    assert_eq!(database.suggested_split(DEPOT, share), Some((4, 1, date(13))));
+
+    let (new, old, day) = database.suggested_split(DEPOT, share).unwrap();
+    let split = EntryDraft { kind: EntryKind::Split { new, old }, ..buy(share, day.day(), "1", 0) };
+    database.add_security_entry(DEPOT, split).unwrap();
+    assert_eq!(database.suggested_split(DEPOT, share), None);
+    let figures = database.depot_position(DEPOT, share).unwrap().unwrap();
+    assert_eq!(figures.quantity_match, Some(calc::QuantityMatch::Equal));
 }

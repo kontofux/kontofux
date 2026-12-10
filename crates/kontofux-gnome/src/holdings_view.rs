@@ -18,19 +18,25 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// The Holdings tab of a securities account (read only): a header with the
-// depot's value, gains and the day of its prices, then its Positions or its
+// The Holdings tab of a securities account: a header with the depot's
+// value, gains and the day of its prices, then its Positions or its
 // Movements (purchases, sales, transfers, splits), each one virtualized
 // `GtkListView` whose widgets are built per recycled list item and filled
 // in on bind. Positions can be sorted and filtered by security type; the
 // closed ones follow under a heading that expands them. Activating a
 // position pushes its detail (an `AdwNavigationView` inside the tab): its
-// figures with their source, a small value chart, the mismatch with the
-// bank, what it realised and paid out, and its purchases and sales.
+// type, its figures with their source, a small value chart, the mismatch
+// with the bank and what may explain it, what it realised and paid out,
+// and its purchases and sales.
 //
-// What is shown is computed in `crate::depot_rows`; this module only puts
-// it on screen. The view is built once per window and kept; the window
-// updates it while it is shown (see `crate::window`).
+// What the user can change (open an entry, add one, add a security, enter
+// prices, fetch older movements, choose a security's type) is handed to
+// the window as a `HoldingsAction`; the dialogs are in
+// `crate::depot_dialogs`.
+//
+// What is shown is computed in `crate::depot_rows` and `crate::depot_edit`;
+// this module only puts it on screen. The view is built once per window
+// and kept; the window updates it while it is shown (see `crate::window`).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -41,6 +47,7 @@ use gtk::{gio, glib};
 use kontofux_core::depot::SecurityKind;
 use kontofux_core::{AccountServices, BalancePoint, Database, Date, Settings};
 
+use crate::depot_edit::{self, EntryChoice, HoldingsMenu, MismatchAction, ENTRY_CHOICES};
 use crate::depot_rows::{
     self, EntryTexts, HoldingsItem, MovementItem, MovementRow, PositionDetail, PositionRow, PositionSort,
 };
@@ -55,16 +62,43 @@ pub(crate) struct DetailData {
     pub(crate) entries: Vec<MovementRow>,
     /// Its value over time (weekly).
     pub(crate) history: Vec<BalancePoint>,
+    /// The choices of its Security Type row and the one chosen.
+    pub(crate) kinds: Vec<String>,
+    pub(crate) kind_selected: u32,
+    /// What the mismatch banner offers.
+    pub(crate) actions: Vec<MismatchAction>,
+    /// The hint that an entry of the user's may duplicate one from the
+    /// bank, and that entry.
+    pub(crate) duplicate: Option<(String, u64)>,
 }
 
 /// Looks up the detail of (account, security), `None` if it is gone.
 pub(crate) type DetailSource = Box<dyn Fn(u64, u64) -> Option<DetailData>>;
+
+/// What the user asked to change in a depot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HoldingsAction {
+    OpenEntry { account: u64, entry: u64 },
+    AddEntry { account: u64, security: Option<u64>, choice: EntryChoice },
+    Mismatch { account: u64, security: u64, action: MismatchAction },
+    AddSecurity { account: u64 },
+    UpdatePrices { account: u64 },
+    OlderMovements { account: u64 },
+    SetKind { security: u64, kind: Option<SecurityKind> },
+}
+
+/// Carries out a [`HoldingsAction`] (the window).
+pub(crate) type ActionHandler = Box<dyn Fn(HoldingsAction)>;
+
+/// Makes the action of a menu item for the depot shown.
+type MakeAction = fn(u64) -> HoldingsAction;
 
 /// What a list item asks the view to do.
 #[derive(Debug, Clone, Copy)]
 enum Request {
     OpenDetail(u64),
     ToggleClosed,
+    OpenEntry(u64),
 }
 
 /// Carries out a [`Request`].
@@ -89,6 +123,7 @@ struct State {
     /// Set while the view changes its own controls.
     updating: Cell<bool>,
     detail_source: DetailSource,
+    actions: ActionHandler,
     /// Carries out what a list item asks for (set once the view exists).
     requests: RefCell<Option<RequestHandler>>,
 }
@@ -107,6 +142,7 @@ pub(crate) struct HoldingsView {
     mode: adw::ToggleGroup,
     kind_filter: gtk::DropDown,
     sort_button: gtk::MenuButton,
+    add_button: gtk::MenuButton,
     content: gtk::Stack,
     positions: gio::ListStore,
     movements: gio::ListStore,
@@ -115,7 +151,17 @@ pub(crate) struct HoldingsView {
     empty: adw::StatusPage,
     movements_banner: adw::Banner,
     sort_action: gio::SimpleAction,
+    menu_actions: MenuActions,
     detail: Detail,
+}
+
+/// The actions of the "+" menu and of the detail's Add menu.
+struct MenuActions {
+    add_purchase: gio::SimpleAction,
+    add_security: gio::SimpleAction,
+    update_prices: gio::SimpleAction,
+    older_movements: gio::SimpleAction,
+    add_entry: gio::SimpleAction,
 }
 
 impl std::fmt::Debug for HoldingsView {
@@ -128,7 +174,7 @@ const POSITIONS: &str = "positions";
 const MOVEMENTS: &str = "movements";
 
 impl HoldingsView {
-    pub(crate) fn new(detail_source: DetailSource) -> Rc<Self> {
+    pub(crate) fn new(detail_source: DetailSource, actions: ActionHandler) -> Rc<Self> {
         crate::style::ensure_loaded();
         let state = Rc::new(State {
             account: Cell::new(None),
@@ -144,6 +190,7 @@ impl HoldingsView {
             detail_of: Cell::new(None),
             updating: Cell::new(false),
             detail_source,
+            actions,
             requests: RefCell::new(None),
         });
 
@@ -201,6 +248,12 @@ impl HoldingsView {
             .valign(gtk::Align::Center)
             .build();
         sort_button.update_property(&[gtk::accessible::Property::Label(&gettext("Sort Positions"))]);
+        let add_button = gtk::MenuButton::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text(gettext("Add"))
+            .valign(gtk::Align::Center)
+            .build();
+        add_button.update_property(&[gtk::accessible::Property::Label(&gettext("Add"))]);
         let spacer = gtk::Box::builder().hexpand(true).build();
         let toolbar =
             gtk::Box::builder().spacing(8).margin_start(16).margin_end(16).margin_top(12).margin_bottom(8).build();
@@ -208,6 +261,7 @@ impl HoldingsView {
         toolbar.append(&spacer);
         toolbar.append(&kind_filter);
         toolbar.append(&sort_button);
+        toolbar.append(&add_button);
 
         let positions = gio::ListStore::new::<glib::BoxedAnyObject>();
         let positions_view = list_view(&positions, &position_factory(&state));
@@ -237,8 +291,24 @@ impl HoldingsView {
             Some(glib::VariantTy::STRING),
             &PositionSort::default().name().to_variant(),
         );
+        let menu_actions = MenuActions {
+            add_purchase: gio::SimpleAction::new("add-purchase", None),
+            add_security: gio::SimpleAction::new("add-security", None),
+            update_prices: gio::SimpleAction::new("update-prices", None),
+            older_movements: gio::SimpleAction::new("older-movements", None),
+            add_entry: gio::SimpleAction::new("add-entry", Some(glib::VariantTy::STRING)),
+        };
         let actions = gio::SimpleActionGroup::new();
         actions.add_action(&sort_action);
+        for action in [
+            &menu_actions.add_purchase,
+            &menu_actions.add_security,
+            &menu_actions.update_prices,
+            &menu_actions.older_movements,
+            &menu_actions.add_entry,
+        ] {
+            actions.add_action(action);
+        }
         navigation.insert_action_group("holdings", Some(&actions));
 
         let detail = Detail::new();
@@ -255,6 +325,7 @@ impl HoldingsView {
             mode,
             kind_filter,
             sort_button,
+            add_button,
             content,
             positions,
             movements,
@@ -263,6 +334,7 @@ impl HoldingsView {
             empty,
             movements_banner,
             sort_action,
+            menu_actions,
             detail,
         });
         view.connect();
@@ -332,8 +404,90 @@ impl HoldingsView {
                     view.state.closed_expanded.set(!view.state.closed_expanded.get());
                     view.show_positions(false);
                 }
+                Request::OpenEntry(entry) => view.act(|account| HoldingsAction::OpenEntry { account, entry }),
             }
         })));
+        self.connect_menu_actions();
+        self.connect_detail();
+    }
+
+    /// Hands the action `make` builds for the depot shown to the window.
+    fn act(&self, make: impl FnOnce(u64) -> HoldingsAction) {
+        if let Some(account) = self.state.account.get() {
+            (self.state.actions)(make(account));
+        }
+    }
+
+    fn connect_menu_actions(self: &Rc<Self>) {
+        let menu = &self.menu_actions;
+        let simple: [(&gio::SimpleAction, MakeAction); 4] = [
+            (&menu.add_purchase, |account| HoldingsAction::AddEntry {
+                account,
+                security: None,
+                choice: EntryChoice::Buy,
+            }),
+            (&menu.add_security, |account| HoldingsAction::AddSecurity { account }),
+            (&menu.update_prices, |account| HoldingsAction::UpdatePrices { account }),
+            (&menu.older_movements, |account| HoldingsAction::OlderMovements { account }),
+        ];
+        for (action, make) in simple {
+            let weak = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                if let Some(view) = weak.upgrade() {
+                    view.act(make);
+                }
+            });
+        }
+        let weak = Rc::downgrade(self);
+        menu.add_entry.connect_activate(move |_, parameter| {
+            let (Some(view), Some(choice)) =
+                (weak.upgrade(), parameter.and_then(|p| p.str()).and_then(EntryChoice::from_name))
+            else {
+                return;
+            };
+            let security = view.state.detail_of.get();
+            view.act(|account| HoldingsAction::AddEntry { account, security, choice });
+        });
+    }
+
+    fn connect_detail(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.detail.kind.connect_selected_notify(move |row| {
+            let Some(view) = weak.upgrade() else { return };
+            if view.state.updating.get() {
+                return;
+            }
+            if let Some(security) = view.state.detail_of.get() {
+                let kind = depot_edit::kind_of_selection(row.selected());
+                // After the row's own handling: the change refills it.
+                let weak = Rc::downgrade(&view);
+                glib::idle_add_local_once(move || {
+                    if let Some(view) = weak.upgrade() {
+                        (view.state.actions)(HoldingsAction::SetKind { security, kind });
+                    }
+                });
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.detail.duplicate_button.connect_clicked(move |_| {
+            let Some(view) = weak.upgrade() else { return };
+            if let Some(entry) = view.detail.duplicate_entry.get() {
+                view.act(|account| HoldingsAction::OpenEntry { account, entry });
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.detail.connect_mismatch(Box::new(move |action| {
+            let Some(view) = weak.upgrade() else { return };
+            if let Some(security) = view.state.detail_of.get() {
+                view.act(|account| HoldingsAction::Mismatch { account, security, action });
+            }
+        }));
+        let weak = Rc::downgrade(self);
+        self.detail.connect_entry(Box::new(move |entry| {
+            if let Some(view) = weak.upgrade() {
+                view.act(|account| HoldingsAction::OpenEntry { account, entry });
+            }
+        }));
     }
 
     /// Shows the depot `account_id` of `database` (another one than before
@@ -383,6 +537,8 @@ impl HoldingsView {
             None => prices,
         });
         set_optional(&self.note, depot_rows::bank_note(linked, services));
+        let held = rows.iter().any(|row| !row.closed && !row.uncomputable);
+        self.show_menu(depot_edit::holdings_menu(linked, services, !database.securities().is_empty(), held));
 
         let kinds = depot_rows::kinds_present(&rows);
         if state.kind.get().is_some_and(|kind| !kinds.contains(&kind)) {
@@ -413,6 +569,35 @@ impl HoldingsView {
         for label in [&self.name, &self.value, &self.unrealised, &self.left_out, &self.prices, &self.note] {
             label.set_label("");
         }
+    }
+
+    /// Fills the "+" menu with what the depot can use.
+    fn show_menu(&self, menu: HoldingsMenu) {
+        let model = gio::Menu::new();
+        let section = gio::Menu::new();
+        if menu.add_purchase {
+            section.append(Some(&gettext("Add _Purchase…")), Some("holdings.add-purchase"));
+        }
+        if menu.add_security {
+            section.append(Some(&gettext("Add _Security…")), Some("holdings.add-security"));
+        }
+        model.append_section(None, &section);
+        let section = gio::Menu::new();
+        if menu.update_prices {
+            section.append(Some(&gettext("_Update Prices…")), Some("holdings.update-prices"));
+        }
+        if menu.older_movements {
+            section.append(Some(&gettext("Get _Older Movements From Bank…")), Some("holdings.older-movements"));
+        }
+        if section.n_items() > 0 {
+            model.append_section(None, &section);
+        }
+        let actions = &self.menu_actions;
+        actions.add_purchase.set_enabled(menu.add_purchase);
+        actions.add_security.set_enabled(menu.add_security);
+        actions.update_prices.set_enabled(menu.update_prices);
+        actions.older_movements.set_enabled(menu.older_movements);
+        self.add_button.set_menu_model(Some(&model));
     }
 
     fn fill_kind_filter(&self, kinds: &[SecurityKind]) {
@@ -521,7 +706,9 @@ impl HoldingsView {
         let data = self.state.account.get().and_then(|account| (self.state.detail_source)(account, security_id));
         match data {
             Some(data) => {
+                self.state.updating.set(true);
                 self.detail.fill(&data, self.state.settings.get());
+                self.state.updating.set(false);
                 true
             }
             None => {
@@ -736,17 +923,28 @@ impl PositionWidgets {
 // Movements
 // ---------------------------------------------------------------------------
 
-/// The widgets of one entry: the row and its suffixes.
+/// The widgets of one entry: the row and its suffixes. Activating the row
+/// opens the entry.
 struct EntryWidgets {
     row: adw::ActionRow,
     amount: gtk::Label,
     status: gtk::Label,
     linked: gtk::Image,
+    /// The entry shown.
+    bound: Rc<Cell<Option<u64>>>,
 }
 
 impl EntryWidgets {
-    fn new() -> Self {
+    fn new(open: impl Fn(u64) + 'static) -> Self {
         let row = plain_text::action_row("", "");
+        row.set_activatable(true);
+        let bound: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
+        let row_bound = Rc::clone(&bound);
+        row.connect_activated(move |_| {
+            if let Some(entry) = row_bound.get() {
+                open(entry);
+            }
+        });
         let status = gtk::Label::builder().valign(gtk::Align::Center).build();
         status.add_css_class("caption");
         status.add_css_class("dim-label");
@@ -758,10 +956,12 @@ impl EntryWidgets {
         row.add_suffix(&status);
         row.add_suffix(&linked);
         row.add_suffix(&amount);
-        EntryWidgets { row, amount, status, linked }
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        EntryWidgets { row, amount, status, linked, bound }
     }
 
-    fn show(&self, texts: &EntryTexts, settings: Settings) {
+    fn show(&self, entry: u64, texts: &EntryTexts, settings: Settings) {
+        self.bound.set(Some(entry));
         self.row.set_title(&texts.title);
         self.row.set_subtitle(&texts.subtitle);
         let amount = texts.amount.map(|amount| depot_rows::money_text(amount, settings)).unwrap_or_default();
@@ -781,10 +981,16 @@ struct MovementWidgets {
 }
 
 fn movement_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
-    let build = || {
+    let weak = Rc::downgrade(state);
+    let build = move || {
         let month = gtk::Label::builder().xalign(0.0).margin_start(8).margin_top(16).margin_bottom(6).build();
         month.add_css_class("title-4");
-        let entry = EntryWidgets::new();
+        let weak = weak.clone();
+        let entry = EntryWidgets::new(move |entry| {
+            if let Some(state) = weak.upgrade() {
+                state.request(Request::OpenEntry(entry));
+            }
+        });
         let stack = gtk::Stack::new();
         stack.add_child(&month);
         stack.add_child(&entry.row);
@@ -800,7 +1006,7 @@ fn movement_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
             }
             MovementItem::Entry(row) => {
                 let settings = state.settings.get();
-                widgets.entry.show(&depot_rows::entry_texts(row, true, settings), settings);
+                widgets.entry.show(row.entry.id, &depot_rows::entry_texts(row, true, settings), settings);
                 widgets.stack.set_visible_child(&widgets.entry.row);
             }
         });
@@ -811,10 +1017,18 @@ fn movement_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
 // A position's detail
 // ---------------------------------------------------------------------------
 
+/// Opens an entry of the detail's list.
+type EntryOpener = Rc<RefCell<Option<Box<dyn Fn(u64)>>>>;
+
+/// Carries out an action of the mismatch banner.
+type MismatchHandler = Rc<RefCell<Option<Box<dyn Fn(MismatchAction)>>>>;
+
 /// The detail page, built once and filled for each position shown.
 struct Detail {
     page: adw::NavigationPage,
     identifiers: gtk::Label,
+    /// The security's type (Automatic: the guess from its name).
+    kind: adw::ComboRow,
     value: gtk::Label,
     holding: gtk::Label,
     price_as_of: gtk::Label,
@@ -827,6 +1041,14 @@ struct Detail {
     scroller: gtk::ScrolledWindow,
     mismatch: gtk::Box,
     mismatch_label: gtk::Label,
+    /// The mismatch banner's buttons, one per action.
+    mismatch_buttons: gtk::Box,
+    on_mismatch: MismatchHandler,
+    duplicate: gtk::Box,
+    duplicate_label: gtk::Label,
+    duplicate_button: gtk::Button,
+    /// The user's entry the duplicate hint is about.
+    duplicate_entry: Cell<Option<u64>>,
     bank_unused: gtk::Label,
     realised: gtk::Label,
     after_taxes: gtk::Label,
@@ -834,6 +1056,7 @@ struct Detail {
     entries: gtk::ListBox,
     entries_empty: gtk::Label,
     more: gtk::Button,
+    open_entry: EntryOpener,
 }
 
 /// A card with a caption heading over `children`.
@@ -861,6 +1084,10 @@ impl Detail {
     fn new() -> Self {
         let identifiers = wrapping_label(&["dim-label"]);
         identifiers.set_selectable(true);
+        let kind = plain_text::combo_row(&gettext("Security Type"));
+        let kind_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+        kind_list.add_css_class("boxed-list");
+        kind_list.append(&kind);
         let value = heading_label("title-2");
         value.add_css_class("numeric");
         let holding = wrapping_label(&["numeric"]);
@@ -913,9 +1140,33 @@ impl Detail {
         mismatch.add_css_class("card");
         let inner =
             gtk::Box::builder().spacing(12).margin_start(16).margin_end(16).margin_top(12).margin_bottom(12).build();
+        let mismatch_buttons = gtk::Box::builder().spacing(8).halign(gtk::Align::Start).build();
+        let mismatch_text =
+            gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).hexpand(true).build();
+        mismatch_text.append(&mismatch_label);
+        mismatch_text.append(&mismatch_buttons);
         inner.append(&warning);
-        inner.append(&mismatch_label);
+        inner.append(&mismatch_text);
         mismatch.append(&inner);
+
+        let duplicate_label = wrapping_label(&[]);
+        duplicate_label.set_hexpand(true);
+        let duplicate_icon = gtk::Image::from_icon_name("dialog-information-symbolic");
+        duplicate_icon.set_valign(gtk::Align::Start);
+        duplicate_icon.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let duplicate_button = gtk::Button::with_mnemonic(&gettext("_Review Entry"));
+        duplicate_button.set_halign(gtk::Align::Start);
+        let duplicate_text =
+            gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).hexpand(true).build();
+        duplicate_text.append(&duplicate_label);
+        duplicate_text.append(&duplicate_button);
+        let duplicate_inner =
+            gtk::Box::builder().spacing(12).margin_start(16).margin_end(16).margin_top(12).margin_bottom(12).build();
+        duplicate_inner.append(&duplicate_icon);
+        duplicate_inner.append(&duplicate_text);
+        let duplicate = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        duplicate.add_css_class("card");
+        duplicate.append(&duplicate_inner);
 
         let bank_unused = wrapping_label(&["dim-label"]);
         let realised = wrapping_label(&["numeric"]);
@@ -926,12 +1177,29 @@ impl Detail {
 
         let entries_heading = heading_label("heading");
         entries_heading.set_label(&gettext("Purchases and Sales"));
-        entries_heading.set_margin_top(12);
+        entries_heading.set_hexpand(true);
+        let add_menu = gio::Menu::new();
+        for choice in ENTRY_CHOICES {
+            add_menu.append(Some(&choice.add_label()), Some(&format!("holdings.add-entry::{}", choice.name())));
+        }
+        let add_entry = gtk::MenuButton::builder()
+            .icon_name("list-add-symbolic")
+            .menu_model(&add_menu)
+            .tooltip_text(gettext("Add Entry"))
+            .valign(gtk::Align::Center)
+            .build();
+        add_entry.add_css_class("flat");
+        add_entry.update_property(&[gtk::accessible::Property::Label(&gettext("Add Entry"))]);
+        let entries_header = gtk::Box::builder().spacing(8).margin_top(12).build();
+        entries_header.append(&entries_heading);
+        entries_header.append(&add_entry);
         let entries = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
         entries.add_css_class("boxed-list");
         entries.update_property(&[gtk::accessible::Property::Label(&gettext("Purchases and Sales"))]);
         let entries_empty = wrapping_label(&["dim-label"]);
-        entries_empty.set_label(&gettext("No purchases or sales yet."));
+        entries_empty.set_label(&gettext(
+            "No purchases or sales yet. Add them to have Kontofux compute the cost and gains of this position itself.",
+        ));
         let more = gtk::Button::builder().halign(gtk::Align::Center).build();
         more.add_css_class("pill");
 
@@ -945,15 +1213,17 @@ impl Detail {
             .build();
         for widget in [
             identifiers.upcast_ref::<gtk::Widget>(),
+            kind_list.upcast_ref(),
             cards.upcast_ref(),
             card(&gettext("Value Development"), &[chart_stack.upcast_ref()]).upcast_ref(),
             mismatch.upcast_ref(),
+            duplicate.upcast_ref(),
             bank_unused.upcast_ref(),
             realised.upcast_ref(),
             after_taxes.upcast_ref(),
             dividends.upcast_ref(),
             tax_note.upcast_ref(),
-            entries_heading.upcast_ref(),
+            entries_header.upcast_ref(),
             entries.upcast_ref(),
             entries_empty.upcast_ref(),
             more.upcast_ref(),
@@ -971,6 +1241,7 @@ impl Detail {
         Detail {
             page,
             identifiers,
+            kind,
             value,
             holding,
             price_as_of,
@@ -983,6 +1254,12 @@ impl Detail {
             scroller,
             mismatch,
             mismatch_label,
+            mismatch_buttons,
+            on_mismatch: Rc::default(),
+            duplicate,
+            duplicate_label,
+            duplicate_button,
+            duplicate_entry: Cell::new(None),
             bank_unused,
             realised,
             after_taxes,
@@ -990,13 +1267,47 @@ impl Detail {
             entries,
             entries_empty,
             more,
+            open_entry: Rc::default(),
         }
+    }
+
+    fn connect_mismatch(&self, handler: Box<dyn Fn(MismatchAction)>) {
+        self.on_mismatch.replace(Some(handler));
+    }
+
+    fn connect_entry(&self, handler: Box<dyn Fn(u64)>) {
+        self.open_entry.replace(Some(handler));
+    }
+
+    /// Puts a button per action into the mismatch banner.
+    fn show_mismatch_actions(&self, actions: &[MismatchAction]) {
+        crate::widgets::release_focus_within(&self.mismatch_buttons);
+        while let Some(child) = self.mismatch_buttons.first_child() {
+            self.mismatch_buttons.remove(&child);
+        }
+        for action in actions {
+            let button = gtk::Button::with_label(&action.label());
+            let handler = Rc::downgrade(&self.on_mismatch);
+            let action = *action;
+            button.connect_clicked(move |_| {
+                if let Some(handler) = handler.upgrade() {
+                    if let Some(handle) = handler.borrow().as_ref() {
+                        handle(action);
+                    }
+                }
+            });
+            self.mismatch_buttons.append(&button);
+        }
+        self.mismatch_buttons.set_visible(!actions.is_empty());
     }
 
     fn fill(&self, data: &DetailData, settings: Settings) {
         let detail = &data.detail;
         self.page.set_title(&data.name);
         self.identifiers.set_label(&detail.identifiers);
+        let kinds: Vec<&str> = data.kinds.iter().map(String::as_str).collect();
+        self.kind.set_model(Some(&gtk::StringList::new(&kinds)));
+        self.kind.set_selected(data.kind_selected);
         self.value.set_label(&detail.value);
         self.holding.set_label(&detail.holding);
         set_optional(&self.price_as_of, detail.price_as_of.clone());
@@ -1006,6 +1317,10 @@ impl Detail {
         self.cost_source.set_label(&detail.cost_source);
         self.mismatch.set_visible(detail.mismatch.is_some());
         self.mismatch_label.set_label(detail.mismatch.as_deref().unwrap_or_default());
+        self.show_mismatch_actions(if detail.mismatch.is_some() { &data.actions } else { &[] });
+        self.duplicate.set_visible(data.duplicate.is_some());
+        self.duplicate_label.set_label(data.duplicate.as_ref().map(|(text, _)| text.as_str()).unwrap_or_default());
+        self.duplicate_entry.set(data.duplicate.as_ref().map(|(_, entry)| *entry));
         set_optional(&self.bank_unused, detail.bank_unused.clone());
         set_optional(&self.realised, detail.realised.clone());
         style::mark_negative(&self.realised, detail.realised_loss);
@@ -1013,10 +1328,18 @@ impl Detail {
         set_optional(&self.dividends, detail.dividends.clone());
         self.show_chart(data.history.clone(), settings);
 
+        crate::widgets::release_focus_within(&self.entries);
         self.entries.remove_all();
         for row in data.entries.iter().take(depot_rows::DETAIL_ENTRIES) {
-            let widgets = EntryWidgets::new();
-            widgets.show(&depot_rows::entry_texts(row, false, settings), settings);
+            let opener = Rc::downgrade(&self.open_entry);
+            let widgets = EntryWidgets::new(move |entry| {
+                if let Some(opener) = opener.upgrade() {
+                    if let Some(open) = opener.borrow().as_ref() {
+                        open(entry);
+                    }
+                }
+            });
+            widgets.show(row.entry.id, &depot_rows::entry_texts(row, false, settings), settings);
             self.entries.append(&widgets.row);
         }
         self.entries.set_visible(!data.entries.is_empty());
@@ -1049,6 +1372,8 @@ impl Detail {
 
     fn clear(&self) {
         self.entries.remove_all();
+        self.show_mismatch_actions(&[]);
+        self.duplicate_entry.set(None);
         self.show_chart(Vec::new(), Settings::default());
         for label in
             [&self.identifiers, &self.value, &self.holding, &self.gain, &self.cost, &self.realised, &self.dividends]

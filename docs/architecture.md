@@ -519,7 +519,12 @@ arithmetic.
   only if no other reading gives a different amount, so `1.000` with a
   decimal period is refused for EUR instead of guessed, and never after the
   other convention's lone decimal separator (`1.0000` with a decimal comma
-  may be a mistyped `10.000`).
+  may be a mistyped `10.000`). Quantities and prices of securities, which
+  have any number of decimals up to 18, are read by
+  `NumberFormat::parse_decimal` with the same rules; only zeros after the
+  decimals such a number usually has (none for a quantity, the minor unit
+  for a price) count as surplus there, so `1.000` units with a decimal
+  period are refused while `152.341` are read as they stand.
 - Display: `NumberFormat::format_amount` (exact, exponent-many decimals; via
   `Settings::number_format`/`format_money`), also used to re-render amount
   fields once the user is done with them (`kontofux-gnome`'s `amount_entry`).
@@ -825,6 +830,24 @@ inside the tab, built once and refilled, that lists the newest 100 entries
 itself and the rest on the Movements list (filtered to the security).
 Unknown figures are "—", never partial sums presented as the whole: the
 header's gains leave out the positions whose gain isn't known and say so.
+What the user changes there (an entry opened or added, a mismatch
+action, Add Security, Update Prices, older movements, a security's type)
+goes to the window as a `holdings_view::HoldingsAction` and from there to
+the dialogs of `depot_dialogs.rs`, whose decisions are GTK-free in
+`depot_edit.rs`: the entry dialog's rows, what of a bank entry is locked
+(its security, kind, dates, quantity and a settlement the bank reported;
+`Database::update_security_entry` refuses the rest anyway), the settlement
+computed from quantity, price, fees and taxes (`calc::trade_settlement`,
+half away from zero to the cent, overridable), validation with the row to
+fix, the "+" menu per depot, the mismatch actions with their prefill
+(`Database::missing_entry_date`, `suggested_split`,
+`bank_average_estimate`) and the duplicate hint. A split that doesn't
+divide every lot exactly is refused when it is entered (`DepotError::
+InexactSplit`), so a position's FIFO stays computable. An account's type
+changes through `Database::set_account_type` (`depot::account_type_change`:
+to a securities account only without transactions, away from one only
+without depot data), which the account dialog applies to the choices it
+offers.
 
 The balance chart (`chart.rs`, `overview.rs`) sets its scroll position for a
 new series before the layout (`chart::scroll_to_end_of`): a value changed

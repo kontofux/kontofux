@@ -19,13 +19,16 @@
  */
 
 // Read-only figures the depot views show besides a position's own
-// (`Database::depot_position`): a position's value over time and the
-// dividends attributed to it.
+// (`Database::depot_position`): a position's value over time, the
+// dividends attributed to it, and what its entries may lack compared with
+// the bank's statement (the mismatch banner's suggestions, D.5).
 
 use std::collections::BTreeMap;
 
+use super::calc::{self, QuantityMatch};
+use super::{ledger, EntryDraft, EntryKind, SnapshotSource};
 use crate::database::{period_key, period_start};
-use crate::{BalancePeriod, BalancePoint, Database, Money, MoneyError, MAX_BALANCE_POINTS};
+use crate::{BalancePeriod, BalancePoint, Database, Date, Money, MoneyError, Quantity, MAX_BALANCE_POINTS};
 
 impl Database {
     /// The value of the security `security_id` in the depot `account_id`
@@ -98,5 +101,87 @@ impl Database {
             }
         }
         Ok(total)
+    }
+
+    /// The day a purchase the entries of the security `security_id` lack
+    /// (compared with the depot's newest bank statement) most likely took
+    /// place: the purchase day the bank reports for the position, else the
+    /// day before the oldest entry of the security, else the day before
+    /// the statement; never after the statement. `None` without a bank
+    /// statement.
+    pub fn missing_entry_date(&self, account_id: u64, security_id: u64) -> Option<Date> {
+        let statement = self.newest_bank_statement(account_id)?;
+        let reported = statement
+            .positions
+            .iter()
+            .find(|position| position.security_id == security_id)
+            .and_then(|position| position.bank_purchase_date);
+        let oldest = self
+            .security_entries(account_id)
+            .filter(|entry| entry.security_id == security_id)
+            .map(|entry| entry.date)
+            .min()
+            .map(|date| date.add_days(-1));
+        Some(reported.or(oldest).unwrap_or(statement.as_of.add_days(-1)).min(statement.as_of))
+    }
+
+    /// The split (new, old) that would make the entries of the security
+    /// `security_id` explain the bank's quantity, and its day: the first
+    /// statement in which the bank's quantity changed without an entry,
+    /// else the newest statement's day. `None` unless the quantities
+    /// differ by a simple ratio (see [`calc::split_ratio`]).
+    pub fn suggested_split(&self, account_id: u64, security_id: u64) -> Option<(u32, u32, Date)> {
+        let figures = self.depot_position(account_id, security_id)?.ok()?;
+        let Some(QuantityMatch::Fewer { split: Some((new, old)), .. }) = figures.quantity_match else {
+            return None;
+        };
+        let snapshots = self.depot_snapshots(account_id);
+        let history: Vec<(Date, crate::Decimal)> = snapshots
+            .iter()
+            .filter(|snapshot| snapshot.source == SnapshotSource::Bank)
+            .filter_map(|snapshot| {
+                let position = snapshot.positions.iter().find(|position| position.security_id == security_id)?;
+                Some((snapshot.as_of, position.quantity.value))
+            })
+            .collect();
+        let entries = self.security_entries(account_id).filter(|entry| entry.security_id == security_id);
+        let movements: Vec<Date> = ledger::counted_in_order(entries).into_iter().map(calc::effective_date).collect();
+        let day = calc::split_date(&history, &movements).or_else(|| history.last().map(|(day, _)| *day))?;
+        Some((new, old, day))
+    }
+
+    /// An estimated transfer in of what the entries of the security
+    /// `security_id` don't explain of the bank's quantity, at the bank's
+    /// average purchase price (D.3, example 4), dated (and settled) on
+    /// [`Self::missing_entry_date`]. `None` unless the entries explain
+    /// fewer than the bank holds and the bank reports an average price in
+    /// the depot's currency.
+    pub fn bank_average_estimate(&self, account_id: u64, security_id: u64) -> Option<EntryDraft> {
+        let currency = self.depot_account(account_id).ok()?.currency();
+        let figures = self.depot_position(account_id, security_id)?.ok()?;
+        let Some(QuantityMatch::Fewer { entries, bank, .. }) = figures.quantity_match else {
+            return None;
+        };
+        let statement = self.newest_bank_statement(account_id)?;
+        let position = statement.positions.iter().find(|position| position.security_id == security_id)?;
+        let quantity = Quantity { kind: position.quantity.kind, value: bank.checked_sub(entries).ok()? };
+        if !quantity.value.is_positive() {
+            return None;
+        }
+        let cost = quantity.value_at(position.bank_cost_price.as_ref()?, currency).ok()??;
+        let date = self.missing_entry_date(account_id, security_id)?;
+        Some(EntryDraft {
+            security_id,
+            date,
+            settlement_date: Some(date),
+            kind: EntryKind::TransferIn { quantity, cost: Some(cost) },
+            payment: None,
+            note: None,
+        })
+    }
+
+    /// The depot's newest snapshot if the bank made it.
+    fn newest_bank_statement(&self, account_id: u64) -> Option<&super::DepotSnapshot> {
+        self.depot_snapshots(account_id).last().copied().filter(|snapshot| snapshot.source == SnapshotSource::Bank)
     }
 }
