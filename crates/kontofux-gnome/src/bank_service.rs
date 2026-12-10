@@ -1284,8 +1284,13 @@ impl Active {
         });
     }
 
-    /// The question `id` is over: answered, closed, or moot.
+    /// The question `id` is over: answered, closed, or moot. Ignored once
+    /// the operation is over: its questions ended with it, and a series'
+    /// next operation numbers its own from 1 again.
     fn end_turn(&self, id: PromptId) {
+        if self.finished.get() {
+            return;
+        }
         if let Some(display) = &self.display {
             display.end_turn(UserTurn::Prompt(id));
         }

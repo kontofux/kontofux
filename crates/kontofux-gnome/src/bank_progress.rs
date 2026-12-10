@@ -397,13 +397,18 @@ pub(crate) enum GateStep {
 /// The progress is due once the operation has taken noticeable time or
 /// reported something; the dialog is presented once it is due and nothing
 /// is the user's turn. Once presented it stays until the end: what the user
-/// is asked afterwards opens on top of it. After the end nothing is
-/// presented any more.
+/// is asked afterwards opens on top of it. Between the operations of a
+/// series nothing is presented until the next one begins, and after the end
+/// nothing is presented any more.
 #[derive(Debug, Default)]
 pub(crate) struct ProgressGate {
     due: bool,
     turns: HashSet<UserTurn>,
     presented: bool,
+    /// An operation of a series ended and the next one hasn't begun: a
+    /// question of the ended one closing late must not present the
+    /// progress of an operation that no longer runs.
+    between_runs: bool,
     ended: bool,
 }
 
@@ -429,15 +434,17 @@ impl ProgressGate {
     }
 
     /// The running operation is over: its questions are moot. Presents
-    /// nothing by itself: the series may be over as well, and its next
-    /// operation begins with [`ProgressGate::begin_run`].
+    /// nothing until the series' next operation begins with
+    /// [`ProgressGate::begin_run`]: the series may be over as well.
     pub(crate) fn end_operation(&mut self) {
         self.turns.retain(|turn| !matches!(turn, UserTurn::Prompt(_)));
+        self.between_runs = true;
     }
 
     /// Another operation of a series begins: the progress shows if it was
     /// due already.
     pub(crate) fn begin_run(&mut self) -> GateStep {
+        self.between_runs = false;
         self.settle()
     }
 
@@ -454,7 +461,7 @@ impl ProgressGate {
     }
 
     fn settle(&mut self) -> GateStep {
-        if self.ended || self.presented || !self.due || !self.turns.is_empty() {
+        if self.ended || self.between_runs || self.presented || !self.due || !self.turns.is_empty() {
             return GateStep::Keep;
         }
         self.presented = true;
@@ -673,6 +680,31 @@ mod tests {
         // The operation ends (cancelled from its question, say): nothing is
         // presented that the end of the series would close right away.
         gate.end_operation();
+        assert_eq!(gate.begin_run(), GateStep::Present, "the next operation begins");
+    }
+
+    #[test]
+    fn a_question_closing_after_its_operation_ended_presents_nothing() {
+        // The ended operation's question dialog is closed with it; its
+        // answer arrives later and ends a turn that is gone already.
+        let mut gate = ProgressGate::default();
+        gate.begin_turn(prompt(1));
+        assert_eq!(gate.make_due(), GateStep::Keep);
+        gate.end_operation();
+        assert_eq!(gate.end_turn(prompt(1)), GateStep::Keep, "no operation runs");
+        assert_eq!(gate.make_due(), GateStep::Keep, "no operation runs");
+        gate.begin_turn(UserTurn::Dialog(0));
+        assert_eq!(gate.end_turn(UserTurn::Dialog(0)), GateStep::Keep, "a notice between operations closed");
+        assert_eq!(gate.end(), GateStep::Keep, "the series ended: nothing flashed");
+    }
+
+    #[test]
+    fn a_question_closing_late_waits_for_the_next_operation_of_the_series() {
+        let mut gate = ProgressGate::default();
+        gate.begin_turn(prompt(1));
+        assert_eq!(gate.make_due(), GateStep::Keep);
+        gate.end_operation();
+        assert_eq!(gate.end_turn(prompt(1)), GateStep::Keep);
         assert_eq!(gate.begin_run(), GateStep::Present, "the next operation begins");
     }
 
