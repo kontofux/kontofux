@@ -7,6 +7,8 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-12-10
+
 ### Added
 
 - Securities accounts: a new account type, "Securities Account", for a
@@ -123,5 +125,6 @@ The first release.
   files.
 - English and German user interface.
 
-[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.1...HEAD
+[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.2...HEAD
+[0.0.2]: https://github.com/kontofux/kontofux/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/kontofux/kontofux/releases/tag/v0.0.1
