@@ -69,19 +69,22 @@ pub(crate) async fn synchronize(window: &KontofuxWindow, scope: SyncScope, histo
         }
     };
     let options = SyncOptions { today: today(), history_from };
-    let plans = {
+    let (plans, left_out) = {
         let session = app.session();
         let Some(session) = session.as_ref() else {
             return;
         };
-        sync::plan(&session.database, scope, options, capabilities.operations)
+        let database = &session.database;
+        (sync::plan(database, scope, options, capabilities.operations), sync::left_out_for_tan(database, scope).len())
     };
     if plans.is_empty() {
-        window.show_toast(&gettext("There are no bank accounts to synchronize."));
+        window.show_toast(
+            &left_out_text(left_out).unwrap_or_else(|| gettext("There are no bank accounts to synchronize.")),
+        );
         return;
     }
 
-    let mut report = SyncReport::default();
+    let mut report = SyncReport { left_out_for_tan: left_out, ..SyncReport::default() };
     let total = plans.len();
     for (index, plan) in plans.into_iter().enumerate() {
         let connection_name = connection_name(&app, plan.connection_id);
@@ -167,6 +170,9 @@ struct SyncReport {
     failures: Vec<Failure>,
     /// What the user should know although nothing failed.
     notices: Vec<Failure>,
+    /// Securities accounts "Synchronize All" left out because their bank
+    /// asks for a TAN every time.
+    left_out_for_tan: usize,
     cancelled: bool,
     /// No further connection should be synchronized (cancelled, or the bank
     /// service can't run).
@@ -261,7 +267,13 @@ impl SyncReport {
         let accounts = ngettext("{} account updated", "{} accounts updated", count(self.updated_accounts))
             .replace("{}", &self.updated_accounts.to_string());
         // Translators: e.g. "12 new transactions, 2 accounts updated".
-        gettext("{transactions}, {accounts}").replace("{transactions}", &transactions).replace("{accounts}", &accounts)
+        let summary = gettext("{transactions}, {accounts}")
+            .replace("{transactions}", &transactions)
+            .replace("{accounts}", &accounts);
+        match left_out_text(self.left_out_for_tan) {
+            Some(left_out) => format!("{summary}. {left_out}"),
+            None => summary,
+        }
     }
 
     fn present(&self, window: &KontofuxWindow) {
@@ -324,6 +336,19 @@ fn notes_text(notes: &SyncNotes) -> Vec<String> {
         ));
     }
     texts
+}
+
+/// Says that "Synchronize All" left out `n` securities accounts because
+/// their bank asks for a TAN every time; `None` for none.
+fn left_out_text(n: usize) -> Option<String> {
+    (n > 0).then(|| {
+        ngettext(
+            "{n} securities account was left out: its bank asks for a TAN every time. Synchronize it on its own.",
+            "{n} securities accounts were left out: their banks ask for a TAN every time. Synchronize them on their own.",
+            count(n),
+        )
+        .replace("{n}", &n.to_string())
+    })
 }
 
 /// Counts for `ngettext`, which takes a `u32`.
@@ -530,6 +555,18 @@ mod tests {
         let texts = notes_text(&notes);
         assert_eq!(texts.len(), 1);
         assert!(texts[0].contains("securities account"));
+    }
+
+    #[test]
+    fn securities_accounts_left_out_for_a_tan_are_named_in_the_summary() {
+        let report =
+            SyncReport { new_transactions: 2, updated_accounts: 1, left_out_for_tan: 1, ..SyncReport::default() };
+        assert_eq!(
+            report.summary(),
+            "2 new transactions, 1 account updated. 1 securities account was left out: its bank asks for a TAN every time. Synchronize it on its own."
+        );
+        assert_eq!(left_out_text(0), None);
+        assert!(left_out_text(2).is_some_and(|text| text.starts_with("2 securities accounts were left out")));
     }
 
     #[test]

@@ -899,7 +899,7 @@ fn matches_filter(account_id: u64, account_ids: Option<&[u64]>) -> bool {
 /// keys sort in the same chronological order as the dates themselves.
 /// Paired with [`period_start`], which turns a key back into the date that
 /// bucket starts on.
-fn period_key(date: Date, period: BalancePeriod) -> i64 {
+pub(crate) fn period_key(date: Date, period: BalancePeriod) -> i64 {
     match period {
         BalancePeriod::Day => date.day_number(),
         BalancePeriod::Week => (date.week_start().day_number() - FIRST_MONDAY).div_euclid(7),
@@ -916,7 +916,7 @@ const FIRST_MONDAY: i64 = 4;
 /// Inverse of [`period_key`]: the first date covered by the bucket `key`
 /// identifies. Keys come from valid dates, so the date always exists; the
 /// fallback only keeps this total.
-fn period_start(key: i64, period: BalancePeriod) -> Date {
+pub(crate) fn period_start(key: i64, period: BalancePeriod) -> Date {
     let first_of = |year: i64, month: i64| {
         i32::try_from(year).ok().and_then(|year| Date::new(year, month as u32, 1)).unwrap_or(Date::MIN)
     };

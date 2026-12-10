@@ -102,6 +102,8 @@ pub(crate) struct AccountMarks {
     pub(crate) dismissed_counts: HashMap<u64, usize>,
     /// What the bank offers linked accounts, where it said.
     pub(crate) services: HashMap<u64, kontofux_core::AccountServices>,
+    /// The day of the prices of securities accounts with a valuation.
+    pub(crate) depot_prices: HashMap<u64, kontofux_core::Date>,
 }
 
 /// Populates `account_list` with an "All Accounts" row followed by one
@@ -174,10 +176,11 @@ pub(crate) fn populate(
 
         for account in &group.accounts {
             let row = plain_text::action_row(&account.name, "");
-            row.set_subtitle(&format!(
-                "{} {}",
-                settings.format_money(account.balance),
-                crate::i18n::currency_symbol(account.currency().as_str())
+            let balance = crate::depot_rows::money_text(account.balance, settings);
+            row.set_subtitle(&crate::depot_rows::sidebar_subtitle(
+                &balance,
+                marks.depot_prices.get(&account.id).copied(),
+                crate::dates::today(),
             ));
             crate::style::mark_negative(&row, account.balance.is_negative());
             row.set_widget_name(&widget_name_for(AccountFilter::Account(account.id)));

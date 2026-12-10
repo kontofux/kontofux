@@ -380,7 +380,7 @@
 
                                                 <!-- Income / Spending card -->
                                                 <child>
-                                                  <object class="GtkFrame">
+                                                  <object class="GtkFrame" id="income_card">
                                                     <style>
                                                       <class name="card"/>
                                                     </style>
@@ -522,7 +522,7 @@
                                                         <property name="orientation">horizontal</property>
                                                         <property name="spacing">8</property>
                                                         <child>
-                                                          <object class="GtkLabel">
+                                                          <object class="GtkLabel" id="chart_title_label">
                                                             <property name="label" translatable="yes">Financial Development</property>
                                                             <property name="halign">start</property>
                                                             <property name="hexpand">True</property>
@@ -619,7 +619,7 @@
                                                           <object class="GtkStackPage">
                                                             <property name="name">empty</property>
                                                             <property name="child">
-                                                              <object class="GtkLabel">
+                                                              <object class="GtkLabel" id="chart_empty_label">
                                                                 <property name="label" translatable="yes">Your balance’s development shows here once there are transactions in at least two periods.</property>
                                                                 <property name="wrap">True</property>
                                                                 <property name="justify">center</property>
@@ -640,6 +640,21 @@
 
                                           </object>
                                         </property>
+                                      </object>
+                                    </property>
+                                  </object>
+                                </child>
+
+                                <!-- Holdings tab of a securities account (see holdings_view.rs) -->
+                                <child>
+                                  <object class="AdwViewStackPage">
+                                    <property name="name">holdings</property>
+                                    <property name="title" translatable="yes">Holdings</property>
+                                    <property name="icon-name">view-list-bullet-symbolic</property>
+                                    <property name="visible">False</property>
+                                    <property name="child">
+                                      <object class="GtkBox" id="holdings_box">
+                                        <property name="orientation">vertical</property>
                                       </object>
                                     </property>
                                   </object>

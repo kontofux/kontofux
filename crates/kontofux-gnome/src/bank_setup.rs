@@ -50,7 +50,7 @@ use kontofux_banking_app::remembered_pin::PinKeeper;
 use kontofux_core::fints::{self, FinTsInputError};
 use kontofux_core::sepa::{self, IbanError};
 use kontofux_core::{
-    BackendId, BankAccount, ConnectionKind, Database, FinTsPinTan, LinkDecision, LinkProposal, PinStorage,
+    AccountType, BackendId, BankAccount, ConnectionKind, Database, FinTsPinTan, LinkDecision, LinkProposal, PinStorage,
 };
 
 use crate::application::KontofuxApplication;
@@ -535,6 +535,43 @@ pub(crate) fn account_title(account: &BankAccount) -> String {
         .unwrap_or_else(|| gettext("Bank Account"))
 }
 
+/// Whether the bank reports `account` as a securities account.
+fn is_depot(account: &BankAccount) -> bool {
+    account.account_type == Some(AccountType::Depot)
+}
+
+/// The group a new Kontofux account made from `account` goes to: a
+/// securities account to "Investments", any other to the connection's
+/// `group`.
+pub(crate) fn new_account_group(account: &BankAccount, group: &str) -> String {
+    if is_depot(account) {
+        gettext("Investments")
+    } else {
+        group.to_owned()
+    }
+}
+
+/// Which of the unlinked Kontofux accounts `unlinked` (id, type, whether it
+/// has transactions) `account` may be linked to: a securities account only
+/// to a securities account or to one without transactions (which becomes
+/// one, see `Database::link_bank_accounts`); another account not to a
+/// securities account.
+pub(crate) fn link_candidates(account: &BankAccount, unlinked: &[(u64, AccountType, bool)]) -> Vec<u64> {
+    let depot = is_depot(account);
+    unlinked
+        .iter()
+        .filter(|(_, account_type, has_transactions)| {
+            let target_is_depot = *account_type == AccountType::Depot;
+            if depot {
+                target_is_depot || !has_transactions
+            } else {
+                !target_is_depot
+            }
+        })
+        .map(|(id, ..)| *id)
+        .collect()
+}
+
 /// What the user chose for every bank account, as link decisions; `None`
 /// while one is undecided or two would link the same Kontofux account.
 pub(crate) fn decisions(
@@ -549,7 +586,9 @@ pub(crate) fn decisions(
         .map(|(account, choice)| {
             let decision = match choice {
                 Choice::Undecided => return None,
-                Choice::New => LinkDecision::Create { group: group.to_owned(), name: account_title(account) },
+                Choice::New => {
+                    LinkDecision::Create { group: new_account_group(account, group), name: account_title(account) }
+                }
                 Choice::Skip => LinkDecision::Skip,
                 Choice::Existing(id) => {
                     if targets.contains(id) {
@@ -576,14 +615,15 @@ impl AccountLinkForm {
     pub(crate) fn new(database: &Database, connection_id: Option<u64>, remote: &[RemoteAccount]) -> Self {
         let accounts: Vec<BankAccount> = remote.iter().map(RemoteAccount::to_bank_account).collect();
         let proposals = database.propose_account_links(connection_id, &accounts);
-        let candidates: Vec<(u64, String)> = database
+        let with_transactions: std::collections::HashSet<u64> =
+            database.transactions.iter().map(|transaction| transaction.account_id).collect();
+        let unlinked: Vec<(u64, AccountType, bool)> = database
             .account_groups
             .iter()
             .flat_map(|group| &group.accounts)
             .filter(|account| database.account_link(account.id).is_none())
-            .map(|account| (account.id, account.name.clone()))
+            .map(|account| (account.id, account.account_type, with_transactions.contains(&account.id)))
             .collect();
-        let candidate_ids: Vec<u64> = candidates.iter().map(|(id, _)| *id).collect();
         let name_of = |id: u64| database.account(id).map(|account| account.name.clone()).unwrap_or_default();
 
         let group = adw::PreferencesGroup::new();
@@ -593,7 +633,7 @@ impl AccountLinkForm {
         ));
         let mut rows = Vec::new();
         for (account, proposal) in accounts.iter().zip(&proposals) {
-            let (choices, selected) = row_choices(proposal, &candidate_ids);
+            let (choices, selected) = row_choices(proposal, &link_candidates(account, &unlinked));
             let labels: Vec<String> = choices
                 .iter()
                 .map(|choice| match choice {
@@ -606,11 +646,15 @@ impl AccountLinkForm {
                 .collect();
             let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
             let row = plain_text::combo_row(&account_title(account));
-            let details: Vec<&str> =
-                [account.iban.as_deref(), account.account_number.as_deref().filter(|_| account.iban.is_none())]
-                    .into_iter()
-                    .flatten()
-                    .collect();
+            let kind = is_depot(account).then(|| gettext("Securities Account"));
+            let details: Vec<&str> = [
+                kind.as_deref(),
+                account.iban.as_deref(),
+                account.account_number.as_deref().filter(|_| account.iban.is_none()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
             if !details.is_empty() {
                 row.set_subtitle(&details.join(" · "));
             }
@@ -1711,6 +1755,31 @@ mod tests {
         assert!(decisions(&accounts, &[Choice::Undecided, Choice::Skip], "Bank").is_none());
         assert!(decisions(&accounts, &[Choice::Existing(4), Choice::Existing(4)], "Bank").is_none());
         assert_eq!(decisions(&[], &[], "Bank"), Some(vec![]));
+    }
+
+    #[test]
+    fn a_new_securities_account_goes_to_investments() {
+        let depot = BankAccount { account_type: Some(AccountType::Depot), ..account(Some("Depot"), None) };
+        let decided = decisions(std::slice::from_ref(&depot), &[Choice::New], "Bank").unwrap();
+        assert_eq!(decided[0].1, LinkDecision::Create { group: "Investments".into(), name: "Depot".into() });
+        assert_eq!(new_account_group(&account(Some("Giro"), None), "Bank"), "Bank");
+    }
+
+    #[test]
+    fn a_securities_account_links_only_to_one_or_to_an_account_without_transactions() {
+        let unlinked = [
+            (1, AccountType::Checking, true),
+            (2, AccountType::Checking, false),
+            (3, AccountType::Depot, false),
+            (4, AccountType::Savings, true),
+        ];
+        let depot = BankAccount { account_type: Some(AccountType::Depot), ..BankAccount::default() };
+        let giro = BankAccount { account_type: Some(AccountType::Checking), ..BankAccount::default() };
+        let unknown = BankAccount::default();
+
+        assert_eq!(link_candidates(&depot, &unlinked), [2, 3]);
+        assert_eq!(link_candidates(&giro, &unlinked), [1, 2, 4], "not to a securities account");
+        assert_eq!(link_candidates(&unknown, &unlinked), [1, 2, 4]);
     }
 
     #[test]

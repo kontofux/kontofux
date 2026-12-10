@@ -45,7 +45,10 @@ use crate::account_dialog::{AccountDraft, KontofuxAccountDialog};
 use crate::accounts;
 use crate::application::{KontofuxApplication, LockTrigger, UndoOutcome, UndoToken};
 use crate::change::{Change, Views};
+use crate::depot_overview::DepotOverview;
+use crate::depot_rows::{self, ScopeContent};
 use crate::edit_group_dialog::KontofuxEditGroupDialog;
+use crate::holdings_view::{DetailData, HoldingsView};
 use crate::lifecycle::{close_after_save, close_decision, CloseAction, CloseState, PendingClose};
 use crate::plain_text;
 use crate::reports_view::{DrillDown, KontofuxReportsView};
@@ -129,6 +132,18 @@ mod imp {
         #[template_child]
         pub account_list: TemplateChild<gtk::ListBox>,
         #[template_child]
+        pub overview_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub summary_cards: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub income_card: TemplateChild<gtk::Frame>,
+        #[template_child]
+        pub chart_title_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub chart_empty_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub holdings_box: TemplateChild<gtk::Box>,
+        #[template_child]
         pub period_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub income_label: TemplateChild<gtk::Label>,
@@ -179,6 +194,15 @@ mod imp {
         pub(crate) transactions_scroll_to_top: Cell<bool>,
         /// Whether the Reports tab must catch up before it is next shown.
         pub(crate) reports_dirty: Cell<bool>,
+        /// What the selection holds: decides the pages and the Overview's
+        /// cards (see `crate::depot_rows::Pages`).
+        pub(crate) scope_content: Cell<ScopeContent>,
+        /// The Holdings tab's content (one securities account), built once.
+        pub(crate) holdings_view: OnceCell<Rc<HoldingsView>>,
+        /// Whether the Holdings tab must catch up before it is next shown.
+        pub(crate) holdings_dirty: Cell<bool>,
+        /// The Overview's cards of one securities account, built once.
+        pub(crate) depot_overview: OnceCell<DepotOverview>,
         /// The Reports figure whose transactions the Transactions tab shows
         /// alone, if any.
         pub(crate) drill_down: RefCell<Option<DrillDown>>,
@@ -242,6 +266,14 @@ mod imp {
             let view = obj.build_transactions_view();
             self.transactions_box.append(view.widget());
             let _ = self.transactions_view.set(view);
+            self.holdings_dirty.set(true);
+            let holdings = obj.build_holdings_view();
+            self.holdings_box.append(holdings.widget());
+            let _ = self.holdings_view.set(holdings);
+            let depot_overview = DepotOverview::new();
+            self.overview_box.insert_child_after(&depot_overview.cards, Some(&*self.summary_cards));
+            self.overview_box.append(&depot_overview.distribution);
+            let _ = self.depot_overview.set(depot_overview);
 
             // Selecting a sidebar row — "All Accounts", a group, or a
             // single account — stores the choice and re-renders the
@@ -264,6 +296,7 @@ mod imp {
             self.view_stack.connect_visible_child_name_notify(move |_| {
                 if let Some(win) = win.upgrade() {
                     win.update_transactions_if_needed();
+                    win.update_holdings_if_needed();
                     win.update_reports_if_needed();
                     win.update_period_actions();
                 }
@@ -409,8 +442,15 @@ impl KontofuxWindow {
             .build();
         let find_action = gio::ActionEntry::builder("find")
             .activate(move |win: &Self, _, _| {
-                win.imp().view_stack.set_visible_child_name("transactions");
-                win.transactions_view().start_search();
+                // Not where there are no transactions (a securities account).
+                let stack = &win.imp().view_stack;
+                if stack
+                    .child_by_name(depot_rows::TRANSACTIONS_PAGE)
+                    .is_some_and(|child| stack.page(&child).is_visible())
+                {
+                    stack.set_visible_child_name(depot_rows::TRANSACTIONS_PAGE);
+                    win.transactions_view().start_search();
+                }
             })
             .build();
         self.add_action_entries([
@@ -577,6 +617,10 @@ impl KontofuxWindow {
             self.imp().transactions_dirty.set(true);
             self.update_transactions_if_needed();
         }
+        if views.holdings {
+            self.imp().holdings_dirty.set(true);
+            self.update_holdings_if_needed();
+        }
         if views.reports {
             self.imp().reports_dirty.set(true);
             self.update_reports_if_needed();
@@ -592,6 +636,8 @@ impl KontofuxWindow {
         imp.transactions_scroll_to_top.set(true);
         self.apply_drill_down();
         self.update_transactions_if_needed();
+        imp.holdings_dirty.set(true);
+        self.update_holdings_if_needed();
         imp.reports_dirty.set(true);
         self.update_reports_if_needed();
     }
@@ -620,6 +666,12 @@ impl KontofuxWindow {
                 .account_links
                 .iter()
                 .filter_map(|link| Some((link.account_id, link.services?)))
+                .collect(),
+            depot_prices: database
+                .account_groups
+                .iter()
+                .flat_map(|group| &group.accounts)
+                .filter_map(|account| Some((account.id, database.depot_valuation(account.id)?.as_of)))
                 .collect(),
         };
         imp.sync_button.set_visible(!marks.last_syncs.is_empty());
@@ -722,6 +774,65 @@ impl KontofuxWindow {
         imp.transactions_dirty.set(false);
     }
 
+    fn holdings_view(&self) -> &Rc<HoldingsView> {
+        self.imp().holdings_view.get().expect("built in constructed")
+    }
+
+    pub(crate) fn depot_overview(&self) -> &DepotOverview {
+        self.imp().depot_overview.get().expect("built in constructed")
+    }
+
+    /// The Holdings tab, which looks up a position's detail when it is
+    /// opened.
+    fn build_holdings_view(&self) -> Rc<HoldingsView> {
+        let weak = self.downgrade();
+        HoldingsView::new(Box::new(move |account_id, security_id| {
+            let win = weak.upgrade()?;
+            let app = win.app();
+            let session = app.session();
+            let database = &session.as_ref()?.database;
+            let today = crate::dates::today();
+            let detail = depot_rows::position_detail(database, account_id, security_id, today.year(), app.settings())?;
+            Some(DetailData {
+                name: database.security(security_id)?.name.clone(),
+                detail,
+                entries: depot_rows::movement_rows(database, account_id, Some(security_id)),
+                history: database.depot_position_history(account_id, security_id, kontofux_core::BalancePeriod::Week),
+            })
+        }))
+    }
+
+    /// Brings the Holdings tab up to date with the session, if it is stale
+    /// and actually visible.
+    pub(crate) fn update_holdings_if_needed(&self) {
+        let imp = self.imp();
+        if !imp.holdings_dirty.get()
+            || imp.view_stack.visible_child_name().as_deref() != Some(depot_rows::HOLDINGS_PAGE)
+        {
+            return;
+        }
+        let ScopeContent::OneDepot(account_id) = imp.scope_content.get() else {
+            return;
+        };
+        let app = self.app();
+        let session_ref = app.session();
+        let Some(session) = session_ref.as_ref() else {
+            return;
+        };
+        let database = &session.database;
+        let link = database.account_link(account_id);
+        let services = link.and_then(|link| link.services);
+        self.holdings_view().update(
+            database,
+            account_id,
+            link.is_some(),
+            services.as_ref(),
+            app.settings(),
+            crate::dates::today(),
+        );
+        imp.holdings_dirty.set(false);
+    }
+
     /// Forgets everything the window shows of the database and shows the
     /// password page (the database is locking). Open dialogs close.
     pub(crate) fn show_locked(&self) {
@@ -747,6 +858,9 @@ impl KontofuxWindow {
         imp.selected_filter.set(accounts::AccountFilter::All);
         self.transactions_view().clear();
         imp.transactions_dirty.set(true);
+        self.holdings_view().clear();
+        imp.holdings_dirty.set(true);
+        self.depot_overview().clear();
         imp.drill_down.take();
         imp.reports_view.clear();
         imp.reports_dirty.set(true);

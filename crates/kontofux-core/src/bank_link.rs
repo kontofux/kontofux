@@ -358,6 +358,11 @@ impl Database {
                     if let Some(existing) = self.account_mut(*id) {
                         fill_missing_details(existing, account);
                     }
+                    // A securities account linked to an account without
+                    // transactions makes it one (never one with any).
+                    if account.account_type == Some(AccountType::Depot) {
+                        self.convert_to_depot(*id);
+                    }
                     Some(*id)
                 }
                 LinkDecision::Create { group, name } => {
@@ -702,6 +707,25 @@ mod tests {
         assert_eq!(account.owner.as_deref(), Some("Me"));
         assert_eq!(account.iban.as_deref(), Some(IBAN));
         assert_eq!(account.balance, eur(100), "linking never touches the balance");
+    }
+
+    #[test]
+    fn linking_a_securities_account_converts_an_account_without_transactions() {
+        let (mut db, connection) = database();
+        let empty = add(&mut db, "Empty", |_| {});
+        let busy = add(&mut db, "Busy", |_| {});
+        db.add_transaction(busy, crate::Transaction::default()).unwrap();
+        let depot =
+            |number: &str| BankAccount { account_type: Some(AccountType::Depot), ..remote(number, None, Some(number)) };
+
+        db.link_bank_accounts(
+            connection,
+            &[(depot("1"), LinkDecision::Link(empty)), (depot("2"), LinkDecision::Link(busy))],
+        )
+        .unwrap();
+
+        assert_eq!(db.account(empty).unwrap().account_type, AccountType::Depot);
+        assert_eq!(db.account(busy).unwrap().account_type, AccountType::Checking, "it has transactions");
     }
 
     #[test]

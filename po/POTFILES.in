@@ -24,13 +24,17 @@ crates/kontofux-gnome/src/categorise_dialog.rs
 crates/kontofux-gnome/src/category_picker.rs
 crates/kontofux-gnome/src/chart.rs
 crates/kontofux-gnome/src/dates.rs
+crates/kontofux-gnome/src/depot_overview.rs
+crates/kontofux-gnome/src/depot_rows.rs
 crates/kontofux-gnome/src/edit_group_dialog.rs
 crates/kontofux-gnome/src/flicker.rs
 crates/kontofux-gnome/src/forecast_chart.rs
 crates/kontofux-gnome/src/held_orders.rs
+crates/kontofux-gnome/src/holdings_view.rs
 crates/kontofux-gnome/src/i18n.rs
 crates/kontofux-gnome/src/import_dialog.rs
 crates/kontofux-gnome/src/order_review.rs
+crates/kontofux-gnome/src/overview.rs
 crates/kontofux-gnome/src/password_dialog.rs
 crates/kontofux-gnome/src/payment_dialog.rs
 crates/kontofux-gnome/src/payment_form.rs

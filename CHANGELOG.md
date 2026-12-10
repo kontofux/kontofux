@@ -29,6 +29,17 @@ A release's section is also its release notes on GitHub.
   on its own. An account linked before that has no transactions and that
   the bank reports as a depot becomes a securities account; the
   synchronization summary says so.
+- Views of a securities account: its Overview shows its value with the day
+  of its prices (and a warning when they are stale), its gains and how its
+  value is spread over security types; its Holdings page lists its
+  positions (sorted by value, name or gain, filtered by type, closed ones
+  apart) and its purchases and sales, and each position's detail shows
+  where its cost comes from, its value over time, a quantity that differs
+  from the bank's, what it realised and its dividends. The sidebar names
+  the day of old prices; a group of securities accounts has no Reports. A
+  depot is added to the group "Investments" and can be linked only to a
+  securities account or an account without transactions; the
+  synchronization summary says when one was left out for a TAN.
 
 ### Changed
 

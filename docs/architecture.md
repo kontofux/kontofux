@@ -722,7 +722,8 @@ Every format change follows this procedure:
   `KontofuxApplication::mutate` (`try_mutate` for changes that may be
   refused, `mutate_with_undo` for ones an "Undo" toast can revert): it applies
   the change, tells the saver and refreshes in every window only the views the
-  change touched (`change.rs`: `Change` → sidebar, overview, transaction list).
+  change touched (`change.rs`: `Change` → sidebar, overview, transaction list,
+  holdings, reports).
   Nothing else writes the session database, so no change can miss its save or
   its refresh.
 - The session holds the database in an `Arc`; a change only counts a
@@ -807,6 +808,23 @@ Transactions" heading, each time it opens) and the keys
 root the rest, so they work with the focus anywhere on the tab except in a
 text field or a popover (`focus_keeps_keys`); a selecting click moves the
 focus to its row, as clicks on list items do.
+
+Pages follow what the sidebar's selection holds (`depot_rows::Pages`,
+GTK-free and tested): one securities account has Overview and Holdings,
+a group of only securities accounts Overview and an empty Transactions page,
+anything with a cash account Overview, Transactions and Reports; a page that
+disappears falls back to the Overview. The Holdings tab
+(`holdings_view.rs`) and the depot cards of the Overview
+(`depot_overview.rs`) only show what `depot_rows.rs` computes from the
+database (`Database::depot_position`, `depot_position_history`,
+`depot_dividends`): rows, texts, accessible labels, price age, header
+figures, the distribution by security type. Positions and movements are
+virtualized `GtkListView`s like the transaction list, updated only while
+the tab is visible; a position's detail is an `AdwNavigationView` page
+inside the tab, built once and refilled, that lists the newest 100 entries
+itself and the rest on the Movements list (filtered to the security).
+Unknown figures are "—", never partial sums presented as the whole: the
+header's gains leave out the positions whose gain isn't known and say so.
 
 The balance chart (`chart.rs`, `overview.rs`) sets its scroll position for a
 new series before the layout (`chart::scroll_to_end_of`): a value changed

@@ -151,14 +151,13 @@ fn account_fetch(
     options: SyncOptions,
     operations: SupportedOperations,
 ) -> Option<AccountFetch> {
-    let account = database.account(link.account_id)?;
+    database.account(link.account_id)?;
     let offered = |service: fn(&AccountServices) -> Availability| {
         link.services.as_ref().is_none_or(|services| service(services).is_usable())
     };
     let account_ref = account_ref(connection, link);
-    if account.account_type == AccountType::Depot || becomes_depot(database, link) {
-        let tan_every_time = link.services.as_ref().is_some_and(|services| services.holdings_tan_required);
-        if tan_every_time && scope == SyncScope::All {
+    if is_synced_as_depot(database, link) {
+        if scope == SyncScope::All && holdings_need_tan(link) {
             return None;
         }
         let holdings = operations.holdings && offered(|services| services.holdings);
@@ -181,6 +180,35 @@ fn account_fetch(
         holdings: false,
         depot_movements: None,
     })
+}
+
+/// The linked securities accounts that "Sync All" (`scope`
+/// [`SyncScope::All`]) leaves out because their bank asks for a TAN for
+/// their holdings every time; they are synced only on their own or with
+/// their connection. Empty for any other scope.
+pub fn left_out_for_tan(database: &Database, scope: SyncScope) -> Vec<u64> {
+    if scope != SyncScope::All {
+        return Vec::new();
+    }
+    database
+        .account_links
+        .iter()
+        .filter(|link| holdings_need_tan(link) && is_synced_as_depot(database, link))
+        .map(|link| link.account_id)
+        .collect()
+}
+
+/// Whether the linked account of `link` is synced as a securities account:
+/// it is one, or becomes one ([`becomes_depot`]).
+fn is_synced_as_depot(database: &Database, link: &AccountLink) -> bool {
+    database.account(link.account_id).is_some_and(|account| account.account_type == AccountType::Depot)
+        || becomes_depot(database, link)
+}
+
+/// Whether the bank asks for a TAN every time it sends the holdings of the
+/// linked account of `link`.
+fn holdings_need_tan(link: &AccountLink) -> bool {
+    link.services.as_ref().is_some_and(|services| services.holdings_tan_required)
 }
 
 /// Whether the linked account of `link`, which isn't a depot, is synced as

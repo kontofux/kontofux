@@ -736,3 +736,15 @@ fn an_account_synced_as_a_depot_becomes_one_with_its_logins_checking_account_as_
     assert_eq!(account.account_type, AccountType::Depot);
     assert_eq!(account.reference_account_id(), Some(f.giro));
 }
+
+#[test]
+fn sync_all_names_the_depots_it_leaves_out_for_a_tan() {
+    let (mut f, depot) = with_depot();
+    assert!(left_out_for_tan(&f.db, SyncScope::All).is_empty(), "no TAN needed");
+
+    set_services(&mut f.db, f.first, "13", depot_services(Availability::Offered, Availability::Offered, true));
+
+    assert_eq!(left_out_for_tan(&f.db, SyncScope::All), [depot]);
+    assert!(left_out_for_tan(&f.db, SyncScope::Connection(f.first)).is_empty(), "synced on purpose");
+    assert!(left_out_for_tan(&f.db, SyncScope::Account(depot)).is_empty());
+}

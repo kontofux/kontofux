@@ -752,3 +752,87 @@ fn a_bank_depot_s_position_compares_the_entries_with_the_statement() {
     assert_eq!(figures.quantity_match, Some(QuantityMatch::NotListed { entries: dec("25") }));
     assert_eq!((figures.cost_basis.source, figures.value, figures.unrealised), (CostSource::Unknown, None, None));
 }
+
+fn listed(security_id: u64, value: Option<Money>) -> SnapshotPosition {
+    SnapshotPosition {
+        security_id,
+        quantity: units("1"),
+        price: None,
+        price_date: None,
+        value,
+        bank_cost_price: None,
+        bank_purchase_date: None,
+    }
+}
+
+#[test]
+fn a_position_history_starts_when_listed_counts_a_sale_as_zero_and_skips_unknown_values() {
+    let (mut database, share, bond) = database();
+    let snapshots = [
+        (1, vec![listed(bond, Some(eur(100)))]),
+        (2, vec![listed(bond, Some(eur(100))), listed(share, Some(eur(1_000)))]),
+        (3, vec![listed(bond, Some(eur(100))), listed(share, None)]),
+        (5, vec![listed(bond, Some(eur(100))), listed(share, Some(usd(1_300)))]),
+        (6, vec![listed(bond, Some(eur(100))), listed(share, Some(eur(1_200)))]),
+        (8, vec![listed(bond, Some(eur(100)))]),
+    ];
+    for (day, positions) in snapshots {
+        database.add_depot_snapshot(bank_snapshot(day, None, positions)).unwrap();
+    }
+
+    let history = database.depot_position_history(DEPOT, share, BalancePeriod::Day);
+
+    let point = |day, minor| BalancePoint { period_start: date(day), balance: eur(minor) };
+    // Day 1: not yet listed; days 3 to 5: no value in euros, carried over.
+    assert_eq!(
+        history,
+        [
+            point(2, 1_000),
+            point(3, 1_000),
+            point(4, 1_000),
+            point(5, 1_000),
+            point(6, 1_200),
+            point(7, 1_200),
+            point(8, 0)
+        ]
+    );
+    assert!(database.depot_position_history(GIRO, share, BalancePeriod::Day).is_empty(), "not a depot");
+    assert!(database.depot_position_history(DEPOT, 999, BalancePeriod::Day).is_empty(), "never listed");
+}
+
+#[test]
+fn a_position_history_takes_each_periods_newest_value() {
+    let (mut database, share, _) = database();
+    for (day, value) in [(4, 1_000), (5, 1_100), (11, 1_300)] {
+        database.add_depot_snapshot(bank_snapshot(day, None, vec![listed(share, Some(eur(value)))])).unwrap();
+    }
+
+    let weeks = database.depot_position_history(DEPOT, share, BalancePeriod::Week);
+
+    // 2026-05-04 is a Monday: the 4th and 5th share a week.
+    assert_eq!(weeks.iter().map(|point| point.balance).collect::<Vec<_>>(), [eur(1_100), eur(1_300)]);
+    assert_eq!(weeks[0].period_start, date(4));
+}
+
+#[test]
+fn dividends_received_add_up_the_attributed_payments_in_the_depots_currency() {
+    let (mut database, share, bond) = database();
+    let pay = |database: &mut Database, minor| {
+        let transaction = Transaction { amount: eur(minor), booking_date: date(3), ..Transaction::default() };
+        database.add_transaction(GIRO, transaction).unwrap()
+    };
+    let first = pay(&mut database, 1_250);
+    let second = pay(&mut database, 750);
+    let in_dollars = {
+        let transaction = Transaction { amount: usd(500), booking_date: date(3), ..Transaction::default() };
+        database.add_transaction(GIRO, transaction).unwrap()
+    };
+    assert_eq!(database.depot_dividends(DEPOT, share), Ok(None), "none attributed");
+    for transaction in [first, second, in_dollars] {
+        database.set_dividend_link(DEPOT, transaction, Some(share)).unwrap();
+    }
+
+    assert_eq!(database.depot_dividends(DEPOT, share), Ok(Some(eur(2_000))));
+    assert_eq!(database.depot_dividends(DEPOT, bond), Ok(None));
+    assert_eq!(database.depot_dividends(GIRO, share), Ok(None), "not a depot");
+}

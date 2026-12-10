@@ -398,6 +398,8 @@ pub(crate) struct TransactionsView {
     /// Says that only a figure's transactions show.
     selection_banner: adw::Banner,
     actions: gio::SimpleActionGroup,
+    /// The selection holds only securities accounts.
+    only_depots: Cell<bool>,
     state: Rc<State>,
 }
 
@@ -488,6 +490,7 @@ impl TransactionsView {
             search_entry,
             selection_banner,
             actions,
+            only_depots: Cell::new(false),
             state,
         });
         view.root.append(&view.selection_banner);
@@ -514,6 +517,14 @@ impl TransactionsView {
         });
         view.update_empty_state();
         view
+    }
+
+    /// Whether the tab shows only securities accounts (which have no
+    /// transactions): its empty page says where to look instead.
+    pub(crate) fn set_only_depots(&self, only_depots: bool) {
+        if self.only_depots.replace(only_depots) != only_depots {
+            self.update_empty_state();
+        }
     }
 
     /// The widget to put on the Transactions tab.
@@ -640,7 +651,12 @@ impl TransactionsView {
     fn update_empty_state(&self) {
         let empty = self.filter_model.n_items() == 0;
         if empty {
-            if self.state.rows.borrow().is_empty() {
+            if self.state.rows.borrow().is_empty() && self.only_depots.get() {
+                self.empty.set_title(&gettext("No Transactions"));
+                self.empty.set_plain_description(&gettext(
+                    "Securities accounts have no transactions: purchases and sales appear on the paying account, and each securities account shows its own on its Holdings page.",
+                ));
+            } else if self.state.rows.borrow().is_empty() {
                 self.empty.set_title(&gettext("No Transactions"));
                 self.empty.set_plain_description(&gettext(
                     "Add one with the + button, import a statement file or synchronize with your bank.",

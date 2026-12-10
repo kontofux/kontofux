@@ -216,6 +216,45 @@ opens first so you can check it.
 categories, decide what a category counts as (spending, income, savings or
 not counted), and edit your rules or switch off built-in ones.
 
+## Securities accounts
+
+A securities account (depot) holds securities instead of money. Its value
+in the sidebar is the value of its holdings; when its prices are more than
+three days old, the sidebar names their day ("prices from 2 Dec"). Price
+changes are never income or spending: a securities account has no
+transactions, and its purchases and sales are paid from another account,
+where they count as money saved or taken back.
+
+With a securities account selected, the main view shows **Overview** and
+**Holdings**:
+
+- **Overview** shows the account's value with the day of its prices (with a
+  warning once they are more than five days old), its unrealised gain (what
+  the securities held gained since they were bought) and what was realised
+  this year, how the value is spread over the types of security (shares,
+  ETFs, funds, bonds and others), and the value over time, from the
+  holdings recorded for it.
+- **Holdings** lists the **Positions** (sorted by value, name or gain, and
+  for one type of security only if you choose; sold ones under **Closed
+  Positions**) or the **Movements**: the purchases, sales, transfers and
+  splits, newest first. A position's price is named with its day when it is
+  older than the statement.
+
+Choose a position to see its detail: its value and gain, where its cost
+comes from ("from your entries": the purchases recorded, first in, first
+out, fees included; or "from your bank": the average purchase price your
+bank reports), its value over time, what it realised and the taxes
+withheld, the dividends attributed to it, and its purchases and sales. A
+figure Kontofux can't know is shown as "—", never estimated; for example
+the gain of securities transferred in without a known cost. When your
+entries don't explain the quantity your bank reports, the detail says by
+how much, and a warning sign marks the position in the list. Gains are
+shown before taxes: Kontofux doesn't compute taxes, and its figures are no
+tax statement. Losses are shown in red, and every gain has its sign.
+
+A group with only securities accounts has no Reports, and its Transactions
+page says where purchases and sales are.
+
 ## Locking
 
 Main menu → **Lock** (Ctrl+L) closes the database and asks for the password
@@ -239,7 +278,9 @@ your bank uses one) and connect: your bank
 asks for your PIN and usually a TAN. Then choose your TAN method (and, where
 your bank asks for one, your TAN device) and decide for each account whether
 to add it, link it to an existing account, or leave it out. A securities
-account (depot) your bank lists is added as a securities account; if the
+account (depot) your bank lists is added as a securities account, in the
+group **Investments**; it can be linked only to a securities account or to
+an account without transactions, which then becomes one. If the
 connection has exactly one checking account, it becomes the securities
 account's reference account (the account purchases are paid from), which
 you can change in the account's settings at any time. Connections are
@@ -293,8 +334,9 @@ their value, and the purchases, sales and transfers of the last 90 days
 (later on, since the last synchronization); older ones come when you ask
 for older history (most banks want a TAN for that). If your bank asks for a
 TAN every time it sends the holdings, **Synchronize** leaves that account
-out, so that a TAN isn't needed for every synchronization: synchronize it
-from its context menu or with its connection. An account linked earlier
+out, so that a TAN isn't needed for every synchronization, and its summary
+and the account's **Holdings** say so: synchronize it from its context menu
+or with its connection. An account linked earlier
 that has no transactions and that your bank reports as a securities
 account becomes one with its next synchronization, and Kontofux tells you
 so; an account with transactions is never changed.
