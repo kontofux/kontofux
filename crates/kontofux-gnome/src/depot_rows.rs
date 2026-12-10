@@ -394,8 +394,6 @@ impl PositionRow {
 /// `year` is the current one (for its realised gain).
 pub(crate) fn position_rows(database: &Database, account_id: u64, year: i32) -> Vec<PositionRow> {
     let snapshots = database.depot_snapshots(account_id);
-    let newest = snapshots.last().copied();
-    let from_bank = newest.is_some_and(|snapshot| snapshot.source == SnapshotSource::Bank);
     database
         .depot_position_ids(account_id)
         .into_iter()
@@ -406,9 +404,12 @@ pub(crate) fn position_rows(database: &Database, account_id: u64, year: i32) -> 
                 return Some(row);
             };
             let quantity_kind = database.security(security_id).map(|s| s.quantity_kind).unwrap_or(QuantityKind::Units);
-            if from_bank {
+            // The statement that tells about it: an incomplete one that
+            // leaves it out doesn't say it was sold.
+            let statement = database.position_statement(account_id, security_id);
+            if statement.is_some_and(|snapshot| snapshot.source == SnapshotSource::Bank) {
                 let listed =
-                    newest.and_then(|snapshot| snapshot.positions.iter().find(|p| p.security_id == security_id));
+                    statement.and_then(|snapshot| snapshot.positions.iter().find(|p| p.security_id == security_id));
                 row.quantity =
                     Some(listed.map_or(Quantity { kind: quantity_kind, value: Decimal::ZERO }, |p| p.quantity));
                 row.price = listed.and_then(|p| p.price);
@@ -421,7 +422,7 @@ pub(crate) fn position_rows(database: &Database, account_id: u64, year: i32) -> 
                 });
                 if let Some((price, day)) = priced {
                     row.price = Some(price);
-                    row.price_date = newest.filter(|snapshot| snapshot.as_of != day).map(|_| day);
+                    row.price_date = snapshots.last().filter(|snapshot| snapshot.as_of != day).map(|_| day);
                 }
             }
             row.closed = row.quantity.is_some_and(|quantity| quantity.value.is_zero());
@@ -1035,7 +1036,7 @@ pub(crate) fn position_detail(
     let security = database.security(security_id)?;
     let row = position_rows(database, account_id, year).into_iter().find(|row| row.security_id == security_id)?;
     let figures = database.depot_position(account_id, security_id)?.ok();
-    let statement_date = database.depot_snapshots(account_id).last().map(|snapshot| snapshot.as_of);
+    let statement_date = database.position_statement(account_id, security_id).map(|snapshot| snapshot.as_of);
 
     let mut identifiers = Vec::new();
     if let Some(isin) = &security.isin {

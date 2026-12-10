@@ -593,6 +593,35 @@ pub fn ledger_quantities<'a>(
     })
 }
 
+/// Which entries a statement of holdings counts: those settled by its day
+/// or those traded by then, whichever explains its quantity (settled
+/// where both or neither do).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatementCut {
+    Settled,
+    Traded,
+}
+
+impl StatementCut {
+    /// The cut by which the entries' `ledger` quantities explain the
+    /// `bank` quantity.
+    pub fn of(ledger: LedgerQuantities, bank: Decimal) -> StatementCut {
+        if ledger.settled != bank && ledger.traded == bank {
+            StatementCut::Traded
+        } else {
+            StatementCut::Settled
+        }
+    }
+
+    /// Whether a statement of `as_of` counts `entry`.
+    pub fn counts(self, entry: &SecurityEntry, as_of: Date) -> bool {
+        match self {
+            StatementCut::Settled => effective_date(entry) <= as_of,
+            StatementCut::Traded => entry.date <= as_of,
+        }
+    }
+}
+
 /// How the entries' quantity compares with the bank's (D.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuantityMatch {

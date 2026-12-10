@@ -35,9 +35,10 @@ impl Database {
     /// over time, from the depot's snapshots: one point per `period` from
     /// the first snapshot listing it to the newest snapshot, each the value
     /// in the newest snapshot of that period (carried over periods without
-    /// one). A snapshot that no longer lists it counts as zero (sold); one
-    /// that lists it without a value in the depot's currency is left out
-    /// (nothing is converted or guessed). At most the newest
+    /// one). A complete snapshot that no longer lists it counts as zero
+    /// (sold); an incomplete one that doesn't list it, or one that lists it
+    /// without a value in the depot's currency, is left out (nothing is
+    /// converted or guessed). At most the newest
     /// [`MAX_BALANCE_POINTS`] periods; empty if the account isn't a depot.
     pub fn depot_position_history(
         &self,
@@ -54,7 +55,7 @@ impl Database {
         for snapshot in self.depot_snapshots(account_id) {
             let value = match snapshot.positions.iter().find(|position| position.security_id == security_id) {
                 Some(position) => position.value.filter(|value| value.currency() == currency).map(Money::minor),
-                None if listed_before => Some(0),
+                None if listed_before && !snapshot.incomplete => Some(0),
                 None => None,
             };
             listed_before |= snapshot.positions.iter().any(|position| position.security_id == security_id);
@@ -104,13 +105,14 @@ impl Database {
     }
 
     /// The day a purchase the entries of the security `security_id` lack
-    /// (compared with the depot's newest bank statement) most likely took
+    /// (compared with the bank statement that tells about it, see
+    /// [`Self::position_statement`]) most likely took
     /// place: the purchase day the bank reports for the position, else the
     /// day before the oldest entry of the security, else the day before
     /// the statement; never after the statement. `None` without a bank
     /// statement.
     pub fn missing_entry_date(&self, account_id: u64, security_id: u64) -> Option<Date> {
-        let statement = self.newest_bank_statement(account_id)?;
+        let statement = self.bank_statement(account_id, security_id)?;
         let reported = statement
             .positions
             .iter()
@@ -162,7 +164,7 @@ impl Database {
         let Some(QuantityMatch::Fewer { entries, bank, .. }) = figures.quantity_match else {
             return None;
         };
-        let statement = self.newest_bank_statement(account_id)?;
+        let statement = self.bank_statement(account_id, security_id)?;
         let position = statement.positions.iter().find(|position| position.security_id == security_id)?;
         let quantity = Quantity { kind: position.quantity.kind, value: bank.checked_sub(entries).ok()? };
         if !quantity.value.is_positive() {
@@ -180,8 +182,9 @@ impl Database {
         })
     }
 
-    /// The depot's newest snapshot if the bank made it.
-    fn newest_bank_statement(&self, account_id: u64) -> Option<&super::DepotSnapshot> {
-        self.depot_snapshots(account_id).last().copied().filter(|snapshot| snapshot.source == SnapshotSource::Bank)
+    /// The snapshot that tells about the security `security_id` (see
+    /// [`Self::position_statement`]) if the bank made it.
+    fn bank_statement(&self, account_id: u64, security_id: u64) -> Option<&super::DepotSnapshot> {
+        self.position_statement(account_id, security_id).filter(|snapshot| snapshot.source == SnapshotSource::Bank)
     }
 }

@@ -150,6 +150,10 @@ pub enum DepotError {
     /// The user linked the payment to another entry already.
     PaymentTaken,
     TooManyRejectedPayments,
+    /// Prices recorded for this day wouldn't be kept: the history keeps
+    /// only the newest record of each week or month that far back (see
+    /// `retention`).
+    SnapshotNotKept,
 }
 
 impl fmt::Display for DepotError {
@@ -187,6 +191,7 @@ impl fmt::Display for DepotError {
             DepotError::TooManyDividendLinks => "too many dividend payments attributed",
             DepotError::PaymentTaken => "the payment is linked to another entry",
             DepotError::TooManyRejectedPayments => "too many payments rejected",
+            DepotError::SnapshotNotKept => "a later record of the same week or month replaces one of this day",
         })
     }
 }
@@ -201,9 +206,9 @@ pub enum AccountTypeError {
     /// Only an account without transactions can become a securities
     /// account: their amounts would no longer count.
     HasTransactions,
-    /// A securities account with entries, snapshots or dividends can't
-    /// become another type: they would no longer count.
-    HoldsSecurities,
+    /// A securities account with entries can't become another type: they
+    /// would no longer count.
+    HasEntries,
 }
 
 impl fmt::Display for AccountTypeError {
@@ -211,7 +216,7 @@ impl fmt::Display for AccountTypeError {
         f.write_str(match self {
             AccountTypeError::UnknownAccount => "no such account",
             AccountTypeError::HasTransactions => "an account with transactions can't become a securities account",
-            AccountTypeError::HoldsSecurities => "a securities account with holdings can't become another type",
+            AccountTypeError::HasEntries => "a securities account with entries can't become another type",
         })
     }
 }
@@ -219,20 +224,21 @@ impl fmt::Display for AccountTypeError {
 impl std::error::Error for AccountTypeError {}
 
 /// Whether an account of type `current` may become one of type `target`:
-/// a securities account only without transactions, and another type only
-/// without depot data (see [`Database::has_depot_data`]).
+/// a securities account only without transactions, and a securities
+/// account another type only without entries (its snapshots go with the
+/// change, see [`Database::set_account_type`]).
 pub fn account_type_change(
     current: AccountType,
     target: AccountType,
     has_transactions: bool,
-    has_depot_data: bool,
+    has_entries: bool,
 ) -> Result<(), AccountTypeError> {
     if current == target {
         Ok(())
     } else if target == AccountType::Depot && has_transactions {
         Err(AccountTypeError::HasTransactions)
-    } else if current == AccountType::Depot && has_depot_data {
-        Err(AccountTypeError::HoldsSecurities)
+    } else if current == AccountType::Depot && has_entries {
+        Err(AccountTypeError::HasEntries)
     } else {
         Ok(())
     }
@@ -416,12 +422,14 @@ impl Database {
 
     /// Changes the type of the account `account_id` to `target`, if
     /// [`account_type_change`] allows it. A new securities account loses
-    /// its available balance; an account that is no longer one, its depot
-    /// settings.
+    /// its available balance; an account that is no longer one, its
+    /// snapshots (see [`Self::depot_snapshots`]: the user confirms that
+    /// first) and depot settings.
     pub fn set_account_type(&mut self, account_id: u64, target: AccountType) -> Result<(), AccountTypeError> {
         let current = self.account(account_id).ok_or(AccountTypeError::UnknownAccount)?.account_type;
         let has_transactions = self.transactions.iter().any(|tx| tx.account_id == account_id);
-        account_type_change(current, target, has_transactions, self.has_depot_data(account_id))?;
+        let has_entries = self.security_entries(account_id).next().is_some();
+        account_type_change(current, target, has_transactions, has_entries)?;
         if current == target {
             return Ok(());
         }
@@ -432,7 +440,9 @@ impl Database {
         if let Some(account) = self.account_mut(account_id) {
             account.account_type = target;
         }
+        self.depot_snapshots.retain(|snapshot| snapshot.account_id != account_id);
         self.depot_settings.retain(|settings| settings.account_id != account_id);
+        self.match_depot_payments();
         Ok(())
     }
 
@@ -603,15 +613,30 @@ impl Database {
     }
 
     /// The securities of the depot `account_id` that have figures: those
-    /// of its entries and of its newest snapshot, by id.
+    /// of its entries and those its statements list (see
+    /// [`Self::position_statement`]), by id.
     pub fn depot_position_ids(&self, account_id: u64) -> Vec<u64> {
-        let newest = self.depot_snapshots(account_id).last().map(|snapshot| &snapshot.positions);
+        let snapshots = self.depot_snapshots(account_id);
+        // The newest snapshot, and before it the incomplete ones back to
+        // the newest complete one: what they leave out may still be held.
+        let complete = snapshots.iter().rposition(|snapshot| !snapshot.incomplete).unwrap_or(0);
+        let listed = snapshots.get(complete..).unwrap_or_default().iter().flat_map(|snapshot| &snapshot.positions);
         let ids: BTreeSet<u64> = self
             .security_entries(account_id)
             .map(|entry| entry.security_id)
-            .chain(newest.into_iter().flatten().map(|position| position.security_id))
+            .chain(listed.map(|position| position.security_id))
             .collect();
         ids.into_iter().collect()
+    }
+
+    /// The snapshot that tells about the security `security_id` in the
+    /// depot `account_id`: the newest that lists it or is complete. An
+    /// incomplete statement (positions skipped, an answer cut short) that
+    /// doesn't list it says nothing about it: never that it was sold.
+    pub fn position_statement(&self, account_id: u64, security_id: u64) -> Option<&DepotSnapshot> {
+        self.depot_snapshots(account_id).into_iter().rev().find(|snapshot| {
+            !snapshot.incomplete || snapshot.positions.iter().any(|position| position.security_id == security_id)
+        })
     }
 
     /// The figures of the security `security_id` in the depot `account_id`
@@ -619,8 +644,10 @@ impl Database {
     ///
     /// The value: for a bank statement, the bank's; for a manual depot,
     /// what the entries hold now at the newest price entered. The
-    /// entries are compared with the newest snapshot only if the bank made
-    /// it.
+    /// entries are compared with the statement that tells about the
+    /// security ([`Self::position_statement`]) only if the bank made it,
+    /// and its cost is that of the entries the statement counts: entries
+    /// after its day aren't in its value.
     pub fn depot_position(&self, account_id: u64, security_id: u64) -> Option<Result<PositionFigures, CalcError>> {
         let currency = self.depot_account(account_id).ok()?.currency();
         Some(self.position_figures(account_id, security_id, currency))
@@ -637,13 +664,16 @@ impl Database {
         let ledger = calc::fifo(entries.iter().copied(), security_id, currency)?;
         let quantity_kind = self.security(security_id).map_or(QuantityKind::Units, |security| security.quantity_kind);
         let snapshots = self.depot_snapshots(account_id);
-        let newest = snapshots.last();
-        let listed = newest.and_then(|snapshot| snapshot.positions.iter().find(|p| p.security_id == security_id));
-        let entries_cost = ledger.remaining_cost()?;
-        let (quantity_match, bank, value) = match newest {
+        let statement = self.position_statement(account_id, security_id);
+        let listed = statement.and_then(|snapshot| snapshot.positions.iter().find(|p| p.security_id == security_id));
+        let (quantity_match, bank, value, entries_cost) = match statement {
             Some(snapshot) if snapshot.source == SnapshotSource::Bank => {
                 let quantities = calc::ledger_quantities(entries.iter().copied(), security_id, snapshot.as_of)?;
-                let matched = calc::quantity_match(quantities, listed.map(|position| position.quantity.value));
+                let bank_quantity = listed.map(|position| position.quantity.value);
+                let matched = calc::quantity_match(quantities, bank_quantity);
+                let cut = calc::StatementCut::of(quantities, bank_quantity.unwrap_or(Decimal::ZERO));
+                let counted = entries.iter().copied().filter(|entry| cut.counts(entry, snapshot.as_of));
+                let entries_cost = calc::fifo(counted, security_id, currency)?.remaining_cost()?;
                 let bank = listed.map(|position| calc::BankPosition {
                     quantity: position.quantity,
                     cost_price: position.bank_cost_price,
@@ -655,7 +685,7 @@ impl Database {
                     cost_price: None,
                     matches_entries: matched == calc::QuantityMatch::Equal,
                 }));
-                (Some(matched), bank, listed.and_then(|position| position.value))
+                (Some(matched), bank, listed.and_then(|position| position.value), entries_cost)
             }
             _ => {
                 let quantity = Quantity { kind: quantity_kind, value: ledger.quantity()? };
@@ -668,7 +698,7 @@ impl Database {
                 } else {
                     calc::position_value(&[], &quantity, price.as_ref(), currency)
                 };
-                (None, None, value)
+                (None, None, value, ledger.remaining_cost()?)
             }
         };
         let cost_basis = calc::cost_basis(entries_cost, bank.as_ref(), currency);
@@ -823,7 +853,8 @@ impl Database {
     /// a price here keeps the newest earlier one (with its date). Each
     /// position is worth quantity × price, rounded to the cent, where the
     /// price is in the depot's currency; the total is known if every held
-    /// position's value is.
+    /// position's value is. Refused for a day the history wouldn't keep
+    /// ([`DepotError::SnapshotNotKept`]): the prices would be gone at once.
     pub fn record_manual_snapshot(
         &mut self,
         account_id: u64,
@@ -839,6 +870,10 @@ impl Database {
             if !seen.insert(*security_id) {
                 return Err(DepotError::DuplicatePosition);
             }
+        }
+        self.depot_account(account_id)?;
+        if !self.snapshot_day_kept(account_id, as_of) {
+            return Err(DepotError::SnapshotNotKept);
         }
         let positions = prices
             .iter()
@@ -892,6 +927,22 @@ impl Database {
         Ok(())
     }
 
+    /// Whether a snapshot of the depot `account_id` on `as_of` (replacing
+    /// one of that day) would survive [`retention`].
+    fn snapshot_day_kept(&self, account_id: u64, as_of: Date) -> bool {
+        let mut dates: Vec<Date> = self
+            .depot_snapshots
+            .iter()
+            .filter(|snapshot| snapshot.account_id == account_id && snapshot.as_of != as_of)
+            .map(|snapshot| snapshot.as_of)
+            .chain([as_of])
+            .collect();
+        dates.sort_unstable();
+        dates.dedup();
+        let kept = retention::kept(&dates);
+        dates.binary_search(&as_of).ok().and_then(|index| kept.get(index).copied()).unwrap_or(false)
+    }
+
     /// Applies [`retention`] to the snapshots of `account_id` (one per
     /// day; should a file hold several, the last of a day is kept).
     fn thin_depot_snapshots(&mut self, account_id: u64) {
@@ -913,8 +964,9 @@ impl Database {
 
     /// Re-derives the quantities, values and totals of the manual
     /// snapshots of `account_id` from its entries and prices, oldest first
-    /// (a missing price is carried forward from an earlier snapshot), and
-    /// then the account's balance from its valuation.
+    /// (a missing price is carried forward from an earlier snapshot, or
+    /// kept as carried before if the snapshot it came from was thinned
+    /// away), and then the account's balance from its valuation.
     fn revalue_manual_snapshots(&mut self, account_id: u64) {
         let Ok(account) = self.depot_account(account_id) else {
             return;
@@ -927,6 +979,7 @@ impl Database {
             .filter(|&index| self.depot_snapshots[index].account_id == account_id)
             .collect();
         order.sort_by_key(|&index| self.depot_snapshots[index].as_of);
+        let days: HashSet<Date> = order.iter().map(|&index| self.depot_snapshots[index].as_of).collect();
 
         let mut revalued = Vec::new();
         let mut holdings = ledger::Holdings::new();
@@ -941,13 +994,26 @@ impl Database {
                     uncomputable.insert(entry.security_id);
                 }
             }
+            let as_of = snapshot.as_of;
             if snapshot.source == SnapshotSource::Manual {
-                let positions = manual_positions(snapshot, &holdings, &uncomputable, &last_prices, &kinds, currency);
-                revalued.push((index, positions));
-            }
-            for position in &self.depot_snapshots[index].positions {
-                if let (Some(price), None) = (position.price, position.price_date) {
-                    last_prices.insert(position.security_id, (price, snapshot.as_of));
+                let prices = PriceHistory { last: &last_prices, days: &days };
+                let (positions, total) = manual_positions(snapshot, &holdings, &uncomputable, prices, &kinds, currency);
+                for position in &positions {
+                    if let Some(price) = position.price {
+                        remember_price(
+                            &mut last_prices,
+                            position.security_id,
+                            price,
+                            position.price_date.unwrap_or(as_of),
+                        );
+                    }
+                }
+                revalued.push((index, (positions, total)));
+            } else {
+                for position in &snapshot.positions {
+                    if let (Some(price), None) = (position.price, position.price_date) {
+                        last_prices.insert(position.security_id, (price, as_of));
+                    }
                 }
             }
         }
@@ -1087,14 +1153,56 @@ fn checked_note(note: Option<&str>) -> Result<Option<String>, DepotError> {
     Ok(Some(note.to_string()))
 }
 
+/// The prices a manual snapshot may carry forward.
+#[derive(Clone, Copy)]
+struct PriceHistory<'a> {
+    /// The newest earlier price of each security, with its day.
+    last: &'a BTreeMap<u64, (SecurityPrice, Date)>,
+    /// The days of the depot's snapshots: a carried price whose day isn't
+    /// among them came from a snapshot thinned away since.
+    days: &'a HashSet<Date>,
+}
+
+impl PriceHistory<'_> {
+    /// The price `snapshot` carries for `security_id`: the newer of the
+    /// newest earlier one and the one it carried before, where the
+    /// snapshot that one came from is gone.
+    fn carried(&self, snapshot: &DepotSnapshot, security_id: u64) -> Option<(SecurityPrice, Date)> {
+        let kept = snapshot
+            .positions
+            .iter()
+            .find(|position| position.security_id == security_id)
+            .and_then(|position| Some((position.price?, position.price_date?)))
+            .filter(|(_, day)| !self.days.contains(day));
+        match (self.last.get(&security_id).copied(), kept) {
+            (Some(last), Some(kept)) if kept.1 > last.1 => Some(kept),
+            (Some(last), _) => Some(last),
+            (None, kept) => kept,
+        }
+    }
+}
+
+/// Remembers `price` of `day` as the newest price of `security_id` unless
+/// a newer one is known.
+fn remember_price(
+    prices: &mut BTreeMap<u64, (SecurityPrice, Date)>,
+    security_id: u64,
+    price: SecurityPrice,
+    day: Date,
+) {
+    if prices.get(&security_id).is_none_or(|(_, known)| *known <= day) {
+        prices.insert(security_id, (price, day));
+    }
+}
+
 /// The positions and total of the manual `snapshot`, given the `holdings`
-/// on its day and the newest earlier prices: every security held (or not
+/// on its day and the `prices` it may carry: every security held (or not
 /// computable) and every one the user priced, by id.
 fn manual_positions(
     snapshot: &DepotSnapshot,
     holdings: &ledger::Holdings,
     uncomputable: &BTreeSet<u64>,
-    last_prices: &BTreeMap<u64, (SecurityPrice, Date)>,
+    prices: PriceHistory<'_>,
     kinds: &BTreeMap<u64, QuantityKind>,
     currency: Currency,
 ) -> (Vec<SnapshotPosition>, Option<Money>) {
@@ -1123,8 +1231,8 @@ fn manual_positions(
         let quantity = Quantity { kind, value: holdings.get(&security_id).copied().unwrap_or(Decimal::ZERO) };
         let (price, price_date) = match own_prices.get(&security_id) {
             Some(price) => (Some(*price), None),
-            None => match last_prices.get(&security_id) {
-                Some((price, date)) => (Some(*price), (*date != snapshot.as_of).then_some(*date)),
+            None => match prices.carried(snapshot, security_id) {
+                Some((price, date)) => (Some(price), (date != snapshot.as_of).then_some(date)),
                 None => (None, None),
             },
         };

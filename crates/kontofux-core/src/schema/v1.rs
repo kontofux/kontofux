@@ -33,7 +33,7 @@
 // `migrate` turns a version 1 database into the current one, field by
 // field; what version 2 added starts empty or as the bank's default:
 // - `AccountType` gained `Depot` (no existing type changes meaning);
-// - `Account` gained `reference_account_id` (`None`);
+// - `Account` gained `reference` (`ReferenceChoice::Unset`);
 // - `AccountServices` gained `holdings`, `depot_movements` (both
 //   `BankDecides` until the bank's next report) and
 //   `holdings_tan_required` (`false`);
@@ -344,7 +344,7 @@ impl Migrate for Account {
             bank_code: self.bank_code,
             comment: self.comment,
             balance_date: self.balance_date.migrate()?,
-            reference_account_id: None,
+            reference: crate::model::ReferenceChoice::Unset,
         })
     }
 }

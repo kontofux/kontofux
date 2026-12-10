@@ -89,7 +89,21 @@ pub struct Account {
     /// account. Changed only through [`crate::Database::set_reference_account`];
     /// read through [`crate::Database::reference_account`], which ignores
     /// one a file may hold that is no longer valid.
-    pub(crate) reference_account_id: Option<u64>,
+    pub(crate) reference: ReferenceChoice,
+}
+
+/// An account's reference account as stored (see
+/// [`Account::reference_account_id`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum ReferenceChoice {
+    /// None chosen: setting up or syncing a bank connection may preset
+    /// one.
+    #[default]
+    Unset,
+    /// The user removed the one it had: nothing presets one again.
+    Cleared,
+    /// The account with this id.
+    Account(u64),
 }
 
 impl Account {
@@ -101,7 +115,16 @@ impl Account {
     /// The id of its reference account as stored (see
     /// [`crate::Database::reference_account`] for the validated one).
     pub fn reference_account_id(&self) -> Option<u64> {
-        self.reference_account_id
+        match self.reference {
+            ReferenceChoice::Account(id) => Some(id),
+            ReferenceChoice::Unset | ReferenceChoice::Cleared => None,
+        }
+    }
+
+    /// Whether no reference account was ever chosen for it, nor one the
+    /// user removed: only then may one be preset.
+    pub fn reference_unset(&self) -> bool {
+        self.reference == ReferenceChoice::Unset
     }
 }
 

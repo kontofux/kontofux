@@ -105,6 +105,20 @@ fn pay(database: &mut Database, account: u64, minor: i64, day: u32, purpose: &st
     database.add_transaction(account, tx).unwrap()
 }
 
+/// A payment from or to `counterparty_bic` and `counterparty_iban`.
+fn pay_to(database: &mut Database, minor: i64, day: u32, bic: Option<&str>, iban: Option<&str>) -> u64 {
+    let tx = Transaction {
+        counterparty: "Broker".into(),
+        purpose: "Rechnung 4711".into(),
+        amount: eur(minor),
+        booking_date: date(day),
+        counterparty_bic: bic.map(str::to_string),
+        counterparty_iban: iban.map(str::to_string),
+        ..Transaction::default()
+    };
+    database.add_transaction(GIRO, tx).unwrap()
+}
+
 fn add(database: &mut Database, draft: EntryDraft) -> u64 {
     database.add_security_entry(DEPOT, draft).unwrap()
 }
@@ -130,24 +144,60 @@ fn a_payment_naming_the_security_links_even_among_equal_amounts() {
 }
 
 #[test]
-fn a_payment_unique_by_amount_and_date_on_the_reference_account_links() {
+fn a_payment_unique_by_amount_and_date_on_the_reference_account_links_if_it_looks_like_a_trade() {
     let (mut database, share) = setup();
     let entry = add(&mut database, buy(share, 10, 50_000));
     // Too far, the wrong sign, another account: none of them fit.
-    pay(&mut database, GIRO, -50_000, 4, "");
-    pay(&mut database, GIRO, 50_000, 10, "");
-    pay(&mut database, SAVINGS, -50_000, 10, "");
+    pay(&mut database, GIRO, -50_000, 4, "Wertpapierkauf");
+    pay(&mut database, GIRO, 50_000, 10, "Wertpapierkauf");
+    pay(&mut database, SAVINGS, -50_000, 10, "Wertpapierkauf");
     assert_eq!(link(&database, entry), PaymentLink::Open);
-    let paid = pay(&mut database, GIRO, -50_000, 15, "");
+    let paid = pay(&mut database, GIRO, -50_000, 15, "Wertpapierkauf Example Share");
     assert_eq!(link(&database, entry), PaymentLink::Matched(paid), "five days after");
+}
+
+#[test]
+fn amount_and_date_alone_are_only_a_suggestion() {
+    // The reported risk: any payment of the same amount near the day (on a
+    // reference account preset to the wrong account, say) was linked, and
+    // real spending vanished from the reports as money moved to the depot.
+    let (mut database, share) = setup();
+    let entry = add(&mut database, buy(share, 10, 50_000));
+    let rent = pay(&mut database, GIRO, -50_000, 11, "Miete Februar");
+
+    assert_eq!(link(&database, entry), PaymentLink::Open);
+    let suggested: Vec<(u64, Option<u64>)> =
+        database.depot_payment_suggestions(date(20)).iter().map(|s| (s.transaction, s.entry)).collect();
+    assert_eq!(suggested, [(rent, Some(entry))], "the user decides");
+    let analysis = Analysis::build(&database, date(20));
+    assert_eq!(analysis.assignment(rent).unwrap().transfer, None, "still spending");
+}
+
+#[test]
+fn the_depot_s_bank_as_counterparty_is_a_sign_of_a_trade() {
+    let (mut database, share) = setup();
+    let depot = database.account_mut(DEPOT).unwrap();
+    depot.bic = Some("BROKDEFFXXX".into());
+    depot.bank_code = Some("50010060".into());
+    let by_bic = add(&mut database, buy(share, 10, 50_000));
+    let by_iban = add(&mut database, sell(share, 10, 60_000));
+    let other_bank = add(&mut database, buy(share, 10, 70_000));
+
+    let bic_paid = pay_to(&mut database, -50_000, 11, Some("brokdeff"), None);
+    let iban_paid = pay_to(&mut database, 60_000, 11, None, Some("DE89 5001 0060 0123 4567 89"));
+    pay_to(&mut database, -70_000, 11, Some("OTHRDEFFXXX"), Some("DE02120300000000202051"));
+
+    assert_eq!(link(&database, by_bic), PaymentLink::Matched(bic_paid), "the bank of its BIC");
+    assert_eq!(link(&database, by_iban), PaymentLink::Matched(iban_paid), "its bank code in the IBAN");
+    assert_eq!(link(&database, other_bank), PaymentLink::Open, "another bank's");
 }
 
 #[test]
 fn ambiguous_payments_are_suggested_not_linked() {
     let (mut database, share) = setup();
     let entry = add(&mut database, buy(share, 10, 50_000));
-    let first = pay(&mut database, GIRO, -50_000, 9, "");
-    let second = pay(&mut database, GIRO, -50_000, 12, "");
+    let first = pay(&mut database, GIRO, -50_000, 9, "Wertpapierkauf");
+    let second = pay(&mut database, GIRO, -50_000, 12, "Wertpapierkauf");
     assert_eq!(link(&database, entry), PaymentLink::Open);
 
     let suggestions = database.depot_payment_suggestions(date(20));
@@ -214,7 +264,7 @@ fn without_a_reference_account_only_strong_matches_on_the_connections_accounts_l
 fn not_a_transfer_and_the_users_links_win_over_matching() {
     let (mut database, share) = setup();
     let entry = add(&mut database, buy(share, 10, 50_000));
-    let paid = pay(&mut database, GIRO, -50_000, 10, "");
+    let paid = pay(&mut database, GIRO, -50_000, 10, "Wertpapierkauf");
     assert_eq!(link(&database, entry), PaymentLink::Matched(paid));
 
     database.set_transfer_marks(&HashSet::from([paid]), Some(TransferMark::NotTransfer));
@@ -243,7 +293,7 @@ fn not_a_transfer_and_the_users_links_win_over_matching() {
     // An entry that no longer counts loses what matching found.
     database.set_entry_payment(other, PaymentLink::Open).unwrap();
     let third = add(&mut database, buy(share, 20, 30_000));
-    let fitting = pay(&mut database, GIRO, -30_000, 20, "");
+    let fitting = pay(&mut database, GIRO, -30_000, 20, "Sparplan");
     assert_eq!(link(&database, third), PaymentLink::Matched(fitting));
     database.set_security_entry_counted(third, false).unwrap();
     assert_eq!(link(&database, third), PaymentLink::Open);
@@ -254,9 +304,9 @@ fn a_new_reference_account_rematches_and_keeps_the_users_links() {
     let (mut database, share) = setup();
     let matched = add(&mut database, buy(share, 10, 50_000));
     let chosen = add(&mut database, buy(share, 12, 20_000));
-    let on_giro = pay(&mut database, GIRO, -50_000, 10, "");
+    let on_giro = pay(&mut database, GIRO, -50_000, 10, "Wertpapierkauf");
     let chosen_payment = pay(&mut database, GIRO, -20_000, 12, "");
-    let on_savings = pay(&mut database, SAVINGS, -50_000, 11, "");
+    let on_savings = pay(&mut database, SAVINGS, -50_000, 11, "Wertpapierkauf");
     database.set_entry_payment(chosen, PaymentLink::Chosen(chosen_payment)).unwrap();
     assert_eq!(link(&database, matched), PaymentLink::Matched(on_giro));
 
@@ -309,9 +359,9 @@ fn a_linked_payment_is_money_moved_to_the_depot_not_spending() {
     let (mut database, share) = setup();
     pay(&mut database, GIRO, 300_000, 1, "Gehalt");
     let bought = add(&mut database, buy(share, 10, 50_000));
-    let paid = pay(&mut database, GIRO, -50_000, 10, "");
+    let paid = pay(&mut database, GIRO, -50_000, 10, "Wertpapierkauf");
     let sold = add(&mut database, sell(share, 15, 20_000));
-    let received = pay(&mut database, GIRO, 20_000, 15, "");
+    let received = pay(&mut database, GIRO, 20_000, 15, "Wertpapierverkauf");
     assert_eq!(link(&database, bought), PaymentLink::Matched(paid));
     assert_eq!(link(&database, sold), PaymentLink::Matched(received));
 
@@ -377,7 +427,7 @@ fn recent_texts_of_securities_trades_are_suggested_until_rejected() {
 fn the_picker_offers_unlinked_payments_near_the_date_with_the_right_sign() {
     let (mut database, share) = setup();
     let entry = add(&mut database, buy(share, 15, 50_000));
-    let own = pay(&mut database, GIRO, -50_000, 15, "");
+    let own = pay(&mut database, GIRO, -50_000, 15, "Wertpapierkauf");
     assert_eq!(link(&database, entry), PaymentLink::Matched(own));
     let other_entry = add(&mut database, buy(share, 1, 1_000));
     let taken = pay(&mut database, GIRO, -2_000, 14, "");

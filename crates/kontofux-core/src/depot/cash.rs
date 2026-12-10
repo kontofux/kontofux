@@ -27,7 +27,9 @@
 // (`reports::transfers`), never as spending or income.
 //
 // Automatic matching (`Database::match_depot_payments`) is deterministic
-// and links only what is unique. It runs after every change that could
+// and links only what is unique and shows a sign of the trade: an amount
+// and a date alone could be any payment, and linking one would hide real
+// spending. It runs after every change that could
 // change its result (a sync or import, a change of entries, links, marks,
 // transactions or a depot's reference account) and recomputes every link
 // it made from scratch, so its result depends only on the data, never on
@@ -41,12 +43,16 @@
 //    a purchase, received for a sale) at most `PAYMENT_WINDOW_DAYS` from
 //    its settlement date. Linked if it is the only such transaction for
 //    the entry and the entry the only such one for it.
-// 2. Amount and date on the reference account: linked if the transaction
-//    is the only one that fits the entry and the entry the only open one
-//    it fits, as pair matching does for transfers.
+// 2. Amount and date on the reference account, with a sign of a securities
+//    trade: the counterparty is the depot's bank (its BIC, or its bank code
+//    in the counterparty's IBAN), or the purpose speaks of a securities
+//    trade (`says_securities_trade`). Linked if the transaction is the only
+//    such one for the entry and the entry the only open one it fits, as
+//    pair matching does for transfers.
 // 3. Weaker signs are suggestions the user confirms or rejects
-//    (`payment_suggestions`): a fitting transaction that isn't unique, or
-//    a recent one whose text speaks of a securities trade.
+//    (`payment_suggestions`): a fitting transaction without such a sign or
+//    that isn't unique, or a recent one whose text speaks of a securities
+//    trade.
 //
 // Dividends stay income; a positive payment whose purpose names the ISIN
 // or WKN of a security of one depot plus a dividend word is attributed to
@@ -62,7 +68,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use super::model::{DividendLink, EntryKind, EntryState, PaymentLink};
 use super::{DepotError, DepotSettings, MAX_DIVIDEND_LINKS};
 use crate::reports::{normalize_capped, TransferMark, MAX_TRANSACTION_TEXT_LEN};
-use crate::{AccountType, Currency, Database, Date, Money, Transaction};
+use crate::{Account, AccountType, ConnectionKind, Currency, Database, Date, Money, Transaction};
 
 /// The most days a payment may be booked before or after its entry's
 /// settlement date for automatic matching (as for transfers between own
@@ -141,7 +147,62 @@ struct DepotScope {
     accounts: Vec<u64>,
     /// Its account number as a purpose word (see [`word_key`]).
     number: Option<String>,
+    bank: DepotBank,
     rejected: HashSet<u64>,
+}
+
+/// How the bank of a depot shows as the counterparty of its payments.
+#[derive(Debug, Default)]
+struct DepotBank {
+    /// The first eight characters of its BICs (bank, country, location).
+    bics: Vec<String>,
+    /// Its German bank codes, as an IBAN of the bank holds them.
+    bank_codes: Vec<String>,
+}
+
+impl DepotBank {
+    /// The bank of the depot `depot`: from the account and from its bank
+    /// connections.
+    fn of(database: &Database, depot: &Account) -> Self {
+        let connections = database
+            .account_links
+            .iter()
+            .filter(|link| link.account_id == depot.id)
+            .filter_map(|link| database.bank_connection(link.connection_id))
+            .map(|connection| match &connection.kind {
+                ConnectionKind::FinTsPinTan(settings) => (settings.bic.clone(), Some(settings.bank_code.clone())),
+            });
+        let own =
+            (depot.bic.clone(), depot.bank_code.clone().or_else(|| depot.iban.as_deref().and_then(iban_bank_code)));
+        let mut bank = DepotBank::default();
+        for (bic, bank_code) in [own].into_iter().chain(connections) {
+            bank.bics.extend(bic.as_deref().and_then(bic_bank));
+            bank.bank_codes.extend(bank_code.map(|code| code.trim().to_string()).filter(|code| code.len() == 8));
+        }
+        bank
+    }
+
+    /// Whether `tx`'s counterparty is this bank.
+    fn is_counterparty(&self, tx: &Transaction) -> bool {
+        let bic = tx.counterparty_bic.as_deref().and_then(bic_bank);
+        let bank_code = tx.counterparty_iban.as_deref().and_then(iban_bank_code);
+        bic.is_some_and(|bic| self.bics.contains(&bic))
+            || bank_code.is_some_and(|bank_code| self.bank_codes.contains(&bank_code))
+    }
+}
+
+/// The bank, country and location of a BIC (its first eight characters),
+/// upper case; `None` if it is no BIC.
+fn bic_bank(bic: &str) -> Option<String> {
+    let bic: String = bic.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_ascii_uppercase()).collect();
+    (matches!(bic.len(), 8 | 11) && bic.chars().all(|c| c.is_ascii_alphanumeric())).then(|| bic[..8].to_string())
+}
+
+/// The bank code a German IBAN holds; `None` for another IBAN.
+fn iban_bank_code(iban: &str) -> Option<String> {
+    let iban: String = iban.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_ascii_uppercase()).collect();
+    (iban.len() == 22 && iban.starts_with("DE") && iban.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| iban[4..12].to_string())
 }
 
 /// An entry automatic matching may link a payment to.
@@ -206,6 +267,7 @@ impl<'a> Matcher<'a> {
                         .as_deref()
                         .map(word_key)
                         .filter(|number| number.chars().count() >= MIN_DEPOT_NUMBER_CHARS),
+                    bank: DepotBank::of(database, depot),
                     rejected: database
                         .depot_settings(depot.id)
                         .map(|settings| settings.rejected_payments.iter().copied().collect())
@@ -316,8 +378,16 @@ impl<'a> Matcher<'a> {
         self.words_of(index).iter().any(|word| keys.contains(word))
     }
 
+    /// Whether candidate `index` shows a sign of being a securities trade
+    /// of `entry`'s depot: the depot's bank is its counterparty, or its
+    /// purpose speaks of a securities trade.
+    fn looks_like_trade(&mut self, index: usize, entry: usize) -> bool {
+        let tx = self.candidates[index];
+        self.depots[self.open[entry].depot].bank.is_counterparty(tx) || says_securities_trade(self.words_of(index))
+    }
+
     /// The links to make: strong ones, then unique ones on reference
-    /// accounts (see the module documentation).
+    /// accounts that look like a trade (see the module documentation).
     fn plan_payments(&mut self) -> PaymentPlan {
         let fits: Vec<Vec<usize>> = self.open.iter().map(|entry| self.fits(entry)).collect();
         let mut linked: Vec<Option<usize>> = vec![None; self.open.len()];
@@ -352,11 +422,12 @@ impl<'a> Matcher<'a> {
                 continue;
             }
             let Some(reference) = self.depots[self.open[entry].depot].reference else { continue };
-            let on_reference: Vec<usize> = fits[entry]
+            let mut on_reference: Vec<usize> = fits[entry]
                 .iter()
                 .copied()
                 .filter(|index| !taken.contains(index) && self.candidates[*index].account_id == reference)
                 .collect();
+            on_reference.retain(|&index| self.looks_like_trade(index, entry));
             if let [index] = on_reference[..] {
                 if fit_count.get(&index) == Some(&1) {
                     linked[entry] = Some(index);

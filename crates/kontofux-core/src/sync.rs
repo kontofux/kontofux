@@ -249,10 +249,13 @@ impl Database {
     /// For a securities account, the holdings become its snapshot and its
     /// balance is their total (see `crate::depot`); the movements join its
     /// entries (`crate::depot::merge`), and only a complete read of them
-    /// advances `depot_synced_through`. A cash balance or transactions
-    /// never change a depot. An account without transactions for which
-    /// the bank reports depot data becomes a depot; one with transactions
-    /// doesn't, and the depot data is left out.
+    /// advances `depot_synced_through` (movements that can't be used are
+    /// skipped and counted, but don't hold it back: they would be skipped
+    /// again on every sync). A cash balance or transactions never change a
+    /// depot. An account without transactions for which the bank reports
+    /// at least one position or movement becomes a depot (an empty
+    /// statement is no evidence of one, and changes nothing); one with
+    /// transactions doesn't, and the depot data is left out.
     ///
     /// Fails, changing nothing, if the account or its link to the batch's
     /// connection no longer exists (it may have been removed while the
@@ -280,7 +283,8 @@ impl Database {
         }
 
         let mut summary = SyncSummary::default();
-        let has_depot_data = holdings.is_some() || security_movements.is_some();
+        let has_depot_data = holdings.as_ref().is_some_and(|holdings| !holdings.positions.is_empty())
+            || security_movements.as_ref().is_some_and(|movements| !movements.entries.is_empty());
         if has_depot_data && self.account(account_id).is_some_and(|a| a.account_type != AccountType::Depot) {
             summary.converted_to_depot = self.convert_to_depot(account_id);
             if !summary.converted_to_depot {
@@ -299,7 +303,7 @@ impl Database {
                 summary.absorbed_security_entries = outcome.absorbed;
                 summary.reversed_security_entries = outcome.reversed;
                 summary.skipped_security_movements = outcome.skipped;
-                depot_synced_to = (complete && outcome.skipped == 0).then_some(to);
+                depot_synced_to = complete.then_some(to);
             }
         }
 

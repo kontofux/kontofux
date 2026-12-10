@@ -42,7 +42,7 @@ use std::cell::{Cell, RefCell};
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gettextrs::gettext;
+use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use kontofux_core::depot::account_type_change;
 use kontofux_core::{sepa, Account, AccountType, Date, Money, NumberFormat};
@@ -77,26 +77,41 @@ pub(crate) struct TypeChoices {
 }
 
 /// The Type row of a new account (`current` `None`) or of one of type
-/// `current` with or without transactions and depot data.
-pub(crate) fn type_choices(current: Option<AccountType>, has_transactions: bool, has_depot_data: bool) -> TypeChoices {
+/// `current` with or without transactions and securities entries.
+pub(crate) fn type_choices(current: Option<AccountType>, has_transactions: bool, has_entries: bool) -> TypeChoices {
     let types: Vec<AccountType> = ACCOUNT_TYPES
         .iter()
         .map(|(account_type, _)| *account_type)
         .filter(|target| {
-            current
-                .is_none_or(|current| account_type_change(current, *target, has_transactions, has_depot_data).is_ok())
+            current.is_none_or(|current| account_type_change(current, *target, has_transactions, has_entries).is_ok())
         })
         .collect();
     let subtitle = match current {
-        Some(AccountType::Depot) if has_depot_data => {
-            Some(gettext("A securities account with holdings or entries keeps its type."))
-        }
+        Some(AccountType::Depot) if has_entries => Some(gettext("A securities account with entries keeps its type.")),
         Some(current) if current != AccountType::Depot && has_transactions => {
             Some(gettext("Only an account without transactions can become a securities account."))
         }
         _ => None,
     };
     TypeChoices { sensitive: types.len() > 1, types, subtitle }
+}
+
+/// What the user confirms before a securities account of `current` type
+/// becomes one of `target` type: that its `snapshots` records of holdings
+/// and prices are deleted with the change; `None` if nothing is lost.
+pub(crate) fn type_change_warning(current: AccountType, target: AccountType, snapshots: usize) -> Option<String> {
+    if current != AccountType::Depot || target == AccountType::Depot || snapshots == 0 {
+        return None;
+    }
+    let n = u32::try_from(snapshots).unwrap_or(u32::MAX);
+    Some(
+        ngettext(
+            "Its record of holdings and prices will be deleted.",
+            "Its {n} records of holdings and prices will be deleted.",
+            n,
+        )
+        .replace("{n}", &snapshots.to_string()),
+    )
 }
 
 /// Where a new account goes unless the user picks a group.
@@ -160,6 +175,8 @@ pub(crate) struct AccountFacts {
     pub(crate) has_transactions: bool,
     /// Entries, snapshots or dividends of a securities account.
     pub(crate) has_depot_data: bool,
+    /// Entries of a securities account: it keeps its type then.
+    pub(crate) has_entries: bool,
     /// A securities account whose holdings are valued: its balance is
     /// their value.
     pub(crate) has_valuation: bool,
@@ -350,7 +367,7 @@ impl KontofuxAccountDialog {
         imp.editing.set(editing.is_some());
 
         let current = editing.map(|(account, _)| account.account_type);
-        let choices = type_choices(current, facts.has_transactions, facts.has_depot_data);
+        let choices = type_choices(current, facts.has_transactions, facts.has_entries);
         let type_labels: Vec<String> = choices
             .types
             .iter()
@@ -739,12 +756,28 @@ mod tests {
             (Some(Depot), false, false, all.clone(), true, false),
             (Some(Depot), false, true, vec![Depot], false, true),
         ];
-        for (current, transactions, depot_data, types, sensitive, explained) in cases {
-            let choices = type_choices(current, transactions, depot_data);
-            assert_eq!(choices.types, types, "{current:?} {transactions} {depot_data}");
+        for (current, transactions, entries, types, sensitive, explained) in cases {
+            let choices = type_choices(current, transactions, entries);
+            assert_eq!(choices.types, types, "{current:?} {transactions} {entries}");
             assert_eq!(choices.sensitive, sensitive, "{current:?}");
             assert_eq!(choices.subtitle.is_some(), explained, "{current:?}");
         }
+    }
+
+    #[test]
+    fn converting_a_securities_account_back_names_the_records_it_deletes() {
+        use AccountType::{Checking, Depot, Savings};
+        assert_eq!(type_change_warning(Depot, Depot, 3), None, "no change");
+        assert_eq!(type_change_warning(Checking, Savings, 3), None, "no securities account");
+        assert_eq!(type_change_warning(Depot, Checking, 0), None, "nothing to delete");
+        assert_eq!(
+            type_change_warning(Depot, Checking, 1).as_deref(),
+            Some("Its record of holdings and prices will be deleted.")
+        );
+        assert_eq!(
+            type_change_warning(Depot, Savings, 52).as_deref(),
+            Some("Its 52 records of holdings and prices will be deleted.")
+        );
     }
 
     #[test]

@@ -88,6 +88,7 @@ pub(crate) mod tests {
         Security, SecurityEntry, SecurityKind, SnapshotPosition, SnapshotSource, Trade,
     };
     use crate::fingerprint::FingerprintKey;
+    use crate::model::ReferenceChoice;
     use crate::reports::{
         Budget, BudgetLimit, BuiltinCategory, Cadence, CategoryColor, CategoryRole, CategoryRule, Direction,
         ManualRecurring, OtherAccount, OtherAccountKind, PayeeKey, PayerKey, PeriodMode, PeriodOwner,
@@ -121,7 +122,11 @@ pub(crate) mod tests {
             bank_code: Some("10000000".to_string()),
             comment: Some("Comment".to_string()),
             balance_date: Some(date(31)),
-            reference_account_id: (id == 7).then_some(1),
+            reference: match id {
+                2 => ReferenceChoice::Cleared,
+                7 => ReferenceChoice::Account(1),
+                _ => ReferenceChoice::Unset,
+            },
         };
         let some = |s: &str| Some(s.to_string());
         let decimal = |text: &str| text.parse::<Decimal>().unwrap();
@@ -793,7 +798,7 @@ pub(crate) mod tests {
         for group in &mut database.account_groups {
             group.accounts.retain(|account| account.account_type != AccountType::Depot);
             for account in &mut group.accounts {
-                account.reference_account_id = None;
+                account.reference = ReferenceChoice::Unset;
             }
         }
         for link in &mut database.account_links {

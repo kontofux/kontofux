@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::demo_data;
 use crate::depot::{DepotSettings, DepotSnapshot, Security, SecurityEntry};
+use crate::model::ReferenceChoice;
 use crate::reports::{default_categories, Budget, CategoryRule, ReportSettings, RuleCondition};
 use crate::sepa::normalize_iban;
 use crate::MAX_BALANCE_POINTS;
@@ -112,7 +113,7 @@ pub struct IdCounters {
 /// entities added without a counter, e.g. by tests) and never below
 /// `counter`. Ids near `u64::MAX` only come from a hand-made file; there
 /// the last id is reused rather than wrapping around to 0.
-fn next_free_id(counter: u64, in_use: impl Iterator<Item = u64>) -> u64 {
+pub(crate) fn next_free_id(counter: u64, in_use: impl Iterator<Item = u64>) -> u64 {
     in_use.max().map_or(1, |max| max.saturating_add(1)).max(counter).max(1)
 }
 
@@ -277,7 +278,7 @@ impl Database {
             bank_code: None,
             comment: None,
             balance_date: None,
-            reference_account_id: None,
+            reference: ReferenceChoice::Unset,
         };
 
         self.put_into_group(group_name, account);
@@ -312,14 +313,15 @@ impl Database {
     /// account's account to transfer to). `None` if it has none, or the
     /// stored one is no longer valid (see [`Self::set_reference_account`]).
     pub fn reference_account(&self, account_id: u64) -> Option<&Account> {
-        let reference = self.account(account_id)?.reference_account_id?;
+        let reference = self.account(account_id)?.reference_account_id()?;
         self.account(reference).filter(|account| is_valid_reference(account_id, account))
     }
 
     /// Sets (or with `None` clears) the reference account of the account
     /// `account_id`, of any type: any other account that isn't a
-    /// securities account, of any bank connection or none. Changes nothing
-    /// on error.
+    /// securities account, of any bank connection or none. Clearing one
+    /// the account had is remembered ([`Account::reference_unset`]): no
+    /// bank setup or sync presets one again. Changes nothing on error.
     pub fn set_reference_account(
         &mut self,
         account_id: u64,
@@ -332,7 +334,11 @@ impl Database {
             }
         }
         if let Some(account) = self.account_mut(account_id) {
-            account.reference_account_id = reference;
+            account.reference = match (reference, account.reference) {
+                (Some(id), _) => ReferenceChoice::Account(id),
+                (None, ReferenceChoice::Unset) => ReferenceChoice::Unset,
+                (None, ReferenceChoice::Cleared | ReferenceChoice::Account(_)) => ReferenceChoice::Cleared,
+            };
         }
         // A depot's payments are matched on its reference account.
         self.match_depot_payments();
@@ -439,8 +445,8 @@ impl Database {
         self.dismissed_bookings.retain(|dismissed| dismissed.account_id != id);
         self.remove_depot_data_of(id, &removed);
         for account in self.account_groups.iter_mut().flat_map(|group| &mut group.accounts) {
-            if account.reference_account_id == Some(id) {
-                account.reference_account_id = None;
+            if account.reference_account_id() == Some(id) {
+                account.reference = ReferenceChoice::Unset;
             }
         }
         // A rule only for this account can never apply again.

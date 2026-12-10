@@ -45,18 +45,20 @@
 //! Bank data is untrusted: what doesn't fit (no positive quantity, a
 //! quantity kind that differs from the security's, no date, no usable
 //! name, beyond the limits) is skipped and counted, texts are cleaned and
-//! capped.
+//! capped. Merging runs on the main thread, so it never scans all stored
+//! securities or entries per item the bank sent ([`SecurityIndex`]), and a
+//! merge that would make the holdings uncomputable is undone completely.
 
 use std::collections::{HashMap, HashSet};
 
 use blake2::{Blake2s256, Digest};
 
 use super::{
-    calc, guess_kind, ledger, DepotSnapshot, EntryKind, EntrySource, EntryState, KindSource, PaymentLink,
-    SecurityDraft, SecurityEntry, SnapshotPosition, SnapshotSource, Trade, MAX_ENTRY_NOTE_CHARS, MAX_SECURITIES,
-    MAX_SECURITY_ENTRIES, MAX_SECURITY_NAME_CHARS, MAX_SNAPSHOT_POSITIONS,
+    calc, guess_kind, ledger, DepotSnapshot, EntryKind, EntrySource, EntryState, KindSource, PaymentLink, Security,
+    SecurityEntry, SnapshotPosition, SnapshotSource, Trade, MAX_ENTRY_NOTE_CHARS, MAX_SECURITIES, MAX_SECURITY_ENTRIES,
+    MAX_SECURITY_NAME_CHARS, MAX_SNAPSHOT_POSITIONS,
 };
-use crate::database::allocate_id;
+use crate::database::next_free_id;
 use crate::reports::normalize_text;
 use crate::{
     AccountType, BalanceUpdate, Currency, Database, Date, Isin, Money, Quantity, QuantityKind, SecurityPrice, Wkn,
@@ -303,47 +305,64 @@ impl Database {
         possible_duplicates(&self.security_entries(account_id).collect::<Vec<_>>())
     }
 
-    /// The id of the security the bank describes, added if it is new;
-    /// `None` if it can't be stored (no usable name, too many securities)
-    /// or is held as another kind of quantity.
-    fn bank_security(&mut self, bank: &SyncSecurity, quantity_kind: QuantityKind) -> Option<u64> {
+    /// The id of the security the bank describes, added if it is new
+    /// (with the rules of [`Database::add_security`], `index` telling
+    /// what is taken); `None` if it can't be stored (no usable name, a name
+    /// several stored securities share, too many securities) or is held as
+    /// another kind of quantity.
+    fn bank_security(
+        &mut self,
+        index: &mut SecurityIndex,
+        bank: &SyncSecurity,
+        quantity_kind: QuantityKind,
+    ) -> Option<u64> {
         let name = clean_text(&bank.name, MAX_SECURITY_NAME_CHARS, false);
         let type_code = bank.type_code.as_deref().map(|code| clean_text(code, MAX_BANK_TYPE_CODE_CHARS, false));
         let type_code = type_code.filter(|code| !code.is_empty());
-        let found = self.find_bank_security(bank, &name);
-        let Some(id) = found else {
-            if self.securities.len() >= MAX_SECURITIES {
+        let normalized = normalize_text(&name);
+        let Some(id) = index.find(bank, &normalized) else {
+            let identified = bank.isin.is_some() || bank.wkn.is_some();
+            // Without an identifier, a name stored securities share can't
+            // tell them apart; a new one may not share it either.
+            if self.securities.len() >= MAX_SECURITIES || (!identified && index.named(&normalized) > 0) {
                 return None;
             }
             let fallback = bank.isin.as_ref().map(Isin::to_string).or_else(|| bank.wkn.as_ref().map(Wkn::to_string));
+            // Cleaned: no control characters, within the length.
             let name = if name.is_empty() { fallback? } else { name };
-            let draft = SecurityDraft {
+            let security = Security {
+                id: index.take_id(),
                 isin: bank.isin.clone(),
                 wkn: bank.wkn.clone(),
+                kind: guess_kind(&name),
                 name,
                 currency: None,
                 quantity_kind,
-                kind: None,
+                kind_source: KindSource::Guessed,
+                bank_type_code: type_code,
             };
-            let id = self.add_security(draft).ok()?;
-            if let Some(security) = self.securities.iter_mut().find(|security| security.id == id) {
-                security.bank_type_code = type_code;
-            }
+            let id = security.id;
+            index.insert(&security, self.securities.len());
+            self.securities.push(security);
+            self.next_ids.security = index.next_id;
             return Some(id);
         };
-        let isin_free =
-            bank.isin.as_ref().is_some_and(|isin| !self.securities.iter().any(|s| s.isin.as_ref() == Some(isin)));
-        let wkn_free =
-            bank.wkn.as_ref().is_some_and(|wkn| !self.securities.iter().any(|s| s.wkn.as_ref() == Some(wkn)));
-        let security = self.securities.iter_mut().find(|security| security.id == id)?;
+        let isin_free = bank.isin.as_ref().is_some_and(|isin| !index.by_isin.contains_key(isin));
+        let wkn_free = bank.wkn.as_ref().is_some_and(|wkn| !index.by_wkn.contains_key(wkn));
+        let at = *index.at.get(&id)?;
+        let security = self.securities.get_mut(at)?;
         if security.quantity_kind != quantity_kind {
             return None;
         }
+        let unidentified = security.isin.is_none() && security.wkn.is_none();
         if security.isin.is_none() && isin_free {
             security.isin = bank.isin.clone();
         }
         if security.wkn.is_none() && wkn_free {
             security.wkn = bank.wkn.clone();
+        }
+        if unidentified && (security.isin.is_some() || security.wkn.is_some()) {
+            index.identified(security);
         }
         if type_code.is_some() {
             security.bank_type_code = type_code;
@@ -352,32 +371,6 @@ impl Database {
             security.kind = guess_kind(&name);
         }
         Some(id)
-    }
-
-    /// The stored security the bank describes (its name cleaned: `name`).
-    fn find_bank_security(&self, bank: &SyncSecurity, name: &str) -> Option<u64> {
-        if let Some(isin) = &bank.isin {
-            if let Some(security) = self.securities.iter().find(|s| s.isin.as_ref() == Some(isin)) {
-                return Some(security.id);
-            }
-        }
-        if let Some(wkn) = &bank.wkn {
-            if let Some(security) = self.securities.iter().find(|s| s.wkn.as_ref() == Some(wkn)) {
-                return Some(security.id);
-            }
-        }
-        let normalized = normalize_text(name);
-        if normalized.is_empty() {
-            return None;
-        }
-        let mut named = self
-            .securities
-            .iter()
-            .filter(|s| s.isin.is_none() && s.wkn.is_none() && normalize_text(&s.name) == normalized);
-        match (named.next(), named.next()) {
-            (Some(security), None) => Some(security.id),
-            _ => None,
-        }
     }
 
     /// Records the bank's statement of the holdings of the depot
@@ -396,8 +389,9 @@ impl Database {
         let mut positions: Vec<SnapshotPosition> = Vec::new();
         let mut index: HashMap<u64, usize> = HashMap::new();
         let mut skipped = 0usize;
+        let mut securities = SecurityIndex::new(self);
         for position in holdings.positions {
-            match self.bank_position(position, as_of, fetched_on, currency) {
+            match self.bank_position(&mut securities, position, as_of, fetched_on, currency) {
                 Some(new) => match index.get(&new.security_id) {
                     // Listed twice (e.g. in two places of custody): added up.
                     Some(&at) => {
@@ -450,6 +444,7 @@ impl Database {
     /// or added; `None` if it can't be used.
     fn bank_position(
         &mut self,
+        securities: &mut SecurityIndex,
         position: SyncPosition,
         as_of: Date,
         fetched_on: Date,
@@ -458,7 +453,7 @@ impl Database {
         if !position.quantity.value.is_positive() {
             return None;
         }
-        let security_id = self.bank_security(&position.security, position.quantity.kind)?;
+        let security_id = self.bank_security(securities, &position.security, position.quantity.kind)?;
         let fitting = |price: Option<SecurityPrice>| {
             price.filter(|price| price.fits(position.quantity.kind) && !price.value.is_negative())
         };
@@ -476,7 +471,9 @@ impl Database {
     }
 
     /// Merges the bank's `movements` into the ledger of the depot
-    /// `account_id` (see the module documentation).
+    /// `account_id` (see the module documentation). If the result would
+    /// make the holdings uncomputable, nothing of it stays: every entry
+    /// changed is restored and everything the bank sent counts as skipped.
     pub(crate) fn merge_security_movements(
         &mut self,
         account_id: u64,
@@ -486,6 +483,9 @@ impl Database {
         let Some(currency) = self.account(account_id).map(|account| account.currency()) else {
             return outcome;
         };
+        let securities_before = self.securities.len();
+        let next_security_id = self.next_ids.security;
+        let mut securities = SecurityIndex::new(self);
         let mut originals = Vec::new();
         let mut reversals = Vec::new();
         let mut occurrences: HashMap<([u8; 16], bool), u32> = HashMap::new();
@@ -494,67 +494,73 @@ impl Database {
             let count = occurrences.entry((key, movement.reversal)).or_insert(0);
             let occurrence = *count;
             *count = count.saturating_add(1);
-            match self.bank_entry(account_id, &movement, currency, key, occurrence) {
+            match self.bank_entry(&mut securities, account_id, &movement, currency, key, occurrence) {
                 Some(entry) if movement.reversal => reversals.push(entry),
                 Some(entry) => originals.push(entry),
                 None => outcome.skipped += 1,
             }
         }
 
-        let stored: HashSet<([u8; 16], u32)> = self
-            .security_entries(account_id)
-            .filter_map(|entry| match entry.source {
-                EntrySource::Bank { key, occurrence } => Some((key, occurrence)),
-                EntrySource::Manual => None,
-            })
-            .collect();
+        // The depot's bank entries by their key, as indices.
+        let mut stored: HashMap<([u8; 16], u32), usize> = HashMap::new();
+        for (index, entry) in self.security_entries.iter().enumerate() {
+            if entry.account_id == account_id && matches!(entry.source, EntrySource::Bank { .. }) {
+                stored.entry(bank_key(entry)).or_insert(index);
+            }
+        }
         let (known, new): (Vec<SecurityEntry>, Vec<SecurityEntry>) =
-            originals.into_iter().partition(|entry| stored.contains(&bank_key(entry)));
+            originals.into_iter().partition(|entry| stored.contains_key(&bank_key(entry)));
         outcome.duplicates += known.len();
 
-        let before = self.security_entries.len();
+        let mut ids = next_free_id(self.next_ids.security_entry, self.security_entries.iter().map(|entry| entry.id));
+        let entries_before = self.security_entries.len();
+        let next_entry_id = self.next_ids.security_entry;
         let absorbed = self.absorb_manual_entries(account_id, new);
-        let mut added = 0;
+        for (index, _) in &absorbed.replaced {
+            stored.entry(bank_key(&self.security_entries[*index])).or_insert(*index);
+        }
+        let mut undo = Undo {
+            entries: entries_before,
+            next_entry_id,
+            next_security_id,
+            replaced: absorbed.replaced,
+            reversed: Vec::new(),
+        };
         for entry in absorbed.remaining {
             if self.security_entries.len() >= MAX_SECURITY_ENTRIES {
                 outcome.skipped += 1;
                 continue;
             }
-            self.push_bank_entry(entry);
-            added += 1;
+            stored.entry(bank_key(&entry)).or_insert(self.security_entries.len());
+            self.push_bank_entry(entry, &mut ids);
+            outcome.inserted += 1;
         }
-        outcome.inserted = added;
-        outcome.absorbed = absorbed.count;
+        outcome.absorbed = undo.replaced.len();
 
         for reversal in reversals {
-            let full = self.security_entries.len() >= MAX_SECURITY_ENTRIES;
-            let target = self.security_entries.iter_mut().find(|entry| {
-                entry.account_id == account_id
-                    && matches!(entry.source, EntrySource::Bank { .. })
-                    && bank_key(entry) == bank_key(&reversal)
-            });
-            match target {
-                Some(entry) if entry.state == EntryState::Reversed => outcome.duplicates += 1,
-                Some(entry) => {
-                    entry.state = EntryState::Reversed;
+            match stored.get(&bank_key(&reversal)).copied() {
+                Some(index) if self.security_entries[index].state == EntryState::Reversed => outcome.duplicates += 1,
+                Some(index) => {
+                    undo.reversed.push((index, self.security_entries[index].state));
+                    self.security_entries[index].state = EntryState::Reversed;
                     outcome.reversed += 1;
                 }
-                None if full => outcome.skipped += 1,
+                None if self.security_entries.len() >= MAX_SECURITY_ENTRIES => outcome.skipped += 1,
                 None => {
-                    self.push_bank_entry(SecurityEntry { state: EntryState::Reversed, ..reversal });
+                    stored.insert(bank_key(&reversal), self.security_entries.len());
+                    self.push_bank_entry(SecurityEntry { state: EntryState::Reversed, ..reversal }, &mut ids);
                     outcome.reversed += 1;
                 }
             }
         }
 
-        // Only absurd quantities make the holdings uncomputable: then none
-        // of this statement's new entries is kept.
+        // Only absurd quantities make the holdings uncomputable: then
+        // nothing of this statement is kept.
         let entries = ledger::counted_in_order(self.security_entries(account_id));
         if ledger::holdings(&entries, None).is_err() {
-            let new_ids: HashSet<u64> = self.security_entries[before..].iter().map(|entry| entry.id).collect();
-            self.security_entries.retain(|entry| !new_ids.contains(&entry.id));
-            outcome.skipped += added;
-            outcome.inserted = 0;
+            self.undo_merge(undo, securities_before);
+            outcome.skipped += outcome.inserted + outcome.absorbed + outcome.reversed;
+            (outcome.inserted, outcome.absorbed, outcome.reversed) = (0, 0, 0);
         }
         if outcome != MovementOutcome::default() {
             self.revalue_manual_snapshots(account_id);
@@ -562,10 +568,44 @@ impl Database {
         outcome
     }
 
+    /// Restores the entries as `undo` recorded them before a merge, and
+    /// drops the securities from `securities_before` on, which only the
+    /// merge's entries used.
+    fn undo_merge(&mut self, undo: Undo, securities_before: usize) {
+        self.security_entries.truncate(undo.entries);
+        for (index, entry) in undo.replaced {
+            if let Some(slot) = self.security_entries.get_mut(index) {
+                *slot = entry;
+            }
+        }
+        for (index, state) in undo.reversed {
+            if let Some(entry) = self.security_entries.get_mut(index) {
+                entry.state = state;
+            }
+        }
+        self.next_ids.security_entry = undo.next_entry_id;
+        let used: HashSet<u64> = self
+            .security_entries
+            .iter()
+            .map(|entry| entry.security_id)
+            .chain(self.depot_snapshots.iter().flat_map(|s| s.positions.iter().map(|p| p.security_id)))
+            .chain(self.depot_settings.iter().flat_map(|s| s.dividends.iter().map(|d| d.security_id)))
+            .collect();
+        let mut index = 0;
+        self.securities.retain(|security| {
+            index += 1;
+            index <= securities_before || used.contains(&security.id)
+        });
+        if self.securities.len() == securities_before {
+            self.next_ids.security = undo.next_security_id;
+        }
+    }
+
     /// The bank's `movement` as an entry of the depot (id not yet
     /// allocated: 0); `None` if it can't be used.
     fn bank_entry(
         &mut self,
+        securities: &mut SecurityIndex,
         account_id: u64,
         movement: &SyncMovement,
         currency: Currency,
@@ -577,8 +617,10 @@ impl Database {
             return None;
         }
         let date = movement.trade_date.or(movement.settlement_date)?;
-        let security_id = self.bank_security(&movement.security, quantity.kind)?;
-        let amount = movement.settlement.and_then(|amount| amount.checked_abs().ok());
+        let security_id = self.bank_security(securities, &movement.security, quantity.kind)?;
+        // No cash moved: a transfer (as payment matching sees it too).
+        let amount =
+            movement.settlement.and_then(|amount| amount.checked_abs().ok()).filter(|amount| !amount.is_zero());
         let receipt = movement.direction == MovementDirection::Receipt;
         let traded = matches!(movement.indicator, MovementIndicator::Settlement | MovementIndicator::Other);
         let kind = if traded && amount.is_some() {
@@ -614,14 +656,18 @@ impl Database {
         })
     }
 
-    fn push_bank_entry(&mut self, entry: SecurityEntry) {
-        let id = allocate_id(&mut self.next_ids.security_entry, self.security_entries.iter().map(|entry| entry.id));
+    /// Stores `entry` with the id `next_id` (the counter's next free id,
+    /// see `database::next_free_id`), which moves on.
+    fn push_bank_entry(&mut self, entry: SecurityEntry, next_id: &mut u64) {
+        let id = *next_id;
+        *next_id = id.saturating_add(1);
+        self.next_ids.security_entry = *next_id;
         self.security_entries.push(SecurityEntry { id, ..entry });
     }
 
     /// Lets each of the `new` bank entries that matches exactly one counted
     /// manual entry of the depot, which matches no other of them, take its
-    /// place; returns the others.
+    /// place; returns the others and the manual entries replaced.
     fn absorb_manual_entries(&mut self, account_id: u64, new: Vec<SecurityEntry>) -> Absorbed {
         let manual: Vec<usize> = (0..self.security_entries.len())
             .filter(|&index| {
@@ -654,24 +700,125 @@ impl Database {
             }
         }
         let mut remaining = Vec::new();
-        let mut count = 0;
+        let mut replaced = Vec::new();
         for (bank, matches) in new.into_iter().zip(candidates) {
             match matches.as_slice() {
                 [index] if claims.get(index) == Some(&1) => {
                     let manual = &mut self.security_entries[*index];
-                    *manual = absorbed(manual, bank);
-                    count += 1;
+                    let merged = absorbed(manual, bank);
+                    replaced.push((*index, std::mem::replace(manual, merged)));
                 }
                 _ => remaining.push(bank),
             }
         }
-        Absorbed { remaining, count }
+        Absorbed { remaining, replaced }
     }
 }
 
 struct Absorbed {
     remaining: Vec<SecurityEntry>,
-    count: usize,
+    /// The manual entries bank entries took the place of: their index and
+    /// what they were.
+    replaced: Vec<(usize, SecurityEntry)>,
+}
+
+/// What a merge changed of the stored entries, to undo it.
+struct Undo {
+    /// How many entries there were: the merge only appends.
+    entries: usize,
+    next_entry_id: u64,
+    next_security_id: u64,
+    replaced: Vec<(usize, SecurityEntry)>,
+    /// Entries marked reversed: their index and earlier state.
+    reversed: Vec<(usize, EntryState)>,
+}
+
+/// The stored securities by identifier and normalised name (the lookups of
+/// [`Database::add_security`]'s uniqueness rules), built once per merge and
+/// kept up to date by it, so that each of the bank's securities is found or
+/// added without scanning them all.
+pub(crate) struct SecurityIndex {
+    /// The first security with each ISIN.
+    by_isin: HashMap<Isin, u64>,
+    /// The first security with each WKN.
+    by_wkn: HashMap<Wkn, u64>,
+    /// The securities with neither, by normalised name.
+    by_name: HashMap<String, Vec<u64>>,
+    /// Index into `Database::securities` by id.
+    at: HashMap<u64, usize>,
+    /// The id the next security added gets.
+    next_id: u64,
+}
+
+impl SecurityIndex {
+    pub(crate) fn new(database: &Database) -> Self {
+        let mut index = SecurityIndex {
+            by_isin: HashMap::new(),
+            by_wkn: HashMap::new(),
+            by_name: HashMap::new(),
+            at: HashMap::new(),
+            next_id: next_free_id(database.next_ids.security, database.securities.iter().map(|s| s.id)),
+        };
+        for (at, security) in database.securities.iter().enumerate() {
+            index.insert(security, at);
+        }
+        index
+    }
+
+    fn insert(&mut self, security: &Security, at: usize) {
+        self.at.entry(security.id).or_insert(at);
+        if let Some(isin) = &security.isin {
+            self.by_isin.entry(isin.clone()).or_insert(security.id);
+        }
+        if let Some(wkn) = &security.wkn {
+            self.by_wkn.entry(wkn.clone()).or_insert(security.id);
+        }
+        if security.isin.is_none() && security.wkn.is_none() {
+            let name = normalize_text(&security.name);
+            if !name.is_empty() {
+                self.by_name.entry(name).or_default().push(security.id);
+            }
+        }
+    }
+
+    /// `security`, found by its name so far, got an identifier.
+    fn identified(&mut self, security: &Security) {
+        if let Some(named) = self.by_name.get_mut(&normalize_text(&security.name)) {
+            named.retain(|id| *id != security.id);
+        }
+        if let Some(isin) = &security.isin {
+            self.by_isin.entry(isin.clone()).or_insert(security.id);
+        }
+        if let Some(wkn) = &security.wkn {
+            self.by_wkn.entry(wkn.clone()).or_insert(security.id);
+        }
+    }
+
+    /// The stored security the bank describes, its name normalised
+    /// `normalized`: by ISIN, by WKN, else the only one of that name
+    /// without either.
+    fn find(&self, bank: &SyncSecurity, normalized: &str) -> Option<u64> {
+        let by_isin = bank.isin.as_ref().and_then(|isin| self.by_isin.get(isin));
+        let by_wkn = || bank.wkn.as_ref().and_then(|wkn| self.by_wkn.get(wkn));
+        if let Some(&id) = by_isin.or_else(by_wkn) {
+            return Some(id);
+        }
+        match self.by_name.get(normalized).map(Vec::as_slice) {
+            Some([only]) => Some(*only),
+            _ => None,
+        }
+    }
+
+    /// How many securities without an identifier have the normalised name.
+    fn named(&self, normalized: &str) -> usize {
+        self.by_name.get(normalized).map_or(0, Vec::len)
+    }
+
+    fn take_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = id.saturating_add(1);
+        id
+    }
 }
 
 fn bank_key(entry: &SecurityEntry) -> ([u8; 16], u32) {

@@ -25,6 +25,7 @@
 // `reports::builtin`.
 
 use crate::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, SecurityKind, Trade};
+use crate::model::ReferenceChoice;
 use crate::reports::BuiltinCategory;
 use crate::BookingStatus;
 use crate::{
@@ -101,7 +102,7 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 bank_code: None,
                 comment: None,
                 balance_date: None,
-                reference_account_id: None,
+                reference: ReferenceChoice::Unset,
             }],
         },
         AccountGroup {
@@ -122,7 +123,7 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 comment: None,
                 balance_date: None,
                 // Paid from and to the main account.
-                reference_account_id: Some(MAIN_ACCOUNT),
+                reference: ReferenceChoice::Account(MAIN_ACCOUNT),
             }],
         },
     ]
@@ -153,7 +154,7 @@ fn account(
         bank_code: None,
         comment: None,
         balance_date: None,
-        reference_account_id: None,
+        reference: ReferenceChoice::Unset,
     }
 }
 

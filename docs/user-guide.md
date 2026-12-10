@@ -296,7 +296,10 @@ complete, and its cost comes "from your entries".
   its first purchase.
 - **Update Prices…** (a securities account whose prices don't come from
   your bank) records a price for each position on a day: its value is the
-  quantity held then times the price.
+  quantity held then times the price. Kontofux keeps every day of the last
+  three months, before that the newest prices of each week, and after two
+  years those of each month: prices for a day that wouldn't be kept are
+  refused.
 - **Get Older Movements From Bank…** (a linked securities account) fetches
   purchases, sales and transfers from a day you choose; most banks ask for
   a TAN for that.
@@ -315,10 +318,13 @@ dividend that names the security is also counted in its position's
 - Kontofux links a payment by itself when it is booked on the securities
   account's **Reference Account** (without one: on the other accounts of
   its bank connection) within five days of the settlement date, for
-  exactly the amount paid or received, and when nothing else fits: its
-  text names the depot number, the ISIN or the WKN, or (on the reference
-  account) it is the only transaction of that amount and the entry the
-  only one it fits. If two could fit, it doesn't guess. A dividend is
+  exactly the amount paid or received, when nothing else fits and it shows
+  that it is the trade: its text names the depot number, the ISIN or the
+  WKN, or (on the reference account) the securities account's bank is the
+  other party, or its text speaks of a securities trade. A transaction
+  that fits only by its amount and day could be anything, rent for
+  example: it is suggested, not linked. If two could fit, it doesn't
+  guess. A dividend is
   attributed when it is booked there, its text names the ISIN or WKN of a
   security of that account and says it is a dividend ("Dividende",
   "Ausschüttung", "Ertrag").
@@ -332,8 +338,8 @@ dividend that names the security is also counted in its position's
   accounts it is recorded in the one paid from that account, or asks.
 - Payments Kontofux isn't sure about are suggested under **Transfers
   Between Your Accounts…** (and in the hint on the Reports tab): a
-  transaction that fits an entry but not as the only one, and recent ones
-  whose text speaks of a securities trade ("Wertpapierkauf", "WP-Kauf",
+  transaction that fits an entry only by its amount and day, or not as the
+  only one, and recent ones whose text speaks of a securities trade ("Wertpapierkauf", "WP-Kauf",
   "Sparplan"). **Yes** links it (or records it as a new entry), **No**
   means it won't be suggested for that account again.
 - Your own choices always win: **Mark as Not a Transfer** keeps a
@@ -347,12 +353,16 @@ dividend that names the security is also counted in its position's
 
 In the account's settings (**Edit Account**), **Type** can become
 **Securities Account** only for an account without transactions, and a
-securities account keeps its type once it has holdings or entries. Its
+securities account keeps its type once it has entries. Without entries it
+can become another type again, for example after your bank's account was
+taken for a securities account: its recorded holdings and prices are
+deleted with the change, and Kontofux asks before. Its
 balance is the value of its holdings once they have prices and can't be
 typed then. **Reference Account** (also for savings accounts) is the
 account its money moves to and from: any other account that isn't a
 securities account, of any bank or none. Changing it looks for the
-payments of the securities account there anew; links you made stay. A
+payments of the securities account there anew; links you made stay. If
+you set it to none, Kontofux doesn't choose one again by itself. A
 securities account you add by hand goes to the group **Investments**
 unless you choose another. Deleting a securities account
 names how many entries and recorded holdings go with it.

@@ -515,6 +515,43 @@ fn a_depots_movements_continue_from_its_last_complete_read() {
 }
 
 #[test]
+fn an_automatic_range_of_movements_never_reaches_back_further_than_a_first_sync() {
+    // A read that never completed (or a long pause) left the progress far
+    // behind: the range grew past 90 days, and the bank asked for a TAN on
+    // every sync, or refused.
+    let mut link = link(None);
+    link.depot_synced_through = Some(day(1, 2));
+
+    assert_eq!(depot_movement_range(&link, options()), DateRange { from: day(2, 20), to: Some(TODAY) });
+    let older = SyncOptions { history_from: Some(day(1, 5)), ..options() };
+    let overlap = Date::new(2025, 12, 23).unwrap();
+    assert_eq!(depot_movement_range(&link, older).from, overlap, "asked for: the gap is filled too");
+}
+
+#[test]
+fn older_movements_are_fetched_only_for_the_depot_they_were_asked_for() {
+    let (f, depot) = with_depot();
+    let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };
+    let fetch = |scope| {
+        plan(&f.db, scope, older, everything())
+            .into_iter()
+            .flat_map(|plan| plan.accounts)
+            .find(|planned| planned.account_id == depot)
+            .and_then(|planned| planned.fetch.depot_movements)
+            .map(|range| range.from)
+    };
+
+    assert_eq!(fetch(SyncScope::Account(depot)), Some(day(1, 1)));
+    assert_eq!(fetch(SyncScope::Connection(f.first)), Some(day(2, 20)), "older transactions were asked for");
+    let giro = plan(&f.db, SyncScope::Connection(f.first), older, everything())
+        .into_iter()
+        .flat_map(|plan| plan.accounts)
+        .find(|planned| planned.account_id == f.giro)
+        .and_then(|planned| planned.fetch.transactions);
+    assert_eq!(giro.map(|range| range.from), Some(day(1, 1)), "the cash accounts' older transactions");
+}
+
+#[test]
 fn only_the_depot_data_the_bank_offers_and_the_backend_supports_is_requested() {
     let (mut f, depot) = with_depot();
     set_services(&mut f.db, f.first, "13", depot_services(Availability::Offered, Availability::NotOffered, false));
@@ -684,7 +721,7 @@ fn an_incomplete_depot_read_is_applied_as_such_and_noted() {
 }
 
 #[test]
-fn depot_data_left_out_by_the_backend_is_counted_and_never_complete() {
+fn depot_data_left_out_by_the_backend_is_counted_and_only_incomplete_holdings_hold_back() {
     let (f, depot) = with_depot();
     let plan = depot_plan(&f.db, depot);
     let mut result = depot_result(&plan.accounts[0], false);
@@ -703,7 +740,24 @@ fn depot_data_left_out_by_the_backend_is_counted_and_never_complete() {
         "a depot's period may start at its first movement"
     );
     let batch = outcomes[0].result.as_ref().unwrap();
-    assert!(!batch.holdings.as_ref().unwrap().complete && !batch.security_movements.as_ref().unwrap().complete);
+    assert!(!batch.holdings.as_ref().unwrap().complete, "the statement isn't all the bank holds");
+    // Left out again on every sync: holding the range back for them would
+    // make it grow until the bank asks for a TAN every time.
+    assert!(batch.security_movements.as_ref().unwrap().complete, "the movements' range was read");
+}
+
+#[test]
+fn an_incomplete_answer_of_movements_is_read_again() {
+    let (f, depot) = with_depot();
+    let plan = depot_plan(&f.db, depot);
+    let mut result = depot_result(&plan.accounts[0], false);
+    if let Ok(data) = &mut result.outcome {
+        data.depot_movements.as_mut().unwrap().incomplete = true;
+    }
+
+    let outcomes = batches(&plan, vec![result], Timestamp(9), TODAY).unwrap();
+
+    assert!(!outcomes[0].result.as_ref().unwrap().security_movements.as_ref().unwrap().complete);
 }
 
 #[test]

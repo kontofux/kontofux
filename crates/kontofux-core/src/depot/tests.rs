@@ -860,7 +860,7 @@ fn an_account_becomes_a_depot_only_without_transactions_and_stops_only_without_d
         (Checking, Depot, false, false, Ok(())),
         (Checking, Depot, true, false, Err(AccountTypeError::HasTransactions)),
         (Depot, Checking, false, false, Ok(())),
-        (Depot, Savings, false, true, Err(AccountTypeError::HoldsSecurities)),
+        (Depot, Savings, false, true, Err(AccountTypeError::HasEntries)),
         (Depot, Depot, true, true, Ok(())),
         (Checking, Savings, true, false, Ok(())),
     ];
@@ -891,7 +891,7 @@ fn changing_an_account_s_type_keeps_the_rules() {
 
     database.add_security_entry(DEPOT, buy(share, 1, "1", 100)).unwrap();
     assert!(database.has_depot_data(DEPOT));
-    assert_eq!(database.set_account_type(DEPOT, AccountType::Savings), Err(AccountTypeError::HoldsSecurities));
+    assert_eq!(database.set_account_type(DEPOT, AccountType::Savings), Err(AccountTypeError::HasEntries));
     assert_eq!(database.account(DEPOT).unwrap().account_type, AccountType::Depot);
 }
 
@@ -964,4 +964,157 @@ fn a_split_is_suggested_on_the_day_the_bank_s_quantity_changed_without_entries()
     assert_eq!(database.suggested_split(DEPOT, share), None);
     let figures = database.depot_position(DEPOT, share).unwrap().unwrap();
     assert_eq!(figures.quantity_match, Some(calc::QuantityMatch::Equal));
+}
+
+fn priced(security_id: u64, quantity: &str, value: i64) -> SnapshotPosition {
+    SnapshotPosition {
+        security_id,
+        quantity: units(quantity),
+        price: None,
+        price_date: None,
+        value: Some(eur(value)),
+        bank_cost_price: None,
+        bank_purchase_date: None,
+    }
+}
+
+#[test]
+fn entries_after_the_statement_day_don_t_change_its_gain() {
+    use calc::{CostSource, QuantityMatch};
+    let (mut database, share, _) = database();
+    database.add_security_entry(DEPOT, buy(share, 4, "10", 90_000)).unwrap();
+    database.add_depot_snapshot(bank_snapshot(20, Some(eur(100_000)), vec![priced(share, "10", 100_000)])).unwrap();
+    // A savings plan's purchase on the statement's day (Wednesday 20 May),
+    // settled on Friday: the statement doesn't hold it yet.
+    database.add_security_entry(DEPOT, buy(share, 20, "1", 10_000)).unwrap();
+
+    let figures = database.depot_position(DEPOT, share).unwrap().unwrap();
+
+    assert_eq!(figures.quantity_match, Some(QuantityMatch::Equal));
+    assert_eq!((figures.cost_basis.source, figures.cost_basis.cost), (CostSource::Entries, Some(eur(90_000))));
+    assert_eq!(figures.unrealised.unwrap().amount, eur(10_000), "no loss of the purchase's amount");
+
+    // A sale after the statement: its value still holds what was sold.
+    database.add_security_entry(DEPOT, sell(share, 25, "5")).unwrap();
+    let figures = database.depot_position(DEPOT, share).unwrap().unwrap();
+    assert_eq!(figures.cost_basis.cost, Some(eur(90_000)));
+    assert_eq!(figures.unrealised.unwrap().amount, eur(10_000));
+
+    // A statement that counts by trade date holds the purchase already.
+    database.add_depot_snapshot(bank_snapshot(21, Some(eur(121_000)), vec![priced(share, "11", 121_000)])).unwrap();
+    let figures = database.depot_position(DEPOT, share).unwrap().unwrap();
+    assert_eq!(figures.quantity_match, Some(QuantityMatch::Equal));
+    assert_eq!(figures.cost_basis.cost, Some(eur(100_000)));
+    assert_eq!(figures.unrealised.unwrap().amount, eur(21_000));
+}
+
+#[test]
+fn a_carried_price_outlives_the_snapshot_it_came_from() {
+    // The reported loss: thinning dropped the snapshot whose price a later
+    // one carried; revaluing then lost the price, the total and the
+    // balance.
+    let (mut database, share, _) = database();
+    let other = database.add_security(share_draft("US0378331005", "Other Share")).unwrap();
+    database.add_security_entry(DEPOT, buy(share, 1, "1", 100)).unwrap();
+    database.add_security_entry(DEPOT, buy(other, 1, "2", 100)).unwrap();
+    // Saturday and Sunday: one ISO week.
+    database.record_manual_snapshot(DEPOT, date(2), &[(share, per_unit("10")), (other, per_unit("1"))]).unwrap();
+    database.record_manual_snapshot(DEPOT, date(3), &[(share, per_unit("11"))]).unwrap();
+
+    // Months later: the 2nd is thinned away, the 3rd is its week's newest.
+    let autumn = Date::new(2026, 9, 1).unwrap();
+    database.record_manual_snapshot(DEPOT, autumn, &[(share, per_unit("12"))]).unwrap();
+
+    let snapshots = database.depot_snapshots(DEPOT);
+    assert_eq!(snapshots.iter().map(|snapshot| snapshot.as_of).collect::<Vec<_>>(), [date(3), autumn]);
+    for snapshot in snapshots {
+        let carried = snapshot.positions.iter().find(|p| p.security_id == other).unwrap();
+        assert_eq!((carried.price, carried.price_date), (Some(per_unit("1")), Some(date(2))), "{}", snapshot.as_of);
+        assert_eq!(carried.value, Some(eur(200)));
+    }
+    assert_eq!(database.depot_valuation(DEPOT).unwrap().as_of, autumn);
+    assert_eq!(database.account(DEPOT).unwrap().balance, eur(1_400));
+    assert_balance_invariant(&database);
+}
+
+#[test]
+fn prices_for_a_day_the_history_wouldn_t_keep_are_refused() {
+    let (mut database, share, _) = database();
+    database.add_security_entry(DEPOT, buy(share, 1, "1", 100)).unwrap();
+    let autumn = Date::new(2026, 9, 1).unwrap();
+    database.record_manual_snapshot(DEPOT, autumn, &[(share, per_unit("12"))]).unwrap();
+    database.record_manual_snapshot(DEPOT, date(3), &[(share, per_unit("11"))]).unwrap();
+
+    // Its week's newest record (the 3rd) would replace it at once.
+    assert_eq!(
+        database.record_manual_snapshot(DEPOT, date(2), &[(share, per_unit("10"))]),
+        Err(DepotError::SnapshotNotKept)
+    );
+
+    assert_eq!(database.depot_snapshots(DEPOT).len(), 2, "nothing changed");
+    assert_eq!(database.record_manual_snapshot(DEPOT, date(3), &[(share, per_unit("9"))]), Ok(()), "replaced");
+}
+
+#[test]
+fn an_incomplete_statement_says_nothing_about_what_it_leaves_out() {
+    use calc::QuantityMatch;
+    let (mut database, share, bond) = database();
+    database.add_security_entry(DEPOT, buy(share, 1, "10", 90_000)).unwrap();
+    let complete = vec![priced(share, "10", 100_000), priced(bond, "1", 5_000)];
+    database.add_depot_snapshot(bank_snapshot(10, Some(eur(105_000)), complete)).unwrap();
+    // Positions the backend couldn't read: the share is left out.
+    let incomplete = DepotSnapshot { incomplete: true, ..bank_snapshot(11, None, vec![priced(bond, "1", 5_100)]) };
+    database.add_depot_snapshot(incomplete).unwrap();
+
+    let figures = database.depot_position(DEPOT, share).unwrap().unwrap();
+    assert_eq!(figures.quantity_match, Some(QuantityMatch::Equal), "not sold: compared with the 10th");
+    assert_eq!(figures.value, Some(eur(100_000)));
+    assert_eq!(database.position_statement(DEPOT, share).map(|s| s.as_of), Some(date(10)));
+    assert_eq!(database.position_statement(DEPOT, bond).map(|s| s.as_of), Some(date(11)));
+    assert_eq!(database.depot_position_ids(DEPOT), [share, bond]);
+    let history = database.depot_position_history(DEPOT, share, BalancePeriod::Day);
+    let balances: Vec<Money> = history.iter().map(|point| point.balance).collect();
+    assert_eq!(balances, [eur(100_000)], "no zero for the 11th");
+
+    // A complete statement without it: sold.
+    database.add_depot_snapshot(bank_snapshot(12, Some(eur(5_100)), vec![priced(bond, "1", 5_100)])).unwrap();
+    let figures = database.depot_position(DEPOT, share).unwrap().unwrap();
+    assert_eq!(figures.quantity_match, Some(QuantityMatch::NotListed { entries: dec("10") }));
+    let history = database.depot_position_history(DEPOT, share, BalancePeriod::Day);
+    assert_eq!(history.last().map(|point| point.balance), Some(eur(0)));
+}
+
+#[test]
+fn a_depot_without_entries_becomes_another_type_without_its_snapshots() {
+    let (mut database, share, _) = database();
+    database.add_depot_snapshot(bank_snapshot(1, Some(eur(5_000)), vec![priced(share, "1", 5_000)])).unwrap();
+    assert_eq!(database.depot_snapshots(DEPOT).len(), 1);
+
+    assert_eq!(database.set_account_type(DEPOT, AccountType::Checking), Ok(()));
+
+    assert_eq!(database.account(DEPOT).unwrap().account_type, AccountType::Checking);
+    assert!(database.depot_snapshots(DEPOT).is_empty());
+    assert!(!database.has_depot_data(DEPOT));
+    assert_eq!(database.set_account_type(DEPOT, AccountType::Depot), Ok(()), "and back");
+    database.add_security_entry(DEPOT, buy(share, 1, "1", 100)).unwrap();
+    assert_eq!(database.set_account_type(DEPOT, AccountType::Checking), Err(AccountTypeError::HasEntries));
+}
+
+#[test]
+fn clearing_a_reference_account_is_remembered() {
+    let (mut database, ..) = database();
+    let unset = |database: &Database| database.account(DEPOT).unwrap().reference_unset();
+    assert!(unset(&database));
+    database.set_reference_account(DEPOT, None).unwrap();
+    assert!(unset(&database), "none to clear: still none chosen");
+
+    database.set_reference_account(DEPOT, Some(GIRO)).unwrap();
+    database.set_reference_account(DEPOT, None).unwrap();
+    assert!(!unset(&database), "the user cleared it");
+    assert_eq!(database.reference_account(DEPOT), None);
+
+    // A deleted reference account leaves none chosen.
+    database.set_reference_account(DEPOT, Some(GIRO)).unwrap();
+    assert!(database.remove_account(GIRO));
+    assert!(unset(&database));
 }

@@ -44,8 +44,11 @@ A release's section is also its release notes on GitHub.
   "To “…”" with the transfer icon. Kontofux links a payment by itself
   when it is sure: on the securities account's reference account (or its
   bank connection) within five days, for the exact amount, and naming the
-  depot number, ISIN or WKN, or the only one that fits. Payments it isn't
-  sure about are suggested under "Transfers Between Your Accounts…".
+  depot number, ISIN or WKN, or the only one that fits and shows it is a
+  trade (the securities account's bank pays or is paid, or its text speaks
+  of a securities trade). Payments it isn't sure about, such as one that
+  fits only by amount and day, are suggested under "Transfers Between
+  Your Accounts…".
   "Record as Securities Purchase…" (or "Sale…") in a transaction's menu
   adds an entry for it, the main way for a securities account kept by
   hand, and an entry's "Payment" can be chosen or its link removed. The
@@ -53,20 +56,25 @@ A release's section is also its release notes on GitHub.
   that names a security is also counted in its position's dividends.
 - Online banking for securities accounts (FinTS): a depot the bank lists
   is set up as a securities account in the group "Investments", with the
-  connection's only checking account as its reference account;
+  connection's only checking account as its reference account (unless
+  the user cleared it);
   synchronizing fetches its holdings with their prices and values, and its
   purchases, sales and transfers (the last 90 days at first, older ones on
-  request), merged with the entries made by hand without duplicates. A
-  depot whose bank asks for a TAN every time is left out of "Synchronize"
-  and synchronized on its own; the synchronization summary says so. An
-  account linked before that has no transactions and that the bank reports
-  as a depot becomes a securities account; the summary says so too.
+  request, never more than 90 days back by itself), merged with the
+  entries made by hand without duplicates. Movements that can't be used
+  are counted and reported, and don't hold the next synchronization back.
+  A depot whose bank asks for a TAN every time is left out of
+  "Synchronize" and synchronized on its own; the synchronization summary
+  says so. An account linked before that has no transactions and for
+  which the bank reports holdings or movements becomes a securities
+  account; the summary says so too.
 - Every account can have a reference account, where its money moves to and
   from by default (for a securities account its clearing account, where
   its payments are looked for).
 - Account settings: an account without transactions can become a
   securities account by hand, and a securities account another type while
-  it holds nothing; a securities account added by hand goes to the group
+  it has no entries (its recorded holdings and prices are deleted with
+  the change, after asking); a securities account added by hand goes to the group
   "Investments"; a valued securities account's balance can't be typed; a
   reference account can be chosen for securities and savings accounts;
   deleting a securities account names its entries and recorded holdings.
@@ -77,8 +85,11 @@ A release's section is also its release notes on GitHub.
   converted when it is opened, without losing anything; before it is first
   saved in the new format, the original file is kept next to it as
   `database.kfxdb.v1.bak` (until the password or the remembered PINs
-  change). Kontofux 0.0.1 can't open a database once a newer version has
-  saved it.
+  change). No such copy is kept if that first save already changes them,
+  or strengthens the password's key derivation, which Kontofux does when
+  opening a database whose settings are weaker than today's: the copy
+  would keep the old secrets. Kontofux 0.0.1 can't open a database once a
+  newer version has saved it.
 
 ### Fixed
 

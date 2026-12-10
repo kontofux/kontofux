@@ -6,7 +6,7 @@
  */
 
 use super::*;
-use crate::depot::{EntryDraft, SecurityKind};
+use crate::depot::{EntryDraft, SecurityDraft, SecurityKind};
 use crate::{
     BackendId, BankAccount, ConnectionKind, Decimal, FinTsPinTan, LinkDecision, PriceUnit, SyncBalance, SyncBatch,
     SyncError, SyncSummary, SyncedTransactions, Timestamp, Transaction,
@@ -456,7 +456,7 @@ fn bank_movements_become_entries_by_kind_and_amount() {
 }
 
 #[test]
-fn movements_that_cannot_be_used_are_skipped_and_hold_the_range_back() {
+fn movements_that_cannot_be_used_are_skipped_and_counted_but_dont_hold_the_range_back() {
     let (mut db, depot) = setup();
     let bond = SyncMovement {
         quantity: Quantity { kind: QuantityKind::FaceAmount(Currency::EUR), value: dec("1000") },
@@ -476,7 +476,9 @@ fn movements_that_cannot_be_used_are_skipped_and_hold_the_range_back() {
     ];
     let summary = db.apply_sync_batch(with_movements(depot, unusable)).unwrap();
     assert_eq!((summary.new_security_entries, summary.skipped_security_movements), (1, 5));
-    assert_eq!(link_of(&db, depot).depot_synced_through, None, "read again next time");
+    // They would be skipped again on every sync: holding the range back
+    // would make it grow until the bank asks for a TAN every time.
+    assert_eq!(link_of(&db, depot).depot_synced_through, Some(day(20)), "a complete read");
 
     // Only the settlement date: it is the trade date too; a settlement
     // before the trade is dropped.
@@ -681,7 +683,8 @@ fn an_account_without_transactions_becomes_a_depot_and_one_with_does_not() {
     let (mut db, _) = setup();
     let empty = db.add_account("Bank", "Unknown".into(), AccountType::Checking, eur(0));
     link(&mut db, empty, "empty");
-    let summary = db.apply_sync_batch(with_holdings(empty, holdings(19, Some(eur(1_000)), vec![]))).unwrap();
+    let held = vec![position(ISIN, "Example Share", "1", Some(1_000))];
+    let summary = db.apply_sync_batch(with_holdings(empty, holdings(19, Some(eur(1_000)), held))).unwrap();
     assert!(summary.converted_to_depot);
     assert_eq!(summary.holdings, HoldingsUpdate::Recorded);
     let account = db.account(empty).unwrap();
@@ -698,7 +701,7 @@ fn an_account_without_transactions_becomes_a_depot_and_one_with_does_not() {
                 entries: vec![receipt("1", 1, 4)],
                 complete: true,
             }),
-            ..with_holdings(used, holdings(19, Some(eur(1_000)), vec![]))
+            ..with_holdings(used, holdings(19, Some(eur(1_000)), vec![position(ISIN, "Example Share", "1", None)]))
         })
         .unwrap();
     assert!(!summary.converted_to_depot);
@@ -718,4 +721,147 @@ fn after_a_sync_the_balance_is_the_valuation() {
         let account = db.account(depot).unwrap();
         assert_eq!((account.balance, account.balance_date), (valuation.total.unwrap(), Some(valuation.as_of)));
     }
+}
+
+#[test]
+fn an_empty_statement_converts_no_account() {
+    // The reported trap: an empty snapshot was all there was of a
+    // conversion, and it kept the account a depot for good.
+    let (mut db, _) = setup();
+    let empty = db.add_account("Bank", "Unknown".into(), AccountType::Checking, eur(0));
+    link(&mut db, empty, "empty");
+    let batch = SyncBatch {
+        security_movements: Some(SyncedMovements { from: day(1), to: day(20), entries: vec![], complete: true }),
+        ..with_holdings(empty, holdings(19, Some(eur(0)), vec![]))
+    };
+
+    let summary = db.apply_sync_batch(batch).unwrap();
+
+    assert!(!summary.converted_to_depot);
+    assert_eq!(summary.holdings, HoldingsUpdate::NotFetched, "nothing recorded");
+    assert_eq!(db.account(empty).unwrap().account_type, AccountType::Checking);
+    assert!(db.depot_snapshots(empty).is_empty());
+    assert_eq!(link_of(&db, empty).depot_synced_through, None);
+
+    let converted = db.apply_sync_batch(with_movements(empty, vec![receipt("1", 100, 4)])).unwrap();
+    assert!(converted.converted_to_depot, "a movement is evidence");
+}
+
+#[test]
+fn a_movement_without_cash_is_a_transfer_not_a_trade_at_no_cost() {
+    let (mut db, depot) = setup();
+    let delivered = movement(MovementDirection::Delivery, "2", Some(0), 5);
+
+    db.apply_sync_batch(with_movements(depot, vec![receipt("3", 0, 4), delivered])).unwrap();
+
+    let kinds: Vec<&EntryKind> = entries(&db, depot).iter().map(|entry| &entry.kind).collect();
+    assert_eq!(
+        kinds,
+        [&EntryKind::TransferIn { quantity: units("3"), cost: None }, &EntryKind::TransferOut { quantity: units("2") }]
+    );
+}
+
+#[test]
+fn a_merge_that_would_make_the_holdings_uncomputable_is_undone_completely() {
+    let (mut db, depot) = setup();
+    db.apply_sync_batch(with_movements(depot, vec![receipt("2", 200, 2)])).unwrap();
+    let share = entries(&db, depot)[0].security_id;
+    let manual = db
+        .add_security_entry(
+            depot,
+            EntryDraft {
+                security_id: share,
+                date: day(4),
+                settlement_date: None,
+                kind: EntryKind::Buy(Trade {
+                    quantity: units("1"),
+                    price: None,
+                    settlement: None,
+                    fees: Some(eur(150)),
+                    taxes: None,
+                }),
+                payment: PaymentLink::Open,
+                note: Some("mine".into()),
+            },
+        )
+        .unwrap();
+    let before = db.security_entries.clone();
+    let counters = (db.next_ids.security_entry, db.next_ids.security);
+    let securities = db.securities().len();
+    let huge = SyncMovement { security: security(OTHER_ISIN, "Other Share"), ..receipt("9000000000000000000", 1, 6) };
+    let batch = vec![
+        // Would take the place of the manual entry.
+        receipt("1", 100, 4),
+        // Reverses the stored one.
+        SyncMovement { reversal: true, ..receipt("2", 200, 2) },
+        huge.clone(),
+        SyncMovement { narrative: "again".into(), ..huge },
+    ];
+
+    let summary = db.apply_sync_batch(with_movements(depot, batch)).unwrap();
+
+    assert_eq!(db.security_entries, before, "every entry as it was, the manual one ({manual}) too");
+    assert_eq!((db.next_ids.security_entry, db.next_ids.security), counters);
+    assert_eq!(db.securities().len(), securities, "the security only the undone entries used is gone");
+    let counts = (
+        summary.new_security_entries,
+        summary.absorbed_security_entries,
+        summary.reversed_security_entries,
+        summary.skipped_security_movements,
+    );
+    assert_eq!(counts, (0, 0, 0, 4), "nothing of it counts as taken");
+}
+
+#[test]
+fn many_new_securities_merge_quickly_among_many_stored_ones() {
+    let (mut db, depot) = setup();
+    for index in 0..9_000 {
+        let id = index + 1;
+        db.securities.push(crate::depot::Security {
+            id,
+            isin: None,
+            wkn: None,
+            name: format!("Stored Security {index}"),
+            currency: None,
+            quantity_kind: QuantityKind::Units,
+            kind: SecurityKind::Unknown,
+            kind_source: KindSource::Guessed,
+            bank_type_code: None,
+        });
+    }
+    let positions: Vec<SyncPosition> = (0..MAX_SNAPSHOT_POSITIONS)
+        .map(|index| SyncPosition {
+            security: SyncSecurity { isin: None, wkn: None, name: format!("New Security {index}"), type_code: None },
+            ..position(ISIN, "", "1", Some(100))
+        })
+        .collect();
+
+    let started = std::time::Instant::now();
+    let summary = db.apply_sync_batch(with_holdings(depot, holdings(19, None, positions))).unwrap();
+    let elapsed = started.elapsed();
+
+    assert_eq!(summary.holdings, HoldingsUpdate::Recorded);
+    assert_eq!(db.securities().len(), 9_000 + MAX_SNAPSHOT_POSITIONS);
+    let ids: std::collections::HashSet<u64> = db.securities().iter().map(|security| security.id).collect();
+    assert_eq!(ids.len(), db.securities().len(), "unique ids");
+    let limit = if cfg!(debug_assertions) { 3 } else { 1 };
+    assert!(elapsed.as_secs() < limit, "merged in {elapsed:?}");
+}
+
+#[test]
+fn a_bank_security_is_found_by_its_identifiers_once_it_has_them() {
+    let (mut db, depot) = setup();
+    let named = SyncPosition {
+        security: SyncSecurity { isin: None, wkn: None, name: "Example Share".into(), type_code: None },
+        ..position(ISIN, "", "1", None)
+    };
+    let with_isin = position(ISIN, "Example Share", "1", None);
+    let by_isin_only = position(ISIN, "Renamed by the bank", "1", None);
+
+    db.apply_sync_batch(with_holdings(depot, holdings(10, None, vec![named]))).unwrap();
+    db.apply_sync_batch(with_holdings(depot, holdings(11, None, vec![with_isin]))).unwrap();
+    db.apply_sync_batch(with_holdings(depot, holdings(12, None, vec![by_isin_only]))).unwrap();
+
+    assert_eq!(db.securities().len(), 1, "found by name, then by the ISIN it got");
+    assert_eq!(db.securities()[0].isin.as_ref().map(Isin::as_str), Some(ISIN));
 }

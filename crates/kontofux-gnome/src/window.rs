@@ -41,7 +41,9 @@ use gtk::{gio, glib};
 use kontofux_banking_app::sync::SyncScope;
 use kontofux_core::{GroupNameError, MoneyError};
 
-use crate::account_dialog::{AccountDraft, AccountFacts, KontofuxAccountDialog, ReferenceCandidate};
+use crate::account_dialog::{
+    type_change_warning, AccountDraft, AccountFacts, KontofuxAccountDialog, ReferenceCandidate,
+};
 use crate::accounts;
 use crate::application::{KontofuxApplication, LockTrigger, UndoOutcome, UndoToken};
 use crate::change::{Change, Views};
@@ -944,6 +946,7 @@ impl KontofuxWindow {
         let facts = AccountFacts {
             has_transactions: database.transactions.iter().any(|tx| tx.account_id == id),
             has_depot_data: database.has_depot_data(id),
+            has_entries: database.security_entries(id).next().is_some(),
             has_valuation: database.depot_valuation(id).is_some(),
             reference: database.reference_account(id).map(|reference| reference.id),
         };
@@ -960,29 +963,65 @@ impl KontofuxWindow {
         let weak_win = self.downgrade();
         dialog.connect_submit(move |draft| {
             let Some(win) = weak_win.upgrade() else { return };
-            let refused = win.app().mutate(Change::Ledger, |db| {
-                db.move_account_to_group(id, &draft.group);
-                let refused = db.set_account_type(id, draft.account_type).err();
-                // A valued securities account's balance is its holdings'
-                // value; its currency is that of its entries.
-                let keeps_value = db.depot_valuation(id).is_some()
-                    || (db.has_depot_data(id)
-                        && db.account(id).is_some_and(|account| account.currency() != draft.balance.currency()));
-                if let Some(account) = db.account_mut(id) {
-                    account.name = draft.name.clone();
-                    if !keeps_value {
-                        account.balance = draft.balance;
-                    }
-                }
-                apply_account_draft_extras(db, id, &draft, keeps_value);
-                apply_reference_account(db, id, &draft);
-                refused
-            });
-            if let Some(Some(error)) = refused {
-                win.show_toast(&account_type_error_text(error));
+            let warning = {
+                let app = win.app();
+                let session = app.session();
+                session.as_ref().and_then(|session| {
+                    let database = &session.database;
+                    let current = database.account(id)?.account_type;
+                    type_change_warning(current, draft.account_type, database.depot_snapshots(id).len())
+                })
+            };
+            match warning {
+                None => win.apply_account_edit(id, &draft),
+                Some(warning) => win.confirm_type_change(id, draft, &warning),
             }
         });
         dialog.present(Some(self));
+    }
+
+    /// Asks before a securities account becomes another type and loses
+    /// its records of holdings and prices (`warning` names them), then
+    /// applies `draft`; nothing changes if the user cancels.
+    fn confirm_type_change(&self, id: u64, draft: AccountDraft, warning: &str) {
+        let dialog = adw::AlertDialog::new(Some(&gettext("Change Type?")), Some(warning));
+        dialog.add_response("cancel", &gettext("_Cancel"));
+        dialog.add_response("change", &gettext("C_hange Type"));
+        dialog.set_response_appearance("change", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let weak_win = self.downgrade();
+        dialog.connect_response(Some("change"), move |_, _| {
+            if let Some(win) = weak_win.upgrade() {
+                win.apply_account_edit(id, &draft);
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    /// Applies the edited account `draft` to the account `id`.
+    fn apply_account_edit(&self, id: u64, draft: &AccountDraft) {
+        let refused = self.app().mutate(Change::Ledger, |db| {
+            db.move_account_to_group(id, &draft.group);
+            let refused = db.set_account_type(id, draft.account_type).err();
+            // A valued securities account's balance is its holdings'
+            // value; its currency is that of its entries.
+            let keeps_value = db.depot_valuation(id).is_some()
+                || (db.has_depot_data(id)
+                    && db.account(id).is_some_and(|account| account.currency() != draft.balance.currency()));
+            if let Some(account) = db.account_mut(id) {
+                account.name = draft.name.clone();
+                if !keeps_value {
+                    account.balance = draft.balance;
+                }
+            }
+            apply_account_draft_extras(db, id, draft, keeps_value);
+            apply_reference_account(db, id, draft);
+            refused
+        });
+        if let Some(Some(error)) = refused {
+            self.show_toast(&account_type_error_text(error));
+        }
     }
 
     /// Opens the "New Transaction" dialog, pre-selecting the account the
@@ -1570,8 +1609,8 @@ fn account_type_error_text(error: kontofux_core::depot::AccountTypeError) -> Str
         AccountTypeError::HasTransactions => {
             gettext("The type wasn’t changed: only an account without transactions can become a securities account.")
         }
-        AccountTypeError::HoldsSecurities => {
-            gettext("The type wasn’t changed: a securities account with holdings or entries keeps its type.")
+        AccountTypeError::HasEntries => {
+            gettext("The type wasn’t changed: a securities account with entries keeps its type.")
         }
     }
 }

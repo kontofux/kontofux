@@ -16,11 +16,13 @@
 //!
 //! A securities account (depot) is synced for its holdings and its
 //! movements, never for balances or transactions; its movements from the
-//! end of its last complete read of them on, like transactions. A depot
-//! whose holdings need a TAN every time is left out of "sync all" (it would
-//! ask for a TAN on every sync) and synced only on its own or with its
-//! connection. A linked account without transactions for which the bank
-//! offers holdings is synced as a depot, and becomes one.
+//! end of its last complete read of them on, like transactions, but never
+//! from further back than a first sync unless asked for that depot
+//! ([`depot_movement_range`]). A depot whose holdings need a TAN every time
+//! is left out of "sync all" (it would ask for a TAN on every sync) and
+//! synced only on its own or with its connection. A linked account without
+//! transactions for which the bank offers holdings is synced as a depot,
+//! and becomes one once the bank reports a position or movement for it.
 
 use kontofux_core::depot::merge::{
     MovementDirection, MovementIndicator, SyncHoldings, SyncMovement, SyncPosition, SyncSecurity, SyncedMovements,
@@ -162,6 +164,13 @@ fn account_fetch(
         }
         let holdings = operations.holdings && offered(|services| services.holdings);
         let movements = operations.depot_movements && offered(|services| services.depot_movements);
+        // Older movements only for the depot they were asked for, not for
+        // every depot of a connection whose older transactions were.
+        let options = if scope == SyncScope::Account(link.account_id) {
+            options
+        } else {
+            SyncOptions { history_from: None, ..options }
+        };
         return (holdings || movements).then(|| AccountFetch {
             account: account_ref,
             balances: false,
@@ -244,10 +253,18 @@ pub fn transaction_range(link: &AccountLink, oldest_pending: Option<Date>, optio
 
 /// The movements to fetch for a linked depot: from [`OVERLAP_DAYS`] before
 /// the end of its last complete read of them (the last [`FIRST_SYNC_DAYS`]
-/// days for the first one, so it asks for no TAN) until today, and from
-/// `history_from` if given.
+/// days for the first one) until today, and from `history_from` if given.
+/// Without `history_from` it never starts before the last
+/// [`FIRST_SYNC_DAYS`] days, so an automatic sync asks for no TAN for older
+/// movements, even after a long pause or reads that never completed;
+/// older ones are fetched when asked for.
 pub fn depot_movement_range(link: &AccountLink, options: SyncOptions) -> DateRange {
-    sync_range(link.depot_synced_through, None, options)
+    let range = sync_range(link.depot_synced_through, None, options);
+    if options.history_from.is_some() {
+        return range;
+    }
+    let first_sync_from = options.today.add_days(1 - FIRST_SYNC_DAYS);
+    DateRange { from: range.from.max(first_sync_from), ..range }
 }
 
 /// From [`OVERLAP_DAYS`] before `synced_through` (the last
@@ -387,13 +404,16 @@ pub fn sync_holdings(holdings: RemoteHoldings) -> SyncHoldings {
 }
 
 /// A depot's movements as the database takes them, fetched on
-/// `fetched_on` (the end of a range the bank left open): complete only if
-/// the backend left nothing out.
+/// `fetched_on` (the end of a range the bank left open): complete unless
+/// the bank's answer was (the backend says so). Movements the backend
+/// couldn't use are counted in the sync's notes, but don't make it
+/// incomplete: they would be left out again on every sync, and the range
+/// would never advance.
 pub fn sync_movements(movements: RemoteDepotMovements, fetched_on: Date) -> SyncedMovements {
     SyncedMovements {
         from: movements.read_range.from,
         to: movements.read_range.to.unwrap_or(fetched_on),
-        complete: !movements.incomplete && movements.skipped == 0,
+        complete: !movements.incomplete,
         entries: movements.entries.into_iter().map(sync_movement).collect(),
     }
 }

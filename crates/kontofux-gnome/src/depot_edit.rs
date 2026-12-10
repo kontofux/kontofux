@@ -759,6 +759,9 @@ pub(crate) fn depot_error_text(error: DepotError) -> String {
         DepotError::TooManyDividendLinks => gettext("No more dividends can be attributed."),
         DepotError::PaymentTaken => gettext("This payment belongs to another entry already."),
         DepotError::TooManyRejectedPayments => gettext("No more payments can be turned down."),
+        DepotError::SnapshotNotKept => gettext(
+            "Prices of this day wouldn’t be kept: for days this far back, only the newest prices of each week or month are kept.",
+        ),
     }
 }
 
@@ -867,7 +870,7 @@ pub(crate) fn mismatch_entry(
     action: MismatchAction,
 ) -> Option<(EntryChoice, EntryPrefill)> {
     let figures = database.depot_position(account_id, security_id)?.ok()?;
-    let statement = database.depot_snapshots(account_id).last().map(|snapshot| snapshot.as_of);
+    let statement = database.position_statement(account_id, security_id).map(|snapshot| snapshot.as_of);
     match (action, figures.quantity_match?) {
         (MismatchAction::AddPurchase, QuantityMatch::Fewer { entries, bank, .. }) => {
             let prefill = EntryPrefill {

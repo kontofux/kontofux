@@ -10,7 +10,8 @@
 //! to. The user chooses it per depot, any time, among all accounts that
 //! aren't depots; this only presets it where the choice is obvious: a
 //! login with exactly one checking account linked. A reference account
-//! already set (or cleared and set again) is never replaced.
+//! already set is never replaced, and one the user cleared is never
+//! preset again.
 
 use kontofux_core::{AccountType, Database};
 
@@ -27,12 +28,13 @@ pub fn preset_all(database: &mut Database, connection_id: u64) -> usize {
 }
 
 /// Sets the reference account of the depot `depot_id` to the checking
-/// account linked to the connection `connection_id`, if the depot has none
-/// and the connection has exactly one; whether it did.
+/// account linked to the connection `connection_id`, if the depot never
+/// had one ([`kontofux_core::Account::reference_unset`]) and the
+/// connection has exactly one; whether it did.
 pub fn preset(database: &mut Database, depot_id: u64, connection_id: u64) -> bool {
     let is_unset_depot = database
         .account(depot_id)
-        .is_some_and(|depot| depot.account_type == AccountType::Depot && depot.reference_account_id().is_none());
+        .is_some_and(|depot| depot.account_type == AccountType::Depot && depot.reference_unset());
     if !is_unset_depot {
         return false;
     }
@@ -114,6 +116,20 @@ mod tests {
         assert!(!preset(&mut db, ids[1], connection));
 
         assert_eq!(db.account(ids[1]).unwrap().reference_account_id(), Some(elsewhere));
+    }
+
+    #[test]
+    fn a_reference_the_user_cleared_is_not_preset_again() {
+        let mut db = Database::default();
+        let (connection, ids) = linked(&mut db, "12030000", &[AccountType::Checking, AccountType::Depot]);
+        assert_eq!(preset_all(&mut db, connection), 1);
+        db.set_reference_account(ids[1], None).unwrap();
+
+        // E.g. the connection's accounts are linked again.
+        assert_eq!(preset_all(&mut db, connection), 0);
+
+        assert_eq!(db.account(ids[1]).unwrap().reference_account_id(), None);
+        assert!(!db.account(ids[1]).unwrap().reference_unset());
     }
 
     #[test]
