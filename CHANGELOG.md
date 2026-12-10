@@ -77,6 +77,9 @@ A release's section is also its release notes on GitHub.
   saving no longer copies every transaction, which kept the window from
   reacting for a moment after an edit and used a copy's worth of memory
   for each undo, save and report in progress.
+- An edit that can no longer be undone (because something else changed
+  since, or no Undo was offered) frees the memory kept for undoing it at
+  once.
 - Preferences no longer has an "Online Banking" page. The banking
   library's version is now part of the troubleshooting information (About
   Kontofux → Troubleshooting), and the About dialog's legal section names

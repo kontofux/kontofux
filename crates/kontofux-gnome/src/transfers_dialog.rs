@@ -346,10 +346,11 @@ impl Transfers {
 
     fn remove(self: &Rc<Self>, id: u64, name: &str) {
         let Some(window) = self.window.upgrade() else { return };
-        let result = window.app().mutate_with_undo(Change::Categorisation, |db| {
-            Ok::<_, std::convert::Infallible>(db.remove_other_account(id))
-        });
-        if let Some(Ok((true, token))) = result {
+        // Not found (removed meanwhile): nothing changed, nothing to undo.
+        let result = window
+            .app()
+            .mutate_with_undo(Change::Categorisation, |db| db.remove_other_account(id).then_some(()).ok_or(()));
+        if let Some(Ok(((), token))) = result {
             // Translators: {name} an account outside Kontofux.
             let message = gettext("“{name}” removed").replace("{name}", name);
             self.toasts.add_toast(window.undo_toast(&message, token));

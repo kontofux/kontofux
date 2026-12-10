@@ -813,6 +813,12 @@ Every format change follows this procedure:
   stored format is unchanged (`Transactions` encodes like a
   `Vec<Transaction>`; the format guard's fixture decodes and encodes again to
   the same bytes).
+- Undo (`mutate_with_undo`, `crate::undo::UndoState`, GTK-free and
+  unit-tested): the newest undoable change keeps the version from before it
+  while its toast shows. The next change drops that version (undoing would
+  lose the later change), keeping only what is needed to answer "Can't undo:
+  other changes were made since"; a change that offers no Undo toast
+  (`try_mutate`, or `forget_undo` where none is shown) keeps none.
 - At most one save runs at a time (`gio::spawn_blocking`); changes arriving
   meanwhile are coalesced — one follow-up save writes the newest version. The
   scheduling rules (`SaverState`: generations, waiters for `flush`, failures)

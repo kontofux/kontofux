@@ -94,6 +94,7 @@ mod transaction_rows;
 mod transactions;
 mod transfer_shortcut;
 mod transfers_dialog;
+mod undo;
 mod unlock_page;
 mod widgets;
 mod window;

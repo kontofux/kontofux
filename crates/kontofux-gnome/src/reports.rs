@@ -636,24 +636,30 @@ impl KontofuxWindow {
             });
             return;
         }
-        let result = app
-            .mutate_with_undo(change, |db| Ok::<_, std::convert::Infallible>(db.set_transfer_marks(&ids, Some(mark))));
-        let Some(Ok((changed, token))) = result else { return };
-        let n = u32::try_from(changed).unwrap_or(u32::MAX);
-        let message = if transfer {
-            ngettext(
-                "{n} transaction marked as a transfer between your accounts",
-                "{n} transactions marked as transfers between your accounts",
-                n,
-            )
-        } else {
-            ngettext("{n} transaction marked as no transfer", "{n} transactions marked as no transfer", n)
-        }
-        .replace("{n}", &changed.to_string());
+        let mark_them = |db: &mut Database| Ok::<_, std::convert::Infallible>(db.set_transfer_marks(&ids, Some(mark)));
+        let message = |changed: usize| {
+            let n = u32::try_from(changed).unwrap_or(u32::MAX);
+            if transfer {
+                ngettext(
+                    "{n} transaction marked as a transfer between your accounts",
+                    "{n} transactions marked as transfers between your accounts",
+                    n,
+                )
+            } else {
+                ngettext("{n} transaction marked as no transfer", "{n} transactions marked as no transfer", n)
+            }
+            .replace("{n}", &changed.to_string())
+        };
         match always {
+            // The toast offers "Always…" instead of "Undo" (the menu takes
+            // the mark back): no undo point to keep.
             Some((name, iban)) => {
-                let toast =
-                    plain_text::toast_builder().title(message).button_label(gettext("_Always…")).timeout(8).build();
+                let Some(Ok(changed)) = app.try_mutate(change, mark_them) else { return };
+                let toast = plain_text::toast_builder()
+                    .title(message(changed))
+                    .button_label(gettext("_Always…"))
+                    .timeout(8)
+                    .build();
                 let weak = self.downgrade();
                 toast.connect_button_clicked(move |_| {
                     if let Some(win) = weak.upgrade() {
@@ -663,7 +669,10 @@ impl KontofuxWindow {
                 });
                 self.add_toast(toast);
             }
-            _ => self.show_undo_toast(&message, token),
+            None => {
+                let Some(Ok((changed, token))) = app.mutate_with_undo(change, mark_them) else { return };
+                self.show_undo_toast(&message(changed), token);
+            }
         }
     }
 }

@@ -935,7 +935,12 @@ fn save_payee_button(
             if let Some(button) = shown.upgrade() {
                 button.set_visible(false);
             }
-            let (Some(toasts), Some(window)) = (toasts.upgrade(), toast_window.upgrade()) else { return };
+            let Some(window) = toast_window.upgrade() else { return };
+            let Some(toasts) = toasts.upgrade() else {
+                // The payment dialog closed meanwhile: no toast to undo with.
+                window.app().forget_undo(token);
+                return;
+            };
             let toast = window.undo_toast(&message, token);
             // After the toast's own handler, which undoes the change.
             let (shown, undo_window, iban) = (shown.clone(), window.downgrade(), iban.clone());

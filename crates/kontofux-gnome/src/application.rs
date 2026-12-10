@@ -37,6 +37,8 @@ use crate::paths::settings_path;
 use crate::saver::{Saver, SettingsSaver, Snapshot};
 use crate::session::Session;
 use crate::settings_dialog::KontofuxSettingsDialog;
+use crate::undo::UndoState;
+pub(crate) use crate::undo::{UndoOutcome, UndoToken};
 use crate::KontofuxWindow;
 
 /// What asked for the database to lock.
@@ -50,30 +52,6 @@ pub(crate) enum LockTrigger {
     ScreenLocked,
     /// The computer is about to suspend.
     Suspend,
-}
-
-/// The database as it was before an undoable change (see
-/// [`KontofuxApplication::mutate_with_undo`]).
-struct UndoPoint {
-    token: u64,
-    /// The saver's generation right after the change: undoing is only
-    /// right while nothing else changed since.
-    generation: u64,
-    before: Arc<Database>,
-}
-
-/// Names one undoable change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct UndoToken(u64);
-
-/// What [`KontofuxApplication::undo`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UndoOutcome {
-    Restored,
-    /// Something else changed since; undoing would lose that.
-    Outdated,
-    /// Nothing to undo any more (superseded, expired or locked).
-    Gone,
 }
 
 mod imp {
@@ -111,9 +89,9 @@ mod imp {
         /// Keeps the report analysis up to date; see `crate::analysis`.
         pub(crate) analysis: AnalysisService,
 
-        /// The most recent undoable change, while its toast shows.
-        pub(super) undo: RefCell<Option<UndoPoint>>,
-        pub(super) undo_tokens: Cell<u64>,
+        /// The most recent undoable change, while its toast shows; the
+        /// database as it was before it (see `crate::undo`).
+        pub(super) undo: RefCell<UndoState<Arc<Database>>>,
 
         /// A lock that waits for bank activity or a save to end.
         pub(super) lock_requested: Cell<Option<LockTrigger>>,
@@ -317,33 +295,25 @@ impl KontofuxApplication {
         change: Change,
         f: impl FnOnce(&mut Database) -> Result<T, E>,
     ) -> Option<Result<(T, UndoToken), E>> {
+        // Shares everything with the session's version, and keeps it from
+        // being changed in place: the change copies the database first
+        // (cheaply, see `kontofux_core::Transactions`).
         let before = self.session().as_ref().map(|session| Arc::clone(&session.database))?;
         let result = self.try_mutate(change, f)?;
-        Some(result.map(|value| {
-            let token = self.imp().undo_tokens.get() + 1;
-            self.imp().undo_tokens.set(token);
-            self.imp().undo.replace(Some(UndoPoint { token, generation: self.saver().generation(), before }));
-            (value, UndoToken(token))
-        }))
+        Some(result.map(|value| (value, self.imp().undo.borrow_mut().record(self.saver().generation(), before))))
     }
 
     /// Puts the database back to how it was before the change `token`
     /// names, if nothing changed since (and saves that).
     pub(crate) fn undo(&self, token: UndoToken) -> UndoOutcome {
-        let point = self.imp().undo.take();
-        let Some(point) = point else {
-            return UndoOutcome::Gone;
+        let before = self.imp().undo.borrow_mut().undo(token, self.saver().generation());
+        let before = match before {
+            Ok(before) => before,
+            Err(outcome) => return outcome,
         };
-        if point.token != token.0 {
-            self.imp().undo.replace(Some(point));
-            return UndoOutcome::Gone;
-        }
-        if point.generation != self.saver().generation() {
-            return UndoOutcome::Outdated;
-        }
         let restored = match self.imp().session.borrow_mut().as_mut() {
             Some(session) => {
-                session.database = point.before;
+                session.database = before;
                 true
             }
             None => false,
@@ -355,13 +325,10 @@ impl KontofuxApplication {
         UndoOutcome::Restored
     }
 
-    /// Drops the undo point of `token` (its toast went away), freeing the
-    /// copy of the database it keeps.
+    /// Drops the undo point of `token` (its toast went away, or the caller
+    /// offers none), freeing the version of the database it keeps.
     pub(crate) fn forget_undo(&self, token: UndoToken) {
-        let current = self.imp().undo.borrow().as_ref().map(|point| point.token);
-        if current == Some(token.0) {
-            self.imp().undo.take();
-        }
+        self.imp().undo.borrow_mut().forget(token);
     }
 
     fn apply<R>(&self, f: impl FnOnce(&mut Database) -> R) -> Option<R> {
@@ -372,6 +339,8 @@ impl KontofuxApplication {
 
     fn database_changed(&self, change: Change) {
         self.imp().saver.changed(self);
+        // An older undo point can't be restored any more.
+        self.imp().undo.borrow_mut().changed(self.saver().generation());
         if change.views().reports {
             self.imp().analysis.request(self);
         }
@@ -595,7 +564,7 @@ impl KontofuxApplication {
 
     fn lock_now(&self, trigger: LockTrigger) {
         self.imp().lock_save_retried.set(false);
-        self.imp().undo.take();
+        self.imp().undo.borrow_mut().clear();
         self.imp().idle.stop();
         self.imp().saver.cancel_retry();
         // No figure derived from the data outlives the session.
