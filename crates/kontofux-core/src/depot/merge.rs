@@ -52,9 +52,9 @@ use std::collections::{HashMap, HashSet};
 use blake2::{Blake2s256, Digest};
 
 use super::{
-    calc, guess_kind, ledger, DepotSnapshot, EntryKind, EntrySource, EntryState, KindSource, SecurityDraft,
-    SecurityEntry, SnapshotPosition, SnapshotSource, Trade, MAX_ENTRY_NOTE_CHARS, MAX_SECURITIES, MAX_SECURITY_ENTRIES,
-    MAX_SECURITY_NAME_CHARS, MAX_SNAPSHOT_POSITIONS,
+    calc, guess_kind, ledger, DepotSnapshot, EntryKind, EntrySource, EntryState, KindSource, PaymentLink,
+    SecurityDraft, SecurityEntry, SnapshotPosition, SnapshotSource, Trade, MAX_ENTRY_NOTE_CHARS, MAX_SECURITIES,
+    MAX_SECURITY_ENTRIES, MAX_SECURITY_NAME_CHARS, MAX_SNAPSHOT_POSITIONS,
 };
 use crate::database::allocate_id;
 use crate::reports::normalize_text;
@@ -607,7 +607,7 @@ impl Database {
             date,
             settlement_date: movement.settlement_date.filter(|settled| *settled >= date),
             kind,
-            payment: None,
+            payment: PaymentLink::Open,
             source: EntrySource::Bank { key, occurrence },
             state: EntryState::Counted,
             note: (!note.is_empty()).then_some(note),

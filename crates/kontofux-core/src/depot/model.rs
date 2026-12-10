@@ -102,14 +102,19 @@ pub enum KindSource {
 }
 
 /// The settings of one depot account; at most one per account (none means
-/// the defaults: no dividends attributed). Its clearing account is the
-/// account's reference account (`crate::Account::reference_account_id`).
+/// the defaults: no dividends attributed, no payments rejected). Its
+/// clearing account is the account's reference account
+/// (`crate::Account::reference_account_id`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DepotSettings {
     pub account_id: u64,
     /// Dividend payments (cash transactions) attributed to a security, for
-    /// display; they stay income on their cash account.
+    /// display; they stay income on their cash account. Found by automatic
+    /// matching (`depot::cash`), which replaces them whenever it runs.
     pub dividends: Vec<DividendLink>,
+    /// Transactions the user said pay for nothing in this depot (a
+    /// suggestion answered "No"): never linked or suggested again.
+    pub rejected_payments: Vec<u64>,
 }
 
 /// A dividend payment attributed to a security (see [`DepotSettings`]).
@@ -178,11 +183,53 @@ pub struct SecurityEntry {
     pub settlement_date: Option<Date>,
     pub kind: EntryKind,
     /// The cash transaction that paid for it or received its proceeds.
-    pub payment: Option<u64>,
+    pub payment: PaymentLink,
     pub source: EntrySource,
     pub state: EntryState,
     /// The user's note, or for a bank movement the bank's narrative.
     pub note: Option<String>,
+}
+
+/// How a [`SecurityEntry`] is linked to the cash transaction that paid for
+/// it or received its proceeds. A transaction is linked to at most one
+/// entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PaymentLink {
+    /// Not linked: automatic matching may link one.
+    #[default]
+    Open,
+    /// Linked by automatic matching, which drops or replaces the link as
+    /// soon as it no longer fits.
+    Matched(u64),
+    /// Linked by the user: automatic matching never changes it.
+    Chosen(u64),
+    /// The user removed the link: automatic matching leaves the entry
+    /// without one.
+    Removed,
+}
+
+impl PaymentLink {
+    /// The linked transaction, if any.
+    pub fn transaction(self) -> Option<u64> {
+        match self {
+            PaymentLink::Matched(id) | PaymentLink::Chosen(id) => Some(id),
+            PaymentLink::Open | PaymentLink::Removed => None,
+        }
+    }
+
+    /// Whether automatic matching decides it (the user didn't).
+    pub fn is_automatic(self) -> bool {
+        matches!(self, PaymentLink::Open | PaymentLink::Matched(_))
+    }
+
+    /// The same kind of link, to `transaction` instead.
+    pub(crate) fn moved_to(self, transaction: u64) -> PaymentLink {
+        match self {
+            PaymentLink::Matched(_) => PaymentLink::Matched(transaction),
+            PaymentLink::Chosen(_) => PaymentLink::Chosen(transaction),
+            other => other,
+        }
+    }
 }
 
 /// What a [`SecurityEntry`] did.

@@ -33,8 +33,8 @@
 use gettextrs::gettext;
 use kontofux_core::depot::calc::{self, QuantityMatch};
 use kontofux_core::depot::{
-    guess_kind, DepotError, EntryDraft, EntryKind, EntrySource, EntryState, KindSource, Security, SecurityDraft,
-    SecurityEntry, SecurityKind, Trade,
+    guess_kind, DepotError, EntryDraft, EntryKind, EntrySource, EntryState, KindSource, PaymentLink, Security,
+    SecurityDraft, SecurityEntry, SecurityKind, Trade,
 };
 use kontofux_core::{
     AccountServices, Availability, Currency, Database, Date, Decimal, Isin, Money, NumberFormat, ParseDecimalError,
@@ -357,7 +357,8 @@ pub(crate) fn blank_form(security_id: Option<u64>, today: Date) -> EntryForm {
 }
 
 /// What a new entry starts with, besides its kind and security: from a
-/// mismatch action (D.5) or the bank's average price.
+/// mismatch action (D.5), the bank's average price or a transaction
+/// recorded as a purchase or sale.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct EntryPrefill {
     pub(crate) date: Option<Date>,
@@ -366,6 +367,10 @@ pub(crate) struct EntryPrefill {
     pub(crate) cost: Option<Money>,
     pub(crate) split: Option<(u32, u32)>,
     pub(crate) note: Option<String>,
+    /// The amount paid or received.
+    pub(crate) settlement: Option<Money>,
+    /// Its payment.
+    pub(crate) payment: PaymentLink,
 }
 
 /// A form for a new entry of `security`, filled with `prefill`.
@@ -383,6 +388,7 @@ pub(crate) fn prefilled_form(
     form.settlement_date = prefill.settlement_date.map(dates::format_date).unwrap_or_default();
     form.quantity = prefill.quantity.map(|value| decimal_text(value, 0, settings)).unwrap_or_default();
     form.cost = prefill.cost.map(|cost| format.format_amount(cost)).unwrap_or_default();
+    form.settlement = prefill.settlement.map(|settlement| format.format_amount(settlement)).unwrap_or_default();
     if let Some((new, old)) = prefill.split {
         form.split_old = old.to_string();
         form.split_new = new.to_string();
@@ -554,13 +560,15 @@ fn read_ratio(text: &str) -> Option<u32> {
     text.trim().parse::<u32>().ok().filter(|value| *value > 0)
 }
 
-/// The entry the form describes as `choice`. Of `original` (the entry
-/// edited) what [`locks`] locks is kept as it is, whatever the form says.
+/// The entry the form describes as `choice`, paid by `payment`. Of
+/// `original` (the entry edited) what [`locks`] locks is kept as it is,
+/// whatever the form says; a split has no payment.
 pub(crate) fn entry_draft(
     choice: EntryChoice,
     form: &EntryForm,
     context: &EntryContext,
     original: Option<&SecurityEntry>,
+    payment: PaymentLink,
 ) -> Result<EntryDraft, FieldError<EntryField>> {
     let locked = locks(original);
     let choice = match original.filter(|_| locked.kind) {
@@ -677,7 +685,10 @@ pub(crate) fn entry_draft(
         },
     };
     let note = Some(form.note.trim().to_string()).filter(|note| !note.is_empty());
-    let payment = original.and_then(|entry| entry.payment);
+    let payment = match kind {
+        EntryKind::Split { .. } => PaymentLink::Open,
+        _ => payment,
+    };
     Ok(EntryDraft { security_id, date, settlement_date, kind, payment, note })
 }
 
@@ -746,6 +757,8 @@ pub(crate) fn depot_error_text(error: DepotError) -> String {
         DepotError::DuplicatePosition => gettext("A security is listed twice."),
         DepotError::DividendTaken => gettext("This payment is already attributed to a security."),
         DepotError::TooManyDividendLinks => gettext("No more dividends can be attributed."),
+        DepotError::PaymentTaken => gettext("This payment belongs to another entry already."),
+        DepotError::TooManyRejectedPayments => gettext("No more payments can be turned down."),
     }
 }
 
@@ -765,17 +778,6 @@ pub(crate) fn depot_error_field(error: DepotError) -> Option<EntryField> {
 /// The note of an entry estimated from the bank's average price.
 pub(crate) fn estimate_note() -> String {
     gettext("Estimated from your bank’s average purchase price; replace it with the actual purchases if you know them.")
-}
-
-/// The row of an entry's linked payment: "Main Account · 4 Dec 2026 ·
-/// −151,50 €"; `None` if it has none (or it is gone).
-pub(crate) fn payment_text(database: &Database, entry: &SecurityEntry, settings: Settings) -> Option<String> {
-    let transaction = database.transaction(entry.payment?)?;
-    let account = database.account(transaction.account_id).map(|account| account.name.clone()).unwrap_or_default();
-    Some(
-        [account, dates::format_date(transaction.booking_date), depot_rows::money_text(transaction.amount, settings)]
-            .join(" · "),
-    )
 }
 
 // ---------------------------------------------------------------------------
@@ -913,8 +915,8 @@ pub(crate) fn mismatch_entry(
                     settlement_date: estimate.settlement_date,
                     quantity: Some(quantity.value),
                     cost,
-                    split: None,
                     note: Some(estimate_note()),
+                    ..EntryPrefill::default()
                 },
             ))
         }

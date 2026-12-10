@@ -99,6 +99,30 @@ pub(crate) fn type_choices(current: Option<AccountType>, has_transactions: bool,
     TypeChoices { sensitive: types.len() > 1, types, subtitle }
 }
 
+/// Where a new account goes unless the user picks a group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GroupDefault {
+    /// The existing group at this index.
+    Existing(u32),
+    /// A new group of this name.
+    New(String),
+}
+
+/// The group a new account of `account_type` goes to by default: a
+/// securities account to the first of `names` (an "Investments" group,
+/// translated first) that exists, else to a new group of the first name;
+/// `None` for other types (the first group stays).
+pub(crate) fn default_group(account_type: AccountType, existing: &[String], names: &[&str]) -> Option<GroupDefault> {
+    if account_type != AccountType::Depot {
+        return None;
+    }
+    let found = names.iter().find_map(|name| existing.iter().position(|group| group == name));
+    Some(match found {
+        Some(index) => GroupDefault::Existing(u32::try_from(index).ok()?),
+        None => GroupDefault::New(names.first()?.to_string()),
+    })
+}
+
 /// Whether an account of `account_type` has a reference account to
 /// choose: a securities account's clearing account, a savings account's
 /// account to transfer to.
@@ -236,6 +260,11 @@ mod imp {
 
         /// Whether an existing account is edited.
         pub(crate) editing: Cell<bool>,
+
+        /// The user picked the group (a new account's default group then
+        /// stays as picked), and whether the dialog is picking it.
+        pub(crate) group_chosen: Cell<bool>,
+        pub(crate) choosing_group: Cell<bool>,
 
         /// The edited account's stored IBAN, as shown in `iban_row`.
         pub(crate) original_iban: RefCell<Option<String>>,
@@ -404,12 +433,20 @@ impl KontofuxAccountDialog {
         imp.type_row.connect_selected_notify(move |_| {
             if let Some(dialog) = dialog.upgrade() {
                 dialog.show_type_rows();
+                dialog.apply_default_group();
             }
         });
 
         let new_group_row = imp.new_group_row.clone();
+        let dialog = self.downgrade();
         imp.group_row.connect_selected_notify(move |row| {
             new_group_row.set_visible(row.selected() == new_group_index);
+            if let Some(dialog) = dialog.upgrade() {
+                let imp = dialog.imp();
+                if !imp.choosing_group.get() {
+                    imp.group_chosen.set(true);
+                }
+            }
         });
 
         // Enter submits the form regardless of which field has focus: each
@@ -483,6 +520,29 @@ impl KontofuxAccountDialog {
         }
         imp.available_balance_row.set_visible(imp.editing.get() && account_type != AccountType::Depot);
         imp.balance_group.set_plain_description(lock.as_deref().unwrap_or_default());
+    }
+
+    /// Puts a new securities account into the "Investments" group (see
+    /// [`default_group`]), unless the user picked a group.
+    fn apply_default_group(&self) {
+        let imp = self.imp();
+        if imp.editing.get() || imp.group_chosen.get() {
+            return;
+        }
+        let investments = gettext("Investments");
+        let default =
+            default_group(self.selected_type(), &imp.existing_groups.borrow(), &[&investments, "Investments"]);
+        let Some(default) = default else { return };
+        imp.choosing_group.set(true);
+        match default {
+            GroupDefault::Existing(index) => imp.group_row.set_selected(index),
+            GroupDefault::New(name) => {
+                let new_group_index = u32::try_from(imp.existing_groups.borrow().len()).unwrap_or(u32::MAX);
+                imp.group_row.set_selected(new_group_index);
+                imp.new_group_row.set_text(&name);
+            }
+        }
+        imp.choosing_group.set(false);
     }
 
     fn show_error(&self, message: &str) {
@@ -623,6 +683,22 @@ fn optional_text(row: &adw::EntryRow) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_securities_account_goes_to_the_investments_group() {
+        let groups = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let names = ["Geldanlagen", "Investments"];
+        let cases = [
+            (AccountType::Depot, groups(&["Bank", "Geldanlagen"]), Some(GroupDefault::Existing(1))),
+            (AccountType::Depot, groups(&["Investments", "Bank"]), Some(GroupDefault::Existing(0))),
+            (AccountType::Depot, groups(&["Investments", "Geldanlagen"]), Some(GroupDefault::Existing(1))),
+            (AccountType::Depot, groups(&["Bank"]), Some(GroupDefault::New("Geldanlagen".into()))),
+            (AccountType::Savings, groups(&["Bank", "Investments"]), None),
+        ];
+        for (account_type, existing, expected) in cases {
+            assert_eq!(default_group(account_type, &existing, &names), expected, "{account_type:?} {existing:?}");
+        }
+    }
 
     #[test]
     fn every_account_type_is_offered_once() {

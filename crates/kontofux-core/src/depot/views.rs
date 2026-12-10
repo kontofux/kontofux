@@ -26,7 +26,7 @@
 use std::collections::BTreeMap;
 
 use super::calc::{self, QuantityMatch};
-use super::{ledger, EntryDraft, EntryKind, SnapshotSource};
+use super::{ledger, EntryDraft, EntryKind, PaymentLink, SnapshotSource};
 use crate::database::{period_key, period_start};
 use crate::{BalancePeriod, BalancePoint, Database, Date, Money, MoneyError, Quantity, MAX_BALANCE_POINTS};
 
@@ -175,7 +175,7 @@ impl Database {
             date,
             settlement_date: Some(date),
             kind: EntryKind::TransferIn { quantity, cost: Some(cost) },
-            payment: None,
+            payment: PaymentLink::Open,
             note: None,
         })
     }

@@ -64,6 +64,18 @@ impl Views {
 }
 
 impl Change {
+    /// The change of marking transactions as transfers or as none: with a
+    /// securities account, a mark can also link or unlink the payment of
+    /// one of its entries (`Database::match_depot_payments`), which its
+    /// Holdings tab shows.
+    pub(crate) fn of_transfer_marks(has_depots: bool) -> Change {
+        if has_depots {
+            Change::Ledger
+        } else {
+            Change::Categorisation
+        }
+    }
+
     /// The views that show what this change touched.
     pub(crate) fn views(self) -> Views {
         match self {
@@ -99,5 +111,11 @@ mod tests {
         assert_eq!(Change::TransactionMarks.views(), views(false, false, true, false));
         assert_eq!(Change::Sidebar.views(), views(true, false, false, false));
         assert_eq!(Change::Hidden.views(), Views::default());
+    }
+
+    #[test]
+    fn transfer_marks_refresh_the_holdings_only_with_a_securities_account() {
+        assert_eq!(Change::of_transfer_marks(false), Change::Categorisation);
+        assert_eq!(Change::of_transfer_marks(true), Change::Ledger);
     }
 }

@@ -263,8 +263,11 @@ fn a_bank_entry_takes_the_place_of_the_one_manual_entry_it_matches() {
     let (mut db, depot) = setup();
     let giro = db.add_account("Bank", "Giro".into(), AccountType::Checking, eur(0));
     let payment = db.add_transaction(giro, Transaction { amount: eur(-10_000), ..Transaction::default() }).unwrap();
-    let draft =
-        EntryDraft { payment: Some(payment), note: Some("Monthly plan".into()), ..manual_buy(&mut db, "1", 10_000, 1) };
+    let draft = EntryDraft {
+        payment: PaymentLink::Chosen(payment),
+        note: Some("Monthly plan".into()),
+        ..manual_buy(&mut db, "1", 10_000, 1)
+    };
     let EntryKind::Buy(mut trade) = draft.kind.clone() else { unreachable!() };
     trade.fees = Some(eur(150));
     trade.price = Some(per_unit("98.5"));
@@ -281,7 +284,7 @@ fn a_bank_entry_takes_the_place_of_the_one_manual_entry_it_matches() {
     assert_eq!(entry.id, manual, "the manual entry's id");
     assert_eq!(entry.source, EntrySource::Bank { key: movement_key(&bank), occurrence: 0 });
     assert_eq!((entry.date, entry.settlement_date), (day(4), Some(day(6))), "the bank's dates");
-    assert_eq!(entry.payment, Some(payment));
+    assert_eq!(entry.payment, PaymentLink::Chosen(payment));
     assert_eq!(entry.note.as_deref(), Some("Monthly plan"));
     let EntryKind::Buy(trade) = &entry.kind else { panic!("{entry:?}") };
     assert_eq!(
@@ -377,7 +380,7 @@ fn manual_buy(db: &mut Database, quantity: &str, settlement: i64, trade: u32) ->
             fees: None,
             taxes: None,
         }),
-        payment: None,
+        payment: PaymentLink::Open,
         note: None,
     }
 }

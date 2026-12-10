@@ -334,6 +334,8 @@ impl Database {
         if let Some(account) = self.account_mut(account_id) {
             account.reference_account_id = reference;
         }
+        // A depot's payments are matched on its reference account.
+        self.match_depot_payments();
         Ok(())
     }
 
@@ -444,6 +446,7 @@ impl Database {
         // A rule only for this account can never apply again.
         self.category_rules.retain(|rule| !rule.conditions.contains(&RuleCondition::Account(id)));
         self.prune_scope_periods();
+        self.match_depot_payments();
         true
     }
 
@@ -702,6 +705,7 @@ impl Database {
         transaction.account_id = account_id;
         self.transactions.push(transaction);
         self.commit_balances(staged);
+        self.match_depot_payments();
         Ok(id)
     }
 
@@ -739,6 +743,7 @@ impl Database {
         transaction.account_id = account_id;
         self.transactions[index] = transaction;
         self.commit_balances(staged);
+        self.match_depot_payments();
         Ok(true)
     }
 
@@ -766,6 +771,7 @@ impl Database {
         self.unmatch_payment_orders(|matched| matched == id);
         self.unlink_depot_payments(|linked| linked == id);
         self.attachments.retain(|attachment| attachment.transaction_id != Some(id));
+        self.match_depot_payments();
         Ok(true)
     }
 
@@ -810,6 +816,7 @@ impl Database {
         self.unmatch_payment_orders(|id| removed_ids.contains(&id));
         self.unlink_depot_payments(|id| removed_ids.contains(&id));
         self.attachments.retain(|attachment| attachment.transaction_id.is_none_or(|id| !removed_ids.contains(&id)));
+        self.match_depot_payments();
         Ok(removed.len())
     }
 

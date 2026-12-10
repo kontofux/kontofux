@@ -84,8 +84,8 @@ fn decode_exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DatabaseError> {
 pub(crate) mod tests {
     use super::*;
     use crate::depot::{
-        DepotSettings, DepotSnapshot, DividendLink, EntryKind, EntrySource, EntryState, KindSource, Security,
-        SecurityEntry, SecurityKind, SnapshotPosition, SnapshotSource, Trade,
+        DepotSettings, DepotSnapshot, DividendLink, EntryKind, EntrySource, EntryState, KindSource, PaymentLink,
+        Security, SecurityEntry, SecurityKind, SnapshotPosition, SnapshotSource, Trade,
     };
     use crate::fingerprint::FingerprintKey;
     use crate::reports::{
@@ -135,7 +135,12 @@ pub(crate) mod tests {
             date: date(10),
             settlement_date: (id == 1).then(|| date(12)),
             kind,
-            payment: (id == 1).then_some(1),
+            payment: match id {
+                1 => PaymentLink::Chosen(1),
+                2 => PaymentLink::Matched(2),
+                3 => PaymentLink::Removed,
+                _ => PaymentLink::Open,
+            },
             source,
             state,
             note: (id == 3).then(|| "Depot transfer".to_string()),
@@ -694,6 +699,7 @@ pub(crate) mod tests {
             depot_settings: vec![DepotSettings {
                 account_id: 7,
                 dividends: vec![DividendLink { transaction_id: 4, security_id: 1 }],
+                rejected_payments: vec![3],
             }],
             depot_snapshots: vec![
                 DepotSnapshot {

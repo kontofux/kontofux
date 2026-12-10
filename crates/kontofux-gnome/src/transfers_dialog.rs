@@ -27,6 +27,10 @@
 //   "Yes" marks them as transfers (with an IBAN it offers to add the
 //   account instead, which covers future ones too); "No" remembers the
 //   payee isn't an own account. Activating a row shows its transactions.
+//   After them, transactions that may pay for a securities purchase or
+//   sale (`Analysis::depot_payment_suggestions`): "Yes" links one to the
+//   entry it fits, or records it as a new entry; "No" remembers it pays
+//   for nothing in that securities account.
 // - Your other accounts: the user's accounts outside Kontofux (a depot, an
 //   account at another bank), added, changed and removed here; money to or
 //   from them moves between the user's accounts, saved if the account is
@@ -43,10 +47,12 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::glib;
+use kontofux_core::depot::{DepotPaymentSuggestion, PaymentLink};
 use kontofux_core::reports::{OtherAccount, OtherAccountKind, TransferMark, TransferSuggestion};
 use kontofux_core::Settings;
 
 use crate::change::Change;
+use crate::depot_payments::{self, SuggestionTexts};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::window::KontofuxWindow;
 
@@ -87,22 +93,34 @@ impl Transfers {
         let Some(window) = self.window.upgrade() else { return };
         let app = window.app();
         let settings = app.settings();
+        let analysis = app.analysis();
         let suggestions: Vec<TransferSuggestion> =
-            app.analysis().map(|analysis| analysis.transfer_suggestions().to_vec()).unwrap_or_default();
-        let others: Vec<OtherAccount> = {
+            analysis.as_ref().map(|analysis| analysis.transfer_suggestions().to_vec()).unwrap_or_default();
+        let (others, payments): (Vec<OtherAccount>, Vec<(DepotPaymentSuggestion, SuggestionTexts)>) = {
             let session = app.session();
             let Some(session) = session.as_ref() else { return };
-            session.database.other_accounts().to_vec()
+            let database = &session.database;
+            let payments = analysis
+                .iter()
+                .flat_map(|analysis| analysis.depot_payment_suggestions())
+                .filter_map(|suggestion| {
+                    Some((*suggestion, depot_payments::suggestion_texts(database, suggestion, settings)?))
+                })
+                .collect();
+            (database.other_accounts().to_vec(), payments)
         };
         for (group, row) in self.rows.take() {
             group.remove(&row);
         }
         let mut rows = Vec::new();
-        if suggestions.is_empty() {
+        if suggestions.is_empty() && payments.is_empty() {
             rows.push((self.suggestions.clone(), placeholder(&gettext("No possible transfers right now."))));
         }
         for suggestion in suggestions {
             rows.push((self.suggestions.clone(), self.suggestion_row(suggestion, settings)));
+        }
+        for (suggestion, texts) in payments {
+            rows.push((self.suggestions.clone(), self.payment_row(suggestion, texts)));
         }
         if others.is_empty() {
             rows.push((self.others.clone(), placeholder(&gettext("No accounts outside Kontofux yet."))));
@@ -163,6 +181,86 @@ impl Transfers {
         row
     }
 
+    /// A transaction that may pay for a securities purchase or sale.
+    fn payment_row(self: &Rc<Self>, suggestion: DepotPaymentSuggestion, texts: SuggestionTexts) -> adw::ActionRow {
+        let row = plain_text::action_row(&texts.title, &texts.subtitle);
+        row.set_subtitle_lines(0);
+        row.set_activatable(true);
+        row.set_tooltip_text(Some(&gettext("Show Transaction")));
+        let yes = gtk::Button::builder().label(gettext("_Yes")).use_underline(true).valign(gtk::Align::Center).build();
+        let no = gtk::Button::builder().label(gettext("_No")).use_underline(true).valign(gtk::Align::Center).build();
+        yes.update_property(&[gtk::accessible::Property::Label(&texts.yes)]);
+        no.update_property(&[gtk::accessible::Property::Label(&texts.no)]);
+        row.add_suffix(&yes);
+        row.add_suffix(&no);
+        let (weak, shown) = (Rc::downgrade(self), row.downgrade());
+        yes.connect_clicked(move |_| {
+            if let (Some(transfers), Some(row)) = (weak.upgrade(), shown.upgrade()) {
+                if transfers.confirm_payment(&suggestion) {
+                    row.set_visible(false);
+                }
+            }
+        });
+        let (weak, shown) = (Rc::downgrade(self), row.downgrade());
+        no.connect_clicked(move |_| {
+            if let (Some(transfers), Some(row)) = (weak.upgrade(), shown.upgrade()) {
+                if transfers.reject_payment(&suggestion) {
+                    row.set_visible(false);
+                }
+            }
+        });
+        let (weak, title) = (Rc::downgrade(self), texts.title);
+        row.connect_activated(move |_| {
+            if let Some(transfers) = weak.upgrade() {
+                let Some(window) = transfers.window.upgrade() else { return };
+                transfers.dialog.close();
+                window.show_transactions(&title, vec![suggestion.transaction]);
+            }
+        });
+        row
+    }
+
+    /// "Yes" for a possible payment: linked to the entry it fits, or
+    /// recorded as a new entry. Whether it is linked now.
+    fn confirm_payment(self: &Rc<Self>, suggestion: &DepotPaymentSuggestion) -> bool {
+        let Some(window) = self.window.upgrade() else { return false };
+        let Some(entry) = suggestion.entry else {
+            crate::depot_dialogs::record_transaction_in(&window, suggestion.depot, suggestion.transaction);
+            return false;
+        };
+        let payment = PaymentLink::Chosen(suggestion.transaction);
+        match window.app().mutate_with_undo(Change::Ledger, |db| db.set_entry_payment(entry, payment)) {
+            Some(Ok(((), token))) => {
+                self.toasts.add_toast(window.undo_toast(&gettext("Payment linked"), token));
+                true
+            }
+            Some(Err(error)) => {
+                self.toasts.add_toast(plain_text::toast(&crate::depot_edit::depot_error_text(error)));
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// "No" for a possible payment: it pays for nothing in that securities
+    /// account. Whether that is recorded.
+    fn reject_payment(self: &Rc<Self>, suggestion: &DepotPaymentSuggestion) -> bool {
+        let Some(window) = self.window.upgrade() else { return false };
+        let (depot, transaction) = (suggestion.depot, suggestion.transaction);
+        match window.app().mutate_with_undo(Change::Ledger, |db| db.reject_depot_payment(depot, transaction)) {
+            Some(Ok(((), token))) => {
+                let message = gettext("This transaction won’t be suggested again");
+                self.toasts.add_toast(window.undo_toast(&message, token));
+                true
+            }
+            Some(Err(error)) => {
+                self.toasts.add_toast(plain_text::toast(&crate::depot_edit::depot_error_text(error)));
+                false
+            }
+            None => false,
+        }
+    }
+
     fn other_row(self: &Rc<Self>, other: OtherAccount) -> adw::ActionRow {
         let row = plain_text::action_row(&other.name, &other_account_subtitle(&other));
         row.set_activatable(true);
@@ -204,7 +302,13 @@ impl Transfers {
         }
         let Some(window) = self.window.upgrade() else { return false };
         let ids: HashSet<u64> = suggestion.transactions.iter().copied().collect();
-        let result = window.app().mutate_with_undo(Change::Categorisation, |db| {
+        let change = {
+            let app = window.app();
+            let session = app.session();
+            let Some(session) = session.as_ref() else { return false };
+            Change::of_transfer_marks(crate::transaction_rows::RowNames::has_depots(&session.database))
+        };
+        let result = window.app().mutate_with_undo(change, |db| {
             Ok::<_, std::convert::Infallible>(db.set_transfer_marks(&ids, Some(TransferMark::Transfer)))
         });
         if let Some(Ok((changed, token))) = result {

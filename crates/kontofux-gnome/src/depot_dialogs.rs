@@ -23,22 +23,27 @@
 //
 // - the entry dialog: add or edit a purchase, sale, transfer in or out, or
 //   split; of a bank entry only what the bank left open, plus "Don't Count
-//   This Entry"; a manual entry can be deleted;
+//   This Entry"; a manual entry can be deleted; its payment can be chosen
+//   from the transactions near its date, or its link removed;
+// - "Record as Securities Purchase/Sale…" on a transaction: the entry
+//   dialog for it, in the securities account the user chooses;
 // - Add Security;
 // - Update Prices (a depot whose prices don't come from the bank);
 // - Get Older Movements From Bank.
 //
 // Each reads what it shows from the session when it opens and writes
 // through the validating `Database` mutators when saved; what it decides
-// (rows, locks, validation, messages) is in `crate::depot_edit`.
+// (rows, locks, validation, messages) is in `crate::depot_edit` and
+// `crate::depot_payments`.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 use kontofux_banking_app::sync::SyncScope;
-use kontofux_core::depot::SecurityEntry;
+use kontofux_core::depot::{PaymentLink, SecurityEntry};
 use kontofux_core::{Currency, Date, PriceUnit, QuantityKind, Settings};
 
 use crate::change::Change;
@@ -46,6 +51,7 @@ use crate::depot_edit::{
     self, EntryChoice, EntryContext, EntryExtra, EntryField, EntryForm, EntryPrefill, PriceRow, SecurityField,
     SecurityForm, ENTRY_CHOICES,
 };
+use crate::depot_payments;
 use crate::holdings_view::HoldingsAction;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::{self, mark_invalid};
@@ -195,6 +201,10 @@ struct EntryDialog {
     split_old: adw::EntryRow,
     split_new: adw::EntryRow,
     note: adw::EntryRow,
+    /// The payment as the dialog opened, and as chosen since.
+    original_payment: PaymentLink,
+    payment: Cell<PaymentLink>,
+    payment_row: adw::ActionRow,
     error: gtk::Label,
 }
 
@@ -203,7 +213,7 @@ impl EntryDialog {
         let app = window.app();
         let settings = app.settings();
         let today = crate::dates::today();
-        let (currency, original, securities, payment) = {
+        let (currency, original, securities, payment, payment_text) = {
             let session = app.session();
             let Some(session) = session.as_ref() else { return };
             let database = &session.database;
@@ -229,8 +239,14 @@ impl EntryDialog {
                 })
                 .collect();
             securities.sort_by_key(|choice| choice.label.to_lowercase());
-            let payment = original.as_ref().and_then(|entry| depot_edit::payment_text(database, entry, settings));
-            (account.currency(), original, securities, payment)
+            let payment = match (&start, &original) {
+                (_, Some(entry)) => entry.payment,
+                (Start::New { prefill, .. }, None) => prefill.payment,
+                (Start::Existing(_), None) => PaymentLink::Open,
+            };
+            let payment_text =
+                payment.transaction().and_then(|id| depot_payments::transaction_text(database, id, settings));
+            (account.currency(), original, securities, payment, payment_text)
         };
         let (choice, form) = match (&start, &original) {
             (Start::Existing(_), Some(entry)) => {
@@ -304,11 +320,14 @@ impl EntryDialog {
             figures.add(row);
         }
         let more = adw::PreferencesGroup::new();
-        if let Some(payment) = payment {
-            let row = plain_text::action_row(&gettext("Payment"), &payment);
-            row.add_css_class("property");
-            more.add(&row);
-        }
+        let payment_row = plain_text::action_row(&gettext("Payment"), "");
+        payment_row.add_css_class("property");
+        let change_payment =
+            gtk::Button::builder().label(gettext("_Change…")).use_underline(true).valign(gtk::Align::Center).build();
+        change_payment.update_property(&[gtk::accessible::Property::Label(&gettext("Change Payment"))]);
+        payment_row.add_suffix(&change_payment);
+        payment_row.set_activatable_widget(Some(&change_payment));
+        more.add(&payment_row);
         more.add(&note);
         let error = error_label();
         let page = adw::PreferencesPage::new();
@@ -372,11 +391,21 @@ impl EntryDialog {
             split_old,
             split_new,
             note,
+            original_payment: payment,
+            payment: Cell::new(payment),
+            payment_row,
             error,
         });
         view.fill(&form);
+        view.show_payment(payment_text);
         view.refresh();
         view.connect(&save, extra_button.as_ref(), extra);
+        let weak = Rc::downgrade(&view);
+        change_payment.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.present_payment_picker();
+            }
+        });
         // The rows' handlers hold the view weakly; the dialog keeps it
         // until it closes.
         let keep = std::cell::RefCell::new(Some(Rc::clone(&view)));
@@ -478,7 +507,103 @@ impl EntryDialog {
         self.price_unit.set_label(&depot_edit::price_unit_text(context.price_unit));
         self.settlement.set_title(&depot_edit::settlement_title(choice));
         self.dialog.set_title(&depot_edit::entry_dialog_title(choice, self.original.is_some()));
+        self.payment_row.set_visible(depot_payments::payment_direction(choice).is_some());
         self.refresh_computed();
+    }
+
+    /// Shows the chosen payment, described by `text` (see
+    /// `depot_payments::transaction_text`).
+    fn show_payment(&self, text: Option<String>) {
+        let row = depot_payments::payment_row(self.payment.get(), text);
+        self.payment_row.set_subtitle(&row.subtitle);
+    }
+
+    /// Chooses `payment` and shows it.
+    fn set_payment(&self, payment: PaymentLink) {
+        self.payment.set(payment);
+        let text = payment.transaction().and_then(|id| {
+            let window = self.window.upgrade()?;
+            let app = window.app();
+            let session = app.session();
+            depot_payments::transaction_text(&session.as_ref()?.database, id, self.settings)
+        });
+        self.show_payment(text);
+    }
+
+    /// "Change…": the transactions near the entry's date whose amount goes
+    /// the right way and that pay for no other entry, and "Remove Link".
+    fn present_payment_picker(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else { return };
+        let Some(direction) = depot_payments::payment_direction(self.choice()) else { return };
+        let day = depot_payments::payment_day(&self.form(), self.today);
+        let current = self.payment.get();
+        let candidates: Vec<(u64, String, String)> = {
+            let app = window.app();
+            let session = app.session();
+            let Some(session) = session.as_ref() else { return };
+            let database = &session.database;
+            let entry = self.original.as_ref().map(|entry| entry.id);
+            database
+                .payment_candidates(self.account_id, entry, day, direction)
+                .into_iter()
+                .filter_map(|id| {
+                    let transaction = database.transaction(id)?;
+                    let text = depot_payments::transaction_text(database, id, self.settings)?;
+                    Some((id, depot_payments::transaction_title(transaction), text))
+                })
+                .collect()
+        };
+
+        let group = adw::PreferencesGroup::new();
+        let page = adw::PreferencesPage::new();
+        page.add(&group);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&adw::HeaderBar::new());
+        toolbar.set_content(Some(&page));
+        let picker =
+            adw::Dialog::builder().title(gettext("Choose Payment")).content_width(460).content_height(560).build();
+        picker.set_child(Some(&toolbar));
+        if candidates.is_empty() {
+            let row = plain_text::action_row(&depot_payments::no_candidates_text(day), "");
+            row.add_css_class("dim-label");
+            group.add(&row);
+        }
+        for (id, title, text) in candidates {
+            let row = plain_text::action_row(&title, &text);
+            row.set_activatable(true);
+            if current.transaction() == Some(id) {
+                let chosen = gtk::Image::from_icon_name("object-select-symbolic");
+                chosen.update_property(&[gtk::accessible::Property::Label(&gettext("Linked"))]);
+                row.add_suffix(&chosen);
+            }
+            let (weak, dialog) = (Rc::downgrade(self), picker.downgrade());
+            row.connect_activated(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.set_payment(PaymentLink::Chosen(id));
+                }
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.close();
+                }
+            });
+            group.add(&row);
+        }
+        if depot_payments::payment_row(current, None).can_remove {
+            let remove = plain_text::button_row(&gettext("Remove Link"));
+            remove.add_css_class("destructive-action");
+            let removing = adw::PreferencesGroup::new();
+            removing.add(&remove);
+            page.add(&removing);
+            let (weak, dialog) = (Rc::downgrade(self), picker.downgrade());
+            remove.connect_activated(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.set_payment(depot_payments::removed_payment(view.original_payment));
+                }
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.close();
+                }
+            });
+        }
+        picker.present(Some(&self.dialog));
     }
 
     fn refresh_computed(&self) {
@@ -559,8 +684,13 @@ impl EntryDialog {
         for row in self.entry_rows() {
             mark_invalid(row, false);
         }
-        let draft = match depot_edit::entry_draft(self.choice(), &self.form(), &self.context(), self.original.as_ref())
-        {
+        let draft = match depot_edit::entry_draft(
+            self.choice(),
+            &self.form(),
+            &self.context(),
+            self.original.as_ref(),
+            self.payment.get(),
+        ) {
             Ok(draft) => draft,
             Err(error) => {
                 self.report(Some(error.field), &error.message);
@@ -636,6 +766,86 @@ impl EntryDialog {
                 self.dialog.close();
             }
         }
+    }
+}
+
+/// "Record as Securities Purchase/Sale…" for the transaction
+/// `transaction_id`: the entry dialog for it, in the securities account it
+/// was paid from, or the one the user chooses.
+pub(crate) fn record_transaction(window: &KontofuxWindow, transaction_id: u64) {
+    let (depots, names, account) = {
+        let app = window.app();
+        let session = app.session();
+        let Some(session) = session.as_ref() else { return };
+        let database = &session.database;
+        let Some(transaction) = database.transaction(transaction_id) else { return };
+        let depots: Vec<(u64, Option<u64>)> = database
+            .account_groups
+            .iter()
+            .flat_map(|group| &group.accounts)
+            .filter(|account| account.account_type == kontofux_core::AccountType::Depot)
+            .map(|account| (account.id, database.reference_account(account.id).map(|reference| reference.id)))
+            .collect();
+        let names: Vec<(u64, String)> = database
+            .account_groups
+            .iter()
+            .flat_map(|group| &group.accounts)
+            .filter(|account| account.account_type == kontofux_core::AccountType::Depot)
+            .map(|account| (account.id, account.name.clone()))
+            .collect();
+        (depots, names, transaction.account_id)
+    };
+    match depot_payments::record_depots(&depots, account)[..] {
+        [] => {}
+        [depot] => record_transaction_in(window, depot, transaction_id),
+        ref choices => {
+            let alert = adw::AlertDialog::new(
+                Some(&gettext("Record in Which Securities Account?")),
+                Some(&gettext("The entry is added to the securities account you choose, linked to this payment.")),
+            );
+            alert.add_response("cancel", &gettext("_Cancel"));
+            for &depot in choices {
+                let name = names.iter().find(|(id, _)| *id == depot).map_or("", |(_, name)| name.as_str());
+                alert.add_response(&format!("depot-{depot}"), name);
+            }
+            alert.set_close_response("cancel");
+            let weak = window.downgrade();
+            alert.connect_response(None, move |_, response| {
+                let depot = response.strip_prefix("depot-").and_then(|id| id.parse::<u64>().ok());
+                if let (Some(window), Some(depot)) = (weak.upgrade(), depot) {
+                    record_transaction_in(&window, depot, transaction_id);
+                }
+            });
+            alert.present(Some(window));
+        }
+    }
+}
+
+/// The entry dialog for the transaction `transaction_id` recorded in the
+/// securities account `account_id`.
+pub(crate) fn record_transaction_in(window: &KontofuxWindow, account_id: u64, transaction_id: u64) {
+    let start = {
+        let app = window.app();
+        let session = app.session();
+        let Some(session) = session.as_ref() else { return };
+        let database = &session.database;
+        let (Some(transaction), Some(account)) = (database.transaction(transaction_id), database.account(account_id))
+        else {
+            return;
+        };
+        if database.securities().is_empty() {
+            None
+        } else {
+            Some(depot_payments::record_start(transaction, account.currency()))
+        }
+    };
+    match start {
+        Some((choice, prefill)) => {
+            EntryDialog::present(window, account_id, Start::New { choice, security: None, prefill })
+        }
+        None => window.show_toast(&gettext(
+            "Add the security first: on the securities account’s Holdings tab, choose Add Security.",
+        )),
     }
 }
 

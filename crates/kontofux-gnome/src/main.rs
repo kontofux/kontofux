@@ -44,6 +44,7 @@ mod dates;
 mod depot_dialogs;
 mod depot_edit;
 mod depot_overview;
+mod depot_payments;
 mod depot_rows;
 mod dev_mode;
 mod documents;

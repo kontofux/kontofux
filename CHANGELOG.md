@@ -10,52 +10,65 @@ A release's section is also its release notes on GitHub.
 ### Added
 
 - Securities accounts: a new account type, "Securities Account", for a
-  depot. Its value comes from the holdings recorded for it, not from
-  transactions, so price changes never count as income or spending; money
-  paid into it counts as saved. Its purchases, sales, transfers and splits
-  give the cost of what is held (first in, first out, fees included) and
-  the gains before taxes, realised per year and unrealised; where the
-  bank reports holdings and movements, they are merged with the entries
-  made by hand without duplicates. Every security has a kind (share, ETF,
-  fund, bond and others) for reports.
-- Every account can have a reference account, where its money moves to and
-  from by default (for a securities account its clearing account).
-- Online banking for securities accounts (FinTS): a depot the bank lists
-  is set up as a securities account, with the connection's only checking
-  account as its reference account; synchronizing fetches its holdings
-  with their prices and values, and its purchases, sales and transfers
-  (the last 90 days at first, older ones on request). A depot whose bank
-  asks for a TAN every time is left out of "Synchronize" and synchronized
-  on its own. An account linked before that has no transactions and that
-  the bank reports as a depot becomes a securities account; the
-  synchronization summary says so.
+  depot. Its value is that of the securities it holds, not a sum of
+  transactions, so price changes never count as income or spending. Its
+  purchases, sales, transfers and splits give the cost of what is held
+  (first in, first out, fees included) and the gains before taxes,
+  realised per year and unrealised; quantities and prices are kept
+  exactly, never rounded. Every security has a type (share, ETF, fund,
+  bond and others).
 - Views of a securities account: its Overview shows its value with the day
-  of its prices (and a warning when they are stale), its gains and how its
-  value is spread over security types; its Holdings page lists its
-  positions (sorted by value, name or gain, filtered by type, closed ones
-  apart) and its purchases and sales, and each position's detail shows
-  where its cost comes from, its value over time, a quantity that differs
-  from the bank's, what it realised and its dividends. The sidebar names
-  the day of old prices; a group of securities accounts has no Reports. A
-  depot is added to the group "Investments" and can be linked only to a
-  securities account or an account without transactions; the
-  synchronization summary says when one was left out for a TAN.
+  of its prices (and a warning when they are stale), its gains, how its
+  value is spread over security types and its value over time; its
+  Holdings page lists its positions (sorted by value, name or gain,
+  filtered by type, closed ones apart) and its purchases and sales. A
+  position's detail shows where its cost comes from, its value over time,
+  what it realised, its dividends and a quantity that differs from the
+  bank's. The sidebar names the day of old prices; a group of only
+  securities accounts has no Reports.
 - Editing securities accounts: add and edit purchases, sales, transfers
-  and splits (from the Holdings page or a position's detail), with
-  quantities and prices read exactly in the user's number format and the
-  amount paid or received computed from them unless entered; entries from
-  the bank keep what the bank reported and can be left uncounted, the
-  user's own can be deleted; a split that isn't exact is refused. A
-  position's detail offers what may explain a quantity that differs from
-  the bank's (a purchase, a sale, a split with its ratio and day, or an
-  estimate at the bank's average price), points out an entry that may
-  duplicate one from the bank, and sets the security's type. "Add
-  Security…", "Update Prices…" for securities accounts without prices
-  from the bank, and "Get Older Movements From Bank…" for linked ones.
+  and splits, with the amount paid or received computed from quantity,
+  price, fees and taxes unless entered; entries from the bank keep what
+  the bank reported and can be left uncounted, the user's own can be
+  deleted; a split that isn't exact is refused. A position's detail
+  offers what may explain a quantity that differs from the bank's (a
+  purchase, a sale, a split with its ratio and day, or an estimate at the
+  bank's average price), points out an entry that may duplicate one from
+  the bank, and sets the security's type. "Add Security…", "Update
+  Prices…" for securities accounts whose prices don't come from the bank,
+  and "Get Older Movements From Bank…" for linked ones.
+- Payments of securities accounts: the transaction that paid for a
+  purchase, or received a sale's proceeds, is linked to it, so it counts
+  as money moved to or from the securities account (saved, or taken back)
+  rather than spending or income, and the transaction list shows it as
+  "To “…”" with the transfer icon. Kontofux links a payment by itself
+  when it is sure: on the securities account's reference account (or its
+  bank connection) within five days, for the exact amount, and naming the
+  depot number, ISIN or WKN, or the only one that fits. Payments it isn't
+  sure about are suggested under "Transfers Between Your Accounts…".
+  "Record as Securities Purchase…" (or "Sale…") in a transaction's menu
+  adds an entry for it, the main way for a securities account kept by
+  hand, and an entry's "Payment" can be chosen or its link removed. The
+  user's links and "Not a Transfer" always win. Dividends stay income; one
+  that names a security is also counted in its position's dividends.
+- Online banking for securities accounts (FinTS): a depot the bank lists
+  is set up as a securities account in the group "Investments", with the
+  connection's only checking account as its reference account;
+  synchronizing fetches its holdings with their prices and values, and its
+  purchases, sales and transfers (the last 90 days at first, older ones on
+  request), merged with the entries made by hand without duplicates. A
+  depot whose bank asks for a TAN every time is left out of "Synchronize"
+  and synchronized on its own; the synchronization summary says so. An
+  account linked before that has no transactions and that the bank reports
+  as a depot becomes a securities account; the summary says so too.
+- Every account can have a reference account, where its money moves to and
+  from by default (for a securities account its clearing account, where
+  its payments are looked for).
 - Account settings: an account without transactions can become a
   securities account by hand, and a securities account another type while
-  it holds nothing; a valued securities account's balance can't be typed;
-  a reference account can be chosen for securities and savings accounts;
+  it holds nothing; a securities account added by hand goes to the group
+  "Investments"; a valued securities account's balance can't be typed; a
+  reference account can be chosen for securities and savings accounts;
   deleting a securities account names its entries and recorded holdings.
 
 ### Changed

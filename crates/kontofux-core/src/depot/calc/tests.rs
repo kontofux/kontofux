@@ -6,7 +6,7 @@
  */
 
 use super::*;
-use crate::depot::{EntrySource, EntryState, Trade};
+use crate::depot::{EntrySource, EntryState, PaymentLink, Trade};
 
 const SHARE: u64 = 1;
 
@@ -51,7 +51,7 @@ fn entry(id: u64, date: Date, kind: EntryKind) -> SecurityEntry {
         date,
         settlement_date: None,
         kind,
-        payment: None,
+        payment: PaymentLink::Open,
         source: EntrySource::Manual,
         state: EntryState::Counted,
         note: None,

@@ -63,6 +63,7 @@ use kontofux_core::reports::Analysis;
 use kontofux_core::{BookingStatus, Settings, Transaction};
 
 use crate::dates;
+use crate::depot_payments::{record_kind, record_label, RecordKind};
 use crate::i18n;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::style;
@@ -200,6 +201,8 @@ pub(crate) struct TransactionsCallbacks {
     /// "Transfer Between My Accounts" in a row's menu or details set the
     /// given value.
     pub(crate) on_transfer_changed: Box<dyn Fn(u64, bool)>,
+    /// "Record as Securities Purchase/Sale…" in a row's menu.
+    pub(crate) on_depot_record_requested: Box<dyn Fn(u64)>,
     /// The user stopped showing only a figure's transactions.
     pub(crate) on_selection_cleared: Box<dyn Fn()>,
     /// The (label, value) details of a transaction that was expanded.
@@ -237,6 +240,9 @@ struct State {
     /// On while anything is selected.
     selection_mode: Cell<bool>,
     selection_bar: OnceCell<SelectionBar>,
+    /// The database has a securities account: a row's menu offers to
+    /// record its transaction as a purchase or sale.
+    has_depots: Cell<bool>,
 }
 
 impl State {
@@ -426,6 +432,7 @@ impl TransactionsView {
             list_view: OnceCell::new(),
             selected: RefCell::default(),
             selection_mode: Cell::new(false),
+            has_depots: Cell::new(false),
             selection_bar: OnceCell::new(),
         });
 
@@ -546,7 +553,10 @@ impl TransactionsView {
         scroll_to_top: bool,
     ) {
         // Rows show amounts in the number format; colours follow the CSS.
-        let reformat = self.state.settings.replace(settings).number_format() != settings.number_format();
+        // Their menus offer recording as purchases once there is a
+        // securities account.
+        let reformat = self.state.settings.replace(settings).number_format() != settings.number_format()
+            || self.state.has_depots.replace(names.has_depots) != names.has_depots;
         let rows = {
             let old = self.state.rows.borrow();
             build_rows(transactions, self.state.order.get(), names, analysis, &rows_by_id(&old))
@@ -1038,6 +1048,10 @@ struct ItemWidgets {
     reviewed_action: gio::SimpleAction,
     /// "Transfer Between My Accounts" in the row's menu.
     transfer_action: gio::SimpleAction,
+    /// The row menu's section with "Record as Securities Purchase/Sale…",
+    /// and what it offers now.
+    record_section: gio::Menu,
+    record_kind: Cell<Option<RecordKind>>,
     details: RefCell<Vec<adw::ActionRow>>,
     /// The row currently shown.
     bound: RefCell<Option<Row>>,
@@ -1119,6 +1133,8 @@ impl ItemWidgets {
         actions.append(Some(&gettext("_Transfer Between My Accounts")), Some("row.transfer"));
         actions.append(Some(&gettext("_Delete Transaction")), Some("row.delete"));
         menu.append_section(None, &actions);
+        let record_section = gio::Menu::new();
+        menu.append_section(None, &record_section);
         let menu_button = crate::context_menu::attach(&transaction, menu.upcast_ref(), &gettext("Transaction Actions"));
         transaction.add_suffix(&menu_button);
 
@@ -1145,6 +1161,8 @@ impl ItemWidgets {
             menu,
             reviewed_action: gio::SimpleAction::new_stateful("reviewed", None, &false.to_variant()),
             transfer_action: gio::SimpleAction::new_stateful("transfer", None, &false.to_variant()),
+            record_section,
+            record_kind: Cell::new(None),
             details: RefCell::default(),
             bound: RefCell::default(),
         });
@@ -1235,11 +1253,12 @@ impl ItemWidgets {
 
         let actions = gio::SimpleActionGroup::new();
         type Request = fn(&TransactionsCallbacks, u64);
-        let requests: [(&str, Request); 4] = [
+        let requests: [(&str, Request); 5] = [
             ("edit", |callbacks, id| (callbacks.on_edit_requested)(id)),
             ("category", |callbacks, id| (callbacks.on_category_requested)(id)),
             ("recurring", |callbacks, id| (callbacks.on_recurring_requested)(id)),
             ("delete", |callbacks, id| (callbacks.on_delete_requested)(id)),
+            ("record-depot", |callbacks, id| (callbacks.on_depot_record_requested)(id)),
         ];
         for (name, request) in requests {
             let action = gio::SimpleAction::new(name, None);
@@ -1406,6 +1425,13 @@ impl ItemWidgets {
                 style::mark_negative(&self.amount, row.amount.is_negative());
                 show_category(&self.category, &self.transfer_icon, row.category.as_ref(), row.transfer.as_ref());
                 self.transfer_action.set_state(&row.transfer.is_some().to_variant());
+                let record = record_kind(state.has_depots.get(), row.amount, row.transfer.as_ref());
+                if self.record_kind.replace(record) != record {
+                    self.record_section.remove_all();
+                    if let Some(record) = record {
+                        self.record_section.append(Some(&record_label(record)), Some("row.record-depot"));
+                    }
+                }
                 let provisional = provisional_label(row.status);
                 self.pending.set_visible(provisional.is_some());
                 self.pending.set_label(provisional.as_deref().unwrap_or_default());

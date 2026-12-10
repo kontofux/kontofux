@@ -24,7 +24,7 @@
 // layer the UI reads directly. The default categories are in
 // `reports::builtin`.
 
-use crate::depot::{EntryDraft, EntryKind, SecurityDraft, SecurityKind, Trade};
+use crate::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, SecurityKind, Trade};
 use crate::reports::BuiltinCategory;
 use crate::BookingStatus;
 use crate::{
@@ -474,8 +474,9 @@ const UTILITY_UNITS: i64 = 15;
 
 /// The demo depot: an ETF bought monthly by the savings plan, the share
 /// bought, sold in part and paying dividends, and the utility share
-/// transferred in without a cost; payments and dividends are linked to
-/// their transactions on the main account, and every Friday (and today)
+/// transferred in without a cost; automatic matching links the payments
+/// and dividends on the main account (its reference account), and every
+/// Friday (and today)
 /// has prices, so the depot has a value history. Prices are made up and
 /// deterministic.
 pub(crate) fn seed_depot(database: &mut Database, today: Date) -> Result<(), Box<dyn std::error::Error>> {
@@ -500,25 +501,25 @@ pub(crate) fn seed_depot(database: &mut Database, today: Date) -> Result<(), Box
             date: start,
             settlement_date: None,
             kind: EntryKind::TransferIn { quantity: units(UTILITY_UNITS, 0)?, cost: None },
-            payment: None,
+            payment: PaymentLink::Open,
             note: Some("Transferred from my previous depot".to_string()),
         },
     )?;
 
-    let payments = |purpose: &str| -> Vec<(u64, Date)> {
+    // The days of the trades: those of their payments.
+    let days = |purpose: &str| -> Vec<Date> {
         database
             .transactions
             .iter()
             .filter(|tx| tx.account_id == MAIN_ACCOUNT && tx.purpose.starts_with(purpose))
-            .map(|tx| (tx.id, tx.booking_date))
+            .map(|tx| tx.booking_date)
             .collect()
     };
-    let plan = payments(SAVINGS_PLAN_PURPOSE);
-    let bought = payments(STOCK_BUY_PURPOSE);
-    let sold = payments(STOCK_SALE_PURPOSE);
-    let dividends = payments(DIVIDEND_PURPOSE);
+    let plan = days(SAVINGS_PLAN_PURPOSE);
+    let bought = days(STOCK_BUY_PURPOSE);
+    let sold = days(STOCK_SALE_PURPOSE);
 
-    for (payment, date) in plan {
+    for date in plan {
         // As many units as 150,00 buy, to six places, without fees.
         let price = price_on(etf_price, start, date);
         let quantity = units(i64::try_from(i128::from(SAVINGS_PLAN) * 1_000_000 / i128::from(price))?, 6)?;
@@ -529,9 +530,9 @@ pub(crate) fn seed_depot(database: &mut Database, today: Date) -> Result<(), Box
             fees: None,
             taxes: None,
         };
-        database.add_security_entry(DEPOT, trade_entry(etf, date, EntryKind::Buy(trade), payment))?;
+        database.add_security_entry(DEPOT, trade_entry(etf, date, EntryKind::Buy(trade)))?;
     }
-    for (payment, date) in bought {
+    for date in bought {
         let trade = Trade {
             quantity: units(STOCK_BUY_UNITS, 0)?,
             price: Some(per_unit(STOCK_BUY_PRICE)?),
@@ -539,9 +540,9 @@ pub(crate) fn seed_depot(database: &mut Database, today: Date) -> Result<(), Box
             fees: Some(eur(STOCK_FEE)),
             taxes: None,
         };
-        database.add_security_entry(DEPOT, trade_entry(stock, date, EntryKind::Buy(trade), payment))?;
+        database.add_security_entry(DEPOT, trade_entry(stock, date, EntryKind::Buy(trade)))?;
     }
-    for (payment, date) in sold {
+    for date in sold {
         let trade = Trade {
             quantity: units(STOCK_SALE_UNITS, 0)?,
             price: Some(per_unit(STOCK_SALE_PRICE)?),
@@ -549,11 +550,9 @@ pub(crate) fn seed_depot(database: &mut Database, today: Date) -> Result<(), Box
             fees: Some(eur(STOCK_FEE)),
             taxes: Some(eur(STOCK_SALE_TAXES)),
         };
-        database.add_security_entry(DEPOT, trade_entry(stock, date, EntryKind::Sell(trade), payment))?;
+        database.add_security_entry(DEPOT, trade_entry(stock, date, EntryKind::Sell(trade)))?;
     }
-    for (payment, _) in dividends {
-        database.set_dividend_link(DEPOT, payment, Some(stock))?;
-    }
+    database.match_depot_payments();
 
     let mut day = start.add_days(i64::from((5 + 7 - start.weekday()) % 7));
     let mut days = Vec::new();
@@ -600,8 +599,8 @@ fn per_unit(cents: i64) -> Result<SecurityPrice, crate::DecimalError> {
     Ok(SecurityPrice { value: Decimal::new(cents, 2)?, unit: PriceUnit::PerUnit(Currency::EUR) })
 }
 
-fn trade_entry(security_id: u64, date: Date, kind: EntryKind, payment: u64) -> EntryDraft {
-    EntryDraft { security_id, date, settlement_date: None, kind, payment: Some(payment), note: None }
+fn trade_entry(security_id: u64, date: Date, kind: EntryKind) -> EntryDraft {
+    EntryDraft { security_id, date, settlement_date: None, kind, payment: PaymentLink::Open, note: None }
 }
 
 /// Collects the demo transactions, leaving out any after `today`.
@@ -798,11 +797,12 @@ mod tests {
                 EntryKind::Buy(trade) => (trade.settlement, -1),
                 EntryKind::Sell(trade) => (trade.settlement, 1),
                 _ => {
-                    assert_eq!(entry.payment, None);
+                    assert_eq!(entry.payment, PaymentLink::Open);
                     continue;
                 }
             };
-            let payment = database.transaction(entry.payment.expect("linked")).unwrap();
+            let PaymentLink::Matched(payment) = entry.payment else { panic!("matched: {entry:?}") };
+            let payment = database.transaction(payment).unwrap();
             assert_eq!(payment.account_id, MAIN_ACCOUNT);
             assert_eq!(payment.booking_date, entry.date);
             assert_eq!(payment.amount.minor(), sign * settlement.unwrap().minor(), "{entry:?}");
@@ -815,6 +815,24 @@ mod tests {
             assert_eq!(database.security(dividend.security_id).unwrap().isin.as_ref().unwrap().as_str(), STOCK_ISIN);
         }
         assert_eq!(database.reference_account(DEPOT).map(|account| account.id), Some(MAIN_ACCOUNT));
+    }
+
+    #[test]
+    fn the_demo_depot_payments_are_transfers_and_its_dividends_income() {
+        use crate::reports::{Transfer, TransferCounterpart, TransferFound};
+        let database = Database::seeded(DEMO_DAY);
+        let analysis = crate::reports::Analysis::build(&database, DEMO_DAY);
+        let to_depot = Transfer { counterpart: TransferCounterpart::Account(DEPOT), found: TransferFound::DepotEntry };
+        let payments: Vec<u64> =
+            database.security_entries(DEPOT).filter_map(|entry| entry.payment.transaction()).collect();
+        assert!(payments.len() > 14);
+        for payment in payments {
+            assert_eq!(analysis.assignment(payment).unwrap().transfer, Some(to_depot));
+        }
+        for dividend in &database.depot_settings(DEPOT).unwrap().dividends {
+            assert_eq!(analysis.assignment(dividend.transaction_id).unwrap().transfer, None);
+        }
+        assert_eq!(analysis.depot_payment_suggestions(), []);
     }
 
     #[test]

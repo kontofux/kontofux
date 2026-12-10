@@ -78,7 +78,7 @@ fn bank_entry(kind: EntryKind, state: EntryState) -> SecurityEntry {
         date: day(5, 4),
         settlement_date: Some(day(5, 6)),
         kind,
-        payment: Some(40),
+        payment: PaymentLink::Matched(40),
         source: EntrySource::Bank { key: [1; 16], occurrence: 0 },
         state,
         note: None,
@@ -171,7 +171,7 @@ fn the_settlement_is_computed_from_quantity_price_fees_and_taxes() {
 #[test]
 fn a_purchase_stores_the_computed_settlement_unless_the_user_overrides_it() {
     let context = units_context();
-    let draft = entry_draft(EntryChoice::Buy, &form("10", "100", "5"), &context, None).unwrap();
+    let draft = entry_draft(EntryChoice::Buy, &form("10", "100", "5"), &context, None, PaymentLink::Open).unwrap();
     assert_eq!((draft.security_id, draft.date, draft.settlement_date), (7, day(6, 1), None));
     let trade = trade_of(&draft);
     assert_eq!(trade.quantity, units("10"));
@@ -179,25 +179,32 @@ fn a_purchase_stores_the_computed_settlement_unless_the_user_overrides_it() {
     assert_eq!((trade.fees, trade.taxes, trade.settlement), (Some(eur(500)), None, Some(eur(100_500))));
 
     let overridden = EntryForm { settlement: "1.004,99".into(), ..form("10", "100", "5") };
-    let draft = entry_draft(EntryChoice::Buy, &overridden, &context, None).unwrap();
+    let draft = entry_draft(EntryChoice::Buy, &overridden, &context, None, PaymentLink::Open).unwrap();
     assert_eq!(trade_of(&draft).settlement, Some(eur(100_499)));
 
     // Without a price there is nothing to compute.
-    let draft = entry_draft(EntryChoice::Buy, &form("10", "", ""), &context, None).unwrap();
+    let draft = entry_draft(EntryChoice::Buy, &form("10", "", ""), &context, None, PaymentLink::Open).unwrap();
     assert_eq!((trade_of(&draft).price, trade_of(&draft).settlement), (None, None));
     // Taxes count for sales only.
     let with_taxes = EntryForm { taxes: "5".into(), ..form("1", "10", "") };
-    let draft = entry_draft(EntryChoice::Buy, &with_taxes, &context, None).unwrap();
+    let draft = entry_draft(EntryChoice::Buy, &with_taxes, &context, None, PaymentLink::Open).unwrap();
     assert_eq!((trade_of(&draft).taxes, trade_of(&draft).settlement), (None, Some(eur(1_000))));
-    let draft =
-        entry_draft(EntryChoice::Sell, &EntryForm { taxes: "-5".into(), ..with_taxes }, &context, None).unwrap();
+    let draft = entry_draft(
+        EntryChoice::Sell,
+        &EntryForm { taxes: "-5".into(), ..with_taxes },
+        &context,
+        None,
+        PaymentLink::Open,
+    )
+    .unwrap();
     assert_eq!((trade_of(&draft).taxes, trade_of(&draft).settlement), (Some(eur(-500)), Some(eur(1_500))));
 }
 
 #[test]
 fn invalid_input_names_the_row_to_fix() {
     let context = units_context();
-    let field = |choice, form: EntryForm| entry_draft(choice, &form, &context, None).unwrap_err().field;
+    let field =
+        |choice, form: EntryForm| entry_draft(choice, &form, &context, None, PaymentLink::Open).unwrap_err().field;
     let buy = EntryChoice::Buy;
     let cases = [
         (buy, EntryForm { security_id: None, ..form("1", "", "") }, EntryField::Security),
@@ -237,15 +244,18 @@ fn invalid_input_names_the_row_to_fix() {
     }
     // A quantity that may be read with a thousands separator.
     let period = EntryContext { format: NumberFormat::new(DecimalSeparator::Period, true), ..context };
-    let error = entry_draft(buy, &form("1.000", "", ""), &period, None).unwrap_err();
+    let error = entry_draft(buy, &form("1.000", "", ""), &period, None, PaymentLink::Open).unwrap_err();
     assert_eq!(error.field, EntryField::Quantity);
     assert!(error.message.starts_with("Quantity: this could be read as a thousands separator"), "{}", error.message);
     // Only units can be split.
     let nominal = self::context(QuantityKind::FaceAmount(Currency::EUR));
     let split = EntryForm { split_old: "1".into(), split_new: "2".into(), ..form("", "", "") };
-    assert_eq!(entry_draft(EntryChoice::Split, &split, &nominal, None).unwrap_err().field, EntryField::Split);
     assert_eq!(
-        entry_draft(EntryChoice::Split, &split, &context, None).unwrap().kind,
+        entry_draft(EntryChoice::Split, &split, &nominal, None, PaymentLink::Open).unwrap_err().field,
+        EntryField::Split
+    );
+    assert_eq!(
+        entry_draft(EntryChoice::Split, &split, &context, None, PaymentLink::Open).unwrap().kind,
         EntryKind::Split { new: 2, old: 1 }
     );
 }
@@ -253,7 +263,8 @@ fn invalid_input_names_the_row_to_fix() {
 #[test]
 fn a_nominal_amount_is_read_in_its_currency_and_priced_in_percent() {
     let context = context(QuantityKind::FaceAmount(Currency::EUR));
-    let draft = entry_draft(EntryChoice::Buy, &form("2.000 €", "109,91 %", ""), &context, None).unwrap();
+    let draft =
+        entry_draft(EntryChoice::Buy, &form("2.000 €", "109,91 %", ""), &context, None, PaymentLink::Open).unwrap();
     let trade = trade_of(&draft);
     assert_eq!(trade.quantity, Quantity { kind: QuantityKind::FaceAmount(Currency::EUR), value: dec("2000") });
     assert_eq!(trade.price, Some(SecurityPrice { value: dec("109.91"), unit: PriceUnit::PercentOfFace }));
@@ -273,10 +284,10 @@ fn a_bank_entry_keeps_what_is_locked_whatever_the_form_says() {
     form.price = "121,50".into();
     form.fees = "1,50".into();
     form.note = " Sparplan ".into();
-    let draft = entry_draft(EntryChoice::Sell, &form, &context, Some(&entry)).unwrap();
+    let draft = entry_draft(EntryChoice::Sell, &form, &context, Some(&entry), entry.payment).unwrap();
     assert_eq!(
         (draft.security_id, draft.date, draft.settlement_date, draft.payment),
-        (7, day(5, 4), Some(day(5, 6)), Some(40))
+        (7, day(5, 4), Some(day(5, 6)), PaymentLink::Matched(40))
     );
     assert_eq!(draft.note.as_deref(), Some("Sparplan"));
     let EntryKind::Buy(trade) = &draft.kind else { panic!("{:?}", draft.kind) };
@@ -287,7 +298,7 @@ fn a_bank_entry_keeps_what_is_locked_whatever_the_form_says() {
     let open = bank_buy(None);
     let mut form = form_of(&open, &context, settings());
     form.price = "121,50".into();
-    let draft = entry_draft(EntryChoice::Buy, &form, &context, Some(&open)).unwrap();
+    let draft = entry_draft(EntryChoice::Buy, &form, &context, Some(&open), open.payment).unwrap();
     assert_eq!(trade_of(&draft).settlement, Some(eur(14_999)));
 }
 
@@ -301,8 +312,11 @@ fn an_entry_s_form_reads_back_to_the_same_entry() {
         fees: Some(eur(150)),
         taxes: None,
     };
-    let manual =
-        |kind| SecurityEntry { source: EntrySource::Manual, payment: None, ..bank_entry(kind, EntryState::Counted) };
+    let manual = |kind| SecurityEntry {
+        source: EntrySource::Manual,
+        payment: PaymentLink::Open,
+        ..bank_entry(kind, EntryState::Counted)
+    };
     let kinds = [
         EntryKind::Buy(trade(1_265_513)),
         EntryKind::Buy(trade(1_000_000)),
@@ -315,7 +329,7 @@ fn an_entry_s_form_reads_back_to_the_same_entry() {
     for kind in kinds {
         let entry = manual(kind);
         let form = form_of(&entry, &context, settings());
-        let draft = entry_draft(EntryChoice::of(&entry.kind), &form, &context, Some(&entry)).unwrap();
+        let draft = entry_draft(EntryChoice::of(&entry.kind), &form, &context, Some(&entry), entry.payment).unwrap();
         assert_eq!(draft.kind, entry.kind, "{form:?}");
         assert_eq!((draft.date, draft.settlement_date), (entry.date, entry.settlement_date));
     }
@@ -323,6 +337,16 @@ fn an_entry_s_form_reads_back_to_the_same_entry() {
     // one is shown.
     assert_eq!(form_of(&manual(EntryKind::Buy(trade(1_265_513))), &context, settings()).settlement, "");
     assert_eq!(form_of(&manual(EntryKind::Buy(trade(1_000_000))), &context, settings()).settlement, "10.000,00");
+}
+
+#[test]
+fn a_split_has_no_payment_whatever_was_chosen() {
+    let split = EntryForm { split_old: "1".into(), split_new: "4".into(), ..form("", "", "") };
+    let draft = entry_draft(EntryChoice::Split, &split, &units_context(), None, PaymentLink::Chosen(3)).unwrap();
+    assert_eq!(draft.payment, PaymentLink::Open);
+    let draft =
+        entry_draft(EntryChoice::Buy, &form("1", "10", ""), &units_context(), None, PaymentLink::Chosen(3)).unwrap();
+    assert_eq!(draft.payment, PaymentLink::Chosen(3));
 }
 
 #[test]
@@ -334,12 +358,15 @@ fn a_prefilled_form_shows_what_the_mismatch_suggests() {
         cost: Some(eur(48_200)),
         split: Some((4, 1)),
         note: Some("estimate".into()),
+        settlement: Some(eur(15_000)),
+        payment: PaymentLink::Chosen(3),
     };
     let form = prefilled_form(Some(7), &prefill, today(), settings());
     assert_eq!(
         (form.date.as_str(), form.settlement_date.as_str(), form.quantity.as_str(), form.cost.as_str()),
         ("2026-03-01", "2026-03-01", "10", "482,00")
     );
+    assert_eq!(form.settlement, "150,00");
     assert_eq!((form.split_old.as_str(), form.split_new.as_str(), form.note.as_str()), ("1", "4", "estimate"));
     let blank = prefilled_form(None, &EntryPrefill::default(), today(), settings());
     assert_eq!(blank, blank_form(None, today()));
@@ -421,6 +448,7 @@ fn manual_depot() -> (Database, u64) {
         &EntryForm { security_id: Some(share), ..form("10", "100", "") },
         &units_context(),
         None,
+        PaymentLink::Open,
     )
     .unwrap();
     database.add_security_entry(DEPOT, draft).unwrap();
@@ -504,9 +532,14 @@ fn new_prices_are_read_for_the_positions_held() {
         .unwrap();
     let context = units_context();
     for (choice, quantity) in [(EntryChoice::Buy, "1"), (EntryChoice::Sell, "1")] {
-        let draft =
-            entry_draft(choice, &EntryForm { security_id: Some(sold), ..form(quantity, "", "") }, &context, None)
-                .unwrap();
+        let draft = entry_draft(
+            choice,
+            &EntryForm { security_id: Some(sold), ..form(quantity, "", "") },
+            &context,
+            None,
+            PaymentLink::Open,
+        )
+        .unwrap();
         database.add_security_entry(DEPOT, draft).unwrap();
     }
     database.record_manual_snapshot(DEPOT, day(6, 2), &[(share, per_unit("101.5"))]).unwrap();

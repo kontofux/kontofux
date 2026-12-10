@@ -96,7 +96,7 @@ fn buy(security_id: u64, day: u32, quantity: &str, settlement: i64) -> EntryDraf
             fees: None,
             taxes: None,
         }),
-        payment: None,
+        payment: PaymentLink::Open,
         note: None,
     }
 }
@@ -129,7 +129,7 @@ fn push_bank_entry(database: &mut Database, security_id: u64, kind: EntryKind) -
         date: date(3),
         settlement_date: Some(date(5)),
         kind,
-        payment: None,
+        payment: PaymentLink::Open,
         source: EntrySource::Bank { key: [7; 16], occurrence: 1 },
         state: EntryState::Counted,
         note: None,
@@ -253,7 +253,11 @@ fn entries_are_checked_before_anything_changes() {
             DEPOT,
             DepotError::SettlementBeforeTrade,
         ),
-        (EntryDraft { payment: Some(payment + 1), ..buy(share, 2, "1", 100) }, DEPOT, DepotError::UnknownTransaction),
+        (
+            EntryDraft { payment: PaymentLink::Chosen(payment + 1), ..buy(share, 2, "1", 100) },
+            DEPOT,
+            DepotError::UnknownTransaction,
+        ),
         (
             EntryDraft { note: Some("x".repeat(MAX_ENTRY_NOTE_CHARS + 1)), ..buy(share, 2, "1", 100) },
             DEPOT,
@@ -268,7 +272,7 @@ fn entries_are_checked_before_anything_changes() {
 
     // Taxes may be refunds; the note is tidied.
     let refund = EntryDraft {
-        payment: Some(payment),
+        payment: PaymentLink::Chosen(payment),
         note: Some("  Sparplan\nMai \t".into()),
         ..with_trade(|t| t.taxes = Some(eur(-500)))
     };
@@ -593,23 +597,26 @@ fn deleting_the_reference_account_or_a_payment_drops_the_links_to_it() {
         database.add_transaction(GIRO, Transaction { amount: eur(-100), ..Transaction::default() }).unwrap()
     };
     let first = pay(&mut database);
-    let second = pay(&mut database);
-    let entry =
-        database.add_security_entry(DEPOT, EntryDraft { payment: Some(first), ..buy(share, 1, "1", 100) }).unwrap();
+    let dividend = Transaction { amount: eur(100), purpose: "Dividende DE0005140008".into(), ..Transaction::default() };
+    let second = database.add_transaction(GIRO, dividend).unwrap();
+    let entry = database
+        .add_security_entry(DEPOT, EntryDraft { payment: PaymentLink::Chosen(first), ..buy(share, 1, "1", 100) })
+        .unwrap();
     database.set_reference_account(DEPOT, Some(GIRO)).unwrap();
-    database.set_dividend_link(DEPOT, second, Some(share)).unwrap();
 
     database.remove_transaction(first).unwrap();
-    assert_eq!(database.security_entry(entry).unwrap().payment, None);
+    assert_eq!(database.security_entry(entry).unwrap().payment, PaymentLink::Open);
     assert_eq!(database.depot_settings(DEPOT).unwrap().dividends.len(), 1);
     database.remove_transactions(&HashSet::from([second])).unwrap();
-    assert!(database.depot_settings(DEPOT).unwrap().dividends.is_empty());
+    assert!(database.depot_settings(DEPOT).is_none_or(|settings| settings.dividends.is_empty()));
 
     let third = pay(&mut database);
-    database.update_security_entry(entry, EntryDraft { payment: Some(third), ..buy(share, 1, "1", 100) }).unwrap();
+    database
+        .update_security_entry(entry, EntryDraft { payment: PaymentLink::Chosen(third), ..buy(share, 1, "1", 100) })
+        .unwrap();
     assert!(database.remove_account(GIRO));
     assert_eq!(database.account(DEPOT).unwrap().reference_account_id(), None);
-    assert_eq!(database.security_entry(entry).unwrap().payment, None);
+    assert_eq!(database.security_entry(entry).unwrap().payment, PaymentLink::Open);
 }
 
 #[test]

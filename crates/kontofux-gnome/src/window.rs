@@ -558,6 +558,12 @@ impl KontofuxWindow {
             }
         });
         let weak = self.downgrade();
+        let on_depot_record_requested = Box::new(move |id| {
+            if let Some(win) = weak.upgrade() {
+                crate::depot_dialogs::record_transaction(&win, id);
+            }
+        });
+        let weak = self.downgrade();
         let on_selection_cleared = Box::new(move || {
             if let Some(win) = weak.upgrade() {
                 win.imp().drill_down.take();
@@ -584,6 +590,7 @@ impl KontofuxWindow {
             on_category_requested,
             on_recurring_requested,
             on_transfer_changed,
+            on_depot_record_requested,
             on_selection_cleared,
             details,
         })

@@ -43,6 +43,7 @@
 // only used while the account is a depot.
 
 pub mod calc;
+mod cash;
 mod kind;
 mod ledger;
 pub mod merge;
@@ -56,9 +57,13 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 pub use calc::CalcError;
+pub use cash::{
+    DepotPaymentSuggestion, PaymentDirection, MAX_PAYMENT_CANDIDATES, MAX_PAYMENT_SUGGESTIONS, MAX_REJECTED_PAYMENTS,
+    PAYMENT_WINDOW_DAYS, PICKER_WINDOW_DAYS,
+};
 pub use kind::guess_kind;
 pub use model::{
-    DepotSettings, DepotSnapshot, DividendLink, EntryKind, EntrySource, EntryState, KindSource, Security,
+    DepotSettings, DepotSnapshot, DividendLink, EntryKind, EntrySource, EntryState, KindSource, PaymentLink, Security,
     SecurityEntry, SecurityKind, SnapshotPosition, SnapshotSource, Trade,
 };
 pub use retention::{DAILY_DAYS, MAX_SNAPSHOTS_PER_ACCOUNT};
@@ -142,6 +147,9 @@ pub enum DepotError {
     /// The dividend payment is already attributed to a security.
     DividendTaken,
     TooManyDividendLinks,
+    /// The user linked the payment to another entry already.
+    PaymentTaken,
+    TooManyRejectedPayments,
 }
 
 impl fmt::Display for DepotError {
@@ -177,6 +185,8 @@ impl fmt::Display for DepotError {
             DepotError::DuplicatePosition => "a security is listed twice",
             DepotError::DividendTaken => "the payment is already attributed to a security",
             DepotError::TooManyDividendLinks => "too many dividend payments attributed",
+            DepotError::PaymentTaken => "the payment is linked to another entry",
+            DepotError::TooManyRejectedPayments => "too many payments rejected",
         })
     }
 }
@@ -266,7 +276,10 @@ pub struct EntryDraft {
     pub date: Date,
     pub settlement_date: Option<Date>,
     pub kind: EntryKind,
-    pub payment: Option<u64>,
+    /// [`PaymentLink::Matched`] only keeps what automatic matching found
+    /// for the entry being changed; anything else counts as
+    /// [`PaymentLink::Open`].
+    pub payment: PaymentLink,
     pub note: Option<String>,
 }
 
@@ -433,8 +446,11 @@ impl Database {
     /// `security_id` of the depot `account_id`, for its "dividends
     /// received" (the payment stays income on its cash account); with
     /// `None`, drops the payment's attribution. A payment is attributed to
-    /// at most one security.
-    pub fn set_dividend_link(
+    /// at most one security. Outside tests only automatic matching
+    /// attributes dividends (`depot::cash`), and replaces these links
+    /// whenever it runs.
+    #[cfg(test)]
+    pub(crate) fn set_dividend_link(
         &mut self,
         account_id: u64,
         transaction_id: u64,
@@ -462,7 +478,11 @@ impl Database {
         let link = DividendLink { transaction_id, security_id };
         match self.depot_settings.iter_mut().find(|settings| settings.account_id == account_id) {
             Some(settings) => settings.dividends.push(link),
-            None => self.depot_settings.push(DepotSettings { account_id, dividends: vec![link] }),
+            None => self.depot_settings.push(DepotSettings {
+                account_id,
+                dividends: vec![link],
+                rejected_payments: Vec::new(),
+            }),
         }
         Ok(())
     }
@@ -482,7 +502,8 @@ impl Database {
         if self.security_entries.len() >= MAX_SECURITY_ENTRIES {
             return Err(DepotError::TooManyEntries);
         }
-        let note = self.checked_entry(account_id, &draft)?;
+        let note = self.checked_entry(account_id, &draft, None)?;
+        let payment = self.kept_payment(draft.payment, None);
         let id = allocate_id(&mut self.next_ids.security_entry, self.security_entries.iter().map(|entry| entry.id));
         let entry = SecurityEntry {
             id,
@@ -491,14 +512,16 @@ impl Database {
             date: draft.date,
             settlement_date: draft.settlement_date,
             kind: draft.kind,
-            payment: draft.payment,
+            payment,
             source: EntrySource::Manual,
             state: EntryState::Counted,
             note,
         };
         self.check_holdings(account_id, Some(&entry), None)?;
+        self.release_payment(payment, id);
         self.security_entries.push(entry);
         self.revalue_manual_snapshots(account_id);
+        self.match_depot_payments();
         Ok(id)
     }
 
@@ -511,21 +534,24 @@ impl Database {
         if matches!(current.source, EntrySource::Bank { .. }) && !bank_fields_kept(current, &draft) {
             return Err(DepotError::BankEntryLocked);
         }
-        let note = self.checked_entry(account_id, &draft)?;
+        let note = self.checked_entry(account_id, &draft, Some(id))?;
+        let payment = self.kept_payment(draft.payment, Some(current));
         let updated = SecurityEntry {
             security_id: draft.security_id,
             date: draft.date,
             settlement_date: draft.settlement_date,
             kind: draft.kind,
-            payment: draft.payment,
+            payment,
             note,
             ..current.clone()
         };
         self.check_holdings(account_id, Some(&updated), Some(id))?;
+        self.release_payment(payment, id);
         if let Some(entry) = self.security_entries.iter_mut().find(|entry| entry.id == id) {
             *entry = updated;
         }
         self.revalue_manual_snapshots(account_id);
+        self.match_depot_payments();
         Ok(())
     }
 
@@ -546,6 +572,7 @@ impl Database {
             *entry = updated;
         }
         self.revalue_manual_snapshots(account_id);
+        self.match_depot_payments();
         Ok(())
     }
 
@@ -560,6 +587,7 @@ impl Database {
         self.check_holdings(account_id, None, Some(id))?;
         self.security_entries.retain(|entry| entry.id != id);
         self.revalue_manual_snapshots(account_id);
+        self.match_depot_payments();
         Ok(())
     }
 
@@ -661,8 +689,14 @@ impl Database {
         }
     }
 
-    /// Checks `draft` for the depot `account_id`; returns its tidied note.
-    fn checked_entry(&self, account_id: u64, draft: &EntryDraft) -> Result<Option<String>, DepotError> {
+    /// Checks `draft` for the depot `account_id`, in place of the entry
+    /// `replaced` if any; returns its tidied note.
+    fn checked_entry(
+        &self,
+        account_id: u64,
+        draft: &EntryDraft,
+        replaced: Option<u64>,
+    ) -> Result<Option<String>, DepotError> {
         let currency = self.depot_account(account_id)?.currency();
         let security = self.security(draft.security_id).ok_or(DepotError::UnknownSecurity)?;
         if let Some(quantity) = draft.kind.quantity() {
@@ -698,10 +732,39 @@ impl Database {
         if draft.settlement_date.is_some_and(|settled| settled < draft.date) {
             return Err(DepotError::SettlementBeforeTrade);
         }
-        if let Some(payment) = draft.payment {
+        if let PaymentLink::Chosen(payment) = draft.payment {
             self.transaction(payment).ok_or(DepotError::UnknownTransaction)?;
+            let taken = self
+                .security_entries
+                .iter()
+                .any(|entry| Some(entry.id) != replaced && entry.payment == PaymentLink::Chosen(payment));
+            if taken {
+                return Err(DepotError::PaymentTaken);
+            }
         }
         checked_note(draft.note.as_deref())
+    }
+
+    /// The link a draft's `payment` stores for the entry `current` (`None`
+    /// for a new one): what automatic matching found stays only on the
+    /// entry it found it for.
+    fn kept_payment(&self, payment: PaymentLink, current: Option<&SecurityEntry>) -> PaymentLink {
+        match payment {
+            PaymentLink::Matched(_) if current.map(|entry| entry.payment) != Some(payment) => PaymentLink::Open,
+            other => other,
+        }
+    }
+
+    /// Takes the transaction the user chose in `payment` away from any
+    /// other entry automatic matching linked it to: a transaction pays for
+    /// one entry.
+    fn release_payment(&mut self, payment: PaymentLink, entry_id: u64) {
+        let PaymentLink::Chosen(transaction) = payment else { return };
+        for entry in &mut self.security_entries {
+            if entry.id != entry_id && entry.payment == PaymentLink::Matched(transaction) {
+                entry.payment = PaymentLink::Open;
+            }
+        }
     }
 
     /// Refuses a change of the depot's entries — `changed` added or in
@@ -946,16 +1009,47 @@ impl Database {
     }
 
     /// Drops every link from depot entries and dividends to the
-    /// transactions `removed` says are gone.
+    /// transactions `removed` says are gone, and what the user rejected of
+    /// them.
     pub(crate) fn unlink_depot_payments(&mut self, removed: impl Fn(u64) -> bool) {
         for entry in &mut self.security_entries {
-            if entry.payment.is_some_and(&removed) {
-                entry.payment = None;
+            if entry.payment.transaction().is_some_and(&removed) {
+                entry.payment = PaymentLink::Open;
             }
         }
         for settings in &mut self.depot_settings {
             settings.dividends.retain(|dividend| !removed(dividend.transaction_id));
+            settings.rejected_payments.retain(|&id| !removed(id));
         }
+    }
+
+    /// Moves every link to and decision about the transaction `old` to
+    /// `new`, which takes its place (a booking succeeding a pending entry).
+    pub(crate) fn move_depot_payment(&mut self, old: u64, new: u64) {
+        for entry in &mut self.security_entries {
+            if entry.payment.transaction() == Some(old) {
+                entry.payment = entry.payment.moved_to(new);
+            }
+        }
+        for settings in &mut self.depot_settings {
+            for dividend in &mut settings.dividends {
+                if dividend.transaction_id == old {
+                    dividend.transaction_id = new;
+                }
+            }
+            for rejected in &mut settings.rejected_payments {
+                if *rejected == old {
+                    *rejected = new;
+                }
+            }
+        }
+    }
+
+    /// Whether the user linked the transaction `id` to an entry or rejected
+    /// it as a depot's payment.
+    pub(crate) fn has_depot_decision(&self, id: u64) -> bool {
+        self.security_entries.iter().any(|entry| entry.payment == PaymentLink::Chosen(id))
+            || self.depot_settings.iter().any(|settings| settings.rejected_payments.contains(&id))
     }
 }
 

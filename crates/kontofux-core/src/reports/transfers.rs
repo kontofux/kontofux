@@ -24,11 +24,15 @@
 //
 // A transaction is such a transfer, the first that applies:
 //
-// 1. the user said so, or said it isn't (`Transaction::transfer`);
-// 2. its counterparty IBAN is one of the user's accounts in Kontofux (not
+// 1. the user said it isn't (`Transaction::transfer`);
+// 2. it is the payment of a purchase, sale or transfer in one of the
+//    user's securities accounts (`SecurityEntry::payment`, see
+//    `depot::cash`): money moved to or from that account;
+// 3. the user said it is;
+// 4. its counterparty IBAN is one of the user's accounts in Kontofux (not
 //    the booking account itself) or one of their other accounts
 //    (`ReportSettings::other_accounts`);
-// 3. pair matching: an opposite booking of the same amount and currency on
+// 5. pair matching: an opposite booking of the same amount and currency on
 //    another of the user's accounts in Kontofux at most
 //    [`PAIR_WINDOW_DAYS`] days apart, if that is the only such booking for
 //    either side (ambiguous ones stay unmatched). An IBAN pointing
@@ -50,7 +54,8 @@
 //
 // Weaker signs (the counterparty is the account holder, a text such as
 // "Umbuchung") are only suggestions the user confirms or rejects
-// (`Analysis::transfer_suggestions`).
+// (`Analysis::transfer_suggestions`); so are possible payments for a
+// securities account (`Analysis::depot_payment_suggestions`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -93,6 +98,9 @@ pub enum TransferFound {
     Pair,
     /// The user marked it.
     Marked,
+    /// It is linked to an entry of a securities account (its counterpart):
+    /// the payment of a purchase or the proceeds of a sale.
+    DepotEntry,
 }
 
 /// A transaction that moved money between the user's own accounts.
@@ -131,7 +139,8 @@ pub struct TransferSuggestion {
 }
 
 /// The IBANs of the user's own accounts: those in Kontofux (with their
-/// bank links) and the other accounts.
+/// bank links) and the other accounts; and the payments linked to entries
+/// of securities accounts.
 #[derive(Debug, Default)]
 pub(super) struct OwnIbans {
     /// Accounts in Kontofux by IBAN: sub-accounts can share one.
@@ -140,13 +149,16 @@ pub(super) struct OwnIbans {
     other: HashMap<String, u64>,
     /// The accounts in Kontofux whose IBAN is known.
     with_iban: HashSet<u64>,
+    /// Per transaction id, the securities account whose entry it pays
+    /// for.
+    depot_payments: HashMap<u64, u64>,
 }
 
 impl OwnIbans {
     pub(super) fn new(database: &Database) -> Self {
         let accounts = database.accounts().filter_map(|account| Some((account.iban.as_deref()?, account.id)));
         let links = database.account_links.iter().filter_map(|link| Some((link.iban.as_deref()?, link.account_id)));
-        let mut own = OwnIbans::default();
+        let mut own = OwnIbans { depot_payments: database.depot_payments(), ..OwnIbans::default() };
         for (iban, account_id) in accounts.chain(links) {
             let iban = normalize_iban(iban);
             if !iban.is_empty() {
@@ -186,9 +198,15 @@ impl OwnIbans {
     }
 }
 
-/// Whether `tx` is a transfer by the user's mark or its counterparty IBAN
-/// (not yet by pair matching).
+/// Whether `tx` is a transfer by the user's mark, a link to a securities
+/// account's entry or its counterparty IBAN (not yet by pair matching).
 pub(super) fn transfer_of(tx: &Transaction, ibans: &OwnIbans) -> Option<Transfer> {
+    if tx.transfer == Some(TransferMark::NotTransfer) {
+        return None;
+    }
+    if let Some(&depot) = ibans.depot_payments.get(&tx.id) {
+        return Some(Transfer { counterpart: TransferCounterpart::Account(depot), found: TransferFound::DepotEntry });
+    }
     match tx.transfer {
         Some(TransferMark::NotTransfer) => None,
         Some(TransferMark::Transfer) => Some(Transfer {

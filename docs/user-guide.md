@@ -129,7 +129,9 @@ Accounts**), saying whether you keep savings there. Transactions named like an
 account holder or described as a transfer ("Umbuchung", "Übertrag") are only
 suggested there (and in a hint on the Reports tab): **Yes** marks them as
 transfers (with an IBAN, it adds the account, so later ones are found too),
-**No** means Kontofux won't suggest that payee again. In the transaction
+**No** means Kontofux won't suggest that payee again. Possible payments of
+securities purchases and sales are suggested there too (see "Payments and
+dividends" under "Securities accounts"). In the transaction
 list, a transfer shows a transfer icon and its other account ("To
 “Tagesgeld”"); **Transfer Between My Accounts** in its menu or details, or
 **Mark as Transfer Between My Accounts** / **Mark as Not a Transfer** for a
@@ -299,6 +301,48 @@ complete, and its cost comes "from your entries".
   purchases, sales and transfers from a day you choose; most banks ask for
   a TAN for that.
 
+### Payments and dividends
+
+A purchase is paid from one of your accounts and a sale's proceeds arrive
+on one: Kontofux links that transaction to the entry. A linked payment is
+money moved to or from the securities account, not spending or income: the
+transaction list shows it with the transfer icon as "To “Broker Depot”" (or
+"From …"), and for that account alone the Reports show it as **To Savings
+and Investments**. Dividends stay income (**Interest & Dividends**); a
+dividend that names the security is also counted in its position's
+**Dividends received**.
+
+- Kontofux links a payment by itself when it is booked on the securities
+  account's **Reference Account** (without one: on the other accounts of
+  its bank connection) within five days of the settlement date, for
+  exactly the amount paid or received, and when nothing else fits: its
+  text names the depot number, the ISIN or the WKN, or (on the reference
+  account) it is the only transaction of that amount and the entry the
+  only one it fits. If two could fit, it doesn't guess. A dividend is
+  attributed when it is booked there, its text names the ISIN or WKN of a
+  security of that account and says it is a dividend ("Dividende",
+  "Ausschüttung", "Ertrag").
+- **Payment** in an entry shows the linked transaction; **Change…** lists
+  the transactions within ten days of its date that went the right way
+  and pay for no other entry, and **Remove Link** removes the link (and
+  Kontofux won't link one by itself again).
+- **Record as Securities Purchase…** (or **Sale…**) in a transaction's menu
+  adds an entry for it, with its day and amount, linked to it: the main
+  way for a securities account you keep by hand. With several securities
+  accounts it is recorded in the one paid from that account, or asks.
+- Payments Kontofux isn't sure about are suggested under **Transfers
+  Between Your Accounts…** (and in the hint on the Reports tab): a
+  transaction that fits an entry but not as the only one, and recent ones
+  whose text speaks of a securities trade ("Wertpapierkauf", "WP-Kauf",
+  "Sparplan"). **Yes** links it (or records it as a new entry), **No**
+  means it won't be suggested for that account again.
+- Your own choices always win: **Mark as Not a Transfer** keeps a
+  transaction from being a payment, and links you made or removed stay as
+  they are when Kontofux looks for payments again (after a
+  synchronization, an import, a change of entries or of the reference
+  account). Deleting a transaction removes its link; a pending payment
+  that gets booked keeps it.
+
 ### Account settings of a securities account
 
 In the account's settings (**Edit Account**), **Type** can become
@@ -307,7 +351,10 @@ securities account keeps its type once it has holdings or entries. Its
 balance is the value of its holdings once they have prices and can't be
 typed then. **Reference Account** (also for savings accounts) is the
 account its money moves to and from: any other account that isn't a
-securities account, of any bank or none. Deleting a securities account
+securities account, of any bank or none. Changing it looks for the
+payments of the securities account there anew; links you made stay. A
+securities account you add by hand goes to the group **Investments**
+unless you choose another. Deleting a securities account
 names how many entries and recorded holdings go with it.
 
 ## Locking

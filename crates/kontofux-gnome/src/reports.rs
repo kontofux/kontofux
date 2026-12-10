@@ -617,13 +617,14 @@ impl KontofuxWindow {
     pub(crate) fn set_transfer_marks(&self, ids: HashSet<u64>, transfer: bool) {
         let app = self.app();
         let mark = if transfer { TransferMark::Transfer } else { TransferMark::NotTransfer };
-        let (always, would_change) = {
+        let (always, would_change, change) = {
             let session = app.session();
             let Some(session) = session.as_ref() else { return };
             let database = &session.database;
             let would_change = database.transactions.iter().any(|tx| ids.contains(&tx.id) && tx.transfer != Some(mark));
             let single = ids.len() == 1;
-            ((transfer && single).then(|| always_account(database, &ids)).flatten(), would_change)
+            let change = Change::of_transfer_marks(crate::transaction_rows::RowNames::has_depots(database));
+            ((transfer && single).then(|| always_account(database, &ids)).flatten(), would_change, change)
         };
         // Nothing to change: no copy of the database, no undo point.
         if !would_change {
@@ -634,9 +635,8 @@ impl KontofuxWindow {
             });
             return;
         }
-        let result = app.mutate_with_undo(Change::Categorisation, |db| {
-            Ok::<_, std::convert::Infallible>(db.set_transfer_marks(&ids, Some(mark)))
-        });
+        let result = app
+            .mutate_with_undo(change, |db| Ok::<_, std::convert::Infallible>(db.set_transfer_marks(&ids, Some(mark))));
         let Some(Ok((changed, token))) = result else { return };
         let n = u32::try_from(changed).unwrap_or(u32::MAX);
         let message = if transfer {

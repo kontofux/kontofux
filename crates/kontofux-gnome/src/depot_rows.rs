@@ -976,7 +976,7 @@ pub(crate) fn entry_texts(row: &MovementRow, with_security: bool, settings: Sett
         EntryState::Excluded => Some(gettext("Not counted")),
         EntryState::Reversed => Some(gettext("Reversed by the bank")),
     };
-    let linked = entry.payment.is_some();
+    let linked = entry.payment.transaction().is_some();
     let mut spoken = vec![title.clone(), subtitle.clone()];
     spoken.extend(amount.map(|amount| money_text(amount, settings)));
     spoken.extend(status.clone());

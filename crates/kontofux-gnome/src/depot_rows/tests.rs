@@ -49,7 +49,14 @@ fn security(database: &mut Database, isin: &str, name: &str, kind: SecurityKind)
 }
 
 fn entry(security_id: u64, date: Date, kind: EntryKind) -> EntryDraft {
-    EntryDraft { security_id, date, settlement_date: None, kind, payment: None, note: None }
+    EntryDraft {
+        security_id,
+        date,
+        settlement_date: None,
+        kind,
+        payment: kontofux_core::depot::PaymentLink::Open,
+        note: None,
+    }
 }
 
 fn trade(quantity: &str, price: &str, settlement: i64) -> Trade {
@@ -375,7 +382,7 @@ fn an_entrys_row_says_what_happened_what_it_cost_and_where_it_came_from() {
 
     let mut excluded = find(etf, 1).clone();
     excluded.entry.state = EntryState::Excluded;
-    excluded.entry.payment = Some(1);
+    excluded.entry.payment = kontofux_core::depot::PaymentLink::Chosen(1);
     excluded.entry.kind = EntryKind::Split { new: 4, old: 1 };
     let texts = entry_texts(&excluded, false, settings());
     assert_eq!(texts.title, "Split 1:4");

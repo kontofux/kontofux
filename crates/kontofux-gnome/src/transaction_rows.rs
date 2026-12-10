@@ -101,6 +101,8 @@ pub(crate) fn shared_names(categories: &[Category]) -> HashMap<u64, Rc<str>> {
 pub(crate) struct RowNames {
     pub(crate) categories: HashMap<u64, Rc<str>>,
     pub(crate) accounts: HashMap<TransferCounterpart, Rc<str>>,
+    /// The database has a securities account.
+    pub(crate) has_depots: bool,
 }
 
 impl RowNames {
@@ -111,13 +113,23 @@ impl RowNames {
                 .into_iter()
                 .map(|(account, name)| (account, Rc::from(name)))
                 .collect(),
+            has_depots: Self::has_depots(database),
         }
+    }
+
+    /// Whether `database` has a securities account.
+    pub(crate) fn has_depots(database: &Database) -> bool {
+        database
+            .account_groups
+            .iter()
+            .flat_map(|group| &group.accounts)
+            .any(|account| account.account_type == kontofux_core::AccountType::Depot)
     }
 
     /// Names of `categories` only (no accounts).
     #[cfg(test)]
     pub(crate) fn of_categories(categories: &[Category]) -> Self {
-        RowNames { categories: shared_names(categories), accounts: HashMap::new() }
+        RowNames { categories: shared_names(categories), accounts: HashMap::new(), has_depots: false }
     }
 }
 

@@ -366,6 +366,7 @@ impl Database {
         let reconciled = self.reconcile_payment_orders(account_id, fetched_at);
         summary.reconciled_payments = reconciled.matched.len();
         summary.payments_executed_despite = reconciled.executed_despite.len();
+        self.match_depot_payments();
         Ok(summary)
     }
 
@@ -488,6 +489,7 @@ impl Database {
                 attachment.transaction_id = Some(new_id);
             }
         }
+        self.move_depot_payment(old.id, new_id);
     }
 
     /// Remembers the deleted transaction `tx` if it came from a bank or a
@@ -524,6 +526,7 @@ impl Database {
             || tx.comment.is_some()
             || tx.checkmark
             || self.attachments.iter().any(|attachment| attachment.transaction_id == Some(tx.id))
+            || self.has_depot_decision(tx.id)
     }
 }
 

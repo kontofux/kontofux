@@ -76,9 +76,9 @@ at unlock and saved as a whole. Types live in `crates/kontofux-core/src/model.rs
 | `backend_states` | `Vec<BackendState>` | Persistent data of the banking backend, one per login (`(backend, login)`, `Database::set_backend_state`), kept only inside the encrypted database. `Debug` never prints the content. |
 | `dismissed_bookings` | `DismissedBooking` | Bank or file bookings the user deleted (origin account, date, amount, status, `bank_ref`, fingerprint), so an overlapping sync or re-import doesn't bring them back; at most 1000 per account (newest booking dates), removed with the account. See §9 "Sync and duplicate detection". |
 | `securities` | `Security { id, isin, wkn, name, currency, quantity_kind, kind, kind_source, bank_type_code }` | Shared by every depot; unique by ISIN, by WKN and (without either) by normalised name; at most 10,000. `kind: SecurityKind` (`Unknown`, `Stock`, `Etf`, `Fund`, `Bond`, `Certificate`, `Warrant`, `Etc`, `Other`; only ever appended) groups it in reports; `kind_source` (`Guessed`, `Bank`, `User`) says who decided it: a choice of the user's is never replaced, a guess (`depot::guess_kind`: only the words "ETF", "ETC" and "ETN" in the name count) follows the name. `bank_type_code` keeps the bank's own code for the type ("Wertpapierart", capped at 35 characters), not mapped to a kind. |
-| `depot_settings` | `DepotSettings { account_id, dividends }` | At most one per depot (none: the defaults): dividend payments attributed to a security, each payment to at most one. The clearing account is the depot's reference account (`Account::reference_account_id`). |
+| `depot_settings` | `DepotSettings { account_id, dividends, rejected_payments }` | At most one per depot (none: the defaults): dividend payments attributed to a security by automatic matching, each payment to at most one (at most 10,000), and transactions the user said pay for nothing in it (at most 10,000). The clearing account is the depot's reference account (`Account::reference_account_id`). |
 | `depot_snapshots` | `DepotSnapshot { account_id, as_of, source: Bank \| Manual, total, incomplete, positions }` | A depot's holdings on one day (`SnapshotPosition`: quantity, price, value, the bank's average purchase price and purchase date); one per day, thinned (below). |
-| `security_entries` | `SecurityEntry` | A depot's movements: `Buy`/`Sell` (`Trade`: quantity, price, settlement, fees, taxes), `TransferIn`/`TransferOut`, `Split`; from the user or the bank (`EntrySource::Bank { key, occurrence }`), `Counted`, `Excluded` or `Reversed`; the paying cash transaction. |
+| `security_entries` | `SecurityEntry` | A depot's movements: `Buy`/`Sell` (`Trade`: quantity, price, settlement, fees, taxes), `TransferIn`/`TransferOut`, `Split`; from the user or the bank (`EntrySource::Bank { key, occurrence }`), `Counted`, `Excluded` or `Reversed`; the paying cash transaction (`PaymentLink`: `Open`, `Matched`, `Chosen` or `Removed`, see "Cash payments" below). |
 
 Every `Date` (`date.rs`) is a real day between 1900-01-01 and 9999-12-31:
 its fields are private, `Date::new` checks them, and decoding (database,
@@ -162,6 +162,37 @@ the only mutators; they validate everything and keep these invariants:
   name, else added. A cash balance or transactions never change a depot; an
   account without transactions for which the bank reports depot data
   becomes a depot, one with transactions doesn't.
+- **Cash payments** (`depot/cash.rs`). `SecurityEntry::payment` links the
+  transaction that paid for an entry or received its proceeds
+  (`PaymentLink`: `Open`, `Matched` by automatic matching, `Chosen` or
+  `Removed` by the user); a transaction pays for at most one entry. A
+  transaction linked to a purchase, sale or transfer of a depot is a
+  transfer to or from that depot (`TransferFound::DepotEntry`, see
+  "Transfers between own accounts"), so it is saved money, never spending
+  or income. `Database::match_depot_payments` recomputes every `Matched`
+  link and the dividend attributions (`DepotSettings::dividends`) from
+  scratch, so the result depends only on the data; the mutators of entries,
+  transactions, transfer marks and reference accounts, `apply_sync_batch`
+  and statement imports run it. Candidates are booked transactions on the
+  depot's reference account (without one: on the other accounts of its
+  bank connections), never one marked "Not a Transfer", linked by the user
+  or rejected for the depot (`DepotSettings::rejected_payments`). A counted
+  purchase or sale with a settlement links to a candidate of exactly ±the
+  settlement at most `PAYMENT_WINDOW_DAYS` (5) days from its settlement
+  date (else trade date) if the purpose names the depot number, the ISIN
+  or the WKN and the two are each other's only such match; else, on the
+  reference account, if they are each other's only fitting candidate.
+  Candidates are bucketed by currency and amount and searched by date, as
+  pair matching does. A positive booking there (whatever its transfer
+  mark) whose purpose has a dividend word and names the ISIN or WKN of a
+  security of exactly one depot is attributed to it (display only). What isn't unique is suggested
+  (`Database::depot_payment_suggestions`, in `Analysis`): fitting but
+  ambiguous transactions, and those of the last 90 days whose text speaks
+  of a securities trade; "No" rejects one for the depot. The payment picker
+  offers `Database::payment_candidates` (±10 days, the right sign, linked
+  to no other entry, the reference account first). A pending entry's
+  booked successor takes over its links and rejections; deleting a
+  transaction drops them.
 
 ### Categorisation
 
@@ -209,9 +240,11 @@ assignment also records what the rules would give
 `reports/transfers.rs` decides whether a transaction only moved money
 between the user's accounts (`Assignment::transfer: Option<Transfer {
 counterpart: Account(id) | OtherAccount(id) | Unknown, found: Iban | Pair |
-Marked }>`), independent of its category. The first that applies: the user's
-mark (`Transaction::transfer`, "Transfer Between My Accounts" / "Not a
-Transfer", per transaction or for a selection; carried to a pending entry's
+Marked | DepotEntry }>`), independent of its category. The first that
+applies: the user's "Not a Transfer" mark; a link to a depot's purchase,
+sale or transfer (counterpart the depot, see "Securities accounts"); the
+user's "Transfer Between My Accounts" mark (`Transaction::transfer`, per
+transaction or for a selection; both marks are carried to a pending entry's
 booked successor like the category); the counterparty IBAN is that of
 another account in Kontofux (or a bank link; sub-accounts may share one) or
 of an `OtherAccount`; pair matching (in `Analysis::build`, it needs all
@@ -233,7 +266,9 @@ transfers get "Own Accounts" unless the user chose a category. Weaker signs
 words; "Umbuchung", "Übertrag" … in the purpose or booking text; no direct
 debits) are only suggestions (`Analysis::transfer_suggestions`, grouped by
 payee key, without rejected payees), which the user confirms (marks, or adds
-the IBAN as an `OtherAccount`) or rejects (`Database::set_transfer_rejected`).
+the IBAN as an `OtherAccount`) or rejects (`Database::set_transfer_rejected`);
+possible payments of depot entries are listed with them
+(`Analysis::depot_payment_suggestions`).
 Mutators: `set_transfer_marks`, `add_other_account`, `update_other_account`,
 `remove_other_account`, `set_transfer_rejected`, `is_own_iban`.
 
