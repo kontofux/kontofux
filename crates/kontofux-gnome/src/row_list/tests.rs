@@ -380,6 +380,40 @@ fn the_list_knows_when_rows_lack_their_search_text() {
 }
 
 #[test]
+fn a_reload_takes_search_texts_built_elsewhere_for_its_new_rows() {
+    let database = small();
+    let mut list = loaded(&database, Some(&[1]));
+    let mut filter = RowFilter::default();
+    filter.set_search("interest");
+    list.set_filter(filter);
+    let all = database.transactions_newest_first(None);
+
+    let lacking = list.lacking_search_texts(&all);
+
+    assert_eq!(lacking.iter().map(|tx| tx.id).collect::<Vec<_>>(), [5], "the rows shown keep theirs");
+    let texts: SearchTexts = lacking
+        .into_iter()
+        .map(|tx| {
+            let text = crate::search_text::transaction_text(&tx);
+            (tx.id, (tx, text))
+        })
+        .collect();
+    list.reload_with_search_texts(&all, RowNames::of(&database), None, &texts);
+    assert!(!list.lacks_search_texts(), "every row has its text");
+    assert_eq!(shape(&shown(&list)), ["M2026-5", "D2", "T5"]);
+    assert!(list.lacking_search_texts(&all).is_empty());
+
+    // A text built from another version of the transaction isn't taken.
+    let mut edited = database.clone();
+    let ids = edit(&mut edited, 5, |tx| tx.counterparty = "Zinsen".into());
+    assert_eq!(ids, [5]);
+    let all = edited.transactions_newest_first(None);
+    assert_eq!(list.lacking_search_texts(&all).iter().map(|tx| tx.id).collect::<Vec<_>>(), [5]);
+    list.reload_with_search_texts(&all, RowNames::of(&edited), None, &texts);
+    assert_eq!(list.position_of(5), None, "its own text, built for the search, no longer matches");
+}
+
+#[test]
 fn clearing_forgets_rows_filter_and_collapsed_months() {
     let database = small();
     let mut list = loaded(&database, None);

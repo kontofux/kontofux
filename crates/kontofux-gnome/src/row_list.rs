@@ -68,6 +68,10 @@ pub(crate) struct Splice {
     pub(crate) added: usize,
 }
 
+/// Search texts built elsewhere, by transaction id, each with the
+/// transaction it was built from.
+pub(crate) type SearchTexts = IdMap<u64, (Arc<Transaction>, Arc<str>)>;
+
 /// More rows replaced in place than this many separate runs are announced
 /// as one splice: each one costs the list view a little.
 const MAX_SPLICES: usize = 32;
@@ -210,9 +214,41 @@ impl RowList {
         names: RowNames,
         analysis: Option<&Analysis>,
     ) -> Vec<Splice> {
+        self.reload_with_search_texts(transactions, names, analysis, &SearchTexts::default())
+    }
+
+    /// [`Self::reload`] with search texts built elsewhere (see
+    /// `crate::search_warmup`): a new row whose transaction has its text in
+    /// `texts` takes it there instead of building it for the filter.
+    pub(crate) fn reload_with_search_texts(
+        &mut self,
+        transactions: &[&Arc<Transaction>],
+        names: RowNames,
+        analysis: Option<&Analysis>,
+        texts: &SearchTexts,
+    ) -> Vec<Splice> {
         let rows = build_rows(transactions, self.order, &names, analysis, &self.by_id);
+        if !texts.is_empty() {
+            for row in rows.iter().filter_map(Row::transaction).filter(|row| !row.has_search_text()) {
+                if let Some((tx, text)) = texts.get(&row.id) {
+                    if Arc::ptr_eq(tx, &row.tx) {
+                        row.set_search_text(Arc::clone(text));
+                    }
+                }
+            }
+        }
         self.names = names;
         self.replace_rows(rows, Kept::Nothing)
+    }
+
+    /// The transactions of `transactions` whose rows a reload would make
+    /// without their search text: a row keeps its text only while it shows
+    /// the same transaction.
+    pub(crate) fn lacking_search_texts(&self, transactions: &[&Arc<Transaction>]) -> Vec<Arc<Transaction>> {
+        let kept = |tx: &Arc<Transaction>| {
+            self.by_id.get(&tx.id).is_some_and(|row| Arc::ptr_eq(&row.tx, tx) && row.has_search_text())
+        };
+        transactions.iter().filter(|tx| !kept(tx)).map(|tx| Arc::clone(tx)).collect()
     }
 
     /// Updates the rows of the transactions `ids` from `database`, where

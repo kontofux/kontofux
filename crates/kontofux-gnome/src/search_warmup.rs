@@ -20,6 +20,10 @@
 //   - Rows replaced meanwhile (another account selection, an edit) are
 //     built by the next build; a build's texts go only to the rows it was
 //     started for, so a stale one does no harm.
+//   - A reload while a search is applied (another account selection)
+//     whose new rows lack many texts (`defers_reload`) builds them on a
+//     worker first; the list shows its rows until then. A change arriving
+//     meanwhile starts that reload anew from what is there now.
 //
 // `SearchWarmup` decides; the view does what the returned `Steps` say.
 
@@ -34,6 +38,17 @@ use crate::transaction_rows::RowFilter;
 /// How many texts a build makes between two looks at whether it was
 /// cancelled: a fraction of a millisecond's work.
 const CANCEL_CHECK_EVERY: usize = 512;
+
+/// Up to this many search texts a reload builds on the GTK thread: a
+/// millisecond or two (150,000 take about 130 ms in a release build).
+pub(crate) const INLINE_TEXTS: usize = 2_000;
+
+/// Whether a reload while the list is searched (`searching`), whose new
+/// rows lack `missing` search texts, waits for them to be built on a
+/// worker thread first.
+pub(crate) fn defers_reload(searching: bool, missing: usize) -> bool {
+    searching && missing > INLINE_TEXTS
+}
 
 /// The search texts of `transactions`, in their order; `None` once
 /// `cancelled` is set. Runs on a worker thread.
@@ -203,6 +218,20 @@ mod tests {
 
     fn build(job: u64) -> Steps {
         Steps { build: Some(Job(job)), ..Steps::default() }
+    }
+
+    #[test]
+    fn a_reload_waits_only_for_many_texts_of_a_search() {
+        let cases = [
+            (true, 0, false),
+            (true, INLINE_TEXTS, false),
+            (true, INLINE_TEXTS + 1, true),
+            (true, 150_000, true),
+            (false, 150_000, false),
+        ];
+        for (searching, missing, defers) in cases {
+            assert_eq!(defers_reload(searching, missing), defers, "{searching} {missing}");
+        }
     }
 
     #[test]

@@ -889,7 +889,7 @@ impl KontofuxWindow {
         let source = transactions::Source {
             database,
             account_ids: account_ids.as_deref(),
-            analysis: analysis.as_deref(),
+            analysis: analysis.as_ref(),
             settings: app.settings(),
         };
         let catch_up = imp.transactions_pending.borrow_mut().take();

@@ -72,7 +72,7 @@ use crate::dates;
 use crate::depot_payments::{record_kind, record_label, RecordKind};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::purpose_text;
-use crate::row_list::{CatchUp, RowList};
+use crate::row_list::{CatchUp, RowList, SearchTexts};
 use crate::row_model::RowModel;
 use crate::search_text::SharedName;
 use crate::search_warmup::{self, Job, RowsState, SearchWarmup, Steps};
@@ -242,8 +242,28 @@ pub(crate) struct Source<'a> {
     pub(crate) database: &'a Database,
     /// The selected accounts; `None` for all.
     pub(crate) account_ids: Option<&'a [u64]>,
-    pub(crate) analysis: Option<&'a Analysis>,
+    pub(crate) analysis: Option<&'a Arc<Analysis>>,
     pub(crate) settings: Settings,
+}
+
+impl Source<'_> {
+    fn analysis(&self) -> Option<&Analysis> {
+        self.analysis.map(|analysis| &**analysis)
+    }
+}
+
+/// A reload waiting for the search texts of its new rows to be built on a
+/// worker thread (see `crate::search_warmup`): what it shows once they are.
+struct DeferredReload {
+    job: u64,
+    cancelled: Arc<AtomicBool>,
+    /// The transactions of the selected accounts, newest first, and what
+    /// labels them, as they were when the reload was asked for.
+    transactions: Vec<Arc<Transaction>>,
+    names: RowNames,
+    analysis: Option<Arc<Analysis>>,
+    reformat: bool,
+    scroll_to_top: bool,
 }
 
 /// The texts of the day and month headings, each made once (a few
@@ -298,6 +318,10 @@ struct State {
     warmup: RefCell<SearchWarmup>,
     /// The build of search texts running, and its cancel flag.
     building: RefCell<Option<(Job, Arc<AtomicBool>)>>,
+    /// A reload waiting for its rows' search texts.
+    deferred: RefCell<Option<DeferredReload>>,
+    /// The number of the last reload deferred.
+    last_deferred: Cell<u64>,
 }
 
 impl State {
@@ -378,6 +402,75 @@ impl State {
             let steps = state.warmup.borrow_mut().built(job, done, state.rows_state());
             state.take_steps(steps);
         });
+    }
+
+    /// Defers the reload `deferred` (without its job) until the search
+    /// texts of `lacking`, the transactions whose new rows would lack them,
+    /// are built on a worker thread; then makes it, scrolling `scrolled` to
+    /// the top if it asks for that.
+    fn defer_reload(
+        self: &Rc<Self>,
+        deferred: impl FnOnce(u64, Arc<AtomicBool>) -> DeferredReload,
+        lacking: Vec<Arc<Transaction>>,
+        scrolled: glib::WeakRef<gtk::ScrolledWindow>,
+    ) {
+        let job = self.last_deferred.get() + 1;
+        self.last_deferred.set(job);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.deferred.replace(Some(deferred(job, Arc::clone(&cancelled))));
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let built = gio::spawn_blocking(move || {
+                search_warmup::build_texts(&lacking, &cancelled).map(|texts| (lacking, texts))
+            })
+            .await;
+            let Some(state) = weak.upgrade() else { return };
+            let current = state.deferred.borrow().as_ref().is_some_and(|deferred| deferred.job == job);
+            let Some(deferred) = state.deferred.take().filter(|_| current) else { return };
+            // Texts no search needs any more aren't kept.
+            let searching = state.list.borrow().filter().has_search();
+            let texts: SearchTexts = match built {
+                Ok(Some((lacking, texts))) if searching => {
+                    lacking.into_iter().zip(texts).map(|(tx, text)| (tx.id, (tx, text))).collect()
+                }
+                Ok(_) => SearchTexts::default(),
+                Err(_) => {
+                    log::warn!("Building the search texts failed");
+                    SearchTexts::default()
+                }
+            };
+            let transactions: Vec<&Arc<Transaction>> = deferred.transactions.iter().collect();
+            state.model.change(|list| {
+                let splices =
+                    list.reload_with_search_texts(&transactions, deferred.names, deferred.analysis.as_deref(), &texts);
+                (splices, ())
+            });
+            let scrolled = scrolled.upgrade().filter(|_| deferred.scroll_to_top);
+            state.caught_up(deferred.reformat, scrolled.as_ref());
+        });
+    }
+
+    /// Cancels the reload waiting for search texts, if any; returns it.
+    fn cancel_deferred_reload(&self) -> Option<DeferredReload> {
+        let deferred = self.deferred.take()?;
+        deferred.cancelled.store(true, Ordering::Relaxed);
+        Some(deferred)
+    }
+
+    /// Ends catching up with a change: shows every row anew in another
+    /// number format (`reformat`), lets go of what is gone, lets the search
+    /// warm-up look at the new rows and scrolls `scrolled` to the top, if
+    /// given.
+    fn caught_up(self: &Rc<Self>, reformat: bool, scrolled: Option<&gtk::ScrolledWindow>) {
+        if reformat {
+            self.model.change(|list| (list.everything(), ()));
+        }
+        self.rows_changed();
+        let steps = self.warmup.borrow_mut().rows_changed(self.rows_state());
+        self.take_steps(steps);
+        if let Some(scrolled) = scrolled {
+            scrolled.vadjustment().set_value(0.0);
+        }
     }
 
     /// Runs `f` with the rows and whether each is shown.
@@ -548,6 +641,8 @@ impl TransactionsView {
             selection_bar: OnceCell::new(),
             warmup: RefCell::default(),
             building: RefCell::new(None),
+            deferred: RefCell::new(None),
+            last_deferred: Cell::new(0),
         });
 
         let selection_model = gtk::NoSelection::new(Some(state.model.clone()));
@@ -660,8 +755,18 @@ impl TransactionsView {
         // Rows show amounts in the number format; colours follow the CSS.
         // Their menus offer recording as purchases once there is a
         // securities account.
-        let reformat = self.state.settings.replace(source.settings).number_format() != source.settings.number_format()
+        let mut reformat = self.state.settings.replace(source.settings).number_format()
+            != source.settings.number_format()
             || self.state.has_depots.replace(names.has_depots) != names.has_depots;
+        let mut scroll_to_top = scroll_to_top;
+        let mut catch_up = catch_up;
+        // A reload waiting for search texts would show what was there when
+        // it was asked for: after any change, reload what is there now.
+        if let Some(deferred) = self.state.cancel_deferred_reload() {
+            reformat |= deferred.reformat;
+            scroll_to_top |= deferred.scroll_to_top;
+            catch_up = CatchUp::Reload;
+        }
         let in_scope =
             |tx: &kontofux_core::Transaction| source.account_ids.is_none_or(|ids| ids.contains(&tx.account_id));
         let model = &self.state.model;
@@ -670,10 +775,10 @@ impl TransactionsView {
             CatchUp::Reload => true,
             CatchUp::Update { relabel, rows } => {
                 if relabel {
-                    model.change(|list| (list.relabel(names.clone(), source.analysis), ()));
+                    model.change(|list| (list.relabel(names.clone(), source.analysis()), ()));
                 }
                 model.change(|list| {
-                    match list.update(source.database, in_scope, &rows, names.clone(), source.analysis) {
+                    match list.update(source.database, in_scope, &rows, names.clone(), source.analysis()) {
                         Ok(splices) => (splices, false),
                         Err(_) => (Vec::new(), true),
                     }
@@ -682,17 +787,28 @@ impl TransactionsView {
         };
         if reload {
             let transactions = source.database.transactions_newest_first(source.account_ids);
-            model.change(|list| (list.reload(&transactions, names, source.analysis), ()));
+            let (searching, lacking) = {
+                let list = self.state.list.borrow();
+                let searching = list.filter().has_search();
+                // Only looked for while a search needs them.
+                (searching, if searching { list.lacking_search_texts(&transactions) } else { Vec::new() })
+            };
+            if search_warmup::defers_reload(searching, lacking.len()) {
+                let deferred = |job, cancelled| DeferredReload {
+                    job,
+                    cancelled,
+                    transactions: transactions.iter().map(|tx| Arc::clone(tx)).collect(),
+                    names,
+                    analysis: source.analysis.cloned(),
+                    reformat,
+                    scroll_to_top,
+                };
+                self.state.defer_reload(deferred, lacking, self.scrolled.downgrade());
+                return;
+            }
+            model.change(|list| (list.reload(&transactions, names, source.analysis()), ()));
         }
-        if reformat {
-            model.change(|list| (list.everything(), ()));
-        }
-        self.state.rows_changed();
-        let steps = self.state.warmup.borrow_mut().rows_changed(self.state.rows_state());
-        self.state.take_steps(steps);
-        if scroll_to_top {
-            self.scrolled.vadjustment().set_value(0.0);
-        }
+        self.state.caught_up(reformat, scroll_to_top.then_some(&self.scrolled));
     }
 
     /// Shows only the transactions of `selection` (`None`: all again).
@@ -733,6 +849,7 @@ impl TransactionsView {
         }
         self.state.expanded.borrow_mut().clear();
         self.state.model.change(|list| (list.clear(), ()));
+        self.state.cancel_deferred_reload();
         let steps = self.state.warmup.borrow_mut().reset();
         self.state.take_steps(steps);
         self.state.headings.clear();
