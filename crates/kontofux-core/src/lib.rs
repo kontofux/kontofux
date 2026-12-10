@@ -26,6 +26,7 @@
 
 mod attachments;
 mod bank_link;
+pub mod contacts;
 mod crypto;
 mod database;
 mod demo_data;

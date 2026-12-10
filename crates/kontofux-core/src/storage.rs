@@ -36,14 +36,14 @@
 //     a copy of it afterwards. A crash in between leaves no backup, never a
 //     stale one. The database file itself is replaced atomically, so it
 //     always opens with either the old or the new password.
-//   - `database.kfxdb.v1.bak`: the original file of a database written by an
-//     older schema version (here 1), copied byte for byte before the first
-//     save of the migrated database. Never overwritten (a later migration of
-//     the same file keeps the first copy), and kept until a save changes the
-//     secrets: like the backup above, it must not keep alive what the user
-//     revoked, so it is deleted with it.
+//   - `database.kfxdb.v<N>.bak`: the original file of a database written by
+//     an older schema version N (`.v1.bak`, `.v2.bak`), copied byte for byte
+//     before the first save of the migrated database. Never overwritten (a
+//     later migration of the same file keeps the first copy), and kept
+//     until a save changes the secrets: like the backup above, it must not
+//     keep alive what the user revoked, so it is deleted with it.
 //   - `.database.kfxdb.tmp-*` (and `.database.kfxdb.bak.tmp-*`,
-//     `.database.kfxdb.v1.bak.tmp-*`): temp files
+//     `.database.kfxdb.v<N>.bak.tmp-*`): temp files
 //     of writes in flight; leftovers of a crash are complete old copies and
 //     are deleted when the database is next opened (under the lock, so no
 //     write can be in flight).
@@ -458,7 +458,9 @@ mod tests {
     use crate::test_util::{TempDir, DEMO_DAY};
     use crate::*;
 
-    use crate::schema::tests::{fixture_path, sample_database_v1_migrated, v1_fixture_plaintext, FIXTURE_PASSWORD};
+    use crate::schema::tests::{
+        fixture_path, sample_database_v1_migrated, sample_database_v2_migrated, v1_fixture_plaintext, FIXTURE_PASSWORD,
+    };
 
     /// The format guard fixture: `schema::tests::sample_database()` written
     /// by `generate_current_format_fixture`.
@@ -937,10 +939,53 @@ mod tests {
         assert_eq!(fs::read(v1_backup(&path)).unwrap(), fixture);
     }
 
+    /// A version 2 file (Kontofux 0.0.2) through the whole open and save:
+    /// its original is kept as `.v2.bak`.
+    #[test]
+    fn the_version_2_fixture_opens_and_its_first_save_keeps_it() {
+        let dir = TempDir::new("storage-v2-fixture");
+        let path = dir.join("db.kfxdb");
+        let fixture = fs::read(fixture_path(2)).unwrap();
+        fs::write(&path, &fixture).unwrap();
+        let unlocked = open_test(&path, FIXTURE_PASSWORD).unwrap();
+        assert_eq!(unlocked.database, sample_database_v2_migrated());
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        assert_eq!(fs::read(sibling(&path, ".v2.bak")).unwrap(), fixture);
+        assert!(!v1_backup(&path).exists(), "only the version it was written with");
+    }
+
+    /// A database converted from version 1 by 0.0.2 and then from version 2
+    /// by this build keeps both originals.
+    #[test]
+    fn each_conversion_keeps_its_own_original() {
+        let dir = TempDir::new("storage-migration-backups-chain");
+        let path = dir.join("db.kfxdb");
+        let v1_original = write_v1_database(&path, "pw");
+        // What 0.0.2 left: the version 1 original and a version 2 file.
+        let v2_original = crypto::seal(
+            &DatabaseKey::create("pw", TEST_KDF).unwrap(),
+            2,
+            crate::schema::tests::v2_fixture_plaintext(),
+        )
+        .unwrap();
+        fs::write(v1_backup(&path), &v1_original).unwrap();
+        fs::write(&path, &v2_original).unwrap();
+
+        let unlocked = open_test(&path, "pw").unwrap();
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+
+        assert_eq!(fs::read(v1_backup(&path)).unwrap(), v1_original);
+        assert_eq!(fs::read(sibling(&path, ".v2.bak")).unwrap(), v2_original);
+        let new_key = change_password_test(&unlocked.key, "pw", "new").unwrap();
+        unlocked.file.save(&new_key, &unlocked.database).unwrap();
+        assert!(!v1_backup(&path).exists() && !sibling(&path, ".v2.bak").exists(), "both hold the old secrets");
+    }
+
     /// The format guard: fails as soon as the envelope or the encoding of
     /// `crate::model` changes. See `tests/fixtures/README.md` for what to
-    /// do then: the fixture is a released version's (0.0.1), so bump the
-    /// version and migrate instead of editing it.
+    /// do then: the fixtures of older versions stand for users' files
+    /// (0.0.1's, 0.0.2's), so bump the version and migrate instead of
+    /// editing them.
     #[test]
     fn current_format_fixture_decodes_to_the_sample() {
         let fixture = current_format_fixture();

@@ -275,6 +275,14 @@ fn version_1_database_plaintext_decodes_and_migrates_safely() {
 }
 
 #[test]
+fn version_2_database_plaintext_decodes_and_migrates_safely() {
+    let sample = crate::schema::tests::v2_fixture_plaintext().to_vec();
+    Campaign::new("version 2 database plaintext", [sample]).iterations(3_000).max_allocation(4 << 20).run(|data| {
+        let _ = schema::decode(2, data);
+    });
+}
+
+#[test]
 fn huge_declared_lengths_in_the_database_plaintext_are_refused_cheaply() {
     // A varint claiming u64::MAX / 4 GiB / 64 MiB in place of every byte
     // of the sample: wherever a length or count is read, the claim exceeds
@@ -286,7 +294,7 @@ fn huge_declared_lengths_in_the_database_plaintext_are_refused_cheaply() {
             let mut data = sample[..at].to_vec();
             data.extend_from_slice(&varint);
             data.extend_from_slice(&sample[at + 1..]);
-            for version in [1, CURRENT_VERSION] {
+            for version in [1, 2, CURRENT_VERSION] {
                 TrackingAllocator::reset_peak();
                 let _ = schema::decode(version, &data);
                 let peak = TrackingAllocator::peak();

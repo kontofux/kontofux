@@ -573,9 +573,10 @@ comparison.
 
 `database.kfxdb` (the encrypted database), `database.kfxdb.bak` (the
 version from before your last session, as protection against damage),
-`database.kfxdb.v1.bak` (if you used Kontofux 0.0.1: your database as that
-version left it, kept when a newer version first saved it, until you change
-your password or the remembered PINs), `attachments/` (encrypted statements) and `settings.xml` (preferences, not
+`database.kfxdb.v1.bak` and `database.kfxdb.v2.bak` (if you used Kontofux
+0.0.1 or 0.0.2: your database as that version left it, kept when a newer
+version first saved it, until you change your password or the remembered
+PINs), `attachments/` (encrypted statements) and `settings.xml` (preferences, not
 secret). Back up the directory to back up Kontofux; the backup is as safe as
 your password. If `database.kfxdb` is ever damaged, the password page
 offers **Restore Backup…**: it puts the backup in its place and keeps the

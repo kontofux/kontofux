@@ -53,12 +53,13 @@ alone. A test checks
 both on the resolved dependency graph
 (`crates/kontofux-bank-helper/tests/dependencies.rs`).
 
-## 2. Data model (schema 2)
+## 2. Data model (schema 3)
 
 The whole database is one in-memory value, `kontofux_core::Database`, loaded
 at unlock and saved as a whole. Types live in `crates/kontofux-core/src/model.rs`
 (plus `Database` in `database.rs`, categories, rules and report settings in
-`reports/model.rs`, and securities accounts in `depot/model.rs`).
+`reports/model.rs`, securities accounts in `depot/model.rs` and the address
+book in `contacts.rs`).
 
 | Collection | Type | Notes |
 |------------|------|-------|
@@ -79,6 +80,7 @@ at unlock and saved as a whole. Types live in `crates/kontofux-core/src/model.rs
 | `depot_settings` | `DepotSettings { account_id, dividends, rejected_payments }` | At most one per depot (none: the defaults): dividend payments attributed to a security by automatic matching, each payment to at most one (at most 10,000), and transactions the user said pay for nothing in it (at most 10,000). The clearing account is the depot's reference account (`Account::reference_account_id`). |
 | `depot_snapshots` | `DepotSnapshot { account_id, as_of, source: Bank \| Manual, total, incomplete, positions }` | A depot's holdings on one day (`SnapshotPosition`: quantity, price, value, the bank's average purchase price and purchase date); one per day, thinned (below). |
 | `security_entries` | `SecurityEntry` | A depot's movements: `Buy`/`Sell` (`Trade`: quantity, price, settlement, fees, taxes), `TransferIn`/`TransferOut`, `Split`; from the user or the bank (`EntrySource::Bank { key, occurrence }`), `Counted`, `Excluded` or `Reversed`; the paying cash transaction (`PaymentLink`: `Open`, `Matched`, `Chosen` or `Removed`, see "Cash payments" below). |
+| `contacts` | `Contact { id, name, iban, bic, purpose, note }` | The address book: people and companies the user pays, one SEPA payee each (the exact holder name as sent, 1–70 characters of the German SEPA set; a SEPA IBAN; optional BIC; an optional default purpose for new transfers, a valid SEPA purpose; an optional private note, never sent, at most 100 characters without control characters). At most 1,000; no two with the same IBAN; a new or changed IBAN is none of the user's own accounts' (one that becomes theirs later is kept). Changed only through `contacts.rs` (`add_contact`, `update_contact`, `remove_contact`; refusals as `ContactError`, per field); ids never reused. Third parties' personal data: `Debug` of `Contact` and `ContactInput` shows none of it, errors no more than a refused character. |
 
 Every `Date` (`date.rs`) is a real day between 1900-01-01 and 9999-12-31:
 its fields are private, `Date::new` checks them, and decoding (database,
@@ -627,14 +629,15 @@ Files next to `database.kfxdb` (`storage.rs`):
   afterwards, so it never keeps an old password or a forgotten PIN alive; a
   crash in between leaves no backup, never a stale one. To use it, rename it
   to `database.kfxdb` while Kontofux is closed.
-- `database.kfxdb.v1.bak`: the original file of a database an older Kontofux
-  wrote (schema version 1, 0.0.1), copied byte for byte before the migrated
-  database is first saved (§6). Never overwritten; deleted together with the
+- `database.kfxdb.v<N>.bak`: the original file of a database an older Kontofux
+  wrote with schema version N (`.v1.bak`: 0.0.1, `.v2.bak`: 0.0.2), copied
+  byte for byte before the migrated database is first saved (§6); a
+  database converted twice keeps both. Never overwritten; deleted together with the
   backup above when a save changes the secrets, for the same reason, and
   never made if the first save already changes them (a key derivation
   upgraded when opening, a password or PIN change as the first action).
 - Leftover `.database.kfxdb.tmp-*`, `.database.kfxdb.bak.tmp-*` and
-  `.database.kfxdb.v1.bak.tmp-*` files of
+  `.database.kfxdb.v<N>.bak.tmp-*` files of
   interrupted saves (complete old copies) are deleted after the next
   successful unlock, under the lock.
 - A save refuses (`ChangedOnDisk`) to overwrite a file whose payload nonce
@@ -730,7 +733,7 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
 
 ## 6. Schema versioning and migration policy
 
-`schema/mod.rs` owns `CURRENT_VERSION` (2) and the encoding; `crypto.rs` owns
+`schema/mod.rs` owns `CURRENT_VERSION` (3) and the encoding; `crypto.rs` owns
 the envelope version (1).
 
 postcard is positional: **adding, removing, reordering or retyping any field of
@@ -742,13 +745,15 @@ persisted type and variant; `decode` also rejects trailing bytes and unknown
 versions. So a format change can't slip through unnoticed.
 
 **Status: released.** Version 0.0.1, the first release, writes schema version
-1; its fixture `db-v1-sample.kfxdb` is the first released one and is never
-changed. Schema version 2 (securities accounts) is the current one.
+1, and 0.0.2 (securities accounts) version 2; their fixtures
+`db-v1-sample.kfxdb` and `db-v2-sample.kfxdb` are never changed. Schema
+version 3 (the address book) is the current one.
 
 | Version | Written by | Frozen in | Migration |
 |---------|------------|-----------|-----------|
 | 1 | 0.0.1 | `schema/v1.rs` | `v1::migrate` → 2: `AccountType::Depot`, the depot fields of `AccountServices` (`holdings`, `depot_movements`: `BankDecides` until the bank's next report; `holdings_tan_required: false`) and `AccountLink.depot_synced_through` (`None`), `Account.reference` (`ReferenceChoice::Unset`), the counters `security` and `security_entry` (0) and the four depot collections (empty) are new; nothing else changes meaning. |
-| 2 | current | — | — |
+| 2 | 0.0.2 | `schema/v2.rs` | `v2::migrate` → 3: the counter `contact` (0) and `contacts`, the address book (empty), are new; nothing else changes. `v1::migrate` produces these types (version 1 reaches 3 through 2); the value checks (dates, currencies, decimals, ISINs, …) are `v2`'s. |
+| 3 | current | — | — |
 
 Every format change follows this procedure:
 
@@ -763,9 +768,12 @@ Every format change follows this procedure:
    dispatch on the header's version in `schema::decode`. An older version
    migrates through every newer one.
 4. Test the migration against the committed fixtures of every older version
-   (`schema::tests::sample_database_v1_migrated` is what the version 1
-   fixture becomes), plus unit tests for edge cases; add the new version's
-   sample fixture.
+   (`schema::tests::sample_database_v1_migrated` and
+   `sample_database_v2_migrated` are what the version 1 and 2 fixtures
+   become), plus unit tests for edge cases; add the new version's sample
+   fixture. The frozen module of the version before is retargeted to
+   produce the newly frozen types, so every older version passes through
+   each newer migration.
 5. At runtime, keep a byte-identical backup of the original file before the
    migrated database is first saved, and never drop data silently: values
    that can't be represented are reported to the user. `storage` copies the

@@ -25,13 +25,14 @@
 // Every type the 0.0.1 database encodes is copied here, self-contained, in
 // its 0.0.1 shape and field order, `Deserialize` only. Value types with
 // their own encoding are frozen as their wire form (a `Date` as its parts,
-// `Money` as minor units and a currency code) and checked when they are
-// migrated. The two secrets (a remembered PIN, an attachment's key) are
-// decoded straight into the current wiping types, so they are never held
-// in plain memory.
+// `Money` as minor units and a currency code). The two secrets (a
+// remembered PIN, an attachment's key) are decoded straight into the
+// current wiping types, so they are never held in plain memory.
 //
-// `migrate` turns a version 1 database into the current one, field by
-// field; what version 2 added starts empty or as the bank's default:
+// `migrate` turns a version 1 database into a version 2 one (`super::v2`),
+// field by field, which `v2::migrate` takes on to the current version; the
+// values are checked there. What version 2 added starts empty or as the
+// bank's default:
 // - `AccountType` gained `Depot` (no existing type changes meaning);
 // - `Account` gained `reference` (`ReferenceChoice::Unset`);
 // - `AccountServices` gained `holdings`, `depot_movements` (both
@@ -45,39 +46,36 @@
 use serde::{Deserialize, Deserializer};
 use zeroize::Zeroize;
 
-use crate as current;
-use crate::error::{Corruption, DatabaseError};
+use super::v2 as next;
+use crate::error::DatabaseError;
 
-/// Decodes a version 1 payload and migrates it to the current schema.
-pub(super) fn decode(plaintext: &[u8]) -> Result<current::Database, DatabaseError> {
+/// Decodes a version 1 payload and migrates it to the current schema,
+/// through version 2.
+pub(super) fn decode(plaintext: &[u8]) -> Result<crate::Database, DatabaseError> {
     let database: Database = super::decode_exact(plaintext)?;
-    migrate(database)
+    super::v2::migrate(migrate(database))
 }
 
-/// The current database holding everything `database` holds. Pure; fails
-/// only for values version 1 couldn't hold either (an invalid date,
-/// currency or backend id, a payment order without history).
-pub(super) fn migrate(database: Database) -> Result<current::Database, DatabaseError> {
-    database.migrate().map_err(|Invalid| DatabaseError::Corrupted(Corruption::Encoding))
+/// The version 2 database holding everything `database` holds. Pure and
+/// infallible: version 2 only added to version 1. Its values are checked
+/// when `v2::migrate` takes them on.
+pub(super) fn migrate(database: Database) -> next::Database {
+    database.migrate()
 }
 
-/// A stored value no valid version 1 database holds.
-#[derive(Debug)]
-pub(super) struct Invalid;
-
-/// Turns a frozen version 1 value into the current one.
+/// Turns a frozen version 1 value into the version 2 one.
 trait Migrate {
-    type Current;
-    fn migrate(self) -> Result<Self::Current, Invalid>;
+    type Next;
+    fn migrate(self) -> Self::Next;
 }
 
 /// Values whose type and encoding are the same in both versions.
 macro_rules! unchanged {
     ($($type:ty),* $(,)?) => {
         $(impl Migrate for $type {
-            type Current = $type;
-            fn migrate(self) -> Result<$type, Invalid> {
-                Ok(self)
+            type Next = $type;
+            fn migrate(self) -> $type {
+                self
             }
         })*
     };
@@ -86,15 +84,15 @@ macro_rules! unchanged {
 unchanged!(bool, u8, u16, u32, u64, i32, i64, String, [u8; 16], [u8; 32]);
 
 impl<T: Migrate> Migrate for Option<T> {
-    type Current = Option<T::Current>;
-    fn migrate(self) -> Result<Self::Current, Invalid> {
-        self.map(Migrate::migrate).transpose()
+    type Next = Option<T::Next>;
+    fn migrate(self) -> Self::Next {
+        self.map(Migrate::migrate)
     }
 }
 
 impl<T: Migrate> Migrate for Vec<T> {
-    type Current = Vec<T::Current>;
-    fn migrate(self) -> Result<Self::Current, Invalid> {
+    type Next = Vec<T::Next>;
+    fn migrate(self) -> Self::Next {
         self.into_iter().map(Migrate::migrate).collect()
     }
 }
@@ -103,9 +101,9 @@ impl<T: Migrate> Migrate for Vec<T> {
 macro_rules! migrate_struct {
     ($from:ident => $($to:ident)::+ { $($field:ident),* $(,)? }) => {
         impl Migrate for $from {
-            type Current = $($to)::+;
-            fn migrate(self) -> Result<Self::Current, Invalid> {
-                Ok($($to)::+ { $($field: self.$field.migrate()?),* })
+            type Next = $($to)::+;
+            fn migrate(self) -> Self::Next {
+                $($to)::+ { $($field: self.$field.migrate()),* }
             }
         }
     };
@@ -115,11 +113,11 @@ macro_rules! migrate_struct {
 macro_rules! migrate_unit_enum {
     ($from:ident => $to:ident { $($variant:ident),* $(,)? }) => {
         impl Migrate for $from {
-            type Current = $to;
-            fn migrate(self) -> Result<$to, Invalid> {
-                Ok(match self {
+            type Next = $to;
+            fn migrate(self) -> $to {
+                match self {
                     $($from::$variant => $to::$variant),*
-                })
+                }
             }
         }
     };
@@ -136,9 +134,9 @@ pub(super) struct Date {
 }
 
 impl Migrate for Date {
-    type Current = current::Date;
-    fn migrate(self) -> Result<current::Date, Invalid> {
-        current::Date::new(self.year, self.month, self.day).ok_or(Invalid)
+    type Next = next::Date;
+    fn migrate(self) -> next::Date {
+        next::Date { year: self.year, month: self.month, day: self.day }
     }
 }
 
@@ -146,9 +144,9 @@ impl Migrate for Date {
 pub(super) struct Timestamp(i64);
 
 impl Migrate for Timestamp {
-    type Current = current::Timestamp;
-    fn migrate(self) -> Result<current::Timestamp, Invalid> {
-        Ok(current::Timestamp(self.0))
+    type Next = next::Timestamp;
+    fn migrate(self) -> next::Timestamp {
+        next::Timestamp(self.0)
     }
 }
 
@@ -157,9 +155,9 @@ impl Migrate for Timestamp {
 pub(super) struct Currency(String);
 
 impl Migrate for Currency {
-    type Current = current::Currency;
-    fn migrate(self) -> Result<current::Currency, Invalid> {
-        current::Currency::new(&self.0).map_err(|_| Invalid)
+    type Next = next::Currency;
+    fn migrate(self) -> next::Currency {
+        next::Currency(self.0)
     }
 }
 
@@ -169,57 +167,52 @@ pub(super) struct Money {
     currency: Currency,
 }
 
-impl Migrate for Money {
-    type Current = current::Money;
-    fn migrate(self) -> Result<current::Money, Invalid> {
-        Ok(current::Money::from_minor(self.minor, self.currency.migrate()?))
-    }
-}
+migrate_struct!(Money => next::Money { minor, currency });
 
 #[derive(Deserialize)]
 pub(super) struct BackendId(String);
 
 impl Migrate for BackendId {
-    type Current = current::BackendId;
-    fn migrate(self) -> Result<current::BackendId, Invalid> {
-        current::BackendId::new(&self.0).map_err(|_| Invalid)
+    type Next = next::BackendId;
+    fn migrate(self) -> next::BackendId {
+        next::BackendId(self.0)
     }
 }
 
 /// A remembered PIN: a string, wrapped (and so wiped) at once.
-pub(super) struct LoginSecret(current::LoginSecret);
+pub(super) struct LoginSecret(crate::LoginSecret);
 
 impl<'de> Deserialize<'de> for LoginSecret {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         // `String`'s visitor allocates exactly once.
         let text = String::deserialize(deserializer)?;
-        current::LoginSecret::new(text).map(LoginSecret).map_err(serde::de::Error::custom)
+        crate::LoginSecret::new(text).map(LoginSecret).map_err(serde::de::Error::custom)
     }
 }
 
 impl Migrate for LoginSecret {
-    type Current = current::LoginSecret;
-    fn migrate(self) -> Result<current::LoginSecret, Invalid> {
-        Ok(self.0)
+    type Next = next::LoginSecret;
+    fn migrate(self) -> next::LoginSecret {
+        next::LoginSecret(self.0)
     }
 }
 
 /// An attachment's key: 32 bytes, wrapped (and so wiped) at once.
-pub(super) struct BlobKey(current::BlobKey);
+pub(super) struct BlobKey(crate::BlobKey);
 
 impl<'de> Deserialize<'de> for BlobKey {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut bytes = <[u8; 32]>::deserialize(deserializer)?;
-        let key = current::BlobKey::from_bytes(&bytes);
+        let key = crate::BlobKey::from_bytes(&bytes);
         bytes.zeroize();
         Ok(BlobKey(key))
     }
 }
 
 impl Migrate for BlobKey {
-    type Current = current::BlobKey;
-    fn migrate(self) -> Result<current::BlobKey, Invalid> {
-        Ok(self.0)
+    type Next = next::BlobKey;
+    fn migrate(self) -> next::BlobKey {
+        next::BlobKey(self.0)
     }
 }
 
@@ -243,27 +236,27 @@ pub(super) struct Database {
 }
 
 impl Migrate for Database {
-    type Current = current::Database;
-    fn migrate(self) -> Result<current::Database, Invalid> {
-        Ok(current::Database {
-            account_groups: self.account_groups.migrate()?,
-            transactions: self.transactions.migrate()?,
-            categories: self.categories.migrate()?,
-            category_rules: self.category_rules.migrate()?,
-            budgets: self.budgets.migrate()?,
-            report_settings: self.report_settings.migrate()?,
-            bank_connections: self.bank_connections.migrate()?,
-            account_links: self.account_links.migrate()?,
-            payment_orders: self.payment_orders.migrate()?,
-            attachments: self.attachments.migrate()?,
-            backend_states: self.backend_states.migrate()?,
-            dismissed_bookings: self.dismissed_bookings.migrate()?,
-            next_ids: self.next_ids.migrate()?,
+    type Next = next::Database;
+    fn migrate(self) -> next::Database {
+        next::Database {
+            account_groups: self.account_groups.migrate(),
+            transactions: self.transactions.migrate(),
+            categories: self.categories.migrate(),
+            category_rules: self.category_rules.migrate(),
+            budgets: self.budgets.migrate(),
+            report_settings: self.report_settings.migrate(),
+            bank_connections: self.bank_connections.migrate(),
+            account_links: self.account_links.migrate(),
+            payment_orders: self.payment_orders.migrate(),
+            attachments: self.attachments.migrate(),
+            backend_states: self.backend_states.migrate(),
+            dismissed_bookings: self.dismissed_bookings.migrate(),
+            next_ids: self.next_ids.migrate(),
             securities: Vec::new(),
             depot_settings: Vec::new(),
             depot_snapshots: Vec::new(),
             security_entries: Vec::new(),
-        })
+        }
     }
 }
 
@@ -282,9 +275,9 @@ pub(super) struct IdCounters {
 }
 
 impl Migrate for IdCounters {
-    type Current = current::IdCounters;
-    fn migrate(self) -> Result<current::IdCounters, Invalid> {
-        Ok(current::IdCounters {
+    type Next = next::IdCounters;
+    fn migrate(self) -> next::IdCounters {
+        next::IdCounters {
             account: self.account,
             group: self.group,
             transaction: self.transaction,
@@ -297,7 +290,7 @@ impl Migrate for IdCounters {
             other_account: self.other_account,
             security: 0,
             security_entry: 0,
-        })
+        }
     }
 }
 
@@ -310,7 +303,7 @@ pub(super) struct AccountGroup {
     accounts: Vec<Account>,
 }
 
-migrate_struct!(AccountGroup => current::AccountGroup { id, name, accounts });
+migrate_struct!(AccountGroup => next::AccountGroup { id, name, accounts });
 
 #[derive(Deserialize)]
 pub(super) struct Account {
@@ -329,23 +322,23 @@ pub(super) struct Account {
 }
 
 impl Migrate for Account {
-    type Current = current::Account;
-    fn migrate(self) -> Result<current::Account, Invalid> {
-        Ok(current::Account {
+    type Next = next::Account;
+    fn migrate(self) -> next::Account {
+        next::Account {
             id: self.id,
             name: self.name,
-            account_type: self.account_type.migrate()?,
-            balance: self.balance.migrate()?,
-            available_balance: self.available_balance.migrate()?,
+            account_type: self.account_type.migrate(),
+            balance: self.balance.migrate(),
+            available_balance: self.available_balance.migrate(),
             owner: self.owner,
             iban: self.iban,
             bic: self.bic,
             account_number: self.account_number,
             bank_code: self.bank_code,
             comment: self.comment,
-            balance_date: self.balance_date.migrate()?,
-            reference: crate::model::ReferenceChoice::Unset,
-        })
+            balance_date: self.balance_date.migrate(),
+            reference: next::ReferenceChoice::Unset,
+        }
     }
 }
 
@@ -359,8 +352,8 @@ pub(super) enum AccountType {
     Investment,
 }
 
-use current::AccountType as CurrentAccountType;
-migrate_unit_enum!(AccountType => CurrentAccountType { Checking, Savings, CreditCard, Cash, Loan, Investment });
+use next::AccountType as NextAccountType;
+migrate_unit_enum!(AccountType => NextAccountType { Checking, Savings, CreditCard, Cash, Loan, Investment });
 
 // Transactions.
 
@@ -395,7 +388,7 @@ pub(super) struct Transaction {
     provenance: TransactionProvenance,
 }
 
-migrate_struct!(Transaction => current::Transaction {
+migrate_struct!(Transaction => next::Transaction {
     id, account_id, counterparty, purpose, amount, booking_date, value_date, status, counterparty_iban,
     counterparty_bic, category_id, transfer, comment, checkmark, mandate_reference, creditor_id,
     end_to_end_reference, customer_reference, purpose_code, transaction_code, booking_key, booking_text,
@@ -409,8 +402,8 @@ pub(super) enum BookingStatus {
     Future,
 }
 
-use current::BookingStatus as CurrentBookingStatus;
-migrate_unit_enum!(BookingStatus => CurrentBookingStatus { Booked, Pending, Future });
+use next::BookingStatus as NextBookingStatus;
+migrate_unit_enum!(BookingStatus => NextBookingStatus { Booked, Pending, Future });
 
 #[derive(Deserialize)]
 pub(super) struct TransactionProvenance {
@@ -421,7 +414,7 @@ pub(super) struct TransactionProvenance {
     origin_account_id: Option<u64>,
 }
 
-migrate_struct!(TransactionProvenance => current::TransactionProvenance {
+migrate_struct!(TransactionProvenance => next::TransactionProvenance {
     source, bank_ref, external_id, fingerprint, origin_account_id,
 });
 
@@ -433,13 +426,13 @@ pub(super) enum TransactionSource {
 }
 
 impl Migrate for TransactionSource {
-    type Current = current::TransactionSource;
-    fn migrate(self) -> Result<current::TransactionSource, Invalid> {
-        Ok(match self {
-            TransactionSource::Manual => current::TransactionSource::Manual,
-            TransactionSource::FileImport(format) => current::TransactionSource::FileImport(format.migrate()?),
-            TransactionSource::BankSync { connection_id } => current::TransactionSource::BankSync { connection_id },
-        })
+    type Next = next::TransactionSource;
+    fn migrate(self) -> next::TransactionSource {
+        match self {
+            TransactionSource::Manual => next::TransactionSource::Manual,
+            TransactionSource::FileImport(format) => next::TransactionSource::FileImport(format.migrate()),
+            TransactionSource::BankSync { connection_id } => next::TransactionSource::BankSync { connection_id },
+        }
     }
 }
 
@@ -449,8 +442,8 @@ pub(super) enum ImportFormat {
     Mt940,
 }
 
-use current::ImportFormat as CurrentImportFormat;
-migrate_unit_enum!(ImportFormat => CurrentImportFormat { Camt, Mt940 });
+use next::ImportFormat as NextImportFormat;
+migrate_unit_enum!(ImportFormat => NextImportFormat { Camt, Mt940 });
 
 #[derive(Deserialize)]
 pub(super) struct TransactionFingerprint {
@@ -458,7 +451,7 @@ pub(super) struct TransactionFingerprint {
     occurrence: u32,
 }
 
-migrate_struct!(TransactionFingerprint => current::TransactionFingerprint { key, occurrence });
+migrate_struct!(TransactionFingerprint => next::TransactionFingerprint { key, occurrence });
 
 #[derive(Deserialize)]
 pub(super) struct FingerprintKey {
@@ -466,15 +459,15 @@ pub(super) struct FingerprintKey {
     digest: [u8; 16],
 }
 
-migrate_struct!(FingerprintKey => current::FingerprintKey { scheme, digest });
+migrate_struct!(FingerprintKey => next::FingerprintKey { scheme, digest });
 
 #[derive(Deserialize)]
 pub(super) enum FingerprintScheme {
     V1,
 }
 
-use current::FingerprintScheme as CurrentFingerprintScheme;
-migrate_unit_enum!(FingerprintScheme => CurrentFingerprintScheme { V1 });
+use next::FingerprintScheme as NextFingerprintScheme;
+migrate_unit_enum!(FingerprintScheme => NextFingerprintScheme { V1 });
 
 #[derive(Deserialize)]
 pub(super) struct DismissedBooking {
@@ -488,7 +481,7 @@ pub(super) struct DismissedBooking {
     cross_keys: Vec<String>,
 }
 
-migrate_struct!(DismissedBooking => current::DismissedBooking {
+migrate_struct!(DismissedBooking => next::DismissedBooking {
     account_id, booking_date, amount, booked, bank_ref, fingerprint, source, cross_keys,
 });
 
@@ -500,8 +493,8 @@ pub(super) enum TransferMark {
     NotTransfer,
 }
 
-use current::reports::TransferMark as CurrentTransferMark;
-migrate_unit_enum!(TransferMark => CurrentTransferMark { Transfer, NotTransfer });
+use next::TransferMark as NextTransferMark;
+migrate_unit_enum!(TransferMark => NextTransferMark { Transfer, NotTransfer });
 
 #[derive(Deserialize)]
 pub(super) struct Category {
@@ -513,7 +506,7 @@ pub(super) struct Category {
     color: CategoryColor,
 }
 
-migrate_struct!(Category => current::reports::Category { id, parent_id, builtin, name, role, color });
+migrate_struct!(Category => next::Category { id, parent_id, builtin, name, role, color });
 
 /// Declares the frozen [`BuiltinCategory`] and its migration from one list.
 macro_rules! builtin_categories {
@@ -523,8 +516,8 @@ macro_rules! builtin_categories {
             $($variant),*
         }
 
-        use current::reports::BuiltinCategory as CurrentBuiltinCategory;
-        migrate_unit_enum!(BuiltinCategory => CurrentBuiltinCategory { $($variant),* });
+        use next::BuiltinCategory as NextBuiltinCategory;
+        migrate_unit_enum!(BuiltinCategory => NextBuiltinCategory { $($variant),* });
     };
 }
 
@@ -545,8 +538,8 @@ pub(super) enum CategoryRole {
     Excluded,
 }
 
-use current::reports::CategoryRole as CurrentCategoryRole;
-migrate_unit_enum!(CategoryRole => CurrentCategoryRole { Spending, Income, Saving, Excluded });
+use next::CategoryRole as NextCategoryRole;
+migrate_unit_enum!(CategoryRole => NextCategoryRole { Spending, Income, Saving, Excluded });
 
 #[derive(Deserialize)]
 pub(super) enum CategoryColor {
@@ -562,8 +555,8 @@ pub(super) enum CategoryColor {
     Slate,
 }
 
-use current::reports::CategoryColor as CurrentCategoryColor;
-migrate_unit_enum!(CategoryColor => CurrentCategoryColor {
+use next::CategoryColor as NextCategoryColor;
+migrate_unit_enum!(CategoryColor => NextCategoryColor {
     Blue, Teal, Green, Yellow, Orange, Red, Pink, Purple, Brown, Slate,
 });
 
@@ -575,7 +568,7 @@ pub(super) struct CategoryRule {
     enabled: bool,
 }
 
-migrate_struct!(CategoryRule => current::reports::CategoryRule { id, category_id, conditions, enabled });
+migrate_struct!(CategoryRule => next::CategoryRule { id, category_id, conditions, enabled });
 
 #[derive(Deserialize)]
 pub(super) enum RuleCondition {
@@ -593,24 +586,22 @@ pub(super) enum RuleCondition {
 }
 
 impl Migrate for RuleCondition {
-    type Current = current::reports::RuleCondition;
-    fn migrate(self) -> Result<Self::Current, Invalid> {
-        use current::reports::RuleCondition as Current;
-        Ok(match self {
-            RuleCondition::CounterpartyIban(text) => Current::CounterpartyIban(text),
-            RuleCondition::CreditorId(text) => Current::CreditorId(text),
-            RuleCondition::MandateReference(text) => Current::MandateReference(text),
-            RuleCondition::TransactionCode(text) => Current::TransactionCode(text),
-            RuleCondition::CounterpartyIs(text) => Current::CounterpartyIs(text),
-            RuleCondition::CounterpartyContains(text) => Current::CounterpartyContains(text),
-            RuleCondition::PurposeContains(text) => Current::PurposeContains(text),
-            RuleCondition::TextContains(text) => Current::TextContains(text),
-            RuleCondition::Direction(direction) => Current::Direction(direction.migrate()?),
-            RuleCondition::AmountBetween { min, max } => {
-                Current::AmountBetween { min: min.migrate()?, max: max.migrate()? }
-            }
-            RuleCondition::Account(id) => Current::Account(id),
-        })
+    type Next = next::RuleCondition;
+    fn migrate(self) -> Self::Next {
+        use next::RuleCondition as Next;
+        match self {
+            RuleCondition::CounterpartyIban(text) => Next::CounterpartyIban(text),
+            RuleCondition::CreditorId(text) => Next::CreditorId(text),
+            RuleCondition::MandateReference(text) => Next::MandateReference(text),
+            RuleCondition::TransactionCode(text) => Next::TransactionCode(text),
+            RuleCondition::CounterpartyIs(text) => Next::CounterpartyIs(text),
+            RuleCondition::CounterpartyContains(text) => Next::CounterpartyContains(text),
+            RuleCondition::PurposeContains(text) => Next::PurposeContains(text),
+            RuleCondition::TextContains(text) => Next::TextContains(text),
+            RuleCondition::Direction(direction) => Next::Direction(direction.migrate()),
+            RuleCondition::AmountBetween { min, max } => Next::AmountBetween { min: min.migrate(), max: max.migrate() },
+            RuleCondition::Account(id) => Next::Account(id),
+        }
     }
 }
 
@@ -620,8 +611,8 @@ pub(super) enum Direction {
     Out,
 }
 
-use current::reports::Direction as CurrentDirection;
-migrate_unit_enum!(Direction => CurrentDirection { In, Out });
+use next::Direction as NextDirection;
+migrate_unit_enum!(Direction => NextDirection { In, Out });
 
 #[derive(Deserialize)]
 pub(super) struct Budget {
@@ -631,7 +622,7 @@ pub(super) struct Budget {
     rollover: bool,
 }
 
-migrate_struct!(Budget => current::reports::Budget { id, category_id, limits, rollover });
+migrate_struct!(Budget => next::Budget { id, category_id, limits, rollover });
 
 #[derive(Deserialize)]
 pub(super) struct BudgetLimit {
@@ -639,7 +630,7 @@ pub(super) struct BudgetLimit {
     amount: Money,
 }
 
-migrate_struct!(BudgetLimit => current::reports::BudgetLimit { from, amount });
+migrate_struct!(BudgetLimit => next::BudgetLimit { from, amount });
 
 #[derive(Deserialize)]
 pub(super) struct ReportSettings {
@@ -653,7 +644,7 @@ pub(super) struct ReportSettings {
     rejected_transfers: Vec<PayeeKey>,
 }
 
-migrate_struct!(ReportSettings => current::reports::ReportSettings {
+migrate_struct!(ReportSettings => next::ReportSettings {
     period, scope_periods, salary, disabled_builtin_rules, recurring, manual_recurring, other_accounts,
     rejected_transfers,
 });
@@ -666,14 +657,14 @@ pub(super) enum PeriodMode {
 }
 
 impl Migrate for PeriodMode {
-    type Current = current::reports::PeriodMode;
-    fn migrate(self) -> Result<Self::Current, Invalid> {
-        use current::reports::PeriodMode as Current;
-        Ok(match self {
-            PeriodMode::Salary => Current::Salary,
-            PeriodMode::CalendarMonth => Current::CalendarMonth,
-            PeriodMode::FixedDay(day) => Current::FixedDay(day),
-        })
+    type Next = next::PeriodMode;
+    fn migrate(self) -> Self::Next {
+        use next::PeriodMode as Next;
+        match self {
+            PeriodMode::Salary => Next::Salary,
+            PeriodMode::CalendarMonth => Next::CalendarMonth,
+            PeriodMode::FixedDay(day) => Next::FixedDay(day),
+        }
     }
 }
 
@@ -683,7 +674,7 @@ pub(super) struct ScopePeriod {
     mode: PeriodMode,
 }
 
-migrate_struct!(ScopePeriod => current::reports::ScopePeriod { owner, mode });
+migrate_struct!(ScopePeriod => next::ScopePeriod { owner, mode });
 
 #[derive(Deserialize)]
 pub(super) enum PeriodOwner {
@@ -692,13 +683,13 @@ pub(super) enum PeriodOwner {
 }
 
 impl Migrate for PeriodOwner {
-    type Current = current::reports::PeriodOwner;
-    fn migrate(self) -> Result<Self::Current, Invalid> {
-        use current::reports::PeriodOwner as Current;
-        Ok(match self {
-            PeriodOwner::Group(id) => Current::Group(id),
-            PeriodOwner::Account(id) => Current::Account(id),
-        })
+    type Next = next::PeriodOwner;
+    fn migrate(self) -> Self::Next {
+        use next::PeriodOwner as Next;
+        match self {
+            PeriodOwner::Group(id) => Next::Group(id),
+            PeriodOwner::Account(id) => Next::Account(id),
+        }
     }
 }
 
@@ -709,13 +700,13 @@ pub(super) enum SalaryChoice {
 }
 
 impl Migrate for SalaryChoice {
-    type Current = current::reports::SalaryChoice;
-    fn migrate(self) -> Result<Self::Current, Invalid> {
-        use current::reports::SalaryChoice as Current;
-        Ok(match self {
-            SalaryChoice::Automatic { rejected } => Current::Automatic { rejected: rejected.migrate()? },
-            SalaryChoice::Confirmed(payer) => Current::Confirmed(payer.migrate()?),
-        })
+    type Next = next::SalaryChoice;
+    fn migrate(self) -> Self::Next {
+        use next::SalaryChoice as Next;
+        match self {
+            SalaryChoice::Automatic { rejected } => Next::Automatic { rejected: rejected.migrate() },
+            SalaryChoice::Confirmed(payer) => Next::Confirmed(payer.migrate()),
+        }
     }
 }
 
@@ -725,7 +716,7 @@ pub(super) struct PayerKey {
     name: String,
 }
 
-migrate_struct!(PayerKey => current::reports::PayerKey { iban, name });
+migrate_struct!(PayerKey => next::PayerKey { iban, name });
 
 #[derive(Deserialize)]
 pub(super) struct RecurringOverride {
@@ -733,7 +724,7 @@ pub(super) struct RecurringOverride {
     decision: RecurringDecision,
 }
 
-migrate_struct!(RecurringOverride => current::reports::RecurringOverride { key, decision });
+migrate_struct!(RecurringOverride => next::RecurringOverride { key, decision });
 
 #[derive(Deserialize)]
 pub(super) struct SeriesKey {
@@ -742,7 +733,7 @@ pub(super) struct SeriesKey {
     amount: Money,
 }
 
-migrate_struct!(SeriesKey => current::reports::SeriesKey { payee, direction, amount });
+migrate_struct!(SeriesKey => next::SeriesKey { payee, direction, amount });
 
 #[derive(Deserialize)]
 pub(super) enum PayeeKey {
@@ -752,14 +743,14 @@ pub(super) enum PayeeKey {
 }
 
 impl Migrate for PayeeKey {
-    type Current = current::reports::PayeeKey;
-    fn migrate(self) -> Result<Self::Current, Invalid> {
-        use current::reports::PayeeKey as Current;
-        Ok(match self {
-            PayeeKey::Mandate { creditor_id, mandate } => Current::Mandate { creditor_id, mandate },
-            PayeeKey::Iban(iban) => Current::Iban(iban),
-            PayeeKey::Name(name) => Current::Name(name),
-        })
+    type Next = next::PayeeKey;
+    fn migrate(self) -> Self::Next {
+        use next::PayeeKey as Next;
+        match self {
+            PayeeKey::Mandate { creditor_id, mandate } => Next::Mandate { creditor_id, mandate },
+            PayeeKey::Iban(iban) => Next::Iban(iban),
+            PayeeKey::Name(name) => Next::Name(name),
+        }
     }
 }
 
@@ -770,13 +761,13 @@ pub(super) enum RecurringDecision {
 }
 
 impl Migrate for RecurringDecision {
-    type Current = current::reports::RecurringDecision;
-    fn migrate(self) -> Result<Self::Current, Invalid> {
-        use current::reports::RecurringDecision as Current;
-        Ok(match self {
-            RecurringDecision::NotRecurring => Current::NotRecurring,
-            RecurringDecision::Ended { last } => Current::Ended { last: last.migrate()? },
-        })
+    type Next = next::RecurringDecision;
+    fn migrate(self) -> Self::Next {
+        use next::RecurringDecision as Next;
+        match self {
+            RecurringDecision::NotRecurring => Next::NotRecurring,
+            RecurringDecision::Ended { last } => Next::Ended { last: last.migrate() },
+        }
     }
 }
 
@@ -788,7 +779,7 @@ pub(super) struct ManualRecurring {
     transaction: u64,
 }
 
-migrate_struct!(ManualRecurring => current::reports::ManualRecurring { key, cadence, next, transaction });
+migrate_struct!(ManualRecurring => next::ManualRecurring { key, cadence, next, transaction });
 
 #[derive(Deserialize)]
 pub(super) enum Cadence {
@@ -801,8 +792,8 @@ pub(super) enum Cadence {
     Yearly,
 }
 
-use current::reports::Cadence as CurrentCadence;
-migrate_unit_enum!(Cadence => CurrentCadence { Weekly, BiWeekly, Monthly, BiMonthly, Quarterly, HalfYearly, Yearly });
+use next::Cadence as NextCadence;
+migrate_unit_enum!(Cadence => NextCadence { Weekly, BiWeekly, Monthly, BiMonthly, Quarterly, HalfYearly, Yearly });
 
 #[derive(Deserialize)]
 pub(super) struct OtherAccount {
@@ -812,7 +803,7 @@ pub(super) struct OtherAccount {
     kind: OtherAccountKind,
 }
 
-migrate_struct!(OtherAccount => current::reports::OtherAccount { id, name, iban, kind });
+migrate_struct!(OtherAccount => next::OtherAccount { id, name, iban, kind });
 
 #[derive(Deserialize)]
 pub(super) enum OtherAccountKind {
@@ -820,8 +811,8 @@ pub(super) enum OtherAccountKind {
     Everyday,
 }
 
-use current::reports::OtherAccountKind as CurrentOtherAccountKind;
-migrate_unit_enum!(OtherAccountKind => CurrentOtherAccountKind { Savings, Everyday });
+use next::OtherAccountKind as NextOtherAccountKind;
+migrate_unit_enum!(OtherAccountKind => NextOtherAccountKind { Savings, Everyday });
 
 // Bank connections.
 
@@ -838,7 +829,7 @@ pub(super) struct BankConnection {
     settled_orders: Vec<String>,
 }
 
-migrate_struct!(BankConnection => current::BankConnection {
+migrate_struct!(BankConnection => next::BankConnection {
     id, name, kind, backend, backend_ref, last_sync, pin, tracked_orders, settled_orders,
 });
 
@@ -848,11 +839,11 @@ pub(super) enum ConnectionKind {
 }
 
 impl Migrate for ConnectionKind {
-    type Current = current::ConnectionKind;
-    fn migrate(self) -> Result<current::ConnectionKind, Invalid> {
-        Ok(match self {
-            ConnectionKind::FinTsPinTan(login) => current::ConnectionKind::FinTsPinTan(login.migrate()?),
-        })
+    type Next = next::ConnectionKind;
+    fn migrate(self) -> next::ConnectionKind {
+        match self {
+            ConnectionKind::FinTsPinTan(login) => next::ConnectionKind::FinTsPinTan(login.migrate()),
+        }
     }
 }
 
@@ -867,7 +858,7 @@ pub(super) struct FinTsPinTan {
     tan_medium: Option<String>,
 }
 
-migrate_struct!(FinTsPinTan => current::FinTsPinTan {
+migrate_struct!(FinTsPinTan => next::FinTsPinTan {
     bank_code, bic, server_url, user_id, customer_id, tan_method, tan_medium,
 });
 
@@ -877,7 +868,7 @@ pub(super) struct FinTsTanMethod {
     name: Option<String>,
 }
 
-migrate_struct!(FinTsTanMethod => current::FinTsTanMethod { function, name });
+migrate_struct!(FinTsTanMethod => next::FinTsTanMethod { function, name });
 
 #[derive(Deserialize)]
 pub(super) enum PinStorage {
@@ -887,13 +878,13 @@ pub(super) enum PinStorage {
 }
 
 impl Migrate for PinStorage {
-    type Current = current::PinStorage;
-    fn migrate(self) -> Result<current::PinStorage, Invalid> {
-        Ok(match self {
-            PinStorage::Off => current::PinStorage::Off,
-            PinStorage::Pending => current::PinStorage::Pending,
-            PinStorage::Stored(pin) => current::PinStorage::Stored(pin.migrate()?),
-        })
+    type Next = next::PinStorage;
+    fn migrate(self) -> next::PinStorage {
+        match self {
+            PinStorage::Off => next::PinStorage::Off,
+            PinStorage::Pending => next::PinStorage::Pending,
+            PinStorage::Stored(pin) => next::PinStorage::Stored(pin.migrate()),
+        }
     }
 }
 
@@ -905,7 +896,7 @@ pub(super) struct TrackedOrder {
     recorded_at: Timestamp,
 }
 
-migrate_struct!(TrackedOrder => current::TrackedOrder { entry, order_ref, status, recorded_at });
+migrate_struct!(TrackedOrder => next::TrackedOrder { entry, order_ref, status, recorded_at });
 
 #[derive(Deserialize)]
 pub(super) enum TrackedStatus {
@@ -914,12 +905,12 @@ pub(super) enum TrackedStatus {
 }
 
 impl Migrate for TrackedStatus {
-    type Current = current::TrackedStatus;
-    fn migrate(self) -> Result<current::TrackedStatus, Invalid> {
-        Ok(match self {
-            TrackedStatus::Accepted => current::TrackedStatus::Accepted,
-            TrackedStatus::InDoubt(reason) => current::TrackedStatus::InDoubt(reason.migrate()?),
-        })
+    type Next = next::TrackedStatus;
+    fn migrate(self) -> next::TrackedStatus {
+        match self {
+            TrackedStatus::Accepted => next::TrackedStatus::Accepted,
+            TrackedStatus::InDoubt(reason) => next::TrackedStatus::InDoubt(reason.migrate()),
+        }
     }
 }
 
@@ -934,8 +925,8 @@ pub(super) enum DoubtReason {
     Other,
 }
 
-use current::DoubtReason as CurrentDoubtReason;
-migrate_unit_enum!(DoubtReason => CurrentDoubtReason {
+use next::DoubtReason as NextDoubtReason;
+migrate_unit_enum!(DoubtReason => NextDoubtReason {
     NoAnswer, UnreadableAnswer, AnswerOpen, StatusUnknown, ChallengeDropped, Interrupted, Other,
 });
 
@@ -953,20 +944,20 @@ pub(super) struct AccountLink {
 }
 
 impl Migrate for AccountLink {
-    type Current = current::AccountLink;
-    fn migrate(self) -> Result<current::AccountLink, Invalid> {
-        Ok(current::AccountLink {
+    type Next = next::AccountLink;
+    fn migrate(self) -> next::AccountLink {
+        next::AccountLink {
             account_id: self.account_id,
             connection_id: self.connection_id,
             backend_ref: self.backend_ref,
             iban: self.iban,
             account_number: self.account_number,
             sub_account_id: self.sub_account_id,
-            last_sync: self.last_sync.migrate()?,
-            synced_through: self.synced_through.migrate()?,
-            services: self.services.migrate()?,
+            last_sync: self.last_sync.migrate(),
+            synced_through: self.synced_through.migrate(),
+            services: self.services.migrate(),
             depot_synced_through: None,
-        })
+        }
     }
 }
 
@@ -990,30 +981,30 @@ pub(super) struct AccountServices {
 }
 
 impl Migrate for AccountServices {
-    type Current = current::AccountServices;
-    fn migrate(self) -> Result<current::AccountServices, Invalid> {
-        Ok(current::AccountServices {
-            balance: self.balance.migrate()?,
-            transactions: self.transactions.migrate()?,
-            statements: self.statements.migrate()?,
-            transfers: self.transfers.migrate()?,
-            instant_transfers: self.instant_transfers.migrate()?,
-            scheduled_transfers: self.scheduled_transfers.migrate()?,
-            standing_orders: self.standing_orders.migrate()?,
-            standing_order_changes: self.standing_order_changes.migrate()?,
-            standing_order_change_rules: self.standing_order_change_rules.migrate()?,
-            payee_verification: self.payee_verification.migrate()?,
-            scheduled_transfer_lead_days: self.scheduled_transfer_lead_days.migrate()?,
-            standing_order_lead_days: self.standing_order_lead_days.migrate()?,
-            standing_order_dated_changes: self.standing_order_dated_changes.migrate()?,
-            standing_order_dated_deletions: self.standing_order_dated_deletions.migrate()?,
+    type Next = next::AccountServices;
+    fn migrate(self) -> next::AccountServices {
+        next::AccountServices {
+            balance: self.balance.migrate(),
+            transactions: self.transactions.migrate(),
+            statements: self.statements.migrate(),
+            transfers: self.transfers.migrate(),
+            instant_transfers: self.instant_transfers.migrate(),
+            scheduled_transfers: self.scheduled_transfers.migrate(),
+            standing_orders: self.standing_orders.migrate(),
+            standing_order_changes: self.standing_order_changes.migrate(),
+            standing_order_change_rules: self.standing_order_change_rules.migrate(),
+            payee_verification: self.payee_verification.migrate(),
+            scheduled_transfer_lead_days: self.scheduled_transfer_lead_days.migrate(),
+            standing_order_lead_days: self.standing_order_lead_days.migrate(),
+            standing_order_dated_changes: self.standing_order_dated_changes.migrate(),
+            standing_order_dated_deletions: self.standing_order_dated_deletions.migrate(),
             retention_days: self.retention_days,
             // Harmless until the bank's next report says: holdings are only
             // asked for of depots, which version 1 didn't have.
-            holdings: current::Availability::BankDecides,
+            holdings: next::Availability::BankDecides,
             holdings_tan_required: false,
-            depot_movements: current::Availability::BankDecides,
-        })
+            depot_movements: next::Availability::BankDecides,
+        }
     }
 }
 
@@ -1024,8 +1015,8 @@ pub(super) enum Availability {
     BankDecides,
 }
 
-use current::Availability as CurrentAvailability;
-migrate_unit_enum!(Availability => CurrentAvailability { Offered, NotOffered, BankDecides });
+use next::Availability as NextAvailability;
+migrate_unit_enum!(Availability => NextAvailability { Offered, NotOffered, BankDecides });
 
 #[derive(Deserialize)]
 pub(super) struct StandingOrderChangeRules {
@@ -1040,7 +1031,7 @@ pub(super) struct StandingOrderChangeRules {
     last_execution: bool,
 }
 
-migrate_struct!(StandingOrderChangeRules => current::StandingOrderChangeRules {
+migrate_struct!(StandingOrderChangeRules => next::StandingOrderChangeRules {
     payee_name, payee_account, amount, purpose, first_execution, period, cycle, execution_day, last_execution,
 });
 
@@ -1050,7 +1041,7 @@ pub(super) struct LeadDays {
     max: u16,
 }
 
-migrate_struct!(LeadDays => current::LeadDays { min, max });
+migrate_struct!(LeadDays => next::LeadDays { min, max });
 
 #[derive(Deserialize)]
 pub(super) struct BackendState {
@@ -1063,15 +1054,15 @@ pub(super) struct BackendState {
 }
 
 impl Migrate for BackendState {
-    type Current = current::BackendState;
-    fn migrate(self) -> Result<current::BackendState, Invalid> {
-        Ok(current::BackendState {
-            backend: self.backend.migrate()?,
+    type Next = next::BackendState;
+    fn migrate(self) -> next::BackendState {
+        next::BackendState {
+            backend: self.backend.migrate(),
             login: self.login,
             format: self.format,
             data: self.data,
-            captured_at: self.captured_at.migrate()?,
-        })
+            captured_at: self.captured_at.migrate(),
+        }
     }
 }
 
@@ -1097,31 +1088,11 @@ pub(super) struct PaymentOrder {
     history: Vec<PaymentOrderEvent>,
 }
 
-impl Migrate for PaymentOrder {
-    type Current = current::PaymentOrder;
-    fn migrate(self) -> Result<current::PaymentOrder, Invalid> {
-        let stored = crate::payments::StoredPaymentOrder {
-            id: self.id,
-            account_id: self.account_id,
-            kind: self.kind.migrate()?,
-            payee_name: self.payee_name,
-            payee_iban: self.payee_iban,
-            payee_bic: self.payee_bic,
-            amount: self.amount.migrate()?,
-            purpose: self.purpose,
-            end_to_end_reference: self.end_to_end_reference,
-            requested_execution_date: self.requested_execution_date.migrate()?,
-            payee_verification: self.payee_verification.migrate()?,
-            payee_warning_accepted: self.payee_warning_accepted,
-            instant_status: self.instant_status.migrate()?,
-            matched_transaction_id: self.matched_transaction_id,
-            created_at: self.created_at.migrate()?,
-            history: self.history.migrate()?,
-        };
-        // The same invariants version 1 checked when decoding.
-        current::PaymentOrder::try_from(stored).map_err(|_| Invalid)
-    }
-}
+migrate_struct!(PaymentOrder => next::PaymentOrder {
+    id, account_id, kind, payee_name, payee_iban, payee_bic, amount, purpose, end_to_end_reference,
+    requested_execution_date, payee_verification, payee_warning_accepted, instant_status, matched_transaction_id,
+    created_at, history,
+});
 
 #[derive(Deserialize)]
 pub(super) enum PaymentOrderKind {
@@ -1136,31 +1107,31 @@ pub(super) enum PaymentOrderKind {
 }
 
 impl Migrate for PaymentOrderKind {
-    type Current = current::PaymentOrderKind;
-    fn migrate(self) -> Result<current::PaymentOrderKind, Invalid> {
-        use current::PaymentOrderKind as Current;
-        Ok(match self {
-            PaymentOrderKind::Transfer => Current::Transfer,
-            PaymentOrderKind::InstantTransfer => Current::InstantTransfer,
-            PaymentOrderKind::StandingOrder(schedule) => Current::StandingOrder(schedule.migrate()?),
-            PaymentOrderKind::StandingOrderChange { held, schedule, effective } => Current::StandingOrderChange {
-                held: held.migrate()?,
-                schedule: schedule.migrate()?,
-                effective: effective.migrate()?,
+    type Next = next::PaymentOrderKind;
+    fn migrate(self) -> next::PaymentOrderKind {
+        use next::PaymentOrderKind as Next;
+        match self {
+            PaymentOrderKind::Transfer => Next::Transfer,
+            PaymentOrderKind::InstantTransfer => Next::InstantTransfer,
+            PaymentOrderKind::StandingOrder(schedule) => Next::StandingOrder(schedule.migrate()),
+            PaymentOrderKind::StandingOrderChange { held, schedule, effective } => Next::StandingOrderChange {
+                held: held.migrate(),
+                schedule: schedule.migrate(),
+                effective: effective.migrate(),
             },
             PaymentOrderKind::StandingOrderSuspension { held, suspension } => {
-                Current::StandingOrderSuspension { held: held.migrate()?, suspension: suspension.migrate()? }
+                Next::StandingOrderSuspension { held: held.migrate(), suspension: suspension.migrate() }
             }
             PaymentOrderKind::StandingOrderDeletion { held, effective } => {
-                Current::StandingOrderDeletion { held: held.migrate()?, effective: effective.migrate()? }
+                Next::StandingOrderDeletion { held: held.migrate(), effective: effective.migrate() }
             }
             PaymentOrderKind::ScheduledTransferChange { held } => {
-                Current::ScheduledTransferChange { held: held.migrate()? }
+                Next::ScheduledTransferChange { held: held.migrate() }
             }
             PaymentOrderKind::ScheduledTransferDeletion { held } => {
-                Current::ScheduledTransferDeletion { held: held.migrate()? }
+                Next::ScheduledTransferDeletion { held: held.migrate() }
             }
-        })
+        }
     }
 }
 
@@ -1173,7 +1144,7 @@ pub(super) struct StandingOrderSchedule {
     last_execution: Option<Date>,
 }
 
-migrate_struct!(StandingOrderSchedule => current::StandingOrderSchedule {
+migrate_struct!(StandingOrderSchedule => next::StandingOrderSchedule {
     period, cycle, execution_day, first_execution, last_execution,
 });
 
@@ -1183,8 +1154,8 @@ pub(super) enum StandingOrderPeriod {
     Monthly,
 }
 
-use current::StandingOrderPeriod as CurrentStandingOrderPeriod;
-migrate_unit_enum!(StandingOrderPeriod => CurrentStandingOrderPeriod { Weekly, Monthly });
+use next::StandingOrderPeriod as NextStandingOrderPeriod;
+migrate_unit_enum!(StandingOrderPeriod => NextStandingOrderPeriod { Weekly, Monthly });
 
 #[derive(Deserialize)]
 pub(super) struct HeldPayment {
@@ -1196,7 +1167,7 @@ pub(super) struct HeldPayment {
     end_to_end_reference: Option<String>,
 }
 
-migrate_struct!(HeldPayment => current::HeldPayment {
+migrate_struct!(HeldPayment => next::HeldPayment {
     payee_name, payee_iban, payee_bic, amount, purpose, end_to_end_reference,
 });
 
@@ -1207,7 +1178,7 @@ pub(super) struct HeldStandingOrder {
     schedule: StandingOrderSchedule,
 }
 
-migrate_struct!(HeldStandingOrder => current::HeldStandingOrder { backend_ref, payment, schedule });
+migrate_struct!(HeldStandingOrder => next::HeldStandingOrder { backend_ref, payment, schedule });
 
 #[derive(Deserialize)]
 pub(super) struct HeldTransfer {
@@ -1216,7 +1187,7 @@ pub(super) struct HeldTransfer {
     execution_date: Date,
 }
 
-migrate_struct!(HeldTransfer => current::HeldTransfer { backend_ref, payment, execution_date });
+migrate_struct!(HeldTransfer => next::HeldTransfer { backend_ref, payment, execution_date });
 
 #[derive(Deserialize)]
 pub(super) enum StandingOrderSuspension {
@@ -1225,13 +1196,13 @@ pub(super) enum StandingOrderSuspension {
 }
 
 impl Migrate for StandingOrderSuspension {
-    type Current = current::StandingOrderSuspension;
-    fn migrate(self) -> Result<current::StandingOrderSuspension, Invalid> {
-        use current::StandingOrderSuspension as Current;
-        Ok(match self {
-            StandingOrderSuspension::Executions(count) => Current::Executions(count),
-            StandingOrderSuspension::Until(date) => Current::Until(date.migrate()?),
-        })
+    type Next = next::StandingOrderSuspension;
+    fn migrate(self) -> next::StandingOrderSuspension {
+        use next::StandingOrderSuspension as Next;
+        match self {
+            StandingOrderSuspension::Executions(count) => Next::Executions(count),
+            StandingOrderSuspension::Until(date) => Next::Until(date.migrate()),
+        }
     }
 }
 
@@ -1245,16 +1216,16 @@ pub(super) enum PayeeVerification {
 }
 
 impl Migrate for PayeeVerification {
-    type Current = current::PayeeVerification;
-    fn migrate(self) -> Result<current::PayeeVerification, Invalid> {
-        use current::PayeeVerification as Current;
-        Ok(match self {
-            PayeeVerification::Match => Current::Match,
-            PayeeVerification::CloseMatch { suggested_name } => Current::CloseMatch { suggested_name },
-            PayeeVerification::NoMatch => Current::NoMatch,
-            PayeeVerification::NotPossible => Current::NotPossible,
-            PayeeVerification::NoDeviationReported => Current::NoDeviationReported,
-        })
+    type Next = next::PayeeVerification;
+    fn migrate(self) -> next::PayeeVerification {
+        use next::PayeeVerification as Next;
+        match self {
+            PayeeVerification::Match => Next::Match,
+            PayeeVerification::CloseMatch { suggested_name } => Next::CloseMatch { suggested_name },
+            PayeeVerification::NoMatch => Next::NoMatch,
+            PayeeVerification::NotPossible => Next::NotPossible,
+            PayeeVerification::NoDeviationReported => Next::NoDeviationReported,
+        }
     }
 }
 
@@ -1265,8 +1236,8 @@ pub(super) enum InstantStatus {
     Failed,
 }
 
-use current::InstantStatus as CurrentInstantStatus;
-migrate_unit_enum!(InstantStatus => CurrentInstantStatus { Executed, InProcess, Failed });
+use next::InstantStatus as NextInstantStatus;
+migrate_unit_enum!(InstantStatus => NextInstantStatus { Executed, InProcess, Failed });
 
 #[derive(Deserialize)]
 pub(super) struct PaymentOrderEvent {
@@ -1274,7 +1245,7 @@ pub(super) struct PaymentOrderEvent {
     state: PaymentOrderState,
 }
 
-migrate_struct!(PaymentOrderEvent => current::PaymentOrderEvent { at, state });
+migrate_struct!(PaymentOrderEvent => next::PaymentOrderEvent { at, state });
 
 #[derive(Deserialize)]
 pub(super) enum PaymentOrderState {
@@ -1289,21 +1260,21 @@ pub(super) enum PaymentOrderState {
 }
 
 impl Migrate for PaymentOrderState {
-    type Current = current::PaymentOrderState;
-    fn migrate(self) -> Result<current::PaymentOrderState, Invalid> {
-        use current::PaymentOrderState as Current;
-        Ok(match self {
-            PaymentOrderState::Draft => Current::Draft,
-            PaymentOrderState::Validated => Current::Validated,
-            PaymentOrderState::Sending => Current::Sending,
-            PaymentOrderState::Accepted => Current::Accepted,
-            PaymentOrderState::Rejected { reason } => Current::Rejected { reason },
+    type Next = next::PaymentOrderState;
+    fn migrate(self) -> next::PaymentOrderState {
+        use next::PaymentOrderState as Next;
+        match self {
+            PaymentOrderState::Draft => Next::Draft,
+            PaymentOrderState::Validated => Next::Validated,
+            PaymentOrderState::Sending => Next::Sending,
+            PaymentOrderState::Accepted => Next::Accepted,
+            PaymentOrderState::Rejected { reason } => Next::Rejected { reason },
             PaymentOrderState::NotSent { reason, bank_message } => {
-                Current::NotSent { reason: reason.migrate()?, bank_message }
+                Next::NotSent { reason: reason.migrate(), bank_message }
             }
-            PaymentOrderState::Unknown => Current::Unknown,
-            PaymentOrderState::Cancelled => Current::Cancelled,
-        })
+            PaymentOrderState::Unknown => Next::Unknown,
+            PaymentOrderState::Cancelled => Next::Cancelled,
+        }
     }
 }
 
@@ -1321,8 +1292,8 @@ pub(super) enum NotSentReason {
     Other,
 }
 
-use current::NotSentReason as CurrentNotSentReason;
-migrate_unit_enum!(NotSentReason => CurrentNotSentReason {
+use next::NotSentReason as NextNotSentReason;
+migrate_unit_enum!(NotSentReason => NextNotSentReason {
     NotStarted, Network, Security, BadCredentials, AccessBlocked, Refused, Cancelled, Stale, OrdersUnsettled, Other,
 });
 
@@ -1344,7 +1315,7 @@ pub(super) struct Attachment {
     created_at: Timestamp,
 }
 
-migrate_struct!(Attachment => current::Attachment {
+migrate_struct!(Attachment => next::Attachment {
     id, kind, account_id, transaction_id, file_name, media_type, size, content_hash, blob_id, blob_key, statement,
     created_at,
 });
@@ -1356,16 +1327,16 @@ pub(super) enum AttachmentKind {
     Other,
 }
 
-use current::AttachmentKind as CurrentAttachmentKind;
-migrate_unit_enum!(AttachmentKind => CurrentAttachmentKind { BankStatement, Receipt, Other });
+use next::AttachmentKind as NextAttachmentKind;
+migrate_unit_enum!(AttachmentKind => NextAttachmentKind { BankStatement, Receipt, Other });
 
 #[derive(Deserialize)]
 pub(super) struct BlobId([u8; 16]);
 
 impl Migrate for BlobId {
-    type Current = current::BlobId;
-    fn migrate(self) -> Result<current::BlobId, Invalid> {
-        Ok(current::BlobId(self.0))
+    type Next = next::BlobId;
+    fn migrate(self) -> next::BlobId {
+        next::BlobId(self.0)
     }
 }
 
@@ -1378,4 +1349,4 @@ pub(super) struct StatementInfo {
     viewed: bool,
 }
 
-migrate_struct!(StatementInfo => current::StatementInfo { year, number, period_start, period_end, viewed });
+migrate_struct!(StatementInfo => next::StatementInfo { year, number, period_start, period_end, viewed });

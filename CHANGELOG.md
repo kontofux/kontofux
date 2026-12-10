@@ -111,6 +111,12 @@ A release's section is also its release notes on GitHub.
   opening a database whose settings are weaker than today's: the copy
   would keep the old secrets. Kontofux 0.0.1 can't open a database once a
   newer version has saved it.
+- The database format is now version 3, which adds an address book (not
+  yet shown). A database of Kontofux 0.0.1 or 0.0.2 is converted when it is
+  opened, without losing anything; the original file is kept as for the
+  conversion to version 2, as `database.kfxdb.v2.bak` for a database of
+  0.0.2. Kontofux 0.0.2 can't open a database once a newer version has
+  saved it.
 
 ### Fixed
 

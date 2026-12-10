@@ -25,13 +25,16 @@
 // is recorded in the authenticated envelope header, outside the encoding,
 // so a reader knows what it is about to decode.
 //
-// Kontofux 0.0.1, the first release, wrote schema version 1: users have
-// such databases. It is frozen in `v1`, which migrates it to the current
-// version when it is opened. Every change of the encoding needs a version
-// bump and a tested migration — see docs/architecture.md, "Schema
-// versioning and migration policy", and `tests/fixtures/README.md`.
+// Kontofux 0.0.1, the first release, wrote schema version 1, and 0.0.2
+// version 2: users have such databases. Each older version is frozen in its
+// own module (`v1`, `v2`) and migrated step by step to the current version
+// when it is opened: version 1 to version 2, version 2 to the current one.
+// Every change of the encoding needs a version bump and a tested migration
+// — see docs/architecture.md, "Schema versioning and migration policy", and
+// `tests/fixtures/README.md`.
 
 mod v1;
+mod v2;
 
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
@@ -41,7 +44,7 @@ use crate::Database;
 
 /// The schema version this build writes. It reads this one and every
 /// older one, migrating them.
-pub(crate) const CURRENT_VERSION: u32 = 2;
+pub(crate) const CURRENT_VERSION: u32 = 3;
 
 /// Decodes a payload of `schema_version`, migrating an older version to the
 /// current one. Newer versions were already refused by the envelope;
@@ -49,6 +52,7 @@ pub(crate) const CURRENT_VERSION: u32 = 2;
 pub(crate) fn decode(schema_version: u32, plaintext: &[u8]) -> Result<Database, DatabaseError> {
     match schema_version {
         CURRENT_VERSION => decode_exact(plaintext),
+        2 => v2::decode(plaintext),
         1 => v1::decode(plaintext),
         other => Err(DatabaseError::Corrupted(Corruption::UnknownSchema(other))),
     }
@@ -83,6 +87,7 @@ fn decode_exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DatabaseError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::contacts::Contact;
     use crate::depot::{
         DepotSettings, DepotSnapshot, DividendLink, EntryKind, EntrySource, EntryState, KindSource, PaymentLink,
         Security, SecurityEntry, SecurityKind, SnapshotPosition, SnapshotSource, Trade,
@@ -98,7 +103,7 @@ pub(crate) mod tests {
     use crate::*;
 
     /// A database exercising every persisted type and enum variant, with
-    /// deterministic content. `tests/fixtures/db-v2-sample.kfxdb` holds
+    /// deterministic content. `tests/fixtures/db-v3-sample.kfxdb` holds
     /// exactly this, so any change to the encoding of `crate::model` makes
     /// the format guard (`current_format_fixture_decodes_to_the_sample`)
     /// fail. Extend it whenever a persisted type or variant is added.
@@ -665,6 +670,7 @@ pub(crate) mod tests {
                 other_account: 3,
                 security: 4,
                 security_entry: 6,
+                contact: 4,
             },
             securities: vec![
                 Security {
@@ -787,14 +793,43 @@ pub(crate) mod tests {
                 entry(4, EntryKind::TransferOut { quantity: face("1000") }, EntrySource::Manual, EntryState::Counted),
                 entry(5, EntryKind::Split { new: 4, old: 1 }, EntrySource::Manual, EntryState::Counted),
             ],
+            contacts: vec![
+                Contact {
+                    id: 1,
+                    name: "Erika Mustermann".to_string(),
+                    iban: "DE89370400440532013000".to_string(),
+                    bic: some("COBADEFFXXX"),
+                    purpose: some("Miete"),
+                    note: some("Landlady"),
+                },
+                // Ids may have gaps: contact 2 was removed.
+                Contact {
+                    id: 3,
+                    name: "Max Mustermann".to_string(),
+                    iban: "AT611904300234573201".to_string(),
+                    bic: None,
+                    purpose: None,
+                    note: None,
+                },
+            ],
         }
     }
 
-    /// What the version 1 fixture (`tests/fixtures/db-v1-sample.kfxdb`,
-    /// the 0.0.1 `sample_database()`) migrates to: [`sample_database`]
-    /// without what version 2 added.
-    pub(crate) fn sample_database_v1_migrated() -> Database {
+    /// What the version 2 fixture (`tests/fixtures/db-v2-sample.kfxdb`,
+    /// the `sample_database()` of version 2) migrates to: [`sample_database`]
+    /// without what version 3 added.
+    pub(crate) fn sample_database_v2_migrated() -> Database {
         let mut database = sample_database();
+        database.contacts.clear();
+        database.next_ids.contact = 0;
+        database
+    }
+
+    /// What the version 1 fixture (`tests/fixtures/db-v1-sample.kfxdb`,
+    /// the 0.0.1 `sample_database()`) migrates to:
+    /// [`sample_database_v2_migrated`] without what version 2 added.
+    pub(crate) fn sample_database_v1_migrated() -> Database {
+        let mut database = sample_database_v2_migrated();
         for group in &mut database.account_groups {
             group.accounts.retain(|account| account.account_type != AccountType::Depot);
             for account in &mut group.accounts {
@@ -834,14 +869,23 @@ pub(crate) mod tests {
     /// Kontofux 0.0.1 (one key derivation per test run).
     pub(crate) fn v1_fixture_plaintext() -> &'static [u8] {
         static PLAINTEXT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        PLAINTEXT.get_or_init(|| {
-            let sealed = std::fs::read(fixture_path(1)).unwrap();
-            let opened =
-                crate::crypto::open(FIXTURE_PASSWORD, &sealed, CURRENT_VERSION, crate::crypto::KdfParams::RECOMMENDED)
-                    .unwrap();
-            assert_eq!(opened.schema_version, 1);
-            opened.plaintext.to_vec()
-        })
+        PLAINTEXT.get_or_init(|| fixture_plaintext(1))
+    }
+
+    /// The decrypted payload of the version 2 fixture, the format of
+    /// Kontofux 0.0.2 (one key derivation per test run).
+    pub(crate) fn v2_fixture_plaintext() -> &'static [u8] {
+        static PLAINTEXT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        PLAINTEXT.get_or_init(|| fixture_plaintext(2))
+    }
+
+    fn fixture_plaintext(version: u32) -> Vec<u8> {
+        let sealed = std::fs::read(fixture_path(version)).unwrap();
+        let opened =
+            crate::crypto::open(FIXTURE_PASSWORD, &sealed, CURRENT_VERSION, crate::crypto::KdfParams::RECOMMENDED)
+                .unwrap();
+        assert_eq!(opened.schema_version, version);
+        opened.plaintext.to_vec()
     }
 
     /// One category per built-in key (every key, role and colour), and one
@@ -932,10 +976,32 @@ pub(crate) mod tests {
     }
 
     /// Every 0.0.1 database opens and loses nothing: the 0.0.1 sample
+    /// migrates (through version 2) to the same content in the current
+    /// schema.
+    #[test]
+    fn the_version_1_fixture_migrates_to_the_sample_without_what_versions_2_and_3_added() {
+        assert_eq!(decode(1, v1_fixture_plaintext()).unwrap(), sample_database_v1_migrated());
+    }
+
+    /// Every 0.0.2 database opens and loses nothing: the version 2 sample
     /// migrates to the same content in the current schema.
     #[test]
-    fn the_version_1_fixture_migrates_to_the_sample_without_what_version_2_added() {
-        assert_eq!(decode(1, v1_fixture_plaintext()).unwrap(), sample_database_v1_migrated());
+    fn the_version_2_fixture_migrates_to_the_sample_without_what_version_3_added() {
+        assert_eq!(decode(2, v2_fixture_plaintext()).unwrap(), sample_database_v2_migrated());
+    }
+
+    #[test]
+    fn migrating_version_2_keeps_the_depot_data_and_starts_the_address_book_empty() {
+        let migrated = decode(2, v2_fixture_plaintext()).unwrap();
+        assert!(migrated.contacts().is_empty());
+        assert_eq!(migrated.next_ids.contact, 0);
+        assert_eq!(migrated.securities.len(), 3);
+        assert_eq!(migrated.security_entries.len(), 5);
+        assert_eq!(migrated.depot_snapshots.len(), 2);
+        assert_eq!(migrated.depot_settings.len(), 1);
+        assert_eq!((migrated.next_ids.security, migrated.next_ids.security_entry), (4, 6));
+        assert!(migrated.accounts().any(|account| account.account_type == AccountType::Depot));
+        assert_eq!(migrated.account(7).unwrap().reference, ReferenceChoice::Account(1));
     }
 
     #[test]
@@ -965,29 +1031,71 @@ pub(crate) mod tests {
         assert_eq!(migrated.next_ids.account, 7);
     }
 
-    /// Version 2 appended fields to `IdCounters` and four lists to
-    /// `Database`, so an empty version 1 database is an empty version 2
-    /// one without its last six bytes (two zero counters, four empty
-    /// lists).
+    /// Version 3 appended a counter to `IdCounters` and a list to
+    /// `Database`, version 2 two counters and four lists: in an empty
+    /// database each is a single zero byte, so an empty version 2 database
+    /// is an empty version 3 one without its last two bytes, and an empty
+    /// version 1 database without its last eight.
     #[test]
-    fn an_empty_version_1_database_migrates_to_an_empty_one() {
-        let v2 = encode(&Database::default()).unwrap();
-        assert_eq!(&v2[v2.len() - 6..], &[0; 6]);
-        let v1 = &v2[..v2.len() - 6];
-        assert_eq!(decode(1, v1).unwrap(), Database::default());
-        assert!(matches!(decode(1, &v2), Err(DatabaseError::Corrupted(Corruption::Encoding))), "trailing bytes");
+    fn empty_older_databases_migrate_to_an_empty_one() {
+        let v3 = encode(&Database::default()).unwrap();
+        assert_eq!(&v3[v3.len() - 8..], &[0; 8]);
+        for (version, appended) in [(2, 2), (1, 8)] {
+            let older = &v3[..v3.len() - appended];
+            assert_eq!(decode(version, older).unwrap(), Database::default(), "version {version}");
+            assert!(
+                matches!(decode(version, &v3), Err(DatabaseError::Corrupted(Corruption::Encoding))),
+                "version {version}: trailing bytes"
+            );
+        }
     }
 
     #[test]
-    fn a_damaged_version_1_payload_is_refused() {
-        let plaintext = v1_fixture_plaintext();
-        assert!(matches!(
-            decode(1, &plaintext[..plaintext.len() - 1]),
-            Err(DatabaseError::Corrupted(Corruption::Encoding))
-        ));
-        let mut extended = plaintext.to_vec();
-        extended.push(0);
-        assert!(matches!(decode(1, &extended), Err(DatabaseError::Corrupted(Corruption::Encoding))));
+    fn damaged_older_payloads_are_refused() {
+        for (version, plaintext) in [(1, v1_fixture_plaintext()), (2, v2_fixture_plaintext())] {
+            assert!(
+                matches!(
+                    decode(version, &plaintext[..plaintext.len() - 1]),
+                    Err(DatabaseError::Corrupted(Corruption::Encoding))
+                ),
+                "version {version}: truncated"
+            );
+            let mut extended = plaintext.to_vec();
+            extended.push(0);
+            assert!(
+                matches!(decode(version, &extended), Err(DatabaseError::Corrupted(Corruption::Encoding))),
+                "version {version}: extended"
+            );
+        }
+    }
+
+    /// Values no build ever wrote fail the migration, not just the
+    /// decoding: here an invalid date, which versions 1 and 2 hold as its
+    /// parts and only version 2's migration checks (version 1's on the
+    /// way through it).
+    #[test]
+    fn invalid_values_in_older_versions_are_refused() {
+        let mut database = Database::default();
+        let id = database.add_account("Group", "Cash".to_string(), AccountType::Cash, Money::zero(Currency::EUR));
+        database.account_mut(id).unwrap().balance_date = Some(Date::new(2026, 2, 28).unwrap());
+        let mut v3 = encode(&database).unwrap().to_vec();
+        assert_eq!(decode(CURRENT_VERSION, &v3).unwrap(), database);
+        // The day is the only byte 28 (the year is two bytes, 212 and 31),
+        // and the account's `reference` (`Unset`, version 2) follows it.
+        let day = v3.iter().position(|&byte| byte == 28).unwrap();
+        assert_eq!(v3[day + 1], 0);
+        v3[day] = 30;
+        let v2 = &v3[..v3.len() - 2];
+        let v1 = [&v3[..=day], &v3[day + 2..v3.len() - 8]].concat();
+        for (version, older) in [(2, v2), (1, v1.as_slice())] {
+            assert!(
+                matches!(decode(version, older), Err(DatabaseError::Corrupted(Corruption::Encoding))),
+                "version {version}"
+            );
+            let mut valid = older.to_vec();
+            valid[day] = 28;
+            assert_eq!(decode(version, &valid).unwrap(), database, "version {version}: the valid date");
+        }
     }
 
     #[test]

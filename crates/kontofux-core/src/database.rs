@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::contacts::Contact;
 use crate::demo_data;
 use crate::depot::{DepotSettings, DepotSnapshot, Security, SecurityEntry};
 use crate::model::ReferenceChoice;
@@ -87,6 +88,9 @@ pub struct Database {
     /// Sorted by account and day, one per day and account.
     pub(crate) depot_snapshots: Vec<DepotSnapshot>,
     pub(crate) security_entries: Vec<SecurityEntry>,
+    /// The address book. Changed only through the methods of
+    /// `crate::contacts`.
+    pub(crate) contacts: Vec<Contact>,
 }
 
 /// For each kind of entity, one above the highest id ever handed out.
@@ -107,6 +111,7 @@ pub struct IdCounters {
     pub(crate) other_account: u64,
     pub(crate) security: u64,
     pub(crate) security_entry: u64,
+    pub(crate) contact: u64,
 }
 
 /// The id to hand out next: above every id in `in_use` (also covers
