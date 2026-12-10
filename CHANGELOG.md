@@ -85,6 +85,12 @@ A release's section is also its release notes on GitHub.
   "Investments"; a valued securities account's balance can't be typed; a
   reference account can be chosen for securities and savings accounts;
   deleting a securities account names its entries and recorded holdings.
+- Choosing the recipient of a transfer, standing order or scheduled
+  transfer from your own accounts: **Choose…** next to "Recipient" lists
+  your accounts in Kontofux and your accounts outside it, searchable by
+  name or IBAN, and fills in holder, IBAN and BIC. A typed IBAN of one of
+  your accounts is named below "Recipient" and fills in an empty name; a
+  transfer to the account it is sent from is refused.
 
 ### Changed
 

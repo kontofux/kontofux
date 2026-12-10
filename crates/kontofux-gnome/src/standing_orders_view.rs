@@ -196,7 +196,7 @@ impl View {
                 reference: order.payment.end_to_end_reference.clone(),
             })
             .unwrap_or_default();
-        let fields = PayeeFields::new(&app, values);
+        let fields = PayeeFields::new(&app, values, Some(self.base.account_id));
         let schedule = ScheduleFields::new(existing.as_ref().map(|order| &order.schedule));
         if existing.is_some() {
             if let Some(rules) = self.base.services.as_ref().and_then(|services| services.standing_order_change_rules) {

@@ -1732,6 +1732,18 @@ execution date and instant transfers where offered; "Standing Orders"
 date, delete from a date) and "Scheduled Transfers" (change, delete) per
 account (`held_orders.rs`, `standing_orders_view.rs`,
 `scheduled_transfers_view.rs`); parts the bank won't change are greyed out.
+The three forms share their payee rows (`payment_form.rs::PayeeFields`). Its
+"Choose…" picker (`recipient_picker.rs`, a sectioned, filtered `GtkListView`
+built when it opens and dropped when it closes) offers the user's own
+accounts (`kontofux-core/src/recipients.rs`: accounts in Kontofux in euro
+with a SEPA IBAN, not depots, then the accounts outside Kontofux; never the
+sending account, by id or IBAN; each IBAN once). A choice only fills the
+rows (`fill_plan`: name, IBAN and BIC replaced, focus on the amount); a
+typed IBAN of one of them is named below the heading and fills an empty
+name (removed again if the IBAN changes, like a BIC filled in from the bank
+directory). A payee IBAN of the sending account is refused
+(`validate_input`). Names and IBANs are never logged; `RecipientChoice`'s
+`Debug` leaves them out.
 
 **Lifecycle (`kontofux-core/src/payments.rs`).**
 `Draft ⇄ Validated → Sending → Accepted | Rejected | NotSent | Unknown | Cancelled`,

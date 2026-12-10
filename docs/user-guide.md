@@ -509,6 +509,18 @@ offers them, a transfer can be an instant transfer or be executed on a
 chosen date; standing orders can be created, changed (also from a later
 execution on), suspended for a number of executions or until a date, and
 deleted; transfers scheduled for a later date can be changed or deleted.
+
+To send money to one of your own accounts, press **Choose…** next to
+**Recipient** and pick it: the list holds your accounts in Kontofux (in
+euro, with an IBAN; not securities accounts) and your accounts outside
+Kontofux (**Your Other Accounts** under **Transfers Between Your
+Accounts…**), and you can search it by name or IBAN. Choosing one fills in
+the account holder's name, the IBAN and the BIC; you can still change
+everything before the review. If you type the IBAN of one of your accounts,
+Kontofux names the account below **Recipient** and fills in the holder's
+name if that row is empty. The account the money leaves from is never
+offered, and a transfer to it is refused.
+
 Kontofux checks the details (IBAN, characters SEPA allows, your bank's
 limits and lead times) and has the order written exactly as your bank will
 get it before showing everything for review: if a character had to be

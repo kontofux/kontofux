@@ -42,6 +42,7 @@ crates/kontofux-gnome/src/password_dialog.rs
 crates/kontofux-gnome/src/payment_dialog.rs
 crates/kontofux-gnome/src/payment_form.rs
 crates/kontofux-gnome/src/payment_orders_view.rs
+crates/kontofux-gnome/src/recipient_picker.rs
 crates/kontofux-gnome/src/recurring_dialog.rs
 crates/kontofux-gnome/src/report_text.rs
 crates/kontofux-gnome/src/reports.rs

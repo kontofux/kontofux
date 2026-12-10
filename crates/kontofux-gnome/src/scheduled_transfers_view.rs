@@ -145,6 +145,7 @@ impl View {
                 purpose: payment.purpose.clone(),
                 reference: payment.end_to_end_reference.clone(),
             },
+            Some(self.base.account_id),
         );
         let date =
             DateRow::new(&gettext("Execute On"), Some(transfer.execution_date), &gettext("Choose a Date"), false);

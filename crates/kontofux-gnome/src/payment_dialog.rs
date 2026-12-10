@@ -237,20 +237,21 @@ impl TransferDialog {
             dialog,
             navigation,
             capabilities,
-            accounts,
             account,
             instant,
             execute_on,
-            fields: PayeeFields::new(app, PayeeValues::default()),
+            fields: PayeeFields::new(app, PayeeValues::default(), accounts.get(index).map(|(id, _, _)| *id)),
             problems: problems_label(),
             continue_button: action_button(&gettext("_Continue")),
             busy: Cell::new(false),
+            accounts,
         });
         this.update_services();
         let weak = Rc::downgrade(&this);
         this.account.connect_selected_notify(move |_| {
             if let Some(this) = weak.upgrade() {
                 this.update_services();
+                this.fields.set_sender(this.selected_account());
             }
         });
         let weak = Rc::downgrade(&this);

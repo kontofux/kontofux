@@ -38,6 +38,7 @@ mod login_pin;
 mod model;
 mod number_format;
 mod payments;
+pub mod recipients;
 pub mod reports;
 #[cfg(test)]
 mod robustness;
