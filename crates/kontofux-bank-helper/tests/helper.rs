@@ -21,10 +21,11 @@ use kontofux_banking::protocol::{
 };
 use kontofux_banking::sandbox::{Protection, SandboxReport};
 use kontofux_banking::{
-    AccountFetch, AccountRef, BankErrorKind, ClientInfo, ConnectionRef, DateRange, FetchRequest, FileFormat,
-    ImportFileRequest, Request, RequestProblem, Response, SetupRequest, SetupResponse,
+    AccountFetch, AccountRef, Answer, BankErrorKind, ClientInfo, ConnectionRef, DateRange, FetchRequest, FileFormat,
+    ImportFileRequest, OrderRequest, PaymentKind, PaymentOutcome, PaymentRequest, Prompt, Request, RequestProblem,
+    Response, Secret, SetupRequest, SetupResponse,
 };
-use kontofux_model::{BackendId, ConnectionKind, Date, FinTsPinTan};
+use kontofux_model::{offline_demo, BackendId, ConnectionKind, Currency, Date, FinTsPinTan, Money};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_kontofux-bank-helper");
 
@@ -349,6 +350,10 @@ fn strict_arguments() {
         &["--protocol", &version, "--runtime-dir", "/run/user/1000/kontofux"][..],
         &["--protocol", &version, "--demo-bank", "relative/ca.der"][..],
         &["--protocol", &version, "--offline", "--connect-port", "443"][..],
+        &["--protocol", &version, "--demo-offline", "--offline"][..],
+        &["--protocol", &version, "--demo-offline", "--connect-port", "443"][..],
+        &["--protocol", &version, "--demo-bank", "/ca.der", "--demo-offline"][..],
+        &["--demo-offline"][..],
         &["--protocol", &version, "--hide", "/data/kontofux"][..],
         &["--protocol", &version, "--extra"][..],
     ] {
@@ -483,4 +488,92 @@ fn a_trust_store_override_is_refused() {
         assert_eq!(code, 3, "{name}: {log:#?}");
         assert!(log.iter().any(|line| line.contains(name)), "{log:#?}");
     }
+}
+
+/// The helper as the app starts it in dev mode for the demo connection.
+fn spawn_offline_demo() -> Child {
+    let version = PROTOCOL_VERSION.to_string();
+    spawn(&["--protocol", &version, "--demo-offline"])
+}
+
+fn demo_connection() -> ConnectionRef {
+    ConnectionRef { kind: offline_demo::connection_kind(), backend_ref: Some(offline_demo::LOGIN.into()) }
+}
+
+/// Sends `request` as request `id` and answers its prompts (any PIN, a
+/// TAN) until its response.
+fn request_answering(stdin: &mut ChildStdin, stdout: &mut ChildStdout, id: u64, request: Request) -> Response {
+    let message = ClientMessage::Request {
+        id: RequestId(id),
+        state: None,
+        settled: vec![],
+        client: ClientInfo::default(),
+        request,
+    };
+    write_message(stdin, &message).unwrap();
+    loop {
+        match read_message(stdout).unwrap() {
+            ServiceMessage::Prompt { prompt, body, .. } => {
+                let answer = match body {
+                    Prompt::Secret(_) => "1234",
+                    Prompt::Tan(_) => "123456",
+                    other => panic!("unexpected {other:?}"),
+                };
+                let answer = Answer::Secret(Secret::new(answer.into()));
+                write_message(stdin, &ClientMessage::Answer { prompt, answer }).unwrap();
+            }
+            ServiceMessage::Event { .. } => {}
+            ServiceMessage::Response { outcome, .. } => return outcome.expect("a response"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+/// Dev mode's offline demo backend runs in the sandbox without any
+/// network, prepares and "sends" a transfer through the real prompts, and
+/// serves no other connection.
+#[test]
+fn the_offline_demo_answers_like_a_bank_without_network() {
+    let mut child = spawn_offline_demo();
+    let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    handshake(&mut stdin, &mut stdout, PROTOCOL_VERSION);
+    let ServiceMessage::Ready { backend, sandbox } = read_message(&mut stdout).unwrap() else { panic!("not ready") };
+    assert_eq!(backend.as_str(), offline_demo::BACKEND_ID);
+    if let SandboxReport::Applied { seccomp: Some(seccomp), .. } = &sandbox {
+        assert!(seccomp.unix_sockets_for.is_empty(), "offline: no sockets at all");
+    }
+    if kontofux_sandbox::tests_require_sandbox() {
+        assert_eq!(sandbox.protection(), Protection::Full, "{sandbox}");
+    }
+
+    let order = OrderRequest::Transfer(PaymentRequest {
+        order_ref: 1,
+        account: AccountRef { iban: Some(offline_demo::ACCOUNTS[0].iban.into()), ..AccountRef::default() },
+        kind: PaymentKind::Standard,
+        payee_name: "Erika Mustermann".into(),
+        payee_iban: "DE53123456780000004300".into(),
+        payee_bic: None,
+        amount: Money::from_minor(2_000, Currency::EUR),
+        purpose: "Demo".into(),
+        end_to_end_reference: "KFX-1".into(),
+    });
+    let prepare = Request::PrepareOrder { connection: demo_connection(), order: order.clone() };
+    let Response::Prepared(prepared) = request_answering(&mut stdin, &mut stdout, 1, prepare) else {
+        panic!("not prepared")
+    };
+    let submit = Request::SubmitOrder { connection: demo_connection(), order, prepared };
+    let Response::Order(result) = request_answering(&mut stdin, &mut stdout, 2, submit) else { panic!("no result") };
+    assert_eq!(result.outcome, PaymentOutcome::Accepted);
+
+    let account = AccountRef { iban: Some(offline_demo::ACCOUNTS[0].iban.into()), ..AccountRef::default() };
+    let list = Request::ListStandingOrders { connection: connection(), account };
+    let response = request(&mut stdin, &mut stdout, 3, list);
+    let ServiceMessage::Response { outcome: Err(error), .. } = response else { panic!("{response:?}") };
+    assert_eq!(error.kind, BankErrorKind::NotFound, "a real connection is never served");
+
+    write_message(&mut stdin, &ClientMessage::Shutdown).unwrap();
+    child.stdin = Some(stdin);
+    let (code, log) = finish(child);
+    assert_eq!(code, 0, "{log:#?}");
+    assert_all_lines_are_records(&log);
 }

@@ -11,7 +11,9 @@
 //! it over its standard input and output with the protocol of
 //! `kontofux-banking`. It is the composition root of online banking: the
 //! only place that picks the concrete banking backend. Replacing the
-//! backend means replacing the adapter constructed in [`main`].
+//! backend means replacing the adapter constructed in [`main`]. Dev mode's
+//! offline demo backend (`--demo-offline`) runs instead of it only with no
+//! network at all.
 //!
 //! Running the banking library in its own process keeps a crash, a hang or
 //! a memory blow-up inside it, a blocking network call (stopped by killing
@@ -32,10 +34,12 @@ use std::process::ExitCode;
 
 use kontofux_banking::sandbox::SandboxReport;
 use kontofux_banking::service::{serve, ServiceConfig};
+use kontofux_banking::BankBackend;
+use kontofux_banking_demo::DemoBackend;
 use kontofux_banking_fints::demo::MAX_CA_LEN;
 use kontofux_banking_fints::{DemoBank, FintsBackend, HttpsConnector};
 
-use crate::args::{Args, USAGE};
+use crate::args::{Args, Backend, USAGE};
 
 /// Exit codes (besides success).
 const EXIT_USAGE: u8 = 2;
@@ -80,19 +84,28 @@ fn main() -> ExitCode {
         return ExitCode::from(EXIT_SETUP);
     }
 
-    // Before the sandbox, which hides where the certificate may be.
-    let connector = match &args.demo_bank {
-        None => HttpsConnector::Banks,
-        Some(path) => match demo_bank(path) {
-            Ok(demo_bank) => HttpsConnector::Demo(demo_bank),
+    match &args.backend {
+        Backend::Banks => run(FintsBackend::new(HttpsConnector::Banks), &args, channels.input, channels.output),
+        // Before the sandbox, which hides where the certificate may be.
+        Backend::DemoBank(path) => match demo_bank(path) {
+            Ok(demo_bank) => {
+                run(FintsBackend::new(HttpsConnector::Demo(demo_bank)), &args, channels.input, channels.output)
+            }
             Err(e) => {
                 log::error!("can't use the demo bank's certificate: {e}");
-                return ExitCode::from(EXIT_SETUP);
+                ExitCode::from(EXIT_SETUP)
             }
         },
-    };
-    let backend = FintsBackend::new(connector);
+        Backend::OfflineDemo => {
+            log::info!("running the offline demo backend: nothing is sent to any bank");
+            run(DemoBackend::new(), &args, channels.input, channels.output)
+        }
+    }
+}
 
+/// Sandboxes the helper as `args` allow and serves `backend` on the
+/// protocol channels until the app ends the session.
+fn run<B: BankBackend>(backend: B, args: &Args, input: File, output: File) -> ExitCode {
     let sandbox = if sandbox::disabled_by(std::env::var(sandbox::SANDBOX_ENV_VAR).ok().as_deref()) {
         log::warn!("sandbox: Landlock and seccomp turned off by {}", sandbox::SANDBOX_ENV_VAR);
         SandboxReport::TurnedOff
@@ -109,7 +122,7 @@ fn main() -> ExitCode {
     };
 
     let config = ServiceConfig { sandbox, ..ServiceConfig::default() };
-    match serve(backend, channels.input, channels.output, config) {
+    match serve(backend, input, output, config) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             log::error!("bank service stopped: {e}");

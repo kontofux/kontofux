@@ -14,6 +14,7 @@ contribution rules in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | `crates/kontofux-banking` | backend-neutral online banking: backend trait, protocol, helper service loop, app-side client session, payment-outcome rules (no database: the helper links it) |
 | `crates/kontofux-banking-app` | the app's online banking on the database: sync, payments, statements, file import, remembered PINs |
 | `crates/kontofux-banking-fints` | the kontofux-fints backend (the only crate that knows the library) |
+| `crates/kontofux-banking-demo` | dev mode's offline demo backend: answers like a bank, sends nothing (see [Dev mode](#dev-mode)) |
 | `crates/kontofux-bank-helper` | the bank helper executable (runs the backend in its own sandboxed process) |
 | `crates/kontofux-sandbox` | Linux process hardening (Landlock, seccomp) |
 | `crates/kontofux-fuzz` | mutation-test harness for the parsers (tests only) |

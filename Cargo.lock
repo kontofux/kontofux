@@ -860,6 +860,7 @@ version = "0.0.2"
 dependencies = [
  "getrandom 0.4.3",
  "kontofux-banking",
+ "kontofux-banking-demo",
  "kontofux-banking-fints",
  "kontofux-model",
  "kontofux-sandbox",
@@ -889,6 +890,16 @@ dependencies = [
  "kontofux-banking",
  "kontofux-core",
  "kontofux-fuzz",
+]
+
+[[package]]
+name = "kontofux-banking-demo"
+version = "0.0.2"
+dependencies = [
+ "kontofux-banking",
+ "kontofux-model",
+ "log",
+ "postcard",
 ]
 
 [[package]]

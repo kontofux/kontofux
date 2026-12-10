@@ -139,8 +139,8 @@ pub fn trust_store_override(lookup: impl Fn(&str) -> bool) -> Option<&'static st
 /// Where the helper may connect to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reach {
-    /// Nowhere: the request never talks to the bank. No TCP port, no
-    /// socket.
+    /// Nowhere: the request never talks to the bank, or dev mode's offline
+    /// demo backend runs. No TCP port, no socket.
     Offline,
     /// Banks: [`DEFAULT_CONNECT_PORTS`] and the ports the app names.
     Banks(Vec<u16>),

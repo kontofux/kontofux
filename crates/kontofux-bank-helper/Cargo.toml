@@ -18,6 +18,8 @@ path = "src/main.rs"
 [dependencies]
 kontofux-banking = { path = "../kontofux-banking" }
 kontofux-banking-fints = { path = "../kontofux-banking-fints" }
+# Dev mode's offline demo backend (`--demo-offline`).
+kontofux-banking-demo = { path = "../kontofux-banking-demo" }
 # Redirecting the standard file descriptors before the backend starts.
 libc.workspace = true
 log.workspace = true

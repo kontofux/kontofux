@@ -6,6 +6,7 @@ members = [
     "crates/kontofux-banking",
     "crates/kontofux-banking-app",
     "crates/kontofux-banking-fints",
+    "crates/kontofux-banking-demo",
     "crates/kontofux-bank-helper",
     "crates/kontofux-fuzz",
     "crates/kontofux-sandbox",

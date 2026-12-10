@@ -157,7 +157,9 @@ documentation lists what the helper legitimately needs once restricted) with
 starts. The helper derives nothing itself: the app starts it with
 `--protocol`, either `--offline` (the request never talks to the bank) or
 the bank server's explicit port (`--connect-port`), in dev mode the demo
-bank's certificate (`--demo-bank`, read before the sandbox applies), an
+bank's certificate (`--demo-bank`, read before the sandbox applies) or,
+for the demo database's offline demo connection, `--demo-offline` alone
+(see "Dev mode's offline demo backend" below), an
 allow-listed environment (locale, time zone, `KONTOFUX_LOG`,
 `KONTOFUX_BANK_HELPER_SANDBOX`) and `/` as working directory, so no tokens,
 bus, agent or p11-kit addresses, paths, `SSLKEYLOGFILE` or `LD_*` switches
@@ -185,6 +187,26 @@ stays out of reach. The helper's tests apply the real policy and check that
 process could load it, nothing outside the list can be read and nothing
 written, and offline no socket can be created. Why seccomp is mostly a deny
 list: the exact system calls of glibc and aws-lc vary between versions.
+
+**Dev mode's offline demo backend.** `--demo-offline` makes the helper
+run the offline demo backend (`kontofux-banking-demo`) instead of
+kontofux-fints: it answers like a bank (PIN, Verification of Payee from a
+built-in table, TAN or approval) and sends nothing. It excludes every other
+option and gets the sandbox of `--offline`: no TCP port, no socket at all.
+The danger it could pose is not a connection (it has none and links no
+banking library or TLS stack, `crates/kontofux-bank-helper/tests/dependencies.rs`)
+but a real order reported "accepted" that never left. Three independent
+checks keep it to the demo: the app passes the flag only in dev mode and
+only for a connection of the demo backend (`kontofux-demo`), and refuses
+such a connection outside dev mode before starting any helper
+(`BankFailure::DemoOnly`); the app sends a request only to a helper
+reporting the backend its connection belongs to (`admit`), so a real
+connection never reaches the demo backend and the demo connection never
+reaches kontofux-fints; and the demo backend serves only the demo
+connection (server `https://demo.invalid/`, a reserved name that never
+resolves, and its own login) and refuses anything else before asking
+anything. The helper itself can't tell dev mode (it never gets `--dev`);
+the app's checks are the gate, the helper's the backstop.
 
 **Unix sockets.** Neither Landlock (up to ABI 6) nor seccomp can tell one
 socket path from another, and a pathname Unix socket reaches the session

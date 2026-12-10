@@ -32,13 +32,14 @@ kontofux-gnome                              composition root: serve(adapter)
 
 | Crate | Responsibility |
 |-------|----------------|
-| `kontofux-model` | The value types both processes share: exact money and currencies, dates, a bank connection's identity and settings (`BackendId`, `ConnectionKind`, `BackendState`, …), standing order schedules, the SEPA and FinTS input rules, shared limits. No cryptography, no file access, no database. |
+| `kontofux-model` | The value types both processes share: exact money and currencies, dates, a bank connection's identity and settings (`BackendId`, `ConnectionKind`, `BackendState`, …), standing order schedules, the SEPA and FinTS input rules, shared limits, and what the demo database and the offline demo backend share (`offline_demo`). No cryptography, no file access, no database. |
 | `kontofux-core` | Domain model, the encrypted database file (format, encryption, versioning), the merge of synced and imported statements, payment orders, settings; builds on `kontofux-model` and re-exports it. No UI, no C dependencies, no banking-backend names or types; everything is unit-testable. |
 | `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary): windows, dialogs, the session, the background saver, i18n, dev mode and app-data paths, and the client side of online banking (starts the bank helper, prompt and progress dialogs). Depends on `kontofux-banking` and `kontofux-banking-app` only — never on an adapter. |
 | `kontofux-banking` | Backend-neutral online banking (§9, §10): the `BankBackend` trait and neutral data types, Kontofux's prompt/event model (the `Operation` records what the user answered), the protocol and its framing, the service loop (helper side), the client session logic (app side), the capability model, log forwarding, image decoding for the helper (feature `decode`), and the rules every backend shares: what was reviewed is what is sent (`PreparedOrder::check_describes`), flicker codes (`hhd`). Depends on `kontofux-model`, not on `kontofux-core`. |
 | `kontofux-banking-app` | The app's side of online banking, on the database: planning and applying sync, payments and their orders, the backend's tracked orders, electronic statements, imported statement files, login states, account services, remembered PINs. App only. |
 | `kontofux-banking-fints` | Implements `BankBackend` with the kontofux-fints library: the library's state per login as `BackendState`, challenges as prompts, prepared and submitted orders, the order record, statement mapping (sync and file import), the HTTPS connector (dev mode: the demo bank only). |
-| `kontofux-bank-helper` | The bank helper executable (installed to libexecdir): parses its arguments, takes over its standard descriptors, sandboxes itself, runs the service loop with the kontofux-fints adapter. The only place that picks a backend. |
+| `kontofux-banking-demo` | Dev mode's offline demo backend: implements `BankBackend` without any bank (PIN, Verification of Payee from a built-in table, TAN or approval, accepted orders that go nowhere), for the demo database's connection only. No banking library, no network. |
+| `kontofux-bank-helper` | The bank helper executable (installed to libexecdir): parses its arguments, takes over its standard descriptors, sandboxes itself, runs the service loop with the kontofux-fints adapter (with `--demo-offline`: the offline demo backend). The only place that picks a backend. |
 | `kontofux-sandbox` | Linux process hardening shared by both programs: no core dumps (app and helper); for the helper also non-dumpable, no new privileges, resource limits, closing inherited descriptors, Landlock and a seccomp deny list (raw system calls through `libc`). |
 | `kontofux-fuzz` | Test-only: deterministic mutation harness (seeded mutator, XML value generator, allocation-tracking global allocator) for the `robustness` tests of every untrusted-input parser. No dependencies. |
 
@@ -969,6 +970,7 @@ knows the library; it uses the library's stable application API alone
 ```
 kontofux-gnome ──protocol──► kontofux-bank-helper (one process per operation, sandboxed)
    │      │                       │ composition root: FintsBackend + HttpsConnector
+   │      │                       │ (dev mode, --demo-offline: kontofux-banking-demo)
    │      ▼                       ▼
    │  kontofux-banking-app    kontofux-banking-fints ──► kontofux-fints-banking (facade, blocking)
    │   (plan/apply on DB)     (the only crate naming      kontofux-fints-http   (rustls, platform verifier)
@@ -1043,9 +1045,11 @@ protocol and that a challenge can't outlive its operation (see
   `--protocol <version>`, then `--offline` for a request that never talks
   to the bank (`Request::contacts_bank`: capabilities, setup steps without
   bank contact, prepare, import, lookup) or `--connect-port <port>` (the
-  bank server's port), and in dev mode `--demo-bank <CA file>`. The helper
-  derives no paths and writes no files: the backend's state travels in the
-  protocol and lives in the database.
+  bank server's port), and in dev mode `--demo-bank <CA file>`; for the
+  demo database's offline demo connection `--demo-offline` alone (see "Dev
+  mode: the offline demo bank"). The helper derives no paths and writes no
+  files: the backend's state travels in the protocol and lives in the
+  database.
 - **Descriptors.** Before anything else the helper moves its stdin, stdout
   and stderr to new close-on-exec descriptors (protocol in, protocol out,
   log) and points 0, 1 and 2 at `/dev/null`, so nothing the library prints
@@ -2023,6 +2027,43 @@ the demo bank running, dev mode works as before (demo data); bank
 operations fail with a network error. Release runs never pass
 `--demo-bank`; a developer who wants a real bank uses a non-dev run with a
 throwaway `XDG_DATA_HOME`, by hand — agents never do.
+
+### Dev mode: the offline demo bank
+
+To try transfers in dev mode without the demo bank, the helper has a
+second backend, `kontofux-banking-demo`, run with `--demo-offline` (no
+other option allowed, no network at all: the sandbox of `--offline`). It
+answers like a bank and sends nothing, and keeps nothing (no backend
+state, no record of orders):
+
+- every request that would talk to the bank asks for the PIN (any PIN is
+  accepted, and reported accepted, so "Remember PIN" works);
+- a sync finds nothing new (no balances, no transactions in the range;
+  booked entries are never removed by a sync, so the demo history stays);
+  electronic statements: none; the login lists the demo accounts and one
+  TAN method ("Demo TAN");
+- orders are prepared like a bank checks them (an account of the demo
+  login, execution dates and schedules within the SEPA limits, a held
+  order the bank lists); the recipe is the order itself, encoded, and the
+  order is "sent" only if preparing it again today gives exactly what was
+  reviewed;
+- sending asks the PIN, then Verification of Payee from a built-in table
+  of the demo data's holders (`kontofux_model::offline_demo::HOLDERS`:
+  the same name is a match, nearly the same a close match naming the
+  holder, another name no match, an unknown IBAN not possible; anything
+  but a match is the real payee warning), then a TAN (any six digits,
+  `000000` refused: the order is rejected) or, from 1,000.00 € on, an
+  approval "on another device" that arrives by itself after three
+  seconds; declining anything cancels the order (nothing was sent);
+- the main account lists one standing order (the demo data's rent) to
+  try changing, suspending and deleting; there are no transfers on a later
+  date.
+
+What the demo database and the backend share (backend id
+`kontofux-demo`, the server `https://demo.invalid/`, the login, the
+accounts and the holders) is `kontofux_model::offline_demo`. The backend
+serves only connections naming that server and login and refuses any
+other before asking anything.
 
 ### Security
 
