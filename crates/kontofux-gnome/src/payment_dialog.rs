@@ -518,7 +518,7 @@ pub(crate) async fn send_order(
         None => return SendResult::NotStored(gettext("Unlock your database first.")),
     };
     dialog.set_can_close(false);
-    if !app.saver().flush().await {
+    if !app.saver().flush(app).await {
         log::error!("The database could not be saved before sending a payment; not sending it");
         app.mutate(Change::Hidden, |db| payments::finish_sending(db, id, Delivery::NotStarted, Timestamp::now()));
         dialog.set_can_close(true);

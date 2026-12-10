@@ -24,23 +24,34 @@
 //   - At most one save runs at a time (on a worker thread), so two saves
 //     can never race each other for the file or land out of order.
 //   - A change only counts a generation up (`Saver::changed`); the database
-//     is read when a save actually starts. Changes made while a save runs
-//     are coalesced into one follow-up save of the newest version. Taking
+//     is read when a save actually starts. A save starts once no further
+//     change came for `SAVE_DELAY` (0.75 s), at the latest `MAX_SAVE_DELAY`
+//     (3 s) after the first unsaved change: a burst of edits is one save,
+//     not one per edit. Changes made while a save runs are coalesced into
+//     one follow-up save of the newest version, due the same way. Taking
 //     that version is cheap: the session holds the database in an `Arc`,
 //     and a mutation copies it (`Arc::make_mut`) only while a save still
-//     reads the previous version, so the UI thread pays for at most one
-//     copy per save, never one per change.
-//   - While anything is pending, the application is held
+//     reads the previous version; that copy shares every transaction with
+//     it (`kontofux_core::Transactions`), so it costs little even for a
+//     long history.
+//   - What must not wait doesn't: `Saver::flush` (sending a payment, a
+//     bank operation's checkpoint, a new password) saves at once and waits
+//     for it; `Saver::hurry` (a window closing, the database locking, a
+//     bank operation's results) saves at once without waiting. Either way,
+//     follow-up saves then start at once too, until everything is on disk.
+//     So no change is lost when Kontofux quits or locks normally; a crash
+//     or power loss loses at most the changes of the last few seconds
+//     (see docs/architecture.md, "Saving model").
+//   - While a save runs or is due, the application is held
 //     (`gio::Application::hold`), so closing the last window doesn't end the
 //     process before the data is on disk.
 //   - Outcomes are reported to the application, which shows failures with
 //     their cause (see `KontofuxApplication::on_save_finished`). A failed
 //     save is retried with growing delays, unless retrying can't help
 //     (the file was replaced from outside).
-//   - A caller that must not go on before its change is on disk (sending a
-//     payment) waits for it with `Saver::flush`: a finished save settles
-//     everyone waiting for its generation or an older one (a coalesced
-//     newer version contains the older changes).
+//   - A finished save settles everyone waiting in `Saver::flush` for its
+//     generation or an older one (a coalesced newer version contains the
+//     older changes).
 //
 // The scheduling rules are in `SaverState`, which knows nothing about GTK
 // and is unit tested; `Saver` only starts the jobs it asks for.
@@ -55,7 +66,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_channel::oneshot;
 use gettextrs::gettext;
@@ -65,7 +76,18 @@ use kontofux_core::{Database, DatabaseError, DatabaseFile, DatabaseKey, Settings
 
 use crate::application::KontofuxApplication;
 
-/// Scheduling state of the saver, independent of GTK so it can be unit
+/// How long a change waits for further changes before it is saved: a
+/// burst of edits (reviewing one transaction after another) becomes one
+/// save. Short enough that a crash loses little (see the module
+/// documentation).
+pub(crate) const SAVE_DELAY: Duration = Duration::from_millis(750);
+
+/// The longest a change waits for its save while further changes keep
+/// arriving: a long burst still saves every few seconds.
+pub(crate) const MAX_SAVE_DELAY: Duration = Duration::from_secs(3);
+
+/// Scheduling state of the saver, independent of GTK (and of the clock:
+/// every call that depends on time is told the time) so it can be unit
 /// tested. Generations count changes: a save of generation `g` writes every
 /// change up to `g`.
 #[derive(Debug)]
@@ -76,6 +98,11 @@ pub(crate) struct SaverState<W> {
     saved: u64,
     /// Generation the running save writes.
     in_flight: Option<u64>,
+    /// Changes no save has started for yet wait until this is due.
+    due: Option<Due>,
+    /// Someone waits for everything to be saved (a flush, a window closing,
+    /// the database locking): saves start without waiting until it is.
+    urgent: bool,
     /// Whether the most recent completed save failed.
     failed: bool,
     waiters: Waiters<W>,
@@ -83,8 +110,43 @@ pub(crate) struct SaverState<W> {
 
 impl<W> Default for SaverState<W> {
     fn default() -> Self {
-        SaverState { changed: 0, saved: 0, in_flight: None, failed: false, waiters: Waiters::default() }
+        SaverState {
+            changed: 0,
+            saved: 0,
+            in_flight: None,
+            due: None,
+            urgent: false,
+            failed: false,
+            waiters: Waiters::default(),
+        }
     }
+}
+
+/// When the changes no save has started for yet were made.
+#[derive(Debug, Clone, Copy)]
+struct Due {
+    first: Instant,
+    last: Instant,
+}
+
+impl Due {
+    /// When their save starts: once no change came for [`SAVE_DELAY`], at
+    /// the latest [`MAX_SAVE_DELAY`] after the first.
+    fn at(self) -> Instant {
+        (self.last + SAVE_DELAY).min(self.first + MAX_SAVE_DELAY)
+    }
+}
+
+/// What the saver does next, as [`SaverState`] decides it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// Nothing to start now (a save runs, everything is on disk, or a
+    /// failed save waits for its retry).
+    Nothing,
+    /// Start saving this generation now.
+    Save(u64),
+    /// Ask again ([`SaverState::tick`]) at this time.
+    WakeAt(Instant),
 }
 
 /// The outcome of a finished save, as [`SaverState::finish`] decides it.
@@ -92,71 +154,114 @@ impl<W> Default for SaverState<W> {
 pub(crate) struct Finished<W> {
     /// Waiters this save settles, with whether their changes are on disk.
     pub(crate) settled: Vec<W>,
-    /// The generation to save next (newer changes arrived meanwhile).
-    pub(crate) next: Option<u64>,
+    /// What to do about the changes that arrived meanwhile.
+    pub(crate) next: Next,
+}
+
+/// The answer to [`SaverState::flush`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Flushed<W> {
+    /// Nothing is being saved: the waiter back, with whether every change
+    /// is on disk.
+    Now(W, bool),
+    /// The waiter is settled by a later [`SaverState::finish`].
+    Later(Next),
 }
 
 impl<W> SaverState<W> {
-    /// Records a change. Returns the generation to start saving now, if no
-    /// save is running (otherwise it is coalesced into the follow-up save).
-    pub(crate) fn change(&mut self) -> Option<u64> {
+    /// Records a change made at `now`; it is saved once no further change
+    /// came for a moment (see [`SAVE_DELAY`]).
+    pub(crate) fn change(&mut self, now: Instant) -> Next {
         self.changed += 1;
-        self.start()
+        let first = self.due.map_or(now, |due| due.first);
+        self.due = Some(Due { first, last: now });
+        self.next(now)
     }
 
-    /// Starts saving again after a failure. `None` if a save runs already
-    /// or everything is on disk.
-    pub(crate) fn retry(&mut self) -> Option<u64> {
-        if self.has_unsaved_changes() {
-            self.start()
-        } else {
-            None
+    /// The time asked for by [`Next::WakeAt`] has come.
+    pub(crate) fn tick(&mut self, now: Instant) -> Next {
+        self.next(now)
+    }
+
+    /// Saves pending changes without waiting any longer, and those that
+    /// arrive until everything is on disk (a window closes, the database
+    /// locks, a bank operation's results came in). Doesn't retry a failed
+    /// save with nothing new to save: that is [`Self::retry`].
+    pub(crate) fn hurry(&mut self, now: Instant) -> Next {
+        if self.is_busy() {
+            self.urgent = true;
         }
+        self.next(now)
     }
 
-    fn start(&mut self) -> Option<u64> {
-        if self.in_flight.is_some() {
-            return None;
-        }
-        self.in_flight = Some(self.changed);
-        Some(self.changed)
+    /// Saves everything not on disk now, also after a failure. `Nothing`
+    /// if a save runs already (what it doesn't cover follows at once) or
+    /// everything is on disk.
+    pub(crate) fn retry(&mut self, now: Instant) -> Next {
+        self.urgent = true;
+        self.next(now)
     }
 
-    /// Marks the running save as finished.
-    pub(crate) fn finish(&mut self, succeeded: bool) -> Finished<W> {
+    /// Marks the running save as finished at `now`.
+    pub(crate) fn finish(&mut self, succeeded: bool, now: Instant) -> Finished<W> {
         debug_assert!(self.in_flight.is_some(), "finish() without a save in flight");
         let generation = self.in_flight.take().unwrap_or(self.saved);
         if succeeded {
             self.saved = self.saved.max(generation);
+        } else if self.due.is_none() {
+            // Saving the same version again right away would fail the
+            // same way: that is for the retry timer or the user.
+            self.urgent = false;
         }
         self.failed = !succeeded;
         let settled = self.waiters.settled_by(generation);
-        let next = if self.changed > generation { self.start() } else { None };
-        Finished { settled, next }
+        Finished { settled, next: self.next(now) }
     }
 
-    /// Registers `waiter` for everything changed so far. Returns it back
-    /// with the answer if nothing is being saved: whether all changes are
-    /// on disk.
-    pub(crate) fn flush(&mut self, waiter: W) -> Option<(W, bool)> {
-        if self.is_busy() {
-            self.waiters.add(self.changed, waiter);
-            None
+    /// Registers `waiter` for everything changed so far, and saves it
+    /// without waiting any longer.
+    pub(crate) fn flush(&mut self, waiter: W, now: Instant) -> Flushed<W> {
+        if !self.is_busy() {
+            return Flushed::Now(waiter, self.saved == self.changed);
+        }
+        self.waiters.add(self.changed, waiter);
+        self.urgent = true;
+        Flushed::Later(self.next(now))
+    }
+
+    /// Starts the save that is due, if any.
+    fn next(&mut self, now: Instant) -> Next {
+        if self.in_flight.is_some() {
+            return Next::Nothing;
+        }
+        if self.saved >= self.changed {
+            self.urgent = false;
+            self.due = None;
+            return Next::Nothing;
+        }
+        let due_at = self.due.map(Due::at);
+        if self.urgent || due_at.is_some_and(|at| at <= now) {
+            self.due = None;
+            self.in_flight = Some(self.changed);
+            Next::Save(self.changed)
         } else {
-            Some((waiter, self.saved == self.changed))
+            due_at.map_or(Next::Nothing, Next::WakeAt)
         }
     }
 
     /// A new session starts from what is on disk: nothing is unsaved.
     pub(crate) fn begin_session(&mut self) {
-        debug_assert!(!self.is_busy(), "a new session while a save runs");
+        debug_assert!(!self.is_busy(), "a new session while a save runs or is due");
         self.saved = self.changed;
+        self.due = None;
+        self.urgent = false;
         self.failed = false;
     }
 
-    /// Whether a save is running.
+    /// Whether a save runs or is due: the newest changes are on their way
+    /// to the disk.
     pub(crate) fn is_busy(&self) -> bool {
-        self.in_flight.is_some()
+        self.in_flight.is_some() || self.due.is_some()
     }
 
     /// Whether the most recent completed save failed.
@@ -164,7 +269,8 @@ impl<W> SaverState<W> {
         self.failed
     }
 
-    /// Whether changes exist only in memory and no save is running.
+    /// Whether changes exist only in memory and no save runs or is due
+    /// (the last one failed).
     pub(crate) fn has_unsaved_changes(&self) -> bool {
         !self.is_busy() && self.saved < self.changed
     }
@@ -273,30 +379,45 @@ pub(crate) struct Saver {
     /// Failed saves in a row, for the retry delay.
     failed_attempts: Cell<u32>,
     retry_timer: RefCell<Option<glib::SourceId>>,
+    /// Wakes the saver when a due save is to start ([`Next::WakeAt`]).
+    due_timer: RefCell<Option<glib::SourceId>>,
 }
 
 impl Saver {
-    /// Records a change to the session database and saves it (now, or
-    /// after the running save).
+    /// Records a change to the session database; it is saved shortly (see
+    /// [`SAVE_DELAY`]).
     pub(crate) fn changed(&self, app: &KontofuxApplication) {
-        let start = self.state.borrow_mut().change();
-        if let Some(generation) = start {
-            self.start(app, generation);
-        }
+        let next = self.state.borrow_mut().change(Instant::now());
+        self.follow(app, next);
+    }
+
+    /// Saves the pending changes now instead of waiting for further ones,
+    /// and what changes until everything is on disk: before a window
+    /// closes or the database locks, and after a bank operation's results
+    /// came in.
+    pub(crate) fn hurry(&self, app: &KontofuxApplication) {
+        let next = self.state.borrow_mut().hurry(Instant::now());
+        self.follow(app, next);
     }
 
     /// Saves again now after a failure (the user asked, or the retry timer
-    /// fired). Does nothing if a save runs or everything is on disk.
+    /// fired). Does nothing if everything is on disk; if a save runs, what
+    /// it doesn't cover is saved right after it.
     pub(crate) fn retry(&self, app: &KontofuxApplication) {
         self.cancel_retry();
-        let start = self.state.borrow_mut().retry();
-        if let Some(generation) = start {
-            self.start(app, generation);
+        let next = self.state.borrow_mut().retry(Instant::now());
+        self.follow(app, next);
+    }
+
+    /// Stops the timers: the automatic retry and a due save's wake-up.
+    pub(crate) fn cancel_timers(&self) {
+        self.cancel_retry();
+        if let Some(timer) = self.due_timer.take() {
+            timer.remove();
         }
     }
 
-    /// Stops the automatic retry.
-    pub(crate) fn cancel_retry(&self) {
+    fn cancel_retry(&self) {
         if let Some(timer) = self.retry_timer.take() {
             timer.remove();
         }
@@ -304,18 +425,19 @@ impl Saver {
 
     /// A new session starts: nothing of it is unsaved.
     pub(crate) fn begin_session(&self) {
-        self.cancel_retry();
+        self.cancel_timers();
         self.state.borrow_mut().begin_session();
         self.failure.set(None);
         self.failed_attempts.set(0);
     }
 
-    /// Whether a save is running.
+    /// Whether a save runs or is due.
     pub(crate) fn is_busy(&self) -> bool {
         self.state.borrow().is_busy()
     }
 
-    /// Whether the newest changes failed to save and no save is running.
+    /// Whether the newest changes failed to save and no save runs or is
+    /// due.
     pub(crate) fn has_unsaved_changes(&self) -> bool {
         self.state.borrow().has_unsaved_changes()
     }
@@ -334,21 +456,62 @@ impl Saver {
         self.state.borrow().generation()
     }
 
-    /// Waits until everything changed so far is on disk; `false` if the
-    /// save failed (the changes then exist only in memory).
-    pub(crate) async fn flush(&self) -> bool {
+    /// Saves everything changed so far now and waits until it is on disk;
+    /// `false` if the save failed (the changes then exist only in memory).
+    /// For whatever relies on the file being current (sending a payment, a
+    /// bank operation's checkpoint, a new password).
+    pub(crate) async fn flush(&self, app: &KontofuxApplication) -> bool {
         let (sender, receiver) = oneshot::channel();
-        let immediate = self.state.borrow_mut().flush(sender);
-        match immediate {
-            Some((_, saved)) => saved,
-            None => receiver.await.unwrap_or(false),
+        let flushed = self.state.borrow_mut().flush(sender, Instant::now());
+        match flushed {
+            Flushed::Now(_, saved) => saved,
+            Flushed::Later(next) => {
+                self.follow(app, next);
+                receiver.await.unwrap_or(false)
+            }
         }
     }
 
-    fn start(&self, app: &KontofuxApplication, generation: u64) {
-        if self.hold.borrow().is_none() {
+    /// Carries out what the state decided, and holds the application
+    /// while a save runs or is due, so the process can't end first.
+    fn follow(&self, app: &KontofuxApplication, next: Next) {
+        match next {
+            Next::Nothing => {}
+            Next::Save(generation) => {
+                if let Some(timer) = self.due_timer.take() {
+                    timer.remove();
+                }
+                self.start(app, generation);
+            }
+            Next::WakeAt(at) => self.wake_at(app, at),
+        }
+        if !self.is_busy() {
+            self.hold.take();
+        } else if self.hold.borrow().is_none() {
             self.hold.replace(Some(app.hold()));
         }
+    }
+
+    /// Asks the state again at `at`. A timer already set is at or before
+    /// `at` (due times only move later) and asks again itself.
+    fn wake_at(&self, app: &KontofuxApplication, at: Instant) {
+        if self.due_timer.borrow().is_some() {
+            return;
+        }
+        let app = app.downgrade();
+        let timer = glib::timeout_add_local_once(at.saturating_duration_since(Instant::now()), move || {
+            if let Some(app) = app.upgrade() {
+                let saver = app.saver();
+                // The timer is spent; forget it before asking again.
+                saver.due_timer.take();
+                let next = saver.state.borrow_mut().tick(Instant::now());
+                saver.follow(&app, next);
+            }
+        });
+        self.due_timer.replace(Some(timer));
+    }
+
+    fn start(&self, app: &KontofuxApplication, generation: u64) {
         match app.save_snapshot() {
             Some(snapshot) => spawn_save(app, generation, snapshot),
             None => {
@@ -362,26 +525,21 @@ impl Saver {
     }
 
     fn finished(&self, app: &KontofuxApplication, result: Result<(), SaveFailure>) {
-        let Finished { settled, next } = self.state.borrow_mut().finish(result.is_ok());
+        let Finished { settled, next } = self.state.borrow_mut().finish(result.is_ok(), Instant::now());
         for waiter in settled {
             // A waiter that went away doesn't care.
             let _ = waiter.send(result.is_ok());
         }
         self.failure.set(result.err());
-        match next {
-            Some(generation) => self.start(app, generation),
-            None => {
-                self.hold.take();
-            }
-        }
         match result {
             Ok(()) => {
                 self.failed_attempts.set(0);
                 self.cancel_retry();
             }
-            Err(failure) if failure.is_retryable() && next.is_none() => self.schedule_retry(app),
+            Err(failure) if failure.is_retryable() && next == Next::Nothing => self.schedule_retry(app),
             Err(_) => {}
         }
+        self.follow(app, next);
         app.on_save_finished(result.is_ok());
     }
 
@@ -481,61 +639,176 @@ fn spawn_save(app: &KontofuxApplication, generation: u64, snapshot: Snapshot) {
 mod tests {
     use super::*;
 
+    /// Times as milliseconds after an arbitrary start.
+    fn at(ms: u64) -> Instant {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *START.get_or_init(Instant::now) + Duration::from_millis(ms)
+    }
+
+    const DELAY: u64 = SAVE_DELAY.as_millis() as u64;
+    const MAX: u64 = MAX_SAVE_DELAY.as_millis() as u64;
+
+    /// The saver after one change at 0 whose save runs (generation 1).
+    fn saving() -> SaverState<&'static str> {
+        let mut state = SaverState::default();
+        state.change(at(0));
+        assert_eq!(state.tick(at(DELAY)), Next::Save(1));
+        state
+    }
+
     #[test]
-    fn an_idle_saver_starts_saving_a_change_immediately() {
+    fn a_change_is_saved_once_no_further_change_came_for_the_delay() {
         let mut state = SaverState::<()>::default();
 
-        assert_eq!(state.change(), Some(1));
-        assert!(state.is_busy());
-        assert!(!state.has_unsaved_changes(), "a save is running");
+        assert_eq!(state.change(at(0)), Next::WakeAt(at(DELAY)));
+        assert!(state.is_busy(), "a save is due");
+        assert!(!state.has_unsaved_changes(), "nothing failed");
+        assert_eq!(state.tick(at(DELAY - 1)), Next::WakeAt(at(DELAY)), "woken early");
+        assert_eq!(state.tick(at(DELAY)), Next::Save(1));
+        assert_eq!(state.tick(at(DELAY + 1)), Next::Nothing, "already running");
+
+        assert_eq!(state.finish(true, at(DELAY + 50)).next, Next::Nothing);
+        assert!(!state.is_busy());
+        assert!(!state.has_unsaved_changes());
+    }
+
+    /// Changes at `times` (ms) and then the timer, as the app drives it;
+    /// which generation is saved when.
+    fn saves_of(times: &[u64]) -> Vec<(u64, u64)> {
+        let mut state = SaverState::<()>::default();
+        let mut wake = None;
+        let mut saves = Vec::new();
+        let follow = |next, now, saves: &mut Vec<_>, wake: &mut Option<u64>| match next {
+            Next::Save(generation) => saves.push((now, generation)),
+            Next::WakeAt(instant) => *wake = Some(instant.duration_since(at(0)).as_millis() as u64),
+            Next::Nothing => {}
+        };
+        let mut events: Vec<u64> = times.to_vec();
+        events.push(u64::MAX);
+        for change in events {
+            while let Some(time) = wake.filter(|&time| time <= change) {
+                wake = None;
+                let next = state.tick(at(time));
+                follow(next, time, &mut saves, &mut wake);
+                if let Next::Save(_) = next {
+                    // Saving takes 10 ms.
+                    let finished = state.finish(true, at(time + 10));
+                    follow(finished.next, time + 10, &mut saves, &mut wake);
+                }
+            }
+            if change != u64::MAX {
+                let next = state.change(at(change));
+                follow(next, change, &mut saves, &mut wake);
+            }
+        }
+        saves
+    }
+
+    #[test]
+    fn bursts_of_changes_are_saved_together_and_never_wait_longer_than_the_maximum() {
+        /// Changes at these times (ms); the saves: when, which generation.
+        type Case = (&'static [u64], &'static [(u64, u64)]);
+        let cases: [Case; 4] = [
+            // One change: saved after the delay.
+            (&[0], &[(DELAY, 1)]),
+            // Changes within the delay of each other: one save, after the last.
+            (&[0, 300, 600], &[(600 + DELAY, 3)]),
+            // A pause longer than the delay: two saves.
+            (&[0, DELAY + 100], &[(DELAY, 1), (2 * DELAY + 100, 2)]),
+            // A continuous burst: saved at the maximum delay (with the
+            // changes up to then), then again.
+            (&[0, 500, 1000, 1500, 2000, 2500, 3000, 3500], &[(MAX, 6), (3500 + DELAY, 8)]),
+        ];
+        for (changes, expected) in cases {
+            assert_eq!(saves_of(changes), expected, "changes at {changes:?}");
+        }
+    }
+
+    #[test]
+    fn hurrying_starts_a_due_save_and_its_follow_ups_at_once() {
+        let mut state = SaverState::<()>::default();
+        state.change(at(0));
+
+        assert_eq!(state.hurry(at(10)), Next::Save(1));
+        assert_eq!(state.change(at(20)), Next::Nothing, "the running save comes first");
+        assert_eq!(state.finish(true, at(30)).next, Next::Save(2), "no waiting until everything is on disk");
+        assert_eq!(state.finish(true, at(40)).next, Next::Nothing);
+
+        assert_eq!(state.change(at(50)), Next::WakeAt(at(50 + DELAY)), "then changes wait again");
+    }
+
+    #[test]
+    fn hurrying_with_everything_saved_or_a_failed_save_does_nothing() {
+        let mut state = SaverState::<()>::default();
+        assert_eq!(state.hurry(at(0)), Next::Nothing);
+
+        let mut state = saving();
+        state.finish(false, at(DELAY + 10));
+        assert!(state.has_unsaved_changes());
+
+        assert_eq!(state.hurry(at(DELAY + 20)), Next::Nothing, "that is for the retry");
     }
 
     #[test]
     fn changes_during_a_save_are_coalesced_into_one_follow_up_save_of_the_newest() {
-        let mut state = SaverState::<()>::default();
-        state.change();
+        let mut state = saving();
 
-        assert_eq!(state.change(), None);
-        assert_eq!(state.change(), None);
+        state.change(at(DELAY + 1));
+        state.change(at(DELAY + 2));
 
-        let first = state.finish(true);
-        assert_eq!(first.next, Some(3), "the newest change is saved next");
-        assert!(state.is_busy());
-        let second = state.finish(true);
-        assert_eq!(second.next, None);
+        let first = state.finish(true, at(DELAY + 10));
+        assert_eq!(first.next, Next::WakeAt(at(2 * DELAY + 2)));
+        assert_eq!(state.tick(at(2 * DELAY + 2)), Next::Save(3), "the newest change is saved next");
+        assert_eq!(state.finish(true, at(2 * DELAY + 20)).next, Next::Nothing);
         assert!(!state.is_busy());
         assert!(!state.has_unsaved_changes());
     }
 
     #[test]
     fn a_failed_save_leaves_unsaved_changes_until_a_retry_succeeds() {
-        let mut state = SaverState::<()>::default();
-        state.change();
+        let mut state = saving();
 
-        let failed = state.finish(false);
-        assert_eq!(failed.next, None);
+        let failed = state.finish(false, at(DELAY + 10));
+        assert_eq!(failed.next, Next::Nothing, "not again at once");
         assert!(state.last_failed());
         assert!(state.has_unsaved_changes());
 
-        assert_eq!(state.retry(), Some(1));
-        assert_eq!(state.retry(), None, "already running");
-        state.finish(true);
+        assert_eq!(state.retry(at(DELAY + 20)), Next::Save(1));
+        assert_eq!(state.retry(at(DELAY + 30)), Next::Nothing, "already running");
+        assert_eq!(state.finish(true, at(DELAY + 40)).next, Next::Nothing);
         assert!(!state.last_failed());
         assert!(!state.has_unsaved_changes());
-        assert_eq!(state.retry(), None, "nothing left to save");
+        assert_eq!(state.retry(at(DELAY + 50)), Next::Nothing, "nothing left to save");
+    }
+
+    #[test]
+    fn a_retry_also_starts_a_due_save_at_once() {
+        let mut state = SaverState::<()>::default();
+        state.change(at(0));
+
+        assert_eq!(state.retry(at(1)), Next::Save(1));
+    }
+
+    #[test]
+    fn a_failed_hurried_save_is_not_repeated_at_once() {
+        let mut state = SaverState::<()>::default();
+        state.change(at(0));
+        state.hurry(at(1));
+
+        assert_eq!(state.finish(false, at(2)).next, Next::Nothing);
+        assert_eq!(state.change(at(3)), Next::WakeAt(at(3 + DELAY)), "the next change waits again");
     }
 
     #[test]
     fn save_1_fails_while_2_is_pending_and_2_succeeds() {
-        let mut state = SaverState::default();
-        state.change();
-        state.change();
-        assert_eq!(state.flush("waits for 2"), None);
+        let mut state = saving();
+        state.change(at(DELAY + 1));
+        assert_eq!(state.flush("waits for 2", at(DELAY + 2)), Flushed::Later(Next::Nothing));
 
-        let failed = state.finish(false);
+        let failed = state.finish(false, at(DELAY + 10));
         assert!(failed.settled.is_empty(), "the waiter needs change 2");
-        assert_eq!(failed.next, Some(2));
-        let saved = state.finish(true);
+        assert_eq!(failed.next, Next::Save(2), "a waiter doesn't wait for the delay");
+        let saved = state.finish(true, at(DELAY + 20));
 
         assert_eq!(saved.settled, ["waits for 2"]);
         assert!(!state.has_unsaved_changes(), "save 2 contains change 1");
@@ -543,52 +816,66 @@ mod tests {
     }
 
     #[test]
-    fn a_flush_during_a_coalesced_save_waits_for_the_follow_up() {
+    fn flushing_a_due_change_saves_it_at_once() {
         let mut state = SaverState::default();
-        state.change();
-        assert_eq!(state.flush("old"), None);
-        state.change();
-        assert_eq!(state.flush("new"), None);
+        state.change(at(0));
 
-        let first = state.finish(true);
+        assert_eq!(state.flush("waiter", at(1)), Flushed::Later(Next::Save(1)));
+        assert!(state.is_busy());
+        let saved = state.finish(true, at(2));
+
+        assert_eq!(saved.settled, ["waiter"]);
+        assert_eq!(saved.next, Next::Nothing);
+    }
+
+    #[test]
+    fn a_flush_during_a_coalesced_save_waits_for_the_follow_up() {
+        let mut state = saving();
+        assert_eq!(state.flush("old", at(DELAY + 1)), Flushed::Later(Next::Nothing));
+        state.change(at(DELAY + 2));
+        assert_eq!(state.flush("new", at(DELAY + 3)), Flushed::Later(Next::Nothing));
+
+        let first = state.finish(true, at(DELAY + 10));
         assert_eq!(first.settled, ["old"]);
-        let second = state.finish(true);
+        assert_eq!(first.next, Next::Save(2));
+        let second = state.finish(true, at(DELAY + 20));
         assert_eq!(second.settled, ["new"]);
     }
 
     #[test]
     fn a_failed_save_settles_its_waiters_as_not_saved() {
         let mut state = SaverState::default();
-        state.change();
-        assert_eq!(state.flush("waiter"), None);
+        state.change(at(0));
+        assert_eq!(state.flush("waiter", at(1)), Flushed::Later(Next::Save(1)));
 
-        let failed = state.finish(false);
+        let failed = state.finish(false, at(2));
 
         assert_eq!(failed.settled, ["waiter"]);
-        assert_eq!(state.flush("later"), Some(("later", false)), "idle with unsaved changes");
+        assert_eq!(state.flush("later", at(3)), Flushed::Now("later", false), "idle with unsaved changes");
     }
 
     #[test]
     fn flushing_an_idle_saver_answers_at_once() {
         let mut state = SaverState::default();
-        assert_eq!(state.flush(1), Some((1, true)));
-        state.change();
-        state.finish(true);
-        assert_eq!(state.flush(2), Some((2, true)));
+        assert_eq!(state.flush(1, at(0)), Flushed::Now(1, true));
+        state.change(at(1));
+        state.retry(at(2));
+        state.finish(true, at(3));
+        assert_eq!(state.flush(2, at(4)), Flushed::Now(2, true));
     }
 
     #[test]
     fn a_new_session_starts_without_unsaved_changes() {
-        let mut state = SaverState::<()>::default();
-        state.change();
-        state.finish(false);
+        let mut state = saving();
+        state.finish(false, at(DELAY + 10));
         assert!(state.has_unsaved_changes());
 
         state.begin_session();
 
         assert!(!state.has_unsaved_changes());
         assert!(!state.last_failed());
-        assert_eq!(state.change(), Some(2), "generations keep counting");
+        assert_eq!(state.change(at(DELAY + 20)), Next::WakeAt(at(2 * DELAY + 20)));
+        assert_eq!(state.retry(at(DELAY + 30)), Next::Save(2), "generations keep counting");
     }
 
     #[test]

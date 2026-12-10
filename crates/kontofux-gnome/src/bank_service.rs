@@ -1679,7 +1679,7 @@ async fn checkpoint(
             return false;
         }
     }
-    let saved = app.saver().flush().await;
+    let saved = app.saver().flush(app).await;
     if !saved {
         log::warn!("A bank operation's checkpoint could not be saved; the backend does not go on");
     }
@@ -1727,6 +1727,9 @@ fn finish(
         log::error!("A bank operation's results could not be stored: no database is open");
         return outcome;
     };
+    // What the bank said (an order's outcome, the backend's state) is
+    // saved at once, not after the delay for edits.
+    app.saver().hurry(app);
     if applied.state == Some(StateStored::LoginInUse) {
         log::error!("The backend state of a new login would replace a login in use; it is not stored");
     }

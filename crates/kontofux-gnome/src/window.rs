@@ -1482,6 +1482,9 @@ impl KontofuxWindow {
         let Some(app) = self.application().and_downcast::<KontofuxApplication>() else {
             return true;
         };
+        // Changes waiting for their save are saved now, not after a delay;
+        // the close then waits for that save like for any running one.
+        app.saver().hurry(&app);
         let service = app.bank_service();
         let state = CloseState {
             pending: imp.pending_close.get(),

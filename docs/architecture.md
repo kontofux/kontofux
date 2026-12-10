@@ -819,26 +819,42 @@ Every format change follows this procedure:
   lose the later change), keeping only what is needed to answer "Can't undo:
   other changes were made since"; a change that offers no Undo toast
   (`try_mutate`, or `forget_undo` where none is shown) keeps none.
-- At most one save runs at a time (`gio::spawn_blocking`); changes arriving
-  meanwhile are coalesced — one follow-up save writes the newest version. The
-  scheduling rules (`SaverState`: generations, waiters for `flush`, failures)
-  are GTK-free and unit-tested.
-- While a save is running or pending the application is held
+- A save starts once no further change came for 0.75 s (`SAVE_DELAY`), at
+  the latest 3 s after the first unsaved change (`MAX_SAVE_DELAY`): a burst of
+  edits (reviewing or categorising one transaction after another) is one
+  save, not one per edit. At most one save runs at a time
+  (`gio::spawn_blocking`); changes arriving meanwhile are coalesced — one
+  follow-up save writes the newest version. What must not wait doesn't:
+  `Saver::flush` saves at once and waits until the change is on disk (before
+  a payment is sent, at a bank operation's checkpoint, after a password
+  change); `Saver::hurry` saves at once without waiting (a window closing,
+  which includes quitting, the database locking for any reason, including a
+  suspend, and a bank operation's results). Either way follow-up saves then
+  start at once too, until everything is on disk. The scheduling rules
+  (`SaverState`: generations, the delay with the time passed in, waiters for
+  `flush`, failures) are GTK-free and unit-tested.
+- Nothing is lost when Kontofux quits, closes or locks normally: those wait
+  for the save. A crash or power loss loses at most the changes of the last
+  3 seconds (plus the time the save they were waiting for takes); what must
+  survive one is flushed (payments, bank checkpoints) or saved at once (bank
+  results).
+- While a save is running or due the application is held
   (`gio::Application::hold`), so the process can't exit with data in flight.
 - Failures reveal an `AdwBanner` naming the cause (disk full, no permission,
   read-only, file replaced outside Kontofux) with "Try Again" until a later
   save succeeds; failed saves are retried with growing delays (5 s doubling to
   5 min), except when the file was replaced outside Kontofux.
 - Closing a window (or `app.quit`, which closes all windows instead of stopping
-  the main loop) waits for a running save; if the newest changes failed to save,
-  an alert offers Try Again / Close Without Saving / Cancel. The decisions are
-  pure functions in `lifecycle.rs` with table tests.
+  the main loop) starts a due save and waits for it like for a running one; if
+  the newest changes failed to save, an alert offers Try Again / Close Without
+  Saving / Cancel. The decisions are pure functions in `lifecycle.rs` with
+  table tests.
 - Locking (`KontofuxApplication::request_lock`; the Lock action, inactivity,
   screen lock, suspend — `auto_lock.rs`) waits for bank activity (a running
   operation or an `UnlockHold` of a sync, payment or statement fetch) and the
-  running save; changes that could not be saved are saved once more first,
-  and if that fails too the lock is refused (an automatic one with a toast
-  that stays until dismissed). It closes
+  running save (a due one is started at once); changes that could not be
+  saved are saved once more first, and if that fails too the lock is refused
+  (an automatic one with a toast that stays until dismissed). It closes
   dialogs, clears every view, drops the session (key and decrypted data) and
   removes opened document copies.
 - The plain settings file is written the same way off the main thread

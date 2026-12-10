@@ -80,6 +80,11 @@ A release's section is also its release notes on GitHub.
 - An edit that can no longer be undone (because something else changed
   since, or no Undo was offered) frees the memory kept for undoing it at
   once.
+- Changes are saved together a moment after the last of a series of edits
+  (at most 3 seconds after the first) instead of after every single one,
+  which spares the disk and the battery. Quitting, closing the window and
+  locking still save everything first; sending a payment and what the bank
+  reports are saved at once.
 - Preferences no longer has an "Online Banking" page. The banking
   library's version is now part of the troubleshooting information (About
   Kontofux → Troubleshooting), and the About dialog's legal section names

@@ -520,6 +520,8 @@ impl KontofuxApplication {
             self.imp().lock_requested.set(None);
             return;
         }
+        // Changes waiting for their save are saved now, not after a delay.
+        self.saver().hurry(self);
         match lock_decision(self.lock_state()) {
             LockDecision::Now => {
                 self.imp().lock_requested.set(None);
@@ -566,7 +568,7 @@ impl KontofuxApplication {
         self.imp().lock_save_retried.set(false);
         self.imp().undo.borrow_mut().clear();
         self.imp().idle.stop();
-        self.imp().saver.cancel_retry();
+        self.imp().saver.cancel_timers();
         // No figure derived from the data outlives the session.
         self.imp().analysis.end_session();
         for window in self.kontofux_windows() {

@@ -249,7 +249,7 @@ impl PasswordDialog {
             self.dialog.close();
             return;
         }
-        let saved = app.saver().flush().await;
+        let saved = app.saver().flush(&app).await;
         self.set_busy(false);
         self.dialog.close();
         if saved {
