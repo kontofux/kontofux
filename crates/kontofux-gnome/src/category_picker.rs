@@ -28,7 +28,7 @@
 // Up to 1,000 categories: a virtualised `GtkListView` filtered in its
 // model. The entries are plain data, tested without a display.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -37,6 +37,7 @@ use gtk::{gio, glib};
 use kontofux_core::reports::CategoryColor;
 use kontofux_core::Category;
 
+use crate::widgets;
 use crate::window::KontofuxWindow;
 
 /// One entry of the picker.
@@ -133,7 +134,7 @@ pub(crate) fn present_batch(window: &KontofuxWindow, ids: std::collections::Hash
         let Some(session) = session.as_ref() else { return };
         let database = &session.database;
         let selection = crate::transaction_rows::RowSelection::from_ids(ids.clone());
-        let common = selection.common_choice(database.transactions.iter().map(|tx| (tx.id, tx.category_id)));
+        let common = selection.common_choice(database.transactions_with_ids(&ids).map(|tx| (tx.id, tx.category_id)));
         batch_entries(database.categories(), common)
     };
     let n = u32::try_from(ids.len()).unwrap_or(u32::MAX);
@@ -170,9 +171,8 @@ pub(crate) fn present_entries(
     on_pick: impl Fn(PickerEntry) + 'static,
 ) {
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-    for entry in entries {
-        store.append(&glib::BoxedAnyObject::new(entry));
-    }
+    let items: Vec<glib::BoxedAnyObject> = entries.into_iter().map(glib::BoxedAnyObject::new).collect();
+    store.extend_from_slice(&items);
     let needle = Rc::new(RefCell::new(String::new()));
     let filter = {
         let needle = Rc::clone(&needle);
@@ -239,56 +239,70 @@ pub(crate) fn present_entries(
     search.grab_focus();
 }
 
-/// The rows of the list: colour dot, name and subtitle, a check mark on
-/// the current choice; children indented.
-fn entry_factory() -> gtk::SignalListItemFactory {
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_bind(|_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let Some(entry) =
-            item.item().and_downcast::<glib::BoxedAnyObject>().map(|boxed| boxed.borrow::<PickerEntry>().clone())
-        else {
-            return;
-        };
-        let row = gtk::Box::builder()
-            .spacing(10)
-            .margin_start(if entry.child { 30 } else { 6 })
-            .margin_top(6)
-            .margin_bottom(6)
-            .build();
-        match entry.color {
-            Some(color) => row.append(&crate::chart_style::color_dot(color)),
-            None => {
-                // In the Adwaita icon theme (`emblem-system-symbolic` isn't
-                // since GNOME 48).
-                let icon = gtk::Image::from_icon_name("system-run-symbolic");
-                icon.set_accessible_role(gtk::AccessibleRole::Presentation);
-                row.append(&icon);
-            }
-        }
+/// The widgets of one row of the list, built once per list item and
+/// filled in for each entry it shows.
+struct EntryWidgets {
+    row: gtk::Box,
+    color: Rc<Cell<CategoryColor>>,
+    dot: gtk::DrawingArea,
+    automatic: gtk::Image,
+    title: gtk::Label,
+    subtitle: gtk::Label,
+    check: gtk::Image,
+}
+
+impl EntryWidgets {
+    fn new() -> Self {
+        let row = gtk::Box::builder().spacing(10).margin_top(6).margin_bottom(6).build();
+        let color = Rc::new(Cell::new(CategoryColor::Blue));
+        let dot = crate::chart_style::variable_color_dot(Rc::clone(&color));
+        // In the Adwaita icon theme (`emblem-system-symbolic` isn't since
+        // GNOME 48).
+        let automatic = gtk::Image::from_icon_name("system-run-symbolic");
+        automatic.set_accessible_role(gtk::AccessibleRole::Presentation);
         let labels = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
-        let title = gtk::Label::builder().label(&entry.title).xalign(0.0).wrap(true).build();
+        let title = gtk::Label::builder().xalign(0.0).wrap(true).build();
+        let subtitle = gtk::Label::builder().xalign(0.0).wrap(true).build();
+        subtitle.add_css_class("caption");
+        subtitle.add_css_class("dim-label");
         labels.append(&title);
-        if let Some(subtitle) = &entry.subtitle {
-            let label = gtk::Label::builder().label(subtitle).xalign(0.0).wrap(true).build();
-            label.add_css_class("caption");
-            label.add_css_class("dim-label");
-            labels.append(&label);
-        }
+        labels.append(&subtitle);
+        let check = gtk::Image::from_icon_name("object-select-symbolic");
+        check.update_property(&[gtk::accessible::Property::Label(&gettext("Current choice"))]);
+        row.append(&dot);
+        row.append(&automatic);
         row.append(&labels);
-        if entry.current {
-            let check = gtk::Image::from_icon_name("object-select-symbolic");
-            check.update_property(&[gtk::accessible::Property::Label(&gettext("Current choice"))]);
-            row.append(&check);
+        row.append(&check);
+        EntryWidgets { row, color, dot, automatic, title, subtitle, check }
+    }
+
+    /// Shows `entry`: colour dot (or the "Automatic" icon), name and
+    /// subtitle, a check mark on the current choice; children indented.
+    fn show(&self, entry: &PickerEntry) {
+        self.row.set_margin_start(if entry.child { 30 } else { 6 });
+        if let Some(color) = entry.color {
+            self.color.set(color);
+            self.dot.queue_draw();
         }
-        item.set_child(Some(&row));
-    });
-    factory.connect_unbind(|_, item| {
-        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-            item.set_child(None::<&gtk::Widget>);
-        }
-    });
-    factory
+        self.dot.set_visible(entry.color.is_some());
+        self.automatic.set_visible(entry.color.is_none());
+        self.title.set_label(&entry.title);
+        self.subtitle.set_label(entry.subtitle.as_deref().unwrap_or_default());
+        self.subtitle.set_visible(entry.subtitle.is_some());
+        self.check.set_visible(entry.current);
+    }
+}
+
+/// The rows of the list (see [`EntryWidgets`]).
+fn entry_factory() -> gtk::SignalListItemFactory {
+    let build = |_: &gtk::ListItem| {
+        let widgets = EntryWidgets::new();
+        let child = widgets.row.clone().upcast();
+        (widgets, child)
+    };
+    widgets::list_item_factory(build, |widgets: &EntryWidgets, item| {
+        widgets::with_item(item, |entry: &PickerEntry| widgets.show(entry));
+    })
 }
 
 #[cfg(test)]

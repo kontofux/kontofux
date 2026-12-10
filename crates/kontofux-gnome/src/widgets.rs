@@ -5,11 +5,16 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Small widget helpers shared by the forms and dialogs: error marks on rows
-// and plain alerts with a "Close" button.
+// Small widget helpers shared by the forms, dialogs and lists: error marks
+// on rows, plain alerts with a "Close" button and list item factories.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
+use gtk::glib;
 
 /// Marks a row as invalid (or not), visibly and for assistive technology.
 pub(crate) fn mark_invalid(row: &impl IsA<gtk::Widget>, invalid: bool) {
@@ -64,4 +69,46 @@ pub(crate) fn release_focus_within(widget: &impl IsA<gtk::Widget>) {
 /// The text of a `GtkStringList` item, for searching a combo row.
 pub(crate) fn string_expression() -> gtk::PropertyExpression {
     gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<&gtk::Expression>, "string")
+}
+
+/// A list item factory that builds `W` (the item's widgets) once per list
+/// item, with `build`, and binds it to each item the list shows, with
+/// `bind`: scrolling recycles the widgets instead of building new ones.
+pub(crate) fn list_item_factory<W: 'static>(
+    build: impl Fn(&gtk::ListItem) -> (W, gtk::Widget) + 'static,
+    bind: impl Fn(&W, &gtk::ListItem) + 'static,
+) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    let widgets: Rc<RefCell<HashMap<gtk::ListItem, Rc<W>>>> = Rc::default();
+    let map = Rc::clone(&widgets);
+    factory.connect_setup(move |_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let (built, child) = build(item);
+        item.set_child(Some(&child));
+        map.borrow_mut().insert(item.clone(), Rc::new(built));
+    });
+    let map = Rc::clone(&widgets);
+    factory.connect_bind(move |_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let built = map.borrow().get(item).cloned();
+        if let Some(built) = built {
+            bind(&built, item);
+        }
+    });
+    factory.connect_teardown(move |_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            widgets.borrow_mut().remove(item);
+        }
+    });
+    factory
+}
+
+/// Calls `f` with the item a list item shows, if it is a
+/// `glib::BoxedAnyObject` of `T`.
+pub(crate) fn with_item<T: 'static>(item: &gtk::ListItem, f: impl FnOnce(&T)) {
+    if let Some(boxed) = item.item().and_downcast::<glib::BoxedAnyObject>() {
+        if let Ok(bound) = boxed.try_borrow::<T>() {
+            f(&bound);
+        }
+    }
 }

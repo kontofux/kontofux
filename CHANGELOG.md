@@ -110,6 +110,10 @@ A release's section is also its release notes on GitHub.
   once the first time after Kontofux started, showing that online banking
   is being checked, instead of reacting only after that check. An account
   without a bank connection is told without starting the bank helper.
+- The category picker reuses its rows while scrolling instead of building
+  new ones, and the Holdings tab changes only the rows of its lists that
+  differ after an edit or a synchronization, keeping the keyboard focus
+  and the scroll position.
 - Preferences no longer has an "Online Banking" page. The banking
   library's version is now part of the troubleshooting information (About
   Kontofux → Troubleshooting), and the About dialog's legal section names

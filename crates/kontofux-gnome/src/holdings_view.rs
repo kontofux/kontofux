@@ -53,6 +53,7 @@ use crate::depot_rows::{
     self, EntryTexts, HoldingsItem, MovementItem, MovementRow, PositionDetail, PositionRow, PositionSort,
 };
 use crate::plain_text::{self, PlainDescriptionExt};
+use crate::widgets::{self, with_item};
 use crate::{dates, style};
 
 /// Everything a position's detail shows, looked up when it is opened.
@@ -410,7 +411,7 @@ impl HoldingsView {
             };
             action.set_state(&sort.name().to_variant());
             view.state.sort.set(sort);
-            view.show_positions(true);
+            view.show_positions(true, false);
         });
         let weak = Rc::downgrade(self);
         self.kind_filter.connect_selected_notify(move |dropdown| {
@@ -421,7 +422,7 @@ impl HoldingsView {
             let index = dropdown.selected() as usize;
             let kind = index.checked_sub(1).and_then(|index| view.state.kinds.borrow().get(index).copied());
             view.state.kind.set(kind);
-            view.show_positions(true);
+            view.show_positions(true, false);
         });
         let weak = Rc::downgrade(self);
         self.mode.connect_active_name_notify(move |_| {
@@ -470,7 +471,7 @@ impl HoldingsView {
                 Request::OpenDetail(security_id) => view.open_detail(security_id),
                 Request::ToggleClosed => {
                     view.state.closed_expanded.set(!view.state.closed_expanded.get());
-                    view.show_positions(false);
+                    view.show_positions(false, false);
                 }
                 Request::OpenEntry(entry) => view.act(|account| HoldingsAction::OpenEntry { account, entry }),
             }
@@ -590,8 +591,12 @@ impl HoldingsView {
         let Some(account) = database.account(account_id) else {
             return;
         };
-        state.settings.set(settings);
-        state.statement_date.set(database.depot_snapshots(account_id).last().map(|snapshot| snapshot.as_of));
+        // The rows show amounts in the number format and positions their
+        // prices' age: other ones make every row show anew.
+        let statement_date = database.depot_snapshots(account_id).last().map(|snapshot| snapshot.as_of);
+        let rebind = another
+            | (state.settings.replace(settings) != settings)
+            | (state.statement_date.replace(statement_date) != statement_date);
         let rows = depot_rows::position_rows(database, account_id, today.year());
         let summary = depot_rows::depot_summary(database, account_id, &rows);
 
@@ -626,9 +631,9 @@ impl HoldingsView {
         self.fill_kind_filter(&kinds);
         state.kinds.replace(kinds);
         state.rows.replace(rows);
-        self.show_positions(another);
+        self.show_positions(another, rebind);
         state.movements.replace(depot_rows::movement_rows(database, account_id, None));
-        self.show_movements(another);
+        self.show_movements(another, rebind);
         if let Some(security) = state.detail_of.get() {
             self.fill_detail(security);
         }
@@ -694,8 +699,9 @@ impl HoldingsView {
         self.kind_filter.set_visible(kinds.len() > 1);
     }
 
-    /// Puts the positions in the list, from its top if `to_top`.
-    fn show_positions(&self, to_top: bool) {
+    /// Puts the positions in the list, from its top if `to_top`; changes
+    /// only the rows that differ unless `rebind` (every row shows anew).
+    fn show_positions(&self, to_top: bool, rebind: bool) {
         let state = &self.state;
         let items = depot_rows::holdings_items(
             state.rows.borrow().clone(),
@@ -703,15 +709,16 @@ impl HoldingsView {
             state.kind.get(),
             state.closed_expanded.get(),
         );
-        replace_items(&self.positions, items);
+        fill(&self.positions, items, rebind);
         if to_top && self.positions.n_items() > 0 {
             self.positions_view.scroll_to(0, gtk::ListScrollFlags::NONE, None);
         }
         self.show_content();
     }
 
-    /// Puts the movements (of the security chosen, if any) in the list.
-    fn show_movements(&self, to_top: bool) {
+    /// Puts the movements (of the security chosen, if any) in the list,
+    /// like [`Self::show_positions`].
+    fn show_movements(&self, to_top: bool, rebind: bool) {
         let state = &self.state;
         let held = |id: u64| state.movements.borrow().iter().any(|row| row.entry.security_id == id);
         // A security without entries any more: all of them again.
@@ -725,7 +732,7 @@ impl HoldingsView {
             .cloned()
             .collect();
         let name = only.and_then(|_| rows.first().map(|row| row.security_name.clone()));
-        replace_items(&self.movements, depot_rows::movement_items(rows));
+        fill(&self.movements, depot_rows::movement_items(rows), rebind);
         match name {
             Some(name) => {
                 // Translators: the Movements list shows one security's only.
@@ -743,7 +750,7 @@ impl HoldingsView {
     fn show_movements_of(&self, security: Option<u64>) {
         self.state.movements_of.set(security);
         self.mode.set_active_name(Some(MOVEMENTS));
-        self.show_movements(true);
+        self.show_movements(true, false);
     }
 
     /// Shows the list the toggle chose, or why it is empty.
@@ -851,55 +858,67 @@ fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(child).build()
 }
 
-/// Replaces the whole content of `store` by `items` in one change.
-fn replace_items<T: 'static>(store: &gio::ListStore, items: Vec<T>) {
-    let boxed: Vec<glib::BoxedAnyObject> = items.into_iter().map(glib::BoxedAnyObject::new).collect();
-    store.splice(0, store.n_items(), &boxed);
+/// Puts `items` into `store`: replaces everything if `rebind`, else only
+/// the part that differs from what the store holds, in one change, so
+/// unchanged rows keep their widgets, the focus and the scroll position (a
+/// depot may have up to 100,000 movements).
+fn fill<T: PartialEq + 'static>(store: &gio::ListStore, items: Vec<T>, rebind: bool) {
+    let old_len = store.n_items() as usize;
+    let range = if rebind {
+        (old_len > 0 || !items.is_empty()).then_some(Splice { position: 0, removed: old_len, added: items.len() })
+    } else {
+        let same = |old: usize, new: usize| {
+            store
+                .item(u32::try_from(old).unwrap_or(u32::MAX))
+                .and_downcast::<glib::BoxedAnyObject>()
+                .is_some_and(|boxed| boxed.try_borrow::<T>().is_ok_and(|item| *item == items[new]))
+        };
+        changed_range(old_len, items.len(), same)
+    };
+    let Some(Splice { position, removed, added }) = range else { return };
+    let boxed: Vec<glib::BoxedAnyObject> =
+        items.into_iter().skip(position).take(added).map(glib::BoxedAnyObject::new).collect();
+    let to_u32 = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    store.splice(to_u32(position), to_u32(removed), &boxed);
 }
 
-/// Calls `f` with the item a list item shows, if it is a `T`.
-fn with_item<T: 'static>(item: &gtk::ListItem, f: impl FnOnce(&T)) {
-    if let Some(boxed) = item.item().and_downcast::<glib::BoxedAnyObject>() {
-        if let Ok(bound) = boxed.try_borrow::<T>() {
-            f(&bound);
-        }
+/// A change of a list: at `position`, `removed` items replaced by `added`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Splice {
+    position: usize,
+    removed: usize,
+    added: usize,
+}
+
+/// The one change that turns a list of `old_len` items into one of
+/// `new_len`, from the first item that differs to the last (`same(old,
+/// new)` tells whether the items at those indices are equal); `None` if
+/// the lists are equal.
+fn changed_range(old_len: usize, new_len: usize, same: impl Fn(usize, usize) -> bool) -> Option<Splice> {
+    let shorter = old_len.min(new_len);
+    let prefix = (0..shorter).take_while(|&index| same(index, index)).count();
+    if prefix == old_len && prefix == new_len {
+        return None;
     }
+    let suffix = (1..=shorter - prefix).take_while(|&back| same(old_len - back, new_len - back)).count();
+    Some(Splice { position: prefix, removed: old_len - prefix - suffix, added: new_len - prefix - suffix })
 }
 
-/// A list item factory that builds `W` once per list item and binds it to
-/// each item it shows. `bind` decides whether the item is activatable.
+/// A [`widgets::list_item_factory`] whose list items take no focus and
+/// aren't selectable: the keyboard focus goes to the row inside (or the
+/// heading's button), which shows it and is labelled for screen readers.
+/// `bind` decides whether the item is activatable.
 fn factory<W: 'static>(
     build: impl Fn(&gtk::ListItem) -> (W, gtk::Widget) + 'static,
     bind: impl Fn(&W, &gtk::ListItem) + 'static,
 ) -> gtk::SignalListItemFactory {
-    let factory = gtk::SignalListItemFactory::new();
-    let widgets: Rc<RefCell<std::collections::HashMap<gtk::ListItem, Rc<W>>>> = Rc::default();
-    let map = Rc::clone(&widgets);
-    factory.connect_setup(move |_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        // The keyboard focus goes to the row inside (or the heading's
-        // button), which shows it and is labelled for screen readers.
+    let build = move |item: &gtk::ListItem| {
         item.set_selectable(false);
         item.set_activatable(false);
         item.set_focusable(false);
-        let (built, child) = build(item);
-        item.set_child(Some(&child));
-        map.borrow_mut().insert(item.clone(), Rc::new(built));
-    });
-    let map = Rc::clone(&widgets);
-    factory.connect_bind(move |_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let built = map.borrow().get(item).cloned();
-        if let Some(built) = built {
-            bind(&built, item);
-        }
-    });
-    factory.connect_teardown(move |_, item| {
-        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-            widgets.borrow_mut().remove(item);
-        }
-    });
-    factory
+        build(item)
+    };
+    widgets::list_item_factory(build, bind)
 }
 
 /// Lets Enter and Space on `row`, which holds the keyboard focus of the
@@ -1489,6 +1508,61 @@ mod tests {
 
     const DEPOT: u64 = 1;
 
+    fn range(old: &[u32], new: &[u32]) -> Option<(usize, usize, usize)> {
+        changed_range(old.len(), new.len(), |o, n| old[o] == new[n]).map(|s| (s.position, s.removed, s.added))
+    }
+
+    /// Old items, new items, and the change between them: (position,
+    /// removed, added).
+    type RangeCase = (&'static [u32], &'static [u32], Option<(usize, usize, usize)>);
+
+    #[test]
+    fn only_the_part_of_a_list_that_differs_changes() {
+        let cases: &[RangeCase] = &[
+            (&[1, 2, 3], &[1, 2, 3], None),
+            (&[], &[], None),
+            (&[1, 2, 3], &[1, 9, 3], Some((1, 1, 1))),
+            (&[2, 3], &[1, 2, 3], Some((0, 0, 1))),
+            (&[1, 2, 3], &[1, 2], Some((2, 1, 0))),
+            (&[1, 2, 3], &[], Some((0, 3, 0))),
+            (&[], &[1, 2], Some((0, 0, 2))),
+            (&[1, 2, 2, 3], &[1, 2, 3], Some((2, 1, 0))),
+            (&[1, 2, 3], &[4, 5, 6], Some((0, 3, 3))),
+        ];
+        for (old, new, expected) in cases {
+            assert_eq!(range(old, new), *expected, "{old:?} → {new:?}");
+        }
+    }
+
+    fn items_of(store: &gio::ListStore) -> Vec<glib::BoxedAnyObject> {
+        (0..store.n_items()).filter_map(|i| store.item(i).and_downcast::<glib::BoxedAnyObject>()).collect()
+    }
+
+    #[test]
+    fn filling_a_list_keeps_the_items_that_are_unchanged() {
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        fill(&store, vec![1, 2, 3, 4], false);
+        let before = items_of(&store);
+        let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&changes);
+        store.connect_items_changed(move |_, position, removed, added| {
+            seen.borrow_mut().push((position, removed, added));
+        });
+
+        fill(&store, vec![1, 2, 9, 4], false);
+        fill(&store, vec![1, 2, 9, 4], false);
+
+        let after = items_of(&store);
+        assert_eq!(*changes.borrow(), [(2, 1, 1)], "one change, none for the same items");
+        assert_eq!(after.iter().map(|item| *item.borrow::<i32>()).collect::<Vec<_>>(), [1, 2, 9, 4]);
+        for index in [0, 1, 3] {
+            assert_eq!(after[index], before[index], "item {index} kept");
+        }
+
+        fill(&store, vec![1, 2, 9, 4], true);
+        assert_eq!(changes.borrow().last(), Some(&(0, 4, 4)), "rebinding replaces everything");
+    }
+
     fn draft(security_id: u64, month: u32, kind: EntryKind) -> EntryDraft {
         let date = Date::new(2026, month, 1).unwrap();
         EntryDraft { security_id, date, settlement_date: None, kind, payment: PaymentLink::Open, note: None }
@@ -1526,9 +1600,9 @@ mod tests {
         database
     }
 
-    fn store_of<T: 'static>(items: Vec<T>) -> gio::ListStore {
+    fn store_of<T: PartialEq + 'static>(items: Vec<T>) -> gio::ListStore {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-        replace_items(&store, items);
+        fill(&store, items, true);
         store
     }
 
