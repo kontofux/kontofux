@@ -95,6 +95,12 @@ A release's section is also its release notes on GitHub.
   Kontofux → Troubleshooting), and the About dialog's legal section names
   the banking library and the source of the bank directory.
 
+### Fixed
+
+- German: every entry of the main menu has its own access key; "Import
+  Transactions from File", "Find Transactions" and "Change Password" no
+  longer share theirs with "About Kontofux", "Lock" and "New Transfer".
+
 ## [0.0.2] - 2026-12-10
 
 ### Added

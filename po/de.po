@@ -710,7 +710,7 @@ msgstr "Konto _hinzufügen …"
 #: crates/kontofux-gnome/resources/window.ui:736
 #: crates/kontofux-gnome/resources/window.ui:776
 msgid "_Import Transactions from File…"
-msgstr "Transaktionen aus Datei _importieren …"
+msgstr "Transaktionen aus Datei i_mportieren …"
 
 #: crates/kontofux-gnome/resources/window.ui:768
 msgid "_Statements"
@@ -746,11 +746,11 @@ msgstr "Bankverbindung _hinzufügen …"
 
 #: crates/kontofux-gnome/resources/window.ui:806
 msgid "_Find Transactions"
-msgstr "Transaktionen _suchen"
+msgstr "Transaktionen s_uchen"
 
 #: crates/kontofux-gnome/resources/window.ui:812
 msgid "_Change Password…"
-msgstr "Passwort ä_ndern …"
+msgstr "_Passwort ändern …"
 
 #: crates/kontofux-gnome/resources/window.ui:816
 msgid "_Lock"
