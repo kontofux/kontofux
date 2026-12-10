@@ -31,7 +31,10 @@
 //
 // A series of operations can share one progress dialog, or show progress
 // in the caller's own view (`ProgressScope`); cancelling it stops the
-// series.
+// series. The progress dialog is presented only by its `ProgressDisplay`,
+// which keeps it from covering what the user has to deal with: the
+// operation's questions, the notices between the operations of a series,
+// the window's question whether to cancel (see `bank_progress`).
 //
 // One operation runs at a time, and the application is held while it does.
 // A request arriving while a quick local query (capabilities, a file import,
@@ -83,7 +86,7 @@ use kontofux_core::{BackendId, BackendState, ConnectionKind, Database, PinStorag
 use zeroize::Zeroizing;
 
 use crate::application::KontofuxApplication;
-use crate::bank_progress::{step_subtitle, CancelWarning, InlineProgress, ProgressDialog};
+use crate::bank_progress::{step_subtitle, CancelWarning, InlineProgress, ProgressDisplay, UserTurn};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::change::Change;
 use crate::config::BANK_HELPER;
@@ -399,9 +402,9 @@ pub(crate) struct ScopeState {
 }
 
 enum Presenter {
-    /// One dialog, created once an operation needs it, closed with the
+    /// One dialog, presented once an operation needs it, closed with the
     /// scope.
-    Dialog { dialog: RefCell<Option<Rc<ProgressDialog>>>, subtitle: RefCell<Option<String>> },
+    Dialog(Rc<ProgressDisplay>),
     /// The caller shows progress itself; no dialog.
     Inline(InlineProgress),
 }
@@ -409,17 +412,29 @@ enum Presenter {
 impl ProgressScope {
     /// Operations show their progress in one shared dialog.
     pub(crate) fn dialog(app: &KontofuxApplication) -> Self {
-        Self::new(app, Presenter::Dialog { dialog: RefCell::default(), subtitle: RefCell::default() })
+        Self::new(app, |state| {
+            let state = Weak::clone(state);
+            let weak_app = app.downgrade();
+            // The series' Cancel stops the running operation and the rest.
+            Presenter::Dialog(ProgressDisplay::new(app, CancelWarning::None, move || {
+                if let Some(state) = state.upgrade() {
+                    state.cancelled.set(true);
+                }
+                if let Some(app) = weak_app.upgrade() {
+                    app.bank_service().cancel();
+                }
+            }))
+        })
     }
 
     /// Operations show no progress dialog; `show` gets their status texts.
     /// The caller offers cancelling itself (see [`ProgressScope::cancel`]).
     pub(crate) fn inline(app: &KontofuxApplication, show: impl Fn(&str) + 'static) -> Self {
-        Self::new(app, Presenter::Inline(InlineProgress::new(show)))
+        Self::new(app, |_| Presenter::Inline(InlineProgress::new(show)))
     }
 
-    fn new(app: &KontofuxApplication, presenter: Presenter) -> Self {
-        let state = Rc::new(ScopeState { presenter, cancelled: Cell::new(false) });
+    fn new(app: &KontofuxApplication, presenter: impl FnOnce(&Weak<ScopeState>) -> Presenter) -> Self {
+        let state = Rc::new_cyclic(|state| ScopeState { presenter: presenter(state), cancelled: Cell::new(false) });
         let mut current = app.bank_service().scope.borrow_mut();
         let registered = current.is_none();
         if registered {
@@ -431,12 +446,8 @@ impl ProgressScope {
     /// Names the operation that comes next: `name`, number `number` of
     /// `total`.
     pub(crate) fn set_step(&self, name: &str, number: usize, total: usize) {
-        if let Presenter::Dialog { dialog, subtitle } = &self.state.presenter {
-            let text = step_subtitle(name, number, total);
-            if let Some(dialog) = dialog.borrow().as_ref() {
-                dialog.set_subtitle(Some(&text));
-            }
-            subtitle.replace(Some(text));
+        if let Presenter::Dialog(display) = &self.state.presenter {
+            display.dialog().set_subtitle(Some(&step_subtitle(name, number, total)));
         }
     }
 
@@ -465,10 +476,8 @@ impl Drop for ProgressScope {
                 *current = None;
             }
         }
-        if let Presenter::Dialog { dialog, .. } = &self.state.presenter {
-            if let Some(dialog) = dialog.take() {
-                dialog.close();
-            }
+        if let Presenter::Dialog(display) = &self.state.presenter {
+            display.end();
         }
     }
 }
@@ -538,6 +547,15 @@ impl BankService {
         let active = self.active.borrow().clone();
         if let Some(active) = active {
             active.cancel();
+        }
+    }
+
+    /// Keeps the running operation's progress from being presented on top
+    /// of `dialog`, which the user deals with meanwhile, until it closes.
+    pub(crate) fn keep_progress_below(&self, dialog: &impl IsA<adw::Dialog>) {
+        let display = self.active.borrow().as_ref().and_then(|active| active.display.clone());
+        if let Some(display) = display {
+            display.hold_while_open(dialog);
         }
     }
 
@@ -749,11 +767,13 @@ async fn run_with_pin(
     service.active.replace(Some(Rc::clone(&active)));
     let result = drive(app, &active, request, hooks).await;
     active.close_dialogs();
+    // The series' progress, which stays open, must not cover these notices.
+    let series = active.display.as_ref().filter(|_| active.shares_progress());
     let pin = active.pin.take();
     if pin.as_ref().is_some_and(|pin| pin.keeper.rejection_untold()) {
-        show_stored_pin_rejected(app);
+        show_stored_pin_rejected(app, series);
     }
-    show_bank_messages(app, &active.bank_messages.take());
+    show_bank_messages(app, &active.bank_messages.take(), series);
     active.shut_down().await;
     service.active.take();
     service.notify_idle();
@@ -808,8 +828,9 @@ pub(crate) fn bank_messages_texts(messages: &[BankMessage]) -> (String, String) 
     (heading, body)
 }
 
-/// Shows the bank's messages of an operation, if it sent any.
-fn show_bank_messages(app: &KontofuxApplication, messages: &[BankMessage]) {
+/// Shows the bank's messages of an operation, if it sent any; `series` is
+/// the progress of the series it belongs to, kept from covering them.
+fn show_bank_messages(app: &KontofuxApplication, messages: &[BankMessage], series: Option<&Rc<ProgressDisplay>>) {
     if messages.is_empty() {
         return;
     }
@@ -821,11 +842,12 @@ fn show_bank_messages(app: &KontofuxApplication, messages: &[BankMessage]) {
     dialog.add_response("close", &gettext("_Close"));
     dialog.set_default_response(Some("close"));
     dialog.set_close_response("close");
-    dialog.present(app.active_window().as_ref());
+    show_notice(app, &dialog, series);
 }
 
-/// Tells the user that the bank rejected a stored PIN, which is deleted.
-fn show_stored_pin_rejected(app: &KontofuxApplication) {
+/// Tells the user that the bank rejected a stored PIN, which is deleted
+/// (see [`show_bank_messages`] for `series`).
+fn show_stored_pin_rejected(app: &KontofuxApplication, series: Option<&Rc<ProgressDisplay>>) {
     let dialog = adw::AlertDialog::new(
         Some(&gettext("Stored PIN Deleted")),
         Some(&gettext(
@@ -834,7 +856,16 @@ fn show_stored_pin_rejected(app: &KontofuxApplication) {
     );
     dialog.add_response("close", &gettext("_Close"));
     dialog.set_default_response(Some("close"));
-    dialog.present(app.active_window().as_ref());
+    show_notice(app, &dialog, series);
+}
+
+/// Shows `notice` once an operation is over; the progress of its series
+/// (`series`), if any, waits until it is closed.
+fn show_notice(app: &KontofuxApplication, notice: &adw::AlertDialog, series: Option<&Rc<ProgressDisplay>>) {
+    if let Some(series) = series {
+        series.hold_while_open(notice);
+    }
+    notice.present(app.active_window().as_ref());
 }
 
 /// What to do with a helper after its sandbox report.
@@ -956,7 +987,10 @@ struct Active {
     pin: RefCell<Option<PinTarget>>,
     /// The bank's messages to the user, shown when the operation is over.
     bank_messages: RefCell<Vec<BankMessage>>,
-    progress: RefCell<Option<Rc<ProgressDialog>>>,
+    /// Where its progress shows: its own dialog or its series' (see
+    /// [`Active::shares_progress`]); `None` when the caller's own view
+    /// shows it.
+    display: Option<Rc<ProgressDisplay>>,
     /// The series this operation belongs to, if any: its dialog (not this
     /// operation's) or the caller's own view shows the progress.
     scope: Option<Rc<ScopeState>>,
@@ -996,6 +1030,27 @@ impl Active {
         };
         forward_log(stderr);
 
+        // An order shows its own dialog, with its own cancel warning, and
+        // its outcome never depends on another operation's Cancel.
+        let scope = if request.sends_order() { None } else { app.bank_service().scope.borrow().clone() };
+        let warning = if request.sends_order() { CancelWarning::OrderOutcome } else { CancelWarning::None };
+        let display = match scope.as_ref().map(|scope| &scope.presenter) {
+            Some(Presenter::Dialog(display)) => {
+                // A cancelled series keeps showing "Cancelling…".
+                let cancelled = scope.as_ref().is_some_and(|scope| scope.cancelled.get());
+                display.begin_run((!cancelled).then_some(warning));
+                Some(Rc::clone(display))
+            }
+            Some(Presenter::Inline(_)) => None,
+            None => {
+                let weak_app = app.downgrade();
+                Some(ProgressDisplay::new(app, warning, move || {
+                    if let Some(app) = weak_app.upgrade() {
+                        app.bank_service().cancel();
+                    }
+                }))
+            }
+        };
         let active = Rc::new(Self {
             process,
             stdout,
@@ -1011,32 +1066,16 @@ impl Active {
             prompts: RefCell::default(),
             pin: RefCell::default(),
             bank_messages: RefCell::default(),
-            progress: RefCell::default(),
-            // An order shows its own dialog, with its own cancel warning,
-            // and its outcome never depends on another operation's Cancel.
-            scope: if request.sends_order() { None } else { app.bank_service().scope.borrow().clone() },
+            display,
+            scope,
             app: app.downgrade(),
             _hold: app.hold(),
         });
-        match active.scope.as_ref().map(|scope| &scope.presenter) {
-            // The series' dialog is already open: it shows this operation
-            // right away.
-            Some(Presenter::Dialog { dialog, .. }) => {
-                if let Some(dialog) = dialog.borrow().as_ref() {
-                    // A cancelled series keeps showing "Cancelling…".
-                    if !active.scope.as_ref().is_some_and(|scope| scope.cancelled.get()) {
-                        dialog.begin_run(active.cancel_warning());
-                    }
-                    active.progress.replace(Some(Rc::clone(dialog)));
-                }
-            }
-            Some(Presenter::Inline(_)) | None => {}
-        }
         let delay = if active.stop_silently { SILENT_PROGRESS_DELAY } else { PROGRESS_DELAY };
         let weak = Rc::downgrade(&active);
         glib::timeout_add_local_once(delay, move || {
             if let Some(active) = weak.upgrade() {
-                active.show_progress();
+                active.make_progress_due();
             }
         });
         if active.stop_silently {
@@ -1068,8 +1107,8 @@ impl Active {
             return;
         }
         log::info!("Cancelling the bank operation");
-        if let Some(progress) = self.progress.borrow().as_ref() {
-            progress.set_cancelling();
+        if let Some(display) = &self.display {
+            display.dialog().set_cancelling();
         }
         let message = self.session.borrow().cancel();
         match message {
@@ -1093,49 +1132,23 @@ impl Active {
         self.process.force_exit();
     }
 
-    fn cancel_warning(&self) -> CancelWarning {
-        if self.sends_order {
-            CancelWarning::OrderOutcome
-        } else {
-            CancelWarning::None
-        }
-    }
-
-    fn show_progress(self: &Rc<Self>) {
-        if self.progress.borrow().is_some() || self.finished.get() {
+    /// The operation has taken noticeable time or reported something: its
+    /// progress shows, once nothing is the user's turn (see
+    /// [`ProgressDisplay`]).
+    fn make_progress_due(&self) {
+        // A series' dialog outlives its operations: an ended one's timer
+        // must not show it.
+        if self.finished.get() {
             return;
         }
-        let Some(app) = self.app.upgrade() else {
-            return;
-        };
-        let scope = self.scope.as_ref();
-        if matches!(scope.map(|scope| &scope.presenter), Some(Presenter::Inline(_))) {
-            return;
+        if let Some(display) = &self.display {
+            display.make_due();
         }
-        let weak_app = app.downgrade();
-        let weak_scope = scope.map(Rc::downgrade);
-        let dialog = ProgressDialog::new(self.cancel_warning(), move || {
-            if let Some(scope) = weak_scope.as_ref().and_then(std::rc::Weak::upgrade) {
-                scope.cancelled.set(true);
-            }
-            if let Some(app) = weak_app.upgrade() {
-                app.bank_service().cancel();
-            }
-        });
-        if self.cancel_requested.get() {
-            dialog.set_cancelling();
-        }
-        if let Some(Presenter::Dialog { dialog: shared, subtitle }) = scope.map(|scope| &scope.presenter) {
-            dialog.set_subtitle(subtitle.borrow().as_deref());
-            shared.replace(Some(Rc::clone(&dialog)));
-        }
-        dialog.present(app.active_window().as_ref());
-        self.progress.replace(Some(dialog));
     }
 
     /// Whether the progress dialog belongs to a series, which closes it.
     fn shares_progress(&self) -> bool {
-        matches!(self.scope.as_ref().map(|scope| &scope.presenter), Some(Presenter::Dialog { .. }))
+        matches!(self.scope.as_ref().map(|scope| &scope.presenter), Some(Presenter::Dialog(_)))
     }
 
     fn on_event(self: &Rc<Self>, event: &Event) {
@@ -1150,10 +1163,10 @@ impl Active {
         self.apply_pin_changes();
         let shows_progress = matches!(event, Event::Log { .. } | Event::LeftOut(_) | Event::AnswerNotDelivered);
         if shows_progress && !self.stop_silently {
-            self.show_progress();
+            self.make_progress_due();
         }
-        if let Some(progress) = self.progress.borrow().as_ref() {
-            progress.apply(event);
+        if let Some(display) = &self.display {
+            display.dialog().apply(event);
         }
         if let Some(Presenter::Inline(inline)) = self.scope.as_ref().map(|scope| &scope.presenter) {
             inline.apply(event);
@@ -1204,6 +1217,11 @@ impl Active {
             self.answer(id, Answer::Cancel);
             return;
         };
+        // The user's turn from now on, before the dialog is shown: no
+        // progress may be presented on top of it meanwhile.
+        if let Some(display) = &self.display {
+            display.begin_turn(UserTurn::Prompt(id));
+        }
         let weak = Rc::downgrade(self);
         let order = self.order.clone();
         let pin_context = self.pin_context.clone();
@@ -1211,9 +1229,15 @@ impl Active {
             // The operation may have ended (or the prompt expired) before
             // this first ran; then there is nothing to ask. From here to
             // the dialog being shown nothing else can run.
-            if !weak.upgrade().is_some_and(|active| active.session.borrow().is_prompt_open(id)) {
+            let Some(active) = weak.upgrade() else {
+                return;
+            };
+            let open = active.session.borrow().is_prompt_open(id);
+            if !open {
+                active.end_turn(id);
                 return;
             }
+            drop(active);
             let register = {
                 let weak = Weak::clone(&weak);
                 move |dialog: &adw::Dialog| {
@@ -1253,9 +1277,18 @@ impl Active {
             };
             if let Some(active) = weak.upgrade() {
                 active.prompts.borrow_mut().remove(&id);
+                // Answered: waiting on the bank again.
+                active.end_turn(id);
                 active.answer(id, answer);
             }
         });
+    }
+
+    /// The question `id` is over: answered, closed, or moot.
+    fn end_turn(&self, id: PromptId) {
+        if let Some(display) = &self.display {
+            display.end_turn(UserTurn::Prompt(id));
+        }
     }
 
     fn answer(&self, id: PromptId, answer: Answer) {
@@ -1271,6 +1304,7 @@ impl Active {
         if let Some(dialog) = dialog {
             dialog.force_close();
         }
+        self.end_turn(id);
     }
 
     fn close_dialogs(&self) {
@@ -1279,9 +1313,11 @@ impl Active {
         for dialog in prompts {
             dialog.force_close();
         }
-        if let Some(progress) = self.progress.take() {
-            if !self.shares_progress() {
-                progress.close();
+        if let Some(display) = &self.display {
+            if self.shares_progress() {
+                display.end_operation();
+            } else {
+                display.end();
             }
         }
     }
