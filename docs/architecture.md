@@ -1455,9 +1455,10 @@ that isn't a depot, has no transactions, and for which the bank explicitly
 offers holdings (`Availability::Offered`, not `BankDecides`, which a bank
 that leaves its permissions open reports for every account) is synced as a
 depot and becomes one once the bank reports a position or movement for it
-(`SyncSummary::converted_to_depot`, said in the summary); it then gets the
-connection's only checking account as its reference account if it never had
-one (`reference::preset`, as after linking at setup, `reference::preset_all`;
+(`SyncSummary::converted_to_depot`, said in the summary). After every
+synchronized account, a depot or savings account that never had a
+reference account gets the connection's only checking account
+(`reference::preset`, as after linking at setup, `reference::preset_all`;
 one the user cleared is never preset again, `Account::reference_unset`).
 `sync::batches` turns the neutral holdings and movements into the core's
 `SyncHoldings` and `SyncedMovements`: holdings complete only if the backend
@@ -1743,7 +1744,17 @@ typed IBAN of one of them is named below the heading and fills an empty
 name (removed again if the IBAN changes, like a BIC filled in from the bank
 directory). A payee IBAN of the sending account is refused
 (`validate_input`). Names and IBANs are never logged; `RecipientChoice`'s
-`Debug` leaves them out.
+`Debug` leaves them out. "Transfer To" (`transfer_shortcut.rs`: a submenu of
+a linked account's context menu and of the transactions' "+" button, which
+is an `AdwSplitButton` while one such account is shown) opens New Transfer
+with sender and recipient filled in (`present_transfer(window, from,
+Some(recipient))` → `PayeeFields::choose`). Its items come from
+`recipients::transfer_targets` (`sends_transfers`: linked, euro, not a
+depot; a savings account with a valid reference account offers only that
+one, any other account everything the picker lists) and are rebuilt each
+time the menu opens, so they follow accounts, links, references and other
+accounts without a refresh; they activate `win.transfer-to` with target
+`(tst)` (sender, recipient kind, id). Only the shortcut is restricted.
 
 **Lifecycle (`kontofux-core/src/payments.rs`).**
 `Draft ⇄ Validated → Sending → Accepted | Rejected | NotSent | Unknown | Cancelled`,

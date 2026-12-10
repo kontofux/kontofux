@@ -87,6 +87,7 @@ mod tan_image;
 mod transaction_dialog;
 mod transaction_rows;
 mod transactions;
+mod transfer_shortcut;
 mod transfers_dialog;
 mod unlock_page;
 mod widgets;

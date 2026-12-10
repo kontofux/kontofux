@@ -58,7 +58,6 @@
                       <object class="AdwComboRow" id="reference_row">
                         <property name="use-markup">False</property>
                         <property name="title" translatable="yes">Reference Account</property>
-                        <property name="subtitle" translatable="yes">Where its money moves to and from</property>
                         <property name="enable-search">True</property>
                         <property name="visible">False</property>
                       </object>

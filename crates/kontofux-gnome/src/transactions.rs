@@ -19,7 +19,9 @@
  */
 
 // The Transactions tab: a search bar, a toolbar (search, filters and
-// order, collapse/expand all, add) and one virtualized `GtkListView` of the
+// order, collapse/expand all, add; for one account that sends transfers
+// "add" is a split button that also offers them, see
+// `crate::transfer_shortcut`) and one virtualized `GtkListView` of the
 // whole history, grouped by month (collapsible) and day.
 //
 // The view is built once per window and kept. Its rows come from
@@ -71,6 +73,7 @@ use crate::transaction_rows::{
     build_rows, changed_range, is_visible, neighbour, reversed, rows_by_id, CategoryLabel, CategorySource, Matches,
     MonthKey, Row, RowFilter, RowNames, RowSelection, SortOrder, Splice, TransferLabel,
 };
+use crate::transfer_shortcut::{AddButton, TargetsSource};
 
 /// A batch edit of the selected transactions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +189,9 @@ fn key_command(key: gdk::Key, modifiers: gdk::ModifierType, on_row: bool, has_se
 pub(crate) struct TransactionsCallbacks {
     /// The "+" (add transaction) button.
     pub(crate) on_create_requested: Box<dyn Fn()>,
+    /// What the "+" button's "Transfer To" offers from an account, asked
+    /// each time its menu opens.
+    pub(crate) transfer_targets: TargetsSource,
     /// "Edit Transaction" in a row's menu.
     pub(crate) on_edit_requested: Box<dyn Fn(u64)>,
     /// "Delete Transaction" in a row's menu.
@@ -404,6 +410,7 @@ pub(crate) struct TransactionsView {
     /// Says that only a figure's transactions show.
     selection_banner: adw::Banner,
     actions: gio::SimpleActionGroup,
+    add: Rc<AddButton>,
     /// The selection holds only securities accounts.
     only_depots: Cell<bool>,
     state: Rc<State>,
@@ -486,6 +493,15 @@ impl TransactionsView {
         selection_banner.set_button_label(Some(&gettext("Show _All")));
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let actions = gio::SimpleActionGroup::new();
+        let weak = Rc::downgrade(&state);
+        let add = AddButton::new(
+            move || {
+                if let Some(state) = weak.upgrade() {
+                    (state.callbacks.on_create_requested)();
+                }
+            },
+            Rc::clone(&state.callbacks.transfer_targets),
+        );
         let view = Rc::new(TransactionsView {
             root,
             store,
@@ -497,6 +513,7 @@ impl TransactionsView {
             search_entry,
             selection_banner,
             actions,
+            add,
             only_depots: Cell::new(false),
             state,
         });
@@ -532,6 +549,12 @@ impl TransactionsView {
         if self.only_depots.replace(only_depots) != only_depots {
             self.update_empty_state();
         }
+    }
+
+    /// Offers transfers from `sender` on the "+" button (see
+    /// `crate::transfer_shortcut::sender_of`), or only "Add Transaction".
+    pub(crate) fn set_transfer_sender(&self, sender: Option<u64>) {
+        self.add.set_sender(sender);
     }
 
     /// The widget to put on the Transactions tab.
@@ -803,24 +826,13 @@ impl TransactionsView {
         select.add_css_class("flat");
         select.update_property(&[gtk::accessible::Property::Label(&gettext("Select Transactions"))]);
 
-        let add =
-            gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text(gettext("Add Transaction")).build();
-        add.add_css_class("flat");
-        add.update_property(&[gtk::accessible::Property::Label(&gettext("Add Transaction"))]);
-        let weak = Rc::downgrade(&self.state);
-        add.connect_clicked(move |_| {
-            if let Some(state) = weak.upgrade() {
-                (state.callbacks.on_create_requested)();
-            }
-        });
-
         toolbar.append(&search);
         toolbar.append(&filters);
         toolbar.append(&collapse_all);
         toolbar.append(&expand_all);
         toolbar.append(&gtk::Box::builder().hexpand(true).build());
         toolbar.append(&select);
-        toolbar.append(&add);
+        toolbar.append(self.add.widget());
         self.root.append(&toolbar);
     }
 

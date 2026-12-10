@@ -8,7 +8,9 @@
 //! Who a transfer can be sent to without typing the details: the user's
 //! own accounts, in Kontofux and outside it (`Database::other_accounts`).
 //! The payment form offers them in a picker ([`recipient_choices`]) and
-//! names the account a typed IBAN belongs to ([`known_recipient`]).
+//! names the account a typed IBAN belongs to ([`known_recipient`]). An
+//! account's "Transfer To" shortcut offers some of them
+//! ([`transfer_targets`]).
 //!
 //! Choosing one only fills the form: what is sent is what the form holds,
 //! checked and reviewed like anything typed. The account the money leaves
@@ -155,6 +157,44 @@ pub fn recipient_choices(db: &Database, sender: Option<u64>) -> Vec<RecipientCho
 pub fn known_recipient(db: &Database, sender: Option<u64>, iban: &str) -> Option<RecipientChoice> {
     let iban = validate_iban(iban).ok()?;
     recipient_choices(db, sender).into_iter().find(|choice| choice.iban == iban)
+}
+
+/// Whether the account `account_id` sends transfers, and so has a
+/// "Transfer To" shortcut: it is linked to a bank, in euro and not a
+/// securities account.
+pub fn sends_transfers(db: &Database, account_id: u64) -> bool {
+    db.account_link(account_id).is_some()
+        && db
+            .account(account_id)
+            .is_some_and(|account| account.currency() == Currency::EUR && account.account_type != AccountType::Depot)
+}
+
+/// The recipients the "Transfer To" shortcut of the account `from` offers
+/// (see [`sends_transfers`]; none for an account that doesn't send any).
+/// Savings accounts usually send only to their reference account: one
+/// with a (valid) reference account offers only that, and nothing if it
+/// can't receive a transfer. Any other account, and a savings account
+/// without one, offers every own account [`recipient_choices`] lists.
+///
+/// Only the shortcut is restricted: the transfer form offers every
+/// recipient, since banks differ.
+pub fn transfer_targets(db: &Database, from: u64) -> Vec<RecipientChoice> {
+    if !sends_transfers(db, from) {
+        return Vec::new();
+    }
+    let choices = recipient_choices(db, Some(from));
+    match only_target(db, from) {
+        Some(reference) => choices.into_iter().filter(|choice| choice.source == reference).collect(),
+        None => choices,
+    }
+}
+
+/// The one recipient the shortcut of `from` is restricted to, if any: a
+/// savings account's reference account.
+fn only_target(db: &Database, from: u64) -> Option<RecipientSource> {
+    let is_savings = db.account(from)?.account_type == AccountType::Savings;
+    let reference = db.reference_account(from).filter(|_| is_savings)?;
+    Some(RecipientSource::Account(reference.id))
 }
 
 /// Whether a SEPA transfer can go to `account`: in euro and not a
@@ -384,6 +424,120 @@ mod tests {
         for secret in ["Tagesgeld", "Erika", SAVINGS, "DE02"] {
             assert!(!debug.contains(secret), "{debug}");
         }
+    }
+
+    /// Linked accounts "Giro", "Tagesgeld" and "Depot", the unlinked
+    /// "Wallet" (with an IBAN) and "Card" (without), and one other account.
+    struct Targets {
+        setup: Setup,
+        giro: u64,
+        savings: u64,
+        depot: u64,
+        wallet: u64,
+        card: u64,
+        other: u64,
+    }
+
+    impl Targets {
+        fn new() -> Self {
+            let mut setup = Setup::new();
+            let giro = setup.account("Giro", AccountType::Checking, Some(GIRO), None);
+            setup.link(giro, GIRO);
+            let savings = setup.account("Tagesgeld", AccountType::Savings, None, None);
+            setup.link(savings, SAVINGS);
+            let depot = setup.account("Depot", AccountType::Depot, None, None);
+            setup.link(depot, "DE12500105170648489890");
+            let wallet = setup.account("Wallet", AccountType::Cash, Some(AUSTRIAN), None);
+            let card = setup.account("Card", AccountType::CreditCard, None, None);
+            let other = setup.db.add_other_account("Building society", OTHER, OtherAccountKind::Savings).unwrap();
+            Targets { setup, giro, savings, depot, wallet, card, other }
+        }
+
+        fn targets(&self, from: u64) -> Vec<RecipientSource> {
+            transfer_targets(&self.setup.db, from).iter().map(|choice| choice.source).collect()
+        }
+    }
+
+    #[test]
+    fn the_transfer_shortcut_is_restricted_only_for_savings_with_a_reference() {
+        use RecipientSource::{Account, OtherAccount};
+        enum Offers {
+            AllBut(u64),
+            Only(u64),
+        }
+        type Arrange = fn(&mut Targets);
+        // Every `Targets::new()` has the same ids.
+        let t = Targets::new();
+        let cases: [(&str, Arrange, u64, Offers); 6] = [
+            ("checking: unrestricted", |_| {}, t.giro, Offers::AllBut(t.giro)),
+            ("savings without a reference: unrestricted", |_| {}, t.savings, Offers::AllBut(t.savings)),
+            (
+                "savings with a reference: only it",
+                |t| t.setup.db.set_reference_account(t.savings, Some(t.giro)).unwrap(),
+                t.savings,
+                Offers::Only(t.giro),
+            ),
+            (
+                "a cleared reference: unrestricted",
+                |t| {
+                    t.setup.db.set_reference_account(t.savings, Some(t.giro)).unwrap();
+                    t.setup.db.set_reference_account(t.savings, None).unwrap();
+                },
+                t.savings,
+                Offers::AllBut(t.savings),
+            ),
+            (
+                "a checking account's reference restricts nothing",
+                |t| t.setup.db.set_reference_account(t.giro, Some(t.savings)).unwrap(),
+                t.giro,
+                Offers::AllBut(t.giro),
+            ),
+            (
+                "an invalid stored reference is ignored",
+                |t| {
+                    t.setup.db.account_mut(t.savings).unwrap().reference =
+                        crate::model::ReferenceChoice::Account(t.depot)
+                },
+                t.savings,
+                Offers::AllBut(t.savings),
+            ),
+        ];
+        for (name, arrange, from, offers) in cases {
+            let mut targets = Targets::new();
+            arrange(&mut targets);
+            let expected: Vec<RecipientSource> = match offers {
+                Offers::Only(reference) => vec![Account(reference)],
+                Offers::AllBut(sender) => {
+                    [Account(t.giro), Account(t.savings), Account(t.wallet), OtherAccount(t.other)]
+                        .into_iter()
+                        .filter(|source| *source != Account(sender))
+                        .collect()
+                }
+            };
+            assert_eq!(targets.targets(from), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_reference_that_cant_receive_a_transfer_leaves_the_shortcut_empty() {
+        let mut t = Targets::new();
+        t.setup.db.set_reference_account(t.savings, Some(t.card)).unwrap();
+
+        assert_eq!(t.targets(t.savings), []);
+    }
+
+    #[test]
+    fn only_linked_euro_accounts_that_arent_depots_have_a_transfer_shortcut() {
+        let mut t = Targets::new();
+        let dollars = t.setup.account("Dollars", AccountType::Checking, None, None);
+        t.setup.link(dollars, "DE75512108001245126199");
+        t.setup.db.account_mut(dollars).unwrap().balance = Money::zero(Currency::new("USD").unwrap());
+
+        for (name, from) in [("a depot", t.depot), ("unlinked", t.wallet), ("not in euro", dollars), ("unknown", 999)] {
+            assert!(!sends_transfers(&t.setup.db, from), "{name}");
+            assert_eq!(t.targets(from), [], "{name}");
+        }
+        assert!(sends_transfers(&t.setup.db, t.giro) && sends_transfers(&t.setup.db, t.savings));
     }
 
     #[test]

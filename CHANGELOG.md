@@ -91,6 +91,14 @@ A release's section is also its release notes on GitHub.
   name or IBAN, and fills in holder, IBAN and BIC. A typed IBAN of one of
   your accounts is named below "Recipient" and fills in an empty name; a
   transfer to the account it is sent from is refused.
+- "Transfer To" in a linked account's menu, and in the menu of the
+  transactions' "+" button while one linked account is shown (the button
+  still adds a transaction): opens a new transfer from that account to the
+  own account picked, filled in. A savings account with a reference
+  account offers only that one; New Transfer itself is never restricted.
+- A savings account gets its login's only checking account as reference
+  account, like a securities account: when its bank connection is set up,
+  or at its next synchronization (never over one chosen or set to none).
 
 ### Changed
 

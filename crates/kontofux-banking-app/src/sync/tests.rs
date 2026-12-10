@@ -792,6 +792,22 @@ fn an_account_synced_as_a_depot_becomes_one_with_its_logins_checking_account_as_
 }
 
 #[test]
+fn a_synced_savings_account_without_a_reference_gets_its_logins_checking_account() {
+    let mut f = fixture();
+    f.db.account_mut(f.savings).unwrap().account_type = AccountType::Savings;
+    let mut plans = plan(&f.db, SyncScope::Connection(f.first), options(), everything());
+    let plan = plans.remove(0);
+    let results = plan.accounts.iter().map(|account| result_for(account, Ok(data(Vec::new())))).collect();
+    let outcomes = batches(&plan, results, Timestamp(9), TODAY).unwrap();
+
+    let reports = apply(&mut f.db, outcomes);
+
+    assert!(reports.iter().all(|report| report.result.is_ok()));
+    assert_eq!(f.db.account(f.savings).unwrap().reference_account_id(), Some(f.giro));
+    assert_eq!(f.db.account(f.giro).unwrap().reference_account_id(), None, "a checking account has none");
+}
+
+#[test]
 fn sync_all_names_the_depots_it_leaves_out_for_a_tan() {
     let (mut f, depot) = with_depot();
     assert!(left_out_for_tan(&f.db, SyncScope::All).is_empty(), "no TAN needed");

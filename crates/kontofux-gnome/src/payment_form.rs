@@ -492,7 +492,7 @@ impl PayeeFields {
     /// Fills the recipient rows with `choice` (see
     /// [`recipient_picker::fill_plan`]), looks its bank up and moves on to
     /// the first row left to fill in.
-    fn choose(self: &Rc<Self>, choice: &RecipientChoice) {
+    pub(crate) fn choose(self: &Rc<Self>, choice: &RecipientChoice) {
         let plan = recipient_picker::fill_plan(&self.purpose.text(), choice);
         self.auto_name.replace(None);
         // First: changing the IBAN removes what was filled in for the old

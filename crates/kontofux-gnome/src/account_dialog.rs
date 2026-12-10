@@ -149,6 +149,20 @@ pub(crate) fn has_reference(account_type: AccountType) -> bool {
     matches!(account_type, AccountType::Depot | AccountType::Savings)
 }
 
+/// What the Reference Account row says it is for an account of
+/// `account_type` (see [`has_reference`]).
+pub(crate) fn reference_subtitle(account_type: AccountType) -> String {
+    match account_type {
+        AccountType::Savings => gettext("Where transfers from this account go"),
+        AccountType::Depot
+        | AccountType::Checking
+        | AccountType::CreditCard
+        | AccountType::Cash
+        | AccountType::Loan
+        | AccountType::Investment => gettext("Where its money moves to and from"),
+    }
+}
+
 /// An account that can be another's reference account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReferenceCandidate {
@@ -546,6 +560,7 @@ impl KontofuxAccountDialog {
         let imp = self.imp();
         let account_type = self.selected_type();
         imp.reference_row.set_visible(has_reference(account_type));
+        imp.reference_row.set_subtitle(&reference_subtitle(account_type));
         let lock = balance_lock(account_type, imp.facts.get());
         for row in [&*imp.balance_row, &*imp.balance_date_row] {
             row.set_sensitive(lock.is_none());
@@ -828,6 +843,12 @@ mod tests {
         let with_reference: Vec<AccountType> =
             ACCOUNT_TYPES.iter().map(|(t, _)| *t).filter(|t| has_reference(*t)).collect();
         assert_eq!(with_reference, [AccountType::Savings, AccountType::Depot]);
+    }
+
+    #[test]
+    fn the_reference_row_says_what_the_reference_is_for() {
+        assert_eq!(reference_subtitle(AccountType::Savings), "Where transfers from this account go");
+        assert_eq!(reference_subtitle(AccountType::Depot), "Where its money moves to and from");
     }
 
     #[test]

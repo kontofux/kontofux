@@ -371,7 +371,8 @@ can become another type again, for example after your bank's account was
 taken for a securities account: its recorded holdings and prices are
 deleted with the change, and Kontofux asks before. Its
 balance is the value of its holdings once they have prices and can't be
-typed then. **Reference Account** (also for savings accounts) is the
+typed then. **Reference Account** (also for savings accounts: the one account their
+**Transfer To** offers, see "Transfers and standing orders") is the
 account its money moves to and from: any other account that isn't a
 securities account, of any bank or none. Changing it looks for the
 payments of the securities account there anew; links you made stay. If
@@ -406,9 +407,12 @@ to add it, link it to an existing account, or leave it out. A securities
 account (depot) your bank lists is added as a securities account, in the
 group **Investments**; it can be linked only to a securities account or to
 an account without transactions, which then becomes one. If the
-connection has exactly one checking account, it becomes the securities
-account's reference account (the account purchases are paid from), which
-you can change in the account's settings at any time. Connections are
+connection has exactly one checking account, it becomes the reference
+account of its securities accounts (the account purchases are paid from)
+and savings accounts (the account they transfer to), unless you chose
+one or set it to none; savings accounts added before get it at their
+next synchronization. You can change it in the account's settings at any
+time. Connections are
 managed (TAN method, account list, removal) under **Bank Connections**.
 Removing a connection keeps your accounts and transactions.
 
@@ -520,6 +524,19 @@ everything before the review. If you type the IBAN of one of your accounts,
 Kontofux names the account below **Recipient** and fills in the holder's
 name if that row is empty. The account the money leaves from is never
 offered, and a transfer to it is refused.
+
+Quicker: **Transfer To** in a linked account's context menu lists your
+accounts and opens a new transfer from that account to the one you pick,
+filled in as with **Choose…**, ready for the amount. While the
+transactions of one linked account are shown, the **+** button above them
+has a menu with **New Transfer…** and **Transfer To** as well; the button
+itself still adds a transaction. Savings accounts can usually send money
+only to their reference account: a savings account that has one (**Edit
+Account** → **Reference Account**) offers only that account here (nothing
+if it has no IBAN); without one, and for every other account, all your
+accounts are offered. Securities accounts have no **Transfer To**. Only
+this shortcut is restricted: **New Transfer…** and **Choose…** always
+offer all your accounts, since banks differ.
 
 Kontofux checks the details (IBAN, characters SEPA allows, your bank's
 limits and lead times) and has the order written exactly as your bank will

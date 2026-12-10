@@ -498,9 +498,10 @@ pub struct AccountReport {
 }
 
 /// Applies the successful outcomes to the database, each on its own: one
-/// failing account doesn't keep the others from being updated. An account
-/// that became a depot gets its connection's only checking account as its
-/// reference account, as at setup ([`reference::preset`]).
+/// failing account doesn't keep the others from being updated. A depot
+/// (also one the sync just made one) or savings account that never had a
+/// reference account gets its connection's only checking account, as at
+/// setup ([`reference::preset`]).
 pub fn apply(database: &mut Database, outcomes: Vec<AccountSyncOutcome>) -> Vec<AccountReport> {
     outcomes
         .into_iter()
@@ -508,9 +509,7 @@ pub fn apply(database: &mut Database, outcomes: Vec<AccountSyncOutcome>) -> Vec<
             let result = outcome.result.map_err(AccountFailure::Bank).and_then(|batch| {
                 let connection_id = batch.connection_id;
                 let summary = database.apply_sync_batch(batch).map_err(AccountFailure::Database)?;
-                if summary.converted_to_depot {
-                    reference::preset(database, outcome.account_id, connection_id);
-                }
+                reference::preset(database, outcome.account_id, connection_id);
                 Ok(summary)
             });
             AccountReport { account_id: outcome.account_id, result, notes: outcome.notes }

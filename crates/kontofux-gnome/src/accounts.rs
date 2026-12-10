@@ -41,6 +41,7 @@ use gettextrs::{gettext, ngettext};
 use gtk::gio;
 
 use crate::plain_text;
+use crate::transfer_shortcut::{TargetsSource, TransferToSlot};
 
 /// What the account sidebar is currently scoped to. `Group` covers every
 /// account in that group at once (its own accounts, not sub-groups — this
@@ -81,6 +82,9 @@ pub(crate) struct AccountsCallbacks {
     /// Fires with the account id when the user picks "New Transfer" on a
     /// bank-linked account row.
     pub(crate) on_transfer_requested: Box<dyn Fn(u64)>,
+    /// What a bank-linked account row's "Transfer To" submenu offers, asked
+    /// each time its menu opens.
+    pub(crate) transfer_targets: TargetsSource,
     /// Fires with the account id when the user picks "Standing Orders" on
     /// a bank-linked account row.
     pub(crate) on_standing_orders_requested: Box<dyn Fn(u64)>,
@@ -139,6 +143,7 @@ pub(crate) fn populate(
         on_sync_requested,
         on_statements_requested,
         on_transfer_requested,
+        transfer_targets,
         on_standing_orders_requested,
         on_scheduled_transfers_requested,
         on_forget_dismissed_requested,
@@ -146,6 +151,7 @@ pub(crate) fn populate(
     let on_statements_requested = Rc::new(on_statements_requested);
     let payments = Rc::new(PaymentCallbacks {
         on_transfer_requested: Box::new(on_transfer_requested),
+        transfer_targets,
         on_standing_orders_requested: Box::new(on_standing_orders_requested),
         on_scheduled_transfers_requested: Box::new(on_scheduled_transfers_requested),
     });
@@ -322,6 +328,7 @@ fn new_statements_badge(count: usize) -> gtk::Image {
 /// The payment entries of a linked account's context menu.
 struct PaymentCallbacks {
     on_transfer_requested: Box<dyn Fn(u64)>,
+    transfer_targets: TargetsSource,
     on_standing_orders_requested: Box<dyn Fn(u64)>,
     on_scheduled_transfers_requested: Box<dyn Fn(u64)>,
 }
@@ -368,8 +375,9 @@ impl AccountMenu {
 }
 
 /// Gives `row` its menu: "Edit" and "Delete", "Synchronize" and the payment
-/// entries for bank-linked accounts, "Statements", and "Allow Deleted
-/// Transactions Again" where they apply.
+/// entries for bank-linked accounts ("Transfer To" filled in each time the
+/// menu opens, see `crate::transfer_shortcut`), "Statements", and "Allow
+/// Deleted Transactions Again" where they apply.
 fn attach_account_context_menu(row: &adw::ActionRow, target: AccountMenu, callbacks: &AccountRowCallbacks) {
     let offers_statements = target.offers_statements();
     let (standing_orders, scheduled_transfers) = (target.offers_standing_orders(), target.offers_scheduled_transfers());
@@ -389,6 +397,7 @@ fn attach_account_context_menu(row: &adw::ActionRow, target: AccountMenu, callba
         let payments = Rc::clone(&callbacks.payments);
         add(&gettext("New _Transfer…"), "transfer", Box::new(move || (payments.on_transfer_requested)(account_id)));
     }
+    let transfer_to = linked.then(|| TransferToSlot::new(&menu));
     if standing_orders {
         let payments = Rc::clone(&callbacks.payments);
         add(
@@ -424,7 +433,16 @@ fn attach_account_context_menu(row: &adw::ActionRow, target: AccountMenu, callba
     add(&gettext("_Delete…"), "delete", Box::new(move || on_delete_requested(account_id, account_name.clone())));
 
     row.insert_action_group("row", Some(&actions));
-    row.add_suffix(&crate::context_menu::attach(row, menu.upcast_ref(), &gettext("Account Actions")));
+    let button = crate::context_menu::attach(row, menu.upcast_ref(), &gettext("Account Actions"));
+    if let Some(slot) = transfer_to {
+        let targets = Rc::clone(&callbacks.payments.transfer_targets);
+        button.connect_active_notify(move |button| {
+            if button.is_active() {
+                slot.fill(account_id, &targets(account_id));
+            }
+        });
+    }
+    row.add_suffix(&button);
 }
 
 #[cfg(test)]

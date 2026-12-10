@@ -40,6 +40,7 @@ use gettextrs::gettext;
 use gtk::glib;
 use kontofux_banking::{BankErrorKind, Capabilities, InstantStatus, PaymentOutcome, PreparedOrder, Response};
 use kontofux_banking_app::payments::{self, BeginError, Delivery};
+use kontofux_core::recipients::{self, RecipientChoice, RecipientSource};
 use kontofux_core::{
     Availability, PayeeVerification, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, Timestamp,
 };
@@ -136,8 +137,10 @@ pub(crate) fn payment_accounts(app: &KontofuxApplication) -> Vec<(u64, String, O
 // New Transfer
 // ---------------------------------------------------------------------------
 
-/// Opens "New Transfer", from `account_id` if given.
-pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>) {
+/// Opens "New Transfer", from `account_id` if given, to `recipient` (one
+/// of the user's accounts, filled in as if chosen with "Choose…") if given
+/// and still offered.
+pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>, recipient: Option<RecipientSource>) {
     let Some(app) = window.application().and_downcast::<KontofuxApplication>() else {
         return;
     };
@@ -162,7 +165,7 @@ pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>)
             dialog.present(Some(&window));
             return;
         }
-        TransferDialog::present(&window, &app, capabilities, accounts, account_id);
+        TransferDialog::present(&window, &app, capabilities, accounts, account_id, recipient);
     });
 }
 
@@ -200,6 +203,7 @@ impl TransferDialog {
         capabilities: Capabilities,
         accounts: Vec<(u64, String, Option<String>)>,
         account_id: Option<u64>,
+        recipient: Option<RecipientSource>,
     ) {
         let account = plain_text::combo_row(&gettext("From Account"));
         let labels: Vec<String> = accounts
@@ -266,6 +270,17 @@ impl TransferDialog {
             keep.take();
         });
         this.dialog.present(Some(window));
+        if let Some(choice) = recipient.and_then(|source| this.offered_recipient(app, source)) {
+            this.fields.choose(&choice);
+        }
+    }
+
+    /// The recipient `source` as the form offers it when sending from the
+    /// selected account, if it does.
+    fn offered_recipient(&self, app: &KontofuxApplication, source: RecipientSource) -> Option<RecipientChoice> {
+        let session = app.session();
+        let database = &session.as_ref()?.database;
+        recipients::recipient_choices(database, self.selected_account()).into_iter().find(|c| c.source == source)
     }
 
     /// Offers instant and dated transfers where backend and bank offer

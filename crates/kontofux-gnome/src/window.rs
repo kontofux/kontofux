@@ -58,6 +58,7 @@ use crate::reports_view::{DrillDown, KontofuxReportsView};
 use crate::saver::SaveFailure;
 use crate::transaction_dialog::{AccountChoice, KontofuxTransactionDialog, TransactionDraft};
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
+use crate::transfer_shortcut;
 
 /// Window actions that need the unlocked database.
 const SESSION_ACTIONS: &[&str] = &[
@@ -429,7 +430,23 @@ impl KontofuxWindow {
             })
             .build();
         let new_transfer_action = gio::ActionEntry::builder("new-transfer")
-            .activate(move |win: &Self, _, _| crate::payment_dialog::present_transfer(win, None))
+            .activate(move |win: &Self, _, _| crate::payment_dialog::present_transfer(win, None, None))
+            .build();
+        let new_transfer_from_action = gio::ActionEntry::builder(transfer_shortcut::NEW_TRANSFER_FROM_ACTION)
+            .parameter_type(Some(&u64::static_variant_type()))
+            .activate(move |win: &Self, _, target| {
+                if let Some(from) = target.and_then(u64::from_variant) {
+                    crate::payment_dialog::present_transfer(win, Some(from), None);
+                }
+            })
+            .build();
+        let transfer_to_action = gio::ActionEntry::builder(transfer_shortcut::TRANSFER_TO_ACTION)
+            .parameter_type(Some(&transfer_shortcut::target_type()))
+            .activate(move |win: &Self, _, target| {
+                if let Some((from, to)) = target.and_then(transfer_shortcut::parse_target) {
+                    crate::payment_dialog::present_transfer(win, Some(from), Some(to));
+                }
+            })
             .build();
         let payment_orders_action = gio::ActionEntry::builder("payment-orders")
             .activate(move |win: &Self, _, _| crate::payment_orders_view::present(win))
@@ -463,6 +480,8 @@ impl KontofuxWindow {
             synchronize_action,
             fetch_statements_action,
             new_transfer_action,
+            new_transfer_from_action,
+            transfer_to_action,
             payment_orders_action,
             change_password_action,
             lock_action,
@@ -585,6 +604,7 @@ impl KontofuxWindow {
         });
         TransactionsView::new(TransactionsCallbacks {
             on_create_requested,
+            transfer_targets: self.transfer_targets(),
             on_edit_requested,
             on_delete_requested,
             on_reviewed_changed,
@@ -641,6 +661,7 @@ impl KontofuxWindow {
     /// show the new scope, the list from its top.
     fn refresh_selection(&self) {
         let imp = self.imp();
+        self.update_transfer_sender();
         self.refresh_overview();
         imp.transactions_dirty.set(true);
         imp.transactions_scroll_to_top.set(true);
@@ -699,6 +720,7 @@ impl KontofuxWindow {
         imp.rebuilding_sidebar.set(false);
         imp.selected_filter.set(resolved);
         drop(session_ref);
+        self.update_transfer_sender();
         self.update_adaptive_chrome();
         resolved != previous
     }
@@ -721,11 +743,40 @@ impl KontofuxWindow {
             on_edit_group_requested: Box::new(move |id, name| on_edit_group((id, name))),
             on_sync_requested: on(self, |win, id| win.synchronize(SyncScope::Account(id))),
             on_statements_requested: on(self, crate::statements_view::present),
-            on_transfer_requested: on(self, |win, id| crate::payment_dialog::present_transfer(win, Some(id))),
+            on_transfer_requested: on(self, |win, id| crate::payment_dialog::present_transfer(win, Some(id), None)),
+            transfer_targets: self.transfer_targets(),
             on_standing_orders_requested: on(self, crate::standing_orders_view::present),
             on_scheduled_transfers_requested: on(self, crate::scheduled_transfers_view::present),
             on_forget_dismissed_requested: Box::new(move |id, name| on_forget((id, name))),
         }
+    }
+
+    /// What "Transfer To" offers from an account, read from the session
+    /// when asked (nothing while locked).
+    fn transfer_targets(&self) -> transfer_shortcut::TargetsSource {
+        let weak = self.downgrade();
+        Rc::new(move |from| {
+            let Some(win) = weak.upgrade() else { return Vec::new() };
+            let app = win.app();
+            let session = app.session();
+            session
+                .as_ref()
+                .map(|session| kontofux_core::recipients::transfer_targets(&session.database, from))
+                .unwrap_or_default()
+        })
+    }
+
+    /// Offers transfers from the selected account on the transactions' "+"
+    /// button, if it sends any (see `transfer_shortcut::sender_of`).
+    fn update_transfer_sender(&self) {
+        let app = self.app();
+        let session = app.session();
+        let sender = session.as_ref().and_then(|session| {
+            transfer_shortcut::sender_of(self.imp().selected_filter.get(), |id| {
+                kontofux_core::recipients::sends_transfers(&session.database, id)
+            })
+        });
+        self.transactions_view().set_transfer_sender(sender);
     }
 
     /// Which account ids `imp.selected_filter`'s current scope covers, for
