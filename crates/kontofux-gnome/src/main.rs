@@ -82,6 +82,8 @@ mod rule_dialog;
 mod salary_dialog;
 mod saver;
 mod scheduled_transfers_view;
+mod search_text;
+mod search_warmup;
 mod secure_text;
 mod session;
 mod settings_dialog;

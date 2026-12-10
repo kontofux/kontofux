@@ -49,20 +49,6 @@ pub(crate) fn purpose_summary(purpose: &str) -> String {
     summary
 }
 
-/// `text` with every run of whitespace (line breaks included) one space and
-/// none at either end: what the search compares, so a search for "rent
-/// january" finds a padded "Rent      January".
-pub(crate) fn collapse_whitespace(text: &str) -> String {
-    let mut collapsed = String::with_capacity(text.len());
-    for word in text.split_whitespace() {
-        if !collapsed.is_empty() {
-            collapsed.push(' ');
-        }
-        collapsed.push_str(word);
-    }
-    collapsed
-}
-
 /// The lines of one piece: split at runs of two or more whitespace
 /// characters, trimmed, without empty ones.
 fn piece_lines(piece: &str) -> impl Iterator<Item = &str> {
@@ -195,11 +181,5 @@ mod tests {
 
         assert_eq!(purpose_summary(&purpose), format!("{first}ßx"));
         assert_eq!(purpose_lines(&padded(&["Grüße aus Köln", "Straße"], 35)), ["Grüße aus Köln", "Straße"]);
-    }
-
-    #[test]
-    fn whitespace_runs_collapse_to_one_space() {
-        assert_eq!(collapse_whitespace("  Miete      Januar\n2026\t "), "Miete Januar 2026");
-        assert_eq!(collapse_whitespace(" \n "), "");
     }
 }

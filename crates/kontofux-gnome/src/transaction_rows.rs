@@ -41,8 +41,9 @@ use gettextrs::{gettext, pgettext};
 use kontofux_core::reports::{Analysis, AssignmentSource, TransferCounterpart, TransferFound};
 use kontofux_core::{BookingStatus, Category, Database, Date, NumberFormat, Settings, Transaction};
 
-use crate::purpose_text::{collapse_whitespace, purpose_summary};
+use crate::purpose_text::purpose_summary;
 use crate::report_text::SeriesMembership;
+use crate::search_text::{fold, transaction_text, SharedName};
 
 /// A fast hasher for the list's own keys: transaction ids, dates and
 /// months. They are Kontofux's own numbers, never chosen by someone who
@@ -121,7 +122,7 @@ pub(crate) enum CategorySource {
 pub(crate) struct CategoryLabel {
     /// The full name, e.g. "Groceries › Supermarket" (shared by every row
     /// of the category).
-    pub(crate) name: Rc<str>,
+    pub(crate) name: Rc<SharedName>,
     pub(crate) source: CategorySource,
 }
 
@@ -131,7 +132,7 @@ pub(crate) struct CategoryLabel {
 /// none until the next analysis).
 pub(crate) fn effective_category(
     tx: &Transaction,
-    names: &HashMap<u64, Rc<str>>,
+    names: &HashMap<u64, Rc<SharedName>>,
     analysis: Option<&Analysis>,
 ) -> Option<CategoryLabel> {
     if let Some(name) = tx.category_id.and_then(|id| names.get(&id)) {
@@ -149,16 +150,19 @@ pub(crate) fn effective_category(
 }
 
 /// Every category's full name by id, to share among rows.
-pub(crate) fn shared_names(categories: &[Category]) -> HashMap<u64, Rc<str>> {
-    crate::categories::full_names(categories).into_iter().map(|(id, name)| (id, Rc::from(name))).collect()
+pub(crate) fn shared_names(categories: &[Category]) -> HashMap<u64, Rc<SharedName>> {
+    crate::categories::full_names(categories)
+        .into_iter()
+        .map(|(id, name)| (id, Rc::new(SharedName::new(&name))))
+        .collect()
 }
 
 /// The names rows show, shared among them: categories' full names, and the
 /// user's accounts (in Kontofux and outside it) for transfers.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct RowNames {
-    pub(crate) categories: HashMap<u64, Rc<str>>,
-    pub(crate) accounts: HashMap<TransferCounterpart, Rc<str>>,
+    pub(crate) categories: HashMap<u64, Rc<SharedName>>,
+    pub(crate) accounts: HashMap<TransferCounterpart, Rc<SharedName>>,
     /// The database has a securities account.
     pub(crate) has_depots: bool,
 }
@@ -169,7 +173,7 @@ impl RowNames {
             categories: shared_names(database.categories()),
             accounts: crate::report_text::account_names(database)
                 .into_iter()
-                .map(|(account, name)| (account, Rc::from(name)))
+                .map(|(account, name)| (account, Rc::new(SharedName::new(&name))))
                 .collect(),
             has_depots: Self::has_depots(database),
         }
@@ -195,7 +199,7 @@ impl RowNames {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TransferLabel {
     /// The other account's name; `None` when it isn't known.
-    pub(crate) account: Option<Rc<str>>,
+    pub(crate) account: Option<Rc<SharedName>>,
     /// Money came in from the other account.
     pub(crate) incoming: bool,
     pub(crate) found: TransferFound,
@@ -264,10 +268,11 @@ pub(crate) struct TransactionRow {
     /// What the row's widgets show, made the first time it is shown in a
     /// number format (see [`TransactionRow::texts`]).
     texts: RefCell<Option<(NumberFormat, Rc<RowTexts>)>>,
-    /// Lower-case text the search looks in, built on the first search: the
-    /// fields one per line, each with its whitespace runs one space (the
-    /// stored texts stay as they are).
-    search_text: OnceCell<String>,
+    /// The text the search looks in (`search_text::transaction_text`):
+    /// built on a worker while the search bar is open (see
+    /// `crate::search_warmup`), else when a search needs it; forgotten when
+    /// the search closes.
+    search_text: RefCell<Option<Arc<str>>>,
 }
 
 /// The texts of a transaction row's widgets besides its counterparty and
@@ -342,7 +347,7 @@ impl TransactionRow {
             labels,
             summary: OnceCell::new(),
             texts: RefCell::default(),
-            search_text: OnceCell::new(),
+            search_text: RefCell::new(None),
         }
     }
 
@@ -375,39 +380,36 @@ impl TransactionRow {
         self.tx.checkmark
     }
 
-    fn search_text(&self) -> &str {
-        self.search_text.get_or_init(|| {
-            let tx = &*self.tx;
-            let minor = tx.amount.minor().checked_abs().unwrap_or(i64::MAX);
-            let exponent = tx.amount.currency().exponent();
-            // The amount as typed with either decimal separator, without
-            // grouping: "1234,50" and "1234.50".
-            let amounts = [
-                NumberFormat::new(kontofux_core::DecimalSeparator::Comma, false).format_fixed(minor, exponent),
-                NumberFormat::new(kontofux_core::DecimalSeparator::Period, false).format_fixed(minor, exponent),
-            ];
-            let iban = tx.counterparty_iban.as_deref().map(|iban| iban.replace(' ', ""));
-            // The purpose also as the row shows it: a word cut between two
-            // of the bank's pieces is whole there.
-            let mut fields: Vec<String> = [
-                Some(tx.counterparty.as_str()),
-                Some(tx.purpose.as_str()),
-                Some(self.summary()),
-                iban.as_deref(),
-                tx.comment.as_deref(),
-                self.labels.category.as_ref().map(|category| &*category.name),
-                self.labels.transfer.as_ref().and_then(|transfer| transfer.account.as_deref()),
-                Some(amounts[0].as_str()),
-                Some(amounts[1].as_str()),
-            ]
-            .into_iter()
-            .flatten()
-            .map(collapse_whitespace)
-            .collect();
-            // Mostly the summary is the purpose again.
-            fields.dedup();
-            fields.join("\n").to_lowercase()
-        })
+    /// Whether the search finds `needle` (folded, see
+    /// `search_text::fold`) in the transaction or in the name of its
+    /// category or transfer account. Builds the transaction's text if it
+    /// isn't there yet.
+    fn contains(&self, needle: &str) -> bool {
+        let in_text = self.search_text.borrow_mut().get_or_insert_with(|| transaction_text(&self.tx)).contains(needle);
+        in_text
+            || self.labels.category.as_ref().is_some_and(|category| category.name.contains(needle))
+            || self
+                .labels
+                .transfer
+                .as_ref()
+                .and_then(|transfer| transfer.account.as_ref())
+                .is_some_and(|name| name.contains(needle))
+    }
+
+    /// Whether the transaction's search text is built.
+    pub(crate) fn has_search_text(&self) -> bool {
+        self.search_text.borrow().is_some()
+    }
+
+    /// Takes `text` (built elsewhere from this row's transaction) as the
+    /// search text, unless the row has one.
+    pub(crate) fn set_search_text(&self, text: Arc<str>) {
+        self.search_text.borrow_mut().get_or_insert(text);
+    }
+
+    /// Frees the search text.
+    pub(crate) fn forget_search_text(&self) {
+        self.search_text.take();
     }
 }
 
@@ -486,6 +488,12 @@ pub(crate) fn row_for(
     let labels = RowLabels::of(tx, names, analysis);
     match previous {
         Some(row) if row.shows(tx, &labels) => Rc::clone(row),
+        Some(row) if Arc::ptr_eq(&row.tx, tx) => {
+            // Only the labels changed: the transaction's search text holds.
+            let new = TransactionRow::new(tx, labels);
+            new.search_text.replace(row.search_text.borrow().clone());
+            Rc::new(new)
+        }
         _ => Rc::new(TransactionRow::new(tx, labels)),
     }
 }
@@ -536,9 +544,8 @@ pub(crate) fn rows_by_id(rows: &[Row]) -> IdMap<u64, Rc<TransactionRow>> {
 /// What the list is narrowed to.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct RowFilter {
-    /// Lower-case search text, its whitespace collapsed like the text it is
-    /// looked for in (see [`TransactionRow::search_text`]); empty matches
-    /// everything.
+    /// The search text folded like the text it is looked for in (see
+    /// `search_text::fold`); empty matches everything.
     needle: String,
     pub(crate) unreviewed_only: bool,
     pub(crate) pending_only: bool,
@@ -548,7 +555,13 @@ pub(crate) struct RowFilter {
 
 impl RowFilter {
     pub(crate) fn set_search(&mut self, text: &str) {
-        self.needle = collapse_whitespace(text).to_lowercase();
+        self.needle = fold(text);
+    }
+
+    /// Whether a search text narrows the list (so the rows' search texts
+    /// are needed).
+    pub(crate) fn has_search(&self) -> bool {
+        !self.needle.is_empty()
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -559,7 +572,7 @@ impl RowFilter {
         (!self.unreviewed_only || !row.reviewed())
             && (!self.pending_only || !row.tx.status.is_booked())
             && self.selection.as_ref().is_none_or(|ids| ids.contains(&row.id))
-            && (self.needle.is_empty() || row.search_text().contains(&self.needle))
+            && (self.needle.is_empty() || row.contains(&self.needle))
     }
 }
 
@@ -1052,6 +1065,39 @@ mod tests {
     }
 
     #[test]
+    fn a_row_relabelled_keeps_its_search_text_and_is_found_by_its_new_names() {
+        let category = |name: &str| Category {
+            id: 9,
+            parent_id: None,
+            builtin: None,
+            name: Some(name.into()),
+            role: kontofux_core::reports::CategoryRole::Spending,
+            color: kontofux_core::reports::CategoryColor::Brown,
+        };
+        let mut groceries = tx(1, (2026, 5, 3), "REWE");
+        groceries.category_id = Some(9);
+        let groceries = Arc::new(groceries);
+        let search = |row: &TransactionRow, text: &str| {
+            let mut filter = RowFilter::default();
+            filter.set_search(text);
+            filter.matches(row)
+        };
+        let row = row_for(&groceries, &RowNames::of_categories(&[category("Food")]), None, None);
+        assert!(!row.has_search_text());
+        assert!(search(&row, "food") && search(&row, "rewe"));
+        assert!(row.has_search_text(), "built by the search");
+
+        let renamed = row_for(&groceries, &RowNames::of_categories(&[category("Groceries")]), None, Some(&row));
+
+        assert!(!Rc::ptr_eq(&row, &renamed), "another label, another row");
+        assert!(renamed.has_search_text(), "the transaction's text is kept");
+        assert!(search(&renamed, "groceries") && !search(&renamed, "food"));
+        renamed.forget_search_text();
+        assert!(!renamed.has_search_text());
+        assert!(search(&renamed, "rewe"), "built again when needed");
+    }
+
+    #[test]
     fn filters_narrow_to_unreviewed_and_pending_entries() {
         let mut reviewed = tx(1, (2026, 5, 3), "a");
         reviewed.checkmark = true;
@@ -1105,7 +1151,7 @@ mod tests {
 
         assert_eq!(
             effective_category(&tx_of(rewe), &names, Some(&analysis)),
-            Some(CategoryLabel { name: "Groceries".into(), source: CategorySource::Rule })
+            Some(CategoryLabel { name: Rc::new(SharedName::new("Groceries")), source: CategorySource::Rule })
         );
         assert_eq!(effective_category(&tx_of(unknown), &names, Some(&analysis)), None);
         assert_eq!(effective_category(&tx_of(rewe), &names, None), None, "no analysis yet");
@@ -1114,7 +1160,7 @@ mod tests {
         chosen.category_id = Some(groceries);
         assert_eq!(
             effective_category(&chosen, &names, None),
-            Some(CategoryLabel { name: "Groceries".into(), source: CategorySource::Manual }),
+            Some(CategoryLabel { name: Rc::new(SharedName::new("Groceries")), source: CategorySource::Manual }),
             "the user's choice shows before the analysis catches up"
         );
 
@@ -1462,7 +1508,11 @@ mod tests {
 
         assert_eq!(
             label(&database, moved, Some(&analysis)),
-            Some(TransferLabel { account: Some("Tagesgeld".into()), incoming: false, found: TransferFound::Iban })
+            Some(TransferLabel {
+                account: Some(Rc::new(SharedName::new("Tagesgeld"))),
+                incoming: false,
+                found: TransferFound::Iban
+            })
         );
         assert_eq!(label(&database, cash, Some(&analysis)), None);
 

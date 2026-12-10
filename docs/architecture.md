@@ -936,6 +936,19 @@ the scroll position, collapsed months and expanded rows survive:
   transactions that matched before (`transaction_rows::strictness`), and
   collapsing a month or switching filters is one pass over the rows in Rust.
 
+The search looks in a folded text per transaction (`search_text.rs`:
+fields one per line, whitespace runs one space, lower case) and in the
+folded names of its category and transfer account, folded once per name
+(`SharedName`). Building the texts of a long history takes a while, so it
+never happens on the GTK thread when it can be avoided
+(`search_warmup.rs`, GTK-free and tested): opening the search bar builds
+the texts the rows lack on a worker thread, which hands them to the rows;
+a search typed before they are there is held back (typing on replaces it)
+and applied once they are; closing the search cancels a build and frees
+the texts. A row relabelled by a new analysis keeps its transaction's
+text. Only rows added by a reload while a search is applied (another
+account selection) still build theirs on the spot.
+
 Binding a row to a recycled widget while scrolling only sets texts made
 once per row: the purpose summary, the amount in the number format and the
 accessible texts are cached on the row (`TransactionRow::{summary, texts}`,
@@ -953,7 +966,10 @@ earlier figures are only the Rust part of the old full refresh, without
 the per-row objects and filter calls of GTK's models): marking one
 transaction 1.5 ms (62 ms), deleting one 6 ms (54 ms), loading the list
 47 ms (104 ms), one account and back to all 62 ms (116 ms), collapsing a
-month 1 ms, a search letter that narrows to a few rows 0.3 ms (11 ms).
+month 1 ms, a search letter that narrows to a few rows 0.3 ms (11 ms);
+opening the search costs the GTK thread 7 ms and a worker 134 ms, after
+which the first letter takes 10 ms (it took 272 ms with the texts built on
+the GTK thread).
 
 The Transactions tab keeps a selection for batch edits by transaction id
 (`transaction_rows::RowSelection`, GTK-free and tested), not by list position,
@@ -980,7 +996,8 @@ break; nothing is cut by position. The collapsed row shows the lines as one
 paragraph of at most two lines (`purpose_summary`: a piece of exactly 27 or
 35 characters ending inside a word continues in the next without a space),
 the expanded row the lines themselves. The search compares texts with their
-whitespace runs collapsed, the needle too, and also looks in the summary.
+whitespace runs collapsed, the needle too, and also looks in the summary
+where it differs from the purpose.
 
 The account sidebar is a `GtkListBox` of `AdwActionRow`s (a few dozen rows,
 no virtualization needed): "All Accounts" and the groups at depth 0, the

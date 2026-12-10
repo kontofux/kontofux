@@ -58,13 +58,15 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gdk, gio, glib};
 use kontofux_core::reports::Analysis;
-use kontofux_core::{Database, Settings};
+use kontofux_core::{Database, Settings, Transaction};
 
 use crate::dates;
 use crate::depot_payments::{record_kind, record_label, RecordKind};
@@ -72,10 +74,12 @@ use crate::plain_text::{self, PlainDescriptionExt};
 use crate::purpose_text;
 use crate::row_list::{CatchUp, RowList};
 use crate::row_model::RowModel;
+use crate::search_text::SharedName;
+use crate::search_warmup::{self, Job, RowsState, SearchWarmup, Steps};
 use crate::style;
 use crate::transaction_rows::{
     neighbour, provisional_label, CategoryLabel, CategorySource, MonthKey, Row, RowFilter, RowNames, RowSelection,
-    SortOrder, TransferLabel,
+    SortOrder, TransactionRow, TransferLabel,
 };
 use crate::transfer_shortcut::{AddButton, TargetsSource};
 
@@ -290,15 +294,90 @@ struct State {
     /// The database has a securities account: a row's menu offers to
     /// record its transaction as a purchase or sale.
     has_depots: Cell<bool>,
+    /// When the search texts are built and a search applied.
+    warmup: RefCell<SearchWarmup>,
+    /// The build of search texts running, and its cancel flag.
+    building: RefCell<Option<(Job, Arc<AtomicBool>)>>,
 }
 
 impl State {
-    /// Narrows the list to what the filter changed by `change` matches.
-    fn change_filter(&self, change: impl FnOnce(&mut RowFilter)) {
-        let mut filter = self.list.borrow().filter().clone();
+    /// Narrows the list to what the filter changed by `change` matches;
+    /// a search waits for the rows' search texts (see
+    /// `crate::search_warmup`).
+    fn change_filter(self: &Rc<Self>, change: impl FnOnce(&mut RowFilter)) {
+        let held = self.warmup.borrow().held().cloned();
+        let mut filter = held.unwrap_or_else(|| self.list.borrow().filter().clone());
         change(&mut filter);
-        self.model.change(|list| (list.set_filter(filter), ()));
-        self.prune_selection();
+        let steps = self.warmup.borrow_mut().change(filter, self.rows_state());
+        self.take_steps(steps);
+    }
+
+    fn rows_state(&self) -> RowsState {
+        RowsState { missing: self.list.borrow().lacks_search_texts() }
+    }
+
+    /// The search bar opened or closed.
+    fn set_search_open(self: &Rc<Self>, open: bool) {
+        let steps = self.warmup.borrow_mut().set_open(open, self.rows_state());
+        self.take_steps(steps);
+    }
+
+    /// Does what the search warm-up decided.
+    fn take_steps(self: &Rc<Self>, steps: Steps) {
+        if let Some(job) = steps.cancel {
+            if let Some((running, cancelled)) = self.building.take() {
+                if running == job {
+                    cancelled.store(true, Ordering::Relaxed);
+                } else {
+                    self.building.replace(Some((running, cancelled)));
+                }
+            }
+        }
+        if let Some(filter) = steps.apply {
+            self.model.change(|list| (list.set_filter(filter), ()));
+            self.prune_selection();
+        }
+        if steps.forget {
+            self.list.borrow().forget_search_texts();
+        }
+        if let Some(job) = steps.build {
+            self.build_search_texts(job);
+        }
+    }
+
+    /// Builds the search texts the rows lack on a worker thread, as `job`,
+    /// and gives them to the rows still there.
+    fn build_search_texts(self: &Rc<Self>, job: Job) {
+        let (rows, transactions): (Vec<Weak<TransactionRow>>, Vec<Arc<Transaction>>) =
+            self.list.borrow().without_search_text().map(|row| (Rc::downgrade(row), Arc::clone(&row.tx))).unzip();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.building.replace(Some((job, Arc::clone(&cancelled))));
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let texts = gio::spawn_blocking(move || search_warmup::build_texts(&transactions, &cancelled)).await;
+            let Some(state) = weak.upgrade() else { return };
+            if !state.warmup.borrow().is_running(job) {
+                return;
+            }
+            state.building.take();
+            let done = match texts {
+                Ok(Some(texts)) => {
+                    for (row, text) in rows.iter().zip(texts) {
+                        if let Some(row) = row.upgrade() {
+                            row.set_search_text(text);
+                        }
+                    }
+                    true
+                }
+                Ok(None) => false,
+                Err(_) => {
+                    log::warn!("Building the search texts failed");
+                    false
+                }
+            };
+            let steps = state.warmup.borrow_mut().built(job, done, state.rows_state());
+            state.take_steps(steps);
+        });
     }
 
     /// Runs `f` with the rows and whether each is shown.
@@ -467,6 +546,8 @@ impl TransactionsView {
             selection_mode: Cell::new(false),
             has_depots: Cell::new(false),
             selection_bar: OnceCell::new(),
+            warmup: RefCell::default(),
+            building: RefCell::new(None),
         });
 
         let selection_model = gtk::NoSelection::new(Some(state.model.clone()));
@@ -607,6 +688,8 @@ impl TransactionsView {
             model.change(|list| (list.everything(), ()));
         }
         self.state.rows_changed();
+        let steps = self.state.warmup.borrow_mut().rows_changed(self.state.rows_state());
+        self.state.take_steps(steps);
         if scroll_to_top {
             self.scrolled.vadjustment().set_value(0.0);
         }
@@ -650,6 +733,8 @@ impl TransactionsView {
         }
         self.state.expanded.borrow_mut().clear();
         self.state.model.change(|list| (list.clear(), ()));
+        let steps = self.state.warmup.borrow_mut().reset();
+        self.state.take_steps(steps);
         self.state.headings.clear();
         for widgets in self.state.items.borrow().values() {
             widgets.blank();
@@ -695,11 +780,16 @@ impl TransactionsView {
             }
         });
         let entry = self.search_entry.downgrade();
+        let weak = Rc::downgrade(&self.state);
         self.search_bar.connect_search_mode_enabled_notify(move |bar| {
-            if !bar.is_search_mode() {
+            let open = bar.is_search_mode();
+            if !open {
                 if let Some(entry) = entry.upgrade() {
                     entry.set_text("");
                 }
+            }
+            if let Some(state) = weak.upgrade() {
+                state.set_search_open(open);
             }
         });
     }
@@ -1559,7 +1649,10 @@ fn show_category(
 ) {
     icon.set_visible(transfer.is_some());
     if let Some(transfer) = transfer {
-        label.set_label(&crate::report_text::transfer_text(transfer.account.as_deref(), transfer.incoming));
+        label.set_label(&crate::report_text::transfer_text(
+            transfer.account.as_deref().map(SharedName::shown),
+            transfer.incoming,
+        ));
         label.set_visible(true);
         label.add_css_class("dim-label");
         let found = crate::report_text::transfer_found_text(transfer.found);
@@ -1588,7 +1681,7 @@ fn category_detail_row(category: Option<&CategoryLabel>) -> adw::ActionRow {
     let value = match category {
         None => gettext("Without category"),
         Some(category) => match category.source {
-            CategorySource::Manual => category.name.to_string(),
+            CategorySource::Manual => category.name.shown().to_owned(),
             // Translators: a category chosen by Kontofux, e.g. "Groceries
             // (automatic)".
             _ => gettext("{category} (automatic)").replace("{category}", &category.name),
@@ -1614,7 +1707,9 @@ fn category_detail_row(category: Option<&CategoryLabel>) -> adw::ActionRow {
 fn transfer_detail_row(transfer: Option<&TransferLabel>) -> adw::ActionRow {
     let value = transfer.map_or_else(
         || gettext("No"),
-        |transfer| crate::report_text::transfer_text(transfer.account.as_deref(), transfer.incoming),
+        |transfer| {
+            crate::report_text::transfer_text(transfer.account.as_deref().map(SharedName::shown), transfer.incoming)
+        },
     );
     let row = detail_row(&gettext("Transfer Between Your Accounts"), &value);
     if let Some(transfer) = transfer {

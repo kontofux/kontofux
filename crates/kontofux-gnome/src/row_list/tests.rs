@@ -349,6 +349,37 @@ fn many_scattered_edits_are_one_splice() {
 }
 
 #[test]
+fn the_list_knows_when_rows_lack_their_search_text() {
+    let mut database = small();
+    let mut list = loaded(&database, None);
+    assert!(list.lacks_search_texts());
+    assert_eq!(list.without_search_text().count(), 5);
+
+    let mut filter = RowFilter::default();
+    filter.set_search("re");
+    list.set_filter(filter);
+    assert!(!list.lacks_search_texts(), "a search over every row built them all");
+    assert!(!list.lacks_search_texts(), "and knows it");
+
+    // Edited without a search: its new row waits for the next one.
+    list.set_filter(RowFilter::default());
+    let ids = edit(&mut database, 2, |tx| tx.purpose = "Tanken".into());
+    list.update(&database, in_scope(None), &ids.into_iter().collect(), RowNames::of(&database), None).unwrap();
+    assert_eq!(list.without_search_text().map(|row| row.id).collect::<Vec<_>>(), [2], "the edited row's new one");
+    assert!(list.lacks_search_texts());
+
+    let mut filter = RowFilter::default();
+    filter.set_search("tank");
+    list.set_filter(filter);
+    assert!(!list.lacks_search_texts());
+    assert_eq!(list.position_of(2), Some(2), "found by its new purpose");
+
+    list.forget_search_texts();
+    assert_eq!(list.without_search_text().count(), 5);
+    assert!(list.lacks_search_texts());
+}
+
+#[test]
 fn clearing_forgets_rows_filter_and_collapsed_months() {
     let database = small();
     let mut list = loaded(&database, None);
@@ -593,7 +624,12 @@ struct Timings {
     load: Duration,
     mark_one: Duration,
     delete_one: Duration,
-    /// The first letter of a search: every row's search text is made.
+    /// Opening the search: on the GTK thread, finding the rows without a
+    /// search text and later handing them their texts.
+    warmup_gtk: Duration,
+    /// Opening the search: building every row's search text, on a worker.
+    warmup_worker: Duration,
+    /// The first letter of a search, after the warm-up.
     first_letter: Duration,
     /// A second letter that still matches almost everything.
     broad_letter: Duration,
@@ -626,6 +662,28 @@ fn timings(shape: BigDatabase) -> Timings {
     let delete_one = time(&mut || {
         list.update(&database, in_scope(None), &[id].into(), RowNames::of(&database), None).unwrap();
     });
+
+    let mut job = (Vec::new(), Vec::new());
+    let collect = time(&mut || {
+        job = list
+            .without_search_text()
+            .map(|row| (Rc::downgrade(row), Arc::clone(&row.tx)))
+            .unzip::<_, _, Vec<std::rc::Weak<TransactionRow>>, Vec<Arc<Transaction>>>();
+    });
+    let (rows, transactions) = job;
+    let mut texts = None;
+    let warmup_worker = time(&mut || {
+        texts = crate::search_warmup::build_texts(&transactions, &std::sync::atomic::AtomicBool::new(false));
+    });
+    let hand_over = time(&mut || {
+        for (row, text) in rows.iter().zip(texts.take().unwrap()) {
+            if let Some(row) = row.upgrade() {
+                row.set_search_text(text);
+            }
+        }
+    });
+    assert!(!list.lacks_search_texts());
+    let warmup_gtk = collect + hand_over;
 
     let mut search = |text: &str| {
         let mut filter = RowFilter::default();
@@ -660,6 +718,8 @@ fn timings(shape: BigDatabase) -> Timings {
         load,
         mark_one,
         delete_one,
+        warmup_gtk,
+        warmup_worker,
         first_letter,
         broad_letter,
         narrow_letter,
@@ -685,6 +745,8 @@ fn the_list_of_a_big_history_changes_quickly() {
     for pass_time in [
         timings.load,
         timings.delete_one,
+        timings.warmup_gtk,
+        timings.warmup_worker,
         timings.first_letter,
         timings.broad_letter,
         timings.narrow_letter,
@@ -710,7 +772,8 @@ fn the_list_of_a_huge_history_changes_quickly() {
         timings.collapse < ms(30) && timings.unreviewed_only < ms(60) && timings.delete_one < ms(30),
         "{timings:?}"
     );
-    assert!(timings.broad_letter < ms(150) && timings.first_letter < ms(500), "{timings:?}");
+    assert!(timings.broad_letter < ms(150) && timings.first_letter < ms(150), "{timings:?}");
+    assert!(timings.warmup_gtk < ms(60) && timings.warmup_worker < ms(500), "{timings:?}");
     assert!(timings.load < ms(200) && timings.one_account_and_back < ms(300), "{timings:?}");
 }
 

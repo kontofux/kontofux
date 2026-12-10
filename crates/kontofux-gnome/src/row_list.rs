@@ -44,6 +44,7 @@
 // valid between them) or are a single splice: a list model must be
 // consistent after every `items-changed` it emits.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -108,6 +109,10 @@ pub(crate) struct RowList {
     collapsed: IdSet<MonthKey>,
     /// Indices into `rows` of the rows shown, ascending.
     visible: Vec<usize>,
+    /// Every transaction row has its search text: known since the last
+    /// look, and no row replaced or text forgotten since. Saves the look
+    /// (a pass over the rows) on every letter typed.
+    search_texts_complete: Cell<bool>,
 }
 
 impl RowList {
@@ -161,6 +166,30 @@ impl RowList {
 
     pub(crate) fn is_collapsed(&self, month: MonthKey) -> bool {
         self.collapsed.contains(&month)
+    }
+
+    /// The transaction rows whose search text isn't built yet (see
+    /// `crate::search_warmup`).
+    pub(crate) fn without_search_text(&self) -> impl Iterator<Item = &Rc<TransactionRow>> {
+        self.rows.iter().filter_map(Row::transaction).filter(|row| !row.has_search_text())
+    }
+
+    /// Whether some transaction row lacks its search text.
+    pub(crate) fn lacks_search_texts(&self) -> bool {
+        if self.search_texts_complete.get() {
+            return false;
+        }
+        let lacks = self.without_search_text().next().is_some();
+        self.search_texts_complete.set(!lacks);
+        lacks
+    }
+
+    /// Frees the rows' search texts (no search needs them).
+    pub(crate) fn forget_search_texts(&self) {
+        self.search_texts_complete.set(false);
+        for row in self.rows.iter().filter_map(Row::transaction) {
+            row.forget_search_text();
+        }
     }
 
     /// Every shown row changed (e.g. the number format did): to show
@@ -385,6 +414,7 @@ impl RowList {
     /// Replaces the rows of `replacements`' transactions, which keep their
     /// dates, in place.
     fn replace_in_place(&mut self, replacements: impl IntoIterator<Item = Rc<TransactionRow>>) -> Vec<Splice> {
+        self.search_texts_complete.set(false);
         let mut replaced = Vec::new();
         let mut visibility_changed = false;
         for new in replacements {
@@ -414,6 +444,7 @@ impl RowList {
     /// `Kept::Everything` the caller already updated `by_id` and `matches`
     /// for them.
     fn replace_rows(&mut self, rows: Vec<Row>, kept: Kept) -> Vec<Splice> {
+        self.search_texts_complete.set(false);
         let old_rows = std::mem::replace(&mut self.rows, rows);
         let old_visible = std::mem::take(&mut self.visible);
         if kept == Kept::Nothing {

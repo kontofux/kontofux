@@ -82,6 +82,10 @@ A release's section is also its release notes on GitHub.
   searching, filtering, collapsing a month and switching between accounts
   no longer slow down with the number of transactions, and the list takes
   less memory. The Overview is recalculated only while it is shown.
+- The first letter typed into the transaction search no longer makes the
+  window stall for a moment with a long history: what the search looks in
+  is prepared in the background as soon as the search opens, and the
+  memory it takes is freed again when the search closes.
 - An edit that can no longer be undone (because something else changed
   since, or no Undo was offered) frees the memory kept for undoing it at
   once.
