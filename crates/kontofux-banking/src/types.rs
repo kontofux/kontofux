@@ -886,6 +886,9 @@ mod tests {
             standing_order_dated_changes: None,
             standing_order_dated_deletions: None,
             retention_days: Some(90),
+            holdings: kontofux_model::Availability::NotOffered,
+            holdings_tan_required: false,
+            depot_movements: kontofux_model::Availability::NotOffered,
         };
         let report = |min, max| LoginReport {
             accounts: vec![AccountServicesReport { account: AccountRef::default(), services: services(min, max) }],

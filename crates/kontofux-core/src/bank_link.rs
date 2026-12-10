@@ -342,7 +342,13 @@ impl Database {
             self.account_links.retain(|link| {
                 let refers = link.connection_id == connection_id && link_refers_to(link, account);
                 if refers {
-                    replaced.push((link.account_id, link.last_sync, link.synced_through, link.services));
+                    replaced.push((
+                        link.account_id,
+                        link.last_sync,
+                        link.synced_through,
+                        link.services,
+                        link.depot_synced_through,
+                    ));
                 }
                 !refers
             });
@@ -366,11 +372,11 @@ impl Database {
                 }
             };
             if let Some(account_id) = target {
-                let (last_sync, synced_through, services) = replaced
+                let (last_sync, synced_through, services, depot_synced_through) = replaced
                     .iter()
                     .find(|(id, ..)| *id == account_id)
-                    .map_or((None, None, None), |&(_, last_sync, synced_through, services)| {
-                        (last_sync, synced_through, services)
+                    .map_or((None, None, None, None), |&(_, last_sync, synced_through, services, depot)| {
+                        (last_sync, synced_through, services, depot)
                     });
                 self.account_links.push(AccountLink {
                     account_id,
@@ -382,6 +388,7 @@ impl Database {
                     last_sync,
                     synced_through,
                     services,
+                    depot_synced_through,
                 });
             }
             result.push(target);
@@ -601,6 +608,9 @@ mod tests {
             standing_order_dated_changes: None,
             standing_order_dated_deletions: None,
             retention_days: None,
+            holdings: Availability::NotOffered,
+            holdings_tan_required: false,
+            depot_movements: Availability::NotOffered,
         }
     }
 
@@ -636,6 +646,7 @@ mod tests {
             last_sync: None,
             synced_through: None,
             services: None,
+            depot_synced_through: None,
         };
         assert!(link_refers_to(&link, &remote("7", None, None)));
         assert!(link_refers_to(&link, &remote("8", Some(IBAN), None)), "the IBAN outranks a renumbered reference");

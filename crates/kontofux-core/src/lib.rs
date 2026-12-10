@@ -29,6 +29,7 @@ mod bank_link;
 mod crypto;
 mod database;
 mod demo_data;
+pub mod depot;
 mod error;
 mod fingerprint;
 mod fs_atomic;
@@ -59,8 +60,9 @@ use std::path::Path;
 // helper uses without this crate's storage and cryptography; re-exported so
 // the app sees one crate.
 pub use kontofux_model::{
-    exact_bytes, fints, sepa, BankAccount, BookingStatus, Currency, CurrencyError, DateInputError, InvalidDate, Money,
-    MoneyError, ParseMoneyError, MAX_SUSPENDED_EXECUTIONS,
+    exact_bytes, fints, sepa, BankAccount, BookingStatus, Currency, CurrencyError, DateInputError, Decimal,
+    DecimalError, InvalidDate, InvalidIdentifier, Isin, Money, MoneyError, ParseMoneyError, PriceUnit, Quantity,
+    QuantityKind, SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
 };
 
 pub use attachments::{

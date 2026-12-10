@@ -156,6 +156,9 @@ pub struct AccountLink {
     /// What the bank offers this account, as the backend last reported it;
     /// `None` until it did (everything is tried then).
     pub services: Option<AccountServices>,
+    /// For a depot: the last day covered by the most recent complete fetch
+    /// of its movements; the next one continues from shortly before it.
+    pub depot_synced_through: Option<Date>,
 }
 
 /// File formats a transaction can have been imported from.

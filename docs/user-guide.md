@@ -110,8 +110,8 @@ day.
 accounts is neither income nor spending where both accounts are counted:
 with **All Accounts** every such move cancels out. For one account (or a
 group) a move to an account outside it shows as its own line, **To Savings
-and Investments** (a savings or investment account, or one you keep savings
-on) or **To Your Other Accounts**, and money coming back as **From …**, so
+and Investments** (a savings, investment or securities account, or one you
+keep savings on) or **To Your Other Accounts**, and money coming back as **From …**, so
 you never seem to have received more than you did. Kontofux finds such
 transfers by itself when the counterparty's IBAN is one of your accounts, or
 when an opposite booking of the same amount is on another of your accounts
@@ -362,7 +362,9 @@ comparison.
 
 `database.kfxdb` (the encrypted database), `database.kfxdb.bak` (the
 version from before your last session, as protection against damage),
-`attachments/` (encrypted statements) and `settings.xml` (preferences, not
+`database.kfxdb.v1.bak` (if you used Kontofux 0.0.1: your database as that
+version left it, kept when a newer version first saved it, until you change
+your password or the remembered PINs), `attachments/` (encrypted statements) and `settings.xml` (preferences, not
 secret). Back up the directory to back up Kontofux; the backup is as safe as
 your password. If `database.kfxdb` is ever damaged, the password page
 offers **Restore Backup…**: it puts the backup in its place and keeps the

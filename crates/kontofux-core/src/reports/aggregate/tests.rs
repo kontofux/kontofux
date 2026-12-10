@@ -713,3 +713,19 @@ fn a_card_in_salary_periods_follows_the_salary_on_another_account() {
     assert_eq!(november.period.start, date(2026, 11, 1));
     assert_eq!(november.spending, eur(5_000));
 }
+
+#[test]
+fn money_paid_into_a_securities_account_is_saved_not_spent() {
+    let mut database = database();
+    let depot = database.add_account("Bank", "Depot".to_string(), AccountType::Depot, eur(0));
+    database.account_mut(depot).unwrap().iban = Some(iban(3));
+    let buy = Transaction { counterparty_iban: Some(iban(3)), ..tx(GIRO, "Broker", "Kauf", -50_000, date(2026, 2, 5)) };
+    push(&mut database, buy);
+    let analysis = Analysis::build(&database, date(2026, 2, 20));
+
+    let giro = report(&analysis, ReportScope::Account(GIRO), analysis.current_period(ReportScope::Account(GIRO)));
+
+    let to_savings = giro.spending_by_category.iter().find(|line| line.kind == LineKind::Savings).unwrap();
+    assert_eq!(to_savings.amount, eur(50_000));
+    assert_eq!(to_savings.children[0].kind, LineKind::Account(TransferCounterpart::Account(depot)));
+}

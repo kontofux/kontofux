@@ -145,6 +145,9 @@ fn services(balance: Availability, transactions: Availability) -> AccountService
         standing_order_dated_changes: None,
         standing_order_dated_deletions: None,
         retention_days: None,
+        holdings: Availability::NotOffered,
+        holdings_tan_required: false,
+        depot_movements: Availability::NotOffered,
     }
 }
 
@@ -193,6 +196,7 @@ fn link(synced_through: Option<Date>) -> AccountLink {
         last_sync: None,
         synced_through,
         services: None,
+        depot_synced_through: None,
     }
 }
 

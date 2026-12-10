@@ -7,6 +7,22 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+### Added
+
+- Securities accounts: a new account type, "Securities Account", for a
+  depot. Its value comes from the holdings recorded for it, not from
+  transactions, so price changes never count as income or spending; money
+  paid into it counts as saved.
+
+### Changed
+
+- The database format is now version 2. A database of Kontofux 0.0.1 is
+  converted when it is opened, without losing anything; before it is first
+  saved in the new format, the original file is kept next to it as
+  `database.kfxdb.v1.bak` (until the password or the remembered PINs
+  change). Kontofux 0.0.1 can't open a database once a newer version has
+  saved it.
+
 ### Fixed
 
 - The online banking progress dialog no longer opens on top of a question

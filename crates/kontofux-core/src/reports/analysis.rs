@@ -507,13 +507,14 @@ impl Analysis {
         &self.transfer_suggestions
     }
 
-    /// Whether money moved to or from `counterpart` is saved: a savings or
-    /// investment account in Kontofux, or an account outside it the user
-    /// keeps savings on.
+    /// Whether money moved to or from `counterpart` is saved: a savings,
+    /// investment or securities account in Kontofux, or an account outside
+    /// it the user keeps savings on.
     pub(super) fn is_savings(&self, counterpart: Counterpart) -> bool {
         match counterpart {
-            Counterpart::Account(index) => self.account_info[index as usize]
-                .is_some_and(|info| matches!(info.account_type, AccountType::Savings | AccountType::Investment)),
+            Counterpart::Account(index) => self.account_info[index as usize].is_some_and(|info| {
+                matches!(info.account_type, AccountType::Savings | AccountType::Investment | AccountType::Depot)
+            }),
             Counterpart::Other(index) => self.other_accounts[index as usize].1 == OtherAccountKind::Savings,
             Counterpart::None | Counterpart::Unknown => false,
         }

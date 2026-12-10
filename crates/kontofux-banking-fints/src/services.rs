@@ -58,6 +58,10 @@ pub fn of_account(capabilities: &Capabilities<'_>, account: &Account) -> Account
             .filter(|deletion| deletion.dated && standing_orders.is_usable())
             .map(|deletion| LeadDays { min: deletion.min_lead_days, max: deletion.max_lead_days }),
         retention_days: retention_days(capabilities),
+        // Statements of holdings and depot movements aren't fetched yet.
+        holdings: Availability::NotOffered,
+        holdings_tan_required: false,
+        depot_movements: Availability::NotOffered,
     }
 }
 

@@ -74,6 +74,13 @@ pub struct AccountServices {
     /// For how many days back the bank keeps the account's transactions,
     /// if it says: an older start is cut to it.
     pub retention_days: Option<u16>,
+    /// Statements of the holdings of a securities account.
+    pub holdings: Availability,
+    /// Whether the bank asks for a TAN for a statement of holdings.
+    pub holdings_tan_required: bool,
+    /// The movements (purchases, sales, transfers) of a securities
+    /// account.
+    pub depot_movements: Availability,
 }
 
 #[cfg(test)]

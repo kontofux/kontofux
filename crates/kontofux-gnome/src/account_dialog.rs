@@ -55,6 +55,7 @@ const ACCOUNT_TYPES: &[(kontofux_core::AccountType, &str)] = &[
     (kontofux_core::AccountType::Cash, gettext_noop("Cash")),
     (kontofux_core::AccountType::Loan, gettext_noop("Loan")),
     (kontofux_core::AccountType::Investment, gettext_noop("Investment")),
+    (kontofux_core::AccountType::Depot, gettext_noop("Securities Account")),
 ];
 
 /// The user's input from a completed dialog, whether creating or editing.
@@ -440,5 +441,38 @@ fn optional_text(row: &adw::EntryRow) -> Option<String> {
         None
     } else {
         Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ACCOUNT_TYPES;
+    use kontofux_core::AccountType;
+
+    #[test]
+    fn every_account_type_is_offered_once() {
+        let all = [
+            AccountType::Checking,
+            AccountType::Savings,
+            AccountType::CreditCard,
+            AccountType::Cash,
+            AccountType::Loan,
+            AccountType::Investment,
+            AccountType::Depot,
+        ];
+        for account_type in all {
+            // Exhaustive: a new type doesn't compile until it is listed here.
+            match account_type {
+                AccountType::Checking
+                | AccountType::Savings
+                | AccountType::CreditCard
+                | AccountType::Cash
+                | AccountType::Loan
+                | AccountType::Investment
+                | AccountType::Depot => {}
+            }
+            assert_eq!(ACCOUNT_TYPES.iter().filter(|(offered, _)| *offered == account_type).count(), 1);
+        }
+        assert_eq!(ACCOUNT_TYPES.len(), all.len());
     }
 }

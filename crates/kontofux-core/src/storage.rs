@@ -36,7 +36,14 @@
 //     a copy of it afterwards. A crash in between leaves no backup, never a
 //     stale one. The database file itself is replaced atomically, so it
 //     always opens with either the old or the new password.
-//   - `.database.kfxdb.tmp-*` (and `.database.kfxdb.bak.tmp-*`): temp files
+//   - `database.kfxdb.v1.bak`: the original file of a database written by an
+//     older schema version (here 1), copied byte for byte before the first
+//     save of the migrated database. Never overwritten (a later migration of
+//     the same file keeps the first copy), and kept until a save changes the
+//     secrets: like the backup above, it must not keep alive what the user
+//     revoked, so it is deleted with it.
+//   - `.database.kfxdb.tmp-*` (and `.database.kfxdb.bak.tmp-*`,
+//     `.database.kfxdb.v1.bak.tmp-*`): temp files
 //     of writes in flight; leftovers of a crash are complete old copies and
 //     are deleted when the database is next opened (under the lock, so no
 //     write can be in flight).
@@ -98,6 +105,18 @@ struct FileState {
     on_disk: SecretsTag,
     /// The secrets of the backup, once this session has written it.
     backup: Option<SecretsTag>,
+    /// The original file of a database this session migrated from an
+    /// older schema, until its copy is written (see the module comment).
+    pending_migration_backup: Option<MigrationBackup>,
+}
+
+/// The original file of a migrated database, to be kept as
+/// `<name>.v<version>.bak`.
+struct MigrationBackup {
+    from_version: u32,
+    original: Vec<u8>,
+    /// The secrets of the original: once they change, it isn't kept.
+    secrets: SecretsTag,
 }
 
 /// What a save does with the backup before publishing the new version.
@@ -112,11 +131,23 @@ enum BackupStep {
 }
 
 impl DatabaseFile {
-    fn new(path: &Path, lock: File, sealed: &[u8], on_disk: SecretsTag) -> Self {
+    /// `migrated_from`: the schema version `sealed` was written with, if
+    /// older than the current one.
+    fn new(path: &Path, lock: File, sealed: &[u8], on_disk: SecretsTag, migrated_from: Option<u32>) -> Self {
+        let pending_migration_backup = migrated_from.map(|from_version| MigrationBackup {
+            from_version,
+            original: sealed.to_vec(),
+            secrets: on_disk,
+        });
         DatabaseFile {
             path: path.to_path_buf(),
             _lock: lock,
-            state: Mutex::new(FileState { payload_nonce: crypto::payload_nonce(sealed), on_disk, backup: None }),
+            state: Mutex::new(FileState {
+                payload_nonce: crypto::payload_nonce(sealed),
+                on_disk,
+                backup: None,
+                pending_migration_backup,
+            }),
         }
     }
 
@@ -144,6 +175,31 @@ impl DatabaseFile {
             Some(current) if first_save_same_secrets => BackupStep::Rotate(current),
             _ => BackupStep::Replace,
         };
+
+        match &step {
+            BackupStep::Replace => {
+                // The originals of migrated databases hold the old secrets
+                // as well.
+                for version in 1..schema::CURRENT_VERSION {
+                    fs_atomic::remove_durably(&migration_backup_path(&self.path, version)).map_err(write_error)?;
+                }
+                state.pending_migration_backup = None;
+            }
+            BackupStep::Keep | BackupStep::Rotate(_) => {
+                if let Some(pending) = &state.pending_migration_backup {
+                    if pending.secrets == tag {
+                        let target = migration_backup_path(&self.path, pending.from_version);
+                        match write_new_atomically(&target, &pending.original) {
+                            Ok(()) => {}
+                            // An earlier session's copy of the same original.
+                            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                            Err(e) => return Err(write_error(e)),
+                        }
+                    }
+                    state.pending_migration_backup = None;
+                }
+            }
+        }
 
         match step {
             BackupStep::Keep => {}
@@ -196,6 +252,12 @@ fn read_current(path: &Path, whole: bool) -> io::Result<Option<Vec<u8>>> {
 
 fn read_current_nonce(path: &Path) -> Option<[u8; NONCE_LEN]> {
     read_current(path, false).ok().flatten().and_then(|header| crypto::payload_nonce(&header))
+}
+
+/// Where the original of a database migrated from schema `version` is
+/// kept: `<name>.v<version>.bak`.
+fn migration_backup_path(path: &Path, version: u32) -> PathBuf {
+    sibling(path, &format!(".v{version}.bak"))
 }
 
 /// `path` with `suffix` appended to its file name.
@@ -288,7 +350,7 @@ pub(crate) fn create_with_kdf(
         io::ErrorKind::AlreadyExists => DatabaseError::AlreadyExists(path.to_path_buf()),
         _ => DatabaseError::Io { action: IoAction::Write, source },
     })?;
-    let file = DatabaseFile::new(path, lock, &sealed, secrets_tag(key.key_block(), &database));
+    let file = DatabaseFile::new(path, lock, &sealed, secrets_tag(key.key_block(), &database), None);
     Ok(UnlockedDatabase { database, key, file })
 }
 
@@ -316,9 +378,13 @@ pub(crate) fn open_with_minimum_kdf(
     // Best effort; they are tried again at the next unlock.
     let _ = fs_atomic::remove_stale_temp_files(path, None);
     let _ = fs_atomic::remove_stale_temp_files(&sibling(path, ".bak"), None);
+    for version in 1..schema::CURRENT_VERSION {
+        let _ = fs_atomic::remove_stale_temp_files(&migration_backup_path(path, version), None);
+    }
 
     let on_disk = secrets_tag(crypto::file_key_block(&sealed).unwrap_or_default(), &database);
-    let file = DatabaseFile::new(path, lock, &sealed, on_disk);
+    let migrated_from = (opened.schema_version < schema::CURRENT_VERSION).then_some(opened.schema_version);
+    let file = DatabaseFile::new(path, lock, &sealed, on_disk, migrated_from);
     if opened.kdf_upgraded {
         // Persist the stronger key block now rather than with the next
         // change, which may never come. If this fails, that next save
@@ -392,14 +458,12 @@ mod tests {
     use crate::test_util::{TempDir, DEMO_DAY};
     use crate::*;
 
-    const FIXTURE_PASSWORD: &str = "kontofux-fixture-password";
+    use crate::schema::tests::{fixture_path, sample_database_v1_migrated, v1_fixture_plaintext, FIXTURE_PASSWORD};
 
     /// The format guard fixture: `schema::tests::sample_database()` written
     /// by `generate_current_format_fixture`.
     fn current_format_fixture() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(format!("db-v{}-sample.kfxdb", schema::CURRENT_VERSION))
+        fixture_path(schema::CURRENT_VERSION)
     }
 
     fn eur(minor: i64) -> Money {
@@ -764,6 +828,113 @@ mod tests {
         for name in ["test.kfxdb", "test.kfxdb.bak", "test.kfxdb.lock"] {
             assert_eq!(fs::metadata(db_dir.join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
         }
+    }
+
+    /// Writes a version 1 database (the 0.0.1 sample, cheap key
+    /// derivation) to `path`; returns its bytes.
+    fn write_v1_database(path: &Path, password: &str) -> Vec<u8> {
+        let key = DatabaseKey::create(password, TEST_KDF).unwrap();
+        let sealed = crypto::seal(&key, 1, v1_fixture_plaintext()).unwrap();
+        fs::write(path, &sealed).unwrap();
+        sealed
+    }
+
+    fn v1_backup(path: &Path) -> PathBuf {
+        sibling(path, ".v1.bak")
+    }
+
+    #[test]
+    fn a_migrated_database_keeps_its_original_before_the_first_save() {
+        let dir = TempDir::new("storage-migration-backup");
+        let path = dir.join("db.kfxdb");
+        let original = write_v1_database(&path, "pw");
+
+        let unlocked = open_test(&path, "pw").unwrap();
+        assert_eq!(unlocked.database, sample_database_v1_migrated());
+        assert!(!v1_backup(&path).exists(), "only a save writes it");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+
+        assert_eq!(fs::read(v1_backup(&path)).unwrap(), original, "byte for byte");
+        let saved = crypto::open("pw", &fs::read(&path).unwrap(), schema::CURRENT_VERSION, TEST_KDF).unwrap();
+        assert_eq!(saved.schema_version, schema::CURRENT_VERSION);
+        assert_eq!(open_copy(&path, "pw").unwrap(), unlocked.database);
+        assert_eq!(open_copy(&v1_backup(&path), "pw").unwrap(), sample_database_v1_migrated());
+    }
+
+    #[test]
+    fn the_original_is_never_overwritten() {
+        let dir = TempDir::new("storage-migration-backup-kept");
+        let path = dir.join("db.kfxdb");
+        let original = write_v1_database(&path, "pw");
+        let mut unlocked = open_test(&path, "pw").unwrap();
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        unlocked.database.add_account("Group", "Later".to_string(), AccountType::Cash, eur(1));
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        assert_eq!(fs::read(v1_backup(&path)).unwrap(), original, "later saves keep it");
+        drop(unlocked);
+
+        // The same version 1 file again (e.g. a backup made the database
+        // again): the copy of the first migration stays.
+        write_v1_database(&path, "pw");
+        let unlocked = open_test(&path, "pw").unwrap();
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        assert_eq!(fs::read(v1_backup(&path)).unwrap(), original);
+    }
+
+    #[test]
+    fn a_database_of_the_current_schema_keeps_no_original() {
+        let dir = TempDir::new("storage-no-migration-backup");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        drop(unlocked);
+        let unlocked = open_test(&path, "pw").unwrap();
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        assert!(!v1_backup(&path).exists());
+    }
+
+    #[test]
+    fn a_password_change_deletes_the_original_with_the_old_secrets() {
+        let dir = TempDir::new("storage-migration-backup-revoked");
+        let path = dir.join("db.kfxdb");
+        write_v1_database(&path, "old");
+        let unlocked = open_test(&path, "old").unwrap();
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        drop(unlocked);
+
+        // A later session, no migration in it.
+        let unlocked = open_test(&path, "old").unwrap();
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        assert!(v1_backup(&path).exists(), "the same secrets keep it");
+        let new_key = change_password_test(&unlocked.key, "old", "new").unwrap();
+        unlocked.file.save(&new_key, &unlocked.database).unwrap();
+        assert!(!v1_backup(&path).exists());
+        assert!(!sibling(&path, ".bak").exists() || open_copy(&sibling(&path, ".bak"), "old").is_err());
+    }
+
+    #[test]
+    fn a_migration_whose_first_save_changes_the_password_keeps_no_original() {
+        let dir = TempDir::new("storage-migration-backup-new-password");
+        let path = dir.join("db.kfxdb");
+        write_v1_database(&path, "old");
+        let unlocked = open_test(&path, "old").unwrap();
+        let new_key = change_password_test(&unlocked.key, "old", "new").unwrap();
+        unlocked.file.save(&new_key, &unlocked.database).unwrap();
+        assert!(!v1_backup(&path).exists());
+        assert_eq!(open_copy(&path, "new").unwrap(), sample_database_v1_migrated());
+    }
+
+    /// The released 0.0.1 file itself, through the whole open and save.
+    #[test]
+    fn the_version_1_fixture_opens_and_its_first_save_keeps_it() {
+        let dir = TempDir::new("storage-v1-fixture");
+        let path = dir.join("db.kfxdb");
+        let fixture = fs::read(fixture_path(1)).unwrap();
+        fs::write(&path, &fixture).unwrap();
+        let unlocked = open_test(&path, FIXTURE_PASSWORD).unwrap();
+        assert_eq!(unlocked.database, sample_database_v1_migrated());
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        assert_eq!(fs::read(v1_backup(&path)).unwrap(), fixture);
     }
 
     /// The format guard: fails as soon as the envelope or the encoding of

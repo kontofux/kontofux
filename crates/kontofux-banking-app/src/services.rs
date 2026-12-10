@@ -64,6 +64,9 @@ mod tests {
             standing_order_dated_changes: None,
             standing_order_dated_deletions: None,
             retention_days: Some(90),
+            holdings: Availability::NotOffered,
+            holdings_tan_required: false,
+            depot_movements: Availability::NotOffered,
         }
     }
 

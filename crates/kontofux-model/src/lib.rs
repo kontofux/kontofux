@@ -19,7 +19,8 @@
  */
 
 //! Kontofux's value types and the rules for them: money and currencies,
-//! dates, the identity and settings of a bank connection, the SEPA and
+//! exact securities quantities and prices, dates, the identity and
+//! settings of a bank connection, the SEPA and
 //! FinTS input rules, and the limits app and bank helper share.
 //!
 //! The vocabulary of both processes (see docs/architecture.md, "Crates"):
@@ -41,6 +42,7 @@ pub mod exact_bytes;
 pub mod fints;
 pub mod money;
 mod payment;
+pub mod securities;
 pub mod sepa;
 mod services;
 mod tracked;
@@ -53,6 +55,9 @@ pub use money::{Currency, CurrencyError, Money, MoneyError, ParseMoneyError};
 pub use payment::{
     HeldPayment, HeldStandingOrder, HeldTransfer, InstantStatus, PayeeVerification, StandingOrderChangeRules,
     StandingOrderPart, StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension, MAX_SUSPENDED_EXECUTIONS,
+};
+pub use securities::{
+    Decimal, DecimalError, InvalidIdentifier, Isin, PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn,
 };
 pub use services::{AccountServices, Availability, LeadDays};
 pub use tracked::{DoubtReason, TrackedOrder, TrackedStatus};

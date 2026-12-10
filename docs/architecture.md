@@ -53,28 +53,32 @@ alone. A test checks
 both on the resolved dependency graph
 (`crates/kontofux-bank-helper/tests/dependencies.rs`).
 
-## 2. Data model (schema 1)
+## 2. Data model (schema 2)
 
 The whole database is one in-memory value, `kontofux_core::Database`, loaded
 at unlock and saved as a whole. Types live in `crates/kontofux-core/src/model.rs`
-(plus `Database` in `database.rs`, and categories, rules and report settings in
-`reports/model.rs`).
+(plus `Database` in `database.rs`, categories, rules and report settings in
+`reports/model.rs`, and securities accounts in `depot/model.rs`).
 
 | Collection | Type | Notes |
 |------------|------|-------|
 | `account_groups` | `AccountGroup { id, name, accounts: Vec<Account> }` | User-defined grouping; empty groups are removed. |
-| — | `Account` | `balance: Money` (its currency *is* the account currency), `available_balance: Option<Money>` (same currency), IBAN/BIC/local account number and bank code, `balance_date`. |
+| — | `Account` | `account_type` (`Checking`, `Savings`, `CreditCard`, `Cash`, `Loan`, `Investment`: an account with only a balance, `Depot`: a securities account, see "Securities accounts" below), `balance: Money` (its currency *is* the account currency), `available_balance: Option<Money>` (same currency), IBAN/BIC/local account number and bank code, `balance_date`. |
 | `transactions` | `Transaction` | `amount: Money` (signed), dates, `status: BookingStatus` (`Booked`, or provisional: `Pending`, `Future`), SEPA/bank fields, user fields (category, transfer mark `TransferMark::{Transfer \| NotTransfer}`, comment, checkmark), `provenance`. |
 | `categories` | `Category { id, parent_id, builtin, name, role, color }` | At most two levels. Default categories carry a `BuiltinCategory` key and `name: None` (the UI shows the translated label until the user renames them). `role` (Spending, Income, Saving, Excluded) is set on top-level categories; children copy it. Types in `reports/model.rs`. |
 | `category_rules` | `CategoryRule { id, category_id, conditions, enabled }` | The user's categorisation rules: 1–8 `RuleCondition`s (IBAN, creditor id, mandate, transaction code, counterparty is/contains, purpose/text contains, direction, amount range, account), at least one identifying. |
 | `budgets` | `Budget { id, category_id, limits, rollover }` | One per spending category: the amount per report period over time (`BudgetLimit { from, amount }`, sorted, a period's limit is the last starting by its end) and whether what is left carries over. |
 | `report_settings` | `ReportSettings` | Period mode of all accounts (salary, calendar month, fixed day) and those of groups and accounts with their own (`ScopePeriod { owner: PeriodOwner::{Group \| Account}, mode }`), salary choice, switched-off built-in rules, decisions about recurring payments (`RecurringOverride { key: SeriesKey { payee, direction, amount }, decision: NotRecurring \| Ended { last } }`), payments marked as recurring (`ManualRecurring { key, cadence, next, transaction }`), the user's accounts outside Kontofux (`OtherAccount { id, name, iban, kind: Savings \| Everyday }`, at most 100, unique IBANs no account in Kontofux has) and payees rejected as own accounts (`rejected_transfers: Vec<PayeeKey>`, IBAN or name keys, at most 1,000). |
 | `bank_connections` | `BankConnection` | One online-banking login: `kind: ConnectionKind`, `backend: BackendId`, `backend_ref`, `last_sync`, `pin: PinStorage` (`Off` by default, `Pending`, or `Stored(LoginSecret)` — the login PIN, only if the user turned on "Remember PIN"; see §9 "Remembered PINs"). Never holds a TAN. |
-| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`). |
+| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements). |
 | `payment_orders` | `PaymentOrder` | Outgoing transfers and standing orders (new or changed) with an explicit state machine (`Draft ⇄ Validated → Sending → Accepted/Rejected/NotSent/Unknown/Cancelled`, `Unknown → Accepted/Cancelled`, a booking proving `Rejected/NotSent/Cancelled → Accepted`) and its history (whose last entry is the state; fields private, made only by validation), the unique end-to-end reference, the backend's reserved job reference (`backend_ref`), the Verification-of-Payee result, whether the user sent despite the payee warning, and the booking it was matched with. See §9 "Payments". |
 | `attachments` | `Attachment` | Metadata of encrypted documents (e-statements: `StatementInfo` with year/number/period, `acknowledged`, `viewed`); size + BLAKE2s-256 `content_hash`; content in a separate encrypted blob (`BlobId`, see §5 "Attachment blobs"). |
 | `backend_states` | `Vec<BackendState>` | Persistent data of the banking backend, one per login (`(backend, login)`, `Database::set_backend_state`), kept only inside the encrypted database. `Debug` never prints the content. |
 | `dismissed_bookings` | `DismissedBooking` | Bank or file bookings the user deleted (origin account, date, amount, status, `bank_ref`, fingerprint), so an overlapping sync or re-import doesn't bring them back; at most 1000 per account (newest booking dates), removed with the account. See §9 "Sync and duplicate detection". |
+| `securities` | `Security { id, isin, wkn, name, currency, quantity_kind }` | Shared by every depot; unique by ISIN, by WKN and (without either) by normalised name; at most 10,000. |
+| `depot_settings` | `DepotSettings { account_id, clearing_account_id, dividends }` | At most one per depot (none: the defaults): the cash account it is paid from and to (any other account that isn't a depot; cleared when that account is deleted), and dividend payments attributed to a security. |
+| `depot_snapshots` | `DepotSnapshot { account_id, as_of, source: Bank \| Manual, total, incomplete, positions }` | A depot's holdings on one day (`SnapshotPosition`: quantity, price, value, the bank's average purchase price); one per day, thinned (below). |
+| `security_entries` | `SecurityEntry` | A depot's movements: `Buy`/`Sell` (`Trade`: quantity, price, settlement, fees, taxes), `TransferIn`/`TransferOut`, `Split`; from the user or the bank (`EntrySource::Bank { key, occurrence }`), `Counted`, `Excluded` or `Reversed`; the paying cash transaction. |
 
 Every `Date` (`date.rs`) is a real day between 1900-01-01 and 9999-12-31:
 its fields are private, `Date::new` checks them, and decoding (database,
@@ -84,6 +88,52 @@ typed dates
 (`Date::parse_input`: `YYYY-MM-DD` or `DD.MM.YYYY`) all go through it.
 
 `payment_orders` stays empty until milestone 7.
+
+### Securities accounts
+
+A securities account ("Depot", `AccountType::Depot`) holds securities, not
+money. It has no transactions: its movements live in `security_entries` and
+its value in `depot_snapshots`, so reports, budgets, salary periods,
+recurring payments and the forecast (which work only on transactions) never
+see its price changes. Money paid into it from a cash account counts as
+saved (`Analysis::is_savings`), like a savings account. `crate::depot` has
+the only mutators; they validate everything and keep these invariants:
+
+- **Exact values.** Quantities and prices are `Decimal`s (an `i64` mantissa
+  with 0–18 decimal places, checked arithmetic, numeric equality;
+  `kontofux-model`'s `securities.rs`), in a `Quantity` of units or a nominal
+  amount and a `SecurityPrice` per unit or in percent of the nominal amount.
+  A value is rounded half away from zero to the minor unit; nothing is ever
+  converted between currencies. ISINs (check digit verified) and WKNs are
+  validated newtypes.
+- **Valuation and balance.** A depot's valuation is its newest snapshot with
+  a total; whenever that total is in the account's currency, the account's
+  balance and balance date are the valuation's. `total_balances` counts a
+  depot with its valuation (else its balance); `balance_history` adds each
+  depot's snapshot totals per period (the newest on or before the period's
+  end, carried forward) and nothing before its first one: the chart jumps
+  once rather than invent a history.
+- **Manual depots.** A manual snapshot holds the prices the user entered;
+  its quantities are what the depot's counted entries (by trade date) add up
+  to on its day, re-derived whenever the entries change; a held security
+  without a new price keeps the newest earlier one, with its date. The total
+  is known if every held position's value is.
+- **Entries.** Amounts are in the depot's currency (settlement, fees and
+  cost not negative; taxes may be refunds), quantities above zero and of the
+  security's kind, splits of units with two different ratios; a change after
+  which the holdings can't be computed (out of range, a split that isn't
+  exact) is refused. A sale beyond the holdings is kept (a negative
+  quantity, shown as a mismatch). Of a bank entry only what the bank left
+  open changes (price, fees, taxes, payment, note, an unreported settlement
+  or cost); it can't be deleted, only excluded.
+- **Retention.** One snapshot per day (a newer one replaces it); counted
+  back from the newest: every day of 92 days, then the newest per ISO week
+  for two years, then per calendar month; at most 1,000 per depot (ten years
+  of daily syncs keep about 280).
+- **Deletion.** Deleting a depot removes its entries, snapshots, settings
+  and the securities only it used; deleting a transaction or account drops
+  the links to it. Depot data stays with an account whose type changes, but
+  is used only while it is a depot.
 
 ### Categorisation
 
@@ -489,7 +539,12 @@ Files next to `database.kfxdb` (`storage.rs`):
   afterwards, so it never keeps an old password or a forgotten PIN alive; a
   crash in between leaves no backup, never a stale one. To use it, rename it
   to `database.kfxdb` while Kontofux is closed.
-- Leftover `.database.kfxdb.tmp-*` and `.database.kfxdb.bak.tmp-*` files of
+- `database.kfxdb.v1.bak`: the original file of a database an older Kontofux
+  wrote (schema version 1, 0.0.1), copied byte for byte before the migrated
+  database is first saved (§6). Never overwritten; deleted together with the
+  backup above when a save changes the secrets, for the same reason.
+- Leftover `.database.kfxdb.tmp-*`, `.database.kfxdb.bak.tmp-*` and
+  `.database.kfxdb.v1.bak.tmp-*` files of
   interrupted saves (complete old copies) are deleted after the next
   successful unlock, under the lock.
 - A save refuses (`ChangedOnDisk`) to overwrite a file whose payload nonce
@@ -585,32 +640,51 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
 
 ## 6. Schema versioning and migration policy
 
-`schema/mod.rs` owns `CURRENT_VERSION` (1) and the encoding; `crypto.rs` owns
+`schema/mod.rs` owns `CURRENT_VERSION` (2) and the encoding; `crypto.rs` owns
 the envelope version (1).
 
 postcard is positional: **adding, removing, reordering or retyping any field of
 any type in `model.rs`/`Database`, or reordering enum variants, changes the
 format.** The format guard `current_format_fixture_decodes_to_the_sample`
-(`storage.rs`) opens the committed `tests/fixtures/db-v1-sample.kfxdb` and
-compares it with `schema::tests::sample_database()`, which covers every
+(`storage.rs`) opens the committed `tests/fixtures/db-v<CURRENT>-sample.kfxdb`
+and compares it with `schema::tests::sample_database()`, which covers every
 persisted type and variant; `decode` also rejects trailing bytes and unknown
 versions. So a format change can't slip through unnoticed.
 
-**Status: released.** Version 0.0.1, the first release, writes format
-version 1; its fixture is the first released one. Every format change
-follows this procedure:
+**Status: released.** Version 0.0.1, the first release, writes schema version
+1; its fixture `db-v1-sample.kfxdb` is the first released one and is never
+changed. Schema version 2 (securities accounts) is the current one.
+
+| Version | Written by | Frozen in | Migration |
+|---------|------------|-----------|-----------|
+| 1 | 0.0.1 | `schema/v1.rs` | `v1::migrate` → 2: `AccountType::Depot`, the depot fields of `AccountServices` (`holdings`, `depot_movements`: `BankDecides` until the bank's next report; `holdings_tan_required: false`) and `AccountLink.depot_synced_through` (`None`), the counters `security` and `security_entry` (0) and the four depot collections (empty) are new; nothing else changes meaning. |
+| 2 | current | — | — |
+
+Every format change follows this procedure:
 
 1. Never edit or regenerate a released version's fixture.
 2. Copy the current types into a frozen module `schema/vN.rs` (self-contained,
-   `Deserialize` only, never edited again).
+   `Deserialize` only, never edited again but for the type its migration
+   produces). Value types with their own encoding are frozen as their wire
+   form and checked by the migration; secrets are decoded straight into
+   their wiping types.
 3. Change `model.rs`, bump `CURRENT_VERSION` (or the envelope version for a
    layout change), write `vN::migrate` (pure, explicit field by field) and
-   dispatch on the header's version in `schema::decode`.
-4. Test the migration against the committed fixtures of every older version,
-   plus unit tests for edge cases; add the new version's sample fixture.
+   dispatch on the header's version in `schema::decode`. An older version
+   migrates through every newer one.
+4. Test the migration against the committed fixtures of every older version
+   (`schema::tests::sample_database_v1_migrated` is what the version 1
+   fixture becomes), plus unit tests for edge cases; add the new version's
+   sample fixture.
 5. At runtime, keep a byte-identical backup of the original file before the
    migrated database is first saved, and never drop data silently: values
-   that can't be represented are reported to the user.
+   that can't be represented are reported to the user. `storage` copies the
+   original to `<name>.v<N>.bak` (e.g. `database.kfxdb.v1.bak`) before the
+   first save of a migrated database. It is never overwritten (a later
+   migration of the same file keeps the first copy) and is deleted only
+   together with the rolling backup, by a save that changes the secrets
+   (password, key derivation parameters, remembered PINs; §4): a backup must
+   not keep alive what the user revoked.
 6. Update this document and `tests/fixtures/README.md`.
 
 ## 7. Saving model
@@ -868,7 +942,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (23). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (24). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
