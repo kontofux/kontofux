@@ -366,6 +366,61 @@ fn of_a_bank_entry_only_what_the_bank_left_open_changes() {
 }
 
 #[test]
+fn a_bank_entry_s_changes_and_whether_it_counts_are_saved_together_or_not_at_all() {
+    let (mut database, share, _) = database();
+    let trade = Trade { quantity: units("5"), price: None, settlement: None, fees: None, taxes: None };
+    let id = push_bank_entry(&mut database, share, EntryKind::Buy(trade.clone()));
+    let draft = |note: &str| {
+        let entry = database.security_entry(id).unwrap();
+        EntryDraft {
+            security_id: entry.security_id,
+            date: entry.date,
+            settlement_date: entry.settlement_date,
+            kind: entry.kind.clone(),
+            payment: entry.payment,
+            note: Some(note.to_string()),
+        }
+    };
+    let (noted, refused) = (draft("Plan"), EntryDraft { date: date(4), ..draft("Plan") });
+
+    assert_eq!(database.update_security_entry_counted(id, refused, false), Err(DepotError::BankEntryLocked));
+    let entry = database.security_entry(id).unwrap();
+    assert_eq!((entry.state, entry.note.as_deref()), (EntryState::Counted, None), "nothing changed");
+
+    assert_eq!(database.update_security_entry_counted(id, noted.clone(), false), Ok(()));
+    let entry = database.security_entry(id).unwrap();
+    assert_eq!((entry.state, entry.note.as_deref()), (EntryState::Excluded, Some("Plan")));
+    assert!(database.depot_holdings(DEPOT, None).unwrap().is_empty());
+    assert_eq!(database.update_security_entry_counted(id, noted.clone(), true), Ok(()));
+    assert_eq!(database.security_entry(id).unwrap().state, EntryState::Counted);
+    assert_eq!(database.update_security_entry(id, noted.clone()), Ok(()), "keeps whether it counts");
+    assert_eq!(database.security_entry(id).unwrap().state, EntryState::Counted);
+
+    database.security_entries[0].state = EntryState::Reversed;
+    assert_eq!(database.update_security_entry_counted(id, noted, true), Err(DepotError::EntryReversed));
+}
+
+#[test]
+fn a_used_security_keeps_its_currency() {
+    let (mut database, share, _) = database();
+    let unused = database.add_security(named_draft("Unused")).unwrap();
+    let in_usd = |draft: SecurityDraft| SecurityDraft { currency: Some(usd(0).currency()), ..draft };
+    assert_eq!(database.update_security(unused, in_usd(named_draft("Unused"))), Ok(()));
+    assert_eq!(database.security(unused).unwrap().currency, Some(usd(0).currency()));
+    assert!(!database.security_in_use(unused));
+
+    database.add_security_entry(DEPOT, buy(share, 1, "1", 100)).unwrap();
+    assert!(database.security_in_use(share));
+    let draft = share_draft("DE0005140008", "Example Share");
+    assert_eq!(database.update_security(share, in_usd(draft.clone())), Err(DepotError::SecurityInUse));
+    assert_eq!(
+        database.update_security(share, SecurityDraft { currency: None, ..draft }),
+        Err(DepotError::SecurityInUse)
+    );
+    assert_eq!(database.security(share).unwrap().currency, Some(Currency::EUR));
+}
+
+#[test]
 fn a_manual_entry_can_be_changed_and_removed() {
     let (mut database, share, _) = database();
     let id = database.add_security_entry(DEPOT, buy(share, 1, "1", 100)).unwrap();

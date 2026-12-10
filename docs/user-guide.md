@@ -280,8 +280,8 @@ complete, and its cost comes "from your entries".
 - An entry from your bank keeps its security, type, dates, quantity and the
   amount the bank reported; you can add its price, fees, taxes and a note.
   It can't be deleted (the next synchronization would bring it back), but
-  **Don't Count This Entry** leaves it out until you count it again. Your
-  own entries can be deleted.
+  switching off **Count This Entry** (saved with the entry) leaves it out
+  until you switch it on again. Your own entries can be deleted.
 - When your entries don't explain the quantity your bank reports, the
   position's detail offers what may be missing: **Add Purchase**, **Add
   Sale**, **Add Split** (with the ratio and day that would explain it) or
@@ -293,7 +293,12 @@ complete, and its cost comes "from your entries".
   goes back to the guess from its name.
 - **Add Security…** adds a security (name, optionally its ISIN, which is
   checked, and WKN; bonds are held as a nominal amount) and then asks for
-  its first purchase.
+  its first purchase (or another first entry); cancelling that doesn't
+  keep the security, which would show nowhere without an entry.
+- **Edit Security** (the pencil in a position's detail) changes a
+  security's name, ISIN, WKN and type; its currency and whether it is
+  held as a nominal amount only while no entry or recorded price uses it.
+  A security is shared by all your securities accounts.
 - **Update Prices…** (a securities account whose prices don't come from
   your bank) records a price for each position on a day: its value is the
   quantity held then times the price. Kontofux keeps every day of the last
@@ -331,7 +336,10 @@ dividend that names the security is also counted in its position's
 - **Payment** in an entry shows the linked transaction; **Change…** lists
   the transactions within ten days of its date that went the right way
   and pay for no other entry, and **Remove Link** removes the link (and
-  Kontofux won't link one by itself again).
+  Kontofux won't link one by itself again). A payment always goes the
+  entry's way: changing a purchase into a sale leaves its payment
+  unlinked (until you change it back), and Kontofux looks for the right
+  one by itself.
 - **Record as Securities Purchase…** (or **Sale…**) in a transaction's menu
   adds an entry for it, with its day and amount, linked to it: the main
   way for a securities account you keep by hand. With several securities

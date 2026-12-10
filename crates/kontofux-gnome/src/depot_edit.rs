@@ -220,16 +220,16 @@ pub(crate) fn lock_note(locks: Locks) -> Option<String> {
     })
 }
 
-/// What the entry dialog offers besides saving: for a bank entry to count
-/// it or not (a reversed one stays as it is), for a manual one to delete
-/// it.
+/// What the entry dialog offers besides its form: for a bank entry the
+/// switch whether it counts (a reversed one stays as it is), for a manual
+/// one to delete it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryExtra {
     None,
-    /// "Don't Count This Entry".
-    Exclude,
-    /// "Count This Entry".
-    Include,
+    /// "Count This Entry", on while it counts; saved with the form.
+    Count {
+        counted: bool,
+    },
     /// The bank reversed it: it doesn't count, and that can't change.
     Reversed,
     /// "Delete Entry".
@@ -241,10 +241,20 @@ pub(crate) fn entry_extra(entry: Option<&SecurityEntry>) -> EntryExtra {
         None => EntryExtra::None,
         Some(entry) if entry.source == EntrySource::Manual => EntryExtra::Delete,
         Some(entry) => match entry.state {
-            EntryState::Counted => EntryExtra::Exclude,
-            EntryState::Excluded => EntryExtra::Include,
+            EntryState::Counted => EntryExtra::Count { counted: true },
+            EntryState::Excluded => EntryExtra::Count { counted: false },
             EntryState::Reversed => EntryExtra::Reversed,
         },
+    }
+}
+
+/// Whether saving the entry also changes whether it counts: `Some` with
+/// the new choice where the "Count This Entry" switch (`count_switch`)
+/// differs from what the entry had.
+pub(crate) fn counted_change(extra: EntryExtra, count_switch: bool) -> Option<bool> {
+    match extra {
+        EntryExtra::Count { counted } if counted != count_switch => Some(count_switch),
+        _ => None,
     }
 }
 
@@ -588,14 +598,14 @@ pub(crate) fn entry_draft(
         _ => read_dates(form, today)?,
     };
 
-    let amount = |text: &str, field: EntryField, label: &str, may_be_negative: bool| {
-        let not_a_number = gettext("{field} must be an amount, for example {example}.").replace("{field}", label);
-        match read_amount(text, context) {
-            Ok(Some(amount)) if amount.is_negative() && !may_be_negative => {
-                Err(field_error(field, gettext("{field} can’t be below zero.").replace("{field}", label)))
-            }
-            Ok(amount) => Ok(amount),
-            Err(error) => Err(field_error(field, amount_error_message(error, &not_a_number, format, currency))),
+    let amount = |text: &str, row: AmountRow| match read_amount(text, context) {
+        Ok(Some(amount)) if amount.is_negative() => match row.below_zero() {
+            Some(message) => Err(field_error(row.field(), message)),
+            None => Ok(Some(amount)),
+        },
+        Ok(amount) => Ok(amount),
+        Err(error) => {
+            Err(field_error(row.field(), amount_error_message(error, &row.not_an_amount(), format, currency)))
         }
     };
     let quantity = || -> Result<Quantity, FieldError<EntryField>> {
@@ -624,9 +634,8 @@ pub(crate) fn entry_draft(
                 };
                 field_error(EntryField::Price, message)
             })?;
-            let fees = amount(&form.fees, EntryField::Fees, &gettext("Fees"), false)?;
-            let taxes =
-                if sale { amount(&form.taxes, EntryField::Taxes, &gettext("Taxes withheld"), true)? } else { None };
+            let fees = amount(&form.fees, AmountRow::Fees)?;
+            let taxes = if sale { amount(&form.taxes, AmountRow::Taxes)? } else { None };
             let original_trade = original.and_then(|entry| match &entry.kind {
                 EntryKind::Buy(trade) | EntryKind::Sell(trade) => Some(trade),
                 _ => None,
@@ -634,8 +643,8 @@ pub(crate) fn entry_draft(
             let settlement = match original_trade.filter(|_| locked.settlement) {
                 Some(trade) => trade.settlement,
                 None => {
-                    let label = settlement_title(choice);
-                    match amount(&form.settlement, EntryField::Settlement, &label, false)? {
+                    let row = if sale { AmountRow::Received } else { AmountRow::Paid };
+                    match amount(&form.settlement, row)? {
                         Some(settlement) => Some(settlement),
                         None => {
                             let computed = price.and_then(|price| {
@@ -661,7 +670,7 @@ pub(crate) fn entry_draft(
         }
         EntryChoice::TransferIn => {
             let quantity = quantity()?;
-            let cost = amount(&form.cost, EntryField::Cost, &gettext("Original cost"), false)?;
+            let cost = amount(&form.cost, AmountRow::Cost)?;
             EntryKind::TransferIn { quantity, cost }
         }
         EntryChoice::TransferOut => EntryKind::TransferOut { quantity: quantity()? },
@@ -690,6 +699,55 @@ pub(crate) fn entry_draft(
         _ => payment,
     };
     Ok(EntryDraft { security_id, date, settlement_date, kind, payment, note })
+}
+
+/// A row of the entry dialog that takes an amount of money.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AmountRow {
+    Fees,
+    Taxes,
+    /// What a purchase cost on the account that paid.
+    Paid,
+    /// What a sale brought in.
+    Received,
+    /// A transfer in's original cost.
+    Cost,
+}
+
+impl AmountRow {
+    fn field(self) -> EntryField {
+        match self {
+            AmountRow::Fees => EntryField::Fees,
+            AmountRow::Taxes => EntryField::Taxes,
+            AmountRow::Paid | AmountRow::Received => EntryField::Settlement,
+            AmountRow::Cost => EntryField::Cost,
+        }
+    }
+
+    /// Why the row's text isn't an amount, `{example}` for how one is
+    /// written: one sentence per row (no row name in a sentence frame,
+    /// which doesn't translate).
+    fn not_an_amount(self) -> String {
+        match self {
+            AmountRow::Fees => gettext("Enter the fees like {example}."),
+            AmountRow::Taxes => gettext("Enter the taxes withheld like {example}."),
+            AmountRow::Paid => gettext("Enter the amount paid like {example}."),
+            AmountRow::Received => gettext("Enter the amount received like {example}."),
+            AmountRow::Cost => gettext("Enter the original cost like {example}."),
+        }
+    }
+
+    /// Why an amount below zero is refused; `None` where one is fine
+    /// (taxes refunded).
+    fn below_zero(self) -> Option<String> {
+        match self {
+            AmountRow::Fees => Some(gettext("The fees can’t be below zero.")),
+            AmountRow::Taxes => None,
+            AmountRow::Paid => Some(gettext("The amount paid can’t be below zero.")),
+            AmountRow::Received => Some(gettext("The amount received can’t be below zero.")),
+            AmountRow::Cost => Some(gettext("The original cost can’t be below zero.")),
+        }
+    }
 }
 
 fn read_dates(form: &EntryForm, today: Date) -> Result<(Date, Option<Date>), FieldError<EntryField>> {
@@ -731,7 +789,7 @@ pub(crate) fn depot_error_text(error: DepotError) -> String {
         DepotError::NameInvalid => gettext("The name can’t contain control characters."),
         DepotError::SecurityTaken => gettext("A security with this ISIN, WKN or name already exists."),
         DepotError::TooManySecurities => gettext("No more securities can be added."),
-        DepotError::SecurityInUse => gettext("This security is in use."),
+        DepotError::SecurityInUse => gettext("Entries or prices use this security, so this can’t change."),
         DepotError::QuantityKindMismatch => {
             gettext("The quantity doesn’t fit the security: it is held in units or as a nominal amount.")
         }
@@ -762,6 +820,9 @@ pub(crate) fn depot_error_text(error: DepotError) -> String {
         DepotError::SnapshotNotKept => gettext(
             "Prices of this day wouldn’t be kept: for days this far back, only the newest prices of each week or month are kept.",
         ),
+        DepotError::PaymentDirectionMismatch => {
+            gettext("This payment goes the other way: a purchase is paid out, a sale’s proceeds come in.")
+        }
     }
 }
 
@@ -1051,6 +1112,48 @@ pub(crate) fn security_draft(
         quantity_kind,
         kind: kind_of_selection(form.kind),
     })
+}
+
+/// The Edit Security form of `security`, in a depot in `depot_currency`
+/// (a security without its own currency shows the depot's).
+pub(crate) fn security_form_of(security: &Security, depot_currency: Currency) -> SecurityForm {
+    SecurityForm {
+        name: security.name.clone(),
+        isin: security.isin.as_ref().map(|isin| isin.as_str().to_string()).unwrap_or_default(),
+        wkn: security.wkn.as_ref().map(|wkn| wkn.as_str().to_string()).unwrap_or_default(),
+        currency: security.currency.unwrap_or(depot_currency).as_str().to_string(),
+        nominal: matches!(security.quantity_kind, QuantityKind::FaceAmount(_)),
+        kind: kind_selection(security),
+    }
+}
+
+/// What saving the Edit Security form changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SecurityEdit {
+    /// For `Database::update_security`, without a type (which keeps the
+    /// type unless it is a guess).
+    pub(crate) draft: SecurityDraft,
+    /// The type chosen, if the user changed the choice (`Some(None)`:
+    /// back to Automatic), for `Database::set_security_kind`.
+    pub(crate) kind: Option<Option<SecurityKind>>,
+}
+
+/// The change the Edit Security form describes for `security`. While
+/// `in_use` its currency and quantity kind stay what they are, whatever
+/// the form says (the dialog doesn't let them change).
+pub(crate) fn security_edit(
+    form: &SecurityForm,
+    security: &Security,
+    depot_currency: Currency,
+    in_use: bool,
+) -> Result<SecurityEdit, FieldError<SecurityField>> {
+    let mut draft = SecurityDraft { kind: None, ..security_draft(form, depot_currency)? };
+    if in_use {
+        draft.currency = security.currency;
+        draft.quantity_kind = security.quantity_kind;
+    }
+    let kind = (form.kind != kind_selection(security)).then(|| kind_of_selection(form.kind));
+    Ok(SecurityEdit { draft, kind })
 }
 
 /// The row a refused security concerns.

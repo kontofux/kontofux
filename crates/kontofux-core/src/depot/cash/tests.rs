@@ -470,3 +470,36 @@ fn purpose_words_ignore_case_umlauts_and_leading_zeros() {
     assert!(is_dividend_word("ertragsausschuettung") && is_dividend_word("dividendengutschrift"));
     assert!(!is_dividend_word("vertrag"));
 }
+
+#[test]
+fn a_linked_payment_goes_the_way_of_its_entry() {
+    let (mut database, share) = setup();
+    let paid = pay(&mut database, GIRO, -50_000, 10, "Rechnung");
+    let received = pay(&mut database, GIRO, 52_000, 20, "Gutschrift");
+    let with_kind = |kind| EntryDraft { kind, ..buy(share, 10, 0) };
+    let quantity = Quantity { kind: QuantityKind::Units, value: Decimal::from_integer(1).unwrap() };
+    let cases = [
+        (buy(share, 10, 50_000), paid, Ok(())),
+        (buy(share, 10, 50_000), received, Err(DepotError::PaymentDirectionMismatch)),
+        (sell(share, 20, 52_000), received, Ok(())),
+        (sell(share, 20, 52_000), paid, Err(DepotError::PaymentDirectionMismatch)),
+        (with_kind(EntryKind::TransferIn { quantity, cost: None }), received, Ok(())),
+        (with_kind(EntryKind::TransferOut { quantity }), paid, Ok(())),
+        (with_kind(EntryKind::Split { new: 2, old: 1 }), paid, Err(DepotError::PaymentDirectionMismatch)),
+    ];
+    for (draft, transaction, expected) in cases {
+        let mut tried = database.clone();
+        let draft = EntryDraft { payment: PaymentLink::Chosen(transaction), ..draft };
+        let result = tried.add_security_entry(DEPOT, draft.clone()).map(|_| ());
+        assert_eq!(result, expected, "{:?} paid by {transaction}", draft.kind);
+    }
+
+    // Changing an entry's kind: its payment must fit the new one.
+    let entry = add(&mut database, EntryDraft { payment: PaymentLink::Chosen(paid), ..buy(share, 10, 50_000) });
+    let as_sale = EntryDraft { payment: PaymentLink::Chosen(paid), ..sell(share, 10, 50_000) };
+    assert_eq!(database.update_security_entry(entry, as_sale), Err(DepotError::PaymentDirectionMismatch));
+    assert!(matches!(database.security_entry(entry).unwrap().kind, EntryKind::Buy(_)), "unchanged");
+    assert_eq!(database.update_security_entry(entry, sell(share, 10, 50_000)), Ok(()), "without the payment");
+    assert_eq!(database.set_entry_payment(entry, PaymentLink::Chosen(paid)), Err(DepotError::PaymentDirectionMismatch));
+    assert_eq!(database.set_entry_payment(entry, PaymentLink::Chosen(received)), Ok(()));
+}

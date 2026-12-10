@@ -27,7 +27,7 @@
 //   from the transactions near its date, or its link removed;
 // - "Record as Securities Purchase/Sale…" on a transaction: the entry
 //   dialog for it, in the securities account the user chooses;
-// - Add Security;
+// - Add Security, and Edit Security from a position's detail;
 // - Update Prices (a depot whose prices don't come from the bank);
 // - Get Older Movements From Bank.
 //
@@ -36,7 +36,7 @@
 // (rows, locks, validation, messages) is in `crate::depot_edit` and
 // `crate::depot_payments`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -65,7 +65,8 @@ pub(crate) fn handle(window: &KontofuxWindow, action: HoldingsAction) {
     match action {
         HoldingsAction::OpenEntry { account, entry } => EntryDialog::present(window, account, Start::Existing(entry)),
         HoldingsAction::AddEntry { account, security, choice } => {
-            EntryDialog::present(window, account, Start::New { choice, security, prefill: EntryPrefill::default() })
+            let prefill = EntryPrefill::default();
+            EntryDialog::present(window, account, Start::New { choice, security, prefill, added_security: false })
         }
         HoldingsAction::Mismatch { account, security, action } => {
             let start = {
@@ -76,12 +77,14 @@ pub(crate) fn handle(window: &KontofuxWindow, action: HoldingsAction) {
             };
             match start {
                 Some((choice, prefill)) => {
-                    EntryDialog::present(window, account, Start::New { choice, security: Some(security), prefill })
+                    let start = Start::New { choice, security: Some(security), prefill, added_security: false };
+                    EntryDialog::present(window, account, start)
                 }
                 None => window.show_toast(&gettext("The quantities of this position have changed meanwhile.")),
             }
         }
-        HoldingsAction::AddSecurity { account } => present_security_dialog(window, account),
+        HoldingsAction::AddSecurity { account } => present_security_dialog(window, account, None),
+        HoldingsAction::EditSecurity { account, security } => present_security_dialog(window, account, Some(security)),
         HoldingsAction::UpdatePrices { account } => present_prices_dialog(window, account),
         HoldingsAction::OlderMovements { account } => {
             let window = window.clone();
@@ -166,7 +169,14 @@ fn submit_on_enter(row: &adw::EntryRow, button: &gtk::Button) {
 /// What the entry dialog opens with.
 enum Start {
     Existing(u64),
-    New { choice: EntryChoice, security: Option<u64>, prefill: EntryPrefill },
+    /// A new entry; `added_security`: its security was added just now for
+    /// it (Add Security), and goes again if the entry isn't saved.
+    New {
+        choice: EntryChoice,
+        security: Option<u64>,
+        prefill: EntryPrefill,
+        added_security: bool,
+    },
 }
 
 /// A security the entry dialog offers.
@@ -201,10 +211,22 @@ struct EntryDialog {
     split_old: adw::EntryRow,
     split_new: adw::EntryRow,
     note: adw::EntryRow,
-    /// The payment as the dialog opened, and as chosen since.
+    /// The payment as the dialog opened, and as chosen since (shown and
+    /// saved only while it goes the way the type needs, see
+    /// `depot_payments::effective_payment`), and its amount in minor units.
     original_payment: PaymentLink,
     payment: Cell<PaymentLink>,
+    payment_amount: Cell<Option<i64>>,
+    payment_text: RefCell<Option<String>>,
     payment_row: adw::ActionRow,
+    /// What the dialog offers besides the form, and the "Count This Entry"
+    /// switch of a bank entry.
+    extra: EntryExtra,
+    count: Option<adw::SwitchRow>,
+    /// The security Add Security added for this entry, removed again if
+    /// the dialog closes unsaved and nothing uses it.
+    added_security: Option<u64>,
+    saved: Cell<bool>,
     error: gtk::Label,
 }
 
@@ -213,7 +235,7 @@ impl EntryDialog {
         let app = window.app();
         let settings = app.settings();
         let today = crate::dates::today();
-        let (currency, original, securities, payment, payment_text) = {
+        let (currency, original, securities, payment, payment_amount, payment_text) = {
             let session = app.session();
             let Some(session) = session.as_ref() else { return };
             let database = &session.database;
@@ -244,9 +266,14 @@ impl EntryDialog {
                 (Start::New { prefill, .. }, None) => prefill.payment,
                 (Start::Existing(_), None) => PaymentLink::Open,
             };
+            let payment_amount = payment_amount(database, payment);
             let payment_text =
                 payment.transaction().and_then(|id| depot_payments::transaction_text(database, id, settings));
-            (account.currency(), original, securities, payment, payment_text)
+            (account.currency(), original, securities, payment, payment_amount, payment_text)
+        };
+        let added_security = match &start {
+            Start::New { security, added_security: true, .. } => *security,
+            _ => None,
         };
         let (choice, form) = match (&start, &original) {
             (Start::Existing(_), Some(entry)) => {
@@ -258,7 +285,7 @@ impl EntryDialog {
                     EntryContext::new(currency, kind, price_currency(Some(entry)), settings.number_format(), today);
                 (EntryChoice::of(&entry.kind), depot_edit::form_of(entry, &context, settings))
             }
-            (Start::New { choice, security, prefill }, _) => {
+            (Start::New { choice, security, prefill, .. }, _) => {
                 (*choice, depot_edit::prefilled_form(*security, prefill, today, settings))
             }
             (Start::Existing(_), None) => return,
@@ -337,9 +364,18 @@ impl EntryDialog {
 
         let extra = depot_edit::entry_extra(original.as_ref());
         let extra_group = adw::PreferencesGroup::new();
-        let extra_button = match extra {
-            EntryExtra::Exclude => Some(plain_text::button_row(&gettext("Don’t Count This Entry"))),
-            EntryExtra::Include => Some(plain_text::button_row(&gettext("Count This Entry"))),
+        let mut count = None;
+        let delete_button = match extra {
+            EntryExtra::Count { counted } => {
+                let row = plain_text::switch_row(&gettext("Count This Entry"));
+                row.set_subtitle(&gettext(
+                    "An entry that doesn’t count is left out of the position’s quantity, cost and gains.",
+                ));
+                row.set_active(counted);
+                extra_group.add(&row);
+                count = Some(row);
+                None
+            }
             EntryExtra::Delete => {
                 let row = plain_text::button_row(&gettext("Delete Entry"));
                 row.add_css_class("destructive-action");
@@ -351,7 +387,7 @@ impl EntryDialog {
             }
             EntryExtra::None => None,
         };
-        if let Some(button) = &extra_button {
+        if let Some(button) = &delete_button {
             extra_group.add(button);
         }
         if extra != EntryExtra::None {
@@ -393,13 +429,18 @@ impl EntryDialog {
             note,
             original_payment: payment,
             payment: Cell::new(payment),
+            payment_amount: Cell::new(payment_amount),
+            payment_text: RefCell::new(payment_text),
             payment_row,
+            extra,
+            count,
+            added_security,
+            saved: Cell::new(false),
             error,
         });
         view.fill(&form);
-        view.show_payment(payment_text);
         view.refresh();
-        view.connect(&save, extra_button.as_ref(), extra);
+        view.connect(&save, delete_button.as_ref());
         let weak = Rc::downgrade(&view);
         change_payment.connect_clicked(move |_| {
             if let Some(view) = weak.upgrade() {
@@ -408,9 +449,11 @@ impl EntryDialog {
         });
         // The rows' handlers hold the view weakly; the dialog keeps it
         // until it closes.
-        let keep = std::cell::RefCell::new(Some(Rc::clone(&view)));
+        let keep = RefCell::new(Some(Rc::clone(&view)));
         view.dialog.connect_closed(move |_| {
-            keep.take();
+            if let Some(view) = keep.take() {
+                view.remove_unsaved_security();
+            }
         });
         view.dialog.present(Some(window));
         if locks.dates {
@@ -508,26 +551,65 @@ impl EntryDialog {
         self.settlement.set_title(&depot_edit::settlement_title(choice));
         self.dialog.set_title(&depot_edit::entry_dialog_title(choice, self.original.is_some()));
         self.payment_row.set_visible(depot_payments::payment_direction(choice).is_some());
+        self.show_payment();
         self.refresh_computed();
     }
 
-    /// Shows the chosen payment, described by `text` (see
-    /// `depot_payments::transaction_text`).
-    fn show_payment(&self, text: Option<String>) {
-        let row = depot_payments::payment_row(self.payment.get(), text);
+    /// The payment shown and saved: the one chosen, if it goes the way the
+    /// type chosen needs.
+    fn effective_payment(&self) -> PaymentLink {
+        depot_payments::effective_payment(self.payment.get(), self.payment_amount.get(), self.choice())
+    }
+
+    /// Shows the payment.
+    fn show_payment(&self) {
+        let payment = self.effective_payment();
+        let text = payment.transaction().and(self.payment_text.borrow().clone());
+        let row = depot_payments::payment_row(payment, text);
         self.payment_row.set_subtitle(&row.subtitle);
     }
 
     /// Chooses `payment` and shows it.
     fn set_payment(&self, payment: PaymentLink) {
+        let (amount, text) = self
+            .window
+            .upgrade()
+            .and_then(|window| {
+                let app = window.app();
+                let session = app.session();
+                let database = &session.as_ref()?.database;
+                let text =
+                    payment.transaction().and_then(|id| depot_payments::transaction_text(database, id, self.settings));
+                Some((payment_amount(database, payment), text))
+            })
+            .unwrap_or_default();
         self.payment.set(payment);
-        let text = payment.transaction().and_then(|id| {
-            let window = self.window.upgrade()?;
-            let app = window.app();
-            let session = app.session();
-            depot_payments::transaction_text(&session.as_ref()?.database, id, self.settings)
-        });
-        self.show_payment(text);
+        self.payment_amount.set(amount);
+        self.payment_text.replace(text);
+        self.show_payment();
+    }
+
+    /// Removes the security Add Security added for this entry if the
+    /// entry wasn't saved and nothing else uses it (it would show
+    /// nowhere), and says so.
+    fn remove_unsaved_security(&self) {
+        let (Some(security), Some(window)) = (self.added_security, self.window.upgrade()) else { return };
+        if self.saved.get() {
+            return;
+        }
+        let name = window
+            .app()
+            .session()
+            .as_ref()
+            .and_then(|session| session.database.security(security).map(|security| security.name.clone()));
+        let removed = window.app().try_mutate(Change::Ledger, |db| db.remove_security(security));
+        if let (Some(Ok(())), Some(name)) = (removed, name) {
+            // Translators: {name} is a security's name.
+            window.show_toast(
+                &gettext("“{name}” wasn’t added: a security needs an entry, such as its purchase.")
+                    .replace("{name}", &name),
+            );
+        }
     }
 
     /// "Change…": the transactions near the entry's date whose amount goes
@@ -536,7 +618,7 @@ impl EntryDialog {
         let Some(window) = self.window.upgrade() else { return };
         let Some(direction) = depot_payments::payment_direction(self.choice()) else { return };
         let day = depot_payments::payment_day(&self.form(), self.today);
-        let current = self.payment.get();
+        let current = self.effective_payment();
         let candidates: Vec<(u64, String, String)> = {
             let app = window.app();
             let session = app.session();
@@ -611,7 +693,7 @@ impl EntryDialog {
         self.computed.set_label(&depot_edit::computed_text(computed, self.settings));
     }
 
-    fn connect(self: &Rc<Self>, save: &gtk::Button, extra_button: Option<&adw::ButtonRow>, extra: EntryExtra) {
+    fn connect(self: &Rc<Self>, save: &gtk::Button, delete_button: Option<&adw::ButtonRow>) {
         for row in [&self.security, &self.kind] {
             let weak = Rc::downgrade(self);
             row.connect_selected_notify(move |_| {
@@ -637,15 +719,11 @@ impl EntryDialog {
                 view.save();
             }
         });
-        if let Some(button) = extra_button {
+        if let Some(button) = delete_button {
             let weak = Rc::downgrade(self);
             button.connect_activated(move |_| {
-                let Some(view) = weak.upgrade() else { return };
-                match extra {
-                    EntryExtra::Exclude => view.set_counted(false),
-                    EntryExtra::Include => view.set_counted(true),
-                    EntryExtra::Delete => view.confirm_delete(),
-                    EntryExtra::Reversed | EntryExtra::None => {}
+                if let Some(view) = weak.upgrade() {
+                    view.confirm_delete();
                 }
             });
         }
@@ -689,7 +767,7 @@ impl EntryDialog {
             &self.form(),
             &self.context(),
             self.original.as_ref(),
-            self.payment.get(),
+            self.effective_payment(),
         ) {
             Ok(draft) => draft,
             Err(error) => {
@@ -699,35 +777,24 @@ impl EntryDialog {
         };
         let account_id = self.account_id;
         let original = self.original.as_ref().map(|entry| entry.id);
-        let result = window.app().try_mutate(Change::Ledger, move |db| match original {
-            Some(id) => db.update_security_entry(id, draft),
-            None => db.add_security_entry(account_id, draft).map(|_| ()),
+        let counted =
+            depot_edit::counted_change(self.extra, self.count.as_ref().is_some_and(adw::SwitchRow::is_active));
+        let result = window.app().try_mutate(Change::Ledger, move |db| match (original, counted) {
+            (Some(id), Some(counted)) => db.update_security_entry_counted(id, draft, counted),
+            (Some(id), None) => db.update_security_entry(id, draft),
+            (None, _) => db.add_security_entry(account_id, draft).map(|_| ()),
         });
         match result {
             Some(Ok(())) => {
+                self.saved.set(true);
                 self.dialog.close();
+                match counted {
+                    Some(true) => window.show_toast(&gettext("The entry counts again")),
+                    Some(false) => window.show_toast(&gettext("The entry no longer counts")),
+                    None => {}
+                }
             }
             Some(Err(error)) => self.report(depot_edit::depot_error_field(error), &depot_edit::depot_error_text(error)),
-            None => {
-                self.dialog.close();
-            }
-        }
-    }
-
-    /// "Don't Count This Entry" or "Count This Entry".
-    fn set_counted(&self, counted: bool) {
-        let (Some(window), Some(entry)) = (self.window.upgrade(), self.original.as_ref()) else { return };
-        let id = entry.id;
-        match window.app().try_mutate(Change::Ledger, |db| db.set_security_entry_counted(id, counted)) {
-            Some(Err(error)) => self.report(None, &depot_edit::depot_error_text(error)),
-            Some(Ok(())) => {
-                self.dialog.close();
-                window.show_toast(&if counted {
-                    gettext("The entry counts again")
-                } else {
-                    gettext("The entry no longer counts")
-                });
-            }
             None => {
                 self.dialog.close();
             }
@@ -806,7 +873,7 @@ pub(crate) fn record_transaction(window: &KontofuxWindow, transaction_id: u64) {
             alert.add_response("cancel", &gettext("_Cancel"));
             for &depot in choices {
                 let name = names.iter().find(|(id, _)| *id == depot).map_or("", |(_, name)| name.as_str());
-                alert.add_response(&format!("depot-{depot}"), name);
+                alert.add_response(&format!("depot-{depot}"), &depot_payments::depot_response_label(name));
             }
             alert.set_close_response("cancel");
             let weak = window.downgrade();
@@ -840,13 +907,20 @@ pub(crate) fn record_transaction_in(window: &KontofuxWindow, account_id: u64, tr
         }
     };
     match start {
-        Some((choice, prefill)) => {
-            EntryDialog::present(window, account_id, Start::New { choice, security: None, prefill })
-        }
+        Some((choice, prefill)) => EntryDialog::present(
+            window,
+            account_id,
+            Start::New { choice, security: None, prefill, added_security: false },
+        ),
         None => window.show_toast(&gettext(
             "Add the security first: on the securities account’s Holdings tab, choose Add Security.",
         )),
     }
+}
+
+/// The amount of the transaction `payment` links, in minor units.
+fn payment_amount(database: &kontofux_core::Database, payment: PaymentLink) -> Option<i64> {
+    payment.transaction().and_then(|id| database.transaction(id)).map(|transaction| transaction.amount.minor())
 }
 
 /// The currency of an entry's price per unit, if it has one (a bank's
@@ -864,35 +938,64 @@ fn price_currency(entry: Option<&SecurityEntry>) -> Option<Currency> {
 }
 
 // ---------------------------------------------------------------------------
-// Add Security
+// Add Security, Edit Security
 // ---------------------------------------------------------------------------
 
-fn present_security_dialog(window: &KontofuxWindow, account_id: u64) {
-    let Some(currency) = window
-        .app()
-        .session()
-        .as_ref()
-        .and_then(|session| session.database.account(account_id).map(|account| account.currency()))
-    else {
-        return;
+/// Add Security (`editing` `None`), then the entry dialog for its first
+/// purchase; or Edit Security for the security `editing`. A security in use
+/// keeps its currency and quantity kind.
+fn present_security_dialog(window: &KontofuxWindow, account_id: u64, editing: Option<u64>) {
+    let (currency, original) = {
+        let app = window.app();
+        let session = app.session();
+        let Some(session) = session.as_ref() else { return };
+        let database = &session.database;
+        let Some(account) = database.account(account_id) else { return };
+        let original = match editing {
+            Some(id) => match database.security(id) {
+                Some(security) => Some((security.clone(), database.security_in_use(id))),
+                None => return,
+            },
+            None => None,
+        };
+        (account.currency(), original)
     };
     let name = plain_text::entry_row(&gettext("Name"));
     let isin = plain_text::entry_row(&gettext("ISIN (Optional)"));
     let wkn = plain_text::entry_row(&gettext("WKN (Optional)"));
     let currency_row = plain_text::entry_row(&gettext("Currency"));
-    currency_row.set_text(currency.as_str());
     let nominal = plain_text::switch_row(&gettext("Held as Nominal Amount"));
     nominal.set_subtitle(&gettext("For bonds: the quantity is an amount of money and the price is in percent."));
     let kind = plain_text::combo_row(&gettext("Security Type"));
     let kinds = gtk::StringList::new(&[]);
-    for label in depot_edit::kind_choices("") {
+    let form = match &original {
+        Some((security, _)) => depot_edit::security_form_of(security, currency),
+        None => SecurityForm { currency: currency.as_str().to_string(), ..SecurityForm::default() },
+    };
+    for label in depot_edit::kind_choices(&form.name) {
         kinds.append(&label);
     }
     kind.set_model(Some(&kinds));
+    name.set_text(&form.name);
+    isin.set_text(&form.isin);
+    wkn.set_text(&form.wkn);
+    currency_row.set_text(&form.currency);
+    nominal.set_active(form.nominal);
+    kind.set_selected(form.kind);
+    let in_use = original.as_ref().is_some_and(|(_, in_use)| *in_use);
+    currency_row.set_sensitive(!in_use);
+    nominal.set_sensitive(!in_use);
     let group = adw::PreferencesGroup::new();
-    group.set_plain_description(&gettext(
+    let mut description = gettext(
         "Securities are shared by all your securities accounts. The ISIN is checked; without ISIN or WKN, the name identifies the security.",
-    ));
+    );
+    if in_use {
+        description.push('\n');
+        description.push_str(&gettext(
+            "Entries or prices use this security, so its currency and whether it is held as a nominal amount stay as they are.",
+        ));
+    }
+    group.set_plain_description(&description);
     for row in [name.upcast_ref::<gtk::Widget>(), isin.upcast_ref(), wkn.upcast_ref(), currency_row.upcast_ref()] {
         group.add(row);
     }
@@ -906,7 +1009,11 @@ fn present_security_dialog(window: &KontofuxWindow, account_id: u64) {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&page);
     content.append(&error);
-    let (dialog, save) = form_dialog(&gettext("Add Security"), &gettext("_Add"), &content);
+    let (title, confirm) = match editing {
+        Some(_) => (gettext("Edit Security"), gettext("_Save")),
+        None => (gettext("Add Security"), gettext("_Add")),
+    };
+    let (dialog, save) = form_dialog(&title, &confirm, &content);
 
     // The Automatic choice names the guess for the name typed.
     let weak_kinds = kinds.downgrade();
@@ -943,22 +1050,51 @@ fn present_security_dialog(window: &KontofuxWindow, account_id: u64) {
             SecurityField::Wkn => wkn,
             SecurityField::Currency => currency_row,
         };
-        let draft = match depot_edit::security_draft(&form, currency) {
-            Ok(draft) => draft,
-            Err(problem) => {
-                show_error(&error, &problem.message);
-                mark_invalid(row_of(problem.field), true);
-                row_of(problem.field).grab_focus();
-                return;
+        let report_form = |problem: depot_edit::FieldError<SecurityField>| {
+            show_error(&error, &problem.message);
+            mark_invalid(row_of(problem.field), true);
+            row_of(problem.field).grab_focus();
+        };
+        let result = match &original {
+            Some((security, in_use)) => {
+                let edit = match depot_edit::security_edit(&form, security, currency, *in_use) {
+                    Ok(edit) => edit,
+                    Err(problem) => return report_form(problem),
+                };
+                let id = security.id;
+                window
+                    .app()
+                    .try_mutate(Change::Ledger, |db| {
+                        db.update_security(id, edit.draft)?;
+                        match edit.kind {
+                            Some(kind) => db.set_security_kind(id, kind),
+                            None => Ok(()),
+                        }
+                    })
+                    .map(|result| result.map(|()| None))
+            }
+            None => {
+                let draft = match depot_edit::security_draft(&form, currency) {
+                    Ok(draft) => draft,
+                    Err(problem) => return report_form(problem),
+                };
+                window.app().try_mutate(Change::Ledger, |db| db.add_security(draft)).map(|result| result.map(Some))
             }
         };
-        match window.app().try_mutate(Change::Ledger, |db| db.add_security(draft)) {
-            Some(Ok(security)) => {
+        match result {
+            Some(Ok(added)) => {
                 dialog.close();
                 // A security shows in the depot once it has an entry.
-                let prefill = EntryPrefill::default();
-                let start = Start::New { choice: EntryChoice::Buy, security: Some(security), prefill };
-                EntryDialog::present(&window, account_id, start);
+                if let Some(security) = added {
+                    let prefill = EntryPrefill::default();
+                    let start = Start::New {
+                        choice: EntryChoice::Buy,
+                        security: Some(security),
+                        prefill,
+                        added_security: true,
+                    };
+                    EntryDialog::present(&window, account_id, start);
+                }
             }
             Some(Err(problem)) => {
                 show_error(&error, &depot_edit::depot_error_text(problem));

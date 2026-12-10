@@ -162,8 +162,7 @@ impl DepotOverview {
         let (unrealised, loss) = depot_rows::unrealised_text(&summary, settings);
         self.unrealised.set_label(&unrealised);
         style::mark_negative(&self.unrealised, loss);
-        // Translators: {year} is the current year, e.g. "Realised in 2026".
-        self.realised_heading.set_label(&gettext("Realised in {year}").replace("{year}", &today.year().to_string()));
+        self.realised_heading.set_label(&depot_rows::realised_heading(today.year()));
         let (realised, loss) = depot_rows::realised_text(&summary, account.currency(), settings);
         self.realised.set_label(&realised);
         style::mark_negative(&self.realised, loss);

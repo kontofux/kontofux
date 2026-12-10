@@ -191,7 +191,7 @@ impl SyncReport {
                     self.notices.push(Failure {
                         subject: name.clone(),
                         message: gettext(
-                            "The bank reports this account as a securities account, so it is one now. Its type can be changed with Edit Account.",
+                            "The bank reports this account as a securities account, so it is one now. While it has no entries, Edit Account can change its type back.",
                         ),
                         bank_message: None,
                     });
@@ -271,8 +271,23 @@ impl SyncReport {
             .replace("{transactions}", &transactions)
             .replace("{accounts}", &accounts);
         match left_out_text(self.left_out_for_tan) {
-            Some(left_out) => format!("{summary}. {left_out}"),
+            // Translators: a synchronization's summary, then which
+            // securities accounts it left out (a sentence of its own).
+            Some(left_out) => {
+                gettext("{summary}. {left_out}").replace("{summary}", &summary).replace("{left_out}", &left_out)
+            }
             None => summary,
+        }
+    }
+
+    /// The heading of the dialog listing failures and notices.
+    fn heading(&self) -> String {
+        if self.cancelled {
+            gettext("Synchronization Cancelled")
+        } else if self.failures.is_empty() {
+            gettext("Synchronization Complete")
+        } else {
+            gettext("Synchronization Incomplete")
         }
     }
 
@@ -287,12 +302,7 @@ impl SyncReport {
             window.show_toast(&text);
             return;
         }
-        let heading = if self.failures.is_empty() {
-            gettext("Synchronization Complete")
-        } else {
-            gettext("Synchronization Incomplete")
-        };
-        let dialog = adw::AlertDialog::new(Some(&heading), Some(&self.summary()));
+        let dialog = adw::AlertDialog::new(Some(&self.heading()), Some(&self.summary()));
         dialog.set_body_use_markup(false);
         let listed: Vec<Failure> = self.failures.iter().chain(&self.notices).cloned().collect();
         dialog.set_extra_child(Some(&failure_list(&listed)));
@@ -414,6 +424,27 @@ mod tests {
             account_id: 2,
             result: Err(AccountFailure::Bank(BankError::new(kind, "x").with_bank_message("9010 abgelehnt"))),
             notes: SyncNotes::default(),
+        }
+    }
+
+    #[test]
+    fn the_dialog_heading_says_cancelled_before_anything_else() {
+        let notice = Failure { subject: "Depot".into(), message: "converted".into(), bank_message: None };
+        let cases = [
+            // (cancelled, failures, notices, heading)
+            (false, 0, 1, "Synchronization Complete"),
+            (false, 1, 0, "Synchronization Incomplete"),
+            (true, 0, 1, "Synchronization Cancelled"),
+            (true, 1, 1, "Synchronization Cancelled"),
+        ];
+        for (cancelled, failures, notices, heading) in cases {
+            let report = SyncReport {
+                cancelled,
+                failures: vec![notice.clone(); failures],
+                notices: vec![notice.clone(); notices],
+                ..SyncReport::default()
+            };
+            assert_eq!(report.heading(), heading, "{cancelled} {failures} {notices}");
         }
     }
 

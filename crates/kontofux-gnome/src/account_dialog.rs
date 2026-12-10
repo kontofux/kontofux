@@ -117,6 +117,8 @@ pub(crate) fn type_change_warning(current: AccountType, target: AccountType, sna
 /// Where a new account goes unless the user picks a group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum GroupDefault {
+    /// The Group row's first choice, as the dialog opens.
+    First,
     /// The existing group at this index.
     Existing(u32),
     /// A new group of this name.
@@ -126,16 +128,18 @@ pub(crate) enum GroupDefault {
 /// The group a new account of `account_type` goes to by default: a
 /// securities account to the first of `names` (an "Investments" group,
 /// translated first) that exists, else to a new group of the first name;
-/// `None` for other types (the first group stays).
-pub(crate) fn default_group(account_type: AccountType, existing: &[String], names: &[&str]) -> Option<GroupDefault> {
+/// other types to the first group (also after the type was a securities
+/// account for a moment).
+pub(crate) fn default_group(account_type: AccountType, existing: &[String], names: &[&str]) -> GroupDefault {
     if account_type != AccountType::Depot {
-        return None;
+        return GroupDefault::First;
     }
     let found = names.iter().find_map(|name| existing.iter().position(|group| group == name));
-    Some(match found {
-        Some(index) => GroupDefault::Existing(u32::try_from(index).ok()?),
-        None => GroupDefault::New(names.first()?.to_string()),
-    })
+    match (found.and_then(|index| u32::try_from(index).ok()), names.first()) {
+        (Some(index), _) => GroupDefault::Existing(index),
+        (None, Some(name)) => GroupDefault::New(name.to_string()),
+        (None, None) => GroupDefault::First,
+    }
 }
 
 /// Whether an account of `account_type` has a reference account to
@@ -282,6 +286,8 @@ mod imp {
         /// stays as picked), and whether the dialog is picking it.
         pub(crate) group_chosen: Cell<bool>,
         pub(crate) choosing_group: Cell<bool>,
+        /// The new group's name is the default's, not the user's.
+        pub(crate) group_name_defaulted: Cell<bool>,
 
         /// The edited account's stored IBAN, as shown in `iban_row`.
         pub(crate) original_iban: RefCell<Option<String>>,
@@ -454,6 +460,15 @@ impl KontofuxAccountDialog {
             }
         });
 
+        let dialog = self.downgrade();
+        imp.new_group_row.connect_changed(move |_| {
+            if let Some(dialog) = dialog.upgrade() {
+                let imp = dialog.imp();
+                if !imp.choosing_group.get() {
+                    imp.group_chosen.set(true);
+                }
+            }
+        });
         let new_group_row = imp.new_group_row.clone();
         let dialog = self.downgrade();
         imp.group_row.connect_selected_notify(move |row| {
@@ -539,7 +554,8 @@ impl KontofuxAccountDialog {
         imp.balance_group.set_plain_description(lock.as_deref().unwrap_or_default());
     }
 
-    /// Puts a new securities account into the "Investments" group (see
+    /// Puts a new securities account into the "Investments" group, and an
+    /// account of another type back into the first group (see
     /// [`default_group`]), unless the user picked a group.
     fn apply_default_group(&self) {
         let imp = self.imp();
@@ -549,17 +565,28 @@ impl KontofuxAccountDialog {
         let investments = gettext("Investments");
         let default =
             default_group(self.selected_type(), &imp.existing_groups.borrow(), &[&investments, "Investments"]);
-        let Some(default) = default else { return };
         imp.choosing_group.set(true);
         match default {
-            GroupDefault::Existing(index) => imp.group_row.set_selected(index),
+            GroupDefault::First => self.select_existing_group(0),
+            GroupDefault::Existing(index) => self.select_existing_group(index),
             GroupDefault::New(name) => {
                 let new_group_index = u32::try_from(imp.existing_groups.borrow().len()).unwrap_or(u32::MAX);
                 imp.group_row.set_selected(new_group_index);
                 imp.new_group_row.set_text(&name);
+                imp.group_name_defaulted.set(true);
             }
         }
         imp.choosing_group.set(false);
+    }
+
+    /// Selects the group row's choice `index`, and forgets a new group's
+    /// name the dialog filled in.
+    fn select_existing_group(&self, index: u32) {
+        let imp = self.imp();
+        imp.group_row.set_selected(index);
+        if imp.group_name_defaulted.replace(false) {
+            imp.new_group_row.set_text("");
+        }
     }
 
     fn show_error(&self, message: &str) {
@@ -706,11 +733,16 @@ mod tests {
         let groups = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
         let names = ["Geldanlagen", "Investments"];
         let cases = [
-            (AccountType::Depot, groups(&["Bank", "Geldanlagen"]), Some(GroupDefault::Existing(1))),
-            (AccountType::Depot, groups(&["Investments", "Bank"]), Some(GroupDefault::Existing(0))),
-            (AccountType::Depot, groups(&["Investments", "Geldanlagen"]), Some(GroupDefault::Existing(1))),
-            (AccountType::Depot, groups(&["Bank"]), Some(GroupDefault::New("Geldanlagen".into()))),
-            (AccountType::Savings, groups(&["Bank", "Investments"]), None),
+            (AccountType::Depot, groups(&["Bank", "Geldanlagen"]), GroupDefault::Existing(1)),
+            (AccountType::Depot, groups(&["Investments", "Bank"]), GroupDefault::Existing(0)),
+            (AccountType::Depot, groups(&["Investments", "Geldanlagen"]), GroupDefault::Existing(1)),
+            (AccountType::Depot, groups(&["Bank"]), GroupDefault::New("Geldanlagen".into())),
+            (AccountType::Depot, groups(&[]), GroupDefault::New("Geldanlagen".into())),
+            // Another type (also after a securities account was chosen)
+            // goes back to where the dialog started.
+            (AccountType::Savings, groups(&["Bank", "Investments"]), GroupDefault::First),
+            (AccountType::Checking, groups(&["Bank", "Geldanlagen"]), GroupDefault::First),
+            (AccountType::Checking, groups(&[]), GroupDefault::First),
         ];
         for (account_type, existing, expected) in cases {
             assert_eq!(default_group(account_type, &existing, &names), expected, "{account_type:?} {existing:?}");

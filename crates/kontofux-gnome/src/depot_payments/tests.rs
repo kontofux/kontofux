@@ -236,3 +236,32 @@ fn a_suggestion_names_the_entry_it_may_pay_for() {
     let gone = DepotPaymentSuggestion { transaction: 999, ..suggestion(None) };
     assert_eq!(suggestion_texts(&database, &gone, Settings::default()), None);
 }
+
+#[test]
+fn a_payment_going_the_other_way_gives_way_when_the_type_changes() {
+    let (paid, received) = (PaymentLink::Chosen(1), PaymentLink::Matched(2));
+    let cases = [
+        // (wanted, amount of its transaction, type, shown and saved)
+        (paid, Some(-100), EntryChoice::Buy, paid),
+        (paid, Some(-100), EntryChoice::Sell, PaymentLink::Open),
+        (received, Some(100), EntryChoice::Sell, received),
+        (received, Some(100), EntryChoice::Buy, PaymentLink::Open),
+        (paid, Some(-100), EntryChoice::TransferOut, paid),
+        (received, Some(100), EntryChoice::TransferIn, received),
+        (paid, Some(0), EntryChoice::TransferIn, PaymentLink::Open),
+        (paid, Some(-100), EntryChoice::Split, PaymentLink::Open),
+        (paid, None, EntryChoice::Sell, paid),
+        (PaymentLink::Removed, None, EntryChoice::Sell, PaymentLink::Removed),
+        (PaymentLink::Open, None, EntryChoice::Split, PaymentLink::Open),
+    ];
+    for (wanted, amount, choice, expected) in cases {
+        assert_eq!(effective_payment(wanted, amount, choice), expected, "{wanted:?} {amount:?} {choice:?}");
+    }
+}
+
+#[test]
+fn a_securities_account_s_name_answers_as_it_is_written() {
+    for (name, label) in [("Broker", "Broker"), ("ETF_Sparplan", "ETF__Sparplan"), ("  ", "Securities Account")] {
+        assert_eq!(depot_response_label(name), label, "{name:?}");
+    }
+}

@@ -760,17 +760,10 @@ pub(crate) fn left_out_text(summary: &DepotSummary) -> Option<String> {
     })
 }
 
-/// The header's gain line: "Unrealised +2.310,12 € (+10,4 %) · Realised in
-/// 2026 +305,50 €".
-pub(crate) fn gains_line(summary: &DepotSummary, year: i32, currency: Currency, settings: Settings) -> String {
-    let (unrealised, _) = unrealised_text(summary, settings);
-    let (realised, _) = realised_text(summary, currency, settings);
-    // Translators: a securities account's gains, e.g. "Unrealised +2.310,12 €
-    // · +10,4 % · Realised in 2026 +305,50 €".
-    gettext("Unrealised {unrealised} · Realised in {year} {realised}")
-        .replace("{unrealised}", &unrealised)
-        .replace("{year}", &year.to_string())
-        .replace("{realised}", &realised)
+/// The heading of what was realised this year: "Realised in 2026".
+pub(crate) fn realised_heading(year: i32) -> String {
+    // Translators: {year} is the current year, e.g. "Realised in 2026".
+    gettext("Realised in {year}").replace("{year}", &year.to_string())
 }
 
 /// Why a linked depot can't show what it should, if it can't: its bank

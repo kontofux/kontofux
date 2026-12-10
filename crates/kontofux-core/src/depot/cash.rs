@@ -650,12 +650,27 @@ impl Database {
                 return Err(DepotError::PaymentTaken);
             }
         }
+        self.check_payment_direction(&entry.kind, payment)?;
         self.release_payment(payment, entry_id);
         if let Some(entry) = self.security_entries.iter_mut().find(|entry| entry.id == entry_id) {
             entry.payment = payment;
         }
         self.match_depot_payments();
         Ok(())
+    }
+
+    /// Refuses a link to a transaction whose money goes the other way than
+    /// an entry of `kind` needs (a purchase is paid, a sale's proceeds come
+    /// in; a split has no payment). A transaction that no longer exists is
+    /// left to the caller's own check.
+    pub(super) fn check_payment_direction(&self, kind: &EntryKind, payment: PaymentLink) -> Result<(), DepotError> {
+        let Some(transaction) = payment.transaction().and_then(|id| self.transaction(id)) else {
+            return Ok(());
+        };
+        match PaymentDirection::of(kind) {
+            Some(direction) if direction.fits(transaction.amount.minor()) => Ok(()),
+            _ => Err(DepotError::PaymentDirectionMismatch),
+        }
     }
 
     /// Records that the transaction `transaction_id` pays for nothing in

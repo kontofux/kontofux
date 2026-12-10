@@ -318,6 +318,26 @@ fn the_distribution_shares_the_known_values_by_type() {
 }
 
 #[test]
+fn each_header_gain_is_marked_as_a_loss_by_its_own_sign() {
+    let (database, ..) = depot();
+    let rows = position_rows(&database, DEPOT, 2026);
+    let summary = depot_summary(&database, DEPOT, &rows);
+    let gain = |minor: i64| Gain { amount: eur(minor), ..summary.unrealised.unwrap() };
+    let cases = [
+        // (unrealised, realised this year, unrealised a loss, realised a loss)
+        (Some(gain(5_000)), Some(eur(-4_000)), false, true),
+        (Some(gain(-5_000)), Some(eur(4_000)), true, false),
+        (Some(gain(-5_000)), Some(eur(-4_000)), true, true),
+        (None, None, false, false),
+    ];
+    for (unrealised, realised, unrealised_loss, realised_loss) in cases {
+        let summary = DepotSummary { unrealised, realised_this_year: realised, ..summary.clone() };
+        assert_eq!(unrealised_text(&summary, settings()).1, unrealised_loss, "{unrealised:?}");
+        assert_eq!(realised_text(&summary, Currency::EUR, settings()).1, realised_loss, "{realised:?}");
+    }
+}
+
+#[test]
 fn the_header_adds_up_the_known_gains_and_says_what_it_leaves_out() {
     let (database, ..) = depot();
     let rows = position_rows(&database, DEPOT, 2026);
@@ -329,10 +349,9 @@ fn the_header_adds_up_the_known_gains_and_says_what_it_leaves_out() {
     assert_eq!(summary.unrealised.map(|gain| gain.amount), Some(eur(5_000)));
     assert_eq!((summary.unrealised_left_out, summary.realised_left_out), (1, 0));
     assert_eq!(summary.realised_this_year, Some(eur(4_000)));
-    assert_eq!(
-        gains_line(&summary, 2026, Currency::EUR, settings()),
-        "Unrealised +50,00 € · +3,1 % · Realised in 2026 +40,00 €"
-    );
+    assert_eq!(unrealised_text(&summary, settings()), ("+50,00 € · +3,1 %".to_string(), false));
+    assert_eq!(realised_heading(2026), "Realised in 2026");
+    assert_eq!(realised_text(&summary, Currency::EUR, settings()), ("+40,00 €".to_string(), false));
     assert_eq!(left_out_text(&summary).as_deref(), Some("Without 1 position whose gain isn’t known."));
     assert_eq!(prices_text(&summary), "Prices as of 1 June 2026 · entered by you");
     assert_eq!(stale_prices_text(&summary, day(6, 6)), None);

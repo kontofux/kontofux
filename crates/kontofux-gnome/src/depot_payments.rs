@@ -79,6 +79,23 @@ pub(crate) fn removed_payment(original: PaymentLink) -> PaymentLink {
     }
 }
 
+/// The link the entry dialog shows and saves for an entry of kind
+/// `choice` whose payment the user left at `wanted`: a linked transaction
+/// whose money goes the other way (`amount`, in minor units) gives way to
+/// automatic matching, and so does any link of a split, which has none.
+/// Choosing the type back brings it back. A transaction gone meanwhile
+/// (`amount` `None`) is left for saving to report.
+pub(crate) fn effective_payment(wanted: PaymentLink, amount: Option<i64>, choice: EntryChoice) -> PaymentLink {
+    if wanted.transaction().is_none() {
+        return wanted;
+    }
+    match (payment_direction(choice), amount) {
+        (Some(direction), Some(minor)) if !direction.fits(minor) => PaymentLink::Open,
+        (Some(_), _) => wanted,
+        (None, _) => PaymentLink::Open,
+    }
+}
+
 /// Which way the payment of an entry of kind `choice` goes; `None` for a
 /// split, which has none.
 pub(crate) fn payment_direction(choice: EntryChoice) -> Option<PaymentDirection> {
@@ -168,6 +185,17 @@ pub(crate) fn record_depots(depots: &[(u64, Option<u64>)], account: u64) -> Vec<
     }
     let others = depots.iter().filter(|(_, reference)| *reference != Some(account)).map(|(id, _)| *id);
     paid_from.into_iter().chain(others).collect()
+}
+
+/// The answer naming the securities account `name` when "Record as…"
+/// asks which one: its name as typed (an underscore is no mnemonic), or a
+/// generic one for a name left empty.
+pub(crate) fn depot_response_label(name: &str) -> String {
+    if name.trim().is_empty() {
+        gettext("Securities Account")
+    } else {
+        crate::plain_text::without_mnemonics(name)
+    }
 }
 
 /// What the entry dialog starts with for `transaction` recorded in a

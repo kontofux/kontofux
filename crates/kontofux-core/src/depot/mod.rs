@@ -154,6 +154,9 @@ pub enum DepotError {
     /// only the newest record of each week or month that far back (see
     /// `retention`).
     SnapshotNotKept,
+    /// The linked payment's money goes the other way than the entry's
+    /// (see [`PaymentDirection`]), or a split has a payment.
+    PaymentDirectionMismatch,
 }
 
 impl fmt::Display for DepotError {
@@ -192,6 +195,7 @@ impl fmt::Display for DepotError {
             DepotError::PaymentTaken => "the payment is linked to another entry",
             DepotError::TooManyRejectedPayments => "too many payments rejected",
             DepotError::SnapshotNotKept => "a later record of the same week or month replaces one of this day",
+            DepotError::PaymentDirectionMismatch => "the payment goes the other way than the entry",
         })
     }
 }
@@ -324,12 +328,13 @@ impl Database {
         Ok(id)
     }
 
-    /// Changes the security with `id`. Its quantity kind can only change
-    /// while nothing uses it. Without a kind in `draft`, a kind the user or
-    /// the bank set stays and a guessed one is guessed again.
+    /// Changes the security with `id`. Its quantity kind and currency can
+    /// only change while nothing uses it. Without a kind in `draft`, a kind
+    /// the user or the bank set stays and a guessed one is guessed again.
     pub fn update_security(&mut self, id: u64, draft: SecurityDraft) -> Result<(), DepotError> {
         let current = self.security(id).ok_or(DepotError::UnknownSecurity)?;
-        if current.quantity_kind != draft.quantity_kind && self.security_in_use(id) {
+        let held_as_before = current.quantity_kind == draft.quantity_kind && current.currency == draft.currency;
+        if !held_as_before && self.security_in_use(id) {
             return Err(DepotError::SecurityInUse);
         }
         let name = self.checked_security(&draft, Some(id))?;
@@ -377,7 +382,10 @@ impl Database {
         Ok(())
     }
 
-    fn security_in_use(&self, id: u64) -> bool {
+    /// Whether an entry, a snapshot or an attributed dividend uses the
+    /// security with `id` (it can't be removed then, nor its quantity kind
+    /// or currency change).
+    pub fn security_in_use(&self, id: u64) -> bool {
         self.security_entries.iter().any(|entry| entry.security_id == id)
             || self.depot_snapshots.iter().flat_map(|snapshot| &snapshot.positions).any(|p| p.security_id == id)
             || self.depot_settings.iter().flat_map(|settings| &settings.dividends).any(|d| d.security_id == id)
@@ -539,11 +547,33 @@ impl Database {
     /// taxes, payment and note, a settlement or cost the bank didn't
     /// report, may change ([`DepotError::BankEntryLocked`]).
     pub fn update_security_entry(&mut self, id: u64, draft: EntryDraft) -> Result<(), DepotError> {
+        self.change_security_entry(id, draft, None)
+    }
+
+    /// [`Self::update_security_entry`] that also counts the entry again or
+    /// no longer (see [`Self::set_security_entry_counted`]): both in one
+    /// step, or nothing.
+    pub fn update_security_entry_counted(
+        &mut self,
+        id: u64,
+        draft: EntryDraft,
+        counted: bool,
+    ) -> Result<(), DepotError> {
+        self.change_security_entry(id, draft, Some(counted))
+    }
+
+    fn change_security_entry(&mut self, id: u64, draft: EntryDraft, counted: Option<bool>) -> Result<(), DepotError> {
         let current = self.security_entry(id).ok_or(DepotError::UnknownEntry)?;
         let account_id = current.account_id;
         if matches!(current.source, EntrySource::Bank { .. }) && !bank_fields_kept(current, &draft) {
             return Err(DepotError::BankEntryLocked);
         }
+        let state = match counted {
+            Some(_) if current.state == EntryState::Reversed => return Err(DepotError::EntryReversed),
+            Some(true) => EntryState::Counted,
+            Some(false) => EntryState::Excluded,
+            None => current.state,
+        };
         let note = self.checked_entry(account_id, &draft, Some(id))?;
         let payment = self.kept_payment(draft.payment, Some(current));
         let updated = SecurityEntry {
@@ -553,6 +583,7 @@ impl Database {
             kind: draft.kind,
             payment,
             note,
+            state,
             ..current.clone()
         };
         self.check_holdings(account_id, Some(&updated), Some(id))?;
@@ -772,6 +803,7 @@ impl Database {
                 return Err(DepotError::PaymentTaken);
             }
         }
+        self.check_payment_direction(&draft.kind, draft.payment)?;
         checked_note(draft.note.as_deref())
     }
 

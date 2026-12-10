@@ -43,7 +43,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use kontofux_core::depot::SecurityKind;
 use kontofux_core::{AccountServices, BalancePoint, Database, Date, Settings};
 
@@ -85,6 +85,7 @@ pub(crate) enum HoldingsAction {
     UpdatePrices { account: u64 },
     OlderMovements { account: u64 },
     SetKind { security: u64, kind: Option<SecurityKind> },
+    EditSecurity { account: u64, security: u64 },
 }
 
 /// Carries out a [`HoldingsAction`] (the window).
@@ -94,11 +95,43 @@ pub(crate) type ActionHandler = Box<dyn Fn(HoldingsAction)>;
 type MakeAction = fn(u64) -> HoldingsAction;
 
 /// What a list item asks the view to do.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Request {
     OpenDetail(u64),
     ToggleClosed,
     OpenEntry(u64),
+}
+
+/// What activating an item of the positions list asks for: a position
+/// opens its detail; the closed positions' heading is no list activation
+/// (its own button expands it). `None`: the item isn't activatable.
+fn position_request(item: &HoldingsItem) -> Option<Request> {
+    match item {
+        HoldingsItem::Position(row) => Some(Request::OpenDetail(row.security_id)),
+        HoldingsItem::ClosedHeading { .. } => None,
+    }
+}
+
+/// What activating an item of the movements list asks for: an entry
+/// opens; a month heading isn't activatable.
+fn movement_request(item: &MovementItem) -> Option<Request> {
+    match item {
+        MovementItem::Entry(row) => Some(Request::OpenEntry(row.entry.id)),
+        MovementItem::Month(..) => None,
+    }
+}
+
+/// What activating the item at `position` of `model` asks for, by
+/// `request` from the `T` it holds; `None` past the end or for an item of
+/// another type.
+fn request_at<T: 'static>(
+    model: &impl IsA<gio::ListModel>,
+    position: u32,
+    request: fn(&T) -> Option<Request>,
+) -> Option<Request> {
+    let boxed = model.item(position).and_downcast::<glib::BoxedAnyObject>()?;
+    let item = boxed.try_borrow::<T>().ok()?;
+    request(&item)
 }
 
 /// Carries out a [`Request`].
@@ -135,6 +168,8 @@ pub(crate) struct HoldingsView {
     name: gtk::Label,
     value: gtk::Label,
     unrealised: gtk::Label,
+    realised_heading: gtk::Label,
+    realised: gtk::Label,
     left_out: gtk::Label,
     prices: gtk::Label,
     stale_icon: gtk::Image,
@@ -202,7 +237,18 @@ impl HoldingsView {
         let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         title_line.append(&name);
         title_line.append(&value);
-        let unrealised = wrapping_label(&[]);
+        // Each gain is red on its own when it is a loss.
+        let unrealised = heading_label("numeric");
+        let unrealised_heading = heading_label("dim-label");
+        unrealised_heading.set_label(&gettext("Unrealised"));
+        let unrealised_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        unrealised_line.append(&unrealised_heading);
+        unrealised_line.append(&unrealised);
+        let realised = heading_label("numeric");
+        let realised_heading = heading_label("dim-label");
+        let realised_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        realised_line.append(&realised_heading);
+        realised_line.append(&realised);
         let left_out = wrapping_label(&["caption", "dim-label"]);
         let stale_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
         stale_icon.add_css_class("warning");
@@ -220,7 +266,12 @@ impl HoldingsView {
             .margin_end(16)
             .margin_top(16)
             .build();
-        for widget in [title_line.upcast_ref::<gtk::Widget>(), unrealised.upcast_ref(), left_out.upcast_ref()] {
+        for widget in [
+            title_line.upcast_ref::<gtk::Widget>(),
+            unrealised_line.upcast_ref(),
+            realised_line.upcast_ref(),
+            left_out.upcast_ref(),
+        ] {
             header.append(widget);
         }
         header.append(&prices_line);
@@ -318,6 +369,8 @@ impl HoldingsView {
             name,
             value,
             unrealised,
+            realised_heading,
+            realised,
             left_out,
             prices,
             stale_icon,
@@ -396,6 +449,20 @@ impl HoldingsView {
             }
         });
         let weak = Rc::downgrade(self);
+        self.positions_view.connect_activate(move |list, position| {
+            let (Some(view), Some(model)) = (weak.upgrade(), list.model()) else { return };
+            if let Some(request) = request_at(&model, position, position_request) {
+                view.state.request(request);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.movements_view.connect_activate(move |list, position| {
+            let (Some(view), Some(model)) = (weak.upgrade(), list.model()) else { return };
+            if let Some(request) = request_at(&model, position, movement_request) {
+                view.state.request(request);
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.state.requests.replace(Some(Box::new(move |request| {
             let Some(view) = weak.upgrade() else { return };
             match request {
@@ -469,6 +536,13 @@ impl HoldingsView {
             }
         });
         let weak = Rc::downgrade(self);
+        self.detail.edit_security.connect_clicked(move |_| {
+            let Some(view) = weak.upgrade() else { return };
+            if let Some(security) = view.state.detail_of.get() {
+                view.act(|account| HoldingsAction::EditSecurity { account, security });
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.detail.duplicate_button.connect_clicked(move |_| {
             let Some(view) = weak.upgrade() else { return };
             if let Some(entry) = view.detail.duplicate_entry.get() {
@@ -525,9 +599,13 @@ impl HoldingsView {
             &summary.value.map_or_else(|| depot_rows::UNKNOWN.to_string(), |v| depot_rows::money_text(v, settings)),
         );
         style::mark_negative(&self.value, summary.value.is_some_and(|value| value.is_negative()));
-        self.unrealised.set_label(&depot_rows::gains_line(&summary, today.year(), account.currency(), settings));
-        let (_, loss) = depot_rows::unrealised_text(&summary, settings);
+        let (unrealised, loss) = depot_rows::unrealised_text(&summary, settings);
+        self.unrealised.set_label(&unrealised);
         style::mark_negative(&self.unrealised, loss);
+        self.realised_heading.set_label(&depot_rows::realised_heading(today.year()));
+        let (realised, loss) = depot_rows::realised_text(&summary, account.currency(), settings);
+        self.realised.set_label(&realised);
+        style::mark_negative(&self.realised, loss);
         set_optional(&self.left_out, depot_rows::left_out_text(&summary));
         let stale = depot_rows::stale_prices_text(&summary, today);
         self.stale_icon.set_visible(stale.is_some());
@@ -566,7 +644,9 @@ impl HoldingsView {
         self.positions.remove_all();
         self.movements.remove_all();
         self.detail.clear();
-        for label in [&self.name, &self.value, &self.unrealised, &self.left_out, &self.prices, &self.note] {
+        for label in
+            [&self.name, &self.value, &self.unrealised, &self.realised, &self.left_out, &self.prices, &self.note]
+        {
             label.set_label("");
         }
     }
@@ -751,11 +831,14 @@ fn set_optional(label: &gtk::Label, text: Option<String>) {
     label.set_label(text.as_deref().unwrap_or_default());
 }
 
+/// A boxed list of `store`'s items. Activating an activatable item (a
+/// click, as on the rows of a `GtkListBox`, or Enter and Space on its row,
+/// see [`activate_by_keys`]) emits the list view's `activate`.
 fn list_view(store: &gio::ListStore, factory: &gtk::SignalListItemFactory) -> gtk::ListView {
     gtk::ListView::builder()
         .model(&gtk::NoSelection::new(Some(store.clone())))
         .factory(factory)
-        .single_click_activate(false)
+        .single_click_activate(true)
         .margin_start(16)
         .margin_end(16)
         .margin_bottom(16)
@@ -783,9 +866,9 @@ fn with_item<T: 'static>(item: &gtk::ListItem, f: impl FnOnce(&T)) {
 }
 
 /// A list item factory that builds `W` once per list item and binds it to
-/// each item it shows.
+/// each item it shows. `bind` decides whether the item is activatable.
 fn factory<W: 'static>(
-    build: impl Fn() -> (W, gtk::Widget) + 'static,
+    build: impl Fn(&gtk::ListItem) -> (W, gtk::Widget) + 'static,
     bind: impl Fn(&W, &gtk::ListItem) + 'static,
 ) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
@@ -793,11 +876,12 @@ fn factory<W: 'static>(
     let map = Rc::clone(&widgets);
     factory.connect_setup(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        // The row's own controls take the clicks and the focus.
+        // The keyboard focus goes to the row inside (or the heading's
+        // button), which shows it and is labelled for screen readers.
         item.set_selectable(false);
         item.set_activatable(false);
         item.set_focusable(false);
-        let (built, child) = build();
+        let (built, child) = build(item);
         item.set_child(Some(&child));
         map.borrow_mut().insert(item.clone(), Rc::new(built));
     });
@@ -817,6 +901,35 @@ fn factory<W: 'static>(
     factory
 }
 
+/// Lets Enter and Space on `row`, which holds the keyboard focus of the
+/// list item `item`, activate the item as a click does: through the list
+/// view's `list.activate-item` action, so that both end in its `activate`
+/// signal. Handled before the row's own key bindings (a row outside a
+/// `GtkListBox` activates nothing by itself).
+fn activate_by_keys(row: &impl IsA<gtk::Widget>, item: &gtk::ListItem) {
+    let item = item.downgrade();
+    let action = gtk::CallbackAction::new(move |widget, _| {
+        let Some(item) = item.upgrade().filter(|item| item.is_activatable()) else {
+            return glib::Propagation::Proceed;
+        };
+        let position = item.position();
+        if position == gtk::INVALID_LIST_POSITION {
+            return glib::Propagation::Proceed;
+        }
+        match widget.activate_action("list.activate-item", Some(&position.to_variant())) {
+            Ok(()) => glib::Propagation::Stop,
+            Err(_) => glib::Propagation::Proceed,
+        }
+    });
+    let controller = gtk::ShortcutController::new();
+    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    for key in [gdk::Key::Return, gdk::Key::ISO_Enter, gdk::Key::KP_Enter, gdk::Key::space, gdk::Key::KP_Space] {
+        let trigger = gtk::KeyvalTrigger::new(key, gdk::ModifierType::empty());
+        controller.add_shortcut(gtk::Shortcut::new(Some(trigger), Some(action.clone())));
+    }
+    row.add_controller(controller);
+}
+
 // ---------------------------------------------------------------------------
 // Positions
 // ---------------------------------------------------------------------------
@@ -831,15 +944,15 @@ struct PositionWidgets {
     heading: gtk::Button,
     heading_label: gtk::Label,
     chevron: gtk::Image,
-    /// The security shown.
-    bound: Rc<Cell<Option<u64>>>,
 }
 
 fn position_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
     let weak = Rc::downgrade(state);
-    let build = move || {
+    let build = move |item: &gtk::ListItem| {
+        // The list item is activated, not the row (see `list_view`).
         let row = plain_text::action_row("", "");
-        row.set_activatable(true);
+        row.set_activatable(false);
+        activate_by_keys(&row, item);
         let warning = gtk::Image::from_icon_name("dialog-warning-symbolic");
         warning.add_css_class("warning");
         let value = gtk::Label::builder().xalign(1.0).build();
@@ -853,13 +966,6 @@ fn position_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         row.add_suffix(&warning);
         row.add_suffix(&figures);
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        let bound = Rc::new(Cell::new(None));
-        let (weak_state, row_bound) = (weak.clone(), Rc::clone(&bound));
-        row.connect_activated(move |_| {
-            if let (Some(state), Some(security)) = (weak_state.upgrade(), row_bound.get()) {
-                state.request(Request::OpenDetail(security));
-            }
-        });
 
         let heading_label = heading_label("heading");
         heading_label.set_hexpand(true);
@@ -881,13 +987,17 @@ fn position_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         stack.add_child(&row);
         stack.add_child(&heading);
         let widgets =
-            PositionWidgets { stack: stack.clone(), row, value, gain, warning, heading, heading_label, chevron, bound };
+            PositionWidgets { stack: stack.clone(), row, value, gain, warning, heading, heading_label, chevron };
         (widgets, stack.upcast())
     };
     let weak = Rc::downgrade(state);
     factory(build, move |widgets: &PositionWidgets, item| {
         let Some(state) = weak.upgrade() else { return };
-        with_item(item, |bound: &HoldingsItem| widgets.bind(bound, &state));
+        item.set_activatable(false);
+        with_item(item, |bound: &HoldingsItem| {
+            item.set_activatable(position_request(bound).is_some());
+            widgets.bind(bound, &state);
+        });
     })
 }
 
@@ -896,7 +1006,6 @@ impl PositionWidgets {
         match item {
             HoldingsItem::Position(row) => {
                 let texts = depot_rows::position_texts(row, state.statement_date.get(), state.settings.get());
-                self.bound.set(Some(row.security_id));
                 self.row.set_title(&texts.title);
                 self.row.set_subtitle(&texts.subtitle);
                 self.value.set_label(&texts.value);
@@ -909,7 +1018,6 @@ impl PositionWidgets {
                 self.stack.set_visible_child(&self.row);
             }
             HoldingsItem::ClosedHeading { count, expanded } => {
-                self.bound.set(None);
                 self.heading_label.set_label(&depot_rows::closed_heading_text(*count));
                 self.chevron.set_icon_name(Some(if *expanded { "pan-down-symbolic" } else { "pan-end-symbolic" }));
                 self.heading.update_state(&[gtk::accessible::State::Expanded(Some(*expanded))]);
@@ -923,28 +1031,18 @@ impl PositionWidgets {
 // Movements
 // ---------------------------------------------------------------------------
 
-/// The widgets of one entry: the row and its suffixes. Activating the row
-/// opens the entry.
+/// The widgets of one entry: the row and its suffixes. Whoever shows the
+/// row makes activating it open the entry.
 struct EntryWidgets {
     row: adw::ActionRow,
     amount: gtk::Label,
     status: gtk::Label,
     linked: gtk::Image,
-    /// The entry shown.
-    bound: Rc<Cell<Option<u64>>>,
 }
 
 impl EntryWidgets {
-    fn new(open: impl Fn(u64) + 'static) -> Self {
+    fn new() -> Self {
         let row = plain_text::action_row("", "");
-        row.set_activatable(true);
-        let bound: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
-        let row_bound = Rc::clone(&bound);
-        row.connect_activated(move |_| {
-            if let Some(entry) = row_bound.get() {
-                open(entry);
-            }
-        });
         let status = gtk::Label::builder().valign(gtk::Align::Center).build();
         status.add_css_class("caption");
         status.add_css_class("dim-label");
@@ -957,11 +1055,10 @@ impl EntryWidgets {
         row.add_suffix(&linked);
         row.add_suffix(&amount);
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        EntryWidgets { row, amount, status, linked, bound }
+        EntryWidgets { row, amount, status, linked }
     }
 
-    fn show(&self, entry: u64, texts: &EntryTexts, settings: Settings) {
-        self.bound.set(Some(entry));
+    fn show(&self, texts: &EntryTexts, settings: Settings) {
         self.row.set_title(&texts.title);
         self.row.set_subtitle(&texts.subtitle);
         let amount = texts.amount.map(|amount| depot_rows::money_text(amount, settings)).unwrap_or_default();
@@ -981,16 +1078,13 @@ struct MovementWidgets {
 }
 
 fn movement_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
-    let weak = Rc::downgrade(state);
-    let build = move || {
+    let build = |item: &gtk::ListItem| {
         let month = gtk::Label::builder().xalign(0.0).margin_start(8).margin_top(16).margin_bottom(6).build();
         month.add_css_class("title-4");
-        let weak = weak.clone();
-        let entry = EntryWidgets::new(move |entry| {
-            if let Some(state) = weak.upgrade() {
-                state.request(Request::OpenEntry(entry));
-            }
-        });
+        // The list item is activated, not the row (see `list_view`).
+        let entry = EntryWidgets::new();
+        entry.row.set_activatable(false);
+        activate_by_keys(&entry.row, item);
         let stack = gtk::Stack::new();
         stack.add_child(&month);
         stack.add_child(&entry.row);
@@ -999,15 +1093,19 @@ fn movement_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
     let weak = Rc::downgrade(state);
     factory(build, move |widgets: &MovementWidgets, item| {
         let Some(state) = weak.upgrade() else { return };
-        with_item(item, |bound: &MovementItem| match bound {
-            MovementItem::Month(year, month) => {
-                widgets.month.set_label(&dates::format_month(*year, *month));
-                widgets.stack.set_visible_child(&widgets.month);
-            }
-            MovementItem::Entry(row) => {
-                let settings = state.settings.get();
-                widgets.entry.show(row.entry.id, &depot_rows::entry_texts(row, true, settings), settings);
-                widgets.stack.set_visible_child(&widgets.entry.row);
+        item.set_activatable(false);
+        with_item(item, |bound: &MovementItem| {
+            item.set_activatable(movement_request(bound).is_some());
+            match bound {
+                MovementItem::Month(year, month) => {
+                    widgets.month.set_label(&dates::format_month(*year, *month));
+                    widgets.stack.set_visible_child(&widgets.month);
+                }
+                MovementItem::Entry(row) => {
+                    let settings = state.settings.get();
+                    widgets.entry.show(&depot_rows::entry_texts(row, true, settings), settings);
+                    widgets.stack.set_visible_child(&widgets.entry.row);
+                }
             }
         });
     })
@@ -1057,6 +1155,8 @@ struct Detail {
     entries_empty: gtk::Label,
     more: gtk::Button,
     open_entry: EntryOpener,
+    /// "Edit Security" in the header bar.
+    edit_security: gtk::Button,
 }
 
 /// A card with a caption heading over `children`.
@@ -1231,8 +1331,12 @@ impl Detail {
             body.append(widget);
         }
         let clamp = adw::Clamp::builder().maximum_size(900).child(&body).build();
+        let edit_security =
+            gtk::Button::builder().icon_name("document-edit-symbolic").tooltip_text(gettext("Edit Security")).build();
+        edit_security.update_property(&[gtk::accessible::Property::Label(&gettext("Edit Security"))]);
         let header = adw::HeaderBar::builder().show_start_title_buttons(false).show_end_title_buttons(false).build();
         header.add_css_class("flat");
+        header.pack_end(&edit_security);
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&scrolled(&clamp)));
@@ -1268,6 +1372,7 @@ impl Detail {
             entries_empty,
             more,
             open_entry: Rc::default(),
+            edit_security,
         }
     }
 
@@ -1331,15 +1436,18 @@ impl Detail {
         crate::widgets::release_focus_within(&self.entries);
         self.entries.remove_all();
         for row in data.entries.iter().take(depot_rows::DETAIL_ENTRIES) {
-            let opener = Rc::downgrade(&self.open_entry);
-            let widgets = EntryWidgets::new(move |entry| {
+            // In a `GtkListBox`: the row itself is activated.
+            let widgets = EntryWidgets::new();
+            widgets.row.set_activatable(true);
+            let (opener, entry) = (Rc::downgrade(&self.open_entry), row.entry.id);
+            widgets.row.connect_activated(move |_| {
                 if let Some(opener) = opener.upgrade() {
                     if let Some(open) = opener.borrow().as_ref() {
                         open(entry);
                     }
                 }
             });
-            widgets.show(row.entry.id, &depot_rows::entry_texts(row, false, settings), settings);
+            widgets.show(&depot_rows::entry_texts(row, false, settings), settings);
             self.entries.append(&widgets.row);
         }
         self.entries.set_visible(!data.entries.is_empty());
@@ -1380,5 +1488,107 @@ impl Detail {
         {
             label.set_label("");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kontofux_core::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, Trade};
+    use kontofux_core::{AccountType, Currency, Decimal, Money, Quantity, QuantityKind};
+
+    use super::*;
+
+    const DEPOT: u64 = 1;
+
+    fn draft(security_id: u64, month: u32, kind: EntryKind) -> EntryDraft {
+        let date = Date::new(2026, month, 1).unwrap();
+        EntryDraft { security_id, date, settlement_date: None, kind, payment: PaymentLink::Open, note: None }
+    }
+
+    /// A depot with an open position (bought in May) and a closed one
+    /// (bought in April, sold in May).
+    fn depot() -> Database {
+        let mut database = Database::empty();
+        let zero = Money::zero(Currency::EUR);
+        assert_eq!(database.add_account("Investments", "Broker".into(), AccountType::Depot, zero), DEPOT);
+        let trade = Trade {
+            quantity: Quantity { kind: QuantityKind::Units, value: Decimal::from_integer(1).unwrap() },
+            price: None,
+            settlement: Some(Money::from_minor(10_000, Currency::EUR)),
+            fees: None,
+            taxes: None,
+        };
+        for (name, sold) in [("Held", false), ("Sold", true)] {
+            let security = database
+                .add_security(SecurityDraft {
+                    isin: None,
+                    wkn: None,
+                    name: name.into(),
+                    currency: None,
+                    quantity_kind: QuantityKind::Units,
+                    kind: None,
+                })
+                .unwrap();
+            database.add_security_entry(DEPOT, draft(security, 4, EntryKind::Buy(trade.clone()))).unwrap();
+            if sold {
+                database.add_security_entry(DEPOT, draft(security, 5, EntryKind::Sell(trade.clone()))).unwrap();
+            }
+        }
+        database
+    }
+
+    fn store_of<T: 'static>(items: Vec<T>) -> gio::ListStore {
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        replace_items(&store, items);
+        store
+    }
+
+    #[test]
+    fn activating_a_position_opens_its_detail_and_the_closed_heading_is_no_activation() {
+        let database = depot();
+        let rows = depot_rows::position_rows(&database, DEPOT, 2026);
+        let items = depot_rows::holdings_items(rows, PositionSort::Name, None, true);
+        let expected: Vec<Option<Request>> = items
+            .iter()
+            .map(|item| match item {
+                HoldingsItem::Position(row) => Some(Request::OpenDetail(row.security_id)),
+                HoldingsItem::ClosedHeading { .. } => None,
+            })
+            .collect();
+        assert_eq!(expected.iter().filter(|request| request.is_some()).count(), 2, "{items:?}");
+        assert!(expected.contains(&None), "the heading: {items:?}");
+
+        let store = store_of(items.clone());
+        for (position, (item, request)) in items.iter().zip(&expected).enumerate() {
+            assert_eq!(position_request(item), *request, "{item:?}");
+            assert_eq!(request_at(&store, position as u32, position_request), *request, "at {position}");
+        }
+        assert_eq!(request_at(&store, items.len() as u32, position_request), None, "past the end");
+        assert_eq!(request_at(&store, gtk::INVALID_LIST_POSITION, position_request), None);
+        assert_eq!(request_at(&store, 0, movement_request), None, "an item of another list");
+    }
+
+    #[test]
+    fn activating_a_movement_opens_its_entry_and_a_month_is_no_activation() {
+        let database = depot();
+        let rows = depot_rows::movement_rows(&database, DEPOT, None);
+        let entries: Vec<u64> = rows.iter().map(|row| row.entry.id).collect();
+        let items = depot_rows::movement_items(rows);
+        let store = store_of(items.clone());
+        let mut opened = Vec::new();
+        for (position, item) in items.iter().enumerate() {
+            let request = request_at(&store, position as u32, movement_request);
+            assert_eq!(request, movement_request(item), "{item:?}");
+            match (item, request) {
+                (MovementItem::Entry(row), Some(Request::OpenEntry(entry))) => {
+                    assert_eq!(entry, row.entry.id);
+                    opened.push(entry);
+                }
+                (MovementItem::Month(..), None) => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(opened, entries, "every entry, in the list's order");
+        assert_eq!(request_at(&store, items.len() as u32, movement_request), None);
     }
 }

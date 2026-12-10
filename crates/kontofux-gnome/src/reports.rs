@@ -83,7 +83,8 @@ pub(crate) fn period_menu(database: &Database, scope: ReportScope) -> PeriodMenu
     // Salary…", "Categories and Rules…", "Categorise Transactions…" and
     // "Transfers Between Your Accounts…".
     // A name's own underscores are no access keys.
-    let same_as_group = |name: &str| gettext("Sa_me as “{name}”").replace("{name}", &name.replace('_', "__"));
+    let same_as_group =
+        |name: &str| gettext("Sa_me as “{name}”").replace("{name}", &crate::plain_text::without_mnemonics(name));
     let (title, inherit) = match scope {
         ReportScope::All => (gettext("Periods of All Accounts"), None),
         ReportScope::Group(id) => {

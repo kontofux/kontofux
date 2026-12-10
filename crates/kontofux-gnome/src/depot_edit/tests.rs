@@ -138,13 +138,64 @@ fn a_bank_entry_can_be_left_uncounted_and_a_manual_one_deleted() {
     let cases = [
         (None, EntryExtra::None),
         (Some(manual), EntryExtra::Delete),
-        (Some(state(EntryState::Counted)), EntryExtra::Exclude),
-        (Some(state(EntryState::Excluded)), EntryExtra::Include),
+        (Some(state(EntryState::Counted)), EntryExtra::Count { counted: true }),
+        (Some(state(EntryState::Excluded)), EntryExtra::Count { counted: false }),
         (Some(state(EntryState::Reversed)), EntryExtra::Reversed),
     ];
     for (entry, expected) in cases {
         assert_eq!(entry_extra(entry.as_ref()), expected, "{entry:?}");
     }
+}
+
+#[test]
+fn whether_an_entry_counts_changes_with_save_only_where_the_switch_changed() {
+    let counted = EntryExtra::Count { counted: true };
+    let excluded = EntryExtra::Count { counted: false };
+    let cases = [
+        // (extra, switch on, change saved)
+        (counted, true, None),
+        (counted, false, Some(false)),
+        (excluded, false, None),
+        (excluded, true, Some(true)),
+        (EntryExtra::Delete, false, None),
+        (EntryExtra::Reversed, true, None),
+        (EntryExtra::None, true, None),
+    ];
+    for (extra, switch, expected) in cases {
+        assert_eq!(counted_change(extra, switch), expected, "{extra:?} {switch}");
+    }
+}
+
+#[test]
+fn an_amount_s_error_is_one_sentence_for_its_row() {
+    let context = units_context();
+    let message =
+        |choice, form: EntryForm| entry_draft(choice, &form, &context, None, PaymentLink::Open).unwrap_err().message;
+    let (buy, sell) = (EntryChoice::Buy, EntryChoice::Sell);
+    let cases = [
+        (buy, form("1", "1", "-1"), "The fees can’t be below zero."),
+        (buy, form("1", "1", "abc"), "Enter the fees like 1.234,56."),
+        (buy, EntryForm { settlement: "-3".into(), ..form("1", "1", "") }, "The amount paid can’t be below zero."),
+        (buy, EntryForm { settlement: "x".into(), ..form("1", "1", "") }, "Enter the amount paid like 1.234,56."),
+        (sell, EntryForm { settlement: "-3".into(), ..form("1", "1", "") }, "The amount received can’t be below zero."),
+        (sell, EntryForm { taxes: "x".into(), ..form("1", "1", "") }, "Enter the taxes withheld like 1.234,56."),
+        (
+            EntryChoice::TransferIn,
+            EntryForm { cost: "-1".into(), ..form("1", "", "") },
+            "The original cost can’t be below zero.",
+        ),
+        (
+            EntryChoice::TransferIn,
+            EntryForm { cost: "x".into(), ..form("1", "", "") },
+            "Enter the original cost like 1.234,56.",
+        ),
+    ];
+    for (choice, form, expected) in cases {
+        assert_eq!(message(choice, form.clone()), expected, "{choice:?} {form:?}");
+    }
+    // Taxes refunded on a sale are fine.
+    let refunded = EntryForm { taxes: "-2".into(), ..form("1", "10", "") };
+    assert!(entry_draft(sell, &refunded, &context, None, PaymentLink::Open).is_ok());
 }
 
 #[test]
@@ -518,6 +569,52 @@ fn a_security_type_is_automatic_until_chosen() {
     database.set_security_kind(share, Some(SecurityKind::Fund)).unwrap();
     let selected = kind_selection(database.security(share).unwrap());
     assert_eq!(kind_of_selection(selected), Some(SecurityKind::Fund));
+}
+
+#[test]
+fn a_security_s_edit_keeps_currency_and_quantity_kind_while_in_use() {
+    let (mut database, share) = manual_depot();
+    let security = database.security(share).unwrap().clone();
+    let form = security_form_of(&security, Currency::EUR);
+    assert_eq!(form.name, "World ETF");
+    assert_eq!((form.isin.as_str(), form.wkn.as_str(), form.currency.as_str()), ("IE00B4L5Y983", "", "EUR"));
+    assert_eq!((form.nominal, form.kind), (false, 0));
+
+    let usd = Currency::new("USD").unwrap();
+    let changed = SecurityForm { name: "World Fund".into(), currency: "USD".into(), nominal: true, ..form.clone() };
+    let cases = [
+        // (in use, currency, quantity kind)
+        (true, Some(Currency::EUR), QuantityKind::Units),
+        (false, Some(usd), QuantityKind::FaceAmount(usd)),
+    ];
+    for (in_use, currency, quantity_kind) in cases {
+        let edit = security_edit(&changed, &security, Currency::EUR, in_use).unwrap();
+        assert_eq!(edit.draft.name, "World Fund", "{in_use}");
+        assert_eq!((edit.draft.currency, edit.draft.quantity_kind), (currency, quantity_kind), "{in_use}");
+        assert_eq!((edit.draft.kind, edit.kind), (None, None), "the type unchanged: {in_use}");
+    }
+    let bad = SecurityForm { isin: "IE00B4L5Y984".into(), ..form.clone() };
+    assert_eq!(security_edit(&bad, &security, Currency::EUR, true).unwrap_err().field, SecurityField::Isin);
+
+    // Choosing a type, and Automatic again.
+    let fund = SecurityForm { kind: kind_selection_of(SecurityKind::Fund), ..form.clone() };
+    let edit = security_edit(&fund, &security, Currency::EUR, true).unwrap();
+    assert_eq!(edit.kind, Some(Some(SecurityKind::Fund)));
+    database.set_security_kind(share, Some(SecurityKind::Fund)).unwrap();
+    let chosen = database.security(share).unwrap().clone();
+    let automatic = SecurityForm { kind: 0, ..security_form_of(&chosen, Currency::EUR) };
+    assert_eq!(security_edit(&automatic, &chosen, Currency::EUR, true).unwrap().kind, Some(None));
+
+    // A security without its own currency shows the depot's, and keeps
+    // none while in use.
+    let unset = Security { currency: None, ..security };
+    assert_eq!(security_form_of(&unset, Currency::EUR).currency, "EUR");
+    let edit = security_edit(&security_form_of(&unset, Currency::EUR), &unset, Currency::EUR, true).unwrap();
+    assert_eq!(edit.draft.currency, None);
+}
+
+fn kind_selection_of(kind: SecurityKind) -> u32 {
+    KINDS.iter().position(|k| *k == kind).unwrap() as u32 + 1
 }
 
 #[test]

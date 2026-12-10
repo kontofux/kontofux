@@ -34,7 +34,10 @@ A release's section is also its release notes on GitHub.
   offers what may explain a quantity that differs from the bank's (a
   purchase, a sale, a split with its ratio and day, or an estimate at the
   bank's average price), points out an entry that may duplicate one from
-  the bank, and sets the security's type. "Add Security…", "Update
+  the bank, and sets the security's type. "Add Security…" (a security
+  added without saving its first entry isn't kept), "Edit Security" in a
+  position's detail (name, ISIN, WKN and type; its currency and whether
+  it is held as a nominal amount only while nothing uses it), "Update
   Prices…" for securities accounts whose prices don't come from the bank,
   and "Get Older Movements From Bank…" for linked ones.
 - Payments of securities accounts: the transaction that paid for a
