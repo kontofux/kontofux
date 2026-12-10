@@ -554,11 +554,10 @@ fn request_ids_must_increase() {
 #[test]
 fn the_client_info_reaches_the_operation() {
     let mut client = Client::connected(|op| {
-        assert_eq!(op.client().fints_product_id.as_deref(), Some("ABC123"));
         assert_eq!(op.client().product_version.as_deref(), Some("1.2"));
         done()
     });
-    let info = ClientInfo { fints_product_id: Some("ABC123".into()), product_version: Some("1.2".into()) };
+    let info = ClientInfo { product_version: Some("1.2".into()) };
     client.send(&ClientMessage::Request {
         id: RequestId(1),
         state: None,

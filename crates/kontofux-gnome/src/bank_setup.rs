@@ -269,40 +269,13 @@ impl InputProblems {
 
 /// Tells the user why a bank operation failed: the translated reason and,
 /// if the bank said something, its words (plain text).
-///
-/// If the bank refused Kontofux as unregistered software, also offers to
-/// open Preferences on the registration number.
 pub(crate) fn show_failure(parent: &impl IsA<gtk::Widget>, heading: &str, failure: &BankFailure) {
     let dialog = close_alert(heading, &failure.user_message());
     if let Some(message) = failure.bank_message() {
         dialog.set_extra_child(Some(&bank_message_label(message)));
     }
-    if failure.needs_product_registration() {
-        dialog.add_response(OPEN_PREFERENCES, &gettext("Open _Preferences"));
-        dialog.set_default_response(Some(OPEN_PREFERENCES));
-        let parent = parent.as_ref().downgrade();
-        dialog.connect_response(Some(OPEN_PREFERENCES), move |_, _| {
-            if let Some(parent) = parent.upgrade() {
-                open_fints_registration(&parent);
-            }
-        });
-    }
     dialog.present(Some(parent));
 }
-
-/// Response of a failure alert that opens Preferences.
-const OPEN_PREFERENCES: &str = "preferences";
-
-/// Opens Preferences on the FinTS product registration number, through
-/// the application action (`widget` must be in one of its windows).
-fn open_fints_registration(widget: &gtk::Widget) {
-    if let Err(e) = widget.activate_action(FINTS_REGISTRATION_ACTION, None) {
-        log::warn!("Could not open the FinTS registration preferences: {e}");
-    }
-}
-
-/// See `KontofuxApplication::show_fints_registration`.
-const FINTS_REGISTRATION_ACTION: &str = "app.fints-registration";
 
 /// "Message from the bank: …" as a wrapping, selectable plain-text label.
 pub(crate) fn bank_message_label(message: &str) -> gtk::Label {
@@ -961,9 +934,6 @@ impl Assistant {
         let bank_code = self.bank_code.borrow().clone();
         let content = adw::PreferencesPage::new();
         content.add(&bank_group(bank.as_ref(), &bank_code));
-        if let Some(hint) = self.registration_hint() {
-            content.add(&hint);
-        }
         let (login_group, rows) = login_group(bank.as_ref(), &bank_code);
         content.add(&login_group);
 
@@ -991,42 +961,6 @@ impl Assistant {
             }
         });
         page(&gettext("Login"), &content, Some(&next))
-    }
-
-    /// A note that no FinTS product registration number is set, which most
-    /// banks require, with a way to Preferences; `None` if one is set. It
-    /// doesn't block connecting: some banks may still admit Kontofux. The
-    /// note goes once a number has been entered from it.
-    fn registration_hint(&self) -> Option<adw::PreferencesGroup> {
-        let app = self.app()?;
-        if app.settings().fints_product_id.is_some() {
-            return None;
-        }
-        let row = plain_text::action_row(
-            &gettext("No FinTS Registration Number"),
-            &gettext(
-                "Most banks only admit finance software with a FinTS product registration number. Enter Kontofux’s number in Preferences before connecting.",
-            ),
-        );
-        row.add_prefix(&gtk::Image::from_icon_name("dialog-information-symbolic"));
-        let open = gtk::Button::with_mnemonic(&gettext("Open _Preferences"));
-        open.set_valign(gtk::Align::Center);
-        row.add_suffix(&open);
-        row.set_activatable_widget(Some(&open));
-        let hint = adw::PreferencesGroup::new();
-        hint.add(&row);
-        let (weak_app, weak_hint) = (app.downgrade(), hint.downgrade());
-        open.connect_clicked(move |_| {
-            let Some(app) = weak_app.upgrade() else { return };
-            let preferences = app.show_fints_registration();
-            let (weak_app, weak_hint) = (weak_app.clone(), weak_hint.clone());
-            preferences.connect_closed(move |_| {
-                if let (Some(app), Some(hint)) = (weak_app.upgrade(), weak_hint.upgrade()) {
-                    hint.set_visible(app.settings().fints_product_id.is_none());
-                }
-            });
-        });
-        Some(hint)
     }
 
     // -- Step 3: connecting --------------------------------------------------
@@ -1099,13 +1033,6 @@ impl Assistant {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
         if let Some(message) = failure.bank_message() {
             content.append(&bank_message_label(message));
-        }
-        if failure.needs_product_registration() {
-            let preferences = gtk::Button::with_mnemonic(&gettext("Open _Preferences"));
-            preferences.add_css_class("pill");
-            preferences.set_halign(gtk::Align::Center);
-            preferences.set_action_name(Some(FINTS_REGISTRATION_ACTION));
-            content.append(&preferences);
         }
         let retry = gtk::Button::with_mnemonic(&gettext("_Try Again"));
         retry.add_css_class("pill");
@@ -1519,6 +1446,11 @@ fn bank_group(bank: Option<&BankDirectoryEntry>, bank_code: &str) -> adw::Prefer
             group.add(&plain_row(&gettext("Bank Code"), Some(bank_code)));
             if let Some(bic) = &entry.bic {
                 group.add(&plain_row(&gettext("BIC"), Some(bic)));
+            }
+            if entry.server_url.is_none() {
+                group.set_plain_description(&gettext(
+                    "The bank directory names no FinTS server for this bank. If your bank offers FinTS, enter its server address from its website below.",
+                ));
             }
         }
         None => {

@@ -25,12 +25,10 @@
 // is recorded in the authenticated envelope header, outside the encoding,
 // so a reader knows what it is about to decode.
 //
-// Kontofux has not been released yet, so no database written by a released
-// build exists: until the first release the schema stays at version 1 and
-// may change in place (regenerate the guard fixture, see
-// `tests/fixtures/README.md`). From the first release on, every change of the
-// encoding needs a version bump and a tested migration — see
-// docs/architecture.md, "Schema versioning and migration policy".
+// Kontofux 0.0.1, the first release, writes schema version 1: users have
+// such databases. Every change of the encoding needs a version bump and a
+// tested migration — see docs/architecture.md, "Schema versioning and
+// migration policy", and `tests/fixtures/README.md`.
 
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;

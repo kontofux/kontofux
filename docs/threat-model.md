@@ -30,6 +30,7 @@ user's TAN device.
 | Library state per login (access state: FinTS system id, bank and user parameters, TAN method, account list; a pending challenge; the order record: orders about to be sent and accepted ones) | one record per login inside the encrypted database; sent to the helper with a request on that login and held there in memory only, returned as bytes (durably at checkpoints before an order leaves) | needed to talk to the bank; reveals bank relationships; the order record keeps a payment from being sent twice |
 | Payment integrity | payment orders in the database; requests to the helper | a wrong payee, amount or a payment sent twice costs money |
 | The user's other files | home directory | a compromised helper must not reach them |
+| Kontofux's FinTS product registration number | built into the bank helper, obfuscated (docs/building.md); sent to the bank in every dialog | not to be published: banks admit software by it; it is sent in the clear, so obfuscation, no secrecy, and never shown or logged (scrubbed from bank texts) |
 
 ## 3. Attackers
 
@@ -135,6 +136,7 @@ user's TAN device.
 |---|---|
 | Vulnerable or malicious crates | Few, widely used dependencies; versions pinned in `Cargo.lock`, built with `--locked`; `cargo deny check` in CI (`deny.toml`; RustSec advisories weekly and before every release, the rest on every change): advisories (incl. unmaintained, yanked), licenses compatible with GPL-3.0-or-later, crates.io only (the kontofux-fints library is a path dependency, pinned to a commit in the Flatpak), no second TLS stack or crypto provider (OpenSSL, native-tls, ring banned), duplicates reported. Third-party GitHub Actions are pinned to commit ids. The library, rustls and aws-lc are linked into the helper only (`crates/kontofux-bank-helper/tests/dependencies.rs`). The Flatpak builds offline from the locked, checksummed crates. |
 | Vulnerable C code | aws-lc (compiled from the locked `aws-lc-sys` sources) runs in the sandboxed helper only; glibc's resolver and name service modules come with distribution / Flatpak runtime updates (GTK in the app is outside this model). |
+| A tampered or forged release, updates from a forged repository | Releases are built only by the release workflow on a GitHub-hosted runner, from a tag the maintainer signs, after the checks and the maintainer's approval (environment `release`); every release file has a `SHA256SUMS` line and a build-provenance attestation of that workflow and tag, which the publishing repository verifies before it signs the bundle into the Flatpak repository. Each bundle carries the repository's public key, so the update source it adds checks signatures. The FinTS product registration exists only as that environment's secret and in the release bundle (docs/releasing.md). |
 
 ### User mistakes (attacker 6)
 

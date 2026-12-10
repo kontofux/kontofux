@@ -6,8 +6,8 @@ For users:
   TAN procedures, statements, imports, transfers, where your data is.
 - [Building](building.md) — native build with Meson, the kontofux-fints
   library checkout, building and installing the Flatpak.
-- [Publishing on Flathub](flathub.md) — what submitting Kontofux to Flathub
-  involves, and a checklist of what is still open.
+- [Releasing](releasing.md) — how a release is made and published in
+  Kontofux's own Flatpak repository, and why Kontofux is not on Flathub.
 
 For contributors:
 

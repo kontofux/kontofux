@@ -7,10 +7,11 @@
 
 // Build configuration: the version and where the installed data lives.
 //
-// Meson passes these to its `cargo build` as environment variables (see
+// The version is the workspace's (Cargo.toml). Meson passes the install
+// locations to its `cargo build` as environment variables (see
 // src/meson.build), read here at compile time, so nothing in the source tree
 // is generated or rewritten by a build. A plain `cargo build` falls back to
-// the crate version and Meson's default prefix, `/usr/local`; such a binary
+// Meson's default prefix, `/usr/local`; such a binary
 // only runs if Kontofux was also installed there (the GResource bundle,
 // translations and the bank helper are loaded from these paths).
 
@@ -29,11 +30,9 @@ pub const DEVEL_APP_ID: &str = "io.github.kontofux.Kontofux.Devel";
 /// literals and spell it out.
 pub const RESOURCE_BASE_PATH: &str = "/io/github/kontofux/Kontofux";
 
-/// The application version.
-pub const VERSION: &str = match option_env!("KONTOFUX_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
-};
+/// The application version: the workspace's in Cargo.toml, which every
+/// crate inherits (the bank helper's too).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The gettext text domain.
 pub const GETTEXT_PACKAGE: &str = "kontofux";
@@ -95,5 +94,41 @@ mod tests {
         assert!(read(&format!("data/{APP_ID}.desktop.in")).contains(&format!("Icon={APP_ID}\n")));
         assert!(read(&format!("data/{APP_ID}.service.in")).contains(&format!("Name={APP_ID}\n")));
         assert!(read(&format!("{APP_ID}.json")).contains(&format!("\"id\" : \"{APP_ID}\"")));
+    }
+
+    /// The first `"`- or `'`-quoted text after `key` in `text`.
+    fn quoted_after<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+        let rest = &text[text.find(key)? + key.len()..];
+        let quote = rest.find(['"', '\''])?;
+        let delimiter = rest[quote..].chars().next()?;
+        let value = &rest[quote + 1..];
+        Some(&value[..value.find(delimiter)?])
+    }
+
+    /// Cargo.toml is the version's one source; what has to repeat it must
+    /// agree: meson's project version, the metainfo's newest release and
+    /// the changelog's newest section (the release workflow checks the tag
+    /// against them), and every crate inherits the workspace's.
+    #[test]
+    fn every_statement_of_the_version_agrees() {
+        let version = VERSION;
+        let meson = read("meson.build");
+        assert_eq!(quoted_after(&meson, "version:"), Some(version), "meson.build");
+        let metainfo = read(&format!("data/{APP_ID}.metainfo.xml.in"));
+        assert_eq!(quoted_after(&metainfo, "<release "), Some(version), "the metainfo's newest release");
+        let changelog = read("CHANGELOG.md");
+        let newest =
+            changelog.lines().find_map(|line| line.strip_prefix("## [").filter(|l| !l.starts_with("Unreleased")));
+        assert_eq!(newest.and_then(|section| section.split(']').next()), Some(version), "CHANGELOG.md");
+        assert!(changelog.contains(&format!("\n[{version}]: ")), "CHANGELOG.md links the section");
+        let workspace = read("Cargo.toml");
+        let members = workspace.lines().filter_map(|line| line.trim().strip_prefix("\"crates/")?.strip_suffix("\","));
+        let mut count = 0;
+        for member in members {
+            let manifest = read(&format!("crates/{member}/Cargo.toml"));
+            assert!(manifest.contains("\nversion.workspace = true\n"), "{member} inherits the version");
+            count += 1;
+        }
+        assert!(count >= 9, "the workspace's members were found");
     }
 }

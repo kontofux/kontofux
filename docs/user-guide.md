@@ -229,10 +229,13 @@ before locking; if that fails too, it stays unlocked and tells you so.
 ## Adding a bank
 
 Kontofux connects to German banks via FinTS with PIN/TAN. Open the main
-menu → **Add Bank Connection…**, enter your bank code (Bankleitzahl) or IBAN,
-your bank's FinTS server address (your bank publishes it, usually on its
-website; Kontofux doesn't know banks' addresses yet), your online banking
-login name (and customer ID if your bank uses one), and connect: your bank
+menu → **Add Bank Connection…** and enter your bank code (Bankleitzahl) or
+IBAN. Kontofux looks your bank up in the list of FinTS banks of the German
+banking industry and fills in its name and FinTS server address; check that
+the bank shown is yours. If the list names no server for it (or your bank
+has a newer address), enter the address your bank publishes, usually on its
+website. Then enter your online banking login name (and customer ID if
+your bank uses one) and connect: your bank
 asks for your PIN and usually a TAN. Then choose your TAN method (and, where
 your bank asks for one, your TAN device) and decide for each account whether
 to add it, link it to an existing account, or leave it out. Connections are
@@ -245,34 +248,19 @@ the encrypted database, so it is only as safe as your database password,
 and stored only once your bank has accepted it. If your bank rejects a
 remembered PIN, Kontofux deletes it and asks again; TANs are never stored.
 
-Before you connect, enter a FinTS product registration number (see below):
-most banks refuse finance software without one.
-
 ## FinTS product registration
 
 Since August 2019 banks only admit FinTS software that is registered with
 the German banking industry (Deutsche Kreditwirtschaft). Every program sends
-its registration number with each connection. Kontofux doesn't come with a
-number yet, and banks refuse unregistered software (*9078 Software nicht als
-FinTS-Produkt registriert*): without a number Kontofux doesn't contact the
-bank at all, says so and offers to open Preferences.
+its registration number with each connection. Kontofux is registered: the
+builds the Kontofux project publishes have the number built in and send it
+for you. There is nothing to enter, and Kontofux never shows the number.
 
-To get a number:
-
-- Fill in the registration form from
-  [fints.org](https://www.fints.org/de/hersteller/produktregistrierung) and
-  e-mail it to registrierung@hbci-zka.de. Registration is currently free.
-- Register the application as such (category *PC-/MacOS-Software*). Numbers
-  of the category *FinTS-Bibliothek/Kernel* may only be used for internal
-  tests.
-- A number is issued once per product, not per version (Kontofux sends its
-  version separately); it usually arrives within 10–15 working days.
-
-Enter it under Preferences → Online Banking → **Product Registration
-Number** and apply it with the check mark button; it is used from the next
-connection on. If you open Add Bank Connection without a number, the
-assistant reminds you, but lets you try anyway: some banks may still accept
-the connection.
+A build of Kontofux made from source without the number (see
+[Building Kontofux](building.md#the-fints-product-registration)) can't
+connect to banks: it doesn't contact the bank at all and says that the
+build has no FinTS registration. Everything that doesn't talk to a bank
+works as usual, including importing statement files.
 
 ## Synchronizing accounts
 

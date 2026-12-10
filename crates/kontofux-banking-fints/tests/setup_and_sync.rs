@@ -32,7 +32,7 @@ use kontofux_model::{AccountServices, Availability, BackendState, ConnectionKind
 
 use kontofux_banking_fints::store::Checkpoints;
 
-use crate::support::{client, settings, MockConnector};
+use crate::support::{client, settings, MockConnector, UnregisteredConnector};
 
 /// The app's side of the login: its state, kept from one operation to the
 /// next, and what the last operation reported.
@@ -284,18 +284,34 @@ fn a_refused_system_id_is_replaced_once_and_the_sync_goes_on() {
 }
 
 #[test]
-fn without_a_product_registration_nothing_is_created() {
+fn without_a_product_registration_nothing_is_created_and_nothing_sent() {
+    let mock = MockBank::new(bank());
+    let mut backend = FintsBackend::new(UnregisteredConnector(mock.clone()));
+    let create = SetupRequest::CreateLogin { name: "Bank".into(), kind: ConnectionKind::FinTsPinTan(settings()) };
+    let op = Operation::for_client(backend.id(), Box::new(ScriptedInteraction::new()), None, client());
+
+    let refused = backend.setup(&op, &create).unwrap_err();
+
+    assert_eq!(refused.kind, BankErrorKind::ProductNotRegistered);
+    assert!(op.backend_state().is_none(), "no login's record");
+    assert!(mock.ledger().messages().is_empty());
+}
+
+#[test]
+fn without_a_product_registration_an_existing_login_contacts_no_bank() {
     let mock = MockBank::new(bank());
     let mut app = App::new(&mock);
-    let request = SetupRequest::CreateLogin { name: "Bank".into(), kind: ConnectionKind::FinTsPinTan(settings()) };
+    let (login, _) = set_up(&mut app);
+    let sent = mock.ledger().messages().len();
+    let mut unregistered = FintsBackend::new(UnregisteredConnector(mock.clone()));
+    let script = ScriptedInteraction::new();
+    script.answer(Answer::Secret(Secret::new(fixtures::PIN.into())));
+    let op = Operation::for_client(unregistered.id(), Box::new(script), app.state.clone(), client());
 
-    let refused = app.run(&[], |backend, _| {
-        let op = Operation::new(backend.id(), Box::new(ScriptedInteraction::new()), None);
-        backend.setup(&op, &request)
-    });
+    let refused = unregistered.setup(&op, &SetupRequest::ActivateLogin { connection: connection(&login) }).unwrap_err();
 
-    assert_eq!(refused.unwrap_err().kind, BankErrorKind::ProductNotRegistered);
-    assert!(mock.ledger().messages().is_empty());
+    assert_eq!(refused.kind, BankErrorKind::ProductNotRegistered);
+    assert_eq!(mock.ledger().messages().len(), sent);
 }
 
 #[test]

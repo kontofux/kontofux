@@ -6,15 +6,13 @@
  */
 
 //! Checks for the user-entered settings of a FinTS PIN/TAN login
-//! ([`crate::FinTsPinTan`]) and the FinTS product registration.
+//! ([`crate::FinTsPinTan`]) and the application version FinTS transmits.
 //!
 //! These are FinTS rules, the same for every FinTS implementation: the UI
 //! uses them to validate input as it is typed, and the banking backend
 //! checks the same values again before using them.
 
 use std::fmt;
-
-use serde::{Deserialize, Serialize};
 
 /// Longest server URL accepted.
 pub const MAX_SERVER_URL_LEN: usize = 512;
@@ -210,79 +208,6 @@ pub fn product_version(version: &str) -> Option<String> {
     fits(&short).then_some(short)
 }
 
-/// A FinTS product registration id: the id the German banking industry
-/// (Deutsche Kreditwirtschaft) assigns to a registered FinTS application,
-/// sent with every connection. Up to [`FinTsProductId::MAX_LEN`] ASCII
-/// letters and digits.
-///
-/// Stored inline so `kontofux_core::Settings` stays `Copy`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FinTsProductId {
-    bytes: [u8; Self::MAX_LEN],
-    len: u8,
-}
-
-impl FinTsProductId {
-    pub const MAX_LEN: usize = 25;
-
-    /// Validates `id` (trimmed). Empty input is an error; see
-    /// [`FinTsProductId::parse_optional`] for an optional setting.
-    pub fn new(id: &str) -> Result<Self, FinTsInputError> {
-        let id = id.trim();
-        if id.is_empty() {
-            return Err(FinTsInputError::Empty);
-        }
-        if id.len() > Self::MAX_LEN {
-            return Err(FinTsInputError::TooLong);
-        }
-        if !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err(FinTsInputError::InvalidCharacters);
-        }
-        let mut bytes = [0; Self::MAX_LEN];
-        bytes[..id.len()].copy_from_slice(id.as_bytes());
-        Ok(Self { bytes, len: id.len() as u8 })
-    }
-
-    /// `None` for empty input (use the backend's default).
-    pub fn parse_optional(id: &str) -> Result<Option<Self>, FinTsInputError> {
-        match Self::new(id) {
-            Ok(id) => Ok(Some(id)),
-            Err(FinTsInputError::Empty) => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        // Only ASCII alphanumerics are ever stored.
-        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
-    }
-}
-
-impl fmt::Debug for FinTsProductId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("FinTsProductId").field(&self.as_str()).finish()
-    }
-}
-
-impl fmt::Display for FinTsProductId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl Serialize for FinTsProductId {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for FinTsProductId {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let id = String::deserialize(deserializer)?;
-        Self::new(&id).map_err(serde::de::Error::custom)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,21 +297,10 @@ mod tests {
 
     #[test]
     fn product_versions_fit_fints() {
-        assert_eq!(product_version("0.1.0").as_deref(), Some("0.1.0"));
+        assert_eq!(product_version("0.0.1").as_deref(), Some("0.0.1"));
         assert_eq!(product_version("12.3.4").as_deref(), Some("12.3"));
         assert_eq!(product_version("123456.1"), None);
         assert_eq!(product_version(""), None);
         assert_eq!(product_version("1 2"), None);
-    }
-
-    #[test]
-    fn product_ids_are_short_and_alphanumeric() {
-        let id = FinTsProductId::new(" ABC123 ").unwrap();
-        assert_eq!(id.as_str(), "ABC123");
-        assert_eq!(FinTsProductId::new(&"A".repeat(25)).unwrap().as_str().len(), 25);
-        assert_eq!(FinTsProductId::new(&"A".repeat(26)), Err(FinTsInputError::TooLong));
-        assert_eq!(FinTsProductId::new("AB-1"), Err(FinTsInputError::InvalidCharacters));
-        assert_eq!(FinTsProductId::parse_optional("").unwrap(), None);
-        assert!(FinTsProductId::parse_optional("Ä").is_err());
     }
 }

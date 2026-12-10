@@ -139,9 +139,44 @@ switch, besides:
 - git: allow the repository in `deny.toml` (`allow-git`, commented there);
 - crates.io: the library first has to publish its crates at real versions
   (`kontofux-fints`, `-types`, `-banks`, `-formats`, `-http`, `-banking`,
-  `-testkit`; today they are `publish = false` at 0.0.0);
-- Flathub: its copy of the manifest drops the `kontofux-fints` source (the
-  module's `subdir` stays: the app is checked out into `kontofux/`).
+  `-testkit`; today they are `publish = false` at 0.0.0).
+
+## The FinTS product registration
+
+Banks only admit finance software registered with the German banking
+industry (Die Deutsche Kreditwirtschaft), and every connection sends the
+program's registration number. Kontofux's number isn't in the repository: a
+build takes it from the file `fints-product-id` in the repository's root,
+one line with the number (up to 25 ASCII letters and digits). The file is
+git-ignored; never commit it.
+
+- **Without the file** the build succeeds and has no number. Such a build
+  doesn't connect to banks: the bank helper refuses before any contact and
+  the app says that the build has no FinTS registration. Everything else
+  works, and so does dev mode (`--dev`), which sends the demo bank's own
+  demo registration and never the number.
+- **With the file** the number is built into the bank helper only
+  (`crates/kontofux-banking-fints/build.rs`): the app's own process never
+  holds it, nothing shows or logs it, and texts in which a bank quotes it
+  are scrubbed before they are shown or logged. It is embedded obfuscated,
+  so `strings` doesn't find it in the binary. That is obfuscation, not
+  secrecy: whoever has the binary can recover the number.
+- A file that isn't one line of up to 25 letters and digits fails the build
+  with a message that says what is wrong, never the value. An empty file
+  fails too, so a release whose secret isn't set can't be built without
+  the number by mistake.
+- Cargo rebuilds when the file changes or is removed. It can't notice a
+  file that is *added* to an existing build directory: after adding it, run
+  `touch crates/kontofux-banking-fints/build.rs` before building.
+- The Flatpak manifest copies the source tree with the file (its `dir`
+  source skips only the entries listed there), so a local Flatpak build
+  includes the number if the file exists.
+- The release workflow writes the file from the secret `FINTS_PRODUCT_ID`
+  of the environment `release`, right before building the release bundle,
+  and fails before building if the secret is empty or malformed
+  (`build-aux/flatpak/build.sh --release` refuses to start without the file
+  too); see [Releasing](releasing.md#the-registration-in-a-release). CI's
+  checks build without it: no test needs the number.
 
 ## Flatpak
 
@@ -160,9 +195,9 @@ The library's commit is the one pinned in the manifest (see
 but a full 40-character commit id there and warns when `../kontofux-fints`
 is at another commit than the manifest.
 
-Until Kontofux is published on Flathub, build and install the Flatpak
-yourself as described below. What publishing on Flathub later involves is
-in [Publishing on Flathub](flathub.md).
+Releases are published in Kontofux's own Flatpak repository
+([Releasing](releasing.md)); to build and install the Flatpak yourself,
+follow the steps below.
 
 ### What you need once
 
@@ -215,7 +250,12 @@ The script never starts Kontofux and doesn't touch its data. It
 2. checks that flatpak-builder and the runtime, SDK and extensions named in
    the manifest are installed, and prints the install command for missing
    ones (`--install-missing-from flathub` installs just these, without
-   updating installed ones; `--install-deps-from flathub` lets
+   updating installed ones, and the Rust SDK extension at the commit the
+   script pins, `RUST_EXTENSION_COMMIT`, with the command that finds the
+   current one next to it; if Flathub no longer has that commit, the script
+   stops before downloading and says so. An extension installed earlier
+   stays as it is; the script notes when it isn't the pinned commit.
+   `--install-deps-from flathub` lets
    flatpak-builder install them and also update installed ones; either way
    the remote must exist in the installation used,
    `flatpak remote-add --user …`),
@@ -226,9 +266,12 @@ The script never starts Kontofux and doesn't touch its data. It
 Options: `--no-install` (only build), `--bundle` (also write the single-file
 bundle `_flatpak/io.github.kontofux.Kontofux.flatpak`, which installs on
 another computer with `flatpak install --user <file>`), `--lint` (also run
-Flathub's linter, see [Publishing on Flathub](flathub.md)), `--sources-only`
-(only regenerate `cargo-sources.json`), `--disable-rofiles-fuse` (for
-building in a container, see below), `--help` (lists all options).
+Flathub's linter, a useful check of the manifest and the metadata),
+`--sources-only` (only regenerate `cargo-sources.json`),
+`--disable-rofiles-fuse` (for building in a container, see below),
+`--release VERSION` (the release bundle, as the release workflow builds it,
+see [Releasing](releasing.md#the-release-bundle)), `--help` (lists all
+options).
 
 flatpak-builder normally mounts the build's files through rofiles-fuse, so
 that a build can't change the files hard-linked into its cache. A container
@@ -260,10 +303,12 @@ the GNOME runtime container (`--system --install-missing-from flathub
 --disable-rofiles-fuse --no-install --bundle --keep-sources`) and keeps the
 bundle of every build as an artifact for two weeks. The container image is
 pinned by digest, and so is the GNOME SDK in it: CI installs only the Rust
-SDK extension and doesn't update the SDK (in the container's file system,
-an update in place fails), so a newer SDK build on Flathub doesn't change
-or break the CI build. To build with a newer SDK, update the image digest in
-`.github/workflows/ci.yml`.
+SDK extension, at its pinned commit, and doesn't update the SDK (in the
+container's file system, an update in place fails), so a newer SDK or Rust
+build on Flathub doesn't change or break the CI build. To build with a
+newer SDK, update the image digest in `.github/workflows/ci.yml` (and,
+when its freedesktop version changes, the extension's branch and commit in
+`build-aux/flatpak/build.sh`).
 
 ### Permissions
 

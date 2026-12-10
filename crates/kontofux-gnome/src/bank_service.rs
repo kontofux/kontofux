@@ -212,7 +212,7 @@ impl BankFailure {
                     gettext("The bank has blocked access for this login. Only your bank can unblock it.")
                 }
                 BankErrorKind::ProductNotRegistered => gettext(
-                    "Your bank only admits finance software with a FinTS product registration number, and it did not accept Kontofux without a valid one. Enter the number in Preferences → Online Banking, then try again.",
+                    "This build of Kontofux has no FinTS registration, so it does not connect to banks: they only admit finance software registered with the German banking industry. The builds the Kontofux project publishes are registered.",
                 ),
                 BankErrorKind::TanMethodRequired => gettext(
                     "Your bank wants a TAN method chosen for this login first. Choose one in Bank Connections → TAN Method, then try again.",
@@ -354,13 +354,6 @@ impl BankFailure {
             BankFailure::Bank(error) => error.bank_message.as_deref(),
             _ => None,
         }
-    }
-
-    /// Whether the bank refused Kontofux as unregistered FinTS software:
-    /// the user can fix it by entering a product registration number in
-    /// Preferences, so failure messages offer to open them.
-    pub(crate) fn needs_product_registration(&self) -> bool {
-        matches!(self, BankFailure::Bank(error) if error.kind == BankErrorKind::ProductNotRegistered)
     }
 }
 
@@ -636,13 +629,10 @@ fn setup_response(result: Result<Response, BankFailure>) -> Result<SetupResponse
     }
 }
 
-/// How the app identifies itself to banks: the FinTS product registration
-/// from Preferences and the app's version.
-fn client_info(app: &KontofuxApplication) -> ClientInfo {
-    ClientInfo {
-        fints_product_id: app.settings().fints_product_id.map(|id| id.as_str().to_owned()),
-        product_version: kontofux_core::fints::product_version(crate::config::VERSION),
-    }
+/// How the app identifies itself to banks: its version. The FinTS product
+/// registration is built into the bank helper, so the app never holds it.
+fn client_info() -> ClientInfo {
+    ClientInfo { product_version: kontofux_core::fints::product_version(crate::config::VERSION) }
 }
 
 /// Runs `request` in a new helper process and returns its response. The
@@ -1342,7 +1332,7 @@ async fn drive(
             active.pin.replace(Some(PinTarget { keeper, connection_id: Some(connection_id) }));
         }
     }
-    let start = active.session.borrow_mut().start(request, state, settled, client_info(app)).map_err(|e| match e {
+    let start = active.session.borrow_mut().start(request, state, settled, client_info()).map_err(|e| match e {
         ClientError::WrongBackend | ClientError::WrongLogin => BankFailure::StateMismatch(e.to_string()),
         e => BankFailure::Interrupted(e.to_string()),
     })?;
@@ -1870,13 +1860,13 @@ mod tests {
         }
     }
 
+    /// The registration is built into the bank helper: a build without one
+    /// says so instead of sending the user to Preferences.
     #[test]
-    fn only_an_unregistered_product_leads_to_the_registration_number() {
-        let bank = |kind| BankFailure::Bank(BankError::new(kind, "x"));
-        assert!(bank(BankErrorKind::ProductNotRegistered).needs_product_registration());
-        assert!(!bank(BankErrorKind::Rejected).needs_product_registration());
-        assert!(!bank(BankErrorKind::BadCredentials).needs_product_registration());
-        assert!(!BankFailure::Busy.needs_product_registration());
+    fn a_build_without_a_registration_says_so() {
+        let message = BankFailure::Bank(BankError::new(BankErrorKind::ProductNotRegistered, "x")).user_message();
+        assert!(message.starts_with("This build of Kontofux has no FinTS registration"), "{message}");
+        assert!(!message.contains("Preferences"));
     }
 
     #[test]

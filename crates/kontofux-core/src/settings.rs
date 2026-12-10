@@ -35,7 +35,6 @@ use std::time::{Duration, SystemTime};
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::fints::FinTsProductId;
 use crate::fs_atomic::{self, write_atomically};
 use crate::{Money, NumberFormat};
 
@@ -169,7 +168,10 @@ impl Default for FlickerSettings {
 
 /// A missing element reads as its default, and an enum value this build
 /// doesn't know (from a newer build, or a typo) as that field's default:
-/// one bad element must not cost the user every other preference.
+/// one bad element must not cost the user every other preference. Elements
+/// this build doesn't know are ignored, such as those of settings that were
+/// removed (`fints-product-id`: the FinTS product registration is built
+/// into the banking backend now); the next save drops them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename = "settings", rename_all = "kebab-case")]
 pub struct Settings {
@@ -178,11 +180,6 @@ pub struct Settings {
     pub thousands_separator_enabled: bool,
     #[serde(deserialize_with = "or_default")]
     pub decimal_separator: DecimalSeparator,
-    /// The FinTS product registration id to send to banks. `None` sends
-    /// none: the banking backend has no registered one, so most banks then
-    /// refuse the connection. Not secret.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fints_product_id: Option<FinTsProductId>,
     pub flicker: FlickerSettings,
     #[serde(deserialize_with = "or_default")]
     pub auto_lock: AutoLock,
@@ -196,7 +193,6 @@ impl Default for Settings {
             language: Language::default(),
             thousands_separator_enabled: true,
             decimal_separator: DecimalSeparator::default(),
-            fints_product_id: None,
             flicker: FlickerSettings::default(),
             auto_lock: AutoLock::default(),
             color_palette: ColorPalette::default(),
@@ -403,7 +399,6 @@ mod tests {
             language: Language::German,
             thousands_separator_enabled: false,
             decimal_separator: DecimalSeparator::Period,
-            fints_product_id: None,
             flicker: FlickerSettings::default(),
             auto_lock: AutoLock::Never,
             color_palette: ColorPalette::default(),
@@ -424,7 +419,6 @@ mod tests {
             language: Language::German,
             thousands_separator_enabled: false,
             decimal_separator: DecimalSeparator::Period,
-            fints_product_id: Some(FinTsProductId::new("ABC123DEF456").unwrap()),
             flicker: FlickerSettings { width: 300, frames_per_second: 20 },
             auto_lock: AutoLock::After1Hour,
             color_palette: ColorPalette::RedGreenSafe,
@@ -433,7 +427,6 @@ mod tests {
 
         assert_eq!(load(&path).unwrap(), settings);
         assert!(fs::read_to_string(&path).unwrap().contains("<auto-lock>1-hour</auto-lock>"));
-        assert!(fs::read_to_string(&path).unwrap().contains("<fints-product-id>ABC123DEF456</fints-product-id>"));
         assert!(fs::read_to_string(&path).unwrap().contains("<color-palette>red-green-safe</color-palette>"));
     }
 
@@ -450,15 +443,42 @@ mod tests {
         assert_eq!(load(&path).unwrap().color_palette, ColorPalette::RedGreenSafe);
     }
 
+    /// Settings files of earlier builds may hold the FinTS product
+    /// registration the user entered, valid or not: they still load, the
+    /// number is ignored, and the next save drops it.
     #[test]
-    fn a_missing_product_id_reads_as_none_and_an_invalid_one_is_refused() {
+    fn a_removed_product_registration_is_ignored_and_dropped_on_save() {
         let dir = TempDir::new("settings-product-id");
         let path = dir.join("settings.xml");
-        let base = "<settings><language>english</language><thousands-separator-enabled>true</thousands-separator-enabled><decimal-separator>comma</decimal-separator>";
-        fs::write(&path, format!("{base}</settings>")).unwrap();
-        assert_eq!(load(&path).unwrap().fints_product_id, None);
-        fs::write(&path, format!("{base}<fints-product-id>not valid!</fints-product-id></settings>")).unwrap();
-        assert!(load(&path).is_err());
+        for value in ["ABC123DEF456", "not valid!", ""] {
+            fs::write(
+                &path,
+                format!(
+                    "<settings><language>german</language><thousands-separator-enabled>false</thousands-separator-enabled>\
+                     <decimal-separator>period</decimal-separator><fints-product-id>{value}</fints-product-id>\
+                     <flicker><width>300</width><frames-per-second>20</frames-per-second></flicker>\
+                     <auto-lock>1-hour</auto-lock><color-palette>red-green-safe</color-palette></settings>"
+                ),
+            )
+            .unwrap();
+
+            let loaded = load_or_create(&path).unwrap();
+
+            assert_eq!(
+                loaded,
+                Settings {
+                    language: Language::German,
+                    thousands_separator_enabled: false,
+                    decimal_separator: DecimalSeparator::Period,
+                    flicker: FlickerSettings { width: 300, frames_per_second: 20 },
+                    auto_lock: AutoLock::After1Hour,
+                    color_palette: ColorPalette::RedGreenSafe,
+                },
+                "{value}"
+            );
+            save(&path, &loaded).unwrap();
+            assert!(!fs::read_to_string(&path).unwrap().contains("fints-product-id"));
+        }
     }
 
     #[test]
@@ -533,12 +553,12 @@ mod tests {
     fn missing_elements_take_their_defaults_individually() {
         let dir = TempDir::new("settings-partial");
         let path = dir.join("settings.xml");
-        fs::write(&path, "<settings><fints-product-id>ABC123</fints-product-id></settings>").unwrap();
+        fs::write(&path, "<settings><auto-lock>never</auto-lock></settings>").unwrap();
 
         let loaded = load(&path).unwrap();
 
-        assert_eq!(loaded.fints_product_id, Some(FinTsProductId::new("ABC123").unwrap()));
-        assert_eq!(Settings { fints_product_id: None, ..loaded }, Settings::default());
+        assert_eq!(loaded.auto_lock, AutoLock::Never);
+        assert_eq!(Settings { auto_lock: AutoLock::default(), ..loaded }, Settings::default());
     }
 
     #[test]
@@ -548,8 +568,7 @@ mod tests {
         fs::write(
             &path,
             "<settings><language>klingon</language><decimal-separator>period</decimal-separator>\
-             <thousands-separator-enabled>false</thousands-separator-enabled>\
-             <fints-product-id>ABC123</fints-product-id></settings>",
+             <thousands-separator-enabled>false</thousands-separator-enabled></settings>",
         )
         .unwrap();
 
@@ -558,7 +577,6 @@ mod tests {
         assert_eq!(loaded.language, Language::System);
         assert_eq!(loaded.decimal_separator, DecimalSeparator::Period);
         assert!(!loaded.thousands_separator_enabled);
-        assert!(loaded.fints_product_id.is_some());
         fs::write(&path, "<settings><decimal-separator>semicolon</decimal-separator></settings>").unwrap();
         assert_eq!(load(&path).unwrap().decimal_separator, DecimalSeparator::Comma);
     }

@@ -11,11 +11,10 @@ if cargo_home == ''
   cargo_home = meson.project_build_root() / 'cargo-home'
 endif
 cargo_env  = [ 'CARGO_HOME=' + cargo_home ]
-# Version and install locations for crates/kontofux-gnome/src/config.rs,
-# which reads them at compile time with option_env!().
+# Install locations for crates/kontofux-gnome/src/config.rs, which reads
+# them at compile time with option_env!(). (The version is Cargo.toml's.)
 bank_helper_name = 'kontofux-bank-helper'
 cargo_env += [
-  'KONTOFUX_VERSION=' + meson.project_version(),
   'KONTOFUX_LOCALEDIR=' + get_option('prefix') / get_option('localedir'),
   'KONTOFUX_PKGDATADIR=' + get_option('prefix') / get_option('datadir') / meson.project_name(),
   'KONTOFUX_BANK_HELPER=' + get_option('prefix') / get_option('libexecdir') / bank_helper_name,

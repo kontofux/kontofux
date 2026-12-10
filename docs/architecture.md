@@ -596,13 +596,9 @@ compares it with `schema::tests::sample_database()`, which covers every
 persisted type and variant; `decode` also rejects trailing bytes and unknown
 versions. So a format change can't slip through unnoticed.
 
-**Status: unreleased.** No database written by a released build exists, so
-there is no migration code and no legacy reader. Until the first release the
-format changes in place: keep both versions at 1, extend `sample_database()`
-for new types/variants and regenerate the guard fixture
-(`tests/fixtures/README.md`).
-
-**From the first release on**, every format change follows this procedure:
+**Status: released.** Version 0.0.1, the first release, writes format
+version 1; its fixture is the first released one. Every format change
+follows this procedure:
 
 1. Never edit or regenerate a released version's fixture.
 2. Copy the current types into a frozen module `schema/vN.rs` (self-contained,
@@ -867,10 +863,10 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (22). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (23). App and helper
 come from the same build; any change to a message type bumps the version.
-There are no compatibility paths: the app is unreleased, a fresh database
-is assumed (§6).
+The protocol has no compatibility paths (both are installed together);
+stored data has (§6).
 
 - **Framing**: `u32` little-endian length + payload; length 0 or above
   64 MiB is refused before allocating. Only messages whose size is a byte
@@ -916,13 +912,19 @@ is assumed (§6).
   and a `LoginReport` at most once, just before the response, only for an
   existing login.
 - **Backend state and checkpoints**: see "Backend state per login".
-- **Client info**: every `Request` carries `ClientInfo` (FinTS product
-  registration id from Preferences, empty by default; the app version cut to
-  FinTS's 5 characters, `fints::product_version`). Without a registration
-  id the adapter fails before any contact with
-  `BankErrorKind::ProductNotRegistered` (the UI then offers Preferences,
-  action `app.fints-registration`); dev mode uses a fixed demo id when none
-  is set.
+- **Client info**: every `Request` carries `ClientInfo` (the app version
+  cut to FinTS's 5 characters, `fints::product_version`). The FinTS product
+  registration is not part of it: it is built into the bank helper
+  (`kontofux-banking-fints`' `build.rs` and `registration.rs`, from the
+  git-ignored file `fints-product-id`, docs/building.md), so the app never
+  holds it. `Connector::registration` gives it: the built-in one for real
+  banks, the demo bank's `DEMO_PRODUCT_ID` in dev mode. A build without one
+  fails before any contact with `BankErrorKind::ProductNotRegistered`, which
+  the UI explains ("This build of Kontofux has no FinTS registration").
+  The number is never logged or shown: the library redacts it in its
+  `Debug` and traces, and the adapter scrubs it from bank texts it passes
+  on or logs (error messages, challenge texts, bank messages, payee check
+  notices, the bank trace).
 - **Errors**: `BankError { kind, problem, detail, bank_message }`; the UI
   shows a translated message per kind (`Cancelled`, `TimedOut`, `Network`,
   `Security`, `BadCredentials`, `AccessBlocked`, `ProductNotRegistered`,
@@ -1144,15 +1146,18 @@ The app drives the setup as separate `SetupRequest`s, one helper run each,
 so every step's state is stored as soon as it exists:
 
 1. `LookupBank { country, bank_code }` (offline): name, BIC and server from
-   the backend's bank directory (`directory.rs`). The library's embedded
-   directory data is a synthetic sample and is never offered, so outside
-   dev mode the user enters the server address from the bank's website;
-   real directory data only needs `directory()` to load it.
+   the backend's bank directory (`directory.rs`): outside dev mode the
+   library's official directory (the FinTS institute list,
+   `Directory::embedded()`), never its synthetic sample
+   (`Directory::sample()`, for tests); in dev mode only the demo bank's
+   directory. A server is offered only as an `https` address FinTS settings
+   accept; the assistant shows the bank's name and prefills the address,
+   which the user may correct (or enter, where the directory names none).
 2. `CreateLogin { name, kind }` (offline): the settings must match
    `kontofux_model::fints` (bank code 8 digits, `https://` server, trimmed
    login ids) — checked by the UI while typing, by protocol validation and
-   again in the adapter; refused without a product registration outside dev
-   mode (`ProductNotRegistered`, before any contact). Returns the login with
+   again in the adapter; refused in a build without a product registration
+   (`ProductNotRegistered`, before any contact). Returns the login with
    its `backend_ref` and its first state.
 3. `ActivateLogin` (bank): synchronises the login (bank parameters, system
    id, allowed TAN methods with the bank's names); prompts for PIN/TAN as
@@ -1605,8 +1610,8 @@ without it (capabilities then say plain `kontofux-fints`). The
 helper reads the CA before sandboxing and pins it (no system roots), accepts
 only loopback hosts and opens only their ports. The demo directory
 (`demo.rs`) knows `99912345` → `https://127.0.0.1:3443/fints/demo` and
-`99987654` → `…/legacy`; logins without a product registration use
-`DEMO_PRODUCT_ID`. Capabilities say `kontofux-fints (demo bank)`. Without
+`99987654` → `…/legacy`; logins send the demo bank's `DEMO_PRODUCT_ID`,
+never the built-in registration. Capabilities say `kontofux-fints (demo bank)`. Without
 the demo bank running, dev mode works as before (demo data); bank
 operations fail with a network error. Release runs never pass
 `--demo-bank`; a developer who wants a real bank uses a non-dev run with a
@@ -1640,9 +1645,9 @@ residual risks) is `docs/threat-model.md`. In short:
 - Bank-supplied text is untrusted: plain text, escaped, never markup.
 - Logs: the bank dialogue only as the library's redacted trace, and only
   when `bank_trace` is named (§11); no account data in the journal.
-- FinTS product registration: Preferences → Online Banking (stored in
-  `settings.xml`, not secret), unset by default; sent per request
-  (`ClientInfo`).
+- FinTS product registration: built into the bank helper only, obfuscated
+  (not secret: it goes to every bank), never shown or logged, scrubbed from
+  bank texts; a build without it contacts no bank (docs/building.md).
 - Payments require Verification of Payee support (see "Payments").
 
 ### Design decisions
@@ -1669,10 +1674,10 @@ The reasoning behind the online banking design, for whoever changes it:
 | Tracked orders are settled by record entry, not by order id | entries without a readable reference must be settleable too |
 | Removing a login is deleting its state in the app | no bank contact needed; nothing else holds login data |
 | Provisional entries keep what the bank announced (`Pending`, `Future`) | a future-dated entry (camt `FUTR`) is neither booked nor pending; it is shown as such and replaced like a pending one |
-| No migrations, no compatibility paths | the app is unreleased: protocol and schema change freely, a fresh database is assumed |
+| From 0.0.1 on, stored data stays readable | users' settings files, databases and attachments of every released version keep loading: a schema change comes with a migration and a test that loads data the previous version wrote, a removed setting is ignored when read; data paths and the app id never change. The app-helper protocol is internal (both are installed together) and changes with `PROTOCOL_VERSION` |
 
-Open: real bank directory data (the user enters the server until the
-library ships it); the first run against a real bank.
+Open: the first run against a real bank; updating the bank directory
+between releases (today it is the library's embedded list).
 
 ## 10. How to replace the banking backend
 
@@ -1794,11 +1799,14 @@ is never enabled. Failures reach the journal through their error's
 ## 12. Build, tooling and packaging
 
 - **Build configuration**: `kontofux-gnome/src/config.rs` is a normal source
-  file. Meson passes version and install paths to `cargo build` as
-  environment variables (`KONTOFUX_VERSION`, `KONTOFUX_LOCALEDIR`,
+  file. The version is the workspace's (`Cargo.toml`, inherited by every
+  crate; meson.build repeats it, checked at `meson setup` and by a test
+  with the metainfo and the changelog). Meson passes install paths to
+  `cargo build` as environment variables (`KONTOFUX_LOCALEDIR`,
   `KONTOFUX_PKGDATADIR`, `KONTOFUX_BANK_HELPER`, read with `option_env!`); a
-  plain `cargo build` falls back to the crate version and the `/usr/local`
-  prefix. Nothing in the source tree is generated by a build.
+  plain `cargo build` falls back to the `/usr/local` prefix. Nothing in the
+  source tree is generated by a build (the bank helper's build script
+  writes only into cargo's `OUT_DIR`).
 - **Meson** builds the workspace with `cargo --locked` and installs
   `kontofux` to bindir and `kontofux-bank-helper` to libexecdir; it checks
   for a C compiler at configure time (aws-lc compiles C), and keeps an
@@ -1814,11 +1822,15 @@ is never enabled. Failures reach the journal through their error's
   sandbox required, in the debug and the release profile — the shipped
   one, with overflow checks and without debug assertions; LTO off there, it
   changes no behaviour —, rustdoc, meson build, helper installed),
-  cargo-deny (licences, bans, sources), REUSE, the Flatpak in the GNOME
+  cargo-deny (licences, bans, sources), REUSE, the release files (the
+  version's statements agree, the Flatpak repository's public key), the
+  Flatpak in the GNOME
   runtime container, and one aggregate status `CI OK`; `scheduled.yml`
   weekly — RustSec advisories and the mutation tests with a new seed;
-  `release.yml` on `v*` tags — the checks with advisories, `meson dist`,
-  the Flatpak bundle and a draft GitHub release. The library is checked out
+  `release.yml` on `v*` tags — the tag against the version, the checks
+  with advisories, `meson dist`, the release bundle with the FinTS product
+  registration (environment `release`), checksums, build-provenance
+  attestations and a draft GitHub release (docs/releasing.md). The library is checked out
   next to the repository first (`build-aux/fetch-kontofux-fints.sh`). The helper's integration test
   (`kontofux-bank-helper/tests/helper.rs`) runs the built binary over pipes.
 - **Application id** `io.github.kontofux.Kontofux` (`.Devel` in dev mode):

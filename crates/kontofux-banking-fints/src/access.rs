@@ -18,8 +18,8 @@ use kontofux_fints_http::{BuildError, HttpsTransport};
 use kontofux_model::FinTsPinTan;
 
 use crate::demo::{self, DemoBank};
-use crate::identity;
 use crate::store::OperationStore;
+use crate::{identity, registration};
 
 /// The `User-Agent` of every request to a bank.
 const USER_AGENT: &str = concat!("Kontofux/", env!("CARGO_PKG_VERSION"));
@@ -29,8 +29,9 @@ const USER_AGENT: &str = concat!("Kontofux/", env!("CARGO_PKG_VERSION"));
 /// bare level.
 pub const TRACE_TARGET: &str = "bank_trace";
 
-/// Opens the transport to a bank's server: HTTPS in the helper, the
-/// library's mock bank in tests.
+/// How the helper reaches banks: the transport to a bank's server (HTTPS
+/// in the helper, the library's mock bank in tests) and the product
+/// registration it identifies itself with there.
 pub trait Connector {
     type Transport: Transport;
 
@@ -43,10 +44,16 @@ pub trait Connector {
 
     /// Whether this connects to the demo bank only (dev mode).
     fn is_demo(&self) -> bool;
+
+    /// The FinTS product registration sent to the banks this connects to;
+    /// `None` if there is none: then no bank is contacted.
+    fn registration(&self) -> Option<ProductId>;
 }
 
-/// HTTPS to real banks with the system's trust store, or, in dev mode, to
-/// the demo bank on this machine with only its certificate authority.
+/// HTTPS to real banks with the system's trust store and the registration
+/// built in ([`registration::built_in`]), or, in dev mode, to the demo bank
+/// on this machine with only its certificate authority and the demo bank's
+/// registration ([`demo::DEMO_PRODUCT_ID`]).
 #[derive(Debug, Clone)]
 pub enum HttpsConnector {
     Banks,
@@ -76,6 +83,14 @@ impl Connector for HttpsConnector {
     fn is_demo(&self) -> bool {
         matches!(self, Self::Demo(_))
     }
+
+    fn registration(&self) -> Option<ProductId> {
+        match self {
+            // Revealed only now, when a login's access is configured.
+            Self::Banks => registration::built_in(),
+            Self::Demo(_) => ProductId::new(demo::DEMO_PRODUCT_ID).ok(),
+        }
+    }
 }
 
 fn transport_error(error: &BuildError) -> BankError {
@@ -88,25 +103,20 @@ fn transport_error(error: &BuildError) -> BankError {
 }
 
 /// The library's configuration of the login `settings`, as the client
-/// identifies itself. Real banks only admit registered software, so without
-/// a product registration nothing is sent (in dev mode the demo bank's
-/// [`demo::DEMO_PRODUCT_ID`] stands in).
+/// identifies itself: with `registration` ([`Connector::registration`])
+/// and the app's version. Real banks only admit registered software, so
+/// without a registration nothing is set up and nothing sent.
 ///
 /// # Errors
 ///
 /// [`BankErrorKind::ProductNotRegistered`] without a registration,
 /// [`BankErrorKind::InvalidRequest`] for settings FinTS doesn't allow.
-pub fn setup(settings: &FinTsPinTan, client: &ClientInfo, demo: bool) -> Result<Setup, BankError> {
+pub fn setup(settings: &FinTsPinTan, client: &ClientInfo, registration: Option<ProductId>) -> Result<Setup, BankError> {
     let access = identity::access_of(settings)?;
-    let id = match (client.fints_product_id.as_deref(), demo) {
-        (Some(id), _) => id,
-        (None, true) => demo::DEMO_PRODUCT_ID,
-        (None, false) => {
-            return Err(BankError::new(BankErrorKind::ProductNotRegistered, "no FinTS product registration is set"))
-        }
-    };
+    let id = registration.ok_or_else(|| {
+        BankError::new(BankErrorKind::ProductNotRegistered, "this build has no FinTS product registration")
+    })?;
     let invalid = |what: &str| BankError::new(BankErrorKind::InvalidRequest, format!("the {what} is invalid"));
-    let id = ProductId::new(id).map_err(|_| invalid("product registration"))?;
     let version = client
         .product_version
         .clone()
@@ -154,12 +164,13 @@ pub fn open<C: Connector>(
         .map_err(|_| BankError::new(BankErrorKind::InvalidState, "the login's stored bank data can't be used"))
 }
 
-/// Bank traces into the log.
+/// Bank traces into the log. The library redacts the registration in what
+/// it sends; a bank quoting it in a text is scrubbed here.
 struct LogTrace;
 
 impl TraceSink for LogTrace {
     fn record(&mut self, event: &TraceEvent<'_>) {
-        let rendering = event.rendering().unwrap_or_default();
+        let rendering = registration::scrub(event.rendering().unwrap_or_default());
         log::debug!(target: TRACE_TARGET, "{:?} {} bytes\n{rendering}", event.direction(), event.len());
     }
 }
@@ -180,29 +191,45 @@ mod tests {
         }
     }
 
-    fn client(product: Option<&str>) -> ClientInfo {
-        ClientInfo { fints_product_id: product.map(str::to_owned), product_version: Some("0.1".into()) }
+    fn client() -> ClientInfo {
+        ClientInfo { product_version: kontofux_model::fints::product_version(env!("CARGO_PKG_VERSION")) }
+    }
+
+    /// An invented registration: never a registered one.
+    fn registration() -> Option<ProductId> {
+        ProductId::new("TEST0123456789ABCDEFNOREG").ok()
     }
 
     #[test]
     fn without_a_product_registration_nothing_is_set_up() {
-        let error = setup(&settings("https://fints.example.com/"), &client(None), false).unwrap_err();
+        let error = setup(&settings("https://fints.example.com/"), &client(), None).unwrap_err();
         assert_eq!(error.kind, BankErrorKind::ProductNotRegistered);
+        assert!(!error.detail.contains("Preferences"));
     }
 
     #[test]
     fn the_registration_and_version_identify_the_client() {
-        let setup = setup(&settings("https://fints.example.com/"), &client(Some("ABC123")), false).unwrap();
-        assert_eq!((setup.product().id().as_str(), setup.product().version()), ("ABC123", "0.1"));
+        let setup = setup(&settings("https://fints.example.com/"), &client(), registration()).unwrap();
+        assert_eq!(setup.product().id(), &registration().unwrap());
         assert_eq!(setup.access(), &identity::access_of(&settings("https://fints.example.com/")).unwrap());
     }
 
     #[test]
-    fn dev_mode_stands_in_a_demo_registration() {
-        let setup = setup(&settings("https://127.0.0.1:3443/fints/demo"), &client(None), true).unwrap();
-        assert_eq!(setup.product().id().as_str(), demo::DEMO_PRODUCT_ID);
-        let own = super::setup(&settings("https://127.0.0.1:3443/fints/demo"), &client(Some("ABC123")), true);
-        assert_eq!(own.unwrap().product().id().as_str(), "ABC123");
+    fn the_version_sent_is_the_apps() {
+        let version = kontofux_model::fints::product_version(env!("CARGO_PKG_VERSION")).unwrap();
+        assert!(env!("CARGO_PKG_VERSION").starts_with(&version) && version.len() <= 5);
+        let without = ClientInfo { product_version: None };
+        let setup = setup(&settings("https://fints.example.com/"), &without, registration()).unwrap();
+        assert_eq!(setup.product().version(), version);
+        let given = super::setup(&settings("https://fints.example.com/"), &client(), registration()).unwrap();
+        assert_eq!(given.product().version(), version);
+    }
+
+    #[test]
+    fn dev_mode_sends_the_demo_registration() {
+        let ca = include_bytes!("../tests/fixtures/test-ca.der").to_vec();
+        let demo = HttpsConnector::Demo(DemoBank::new(ca).unwrap());
+        assert_eq!(demo.registration().unwrap().as_str(), demo::DEMO_PRODUCT_ID);
     }
 
     #[test]

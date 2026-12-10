@@ -355,7 +355,7 @@ impl App {
         let ready: ServiceMessage = framing::read_message(&mut client).unwrap();
         assert!(matches!(session.receive(ready).unwrap(), ClientEvent::Ready(id) if id == backend_id()));
 
-        let client_info = ClientInfo { fints_product_id: Some("ABC123".into()), product_version: Some("0.1.0".into()) };
+        let client_info = ClientInfo { product_version: Some("0.0.1".into()) };
         let request = Request::Setup(request);
         let state = self.state_for(&request);
         let start = session.start(request, state, vec![], client_info).unwrap();

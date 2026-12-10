@@ -42,7 +42,11 @@ jobs:
   debian:
     name: Debian 13
     runs-on: ubuntu-latest
-    container: debian:trixie
+    # Pinned by digest, like the Flatpak job's image; Dependabot doesn't
+    # update `container:` images. MAINTAINER: raise it deliberately (in
+    # ci.yml, scheduled.yml and release.yml together) to the "Digest" of
+    #   docker buildx imagetools inspect debian:trixie
+    container: debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 # trixie
     timeout-minutes: 60
     steps:
       - name: Install build dependencies
@@ -53,16 +57,14 @@ jobs:
             meson ninja-build gettext desktop-file-utils appstream \
             libglib2.0-dev libglib2.0-bin libgtk-4-dev libadwaita-1-dev
 
-      # Debian's rustc is older than some locked dependencies need.
-      - name: Install Rust
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain "$RUST_TOOLCHAIN" --component rustfmt,clippy
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Debian's rustc is older than some locked dependencies need:
+      # rustup-init at the version and checksum the script pins.
+      - name: Install Rust
+        run: build-aux/ci/install-rust.sh "$RUST_TOOLCHAIN" rustfmt,clippy
 
       - name: Check out kontofux-fints
         run: build-aux/fetch-kontofux-fints.sh
@@ -152,7 +154,36 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
+      # REUSE's own image, pinned by digest (the reuse action builds on the
+      # floating tag fsfe/reuse:6). Git refuses a repository that another
+      # user owns, as the checkout is to the container's root.
+      # MAINTAINER: raise it deliberately to the "Digest" of
+      #   docker buildx imagetools inspect fsfe/reuse:6
+      - name: reuse lint
+        run: >-
+          docker run --rm --volume "$PWD:/data" --entrypoint sh
+          fsfe/reuse@sha256:2748d04c2adeb747c9a44831bc99a9cbfd7bf7ff6fc371a4b63204944e3e47b6
+          -c 'git config --global --add safe.directory /data && reuse lint'
+
+  # What a release needs from the tree (docs/releasing.md): the statements
+  # of the version agree, and the Flatpak repository's public key that
+  # release bundles carry, once it is in the repository, is exactly one
+  # public key without secret key material. A wrong file is caught here,
+  # not when a release is tagged.
+  release-files:
+    name: Release files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Version
+        run: python3 -I build-aux/release.py check
+
+      - name: Flatpak repository's public key
+        run: build-aux/ci/check-public-key.sh build-aux/flatpak/kontofux.gpg
 
   # cargo-sources.json (the vendored crates the offline Flatpak build
   # downloads) from Cargo.lock, by the generator build.sh pins. Generated
@@ -180,7 +211,9 @@ jobs:
           name: cargo-sources
           path: cargo-sources.json
           if-no-files-found: error
-          retention-days: 1
+          # A week: the release workflow's Flatpak job uses it too, after
+          # the maintainer's approval, which may take a while.
+          retention-days: 7
 
   # The Flatpak, built offline in the GNOME 50 runtime container with the
   # same script as locally (build-aux/flatpak/build.sh, docs/building.md),
@@ -219,8 +252,8 @@ jobs:
           restore-keys: flatpak-
 
       # The container has the GNOME SDK in its system installation; the
-      # script installs only what's missing (the Rust SDK extension) from
-      # Flathub. Not flatpak-builder's --install-deps-from: it also updates
+      # script installs only what's missing (the Rust SDK extension, at the
+      # commit it pins) from Flathub. Not flatpak-builder's --install-deps-from: it also updates
       # the image's SDK once Flathub has a newer build, which fails in the
       # container (moving the old deployment out of the image's layer:
       # "Invalid cross-device link"). FUSE file systems can't be mounted in
@@ -258,7 +291,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [debian, dependencies, reuse, flatpak-sources, flatpak]
+    needs: [debian, dependencies, reuse, release-files, flatpak-sources, flatpak]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

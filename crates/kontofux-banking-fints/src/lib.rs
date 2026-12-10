@@ -35,6 +35,8 @@
 //!   submitted, and [`tracked`]: the library's record of orders as the
 //!   app's tracked orders;
 //! - [`errors`]: the library's errors as the app's;
+//! - [`registration`]: the FinTS product registration built in, and
+//!   scrubbing it from the bank's texts;
 //! - [`demo`]: dev mode's bank, the local demo bank.
 
 pub mod access;
@@ -52,6 +54,7 @@ pub mod login;
 pub mod mapping;
 pub mod orders;
 pub mod read;
+pub mod registration;
 pub mod services;
 pub mod setup;
 pub mod store;

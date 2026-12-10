@@ -63,3 +63,7 @@ nohup.out
 /_flatpak/
 /.flatpak-builder/
 /cargo-sources.json
+
+# FinTS product registration number for builds (docs/building.md): never
+# committed
+/fints-product-id

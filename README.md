@@ -28,7 +28,7 @@ between that sees your data.
 
 ## Status
 
-Kontofux is in development and has **not been released**. Everything below
+Kontofux is in early development; **0.0.1** is its first release. Everything below
 works against the library's mock bank and a local demo bank, but **online
 banking has never talked to a real bank**: the first runs against real banks
 are still ahead, and bank-specific behaviour, TAN devices and error handling
@@ -51,8 +51,9 @@ how your bank behaves are welcome (see
   period.
 
 **Online banking (FinTS PIN/TAN)**
-- Guided setup of a bank connection from the bank code or an IBAN and your
-  bank's FinTS server address; choose which accounts to add or link to
+- Guided setup of a bank connection from the bank code or an IBAN: the
+  bank's name and FinTS server address come from the FinTS institute list
+  of the German banking industry; choose which accounts to add or link to
   existing ones.
 - Synchronize balances and transactions of all accounts with one click,
   including older history on request; already known transactions are
@@ -83,12 +84,11 @@ See the [user guide](docs/user-guide.md) for how to use them.
 
 Be aware of what Kontofux does *not* do (yet):
 
-- **You need a FinTS product registration number.** Banks only admit
-  finance software registered with the German banking industry, and
-  Kontofux doesn't come with a number yet. Registration is free: send the
-  form from [fints.org](https://www.fints.org/de/hersteller/produktregistrierung)
-  to registrierung@hbci-zka.de and enter the number you receive under
-  Preferences → Online Banking. See
+- **Online banking needs a registered build.** Banks only admit finance
+  software registered with the German banking industry. The builds the
+  Kontofux project publishes have its registration built in; a build from
+  source without it can't connect to banks and says so (everything else
+  works). See
   [FinTS product registration](docs/user-guide.md#fints-product-registration).
 - **Banks only via FinTS PIN/TAN.** No EBICS, no HBCI with chip card or key
   file, no PSD2/XS2A APIs, no OFX or PayPal. In practice this means banks in
@@ -122,9 +122,17 @@ against, how, and which risks remain. To report a vulnerability, see
 
 ## Installation
 
-Kontofux is not published on Flathub or in distributions. Build the Flatpak
-yourself (it needs the library at the commit the manifest pins, which the
-build fetches):
+Kontofux is published as a Flatpak in its own signed repository,
+[kontofux.github.io/flatpak](https://kontofux.github.io/flatpak/), and as
+the `.flatpak` file of each
+[release](https://github.com/kontofux/kontofux/releases); not on Flathub or
+in distributions ([why](docs/releasing.md#why-not-flathub)). The
+repository's page has the install commands; GNOME Software and
+`flatpak update` then keep it up to date, also when it was installed from a
+release's file.
+
+To build the Flatpak yourself instead (it needs the library at the commit
+the manifest pins, which the build fetches):
 
 ```sh
 build-aux/flatpak/build.sh
@@ -134,6 +142,9 @@ flatpak run io.github.kontofux.Kontofux
 [docs/building.md](docs/building.md#flatpak) lists what to install once
 (flatpak-builder, the GNOME 50 SDK with the Rust extension, git and two
 Python modules for the cargo sources generator) and explains each step.
+A build of your own has no FinTS product registration unless you add one,
+and can't connect to banks without it
+([details](docs/building.md#the-fints-product-registration)).
 
 ## Building from source
 

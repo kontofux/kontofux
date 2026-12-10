@@ -19,13 +19,22 @@
 #      given by --generator (--keep-sources: use the existing file).
 #   2. Check that flatpak-builder and the runtime, SDK and SDK extensions
 #      named in the manifest are installed; --install-missing-from installs
-#      the missing ones without updating installed ones (unless
-#      --install-deps-from is given, which lets flatpak-builder install them
-#      and update installed ones).
+#      the missing ones without updating installed ones, the Rust SDK
+#      extension at the commit pinned below (unless --install-deps-from is
+#      given, which lets flatpak-builder install them and update installed
+#      ones).
 #   3. Build with flatpak-builder (build directory, cache and a local
 #      repository all in _flatpak/) and install the app into the user
 #      installation; optionally write a single-file bundle and run Flathub's
 #      linter.
+#
+# --release VERSION builds a release bundle as the Flatpak repository's
+# release contract requires (docs/releasing.md): branch stable, the bundle
+# io.github.kontofux.Kontofux-VERSION-x86_64.flatpak with the repository's
+# address and public key, nothing installed. It refuses to start unless the
+# tree's version is VERSION, the public key build-aux/flatpak/kontofux.gpg
+# exists and the FinTS product registration (fints-product-id, see
+# docs/building.md) does, and checks the built metainfo's newest release.
 #
 # The script never starts Kontofux, so the app's data in
 # ~/.var/app/io.github.kontofux.Kontofux is never read or written.
@@ -48,6 +57,21 @@ readonly APP_ID="io.github.kontofux.Kontofux"
 readonly FLATPAK_BUILDER_TOOLS_COMMIT="9d86d336a39b9af38b86f114b6ce5820fe260f91"
 readonly FLATPAK_BUILDER_TOOLS_URL="https://github.com/flatpak/flatpak-builder-tools.git"
 
+# The Rust SDK extension the manifest names, as --install-missing-from (CI)
+# installs it: pinned to one commit of its branch for x86_64, so a new Rust
+# release on Flathub can't change a build unnoticed. The branch is the
+# freedesktop SDK version the GNOME SDK names (GNOME 50: 25.08); when the
+# runtime moves to another one, the build stops until both are raised.
+# MAINTAINER: raise it deliberately, to the "Commit:" that
+#   flatpak remote-info flathub runtime/org.freedesktop.Sdk.Extension.rust-stable/x86_64/25.08
+# prints (add --system or --user for the installation whose flathub remote
+# to ask). Flathub keeps only recent commits of a branch: once this one is
+# pruned, installing it fails and says so; pin the current one then.
+readonly RUST_EXTENSION="org.freedesktop.Sdk.Extension.rust-stable"
+readonly RUST_EXTENSION_ARCH="x86_64"
+readonly RUST_EXTENSION_BRANCH="25.08"
+readonly RUST_EXTENSION_COMMIT="09784a9989ae5a7fda6a2280033ca9aa32aac6907961da8b18be4590dd261507"
+
 # Everything this script creates (besides cargo-sources.json) lives here; it
 # is not committed and the manifest doesn't copy it into the build.
 readonly OUT_DIR="_flatpak"
@@ -57,6 +81,20 @@ readonly REPO_DIR="$OUT_DIR/repo"
 readonly TOOLS_DIR="$OUT_DIR/flatpak-builder-tools"
 readonly BUNDLE="$OUT_DIR/$APP_ID.flatpak"
 readonly FLATHUB_REPO_FILE="https://dl.flathub.org/repo/flathub.flatpakrepo"
+
+# The release contract of the Flatpak repository Kontofux is published in
+# (https://github.com/kontofux/kontofux.github.io, README.md, "The release
+# contract"): the branch, the architecture, the address of the OSTree
+# repository the installed app updates from, and a byte-identical copy of
+# that repository's public key, without which Flatpak would add the update
+# remote with signature checks switched off.
+readonly RELEASE_BRANCH="stable"
+readonly RELEASE_ARCH="x86_64"
+readonly RELEASE_REPO_URL="https://kontofux.github.io/flatpak/repo/"
+readonly RELEASE_PUBLIC_KEY="build-aux/flatpak/kontofux.gpg"
+# Read by the build (crates/kontofux-banking-fints/build.rs), never here:
+# the script only checks that it is there.
+readonly PRODUCT_ID_FILE="fints-product-id"
 
 usage() {
     cat <<EOF
@@ -84,6 +122,13 @@ Builds the Kontofux Flatpak and installs it into your user installation.
                               flatpak-builder then copies its build cache
                               instead of hard-linking it
   --bundle                    also write the single-file bundle $BUNDLE
+  --release VERSION           build the release bundle of VERSION (X.Y.Z) as
+                              the Flatpak repository's release contract
+                              requires: branch $RELEASE_BRANCH, the repository's
+                              address and public key ($RELEASE_PUBLIC_KEY),
+                              written to
+                              $OUT_DIR/$APP_ID-VERSION-$RELEASE_ARCH.flatpak;
+                              needs $PRODUCT_ID_FILE, installs nothing
   --lint                      also run Flathub's linter on the manifest and
                               the built repository (needs flatpak-builder-lint
                               or the org.flatpak.Builder Flatpak)
@@ -117,6 +162,7 @@ bundle=false
 lint=false
 sources_only=false
 keep_sources=false
+release_version=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --generator)
@@ -149,6 +195,11 @@ while [ $# -gt 0 ]; do
         --bundle)
             bundle=true
             shift
+            ;;
+        --release)
+            [ $# -ge 2 ] || die "--release needs a version"
+            release_version="$2"
+            shift 2
             ;;
         --lint)
             lint=true
@@ -186,6 +237,19 @@ readonly manifest="$APP_ID.json"
 command -v "$python" >/dev/null || die "$python is needed (or set PYTHON)"
 [ -z "$deps_remote" ] || [ -z "$missing_remote" ] \
     || die "--install-deps-from and --install-missing-from exclude each other"
+if [ -n "$release_version" ]; then
+    $sources_only && die "--release and --sources-only exclude each other"
+    [[ "$release_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+        || die "--release: $release_version is no version X.Y.Z (numbers without leading zeros)"
+    "$python" -I build-aux/release.py check --tag "v$release_version" >/dev/null \
+        || die "--release: the tree is not version $release_version (see above)"
+    [ -s "$RELEASE_PUBLIC_KEY" ] \
+        || die "--release: $RELEASE_PUBLIC_KEY is missing; a release bundle needs the Flatpak repository's public key (docs/releasing.md)"
+    [ -s "$PRODUCT_ID_FILE" ] \
+        || die "--release: $PRODUCT_ID_FILE is missing or empty; a release must have the FinTS product registration (docs/building.md)"
+    install=false
+    bundle=true
+fi
 if $keep_sources; then
     $sources_only && die "--keep-sources and --sources-only exclude each other"
     [ -f cargo-sources.json ] || die "--keep-sources: cargo-sources.json not found (generate it with --sources-only)"
@@ -232,6 +296,10 @@ fi
 
 if ! $sources_only; then
     command -v flatpak >/dev/null || die "flatpak is not installed"
+    if [ -n "$release_version" ]; then
+        [ "$(flatpak --default-arch)" = "$RELEASE_ARCH" ] \
+            || die "--release builds the $RELEASE_ARCH bundle, on an $RELEASE_ARCH machine"
+    fi
     if command -v flatpak-builder >/dev/null; then
         builder=(flatpak-builder)
     elif flatpak info org.flatpak.Builder >/dev/null 2>&1; then
@@ -313,16 +381,22 @@ EOF
 [ ${#refs[@]} -ge 2 ] || die "could not read the runtime and SDK from $manifest"
 sdk_ref="${refs[1]}"
 
+# Prints the SDK extensions' branch, which the installed SDK names; nothing
+# while the SDK isn't installed.
+extension_branch() {
+    local metadata
+    metadata="$(flatpak info --show-metadata "$sdk_ref" 2>/dev/null)" || return 0
+    printf '%s\n' "$metadata" | awk '
+        /^\[/ { section = $0 }
+        section == "[Extension org.freedesktop.Sdk.Extension]" && /^version *=/ { sub(/^version *= */, ""); print; exit }
+    '
+}
+
 # Sets missing to the refs not installed; an extension stays without a branch
 # while the SDK that names its branch is missing.
 find_missing() {
-    local extension_branch="" metadata ref
-    if metadata="$(flatpak info --show-metadata "$sdk_ref" 2>/dev/null)"; then
-        extension_branch="$(printf '%s\n' "$metadata" | awk '
-            /^\[/ { section = $0 }
-            section == "[Extension org.freedesktop.Sdk.Extension]" && /^version *=/ { sub(/^version *= */, ""); print; exit }
-        ')"
-    fi
+    local extension_branch ref
+    extension_branch="$(extension_branch)"
     missing=()
     for ref in "${refs[@]}"; do
         case "$ref" in
@@ -339,7 +413,39 @@ find_missing() {
     done
 }
 
+# Whether the Rust SDK extension is pinned on this machine: the commit is
+# x86_64's.
+rust_extension_pinned() {
+    [ "$(flatpak --default-arch)" = "$RUST_EXTENSION_ARCH" ]
+}
+
+# Refuses to install the Rust SDK extension ref $1 unless the pinned commit
+# can be: of another branch (the SDK has moved on, and the pin with it
+# must), or no longer on $missing_remote (pruned). Checked before anything
+# is downloaded.
+check_rust_extension_pin() {
+    local branch="${1##*//}"
+    [ "$branch" = "$RUST_EXTENSION_BRANCH" ] \
+        || die "the SDK needs $RUST_EXTENSION//$branch, but the commit pinned in $0 is of branch $RUST_EXTENSION_BRANCH: raise RUST_EXTENSION_BRANCH and RUST_EXTENSION_COMMIT (see their comment)"
+    flatpak "$installation" remote-info "--commit=$RUST_EXTENSION_COMMIT" "$missing_remote" "$1" >/dev/null \
+        || die "$missing_remote no longer has commit $RUST_EXTENSION_COMMIT of $1 (Flathub keeps only recent commits): pin the current one, see RUST_EXTENSION_COMMIT in $0"
+}
+
+# Moves the Rust SDK extension ref $1, just installed from $missing_remote,
+# to the pinned commit, and checks that it is there.
+pin_rust_extension() {
+    local ref="$1" commit
+    echo "Pinning $ref to commit $RUST_EXTENSION_COMMIT …"
+    flatpak "$installation" update -y --noninteractive --no-deps "--commit=$RUST_EXTENSION_COMMIT" "$ref" \
+        || die "could not install commit $RUST_EXTENSION_COMMIT of $ref from $missing_remote"
+    commit="$(flatpak "$installation" info --show-commit "$ref")" || die "could not read the commit of $ref"
+    [ "$commit" = "$RUST_EXTENSION_COMMIT" ] \
+        || die "$ref is at commit $commit, not the pinned $RUST_EXTENSION_COMMIT"
+}
+
 if [ -z "$deps_remote" ]; then
+    [[ "$RUST_EXTENSION_COMMIT" =~ ^[0-9a-f]{64}$ ]] \
+        || die "RUST_EXTENSION_COMMIT must be a full 64-character commit id"
     find_missing
     # `flatpak install` of refs that aren't installed never updates installed
     # ones (--no-deps: not even a runtime an extension might need), unlike
@@ -348,13 +454,24 @@ if [ -z "$deps_remote" ]; then
     for _ in 1 2; do
         [ -n "$missing_remote" ] && [ ${#missing[@]} -gt 0 ] || break
         installable=()
+        pin=""
         for ref in "${missing[@]}"; do
-            [[ "$ref" == *//* ]] && installable+=("$ref")
+            [[ "$ref" == *//* ]] || continue
+            installable+=("$ref")
+            if [[ "$ref" == "$RUST_EXTENSION//"* ]]; then
+                if rust_extension_pinned; then
+                    check_rust_extension_pin "$ref"
+                    pin="$ref"
+                else
+                    echo "note: the pinned $RUST_EXTENSION commit is $RUST_EXTENSION_ARCH's; installing the branch's newest" >&2
+                fi
+            fi
         done
         [ ${#installable[@]} -gt 0 ] || break
         echo "Installing from $missing_remote: ${installable[*]}"
         flatpak "$installation" install -y --noninteractive --no-deps "$missing_remote" "${installable[@]}" \
             || die "could not install ${installable[*]} from $missing_remote"
+        [ -z "$pin" ] || pin_rust_extension "$pin"
         find_missing
     done
     if [ ${#missing[@]} -gt 0 ]; then
@@ -367,6 +484,15 @@ if [ -z "$deps_remote" ]; then
         } >&2
         exit 1
     fi
+    # An extension installed before (a local build) may be at another
+    # commit: the build then differs from CI's, which is worth knowing.
+    for ref in "${refs[@]}"; do
+        [[ "$ref" == "$RUST_EXTENSION" ]] && rust_extension_pinned || continue
+        rust_ref="$ref//$(extension_branch)"
+        installed_commit="$(flatpak info --show-commit "$rust_ref" 2>/dev/null || true)"
+        [ "$installed_commit" = "$RUST_EXTENSION_COMMIT" ] \
+            || echo "note: $rust_ref is at commit ${installed_commit:-?}, CI builds with the pinned $RUST_EXTENSION_COMMIT" >&2
+    done
 fi
 
 # --- 3. build, install, bundle, lint -----------------------------------------
@@ -379,6 +505,7 @@ args=("$installation" --sandbox --force-clean "--state-dir=$STATE_DIR" "--repo=$
 # flatpak-builder copies them, which works where FUSE can't be mounted.
 $rofiles_fuse || args+=(--disable-rofiles-fuse)
 $install && args+=(--install)
+[ -z "$release_version" ] || args+=("--default-branch=$RELEASE_BRANCH")
 [ -n "$deps_remote" ] && args+=("--install-deps-from=$deps_remote")
 build_manifest="$manifest"
 if ! $library_is_sibling; then
@@ -389,7 +516,23 @@ fi
 echo "Building $APP_ID …"
 "${builder[@]}" "${args[@]}" "$BUILD_DIR" "$build_manifest"
 
-if $bundle; then
+bundle_file="$BUNDLE"
+if [ -n "$release_version" ]; then
+    # The version users see is the built metainfo's newest release.
+    built_version="$("$python" -I build-aux/release.py metainfo-version "$BUILD_DIR/files/share/metainfo/$APP_ID.metainfo.xml")" \
+        || die "could not read the built metainfo's newest release"
+    [ "$built_version" = "$release_version" ] \
+        || die "the built metainfo's newest release is $built_version, not $release_version"
+    # flatpak-builder never gives the repository it creates a collection ID,
+    # but an older _flatpak/repo of a local build might have one.
+    if grep -q '^collection-id' "$REPO_DIR/config"; then
+        die "$REPO_DIR has a collection ID; the Flatpak repository has none: rm -rf $REPO_DIR and build again"
+    fi
+    bundle_file="$OUT_DIR/$APP_ID-$release_version-$RELEASE_ARCH.flatpak"
+    echo "Writing the release bundle $bundle_file …"
+    flatpak build-bundle "--runtime-repo=$FLATHUB_REPO_FILE" "--repo-url=$RELEASE_REPO_URL" \
+        "--gpg-keys=$RELEASE_PUBLIC_KEY" "$REPO_DIR" "$bundle_file" "$APP_ID" "$RELEASE_BRANCH"
+elif $bundle; then
     echo "Writing $BUNDLE …"
     flatpak build-bundle "--runtime-repo=$FLATHUB_REPO_FILE" "$REPO_DIR" "$BUNDLE" "$APP_ID"
 fi
@@ -413,8 +556,8 @@ else
     echo "Built $APP_ID into $REPO_DIR (not installed)."
 fi
 if $bundle; then
-    echo "Bundle: $BUNDLE  (install elsewhere with: flatpak install --user $BUNDLE)"
+    echo "Bundle: $bundle_file  (install elsewhere with: flatpak install --user $bundle_file)"
 fi
 if $lint_failed; then
-    die "the linter reported problems (see above and docs/flathub.md)"
+    die "the linter reported problems (see above)"
 fi
