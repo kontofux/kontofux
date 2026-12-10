@@ -7,6 +7,45 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+### Added
+
+- Choosing the recipient of a transfer, standing order or scheduled
+  transfer from your own accounts: **Choose…** next to "Recipient" lists
+  your accounts in Kontofux and your accounts outside it, searchable by
+  name or IBAN, and fills in holder, IBAN and BIC. A typed IBAN of one of
+  your accounts is named below "Recipient" and fills in an empty name; a
+  transfer to the account it is sent from is refused.
+- "Transfer To" in a linked account's menu, and in the menu of the
+  transactions' "+" button while one linked account is shown (the button
+  still adds a transaction): opens a new transfer from that account to the
+  own account picked, filled in. A savings account with a reference
+  account offers only that one; New Transfer itself is never restricted.
+- A savings account gets its login's only checking account as reference
+  account, like a securities account: when its bank connection is set up,
+  or at its next synchronization (never over one chosen or set to none).
+- An address book (main menu → "Address Book"): people and companies you
+  pay regularly, each with the account holder's name, IBAN, optional BIC,
+  an optional default purpose for new transfers and a private note,
+  searchable and sorted by name; adding, changing and removing a contact
+  can be undone. **Choose…** in a transfer, standing order or scheduled
+  transfer lists the contacts after your own accounts (and fills in an
+  empty purpose with a contact's default purpose), and a typed IBAN of a
+  contact is named too. After a transfer your bank accepted, "Save to
+  Address Book…" adds its payee; a transaction's menu offers "Add Payee to
+  Address Book…". The demo database (`--dev`) has a few made-up contacts.
+
+### Changed
+
+- The database format is now version 3, which adds the address book. A
+  database of Kontofux 0.0.1 or 0.0.2 is converted when it is opened,
+  without losing anything; before it is first saved in the new format, the
+  original file is kept next to it as `database.kfxdb.v2.bak` (for a
+  database of 0.0.1 `database.kfxdb.v1.bak`) until the password or the
+  remembered PINs change. No such copy is kept if that first save already
+  changes them, or strengthens the password's key derivation: the copy
+  would keep the old secrets. Kontofux 0.0.2 and older can't open a
+  database once a newer version has saved it.
+
 ## [0.0.2] - 2026-12-10
 
 ### Added
@@ -85,30 +124,6 @@ A release's section is also its release notes on GitHub.
   "Investments"; a valued securities account's balance can't be typed; a
   reference account can be chosen for securities and savings accounts;
   deleting a securities account names its entries and recorded holdings.
-- Choosing the recipient of a transfer, standing order or scheduled
-  transfer from your own accounts: **Choose…** next to "Recipient" lists
-  your accounts in Kontofux and your accounts outside it, searchable by
-  name or IBAN, and fills in holder, IBAN and BIC. A typed IBAN of one of
-  your accounts is named below "Recipient" and fills in an empty name; a
-  transfer to the account it is sent from is refused.
-- "Transfer To" in a linked account's menu, and in the menu of the
-  transactions' "+" button while one linked account is shown (the button
-  still adds a transaction): opens a new transfer from that account to the
-  own account picked, filled in. A savings account with a reference
-  account offers only that one; New Transfer itself is never restricted.
-- A savings account gets its login's only checking account as reference
-  account, like a securities account: when its bank connection is set up,
-  or at its next synchronization (never over one chosen or set to none).
-- An address book (main menu → "Address Book"): people and companies you
-  pay regularly, each with the account holder's name, IBAN, optional BIC,
-  an optional default purpose for new transfers and a private note,
-  searchable and sorted by name; adding, changing and removing a contact
-  can be undone. **Choose…** in a transfer, standing order or scheduled
-  transfer lists the contacts after your own accounts (and fills in an
-  empty purpose with a contact's default purpose), and a typed IBAN of a
-  contact is named too. After a transfer your bank accepted, "Save to
-  Address Book…" adds its payee; a transaction's menu offers "Add Payee to
-  Address Book…". The demo database (`--dev`) has a few made-up contacts.
 
 ### Changed
 
@@ -121,11 +136,6 @@ A release's section is also its release notes on GitHub.
   opening a database whose settings are weaker than today's: the copy
   would keep the old secrets. Kontofux 0.0.1 can't open a database once a
   newer version has saved it.
-- The database format is now version 3, which adds the address book. A
-  database of Kontofux 0.0.1 or 0.0.2 is converted when it is opened,
-  without losing anything; the original file is kept as for the conversion
-  to version 2, as `database.kfxdb.v2.bak` for a database of 0.0.2.
-  Kontofux 0.0.2 can't open a database once a newer version has saved it.
 
 ### Fixed
 
