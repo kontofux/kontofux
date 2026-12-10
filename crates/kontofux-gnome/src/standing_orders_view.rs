@@ -45,12 +45,13 @@ pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
             PaymentFeature::StandingOrders,
             |services| services.standing_orders.is_usable(),
             &gettext("Your bank doesn't offer standing orders for this account."),
+            texts(),
         )
         .await
         else {
             return;
         };
-        let base = HeldOrdersView::new(&window, opened, account_id, texts());
+        let base = HeldOrdersView::new(&window, opened, account_id);
         let view = Rc::new(View { base: Rc::clone(&base), orders: RefCell::default() });
         let new = view.may_change().then(|| {
             row_button("list-add-symbolic", &gettext("New Standing Order"), Rc::downgrade(&view), (), |view, ()| {

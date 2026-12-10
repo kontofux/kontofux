@@ -725,7 +725,7 @@ msgid "_New Transfer…"
 msgstr "_Neue Überweisung …"
 
 #: crates/kontofux-gnome/resources/window.ui:786
-#: crates/kontofux-gnome/src/payment_dialog.rs:876
+#: crates/kontofux-gnome/src/payment_dialog.rs:943
 #: crates/kontofux-gnome/src/payment_orders_view.rs:185
 #: crates/kontofux-gnome/src/payment_orders_view.rs:218
 #: crates/kontofux-gnome/src/unlock_page.rs:467
@@ -1067,7 +1067,7 @@ msgstr ""
 #: crates/kontofux-gnome/src/depot_dialogs.rs:945
 #: crates/kontofux-gnome/src/depot_dialogs.rs:1237
 #: crates/kontofux-gnome/src/depot_dialogs.rs:1377
-#: crates/kontofux-gnome/src/payment_dialog.rs:469
+#: crates/kontofux-gnome/src/payment_dialog.rs:536
 #: crates/kontofux-gnome/src/payment_orders_view.rs:601
 #: crates/kontofux-gnome/src/recurring_dialog.rs:178
 #: crates/kontofux-gnome/src/reports.rs:431
@@ -1338,7 +1338,7 @@ msgstr ""
 "und viele bewahren sie nur begrenzte Zeit auf."
 
 #: crates/kontofux-gnome/src/bank_connections.rs:438
-#: crates/kontofux-gnome/src/held_orders.rs:188
+#: crates/kontofux-gnome/src/held_orders.rs:189
 msgid "_Fetch"
 msgstr "_Abrufen"
 
@@ -1604,9 +1604,9 @@ msgid "The PIN of your online banking login."
 msgstr "Die PIN Ihres Onlinebanking-Zugangs."
 
 #: crates/kontofux-gnome/src/bank_prompts.rs:326
-#: crates/kontofux-gnome/src/held_orders.rs:276
+#: crates/kontofux-gnome/src/held_orders.rs:277
 #: crates/kontofux-gnome/src/import_dialog.rs:530
-#: crates/kontofux-gnome/src/payment_dialog.rs:252
+#: crates/kontofux-gnome/src/payment_dialog.rs:320
 msgid "_Continue"
 msgstr "_Weiter"
 
@@ -1695,7 +1695,7 @@ msgid "Detail {}"
 msgstr "Angabe {}"
 
 #: crates/kontofux-gnome/src/bank_prompts.rs:515
-#: crates/kontofux-gnome/src/bank_service.rs:854
+#: crates/kontofux-gnome/src/bank_service.rs:860
 msgid "Message from Your Bank"
 msgid_plural "Messages from Your Bank"
 msgstr[0] "Nachricht Ihrer Bank"
@@ -1739,12 +1739,12 @@ msgid "The payee name does not match the account."
 msgstr "Der Empfängername stimmt nicht mit dem Konto überein."
 
 #: crates/kontofux-gnome/src/bank_prompts.rs:645
-#: crates/kontofux-gnome/src/payment_dialog.rs:829
+#: crates/kontofux-gnome/src/payment_dialog.rs:896
 msgid "The payee name could not be checked."
 msgstr "Der Empfängername konnte nicht geprüft werden."
 
 #: crates/kontofux-gnome/src/bank_prompts.rs:647
-#: crates/kontofux-gnome/src/payment_dialog.rs:831
+#: crates/kontofux-gnome/src/payment_dialog.rs:898
 msgid ""
 "Your bank reported no deviation of the payee name, but did not confirm it."
 msgstr ""
@@ -1916,23 +1916,23 @@ msgstr "Zahlung _abbrechen"
 msgid "_Send Anyway"
 msgstr "_Trotzdem senden"
 
-#: crates/kontofux-gnome/src/bank_service.rs:189
-#: crates/kontofux-gnome/src/bank_service.rs:219
+#: crates/kontofux-gnome/src/bank_service.rs:190
+#: crates/kontofux-gnome/src/bank_service.rs:220
 msgid "Another bank operation is still running."
 msgstr "Ein anderer Bankvorgang läuft noch."
 
-#: crates/kontofux-gnome/src/bank_service.rs:190
-#: crates/kontofux-gnome/src/payment_dialog.rs:520
+#: crates/kontofux-gnome/src/bank_service.rs:191
+#: crates/kontofux-gnome/src/payment_dialog.rs:587
 msgid "Unlock your database first."
 msgstr "Entsperren Sie zuerst Ihre Datenbank."
 
-#: crates/kontofux-gnome/src/bank_service.rs:192
+#: crates/kontofux-gnome/src/bank_service.rs:193
 msgid "Online banking is not available: the bank helper could not be started."
 msgstr ""
 "Onlinebanking ist nicht verfügbar: Das Bank-Hilfsprogramm konnte nicht "
 "gestartet werden."
 
-#: crates/kontofux-gnome/src/bank_service.rs:195
+#: crates/kontofux-gnome/src/bank_service.rs:196
 msgid ""
 "In demo mode, online banking only works with the demo bank on this computer. "
 "Start it, set KONTOFUX_DEMOBANK_CA to its certificate (var/tls/ca.der) and "
@@ -1942,7 +1942,7 @@ msgstr ""
 "Computer. Starten Sie sie, setzen Sie KONTOFUX_DEMOBANK_CA auf ihr "
 "Zertifikat (var/tls/ca.der) und verwenden Sie ihre Serveradresse."
 
-#: crates/kontofux-gnome/src/bank_service.rs:198
+#: crates/kontofux-gnome/src/bank_service.rs:199
 msgid ""
 "This bank connection belongs to the demo mode. It only works when Kontofux "
 "is started with --dev."
@@ -1950,7 +1950,7 @@ msgstr ""
 "Diese Bankverbindung gehört zum Demomodus. Sie funktioniert nur, wenn "
 "Kontofux mit --dev gestartet wird."
 
-#: crates/kontofux-gnome/src/bank_service.rs:201
+#: crates/kontofux-gnome/src/bank_service.rs:202
 msgid ""
 "Online banking is not available: this system cannot isolate the bank helper "
 "from your files. See About Kontofux → Troubleshooting."
@@ -1958,12 +1958,12 @@ msgstr ""
 "Onlinebanking ist nicht verfügbar: Dieses System kann das Bank-Hilfsprogramm "
 "nicht von Ihren Dateien abschirmen. Siehe Info zu Kontofux → Fehlerbehebung."
 
-#: crates/kontofux-gnome/src/bank_service.rs:203
-#: crates/kontofux-gnome/src/bank_service.rs:215
+#: crates/kontofux-gnome/src/bank_service.rs:204
+#: crates/kontofux-gnome/src/bank_service.rs:216
 msgid "The operation was cancelled."
 msgstr "Der Vorgang wurde abgebrochen."
 
-#: crates/kontofux-gnome/src/bank_service.rs:205
+#: crates/kontofux-gnome/src/bank_service.rs:206
 msgid ""
 "This bank connection was set up with another online banking component than "
 "Kontofux uses now. Remove the connection and set it up again; your accounts "
@@ -1973,17 +1973,17 @@ msgstr ""
 "eingerichtet, als Kontofux jetzt verwendet. Entfernen Sie die Verbindung und "
 "richten Sie sie neu ein; Ihre Konten und Buchungen bleiben erhalten."
 
-#: crates/kontofux-gnome/src/bank_service.rs:208
-#: crates/kontofux-gnome/src/bank_service.rs:253
+#: crates/kontofux-gnome/src/bank_service.rs:209
+#: crates/kontofux-gnome/src/bank_service.rs:254
 msgid "The online banking data in your database could not be used."
 msgstr ""
 "Die Onlinebanking-Daten in Ihrer Datenbank konnten nicht verwendet werden."
 
-#: crates/kontofux-gnome/src/bank_service.rs:210
+#: crates/kontofux-gnome/src/bank_service.rs:211
 msgid "The connection to the bank helper was lost unexpectedly."
 msgstr "Die Verbindung zum Bank-Hilfsprogramm wurde unerwartet unterbrochen."
 
-#: crates/kontofux-gnome/src/bank_service.rs:212
+#: crates/kontofux-gnome/src/bank_service.rs:213
 msgid ""
 "The bank helper stopped responding, so the operation was stopped. Please try "
 "again."
@@ -1991,17 +1991,17 @@ msgstr ""
 "Das Bank-Hilfsprogramm hat nicht mehr reagiert, daher wurde der Vorgang "
 "abgebrochen. Bitte versuchen Sie es erneut."
 
-#: crates/kontofux-gnome/src/bank_service.rs:217
+#: crates/kontofux-gnome/src/bank_service.rs:218
 msgid "The operation was stopped because a question was not answered in time."
 msgstr ""
 "Der Vorgang wurde beendet, weil eine Rückfrage nicht rechtzeitig beantwortet "
 "wurde."
 
-#: crates/kontofux-gnome/src/bank_service.rs:220
+#: crates/kontofux-gnome/src/bank_service.rs:221
 msgid "This operation is not supported yet."
 msgstr "Dieser Vorgang wird noch nicht unterstützt."
 
-#: crates/kontofux-gnome/src/bank_service.rs:222
+#: crates/kontofux-gnome/src/bank_service.rs:223
 msgid ""
 "Could not connect to the bank. Check your internet connection and the bank's "
 "server address."
@@ -2009,23 +2009,23 @@ msgstr ""
 "Keine Verbindung zur Bank möglich. Überprüfen Sie Ihre Internetverbindung "
 "und die Serveradresse der Bank."
 
-#: crates/kontofux-gnome/src/bank_service.rs:225
+#: crates/kontofux-gnome/src/bank_service.rs:226
 msgid "The bank's server could not be verified, so no connection was made."
 msgstr ""
 "Der Server der Bank konnte nicht verifiziert werden, daher wurde keine "
 "Verbindung hergestellt."
 
-#: crates/kontofux-gnome/src/bank_service.rs:227
+#: crates/kontofux-gnome/src/bank_service.rs:228
 msgid "The bank did not accept the login name or PIN."
 msgstr "Die Bank hat den Anmeldenamen oder die PIN nicht akzeptiert."
 
-#: crates/kontofux-gnome/src/bank_service.rs:229
+#: crates/kontofux-gnome/src/bank_service.rs:230
 msgid ""
 "The bank has blocked access for this login. Only your bank can unblock it."
 msgstr ""
 "Die Bank hat den Zugang gesperrt. Nur Ihre Bank kann ihn wieder freischalten."
 
-#: crates/kontofux-gnome/src/bank_service.rs:232
+#: crates/kontofux-gnome/src/bank_service.rs:233
 msgid ""
 "This build of Kontofux has no FinTS registration, so it does not connect to "
 "banks: they only admit finance software registered with the German banking "
@@ -2036,7 +2036,7 @@ msgstr ""
 "der Deutschen Kreditwirtschaft registriert ist. Die vom Kontofux-Projekt "
 "veröffentlichten Builds sind registriert."
 
-#: crates/kontofux-gnome/src/bank_service.rs:235
+#: crates/kontofux-gnome/src/bank_service.rs:236
 msgid ""
 "Your bank wants a TAN method chosen for this login first. Choose one in Bank "
 "Connections → TAN Method, then try again."
@@ -2045,7 +2045,7 @@ msgstr ""
 "Wählen Sie eines unter Bankverbindungen → TAN-Verfahren und versuchen Sie es "
 "dann erneut."
 
-#: crates/kontofux-gnome/src/bank_service.rs:238
+#: crates/kontofux-gnome/src/bank_service.rs:239
 msgid ""
 "Your bank has changed the login data for this connection. Set up the "
 "connection again with the new login name or customer ID."
@@ -2054,11 +2054,11 @@ msgstr ""
 "die Bankverbindung mit dem neuen Anmeldenamen oder der neuen Kunden-ID "
 "erneut ein."
 
-#: crates/kontofux-gnome/src/bank_service.rs:240
+#: crates/kontofux-gnome/src/bank_service.rs:241
 msgid "The bank rejected the request."
 msgstr "Die Bank hat den Auftrag abgelehnt."
 
-#: crates/kontofux-gnome/src/bank_service.rs:242
+#: crates/kontofux-gnome/src/bank_service.rs:243
 msgid ""
 "Kontofux can't send further orders until you have checked the payment orders "
 "whose outcome is unknown. Open Payment Orders and record what your account "
@@ -2068,7 +2068,7 @@ msgstr ""
 "mit unbekanntem Ergebnis geprüft haben. Öffnen Sie die Zahlungsaufträge und "
 "halten Sie fest, was Ihr Konto zeigt."
 
-#: crates/kontofux-gnome/src/bank_service.rs:245
+#: crates/kontofux-gnome/src/bank_service.rs:246
 msgid ""
 "Your bank's parameters changed after you reviewed the order. Nothing was "
 "sent: review it again."
@@ -2076,24 +2076,24 @@ msgstr ""
 "Die Parameter Ihrer Bank haben sich geändert, nachdem Sie den Auftrag "
 "geprüft haben. Es wurde nichts gesendet: Prüfen Sie ihn erneut."
 
-#: crates/kontofux-gnome/src/bank_service.rs:247
+#: crates/kontofux-gnome/src/bank_service.rs:248
 msgid "The bank login or account was not found."
 msgstr "Der Bankzugang oder das Konto wurde nicht gefunden."
 
-#: crates/kontofux-gnome/src/bank_service.rs:250
+#: crates/kontofux-gnome/src/bank_service.rs:251
 msgid "Your bank's rules for this account don't allow this request."
 msgstr "Die Regeln Ihrer Bank für dieses Konto lassen diesen Auftrag nicht zu."
 
-#: crates/kontofux-gnome/src/bank_service.rs:252
+#: crates/kontofux-gnome/src/bank_service.rs:253
 #: crates/kontofux-gnome/src/import_dialog.rs:569
 msgid "The bank helper did not respond correctly."
 msgstr "Das Bank-Hilfsprogramm hat nicht korrekt geantwortet."
 
-#: crates/kontofux-gnome/src/bank_service.rs:254
+#: crates/kontofux-gnome/src/bank_service.rs:255
 msgid "Online banking is not available on this system."
 msgstr "Onlinebanking ist auf diesem System nicht verfügbar."
 
-#: crates/kontofux-gnome/src/bank_service.rs:256
+#: crates/kontofux-gnome/src/bank_service.rs:257
 msgid ""
 "Kontofux could not save your data, so nothing was sent to the bank. Make "
 "sure there is free disk space, then try again."
@@ -2102,11 +2102,11 @@ msgstr ""
 "gesendet. Sorgen Sie für freien Speicherplatz und versuchen Sie es dann "
 "erneut."
 
-#: crates/kontofux-gnome/src/bank_service.rs:258
+#: crates/kontofux-gnome/src/bank_service.rs:259
 msgid "The banking backend reported an error."
 msgstr "Das Banking-Backend hat einen Fehler gemeldet."
 
-#: crates/kontofux-gnome/src/bank_service.rs:269
+#: crates/kontofux-gnome/src/bank_service.rs:270
 msgid ""
 "The name, IBAN or BIC contains characters or a format your bank doesn't "
 "accept for SEPA payments."
@@ -2114,21 +2114,21 @@ msgstr ""
 "Der Name, die IBAN oder die BIC enthält Zeichen oder hat ein Format, das "
 "Ihre Bank für SEPA-Zahlungen nicht annimmt."
 
-#: crates/kontofux-gnome/src/bank_service.rs:273
+#: crates/kontofux-gnome/src/bank_service.rs:274
 msgid "Your account's holder name"
 msgstr "Der Name des Inhabers Ihres Kontos"
 
-#: crates/kontofux-gnome/src/bank_service.rs:274
+#: crates/kontofux-gnome/src/bank_service.rs:275
 msgid "The payee's name"
 msgstr "Der Name des Empfängers"
 
-#: crates/kontofux-gnome/src/bank_service.rs:275
+#: crates/kontofux-gnome/src/bank_service.rs:276
 msgid "The purpose"
 msgstr "Der Verwendungszweck"
 
 #. Translators: {field} is e.g. "The purpose", {character} the
 #. character, {position} its position counted from 1.
-#: crates/kontofux-gnome/src/bank_service.rs:279
+#: crates/kontofux-gnome/src/bank_service.rs:280
 msgid ""
 "{field} contains “{character}” (character {position}), which can't be sent "
 "to your bank."
@@ -2136,7 +2136,7 @@ msgstr ""
 "{field} enthält „{character}“ (Zeichen {position}), das nicht an Ihre Bank "
 "gesendet werden kann."
 
-#: crates/kontofux-gnome/src/bank_service.rs:285
+#: crates/kontofux-gnome/src/bank_service.rs:286
 msgid ""
 "The purpose is too long for your bank: it accepts at most {max} character, "
 "as sent (umlauts and ß are spelled out)."
@@ -2150,11 +2150,11 @@ msgstr[1] ""
 "Der Verwendungszweck ist für Ihre Bank zu lang: Sie nimmt höchstens {max} "
 "Zeichen an, so wie er gesendet wird (Umlaute und ß werden ausgeschrieben)."
 
-#: crates/kontofux-gnome/src/bank_service.rs:290
+#: crates/kontofux-gnome/src/bank_service.rs:291
 msgid "The purpose is too long for your bank."
 msgstr "Der Verwendungszweck ist für Ihre Bank zu lang."
 
-#: crates/kontofux-gnome/src/bank_service.rs:292
+#: crates/kontofux-gnome/src/bank_service.rs:293
 msgid ""
 "The payee's name is too long for your bank: it accepts at most {max} "
 "character."
@@ -2168,11 +2168,11 @@ msgstr[1] ""
 "Der Name des Empfängers ist für Ihre Bank zu lang: Sie nimmt höchstens {max} "
 "Zeichen an."
 
-#: crates/kontofux-gnome/src/bank_service.rs:297
+#: crates/kontofux-gnome/src/bank_service.rs:298
 msgid "The payee's name is too long for your bank."
 msgstr "Der Name des Empfängers ist für Ihre Bank zu lang."
 
-#: crates/kontofux-gnome/src/bank_service.rs:299
+#: crates/kontofux-gnome/src/bank_service.rs:300
 msgid ""
 "Your bank doesn't offer this schedule (interval or execution day) for "
 "standing orders."
@@ -2180,24 +2180,24 @@ msgstr ""
 "Ihre Bank bietet diesen Turnus (Intervall oder Ausführungstag) für "
 "Daueraufträge nicht an."
 
-#: crates/kontofux-gnome/src/bank_service.rs:302
+#: crates/kontofux-gnome/src/bank_service.rs:303
 msgid "Your bank doesn't accept this execution date."
 msgstr "Ihre Bank nimmt dieses Ausführungsdatum nicht an."
 
-#: crates/kontofux-gnome/src/bank_service.rs:305
+#: crates/kontofux-gnome/src/bank_service.rs:306
 msgid "The earliest is {date}."
 msgstr "Frühestens: {date}."
 
-#: crates/kontofux-gnome/src/bank_service.rs:309
+#: crates/kontofux-gnome/src/bank_service.rs:310
 msgid "The latest is {date}."
 msgstr "Spätestens: {date}."
 
 #. Translators: {part} is e.g. "the amount".
-#: crates/kontofux-gnome/src/bank_service.rs:315
+#: crates/kontofux-gnome/src/bank_service.rs:316
 msgid "Your bank doesn't let you change {part} of this standing order."
 msgstr "Bei diesem Dauerauftrag lässt Ihre Bank {part} nicht ändern."
 
-#: crates/kontofux-gnome/src/bank_service.rs:319
+#: crates/kontofux-gnome/src/bank_service.rs:320
 msgid ""
 "The file's format isn't recognised. It must be a camt, MT940 or MT942 "
 "statement."
@@ -2205,43 +2205,43 @@ msgstr ""
 "Das Format der Datei wurde nicht erkannt. Es muss ein Kontoauszug im Format "
 "camt, MT940 oder MT942 sein."
 
-#: crates/kontofux-gnome/src/bank_service.rs:328
+#: crates/kontofux-gnome/src/bank_service.rs:329
 msgid "the recipient's name"
 msgstr "den Namen des Empfängers"
 
-#: crates/kontofux-gnome/src/bank_service.rs:329
+#: crates/kontofux-gnome/src/bank_service.rs:330
 msgid "the recipient's IBAN or BIC"
 msgstr "die IBAN oder BIC des Empfängers"
 
-#: crates/kontofux-gnome/src/bank_service.rs:330
+#: crates/kontofux-gnome/src/bank_service.rs:331
 msgid "the amount"
 msgstr "den Betrag"
 
-#: crates/kontofux-gnome/src/bank_service.rs:331
+#: crates/kontofux-gnome/src/bank_service.rs:332
 msgid "the purpose"
 msgstr "den Verwendungszweck"
 
-#: crates/kontofux-gnome/src/bank_service.rs:332
+#: crates/kontofux-gnome/src/bank_service.rs:333
 msgid "the first execution"
 msgstr "die erste Ausführung"
 
-#: crates/kontofux-gnome/src/bank_service.rs:333
+#: crates/kontofux-gnome/src/bank_service.rs:334
 msgid "the frequency"
 msgstr "den Rhythmus"
 
-#: crates/kontofux-gnome/src/bank_service.rs:334
+#: crates/kontofux-gnome/src/bank_service.rs:335
 msgid "the interval"
 msgstr "den Turnus"
 
-#: crates/kontofux-gnome/src/bank_service.rs:335
+#: crates/kontofux-gnome/src/bank_service.rs:336
 msgid "the day of execution"
 msgstr "den Ausführungstag"
 
-#: crates/kontofux-gnome/src/bank_service.rs:336
+#: crates/kontofux-gnome/src/bank_service.rs:337
 msgid "the last execution"
 msgstr "die letzte Ausführung"
 
-#: crates/kontofux-gnome/src/bank_service.rs:829
+#: crates/kontofux-gnome/src/bank_service.rs:835
 msgid ""
 "Online banking runs with reduced protection on this system. See About "
 "Kontofux → Troubleshooting."
@@ -2249,10 +2249,10 @@ msgstr ""
 "Onlinebanking läuft auf diesem System mit eingeschränktem Schutz. Siehe Info "
 "zu Kontofux → Fehlerbehebung."
 
-#: crates/kontofux-gnome/src/bank_service.rs:878
-#: crates/kontofux-gnome/src/bank_service.rs:893
+#: crates/kontofux-gnome/src/bank_service.rs:884
+#: crates/kontofux-gnome/src/bank_service.rs:899
 #: crates/kontofux-gnome/src/bank_sync.rs:309
-#: crates/kontofux-gnome/src/payment_dialog.rs:165
+#: crates/kontofux-gnome/src/payment_dialog.rs:232
 #: crates/kontofux-gnome/src/payment_orders_view.rs:184
 #: crates/kontofux-gnome/src/payment_orders_view.rs:217
 #: crates/kontofux-gnome/src/statements_view.rs:555
@@ -2261,11 +2261,11 @@ msgstr ""
 msgid "_Close"
 msgstr "_Schließen"
 
-#: crates/kontofux-gnome/src/bank_service.rs:888
+#: crates/kontofux-gnome/src/bank_service.rs:894
 msgid "Stored PIN Deleted"
 msgstr "Gespeicherte PIN gelöscht"
 
-#: crates/kontofux-gnome/src/bank_service.rs:890
+#: crates/kontofux-gnome/src/bank_service.rs:896
 msgid ""
 "Your bank did not accept the stored PIN, so it has been deleted and will not "
 "be sent again. Enter the PIN the next time you are asked; with “Remember "
@@ -2276,7 +2276,7 @@ msgstr ""
 "nächste Mal danach gefragt werden; ist „PIN merken“ ausgewählt, wird die "
 "neue PIN gespeichert, sobald Ihre Bank sie annimmt."
 
-#: crates/kontofux-gnome/src/bank_service.rs:1752
+#: crates/kontofux-gnome/src/bank_service.rs:1758
 msgid "Your bank confirmed a payment order whose outcome was unknown."
 msgid_plural "Your bank confirmed payment orders whose outcome was unknown."
 msgstr[0] ""
@@ -2372,7 +2372,7 @@ msgstr ""
 
 #. Translators: shown above a message the bank sent, e.g. "9942 PIN falsch".
 #: crates/kontofux-gnome/src/bank_setup.rs:284
-#: crates/kontofux-gnome/src/payment_dialog.rs:815
+#: crates/kontofux-gnome/src/payment_dialog.rs:882
 #: crates/kontofux-gnome/src/payment_orders_view.rs:525
 msgid "Message from the bank:"
 msgstr "Meldung der Bank:"
@@ -4781,11 +4781,11 @@ msgstr ""
 msgid "Today"
 msgstr "Heute"
 
-#: crates/kontofux-gnome/src/held_orders.rs:81
+#: crates/kontofux-gnome/src/held_orders.rs:87
 msgid "No Bank Connection"
 msgstr "Keine Bankverbindung"
 
-#: crates/kontofux-gnome/src/held_orders.rs:82
+#: crates/kontofux-gnome/src/held_orders.rs:88
 msgid ""
 "Link this account to a bank connection to see the orders your bank holds for "
 "it."
@@ -4793,16 +4793,16 @@ msgstr ""
 "Verknüpfen Sie dieses Konto mit einer Bankverbindung, um die Aufträge zu "
 "sehen, die Ihre Bank dafür führt."
 
-#: crates/kontofux-gnome/src/held_orders.rs:87
+#: crates/kontofux-gnome/src/held_orders.rs:93
 msgid "Not Offered"
 msgstr "Nicht angeboten"
 
-#: crates/kontofux-gnome/src/held_orders.rs:126
 #: crates/kontofux-gnome/src/held_orders.rs:127
+#: crates/kontofux-gnome/src/held_orders.rs:128
 msgid "Fetch from Bank"
 msgstr "Von der Bank abrufen"
 
-#: crates/kontofux-gnome/src/held_orders.rs:140
+#: crates/kontofux-gnome/src/held_orders.rs:141
 msgid "Your bank's list may have changed. Fetch it again to see it."
 msgstr ""
 "Die Liste Ihrer Bank hat sich möglicherweise geändert. Rufen Sie sie erneut "
@@ -4810,7 +4810,7 @@ msgstr ""
 
 #. Another operation of this view is still running; nothing
 #. was sent.
-#: crates/kontofux-gnome/src/held_orders.rs:314
+#: crates/kontofux-gnome/src/held_orders.rs:315
 #: crates/kontofux-gnome/src/payment_orders_view.rs:518
 msgid "Not Sent"
 msgstr "Nicht gesendet"
@@ -5349,7 +5349,7 @@ msgid "Review"
 msgstr "Überprüfen"
 
 #: crates/kontofux-gnome/src/order_review.rs:240
-#: crates/kontofux-gnome/src/payment_dialog.rs:210
+#: crates/kontofux-gnome/src/payment_dialog.rs:285
 #: crates/kontofux-gnome/src/payment_orders_view.rs:485
 msgid "From Account"
 msgstr "Von Konto"
@@ -5379,7 +5379,7 @@ msgid "Skipped"
 msgstr "Ausgesetzt"
 
 #: crates/kontofux-gnome/src/order_review.rs:269
-#: crates/kontofux-gnome/src/standing_orders_view.rs:222
+#: crates/kontofux-gnome/src/standing_orders_view.rs:223
 msgid "Next Execution"
 msgstr "Nächste Ausführung"
 
@@ -5388,7 +5388,7 @@ msgid "Changed From"
 msgstr "Geändert ab"
 
 #: crates/kontofux-gnome/src/order_review.rs:273
-#: crates/kontofux-gnome/src/standing_orders_view.rs:346
+#: crates/kontofux-gnome/src/standing_orders_view.rs:347
 msgid "At Once"
 msgstr "Sofort"
 
@@ -5487,16 +5487,20 @@ msgstr ""
 msgid "The banking backend of this installation doesn't offer this yet."
 msgstr "Das Banking-Backend dieser Installation bietet das noch nicht an."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:109
-#: crates/kontofux-gnome/src/payment_dialog.rs:114
+#: crates/kontofux-gnome/src/payment_dialog.rs:130
+msgid "Checking Online Banking…"
+msgstr "Onlinebanking wird geprüft …"
+
+#: crates/kontofux-gnome/src/payment_dialog.rs:185
+#: crates/kontofux-gnome/src/payment_dialog.rs:186
 msgid "Payments Not Available"
 msgstr "Zahlungen nicht verfügbar"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:160
+#: crates/kontofux-gnome/src/payment_dialog.rs:227
 msgid "No Account for Transfers"
 msgstr "Kein Konto für Überweisungen"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:162
+#: crates/kontofux-gnome/src/payment_dialog.rs:229
 msgid ""
 "Transfers are sent from accounts linked to a bank connection. Add a bank "
 "connection and link your account first."
@@ -5505,44 +5509,44 @@ msgstr ""
 "verknüpft sind. Fügen Sie zuerst eine Bankverbindung hinzu und verknüpfen "
 "Sie Ihr Konto."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:224
+#: crates/kontofux-gnome/src/payment_dialog.rs:239
+#: crates/kontofux-gnome/src/payment_dialog.rs:393
+msgid "New Transfer"
+msgstr "Neue Überweisung"
+
+#: crates/kontofux-gnome/src/payment_dialog.rs:299
 #: crates/kontofux-gnome/src/payment_orders_view.rs:505
 msgid "Instant Transfer"
 msgstr "Echtzeitüberweisung"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:225
+#: crates/kontofux-gnome/src/payment_dialog.rs:300
 msgid "Arrives within seconds; your bank may charge a fee"
 msgstr ""
 "Kommt innerhalb von Sekunden an; Ihre Bank kann dafür eine Gebühr verlangen"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:226
+#: crates/kontofux-gnome/src/payment_dialog.rs:301
 msgid "Execute On (Optional)"
 msgstr "Ausführen am (optional)"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:226
+#: crates/kontofux-gnome/src/payment_dialog.rs:301
 msgid "As Soon as Possible"
 msgstr "So bald wie möglich"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:236
-#: crates/kontofux-gnome/src/payment_dialog.rs:326
-msgid "New Transfer"
-msgstr "Neue Überweisung"
-
-#: crates/kontofux-gnome/src/payment_dialog.rs:375
+#: crates/kontofux-gnome/src/payment_dialog.rs:442
 msgid "Transfer Not Possible"
 msgstr "Überweisung nicht möglich"
 
 #. Translators: {amount} e.g. "12,34 €", {payee} a name, {date} when it
 #. was created, {state} e.g. "Outcome unknown".
-#: crates/kontofux-gnome/src/payment_dialog.rs:429
+#: crates/kontofux-gnome/src/payment_dialog.rs:496
 msgid "{amount} to {payee} on {date}: {state}"
 msgstr "{amount} an {payee} am {date}: {state}"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:457
+#: crates/kontofux-gnome/src/payment_dialog.rs:524
 msgid "Send a Similar Payment Again?"
 msgstr "Ähnliche Zahlung erneut senden?"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:459
+#: crates/kontofux-gnome/src/payment_dialog.rs:526
 msgid ""
 "You already sent a payment of the same amount to this IBAN from this "
 "account. If its outcome is unknown, check your account first: sending it "
@@ -5552,55 +5556,55 @@ msgstr ""
 "diese IBAN gesendet. Ist ihr Ergebnis unbekannt, prüfen Sie zuerst Ihr "
 "Konto: Erneutes Senden kann doppelt zahlen."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:470
+#: crates/kontofux-gnome/src/payment_dialog.rs:537
 msgid "_Review Anyway"
 msgstr "Trotzdem _prüfen"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:514
+#: crates/kontofux-gnome/src/payment_dialog.rs:581
 msgid "The order doesn't match what you reviewed, so it was not sent."
 msgstr ""
 "Der Auftrag entspricht nicht dem, was Sie geprüft haben, und wurde daher "
 "nicht gesendet."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:518
+#: crates/kontofux-gnome/src/payment_dialog.rs:585
 msgid "The order could not be stored, so it was not sent."
 msgstr ""
 "Der Auftrag konnte nicht gespeichert werden und wurde daher nicht gesendet."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:527
+#: crates/kontofux-gnome/src/payment_dialog.rs:594
 msgid "Your database could not be saved, so nothing was sent to the bank."
 msgstr ""
 "Ihre Datenbank konnte nicht gespeichert werden, daher wurde nichts an die "
 "Bank gesendet."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:663
+#: crates/kontofux-gnome/src/payment_dialog.rs:730
 msgid "Nothing was changed at your bank."
 msgstr "Bei Ihrer Bank wurde nichts geändert."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:670
+#: crates/kontofux-gnome/src/payment_dialog.rs:737
 msgid "Transfer Sent"
 msgstr "Überweisung gesendet"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:671
+#: crates/kontofux-gnome/src/payment_dialog.rs:738
 msgid ""
 "Your bank accepted the transfer of {amount} to {payee}. It can't be undone."
 msgstr ""
 "Ihre Bank hat die Überweisung von {amount} an {payee} angenommen. Sie lässt "
 "sich nicht rückgängig machen."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:672
+#: crates/kontofux-gnome/src/payment_dialog.rs:739
 msgid "Transfer Not Sent"
 msgstr "Überweisung nicht gesendet"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:673
+#: crates/kontofux-gnome/src/payment_dialog.rs:740
 msgid "Transfer Not Executed"
 msgstr "Überweisung nicht ausgeführt"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:674
+#: crates/kontofux-gnome/src/payment_dialog.rs:741
 msgid "No money was sent."
 msgstr "Es wurde kein Geld gesendet."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:676
+#: crates/kontofux-gnome/src/payment_dialog.rs:743
 msgid ""
 "Kontofux can't tell whether your bank executed the transfer. Don't send it "
 "again: check with your bank first, in its online banking or on your "
@@ -5613,23 +5617,23 @@ msgstr ""
 "sobald ihre Buchung eintrifft; halten Sie unter Zahlungsaufträge fest, was "
 "Sie festgestellt haben."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:680
+#: crates/kontofux-gnome/src/payment_dialog.rs:747
 msgid "Standing Order Sent"
 msgstr "Dauerauftrag gesendet"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:681
+#: crates/kontofux-gnome/src/payment_dialog.rs:748
 msgid "Your bank accepted the standing order of {amount} to {payee}."
 msgstr "Ihre Bank hat den Dauerauftrag über {amount} an {payee} angenommen."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:682
+#: crates/kontofux-gnome/src/payment_dialog.rs:749
 msgid "Standing Order Not Sent"
 msgstr "Dauerauftrag nicht gesendet"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:683
+#: crates/kontofux-gnome/src/payment_dialog.rs:750
 msgid "Standing Order Not Set Up"
 msgstr "Dauerauftrag nicht eingerichtet"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:685
+#: crates/kontofux-gnome/src/payment_dialog.rs:752
 msgid ""
 "Kontofux can't tell whether your bank received the standing order. Check "
 "with your bank, or fetch the standing orders again, before you send it again."
@@ -5638,28 +5642,28 @@ msgstr ""
 "Fragen Sie bei Ihrer Bank nach oder rufen Sie die Daueraufträge erneut ab, "
 "bevor Sie ihn noch einmal senden."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:689
+#: crates/kontofux-gnome/src/payment_dialog.rs:756
 msgid "Standing Order Changed"
 msgstr "Dauerauftrag geändert"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:690
+#: crates/kontofux-gnome/src/payment_dialog.rs:757
 msgid ""
 "Your bank accepted the change of the standing order to {payee} ({amount})."
 msgstr ""
 "Ihre Bank hat die Änderung des Dauerauftrags an {payee} ({amount}) "
 "angenommen."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:691
-#: crates/kontofux-gnome/src/payment_dialog.rs:718
+#: crates/kontofux-gnome/src/payment_dialog.rs:758
+#: crates/kontofux-gnome/src/payment_dialog.rs:785
 msgid "Change Not Sent"
 msgstr "Änderung nicht gesendet"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:692
-#: crates/kontofux-gnome/src/standing_orders_view.rs:254
+#: crates/kontofux-gnome/src/payment_dialog.rs:759
+#: crates/kontofux-gnome/src/standing_orders_view.rs:255
 msgid "Standing Order Not Changed"
 msgstr "Dauerauftrag nicht geändert"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:694
+#: crates/kontofux-gnome/src/payment_dialog.rs:761
 msgid ""
 "Kontofux can't tell whether your bank changed the standing order. Fetch the "
 "standing orders again to check before you change it again."
@@ -5668,11 +5672,11 @@ msgstr ""
 "Rufen Sie die Daueraufträge erneut ab, um das zu prüfen, bevor Sie ihn noch "
 "einmal ändern."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:698
+#: crates/kontofux-gnome/src/payment_dialog.rs:765
 msgid "Standing Order Suspended"
 msgstr "Dauerauftrag ausgesetzt"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:699
+#: crates/kontofux-gnome/src/payment_dialog.rs:766
 msgid ""
 "Your bank accepted the suspension of the standing order to {payee} "
 "({amount})."
@@ -5680,16 +5684,16 @@ msgstr ""
 "Ihre Bank hat die Aussetzung des Dauerauftrags an {payee} ({amount}) "
 "angenommen."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:700
+#: crates/kontofux-gnome/src/payment_dialog.rs:767
 msgid "Suspension Not Sent"
 msgstr "Aussetzung nicht gesendet"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:701
-#: crates/kontofux-gnome/src/standing_orders_view.rs:330
+#: crates/kontofux-gnome/src/payment_dialog.rs:768
+#: crates/kontofux-gnome/src/standing_orders_view.rs:331
 msgid "Standing Order Not Suspended"
 msgstr "Dauerauftrag nicht ausgesetzt"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:703
+#: crates/kontofux-gnome/src/payment_dialog.rs:770
 msgid ""
 "Kontofux can't tell whether your bank suspended the standing order. Fetch "
 "the standing orders again to check before you suspend it again."
@@ -5698,28 +5702,28 @@ msgstr ""
 "hat. Rufen Sie die Daueraufträge erneut ab, um das zu prüfen, bevor Sie ihn "
 "noch einmal aussetzen."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:707
+#: crates/kontofux-gnome/src/payment_dialog.rs:774
 msgid "Standing Order Deleted"
 msgstr "Dauerauftrag gelöscht"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:708
+#: crates/kontofux-gnome/src/payment_dialog.rs:775
 msgid ""
 "Your bank accepted the deletion of the standing order to {payee} ({amount})."
 msgstr ""
 "Ihre Bank hat die Löschung des Dauerauftrags an {payee} ({amount}) "
 "angenommen."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:709
-#: crates/kontofux-gnome/src/payment_dialog.rs:727
+#: crates/kontofux-gnome/src/payment_dialog.rs:776
+#: crates/kontofux-gnome/src/payment_dialog.rs:794
 msgid "Deletion Not Sent"
 msgstr "Löschung nicht gesendet"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:710
-#: crates/kontofux-gnome/src/standing_orders_view.rs:375
+#: crates/kontofux-gnome/src/payment_dialog.rs:777
+#: crates/kontofux-gnome/src/standing_orders_view.rs:376
 msgid "Standing Order Not Deleted"
 msgstr "Dauerauftrag nicht gelöscht"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:712
+#: crates/kontofux-gnome/src/payment_dialog.rs:779
 msgid ""
 "Kontofux can't tell whether your bank deleted the standing order. Fetch the "
 "standing orders again to check."
@@ -5727,11 +5731,11 @@ msgstr ""
 "Kontofux kann nicht feststellen, ob Ihre Bank den Dauerauftrag gelöscht hat. "
 "Rufen Sie die Daueraufträge erneut ab, um das zu prüfen."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:716
+#: crates/kontofux-gnome/src/payment_dialog.rs:783
 msgid "Transfer Changed"
 msgstr "Überweisung geändert"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:717
+#: crates/kontofux-gnome/src/payment_dialog.rs:784
 msgid ""
 "Your bank accepted the change of the scheduled transfer to {payee} "
 "({amount})."
@@ -5739,12 +5743,12 @@ msgstr ""
 "Ihre Bank hat die Änderung der Terminüberweisung an {payee} ({amount}) "
 "angenommen."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:719
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:208
+#: crates/kontofux-gnome/src/payment_dialog.rs:786
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:209
 msgid "Transfer Not Changed"
 msgstr "Überweisung nicht geändert"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:721
+#: crates/kontofux-gnome/src/payment_dialog.rs:788
 msgid ""
 "Kontofux can't tell whether your bank changed the scheduled transfer. Fetch "
 "the scheduled transfers again to check before you change it again."
@@ -5753,11 +5757,11 @@ msgstr ""
 "hat. Rufen Sie die Terminüberweisungen erneut ab, um das zu prüfen, bevor "
 "Sie sie noch einmal ändern."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:725
+#: crates/kontofux-gnome/src/payment_dialog.rs:792
 msgid "Transfer Deleted"
 msgstr "Überweisung gelöscht"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:726
+#: crates/kontofux-gnome/src/payment_dialog.rs:793
 msgid ""
 "Your bank accepted the deletion of the scheduled transfer to {payee} "
 "({amount}). It won't be executed."
@@ -5765,12 +5769,12 @@ msgstr ""
 "Ihre Bank hat die Löschung der Terminüberweisung an {payee} ({amount}) "
 "angenommen. Sie wird nicht ausgeführt."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:728
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:217
+#: crates/kontofux-gnome/src/payment_dialog.rs:795
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:218
 msgid "Transfer Not Deleted"
 msgstr "Überweisung nicht gelöscht"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:730
+#: crates/kontofux-gnome/src/payment_dialog.rs:797
 msgid ""
 "Kontofux can't tell whether your bank deleted the scheduled transfer. Fetch "
 "the scheduled transfers again to check."
@@ -5778,11 +5782,11 @@ msgstr ""
 "Kontofux kann nicht feststellen, ob Ihre Bank die Terminüberweisung gelöscht "
 "hat. Rufen Sie die Terminüberweisungen erneut ab, um das zu prüfen."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:755
+#: crates/kontofux-gnome/src/payment_dialog.rs:822
 msgid "Instant Transfer Failed"
 msgstr "Echtzeitüberweisung fehlgeschlagen"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:758
+#: crates/kontofux-gnome/src/payment_dialog.rs:825
 msgid ""
 "Your bank accepted the instant transfer of {amount} to {payee}, but reports "
 "that it failed afterwards: the money should come back to your account. Check "
@@ -5792,61 +5796,61 @@ msgstr ""
 "meldet aber, dass sie danach fehlgeschlagen ist: Das Geld sollte auf Ihr "
 "Konto zurückkommen. Prüfen Sie Ihr Konto, bevor Sie sie erneut senden."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:767
+#: crates/kontofux-gnome/src/payment_dialog.rs:834
 msgid "The money is on the payee's account."
 msgstr "Das Geld ist auf dem Konto des Empfängers."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:769
+#: crates/kontofux-gnome/src/payment_dialog.rs:836
 msgid ""
 "Your bank was still processing the instant transfer when Kontofux last asked."
 msgstr ""
 "Ihre Bank hat die Echtzeitüberweisung noch bearbeitet, als Kontofux zuletzt "
 "nachgefragt hat."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:784
+#: crates/kontofux-gnome/src/payment_dialog.rs:851
 #: crates/kontofux-gnome/src/payment_orders_view.rs:53
 msgid "Cancelled"
 msgstr "Abgebrochen"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:785
+#: crates/kontofux-gnome/src/payment_dialog.rs:852
 msgid "It was cancelled before it was authorized."
 msgstr "Der Auftrag wurde abgebrochen, bevor er freigegeben war."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:790
+#: crates/kontofux-gnome/src/payment_dialog.rs:857
 msgid "Your bank refused it."
 msgstr "Ihre Bank hat den Auftrag abgelehnt."
 
 #. `Unknown`, and anything unexpected: never "failed", never
 #. "done".
-#: crates/kontofux-gnome/src/payment_dialog.rs:807
+#: crates/kontofux-gnome/src/payment_dialog.rs:874
 msgid "Outcome Unknown"
 msgstr "Ergebnis unbekannt"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:823
+#: crates/kontofux-gnome/src/payment_dialog.rs:890
 msgid "The payee name matched the account."
 msgstr "Der Empfängername stimmte mit dem Konto überein."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:825
+#: crates/kontofux-gnome/src/payment_dialog.rs:892
 msgid "The payee name almost matched; the account holder is “{name}”."
 msgstr "Der Empfängername stimmte fast überein; der Kontoinhaber ist „{name}“."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:827
+#: crates/kontofux-gnome/src/payment_dialog.rs:894
 msgid "The payee name almost matched."
 msgstr "Der Empfängername stimmte fast überein."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:828
+#: crates/kontofux-gnome/src/payment_dialog.rs:895
 msgid "The payee name did not match the account."
 msgstr "Der Empfängername stimmte nicht mit dem Konto überein."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:836
+#: crates/kontofux-gnome/src/payment_dialog.rs:903
 msgid "You chose to send it anyway."
 msgstr "Sie haben sich entschieden, trotzdem zu senden."
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:897
+#: crates/kontofux-gnome/src/payment_dialog.rs:964
 msgid "_Done"
 msgstr "_Fertig"
 
-#: crates/kontofux-gnome/src/payment_dialog.rs:927
+#: crates/kontofux-gnome/src/payment_dialog.rs:994
 msgid "Save to _Address Book…"
 msgstr "Im _Adressbuch speichern …"
 
@@ -6126,8 +6130,8 @@ msgid "Day of Execution"
 msgstr "Ausführungstag"
 
 #: crates/kontofux-gnome/src/payment_form.rs:884
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:151
-#: crates/kontofux-gnome/src/standing_orders_view.rs:290
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:152
+#: crates/kontofux-gnome/src/standing_orders_view.rs:291
 msgid "Choose a Date"
 msgstr "Datum wählen"
 
@@ -7878,11 +7882,11 @@ msgid "Your bank doesn't offer scheduled transfers for this account."
 msgstr "Ihre Bank bietet für dieses Konto keine Terminüberweisungen an."
 
 #. Translators: dialog title, e.g. "Scheduled Transfers – Girokonto".
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:65
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:66
 msgid "Scheduled Transfers – {account}"
 msgstr "Terminüberweisungen – {account}"
 
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:67
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:68
 msgid ""
 "Kontofux shows the transfers on a later date your bank holds for this "
 "account and hasn't executed yet. Fetching them may ask for your PIN and a "
@@ -7892,42 +7896,42 @@ msgstr ""
 "dieses Konto führt und noch nicht ausgeführt hat. Beim Abrufen werden Sie "
 "eventuell nach PIN und TAN gefragt."
 
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:69
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:70
 msgid "_Fetch Scheduled Transfers"
 msgstr "Terminüberweisungen _abrufen"
 
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:70
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:71
 msgid "No Scheduled Transfers"
 msgstr "Keine Terminüberweisungen"
 
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:71
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:72
 msgid "Your bank holds no transfers on a later date for this account."
 msgstr ""
 "Ihre Bank führt für dieses Konto keine Überweisungen auf ein späteres Datum."
 
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:72
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:73
 msgid "Your bank doesn't list scheduled transfers for this account."
 msgstr "Ihre Bank stellt für dieses Konto keine Terminüberweisungen bereit."
 
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:73
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:74
 msgid "Could Not Fetch Scheduled Transfers"
 msgstr "Terminüberweisungen konnten nicht abgerufen werden"
 
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:117
-#: crates/kontofux-gnome/src/standing_orders_view.rs:157
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:118
+#: crates/kontofux-gnome/src/standing_orders_view.rs:158
 msgid "Change"
 msgstr "Ändern"
 
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:126
-#: crates/kontofux-gnome/src/standing_orders_view.rs:175
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:127
+#: crates/kontofux-gnome/src/standing_orders_view.rs:176
 msgid "Delete"
 msgstr "Löschen"
 
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:151
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:152
 msgid "Execute On"
 msgstr "Ausführen am"
 
-#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:168
+#: crates/kontofux-gnome/src/scheduled_transfers_view.rs:169
 msgid "Change Scheduled Transfer"
 msgstr "Terminüberweisung ändern"
 
@@ -7979,17 +7983,17 @@ msgstr "Tastenkürzel"
 msgid "Your bank doesn't offer standing orders for this account."
 msgstr "Ihre Bank bietet für dieses Konto keine Daueraufträge an."
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:56
-#: crates/kontofux-gnome/src/standing_orders_view.rs:227
+#: crates/kontofux-gnome/src/standing_orders_view.rs:57
+#: crates/kontofux-gnome/src/standing_orders_view.rs:228
 msgid "New Standing Order"
 msgstr "Neuer Dauerauftrag"
 
 #. Translators: dialog title, e.g. "Standing Orders – Girokonto".
-#: crates/kontofux-gnome/src/standing_orders_view.rs:73
+#: crates/kontofux-gnome/src/standing_orders_view.rs:74
 msgid "Standing Orders – {account}"
 msgstr "Daueraufträge – {account}"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:75
+#: crates/kontofux-gnome/src/standing_orders_view.rs:76
 msgid ""
 "Kontofux shows the standing orders your bank has for this account. Fetching "
 "them may ask for your PIN and a TAN."
@@ -7997,39 +8001,39 @@ msgstr ""
 "Kontofux zeigt die Daueraufträge, die Ihre Bank für dieses Konto führt. Beim "
 "Abrufen werden Sie eventuell nach PIN und TAN gefragt."
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:77
+#: crates/kontofux-gnome/src/standing_orders_view.rs:78
 msgid "_Fetch Standing Orders"
 msgstr "Daueraufträge _abrufen"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:78
+#: crates/kontofux-gnome/src/standing_orders_view.rs:79
 msgid "No Standing Orders"
 msgstr "Keine Daueraufträge"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:79
+#: crates/kontofux-gnome/src/standing_orders_view.rs:80
 msgid "Your bank has no standing orders for this account."
 msgstr "Ihre Bank hat für dieses Konto keine Daueraufträge."
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:80
+#: crates/kontofux-gnome/src/standing_orders_view.rs:81
 msgid "Your bank doesn't list standing orders for this account."
 msgstr "Ihre Bank stellt für dieses Konto keine Daueraufträge bereit."
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:81
+#: crates/kontofux-gnome/src/standing_orders_view.rs:82
 msgid "Could Not Fetch Standing Orders"
 msgstr "Daueraufträge konnten nicht abgerufen werden"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:146
+#: crates/kontofux-gnome/src/standing_orders_view.rs:147
 msgid "Suspended"
 msgstr "Ausgesetzt"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:166
+#: crates/kontofux-gnome/src/standing_orders_view.rs:167
 msgid "Suspend"
 msgstr "Aussetzen"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:219
+#: crates/kontofux-gnome/src/standing_orders_view.rs:220
 msgid "Applies From"
 msgstr "Gilt ab"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:220
+#: crates/kontofux-gnome/src/standing_orders_view.rs:221
 msgid ""
 "Your bank can apply the change from a later execution. Leave the date empty "
 "to change the standing order from its next execution."
@@ -8038,43 +8042,43 @@ msgstr ""
 "Sie das Datum leer, um den Dauerauftrag ab seiner nächsten Ausführung zu "
 "ändern."
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:221
+#: crates/kontofux-gnome/src/standing_orders_view.rs:222
 msgid "From Execution On"
 msgstr "Ab Ausführung am"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:227
+#: crates/kontofux-gnome/src/standing_orders_view.rs:228
 msgid "Change Standing Order"
 msgstr "Dauerauftrag ändern"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:256
+#: crates/kontofux-gnome/src/standing_orders_view.rs:257
 msgid "Standing Order Not Possible"
 msgstr "Dauerauftrag nicht möglich"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:286
+#: crates/kontofux-gnome/src/standing_orders_view.rs:287
 msgid "Skip"
 msgstr "Aussetzen"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:287
+#: crates/kontofux-gnome/src/standing_orders_view.rs:288
 msgid "Next Executions"
 msgstr "Nächste Ausführungen"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:287
+#: crates/kontofux-gnome/src/standing_orders_view.rs:288
 msgid "Until a Date"
 msgstr "Bis zu einem Datum"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:288
+#: crates/kontofux-gnome/src/standing_orders_view.rs:289
 msgid "Executions"
 msgstr "Ausführungen"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:290
+#: crates/kontofux-gnome/src/standing_orders_view.rs:291
 msgid "Last Skipped Execution"
 msgstr "Letzte ausgesetzte Ausführung"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:301
+#: crates/kontofux-gnome/src/standing_orders_view.rs:302
 msgid "Suspension"
 msgstr "Aussetzung"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:302
+#: crates/kontofux-gnome/src/standing_orders_view.rs:303
 msgid ""
 "Your bank skips these executions of the standing order and executes it again "
 "afterwards."
@@ -8082,19 +8086,19 @@ msgstr ""
 "Ihre Bank lässt diese Ausführungen des Dauerauftrags aus und führt ihn "
 "danach wieder aus."
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:312
+#: crates/kontofux-gnome/src/standing_orders_view.rs:313
 msgid "Suspend Standing Order"
 msgstr "Dauerauftrag aussetzen"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:321
+#: crates/kontofux-gnome/src/standing_orders_view.rs:322
 msgid "Choose the last execution to skip."
 msgstr "Wählen Sie die letzte Ausführung, die ausgesetzt werden soll."
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:343
+#: crates/kontofux-gnome/src/standing_orders_view.rs:344
 msgid "Deletion"
 msgstr "Löschung"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:344
+#: crates/kontofux-gnome/src/standing_orders_view.rs:345
 msgid ""
 "Your bank can delete the standing order from a later execution on: it is "
 "executed for the last time before that date. Leave the date empty to delete "
@@ -8104,11 +8108,11 @@ msgstr ""
 "wird vor diesem Datum zum letzten Mal ausgeführt. Lassen Sie das Datum leer, "
 "um ihn sofort zu löschen."
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:345
+#: crates/kontofux-gnome/src/standing_orders_view.rs:346
 msgid "No Executions From"
 msgstr "Keine Ausführungen ab"
 
-#: crates/kontofux-gnome/src/standing_orders_view.rs:353
+#: crates/kontofux-gnome/src/standing_orders_view.rs:354
 msgid "Delete Standing Order"
 msgstr "Dauerauftrag löschen"
 

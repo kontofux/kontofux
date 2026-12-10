@@ -27,7 +27,9 @@ use kontofux_core::{AccountServices, PaymentOrder};
 use crate::application::KontofuxApplication;
 use crate::bank_service::{self, BankFailure};
 use crate::order_review::{self, review_page};
-use crate::payment_dialog::{payment_capabilities, result_page, scrolled, send_order, OrderSummary, PaymentFeature};
+use crate::payment_dialog::{
+    open_payment_dialog, result_page, scrolled, send_order, OrderSummary, PaymentDialog, PaymentFeature,
+};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::alert;
 use crate::KontofuxWindow;
@@ -44,10 +46,12 @@ pub(crate) struct ViewTexts {
     pub(crate) fetch_failed: String,
 }
 
-/// What a view needs to open: the account, where its orders go, and what
-/// backend and bank offer.
+/// What a view needs to open: its dialog's frame, the account, where its
+/// orders go, and what backend and bank offer.
 pub(crate) struct Opened {
     pub(crate) app: KontofuxApplication,
+    frame: PaymentDialog,
+    texts: ViewTexts,
     pub(crate) capabilities: Capabilities,
     pub(crate) account_name: String,
     pub(crate) target: PaymentTarget,
@@ -55,18 +59,20 @@ pub(crate) struct Opened {
     pub(crate) services: Option<AccountServices>,
 }
 
-/// Checks that `feature` is offered for `account_id` (by the backend, for
-/// a linked account, by the bank: `offered` of the account's services, if
-/// known); explains why not otherwise.
+/// Checks that `feature` is offered for `account_id` (for a linked
+/// account, by the bank: `offered` of the account's services, if known;
+/// by the backend); explains why not otherwise. The view's dialog, titled
+/// by `texts`, may open meanwhile (see `open_payment_dialog`).
 pub(crate) async fn open(
     window: &KontofuxWindow,
     account_id: u64,
     feature: PaymentFeature,
     offered: fn(&AccountServices) -> bool,
     not_offered: &str,
+    texts: ViewTexts,
 ) -> Option<Opened> {
     let app = window.application().and_downcast::<KontofuxApplication>()?;
-    let capabilities = payment_capabilities(window, &app, feature).await?;
+    // What the database tells is checked first: no helper needed for it.
     let found = {
         let session = app.session();
         let session = session.as_ref()?;
@@ -87,7 +93,9 @@ pub(crate) async fn open(
         alert(window, &gettext("Not Offered"), not_offered);
         return None;
     }
-    Some(Opened { app, capabilities, account_name, target, services })
+    let title = texts.title.replace("{account}", &account_name);
+    let (frame, capabilities) = open_payment_dialog(window, &app, feature, &title, (580, 680)).await?;
+    Some(Opened { app, frame, texts, capabilities, account_name, target, services })
 }
 
 /// A view of the orders a bank holds: its dialog, list and navigation.
@@ -111,17 +119,10 @@ pub(crate) struct HeldOrdersView {
 }
 
 impl HeldOrdersView {
-    pub(crate) fn new(window: &KontofuxWindow, opened: Opened, account_id: u64, texts: ViewTexts) -> Rc<Self> {
+    pub(crate) fn new(window: &KontofuxWindow, opened: Opened, account_id: u64) -> Rc<Self> {
         let list = gtk::ListBox::new();
         list.add_css_class("boxed-list");
         list.set_selection_mode(gtk::SelectionMode::None);
-        let navigation = adw::NavigationView::new();
-        let dialog = adw::Dialog::builder()
-            .title(texts.title.replace("{account}", &opened.account_name))
-            .content_width(580)
-            .content_height(680)
-            .child(&navigation)
-            .build();
         let fetch_button = gtk::Button::from_icon_name("view-refresh-symbolic");
         fetch_button.set_tooltip_text(Some(&gettext("Fetch from Bank")));
         fetch_button.update_property(&[gtk::accessible::Property::Label(&gettext("Fetch from Bank"))]);
@@ -133,9 +134,9 @@ impl HeldOrdersView {
             account_name: opened.account_name,
             target: opened.target,
             services: opened.services,
-            dialog,
-            navigation,
-            texts,
+            dialog: opened.frame.dialog,
+            navigation: opened.frame.navigation,
+            texts: opened.texts,
             toasts: adw::ToastOverlay::new(),
             banner: plain_text::banner(&gettext("Your bank's list may have changed. Fetch it again to see it.")),
             stack: gtk::Stack::new(),
@@ -155,12 +156,12 @@ impl HeldOrdersView {
         fetch: impl Fn() + 'static,
         keep: Rc<dyn std::any::Any>,
     ) {
-        self.navigation.add(&self.list_page(new, fetch));
         let keep = std::cell::RefCell::new(Some(keep));
         self.dialog.connect_closed(move |_| {
             keep.take();
         });
-        self.dialog.present(Some(window));
+        let frame = PaymentDialog { dialog: self.dialog.clone(), navigation: self.navigation.clone() };
+        frame.show(window, &self.list_page(new, fetch));
     }
 
     fn list_page(&self, new: Option<gtk::Button>, fetch: impl Fn() + 'static) -> adw::NavigationPage {

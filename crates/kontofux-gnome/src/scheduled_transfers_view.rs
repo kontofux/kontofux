@@ -42,12 +42,13 @@ pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
             PaymentFeature::ScheduledTransfers,
             |services| services.scheduled_transfers.is_usable(),
             &gettext("Your bank doesn't offer scheduled transfers for this account."),
+            texts(),
         )
         .await
         else {
             return;
         };
-        let base = HeldOrdersView::new(&window, opened, account_id, texts());
+        let base = HeldOrdersView::new(&window, opened, account_id);
         let view = Rc::new(View { base: Rc::clone(&base), transfers: RefCell::default() });
         let weak = Rc::downgrade(&view);
         let fetch = move || {

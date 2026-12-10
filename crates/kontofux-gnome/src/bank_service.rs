@@ -93,6 +93,7 @@ use kontofux_core::{
 use zeroize::Zeroizing;
 
 use crate::application::KontofuxApplication;
+use crate::asked_once::AskedOnce;
 use crate::bank_progress::{step_subtitle, CancelWarning, InlineProgress, ProgressDisplay, UserTurn};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::change::Change;
@@ -379,8 +380,10 @@ impl BankFailure {
 #[derive(Default)]
 pub(crate) struct BankService {
     active: RefCell<Option<Rc<Active>>>,
-    /// What the backend can do; doesn't change while the app runs.
-    capabilities: RefCell<Option<Capabilities>>,
+    /// What the backend can do; doesn't change while the app runs. Asked
+    /// from the helper when first needed, not at startup: a helper start
+    /// costs a process and its sandbox, and many runs need no bank.
+    capabilities: AskedOnce<Capabilities, BankFailure>,
     /// A synchronization (a series of operations) is running.
     syncing: Cell<bool>,
     /// What the last helper reported about its sandbox.
@@ -517,7 +520,7 @@ impl BankService {
     /// library's version and the helper's sandbox, as far as known in this
     /// run (English, technical).
     pub(crate) fn debug_info(&self) -> String {
-        let capabilities = self.capabilities.borrow();
+        let capabilities = self.capabilities.known();
         debug_info(self.sandbox.borrow().as_ref(), capabilities.as_ref().map(|c| c.components.as_slice()))
     }
 
@@ -594,18 +597,21 @@ impl BankService {
     }
 }
 
-/// The backend's capabilities, asked from the helper once per app run.
+/// The backend's capabilities, asked from the helper once per app run
+/// (callers arriving meanwhile share that answer).
 pub(crate) async fn capabilities(app: &KontofuxApplication) -> Result<Capabilities, BankFailure> {
-    if let Some(capabilities) = app.bank_service().capabilities.borrow().clone() {
-        return Ok(capabilities);
-    }
-    match run(app, Request::Capabilities).await? {
-        Response::Capabilities(capabilities) => {
-            app.bank_service().capabilities.replace(Some(capabilities.clone()));
-            Ok(capabilities)
+    let ask = || async {
+        match run(app, Request::Capabilities).await? {
+            Response::Capabilities(capabilities) => Ok(capabilities),
+            _ => Err(BankFailure::Interrupted("unexpected response to a capabilities request".into())),
         }
-        _ => Err(BankFailure::Interrupted("unexpected response to a capabilities request".into())),
-    }
+    };
+    app.bank_service().capabilities.get(ask).await
+}
+
+/// The backend's capabilities if they are known already: no helper needed.
+pub(crate) fn known_capabilities(app: &KontofuxApplication) -> Option<Capabilities> {
+    app.bank_service().capabilities.known()
 }
 
 /// Runs a login setup step (see [`SetupRequest`]).

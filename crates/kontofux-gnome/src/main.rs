@@ -24,6 +24,7 @@ mod address_book;
 mod amount_entry;
 mod analysis;
 mod application;
+mod asked_once;
 mod auto_lock;
 mod bank_connections;
 mod bank_progress;

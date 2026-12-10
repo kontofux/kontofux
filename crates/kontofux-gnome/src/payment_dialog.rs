@@ -13,7 +13,7 @@
 // `kontofux_banking_app::payments`:
 //
 //   - Only offered when the banking backend can verify payees (otherwise
-//     `payment_capabilities` explains why not) — and only for accounts
+//     `open_payment_dialog` explains why not) — and only for accounts
 //     linked to a bank connection; instant and dated transfers only where
 //     the bank offers them for the account.
 //   - Before the review page, the user is reminded of any similar order
@@ -96,25 +96,96 @@ pub(crate) fn unavailable_reason(capabilities: &Capabilities, feature: PaymentFe
     })
 }
 
-/// The backend's capabilities if `feature` is offered; otherwise explains
-/// why not (or that the helper failed) and returns `None`.
-pub(crate) async fn payment_capabilities(
+/// A payment dialog's frame: the dialog and its navigation, empty until
+/// [`PaymentDialog::show`] adds its first page.
+pub(crate) struct PaymentDialog {
+    pub(crate) dialog: adw::Dialog,
+    pub(crate) navigation: adw::NavigationView,
+}
+
+impl PaymentDialog {
+    fn new(title: &str, width: i32, height: i32) -> Self {
+        let navigation = adw::NavigationView::new();
+        let dialog =
+            adw::Dialog::builder().title(title).content_width(width).content_height(height).child(&navigation).build();
+        PaymentDialog { dialog, navigation }
+    }
+
+    /// Shows `page` as the first page: in place of the "checking" page if
+    /// the dialog is open already (see [`open_payment_dialog`]), else by
+    /// presenting the dialog on `window`.
+    pub(crate) fn show(&self, window: &KontofuxWindow, page: &adw::NavigationPage) {
+        if self.navigation.visible_page().is_some() {
+            self.navigation.replace(std::slice::from_ref(page));
+        } else {
+            self.navigation.add(page);
+            self.dialog.present(Some(window));
+        }
+    }
+}
+
+/// The page a payment dialog shows while the backend is asked what it
+/// offers (the bank helper starts for that once per run).
+fn checking_page(title: &str) -> adw::NavigationPage {
+    let status = adw::StatusPage::builder().title(gettext("Checking Online Banking…")).vexpand(true).build();
+    status.set_paintable(Some(&adw::SpinnerPaintable::new(Some(&status))));
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&status));
+    adw::NavigationPage::new(&toolbar, title)
+}
+
+/// Opens a payment dialog for `feature` (titled `title`, `width` ×
+/// `height`) if the backend offers it; otherwise explains why not (or that
+/// the helper failed) and returns `None`. The dialog's frame comes with the
+/// backend's capabilities; the caller adds its first page with
+/// [`PaymentDialog::show`].
+///
+/// The first time in a run the capabilities are asked from the bank
+/// helper: the dialog opens at once with a "checking" page meanwhile, so
+/// the click is answered. `None` too if the user closed it meanwhile.
+pub(crate) async fn open_payment_dialog(
     window: &KontofuxWindow,
     app: &KontofuxApplication,
     feature: PaymentFeature,
-) -> Option<Capabilities> {
-    let capabilities = match bank_service::capabilities(app).await {
-        Ok(capabilities) => capabilities,
-        Err(failure) => {
-            crate::bank_setup::show_failure(window, &gettext("Payments Not Available"), &failure);
-            return None;
+    title: &str,
+    (width, height): (i32, i32),
+) -> Option<(PaymentDialog, Capabilities)> {
+    let frame = PaymentDialog::new(title, width, height);
+    let known = bank_service::known_capabilities(app);
+    let presented = known.is_none();
+    let capabilities = match known {
+        Some(capabilities) => Ok(capabilities),
+        None => {
+            let closed = Rc::new(Cell::new(false));
+            let flag = Rc::clone(&closed);
+            let handler = frame.dialog.connect_closed(move |_| flag.set(true));
+            frame.navigation.add(&checking_page(title));
+            frame.dialog.present(Some(window));
+            let capabilities = bank_service::capabilities(app).await;
+            frame.dialog.disconnect(handler);
+            if closed.get() {
+                return None;
+            }
+            capabilities
         }
     };
-    if let Some(reason) = unavailable_reason(&capabilities, feature) {
-        alert(window, &gettext("Payments Not Available"), &reason);
-        return None;
+    let unavailable = match capabilities {
+        Ok(capabilities) => match unavailable_reason(&capabilities, feature) {
+            None => return Some((frame, capabilities)),
+            Some(reason) => Err(reason),
+        },
+        Err(failure) => Ok(failure),
+    };
+    // The explanation replaces the dialog.
+    if presented {
+        frame.dialog.close();
     }
-    Some(capabilities)
+    match unavailable {
+        Ok(failure) => crate::bank_setup::show_failure(window, &gettext("Payments Not Available"), &failure),
+        Err(reason) => alert(window, &gettext("Payments Not Available"), &reason),
+    }
+    None
 }
 
 /// The accounts payments can leave from: linked to a bank connection, in
@@ -149,25 +220,28 @@ pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>,
     if app.session().is_none() {
         return;
     }
+    // Told without asking the backend (no helper started for it).
+    let accounts = payment_accounts(&app);
+    if accounts.is_empty() {
+        let dialog = adw::AlertDialog::new(
+            Some(&gettext("No Account for Transfers")),
+            Some(&gettext(
+                "Transfers are sent from accounts linked to a bank connection. Add a bank connection and link your account first.",
+            )),
+        );
+        dialog.add_response("close", &gettext("_Close"));
+        dialog.set_close_response("close");
+        dialog.present(Some(window));
+        return;
+    }
     let window = window.clone();
     glib::spawn_future_local(async move {
-        let Some(capabilities) = payment_capabilities(&window, &app, PaymentFeature::Transfers).await else {
+        let title = gettext("New Transfer");
+        let opened = open_payment_dialog(&window, &app, PaymentFeature::Transfers, &title, (560, 720)).await;
+        let Some((frame, capabilities)) = opened else {
             return;
         };
-        let accounts = payment_accounts(&app);
-        if accounts.is_empty() {
-            let dialog = adw::AlertDialog::new(
-                Some(&gettext("No Account for Transfers")),
-                Some(&gettext(
-                    "Transfers are sent from accounts linked to a bank connection. Add a bank connection and link your account first.",
-                )),
-            );
-            dialog.add_response("close", &gettext("_Close"));
-            dialog.set_close_response("close");
-            dialog.present(Some(&window));
-            return;
-        }
-        TransferDialog::present(&window, &app, capabilities, accounts, account_id, recipient);
+        TransferDialog::present(&window, &app, frame, capabilities, accounts, account_id, recipient);
     });
 }
 
@@ -202,6 +276,7 @@ impl TransferDialog {
     fn present(
         window: &KontofuxWindow,
         app: &KontofuxApplication,
+        frame: PaymentDialog,
         capabilities: Capabilities,
         accounts: Vec<(u64, String, Option<String>)>,
         account_id: Option<u64>,
@@ -231,18 +306,11 @@ impl TransferDialog {
             }
         });
 
-        let navigation = adw::NavigationView::new();
-        let dialog = adw::Dialog::builder()
-            .title(gettext("New Transfer"))
-            .content_width(560)
-            .content_height(720)
-            .child(&navigation)
-            .build();
         let this = Rc::new(Self {
             app: app.downgrade(),
             window: window.downgrade(),
-            dialog,
-            navigation,
+            dialog: frame.dialog.clone(),
+            navigation: frame.navigation.clone(),
             capabilities,
             account,
             instant,
@@ -267,12 +335,11 @@ impl TransferDialog {
                 this.update_services();
             }
         });
-        this.navigation.add(&this.form_page());
         let keep = RefCell::new(Some(Rc::clone(&this)));
         this.dialog.connect_closed(move |_| {
             keep.take();
         });
-        this.dialog.present(Some(window));
+        frame.show(window, &this.form_page());
         if let Some(choice) = recipient.and_then(|source| this.offered_recipient(app, source)) {
             this.fields.choose(&choice);
         }
