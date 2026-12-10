@@ -988,8 +988,10 @@ kontofux-model (BackendId, ConnectionKind, BackendState, AccountServices, Tracke
   challenge kind with the flicker renderer (`flicker.rs`) and the TAN image
   view (`tan_image.rs`); the approval dialog; the payee check), the
   progress dialog with Cancel (`bank_progress.rs`, which words the
-  backend's typed reports), the bank's messages after an operation,
-  backend info in Preferences → Online Banking.
+  backend's typed reports), the bank's messages after an operation, and
+  the troubleshooting information in About → Troubleshooting (the banking
+  library's version from the cached `Capabilities` and the helper's last
+  sandbox report, `bank_service::debug_info`).
 
 ### Bank helper process
 
@@ -1225,7 +1227,7 @@ drives the library's step loop within the operation (a resumed challenge
 needs the PIN and the open dialog, so challenges never cross helper runs)
 and maps each challenge to one of Kontofux's prompts. A challenge kind the
 adapter doesn't know is cancelled. `Capabilities::tan_kinds` reports which
-kinds the backend presents (Preferences → Online Banking lists them).
+kinds the backend presents.
 
 - **PIN** (`credentials.rs`): asked once per operation, lazily before the
   first bank call, its prompt always naming the login. `PinChecked {

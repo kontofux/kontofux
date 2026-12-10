@@ -76,8 +76,9 @@ use kontofux_banking::log_forward::{parse_record, sanitize_line, Admission, Line
 use kontofux_banking::protocol::{ClientMessage, PromptId, ServiceMessage, PROTOCOL_VERSION};
 use kontofux_banking::sandbox::{Protection, SandboxReport};
 use kontofux_banking::{
-    Answer, BankDirectoryEntry, BankError, BankErrorKind, Capabilities, ClientInfo, ConnectionRef, Event, LoginReport,
-    OrderField, Prompt, Request, RequestProblem, Response, SetupRequest, SetupResponse, StateLogin, Statement,
+    Answer, BankDirectoryEntry, BankError, BankErrorKind, Capabilities, ClientInfo, ComponentVersion, ConnectionRef,
+    Event, LoginReport, OrderField, Prompt, Request, RequestProblem, Response, SetupRequest, SetupResponse, StateLogin,
+    Statement,
 };
 use kontofux_banking_app::finished::{self, FinishedRequest, StateStored};
 use kontofux_banking_app::login_states;
@@ -498,13 +499,12 @@ impl BankService {
         (!self.syncing.replace(true)).then_some(SyncGuard(self))
     }
 
-    /// The helper's sandbox for the troubleshooting information (English,
-    /// technical).
-    pub(crate) fn sandbox_summary(&self) -> String {
-        match self.sandbox.borrow().as_ref() {
-            Some(report) => format!("Bank helper sandbox: {report}"),
-            None => "Bank helper sandbox: not known yet (no bank operation in this session)".into(),
-        }
+    /// The troubleshooting information of the About dialog: the banking
+    /// library's version and the helper's sandbox, as far as known in this
+    /// run (English, technical).
+    pub(crate) fn debug_info(&self) -> String {
+        let capabilities = self.capabilities.borrow();
+        debug_info(self.sandbox.borrow().as_ref(), capabilities.as_ref().map(|c| c.components.as_slice()))
     }
 
     /// Takes note of a helper's sandbox report: whether the operation may
@@ -866,6 +866,26 @@ fn show_notice(app: &KontofuxApplication, notice: &adw::AlertDialog, series: Opt
         series.hold_while_open(notice);
     }
     notice.present(app.active_window().as_ref());
+}
+
+/// The troubleshooting information: `components` from the backend's
+/// capabilities and `sandbox` from the last helper, `None` while this run
+/// hasn't learnt them yet. English and technical, for bug reports.
+fn debug_info(sandbox: Option<&SandboxReport>, components: Option<&[ComponentVersion]>) -> String {
+    let library = match components {
+        Some([]) => "none reported".to_owned(),
+        Some(components) => components
+            .iter()
+            .map(|component| format!("{} {}", component.name, component.version))
+            .collect::<Vec<_>>()
+            .join(", "),
+        None => "not known yet (not asked in this session)".to_owned(),
+    };
+    let sandbox = match sandbox {
+        Some(report) => report.to_string(),
+        None => "not known yet (no bank operation in this session)".to_owned(),
+    };
+    format!("Banking library: {library}\nBank helper sandbox: {sandbox}")
 }
 
 /// What to do with a helper after its sandbox report.
@@ -1915,6 +1935,26 @@ mod tests {
         assert!(stops_at_deadline(false, false));
         assert!(!stops_at_deadline(false, true), "the user's cancellation counts");
         assert!(!stops_at_deadline(true, false));
+    }
+
+    #[test]
+    fn debug_info_names_the_library_version_once_known() {
+        let components = [ComponentVersion { name: "kontofux-fints".into(), version: "0.4.1".into() }];
+        let sandbox = SandboxReport::TurnedOff;
+
+        let known = debug_info(Some(&sandbox), Some(&components));
+        let unknown = debug_info(None, None);
+
+        assert_eq!(
+            known,
+            "Banking library: kontofux-fints 0.4.1\nBank helper sandbox: turned off (KONTOFUX_BANK_HELPER_SANDBOX=off)"
+        );
+        assert_eq!(
+            unknown,
+            "Banking library: not known yet (not asked in this session)\n\
+             Bank helper sandbox: not known yet (no bank operation in this session)"
+        );
+        assert!(debug_info(None, Some(&[])).starts_with("Banking library: none reported\n"));
     }
 
     #[test]

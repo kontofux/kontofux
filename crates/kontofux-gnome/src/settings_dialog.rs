@@ -18,27 +18,20 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// The Preferences window: an `AdwPreferencesDialog` with the pages General,
-// Localization and Online Banking (it adapts to narrow windows itself).
+// The Preferences window: an `AdwPreferencesDialog` with the pages General
+// and Localization (it adapts to narrow windows itself).
 // General holds when the database locks by itself and the colour-blind
 // palette (applied at once, see `style::set_palette`). Unlike the account
 // dialog, there's no explicit "Save" step — every change takes effect right
 // away and is saved in the background (`KontofuxApplication::update_settings`).
-//
-// The Online Banking page shows what the banking backend is and can do,
-// asked from the bank helper the first time the page is shown.
-
-use std::cell::{Cell, RefCell};
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_banking::{Capabilities, SupportedTanKinds};
 use kontofux_core::{AutoLock, ColorPalette, Currency, DecimalSeparator, Language, Money, NumberFormat, Settings};
 
 use crate::application::KontofuxApplication;
-use crate::bank_service::{self, BankFailure};
 use crate::i18n::AVAILABLE_LANGUAGES;
 use crate::plain_text;
 
@@ -122,13 +115,6 @@ mod imp {
         pub language_row: TemplateChild<adw::ComboRow>,
         #[template_child]
         pub number_format_row: TemplateChild<adw::ComboRow>,
-        #[template_child]
-        pub banking_group: TemplateChild<adw::PreferencesGroup>,
-
-        /// The rows currently in `banking_group`.
-        pub(crate) banking_rows: RefCell<Vec<adw::PreferencesRow>>,
-        /// Whether the banking backend was asked already.
-        pub(crate) banking_requested: Cell<bool>,
 
         /// The application whose settings every change updates. A weak
         /// ref, matching the rest of the codebase's pattern for
@@ -194,13 +180,6 @@ impl KontofuxSettingsDialog {
         imp.auto_lock_row.set_selected(index_of_auto_lock(settings.auto_lock));
         imp.color_palette_row.set_active(settings.color_palette == ColorPalette::RedGreenSafe);
 
-        // The backend is asked once its page is shown.
-        self.connect_visible_page_name_notify(|dialog| {
-            if dialog.visible_page_name().as_deref() == Some("banking") {
-                dialog.load_banking_backend();
-            }
-        });
-
         // Every control saves immediately on change; there's no separate
         // "Save" step for preferences.
         let dialog = self.downgrade();
@@ -239,51 +218,6 @@ impl KontofuxSettingsDialog {
         self.add_toast(toast);
     }
 
-    /// Asks the bank helper what the banking backend is, once, and shows it.
-    fn load_banking_backend(&self) {
-        let imp = self.imp();
-        if imp.banking_requested.replace(true) {
-            return;
-        }
-        let Some(app) = imp.app.upgrade() else {
-            return;
-        };
-        let spinner = adw::Spinner::new();
-        self.set_banking_rows(vec![row(&gettext("Checking the banking backend…"), None, Some(spinner.upcast_ref()))]);
-
-        let dialog = self.downgrade();
-        glib::spawn_future_local(async move {
-            let result = bank_service::capabilities(&app).await;
-            if let Some(dialog) = dialog.upgrade() {
-                dialog.show_banking_backend(result);
-            }
-        });
-    }
-
-    fn show_banking_backend(&self, result: Result<Capabilities, BankFailure>) {
-        let rows = match result {
-            Ok(capabilities) => capability_rows(&capabilities),
-            Err(failure) => {
-                // Asking again later might work (e.g. after another
-                // operation finished).
-                self.imp().banking_requested.set(false);
-                vec![row(&gettext("Online banking is not available"), Some(&failure.user_message()), None)]
-            }
-        };
-        self.set_banking_rows(rows);
-    }
-
-    fn set_banking_rows(&self, rows: Vec<adw::PreferencesRow>) {
-        let imp = self.imp();
-        for old in imp.banking_rows.borrow_mut().drain(..) {
-            imp.banking_group.remove(&old);
-        }
-        for row in &rows {
-            imp.banking_group.add(row);
-        }
-        imp.banking_rows.replace(rows);
-    }
-
     /// Hands the form's current values to the application, which applies
     /// and saves them.
     fn save_current_settings(&self) {
@@ -306,77 +240,9 @@ impl KontofuxSettingsDialog {
     }
 }
 
-/// A read-only row. Titles and subtitles may come from the bank helper, so
-/// they are never parsed as markup.
-fn row(title: &str, subtitle: Option<&str>, suffix: Option<&gtk::Widget>) -> adw::PreferencesRow {
-    let row = plain_text::action_row(title, "");
-    if let Some(subtitle) = subtitle {
-        row.set_subtitle(subtitle);
-        row.set_subtitle_selectable(true);
-    }
-    if let Some(suffix) = suffix {
-        row.add_suffix(suffix);
-    }
-    row.upcast()
-}
-
-fn capability_rows(capabilities: &Capabilities) -> Vec<adw::PreferencesRow> {
-    let mut rows = vec![row(&gettext("Backend"), Some(&capabilities.backend_name), None)];
-    for component in &capabilities.components {
-        rows.push(row(&component.name, Some(&component.version), None));
-    }
-    let payee_verification = if capabilities.verification_of_payee {
-        gettext("Supported")
-    } else {
-        gettext("Not supported by this version, so transfers are not available")
-    };
-    rows.push(row(&gettext("Verification of Payee"), Some(&payee_verification), None));
-    let payments = payment_kind_names(&capabilities.operations);
-    let payments = if payments.is_empty() { gettext("Fetching only") } else { payments.join(", ") };
-    rows.push(row(&gettext("Payments"), Some(&payments), None));
-    let tan_kinds = tan_kind_names(&capabilities.tan_kinds);
-    let tan_kinds = if tan_kinds.is_empty() { gettext("None") } else { tan_kinds.join(", ") };
-    rows.push(row(&gettext("TAN Procedures"), Some(&tan_kinds), None));
-    rows
-}
-
-/// The kinds of payments the backend can send, by name.
-fn payment_kind_names(operations: &kontofux_banking::SupportedOperations) -> Vec<String> {
-    [
-        (operations.transfers, gettext("SEPA transfers")),
-        (operations.instant_transfers, gettext("instant transfers")),
-        (operations.dated_transfers, gettext("scheduled transfers")),
-        (operations.standing_order_changes, gettext("standing orders")),
-    ]
-    .into_iter()
-    .filter_map(|(supported, name)| supported.then_some(name))
-    .collect()
-}
-
-/// The kinds of TAN procedures the backend can present, by name.
-fn tan_kind_names(kinds: &SupportedTanKinds) -> Vec<String> {
-    [
-        (kinds.text, gettext("TAN by text message or app")),
-        (kinds.chiptan_manual, gettext("chipTAN manual")),
-        (kinds.chiptan_flicker, gettext("chipTAN flicker code")),
-        (kinds.image, gettext("photoTAN and QR codes")),
-        (kinds.decoupled, gettext("Approval in the banking app")),
-    ]
-    .into_iter()
-    .filter_map(|(supported, name)| supported.then_some(name))
-    .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_supported_tan_procedures_are_listed() {
-        let kinds = SupportedTanKinds { text: true, decoupled: true, ..SupportedTanKinds::default() };
-        assert_eq!(tan_kind_names(&kinds), ["TAN by text message or app", "Approval in the banking app"]);
-        assert!(tan_kind_names(&SupportedTanKinds::default()).is_empty());
-    }
 
     #[test]
     fn language_index_round_trips_for_every_variant() {

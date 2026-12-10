@@ -45,6 +45,10 @@ A release's section is also its release notes on GitHub.
   changes them, or strengthens the password's key derivation: the copy
   would keep the old secrets. Kontofux 0.0.2 and older can't open a
   database once a newer version has saved it.
+- Preferences no longer has an "Online Banking" page. The banking
+  library's version is now part of the troubleshooting information (About
+  Kontofux → Troubleshooting), and the About dialog's legal section names
+  the banking library and the source of the bank directory.
 
 ## [0.0.2] - 2026-12-10
 

@@ -709,9 +709,23 @@ impl KontofuxApplication {
             .license_type(gtk::License::Gpl30)
             .website("https://github.com/kontofux/kontofux")
             .issue_url("https://github.com/kontofux/kontofux/issues")
-            .debug_info(self.bank_service().sandbox_summary())
+            .debug_info(self.bank_service().debug_info())
             .debug_info_filename("kontofux-debug-info.txt")
             .build();
+        // The banking library is under the app's licence; the bank
+        // directory's data is not (it stays with its source).
+        about.add_legal_section(
+            "kontofux-fints",
+            Some("© 2025-2026 The Kontofux contributors"),
+            gtk::License::Gpl30,
+            None,
+        );
+        about.add_legal_section(
+            &gettext("Bank Directory"),
+            Some("© Die Deutsche Kreditwirtschaft"),
+            gtk::License::Custom,
+            Some(&gettext("Bank names and FinTS addresses are derived from the FinTS institute list of Die Deutsche Kreditwirtschaft. This data is not covered by Kontofux’s licence.")),
+        );
 
         about.present(self.active_window().as_ref());
     }
