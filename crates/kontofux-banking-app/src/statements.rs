@@ -40,8 +40,24 @@ use kontofux_banking::types::{
 pub enum StatementScope {
     /// Every linked account.
     All,
+    /// The linked accounts of one group.
+    Group(u64),
     /// One linked account.
     Account(u64),
+}
+
+impl StatementScope {
+    fn covers(self, database: &Database, account_id: u64) -> bool {
+        match self {
+            StatementScope::All => true,
+            StatementScope::Group(id) => database
+                .account_groups
+                .iter()
+                .find(|group| group.id == id)
+                .is_some_and(|group| group.accounts.iter().any(|account| account.id == account_id)),
+            StatementScope::Account(id) => account_id == id,
+        }
+    }
 }
 
 /// One account to fetch statements for.
@@ -82,10 +98,7 @@ pub fn plan(database: &Database, scope: StatementScope, operations: SupportedOpe
             let accounts: Vec<PlannedStatements> = database
                 .account_links_of(connection.id)
                 .filter(|link| database.account(link.account_id).is_some())
-                .filter(|link| match scope {
-                    StatementScope::All => true,
-                    StatementScope::Account(id) => link.account_id == id,
-                })
+                .filter(|link| scope.covers(database, link.account_id))
                 .map(|link| PlannedStatements { account_id: link.account_id, account: account_ref(connection, link) })
                 .collect();
             (!accounts.is_empty()).then(|| StatementPlan {
@@ -314,6 +327,20 @@ mod tests {
 
         assert_eq!(plan(&db, StatementScope::Account(savings), statements_on())[0].accounts.len(), 1);
         assert!(plan(&db, StatementScope::Account(999), statements_on()).is_empty());
+        let group = db.account_groups[0].id;
+        assert_eq!(plan(&db, StatementScope::Group(group), statements_on())[0].accounts.len(), 2);
+        assert!(plan(&db, StatementScope::Group(group + 1), statements_on()).is_empty());
+    }
+
+    #[test]
+    fn a_group_scope_covers_only_the_accounts_of_that_group() {
+        let (mut db, giro, _) = setup();
+        let cash = db.add_account("Wallet", "Cash".into(), AccountType::Cash, Money::zero(Currency::EUR));
+        let (bank, wallet) = (db.account_groups[0].id, db.account_groups[1].id);
+        assert!(StatementScope::Group(bank).covers(&db, giro));
+        assert!(!StatementScope::Group(bank).covers(&db, cash));
+        assert!(StatementScope::Group(wallet).covers(&db, cash));
+        assert!(!StatementScope::Group(wallet + 1).covers(&db, cash));
         assert!(plan(&db, StatementScope::All, SupportedOperations::default()).is_empty());
     }
 

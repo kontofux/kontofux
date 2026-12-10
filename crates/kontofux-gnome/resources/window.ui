@@ -704,7 +704,7 @@
                               <object class="AdwStatusPage">
                                 <property name="icon-name">accessories-calculator-symbolic</property>
                                 <property name="title" translatable="yes">No Accounts Yet</property>
-                                <property name="description" translatable="yes">Connect your bank to fetch your accounts and transactions, add an account to keep by hand, or import bank statement files.</property>
+                                <property name="description" translatable="yes">Connect your bank to fetch your accounts and transactions, add an account to keep by hand, or import transactions from a file.</property>
                                 <property name="child">
                                   <object class="GtkBox">
                                     <property name="orientation">vertical</property>
@@ -733,7 +733,7 @@
                                     </child>
                                     <child>
                                       <object class="GtkButton">
-                                        <property name="label" translatable="yes">_Import Bank Statements…</property>
+                                        <property name="label" translatable="yes">_Import Transactions from File…</property>
                                         <property name="use-underline">True</property>
                                         <property name="action-name">win.import-statements</property>
                                         <style>
@@ -765,12 +765,16 @@
   <menu id="primary_menu">
     <section>
       <item>
-        <attribute name="label" translatable="yes">_Import Bank Statements…</attribute>
-        <attribute name="action">win.import-statements</attribute>
+        <attribute name="label" translatable="yes">_Statements</attribute>
+        <attribute name="action">win.statements</attribute>
       </item>
       <item>
         <attribute name="label" translatable="yes">_Fetch Electronic Statements</attribute>
         <attribute name="action">win.fetch-statements</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Import Transactions from File…</attribute>
+        <attribute name="action">win.import-statements</attribute>
       </item>
     </section>
     <section>

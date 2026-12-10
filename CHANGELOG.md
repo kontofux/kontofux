@@ -33,6 +33,12 @@ A release's section is also its release notes on GitHub.
   contact is named too. After a transfer your bank accepted, "Save to
   Address Book…" adds its payee; a transaction's menu offers "Add Payee to
   Address Book…". The demo database (`--dev`) has a few made-up contacts.
+- Main menu → "Statements" lists the stored electronic statements of what
+  is selected in the sidebar: one account, a group or all accounts, one
+  list per account; "Fetch New" there fetches for all of them. The
+  sidebar's badge of new statements is a button that opens the account's
+  statements, and the message after "Fetch Electronic Statements" has a
+  "Show" button when new ones arrived.
 
 ### Changed
 
@@ -58,6 +64,9 @@ A release's section is also its release notes on GitHub.
   buttons of groups and accounts line up in one column. A change of
   balances, synchronization times or new statements updates the rows in
   place, so keyboard focus stays where it was.
+- "Import Bank Statements…" is now called "Import Transactions from File…"
+  (still Ctrl+I): it reads CAMT and MT940 files into transactions, while
+  "Statements" now always means the documents your bank sends.
 - Preferences no longer has an "Online Banking" page. The banking
   library's version is now part of the troubleshooting information (About
   Kontofux → Troubleshooting), and the About dialog's legal section names

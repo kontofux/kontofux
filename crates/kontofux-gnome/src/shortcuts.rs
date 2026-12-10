@@ -47,7 +47,7 @@ fn shortcut_list() -> Vec<(String, Trigger)> {
         (pgettext("shortcut window", "Show Shortcuts"), Trigger::Action("app.shortcuts")),
         (pgettext("shortcut window", "Preferences"), Trigger::Action("app.preferences")),
         (pgettext("shortcut window", "Synchronize All Accounts"), Trigger::Action("win.synchronize")),
-        (pgettext("shortcut window", "Import Bank Statements"), Trigger::Action("win.import-statements")),
+        (pgettext("shortcut window", "Import Transactions from File"), Trigger::Action("win.import-statements")),
         (pgettext("shortcut window", "New Transfer"), Trigger::Action("win.new-transfer")),
         (pgettext("shortcut window", "Find Transactions"), Trigger::Action("win.find")),
         (pgettext("shortcut window", "Select Transaction"), Trigger::Keys("<Control>space")),

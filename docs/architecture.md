@@ -1715,12 +1715,18 @@ as delivered that the app hasn't stored:
   statement's year and number but other content is stored too, under a
   file name of its own (`statement-2026-004-2.pdf`). `Statement {
   media_type, data, year?, number?, period? }`.
-- UI (`statements_view.rs`): "Statements" dialog per account (context menu
-  of linked accounts and of accounts with stored statements; new ones
-  badged, also on the account row), open/save as (see §5 "Attachment
-  blobs"); "Fetch New" there and "Fetch Electronic Statements" in the main
-  menu. Documents left at the bank are reported ("waiting in your online
-  banking").
+- UI (`statements_view.rs`): "Statements" dialog for the sidebar's
+  scope (main menu "Statements"; an account's context menu, for linked
+  accounts and accounts with stored statements; the account row's badge of
+  new statements, a button): one account, a group's or all accounts, one
+  list per account with statements (`Scope`, GTK-free and tested); new ones
+  badged, open/save as (see §5 "Attachment blobs"). "Fetch New" there
+  fetches the scope (`StatementScope::{All, Group, Account}`), "Fetch
+  Electronic Statements" in the main menu all accounts, its toast offering
+  "Show" when new ones arrived. Documents left at the bank are reported
+  ("waiting in your online banking"). "Import Transactions from File…"
+  (camt/MT94x into transactions) is a different thing; its menu entry and
+  dialog title don't speak of statements.
 
 ### Payments
 

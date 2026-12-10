@@ -79,7 +79,8 @@ pub(crate) struct AccountsCallbacks {
     /// Fires with the account id when the user picks "Synchronize" on a
     /// bank-linked account row.
     pub(crate) on_sync_requested: Box<dyn Fn(u64)>,
-    /// Fires with the account id when the user picks "Statements".
+    /// Fires with the account id when the user picks "Statements" or
+    /// clicks the badge of its new statements.
     pub(crate) on_statements_requested: Box<dyn Fn(u64)>,
     /// Fires with the account id when the user picks "New Transfer" on a
     /// bank-linked account row.
@@ -360,9 +361,9 @@ fn build_group_row(group_id: u64, group_name: &str, on_edit_group_requested: &Ed
 struct AccountRowWidgets {
     account_id: u64,
     row: adw::ActionRow,
-    /// Tells that the account has statements the user hasn't opened yet;
-    /// hidden while it has none.
-    badge: gtk::Image,
+    /// Tells that the account has statements the user hasn't opened yet,
+    /// and opens them; hidden while it has none.
+    badge: gtk::Button,
 }
 
 impl AccountRowWidgets {
@@ -393,11 +394,16 @@ impl AccountRowWidgets {
 /// gives it its figures.
 fn build_account_row(menu: AccountMenu, callbacks: &AccountRowCallbacks) -> AccountRowWidgets {
     let row = plain_text::action_row(&menu.account_name, "");
-    let badge = gtk::Image::from_icon_name("x-office-document-symbolic");
-    badge.add_css_class("accent");
-    badge.set_visible(false);
-    row.add_suffix(&badge);
     let account_id = menu.account_id;
+    let badge = gtk::Button::builder()
+        .icon_name("x-office-document-symbolic")
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .css_classes(["flat", "accent"])
+        .build();
+    let on_statements_requested = Rc::clone(&callbacks.on_statements_requested);
+    badge.connect_clicked(move |_| on_statements_requested(account_id));
+    row.add_suffix(&badge);
     attach_account_context_menu(&row, menu, callbacks);
     AccountRowWidgets { account_id, row, badge }
 }

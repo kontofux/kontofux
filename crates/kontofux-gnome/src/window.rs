@@ -66,6 +66,7 @@ const SESSION_ACTIONS: &[&str] = &[
     "bank-connections",
     "add-bank-connection",
     "synchronize",
+    "statements",
     "fetch-statements",
     "new-transfer",
     "payment-orders",
@@ -420,13 +421,16 @@ impl KontofuxWindow {
         let synchronize_action = gio::ActionEntry::builder("synchronize")
             .activate(move |win: &Self, _, _| win.synchronize(SyncScope::All))
             .build();
+        let statements_action = gio::ActionEntry::builder("statements")
+            .activate(move |win: &Self, _, _| crate::statements_view::present(win, win.imp().selected_filter.get()))
+            .build();
         let fetch_statements_action = gio::ActionEntry::builder("fetch-statements")
             .activate(move |win: &Self, _, _| {
                 let window = win.clone();
                 glib::spawn_future_local(async move {
                     let scope = kontofux_banking_app::statements::StatementScope::All;
-                    if let Some(message) = crate::statements_view::fetch_new_statements(&window, scope).await {
-                        window.show_toast(&message);
+                    if let Some(fetched) = crate::statements_view::fetch_new_statements(&window, scope).await {
+                        window.show_fetched_statements(&fetched);
                     }
                 });
             })
@@ -485,6 +489,7 @@ impl KontofuxWindow {
             bank_connections_action,
             add_bank_connection_action,
             synchronize_action,
+            statements_action,
             fetch_statements_action,
             new_transfer_action,
             new_transfer_from_action,
@@ -783,7 +788,9 @@ impl KontofuxWindow {
             on_edit_requested: on(self, |win, id| win.open_edit_account_dialog(id)),
             on_edit_group_requested: Box::new(move |id, name| on_edit_group((id, name))),
             on_sync_requested: on(self, |win, id| win.synchronize(SyncScope::Account(id))),
-            on_statements_requested: on(self, crate::statements_view::present),
+            on_statements_requested: on(self, |win, id| {
+                crate::statements_view::present(win, accounts::AccountFilter::Account(id));
+            }),
             on_transfer_requested: on(self, |win, id| crate::payment_dialog::present_transfer(win, Some(id), None)),
             transfer_targets: self.transfer_targets(),
             on_standing_orders_requested: on(self, crate::standing_orders_view::present),
@@ -1299,6 +1306,23 @@ impl KontofuxWindow {
         if let Some(Err(error)) = result {
             self.show_toast(&money_error_message(error));
         }
+    }
+
+    /// Tells what fetching statements of all accounts brought, with a
+    /// button to show them if there are new ones.
+    fn show_fetched_statements(&self, fetched: &crate::statements_view::Fetched) {
+        if fetched.stored == 0 {
+            self.show_toast(&fetched.message);
+            return;
+        }
+        let toast = plain_text::toast_builder().title(fetched.message.as_str()).button_label(gettext("_Show")).build();
+        let weak = self.downgrade();
+        toast.connect_button_clicked(move |_| {
+            if let Some(win) = weak.upgrade() {
+                crate::statements_view::present(&win, accounts::AccountFilter::All);
+            }
+        });
+        self.add_toast(toast);
     }
 
     pub(crate) fn show_toast(&self, message: &str) {

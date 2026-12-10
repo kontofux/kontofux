@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// "Import Bank Statements": one dialog for camt and MT940/MT942 files.
+// "Import Transactions from File": one dialog for camt and MT940/MT942 files.
 //
 // 1. Choose a file. It is read on a worker thread (at most
 //    `MAX_IMPORT_FILE_LEN`).
@@ -422,16 +422,16 @@ impl Import {
         content.append(&error);
         let status = adw::StatusPage::builder()
             .icon_name("document-open-symbolic")
-            .title(gettext("Import Bank Statements"))
+            .title(gettext("Import Transactions from File"))
             .child(&content)
             .build();
         status.set_plain_description(&gettext(
-            "Choose a statement file from your bank: CAMT (XML), MT940 or MT942. Entries already in Kontofux are skipped.",
+            "Choose a file from your bank: CAMT (XML), MT940 or MT942. Entries already in Kontofux are skipped.",
         ));
         let navigation = adw::NavigationView::new();
         navigation.add(&page(&gettext("Import"), &status, None));
         let dialog = adw::Dialog::builder()
-            .title(gettext("Import Bank Statements"))
+            .title(gettext("Import Transactions from File"))
             .content_width(560)
             .content_height(600)
             .child(&navigation)

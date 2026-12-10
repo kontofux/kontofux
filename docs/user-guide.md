@@ -492,19 +492,25 @@ chipTAN USB (a TAN generator connected by cable) is not supported.
 
 ## Electronic statements
 
-**Fetch Electronic Statements** in the main menu, or an account's context
-menu → **Statements** → **Fetch New**, downloads the PDF statements your bank
+**Fetch Electronic Statements** in the main menu, or **Fetch New** in the
+statements of an account or group, downloads the PDF statements your bank
 offers. They are stored encrypted next to the database, and only once they
 are stored are they acknowledged to a bank that requires that; a statement
-Kontofux can't keep stays waiting in your online banking. New ones are
-marked until you open them.
+Kontofux can't keep stays waiting in your online banking. When new ones
+arrived, **Show** on the message lists them.
+
+Main menu → **Statements** lists the stored statements of what is selected
+in the sidebar: one account, a group, or all accounts (one list per
+account). An account's context menu → **Statements** lists that account's.
+New statements are marked until you open them; an account that has some
+shows a document button in the sidebar, which opens its statements.
 **Open** shows a statement in your PDF viewer (from a temporary decrypted
 copy that is removed two minutes later, or when Kontofux quits); **Save
 As…** stores a decrypted copy where you choose.
 
-## Importing statement files
+## Importing transactions from files
 
-Main menu → **Import Bank Statements…** reads CAMT (XML: camt.052 account
+Main menu → **Import Transactions from File…** (Ctrl+I) reads CAMT (XML: camt.052 account
 reports, camt.053 statements and camt.054 notifications, such as the
 itemisation of a direct debit collection), MT940 and MT942 files. Kontofux
 recognises the format (asking only when it can't) and the account (asking when that
