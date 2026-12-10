@@ -13,16 +13,17 @@
 // checked again by `kontofux_core::PaymentOrder::validate_draft`, through
 // `validate_input`, which both forms use; the rows only help while typing.
 //
-// The recipient can be chosen from the user's accounts instead of typed
-// (`recipient_picker`), and an IBAN typed that belongs to one of them is
-// named below the Recipient heading. The IBAN of the account the money
-// leaves from (the form's sender) is refused.
+// The recipient can be chosen from the user's accounts and the address book
+// instead of typed (`recipient_picker`), and an IBAN typed that belongs to
+// one of them is named below the Recipient heading. The IBAN of the account
+// the money leaves from (the form's sender) is refused.
 //
 // The rows never change what the user entered behind their back: a BIC the
-// app filled in from the bank directory, and a name it filled in for a
-// recognised IBAN, are removed again when the IBAN changes (what the user
-// typed stays), and changing a standing order keeps the bank's execution day
-// and interval even where the form's own choices don't include them.
+// app filled in from the bank directory (`iban_rows`), and a name it filled
+// in for a recognised IBAN, are removed again when the IBAN changes (what
+// the user typed stays), and changing a standing order keeps the bank's
+// execution day and interval even where the form's own choices don't
+// include them.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -41,6 +42,7 @@ use kontofux_core::{
 use crate::amount_entry::{amount_error_message, connect_amount_formatting, parse_amount_text};
 use crate::application::KontofuxApplication;
 use crate::dates;
+use crate::iban_rows::{is_auto_filled, on_focus_leave, IbanRows};
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::recipient_picker::{self, FillFocus, RecipientPicker};
 use crate::widgets::{is_marked_invalid, mark_invalid};
@@ -226,13 +228,6 @@ fn entry_row(title: &str, text: &str) -> adw::EntryRow {
     row
 }
 
-/// Calls `on_leave` whenever the keyboard focus leaves `row`.
-fn on_focus_leave(row: &impl IsA<gtk::Widget>, on_leave: impl Fn() + 'static) {
-    let focus = gtk::EventControllerFocus::new();
-    focus.connect_leave(move |_| on_leave());
-    row.add_controller(focus);
-}
-
 /// The account a payment form sends from, as far as the payee rows care.
 #[derive(Default)]
 struct Sender {
@@ -250,35 +245,16 @@ pub(crate) struct PayeeFields {
     picker: RecipientPicker,
     sender: RefCell<Sender>,
     pub(crate) name: adw::EntryRow,
-    pub(crate) iban: adw::EntryRow,
-    /// The recipient's bank from the bank directory; shown once known.
-    pub(crate) bank: adw::ActionRow,
-    pub(crate) bic: adw::EntryRow,
+    /// IBAN, the recipient's bank and BIC.
+    account: Rc<IbanRows>,
     pub(crate) amount: adw::EntryRow,
     pub(crate) purpose: adw::EntryRow,
     pub(crate) reference: adw::EntryRow,
     /// How the amount is shown and read.
     format: NumberFormat,
-    /// The bank code last looked up, so each is looked up once.
-    looked_up: RefCell<Option<String>>,
-    /// The BIC the app filled in (from the bank directory or a recipient),
-    /// while the BIC row still holds it.
-    auto_bic: RefCell<Option<String>>,
     /// The name the app filled in for a recognised IBAN, while the name row
     /// still holds it.
     auto_name: RefCell<Option<String>>,
-}
-
-/// Whether a row's `text` is the one the app filled in (`auto`), so that
-/// it goes when the IBAN changes; what the user typed stays.
-fn is_auto_filled(text: &str, auto: Option<&str>) -> bool {
-    auto.is_some_and(|auto| auto == text.trim())
-}
-
-/// The BIC to fill in after a lookup found `found` for the IBAN's bank:
-/// only into an empty row.
-fn bic_to_fill(text: &str, found: Option<&str>) -> Option<String> {
-    found.filter(|_| text.trim().is_empty()).map(str::to_owned)
 }
 
 /// What a payment form's input is wrong in: the texts to show (one per
@@ -400,9 +376,7 @@ impl PayeeFields {
             picker: recipient_picker_of(weak),
             sender: RefCell::new(Sender::default()),
             name: entry_row(&gettext("Recipient"), &values.name),
-            iban: entry_row(&gettext("IBAN"), &sepa::format_iban(&values.iban)),
-            bank: plain_text::action_row(&gettext("Bank"), ""),
-            bic: entry_row(&gettext("BIC (Optional)"), values.bic.as_deref().unwrap_or_default()),
+            account: IbanRows::new(app, &values.iban, values.bic.as_deref().unwrap_or_default()),
             amount: entry_row(&gettext("Amount in Euro"), &amount_text),
             purpose: entry_row(&gettext("Purpose"), &values.purpose),
             reference: entry_row(
@@ -410,39 +384,33 @@ impl PayeeFields {
                 values.reference.as_deref().unwrap_or_default(),
             ),
             format,
-            looked_up: RefCell::new(None),
-            auto_bic: RefCell::new(None),
             auto_name: RefCell::new(None),
         });
         fields.payee.set_plain_title(&gettext("Recipient"));
         fields.payee.set_header_suffix(Some(&fields.picker.button));
-        fields.bank.set_subtitle_selectable(true);
-        fields.bank.set_visible(false);
-        fields.bank.add_css_class("property");
         fields.amount.set_input_purpose(gtk::InputPurpose::Number);
         connect_amount_formatting(&fields.amount, format, || Some(Currency::EUR));
-        fields.iban.set_input_hints(gtk::InputHints::UPPERCASE_CHARS | gtk::InputHints::NO_SPELLCHECK);
-        fields.bic.set_input_hints(gtk::InputHints::UPPERCASE_CHARS | gtk::InputHints::NO_SPELLCHECK);
         fields.reference.set_input_hints(gtk::InputHints::NO_SPELLCHECK);
         fields.purpose.set_max_length(sepa::MAX_PURPOSE_LEN as i32);
         fields.name.set_max_length(sepa::MAX_NAME_LEN as i32);
         fields.reference.set_max_length(sepa::MAX_END_TO_END_LEN as i32);
 
         // Clear an error mark as soon as the user edits the row.
-        for row in [&fields.name, &fields.iban, &fields.bic, &fields.amount, &fields.purpose, &fields.reference] {
+        let (iban, bic) = (&fields.account.iban, &fields.account.bic);
+        for row in [&fields.name, iban, bic, &fields.amount, &fields.purpose, &fields.reference] {
             row.connect_changed(|row| mark_invalid(row, false));
         }
+        // After the IBAN rows' own handlers.
         let weak = Rc::downgrade(&fields);
-        fields.iban.connect_changed(move |_| {
+        iban.connect_changed(move |_| {
             if let Some(fields) = weak.upgrade() {
                 fields.iban_changed();
             }
         });
         let weak = Rc::downgrade(&fields);
-        let app = app.downgrade();
-        on_focus_leave(&fields.iban, move || {
-            if let (Some(fields), Some(app)) = (weak.upgrade(), app.upgrade()) {
-                fields.iban_left(&app);
+        on_focus_leave(iban, move || {
+            if let Some(fields) = weak.upgrade() {
+                fields.recognize_iban();
             }
         });
         fields.set_sender(sender);
@@ -478,15 +446,29 @@ impl PayeeFields {
         let app = self.app.upgrade()?;
         let session = app.session();
         let sender = self.sender.borrow().id;
-        recipients::known_recipient(&session.as_ref()?.database, sender, &self.iban.text())
+        recipients::known_recipient(&session.as_ref()?.database, sender, &self.account.iban.text())
     }
 
     /// Names the account behind the IBAN entered, if it is one of the
     /// user's, below the Recipient heading.
     fn update_known_recipient(&self) {
-        let is_sender = recipient_picker::is_sender_iban(&self.sender.borrow().ibans, &self.iban.text());
+        let is_sender = recipient_picker::is_sender_iban(&self.sender.borrow().ibans, &self.account.iban.text());
         let known = if is_sender { None } else { self.known_recipient() };
         self.payee.set_plain_description(&recipient_picker::recipient_description(known.as_ref(), is_sender));
+    }
+
+    /// Opens the address book over the form; the picker lists what it
+    /// holds the next time it opens.
+    fn edit_address_book(&self) {
+        let Some(app) = self.app.upgrade() else { return };
+        let button = &self.picker.button;
+        let window = button
+            .ancestor(crate::KontofuxWindow::static_type())
+            .and_downcast::<crate::KontofuxWindow>()
+            .or_else(|| app.active_window().and_downcast());
+        if let Some(window) = window {
+            crate::address_book::present(&window, button);
+        }
     }
 
     /// Fills the recipient rows with `choice` (see
@@ -497,16 +479,13 @@ impl PayeeFields {
         self.auto_name.replace(None);
         // First: changing the IBAN removes what was filled in for the old
         // one.
-        self.iban.set_text(&plan.iban);
+        self.account.iban.set_text(&plan.iban);
         self.name.set_text(&plan.name);
-        self.bic.set_text(&plan.bic);
-        self.auto_bic.replace(Some(plan.bic).filter(|bic| !bic.is_empty()));
+        self.account.fill_bic(&plan.bic);
         if let Some(purpose) = plan.purpose {
             self.purpose.set_text(&purpose);
         }
-        if let Some(app) = self.app.upgrade() {
-            self.iban_left(&app);
-        }
+        self.account.iban_left();
         let row = match plan.focus {
             FillFocus::Name => self.name.downgrade(),
             FillFocus::Amount => self.amount.downgrade(),
@@ -519,103 +498,37 @@ impl PayeeFields {
         });
     }
 
-    /// The IBAN changed: what was looked up or filled in for the old one no
-    /// longer applies. A BIC or name the app filled in goes (what the user
-    /// typed stays); leaving the row looks the bank up again.
+    /// The IBAN changed: a name the app filled in for the old one goes
+    /// (what the user typed stays; the IBAN rows do the same with the
+    /// BIC).
     fn iban_changed(&self) {
-        let auto = self.auto_bic.take();
-        if is_auto_filled(&self.bic.text(), auto.as_deref()) {
-            self.bic.set_text("");
-        }
         let auto = self.auto_name.take();
         if is_auto_filled(&self.name.text(), auto.as_deref()) {
             self.name.set_text("");
         }
-        self.bank.set_visible(false);
-        self.looked_up.replace(None);
         self.update_known_recipient();
     }
 
-    /// Fills the name (and an empty BIC) in for a typed IBAN of one of the
-    /// user's accounts, if the name row is empty.
+    /// Fills the name (and an empty BIC) in for a typed IBAN of a recipient
+    /// the picker offers, if the name row is empty.
     fn recognize_iban(&self) {
         let known = self.known_recipient();
-        let Some(fill) = recipient_picker::recognized_fill(&self.name.text(), &self.bic.text(), known.as_ref()) else {
+        let bic = &self.account.bic;
+        let Some(fill) = recipient_picker::recognized_fill(&self.name.text(), &bic.text(), known.as_ref()) else {
             return;
         };
         self.name.set_text(&fill.name);
         self.auto_name.replace(Some(fill.name));
         if let Some(bic) = fill.bic {
-            self.bic.set_text(&bic);
-            self.auto_bic.replace(Some(bic));
+            self.account.fill_bic(&bic);
         }
-    }
-
-    /// Formats a valid IBAN and looks up its bank (German IBANs only).
-    fn iban_left(self: &Rc<Self>, app: &KontofuxApplication) {
-        let text = self.iban.text();
-        if text.trim().is_empty() {
-            return;
-        }
-        let Ok(iban) = sepa::validate_iban(&text) else {
-            mark_invalid(&self.iban, true);
-            return;
-        };
-        let formatted = sepa::format_iban(&iban);
-        if text != formatted {
-            self.iban.set_text(&formatted);
-        }
-        self.recognize_iban();
-        let Some(bank_code) = sepa::german_bank_code(&iban) else {
-            self.bank.set_visible(false);
-            return;
-        };
-        if self.looked_up.borrow().as_deref() == Some(bank_code.as_str()) || app.bank_service().is_busy() {
-            return;
-        }
-        self.looked_up.replace(Some(bank_code.clone()));
-        let weak = Rc::downgrade(self);
-        let app = app.clone();
-        glib::spawn_future_local(async move {
-            // A quick local query: a payment check started meanwhile waits
-            // for it instead of failing as busy.
-            let entry = crate::bank_service::lookup_bank(&app, "de", &bank_code).await.unwrap_or_else(|failure| {
-                log::info!("Bank lookup failed: {failure}");
-                None
-            });
-            let Some(fields) = weak.upgrade() else {
-                return;
-            };
-            // The IBAN may have changed meanwhile.
-            let current = sepa::german_bank_code(&fields.iban.text());
-            match entry.filter(|_| current.as_deref() == Some(bank_code.as_str())) {
-                Some(entry) => {
-                    let bic = entry.bic.as_deref().and_then(|bic| sepa::validate_bic(bic).ok());
-                    let name = entry.name.unwrap_or_default();
-                    let subtitle = match &bic {
-                        Some(bic) if !name.is_empty() => format!("{name} · {bic}"),
-                        Some(bic) => bic.clone(),
-                        None => name,
-                    };
-                    fields.bank.set_subtitle(&subtitle);
-                    fields.bank.set_visible(!subtitle.is_empty());
-                    if let Some(bic) = bic_to_fill(&fields.bic.text(), bic.as_deref()) {
-                        fields.bic.set_text(&bic);
-                        fields.auto_bic.replace(Some(bic));
-                    }
-                }
-                None => fields.bank.set_visible(false),
-            }
-        });
     }
 
     /// The rows in a preferences group each: payee, amount and purpose.
     pub(crate) fn groups(&self) -> Vec<adw::PreferencesGroup> {
         let payee = self.payee.clone();
         payee.add(&self.name);
-        payee.add(&self.iban);
-        payee.add(&self.bank);
-        payee.add(&self.bic);
+        self.account.add_to(&payee);
         let payment = adw::PreferencesGroup::new();
         payment.set_plain_title(&gettext("Payment"));
         payment.add(&self.amount);
@@ -628,8 +541,8 @@ impl PayeeFields {
         let optional = |text: glib::GString| Some(text.trim().to_owned()).filter(|t| !t.is_empty());
         PayeeInput {
             name: self.name.text().to_string(),
-            iban: self.iban.text().to_string(),
-            bic: optional(self.bic.text()),
+            iban: self.account.iban.text().to_string(),
+            bic: optional(self.account.bic.text()),
             amount: parse_amount_text(self.format, &self.amount.text(), Currency::EUR),
             purpose: self.purpose.text().to_string(),
             reference: optional(self.reference.text()),
@@ -647,8 +560,8 @@ impl PayeeFields {
     /// it.
     pub(crate) fn restrict(&self, rules: &StandingOrderChangeRules) {
         self.name.set_sensitive(rules.payee_name);
-        self.iban.set_sensitive(rules.payee_account);
-        self.bic.set_sensitive(rules.payee_account);
+        self.account.iban.set_sensitive(rules.payee_account);
+        self.account.bic.set_sensitive(rules.payee_account);
         // Choosing a recipient replaces name and account.
         self.picker.button.set_sensitive(rules.payee_name && rules.payee_account);
         self.amount.set_sensitive(rules.amount);
@@ -658,7 +571,7 @@ impl PayeeFields {
 
     /// The input rows in the order the form shows them.
     fn rows(&self) -> Vec<gtk::Widget> {
-        [&self.name, &self.iban, &self.bic, &self.amount, &self.purpose, &self.reference]
+        [&self.name, &self.account.iban, &self.account.bic, &self.amount, &self.purpose, &self.reference]
             .into_iter()
             .map(|row| row.clone().upcast())
             .collect()
@@ -668,13 +581,13 @@ impl PayeeFields {
     fn mark(&self, found: &FormProblems) {
         mark_invalid(&self.amount, found.amount_unparsable);
         if found.payee_is_sender {
-            mark_invalid(&self.iban, true);
+            mark_invalid(&self.account.iban, true);
         }
         for problem in &found.problems {
             let row = match problem {
                 PaymentProblem::PayeeName(_) => &self.name,
-                PaymentProblem::PayeeIban(_) => &self.iban,
-                PaymentProblem::PayeeBic(_) => &self.bic,
+                PaymentProblem::PayeeIban(_) => &self.account.iban,
+                PaymentProblem::PayeeBic(_) => &self.account.bic,
                 PaymentProblem::Amount(_) => &self.amount,
                 PaymentProblem::Purpose(_) => &self.purpose,
                 PaymentProblem::EndToEndReference(_) => &self.reference,
@@ -690,11 +603,17 @@ impl PayeeFields {
 fn recipient_picker_of(fields: &Weak<PayeeFields>) -> RecipientPicker {
     let choices = fields.clone();
     let chosen = fields.clone();
+    let editing = fields.clone();
     RecipientPicker::new(
         move || choices.upgrade().map(|fields| fields.recipient_choices()).unwrap_or_default(),
         move |choice| {
             if let Some(fields) = chosen.upgrade() {
                 fields.choose(&choice);
+            }
+        },
+        move || {
+            if let Some(fields) = editing.upgrade() {
+                fields.edit_address_book();
             }
         },
     )
@@ -1180,24 +1099,6 @@ mod tests {
         assert_eq!(monthly.last().map(|d| d.0), Some(sepa::LAST_DAY_OF_MONTH));
         let weekly: Vec<u8> = execution_days(StandingOrderPeriod::Weekly).iter().map(|d| d.0).collect();
         assert_eq!(weekly, [1, 2, 3, 4, 5, 6, 7]);
-    }
-
-    #[test]
-    fn an_auto_filled_bic_goes_with_the_iban_but_a_typed_one_stays() {
-        // Filled in for bank A, then the IBAN changed to bank B.
-        assert!(is_auto_filled("BYLADEM1001", Some("BYLADEM1001")));
-        assert!(is_auto_filled(" BYLADEM1001 ", Some("BYLADEM1001")));
-        // The user typed their own, or edited the one filled in.
-        assert!(!is_auto_filled("COBADEFFXXX", None));
-        assert!(!is_auto_filled("COBADEFFXXX", Some("BYLADEM1001")));
-        // The same for a name filled in for a recognised IBAN.
-        assert!(is_auto_filled("Erika Mustermann", Some("Erika Mustermann")));
-        assert!(!is_auto_filled("Erika Musterfrau", Some("Erika Mustermann")));
-        // A lookup fills only an empty row.
-        assert_eq!(bic_to_fill("", Some("BYLADEM1001")).as_deref(), Some("BYLADEM1001"));
-        assert_eq!(bic_to_fill("  ", Some("BYLADEM1001")).as_deref(), Some("BYLADEM1001"));
-        assert_eq!(bic_to_fill("COBADEFFXXX", Some("BYLADEM1001")), None);
-        assert_eq!(bic_to_fill("", None), None);
     }
 
     #[test]

@@ -209,6 +209,11 @@ pub(crate) struct TransactionsCallbacks {
     pub(crate) on_transfer_changed: Box<dyn Fn(u64, bool)>,
     /// "Record as Securities Purchase/Sale…" in a row's menu.
     pub(crate) on_depot_record_requested: Box<dyn Fn(u64)>,
+    /// Whether a row's menu offers "Add Payee to Address Book…" for the
+    /// transaction, asked each time the menu opens.
+    pub(crate) offers_payee: Box<dyn Fn(u64) -> bool>,
+    /// "Add Payee to Address Book…" in a row's menu.
+    pub(crate) on_save_payee_requested: Box<dyn Fn(u64)>,
     /// The user stopped showing only a figure's transactions.
     pub(crate) on_selection_cleared: Box<dyn Fn()>,
     /// The (label, value) details of a transaction that was expanded.
@@ -1064,6 +1069,9 @@ struct ItemWidgets {
     /// and what it offers now.
     record_section: gio::Menu,
     record_kind: Cell<Option<RecordKind>>,
+    /// The row menu's section with "Add Payee to Address Book…", filled
+    /// each time the menu opens.
+    payee_section: gio::Menu,
     details: RefCell<Vec<adw::ActionRow>>,
     /// The row currently shown.
     bound: RefCell<Option<Row>>,
@@ -1147,6 +1155,8 @@ impl ItemWidgets {
         menu.append_section(None, &actions);
         let record_section = gio::Menu::new();
         menu.append_section(None, &record_section);
+        let payee_section = gio::Menu::new();
+        menu.append_section(None, &payee_section);
         let menu_button = crate::context_menu::attach(&transaction, menu.upcast_ref(), &gettext("Transaction Actions"));
         transaction.add_suffix(&menu_button);
 
@@ -1175,6 +1185,7 @@ impl ItemWidgets {
             transfer_action: gio::SimpleAction::new_stateful("transfer", None, &false.to_variant()),
             record_section,
             record_kind: Cell::new(None),
+            payee_section,
             details: RefCell::default(),
             bound: RefCell::default(),
         });
@@ -1256,21 +1267,24 @@ impl ItemWidgets {
             });
             match selected {
                 Some(n) => button.set_menu_model(Some(&selection_menu(n))),
-                None if button.menu_model().as_ref() != Some(this.menu.upcast_ref()) => {
-                    button.set_menu_model(Some(&this.menu));
+                None => {
+                    this.offer_payee(&state);
+                    if button.menu_model().as_ref() != Some(this.menu.upcast_ref()) {
+                        button.set_menu_model(Some(&this.menu));
+                    }
                 }
-                None => {}
             }
         });
 
         let actions = gio::SimpleActionGroup::new();
         type Request = fn(&TransactionsCallbacks, u64);
-        let requests: [(&str, Request); 5] = [
+        let requests: [(&str, Request); 6] = [
             ("edit", |callbacks, id| (callbacks.on_edit_requested)(id)),
             ("category", |callbacks, id| (callbacks.on_category_requested)(id)),
             ("recurring", |callbacks, id| (callbacks.on_recurring_requested)(id)),
             ("delete", |callbacks, id| (callbacks.on_delete_requested)(id)),
             ("record-depot", |callbacks, id| (callbacks.on_depot_record_requested)(id)),
+            ("save-payee", |callbacks, id| (callbacks.on_save_payee_requested)(id)),
         ];
         for (name, request) in requests {
             let action = gio::SimpleAction::new(name, None);
@@ -1312,6 +1326,18 @@ impl ItemWidgets {
         });
         actions.add_action(&self.transfer_action);
         self.transaction.insert_action_group("row", Some(&actions));
+    }
+
+    /// Offers "Add Payee to Address Book…" in the row's menu if the
+    /// transaction's payee could be added now.
+    fn offer_payee(&self, state: &State) {
+        let offered = self.bound_transaction().is_some_and(|id| (state.callbacks.offers_payee)(id));
+        if offered != (self.payee_section.n_items() > 0) {
+            self.payee_section.remove_all();
+            if offered {
+                self.payee_section.append(Some(&gettext("Add Payee to _Address Book…")), Some("row.save-payee"));
+            }
+        }
     }
 
     /// Ctrl+click (or Alt+click) toggles the row's selection, Shift+click

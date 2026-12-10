@@ -514,16 +514,20 @@ chosen date; standing orders can be created, changed (also from a later
 execution on), suspended for a number of executions or until a date, and
 deleted; transfers scheduled for a later date can be changed or deleted.
 
-To send money to one of your own accounts, press **Choose…** next to
-**Recipient** and pick it: the list holds your accounts in Kontofux (in
-euro, with an IBAN; not securities accounts) and your accounts outside
-Kontofux (**Your Other Accounts** under **Transfers Between Your
-Accounts…**), and you can search it by name or IBAN. Choosing one fills in
-the account holder's name, the IBAN and the BIC; you can still change
-everything before the review. If you type the IBAN of one of your accounts,
-Kontofux names the account below **Recipient** and fills in the holder's
-name if that row is empty. The account the money leaves from is never
-offered, and a transfer to it is refused.
+To send money to one of your own accounts or to a contact of your address
+book, press **Choose…** next to **Recipient** and pick it: the list holds
+your accounts in Kontofux (in euro, with an IBAN; not securities accounts)
+and your accounts outside Kontofux (**Your Other Accounts** under
+**Transfers Between Your Accounts…**) under **Your Accounts**, then your
+contacts under **Address Book** (see "Address book"), and you can search it
+by name, note or IBAN. Choosing one fills in the account holder's name, the
+IBAN and the BIC, and a contact's default purpose if the purpose is still
+empty; you can still change everything before the review. **Edit Address
+Book…** at the bottom of the list opens the address book. If you type the
+IBAN of one of your accounts or contacts, Kontofux names it below
+**Recipient** and fills in the holder's name if that row is empty. The
+account the money leaves from is never offered, and a transfer to it is
+refused.
 
 Quicker: **Transfer To** in a linked account's context menu lists your
 accounts and opens a new transfer from that account to the one you pick,
@@ -534,9 +538,9 @@ itself still adds a transaction. Savings accounts can usually send money
 only to their reference account: a savings account that has one (**Edit
 Account** → **Reference Account**) offers only that account here (nothing
 if it has no IBAN); without one, and for every other account, all your
-accounts are offered. Securities accounts have no **Transfer To**. Only
-this shortcut is restricted: **New Transfer…** and **Choose…** always
-offer all your accounts, since banks differ.
+accounts are offered. Securities accounts have no **Transfer To**, and it
+never lists contacts. Only this shortcut is restricted: **New Transfer…**
+and **Choose…** always offer all your accounts, since banks differ.
 
 Kontofux checks the details (IBAN, characters SEPA allows, your bank's
 limits and lead times) and has the order written exactly as your bank will
@@ -565,6 +569,28 @@ Always check payee and amount on your TAN device or in your banking app
 before confirming: that confirmation is what the bank executes. Kontofux
 shows the payment you are authorising in its TAN and approval dialogs for
 comparison.
+
+## Address book
+
+Main menu → **Address Book** lists the people and companies you pay, or
+are paid by, regularly, sorted by name; type to search by name, note or
+IBAN. **+** (or **Add Contact**) adds one, choosing a contact edits it, and
+**Remove Contact** in the editor removes it. Every change can be undone
+from the message that confirms it.
+
+A contact is one account: the account holder's name exactly as the bank
+knows it (your bank's Verification of Payee compares it), the IBAN, and
+optionally the BIC (filled in from the bank directory for German IBANs), a
+default purpose that a new transfer to the contact starts with, and a note
+that is only for you (e.g. "Landlord"; it is never sent). Someone with two
+accounts gets two contacts. Kontofux refuses an IBAN that another contact
+has already, and one of your own accounts (those are offered as yours).
+
+After a transfer your bank accepted, **Save to Address Book…** on the
+result page adds its payee, filled in for you to check; a transaction's
+menu offers **Add Payee to Address Book…** when it names the other side's
+IBAN. Neither appears for an IBAN that is yours or already in the address
+book. Contacts are kept only in your encrypted database.
 
 ## Where your data is
 

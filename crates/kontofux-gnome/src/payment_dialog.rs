@@ -45,6 +45,7 @@ use kontofux_core::{
     Availability, PayeeVerification, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, Timestamp,
 };
 
+use crate::address_book::{self, ContactDraft};
 use crate::application::KontofuxApplication;
 use crate::bank_service::{self, BankFailure};
 use crate::bank_setup::{action_button, page};
@@ -138,8 +139,8 @@ pub(crate) fn payment_accounts(app: &KontofuxApplication) -> Vec<(u64, String, O
 // ---------------------------------------------------------------------------
 
 /// Opens "New Transfer", from `account_id` if given, to `recipient` (one
-/// of the user's accounts, filled in as if chosen with "Choose…") if given
-/// and still offered.
+/// the form offers, filled in as if chosen with "Choose…") if given and
+/// still offered.
 pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>, recipient: Option<RecipientSource>) {
     let Some(app) = window.application().and_downcast::<KontofuxApplication>() else {
         return;
@@ -395,13 +396,18 @@ impl TransferDialog {
     async fn send(self: Rc<Self>, order: PaymentOrder, prepared: PreparedOrder) {
         let Some(app) = self.app.upgrade() else { return };
         let summary = OrderSummary::of(&app, &order);
+        let payee = ContactDraft::payee(order.payee_name(), order.payee_iban(), order.payee_bic());
         // No way back to the form while (and after) the order is sent.
         if let Some(review) = self.navigation.visible_page() {
             review.set_can_pop(false);
         }
         let outcome = send_order(&app, &self.dialog, order, prepared).await;
-        let window = self.window.clone();
-        let result = result_page(&summary, &outcome, &self.dialog, window);
+        let is_new_payee = {
+            let session = app.session();
+            session.as_ref().is_some_and(|session| recipients::is_new_payee(&session.database, &payee.iban))
+        };
+        let save = offers_save(&outcome, is_new_payee).then_some(payee);
+        let result = result_page(&summary, &outcome, &self.dialog, self.window.clone(), save);
         self.navigation.push(&result);
     }
 }
@@ -833,12 +839,22 @@ pub(crate) fn payee_result_text(verification: Option<&PayeeVerification>, warnin
     Some([Some(text), sent_anyway].into_iter().flatten().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" "))
 }
 
-/// The page shown after sending.
+/// Whether the result page offers to save the payee to the address book:
+/// after the bank accepted the transfer, for a payee that is neither one
+/// of the user's accounts nor in the address book already
+/// (`is_new_payee`).
+pub(crate) fn offers_save(result: &SendResult, is_new_payee: bool) -> bool {
+    is_new_payee && matches!(result, SendResult::Recorded { state: PaymentOrderState::Accepted, .. })
+}
+
+/// The page shown after sending. With `save`, it offers to save the payee
+/// to the address book (see [`offers_save`]).
 pub(crate) fn result_page(
     summary: &OrderSummary,
     result: &SendResult,
     dialog: &adw::Dialog,
     window: glib::WeakRef<KontofuxWindow>,
+    save: Option<ContactDraft>,
 ) -> adw::NavigationPage {
     let (icon, title, text) = result_texts(summary, result);
     let status = adw::StatusPage::builder().icon_name(icon).title(&title).build();
@@ -876,6 +892,10 @@ pub(crate) fn result_page(
             body.append(&orders);
         }
     }
+    let toasts = adw::ToastOverlay::new();
+    if let Some(draft) = save {
+        body.append(&save_payee_button(draft, window, &toasts));
+    }
     let done = gtk::Button::with_mnemonic(&gettext("_Done"));
     done.add_css_class("pill");
     done.add_css_class("suggested-action");
@@ -888,13 +908,41 @@ pub(crate) fn result_page(
     });
     body.append(&done);
     status.set_child(Some(&body));
+    toasts.set_child(Some(&status));
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
-    toolbar.set_content(Some(&status));
+    toolbar.set_content(Some(&toasts));
     let page = adw::NavigationPage::new(&toolbar, &title);
     // Going back would offer sending again.
     page.set_can_pop(false);
     page
+}
+
+/// "Save to Address Book…": opens the contact editor filled in with the
+/// payee; once saved, the button goes and `toasts` offers to undo it.
+fn save_payee_button(
+    draft: ContactDraft,
+    window: glib::WeakRef<KontofuxWindow>,
+    toasts: &adw::ToastOverlay,
+) -> gtk::Button {
+    let button = gtk::Button::with_mnemonic(&gettext("Save to _Address Book…"));
+    button.add_css_class("pill");
+    button.set_halign(gtk::Align::Center);
+    let toasts = toasts.downgrade();
+    button.connect_clicked(move |button| {
+        let Some(window) = window.upgrade() else { return };
+        let (shown, toasts, toast_window) = (button.downgrade(), toasts.clone(), window.downgrade());
+        let editing = address_book::Editing::New(draft.clone());
+        address_book::present_editor(&window, button, editing, move |message, token| {
+            if let Some(button) = shown.upgrade() {
+                button.set_visible(false);
+            }
+            if let (Some(toasts), Some(window)) = (toasts.upgrade(), toast_window.upgrade()) {
+                toasts.add_toast(window.undo_toast(&message, token));
+            }
+        });
+    });
+    button
 }
 
 #[cfg(test)]
@@ -976,6 +1024,25 @@ mod tests {
             payee_verification: None,
             payee_warning_accepted: false,
             instant_status: Some(status),
+        }
+    }
+
+    #[test]
+    fn only_an_accepted_transfer_to_a_new_payee_offers_saving_it() {
+        let accepted = recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Accepted));
+        let unknown = recorded(PaymentOrderState::Unknown, Some(PaymentOutcome::Unknown));
+        let rejected = recorded(PaymentOrderState::Rejected { reason: None }, None);
+        let not_sent = recorded(not_sent(NotSentReason::Network, None), None);
+        for (result, is_new_payee, expected) in [
+            (&accepted, true, true),
+            (&instant(InstantStatus::Executed), true, true),
+            (&accepted, false, false),
+            (&unknown, true, false),
+            (&rejected, true, false),
+            (&not_sent, true, false),
+            (&SendResult::NotStored("disk full".into()), true, false),
+        ] {
+            assert_eq!(offers_save(result, is_new_payee), expected, "{result:?} {is_new_payee}");
         }
     }
 

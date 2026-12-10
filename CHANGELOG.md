@@ -99,6 +99,16 @@ A release's section is also its release notes on GitHub.
 - A savings account gets its login's only checking account as reference
   account, like a securities account: when its bank connection is set up,
   or at its next synchronization (never over one chosen or set to none).
+- An address book (main menu → "Address Book"): people and companies you
+  pay regularly, each with the account holder's name, IBAN, optional BIC,
+  an optional default purpose for new transfers and a private note,
+  searchable and sorted by name; adding, changing and removing a contact
+  can be undone. **Choose…** in a transfer, standing order or scheduled
+  transfer lists the contacts after your own accounts (and fills in an
+  empty purpose with a contact's default purpose), and a typed IBAN of a
+  contact is named too. After a transfer your bank accepted, "Save to
+  Address Book…" adds its payee; a transaction's menu offers "Add Payee to
+  Address Book…". The demo database (`--dev`) has a few made-up contacts.
 
 ### Changed
 
@@ -111,12 +121,11 @@ A release's section is also its release notes on GitHub.
   opening a database whose settings are weaker than today's: the copy
   would keep the old secrets. Kontofux 0.0.1 can't open a database once a
   newer version has saved it.
-- The database format is now version 3, which adds an address book (not
-  yet shown). A database of Kontofux 0.0.1 or 0.0.2 is converted when it is
-  opened, without losing anything; the original file is kept as for the
-  conversion to version 2, as `database.kfxdb.v2.bak` for a database of
-  0.0.2. Kontofux 0.0.2 can't open a database once a newer version has
-  saved it.
+- The database format is now version 3, which adds the address book. A
+  database of Kontofux 0.0.1 or 0.0.2 is converted when it is opened,
+  without losing anything; the original file is kept as for the conversion
+  to version 2, as `database.kfxdb.v2.bak` for a database of 0.0.2.
+  Kontofux 0.0.2 can't open a database once a newer version has saved it.
 
 ### Fixed
 

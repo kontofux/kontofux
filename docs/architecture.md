@@ -1741,28 +1741,48 @@ execution date and instant transfers where offered; "Standing Orders"
 date, delete from a date) and "Scheduled Transfers" (change, delete) per
 account (`held_orders.rs`, `standing_orders_view.rs`,
 `scheduled_transfers_view.rs`); parts the bank won't change are greyed out.
-The three forms share their payee rows (`payment_form.rs::PayeeFields`). Its
-"Choose…" picker (`recipient_picker.rs`, a sectioned, filtered `GtkListView`
-built when it opens and dropped when it closes) offers the user's own
-accounts (`kontofux-core/src/recipients.rs`: accounts in Kontofux in euro
-with a SEPA IBAN, not depots, then the accounts outside Kontofux; never the
-sending account, by id or IBAN; each IBAN once). A choice only fills the
-rows (`fill_plan`: name, IBAN and BIC replaced, focus on the amount); a
-typed IBAN of one of them is named below the heading and fills an empty
-name (removed again if the IBAN changes, like a BIC filled in from the bank
-directory). A payee IBAN of the sending account is refused
-(`validate_input`). Names and IBANs are never logged; `RecipientChoice`'s
-`Debug` leaves them out. "Transfer To" (`transfer_shortcut.rs`: a submenu of
+The three forms share their payee rows (`payment_form.rs::PayeeFields`; the
+IBAN, Bank and BIC rows with the bank directory lookup are `iban_rows.rs`,
+which the address book's editor uses too). Its "Choose…" picker
+(`recipient_picker.rs`, a sectioned, filtered `GtkListView` built when it
+opens and dropped when it closes) offers the user's own accounts and the
+address book (`kontofux-core/src/recipients.rs`: accounts in Kontofux in
+euro with a SEPA IBAN, not depots, then the accounts outside Kontofux
+("Your Accounts"), then the contacts by name ("Address Book"); never the
+sending account, by id or IBAN; each IBAN once, so a contact whose IBAN
+became an own account's shows as own). A choice only fills the rows
+(`fill_plan`: name, IBAN and BIC replaced, a contact's default purpose only
+into an empty purpose row, focus on the amount); a typed IBAN of one of
+them is named below the heading and fills an empty name (removed again if
+the IBAN changes, like a BIC filled in from the bank directory). A payee
+IBAN of the sending account is refused (`validate_input`). Names, IBANs and
+notes are never logged; `RecipientChoice`'s `Debug` leaves them out.
+
+The address book (`address_book.rs`, main menu and "Edit Address Book…" in
+the picker) lists the contacts sorted by name in a filtered `GtkListView`
+(search by name, note or IBAN), listed anew after every database change
+while open (`KontofuxWindow::database_changed`, which an undo also
+triggers). Its editor adds, changes and removes contacts through
+`Database::{add,update,remove}_contact` with `mutate_with_undo`
+(`Change::Hidden`: nothing in the main window shows contacts) and an undo
+toast; a refusal marks the row of `ContactError::field()`. The same editor,
+filled in, is "Save to Address Book…" on a transfer's result page
+(`payment_dialog::offers_save`: accepted, and `recipients::is_new_payee`)
+and "Add Payee to Address Book…" in a transaction's menu (filled from the
+counterparty, offered when the menu opens); bank-supplied names are checked
+like typed ones when saved. "Transfer To" (`transfer_shortcut.rs`: a submenu of
 a linked account's context menu and of the transactions' "+" button, which
 is an `AdwSplitButton` while one such account is shown) opens New Transfer
 with sender and recipient filled in (`present_transfer(window, from,
 Some(recipient))` → `PayeeFields::choose`). Its items come from
 `recipients::transfer_targets` (`sends_transfers`: linked, euro, not a
-depot; a savings account with a valid reference account offers only that
-one, any other account everything the picker lists) and are rebuilt each
+depot; only own accounts, never contacts; a savings account with a valid
+reference account offers only that one, any other account every own
+account the picker lists) and are rebuilt each
 time the menu opens, so they follow accounts, links, references and other
 accounts without a refresh; they activate `win.transfer-to` with target
-`(tst)` (sender, recipient kind, id). Only the shortcut is restricted.
+`(tst)` (sender, recipient kind `account`, `other` or `contact`, id). Only
+the shortcut is restricted.
 
 **Lifecycle (`kontofux-core/src/payments.rs`).**
 `Draft ⇄ Validated → Sending → Accepted | Rejected | NotSent | Unknown | Cancelled`,

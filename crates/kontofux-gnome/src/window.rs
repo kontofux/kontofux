@@ -69,6 +69,7 @@ const SESSION_ACTIONS: &[&str] = &[
     "fetch-statements",
     "new-transfer",
     "payment-orders",
+    "address-book",
     "change-password",
     "lock",
     "find",
@@ -216,6 +217,9 @@ mod imp {
         /// The open "Transfers Between Your Accounts" dialog, refreshed
         /// with each new analysis.
         pub(crate) transfers: RefCell<std::rc::Weak<crate::transfers_dialog::Transfers>>,
+        /// The open "Address Book" dialog, listed anew after every change
+        /// to the database.
+        pub(crate) address_book: RefCell<std::rc::Weak<crate::address_book::AddressBook>>,
 
         /// What a close request waits for (see `crate::lifecycle`).
         pub(crate) pending_close: Cell<PendingClose>,
@@ -451,6 +455,9 @@ impl KontofuxWindow {
         let payment_orders_action = gio::ActionEntry::builder("payment-orders")
             .activate(move |win: &Self, _, _| crate::payment_orders_view::present(win))
             .build();
+        let address_book_action = gio::ActionEntry::builder("address-book")
+            .activate(move |win: &Self, _, _| crate::address_book::present(win, win))
+            .build();
         let change_password_action = gio::ActionEntry::builder("change-password")
             .activate(move |win: &Self, _, _| crate::password_dialog::present(win))
             .build();
@@ -483,6 +490,7 @@ impl KontofuxWindow {
             new_transfer_from_action,
             transfer_to_action,
             payment_orders_action,
+            address_book_action,
             change_password_action,
             lock_action,
             find_action,
@@ -585,6 +593,14 @@ impl KontofuxWindow {
             }
         });
         let weak = self.downgrade();
+        let offers_payee = Box::new(move |id| weak.upgrade().is_some_and(|win| win.payee_of(id).is_some()));
+        let weak = self.downgrade();
+        let on_save_payee_requested = Box::new(move |id| {
+            if let Some(win) = weak.upgrade() {
+                win.save_payee(id);
+            }
+        });
+        let weak = self.downgrade();
         let on_selection_cleared = Box::new(move || {
             if let Some(win) = weak.upgrade() {
                 win.imp().drill_down.take();
@@ -613,15 +629,48 @@ impl KontofuxWindow {
             on_recurring_requested,
             on_transfer_changed,
             on_depot_record_requested,
+            offers_payee,
+            on_save_payee_requested,
             on_selection_cleared,
             details,
         })
+    }
+
+    /// The payee of the transaction `id` as a new contact, if it could be
+    /// added to the address book (see `recipients::is_new_payee`).
+    fn payee_of(&self, id: u64) -> Option<crate::address_book::ContactDraft> {
+        let app = self.app();
+        let session = app.session();
+        let database = &session.as_ref()?.database;
+        let transaction = database.transaction(id)?;
+        let iban = transaction.counterparty_iban.as_deref()?;
+        kontofux_core::recipients::is_new_payee(database, iban).then(|| {
+            crate::address_book::ContactDraft::payee(
+                &transaction.counterparty,
+                iban,
+                transaction.counterparty_bic.as_deref(),
+            )
+        })
+    }
+
+    /// "Add Payee to Address Book…": the contact editor, filled in with the
+    /// payee of the transaction `id`.
+    fn save_payee(&self, id: u64) {
+        let Some(draft) = self.payee_of(id) else { return };
+        let weak = self.downgrade();
+        let editing = crate::address_book::Editing::New(draft);
+        crate::address_book::present_editor(self, self, editing, move |message, token| {
+            if let Some(win) = weak.upgrade() {
+                win.show_undo_toast(&message, token);
+            }
+        });
     }
 
     /// Shows what `change` touched (called by the application after every
     /// change to the database).
     pub(crate) fn database_changed(&self, change: Change) {
         self.refresh(change.views());
+        crate::address_book::database_changed(self);
     }
 
     /// Re-renders everything so it picks up a just-changed setting (e.g.

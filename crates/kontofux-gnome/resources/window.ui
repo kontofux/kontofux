@@ -775,6 +775,10 @@
         <attribute name="label" translatable="yes">_Payment Orders</attribute>
         <attribute name="action">win.payment-orders</attribute>
       </item>
+      <item>
+        <attribute name="label" translatable="yes">A_ddress Book</attribute>
+        <attribute name="action">win.address-book</attribute>
+      </item>
     </section>
     <section>
       <item>

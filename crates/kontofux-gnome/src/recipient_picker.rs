@@ -8,8 +8,9 @@
 // Choosing a payment's recipient instead of typing it: the "Choose…"
 // button of a payment form's Recipient group opens a searchable list of
 // the recipients `kontofux_core::recipients` offers, in sections ("Your
-// Accounts"). Choosing one fills the form's rows (`fill_plan`); after that
-// they are ordinary text, sent and reviewed as shown.
+// Accounts", "Address Book"). Choosing one fills the form's rows
+// (`fill_plan`); after that they are ordinary text, sent and reviewed as
+// shown. "Edit Address Book…" at the bottom opens the address book.
 //
 // The list is built from the database each time the popover opens and
 // dropped when it closes: at most about 1,100 rows, so no cache to keep
@@ -45,17 +46,19 @@ pub(crate) fn row_texts(choice: &RecipientChoice) -> RowTexts {
     let subtitle = match choice.source {
         // Translators: the subtitle of one of the user's accounts in the
         // recipient picker; {iban} is its IBAN.
-        RecipientSource::Account(_) => gettext("Your account · {iban}"),
+        RecipientSource::Account(_) => gettext("Your account · {iban}").replace("{iban}", &iban),
         // Translators: the subtitle of one of the user's accounts that
         // isn't in Kontofux (e.g. at another bank); {iban} is its IBAN.
-        RecipientSource::OtherAccount(_) => gettext("Your account outside Kontofux · {iban}"),
+        RecipientSource::OtherAccount(_) => gettext("Your account outside Kontofux · {iban}").replace("{iban}", &iban),
+        RecipientSource::Contact(_) => crate::address_book::contact_subtitle(&choice.iban, choice.note.as_deref()),
     };
-    RowTexts { title: choice.label.clone(), subtitle: subtitle.replace("{iban}", &iban) }
+    RowTexts { title: choice.label.clone(), subtitle }
 }
 
 fn row_icon(source: RecipientSource) -> &'static str {
     match source {
         RecipientSource::Account(_) | RecipientSource::OtherAccount(_) => "user-home-symbolic",
+        RecipientSource::Contact(_) => "avatar-default-symbolic",
     }
 }
 
@@ -63,6 +66,7 @@ fn row_icon(source: RecipientSource) -> &'static str {
 pub(crate) fn section_title(section: RecipientSection) -> String {
     match section {
         RecipientSection::YourAccounts => gettext("Your Accounts"),
+        RecipientSection::AddressBook => gettext("Address Book"),
     }
 }
 
@@ -71,7 +75,7 @@ pub(crate) fn empty_text(searching: bool) -> String {
     if searching {
         gettext("No matches")
     } else {
-        gettext("None of your other accounts has an IBAN for transfers.")
+        gettext("No other account with an IBAN for transfers, and no contacts in your address book.")
     }
 }
 
@@ -178,6 +182,9 @@ pub(crate) fn recipient_description(known: Option<&RecipientChoice>, is_sender: 
         // Translators: below a transfer's recipient; {name} is the name the
         // user gave one of their accounts that isn't in Kontofux.
         RecipientSource::OtherAccount(_) => gettext("Your account “{name}” outside Kontofux"),
+        // Translators: below a transfer's recipient; {name} is the name of
+        // a contact in the user's address book.
+        RecipientSource::Contact(_) => gettext("In your address book: {name}"),
     };
     text.replace("{name}", &known.label)
 }
@@ -201,15 +208,24 @@ pub(crate) struct RecipientPicker {
 
 impl RecipientPicker {
     /// Each time the popover opens it lists `choices()`; `on_pick` gets the
-    /// one chosen after the popover closed.
+    /// one chosen after the popover closed. "Edit Address Book…" closes
+    /// the popover and calls `on_edit_address_book`.
     pub(crate) fn new(
         choices: impl Fn() -> Vec<RecipientChoice> + 'static,
         on_pick: impl Fn(RecipientChoice) + 'static,
+        on_edit_address_book: impl Fn() + 'static,
     ) -> Self {
         let button = picker_button();
         let picker = Picker::new();
         button.set_popover(Some(&picker.popover));
         picker.connect_choosing(choices, on_pick);
+        let popover = picker.popover.downgrade();
+        picker.edit.connect_clicked(move |_| {
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+            on_edit_address_book();
+        });
         RecipientPicker { button, _picker: picker }
     }
 }
@@ -239,6 +255,8 @@ struct Picker {
     query: Rc<RefCell<RecipientSearch>>,
     stack: gtk::Stack,
     empty: gtk::Label,
+    /// "Edit Address Book…".
+    edit: gtk::Button,
 }
 
 impl Picker {
@@ -283,11 +301,15 @@ impl Picker {
         let search = gtk::SearchEntry::builder().placeholder_text(gettext("Search name or IBAN")).build();
         search.update_property(&[gtk::accessible::Property::Label(&gettext("Search name or IBAN"))]);
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).width_request(360).build();
+        let edit = gtk::Button::with_mnemonic(&gettext("_Edit Address Book…"));
+        edit.add_css_class("flat");
         content.append(&search);
         content.append(&stack);
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        content.append(&edit);
         let popover = gtk::Popover::builder().child(&content).build();
 
-        let picker = Rc::new(Self { popover, search, list, sections, filtered, filter, query, stack, empty });
+        let picker = Rc::new(Self { popover, search, list, sections, filtered, filter, query, stack, empty, edit });
         picker.connect_signals();
         picker
     }
@@ -474,6 +496,7 @@ mod tests {
             iban: IBAN.into(),
             bic: Some("BYLADEM1001".into()),
             purpose: None,
+            note: None,
         }
     }
 
@@ -484,24 +507,34 @@ mod tests {
         assert_eq!(own.subtitle, "Your account · DE02 1203 0000 0000 2020 51");
         let other = row_texts(&choice(RecipientSource::OtherAccount(1), None));
         assert_eq!(other.subtitle, "Your account outside Kontofux · DE02 1203 0000 0000 2020 51");
+        let contact = RecipientChoice { note: Some("Vermieter".into()), ..choice(RecipientSource::Contact(1), None) };
+        assert_eq!(row_texts(&contact).subtitle, "DE02 1203 0000 0000 2020 51 · Vermieter");
+        let without_note = choice(RecipientSource::Contact(1), None);
+        assert_eq!(row_texts(&without_note).subtitle, "DE02 1203 0000 0000 2020 51");
         assert_eq!(section_title(RecipientSection::YourAccounts), "Your Accounts");
+        assert_eq!(section_title(RecipientSection::AddressBook), "Address Book");
+        assert_ne!(row_icon(RecipientSource::Account(1)), row_icon(RecipientSource::Contact(1)));
         assert_ne!(empty_text(true), empty_text(false));
     }
 
     #[test]
     fn sections_keep_the_order_within_them() {
         let choices = vec![
+            choice(RecipientSource::Contact(5), None),
             choice(RecipientSource::Account(2), None),
             choice(RecipientSource::OtherAccount(1), None),
+            choice(RecipientSource::Contact(3), None),
             choice(RecipientSource::Account(1), None),
         ];
         let grouped = sections(choices);
-        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped.len(), 2);
         let sources: Vec<RecipientSource> = grouped[0].iter().map(|choice| choice.source).collect();
         assert_eq!(
             sources,
             [RecipientSource::Account(2), RecipientSource::OtherAccount(1), RecipientSource::Account(1)]
         );
+        let contacts: Vec<RecipientSource> = grouped[1].iter().map(|choice| choice.source).collect();
+        assert_eq!(contacts, [RecipientSource::Contact(5), RecipientSource::Contact(3)]);
         assert!(sections(Vec::new()).is_empty());
     }
 
@@ -598,6 +631,8 @@ mod tests {
         let other = RecipientChoice { label: "Bausparen".into(), ..choice(RecipientSource::OtherAccount(1), None) };
         assert_eq!(recipient_description(Some(&own), false), "Your account “Tagesgeld”");
         assert_eq!(recipient_description(Some(&other), false), "Your account “Bausparen” outside Kontofux");
+        let contact = RecipientChoice { label: "Erika Mustermann".into(), ..choice(RecipientSource::Contact(1), None) };
+        assert_eq!(recipient_description(Some(&contact), false), "In your address book: Erika Mustermann");
         assert_eq!(recipient_description(None, false), "");
         assert_eq!(recipient_description(None, true), "This is the account the money leaves from.");
     }

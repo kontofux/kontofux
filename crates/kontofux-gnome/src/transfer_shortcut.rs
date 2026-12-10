@@ -29,8 +29,9 @@ use kontofux_core::recipients::{RecipientChoice, RecipientSource};
 
 use crate::accounts::AccountFilter;
 
-/// The window action that opens New Transfer from an account to one of
-/// the user's accounts; its target is [`target`].
+/// The window action that opens New Transfer from an account to a
+/// recipient the transfer form offers (the shortcut offers only the
+/// user's own accounts); its target is [`target`].
 pub(crate) const TRANSFER_TO_ACTION: &str = "transfer-to";
 /// The window action that opens New Transfer from an account, given by
 /// its id (`u64`).
@@ -51,6 +52,7 @@ pub(crate) fn target(from: u64, to: RecipientSource) -> glib::Variant {
     let (kind, id) = match to {
         RecipientSource::Account(id) => ("account", id),
         RecipientSource::OtherAccount(id) => ("other", id),
+        RecipientSource::Contact(id) => ("contact", id),
     };
     (from, kind, id).to_variant()
 }
@@ -61,6 +63,7 @@ pub(crate) fn parse_target(target: &glib::Variant) -> Option<(u64, RecipientSour
     let to = match kind.as_str() {
         "account" => RecipientSource::Account(id),
         "other" => RecipientSource::OtherAccount(id),
+        "contact" => RecipientSource::Contact(id),
         _ => return None,
     };
     Some((from, to))
@@ -222,7 +225,15 @@ mod tests {
     use super::*;
 
     fn choice(source: RecipientSource, label: &str, iban: &str) -> RecipientChoice {
-        RecipientChoice { source, label: label.into(), holder: None, iban: iban.into(), bic: None, purpose: None }
+        RecipientChoice {
+            source,
+            label: label.into(),
+            holder: None,
+            iban: iban.into(),
+            bic: None,
+            purpose: None,
+            note: None,
+        }
     }
 
     /// The (label, action, target) of each item of `menu`.
@@ -238,12 +249,12 @@ mod tests {
 
     #[test]
     fn a_target_names_sender_and_recipient() {
-        for to in [RecipientSource::Account(7), RecipientSource::OtherAccount(7)] {
+        for to in [RecipientSource::Account(7), RecipientSource::OtherAccount(7), RecipientSource::Contact(7)] {
             let variant = target(3, to);
             assert!(variant.is_type(&target_type()));
             assert_eq!(parse_target(&variant), Some((3, to)));
         }
-        assert_eq!(parse_target(&(3u64, "contact", 7u64).to_variant()), None, "an unknown kind");
+        assert_eq!(parse_target(&(3u64, "person", 7u64).to_variant()), None, "an unknown kind");
         assert_eq!(parse_target(&3u64.to_variant()), None, "another type");
     }
 

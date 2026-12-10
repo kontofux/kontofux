@@ -192,6 +192,7 @@ impl Database {
         database.account_groups = demo_data::seed_account_groups();
         database.transactions = demo_data::seed_transactions(&database.categories, today);
         demo_data::seed_budgets(&mut database);
+        demo_data::seed_contacts(&mut database);
         // Valid by construction: a valid IBAN no account in Kontofux has.
         let _ = database.add_other_account(
             "Building Savings",

@@ -24,6 +24,7 @@
 // layer the UI reads directly. The default categories are in
 // `reports::builtin`.
 
+use crate::contacts::ContactInput;
 use crate::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, SecurityKind, Trade};
 use crate::model::ReferenceChoice;
 use crate::reports::BuiltinCategory;
@@ -639,6 +640,36 @@ pub(crate) fn seed_budgets(database: &mut Database) {
     }
 }
 
+/// The demo address book: made-up payees, one of them the landlord the
+/// demo pays rent to (with the IBAN of its transactions). The other IBANs
+/// are valid but at a made-up bank code, so they belong to nobody.
+pub(crate) const DEMO_CONTACTS: [ContactInput<'static>; 3] = [
+    ContactInput {
+        name: "Hausverwaltung Schmidt",
+        iban: "DE70500105170000000002",
+        bic: "",
+        purpose: "Miete Musterstr. 12, Whg. 4",
+        note: "Vermieter",
+    },
+    ContactInput { name: "Erika Mustermann", iban: "DE53123456780000004300", bic: "", purpose: "", note: "Nachbarin" },
+    ContactInput {
+        name: "Sportverein Musterstadt e.V.",
+        iban: "DE26123456780000004301",
+        bic: "",
+        purpose: "Mitgliedsbeitrag",
+        note: "",
+    },
+];
+
+/// The demo address book ([`DEMO_CONTACTS`]).
+pub(crate) fn seed_contacts(database: &mut Database) {
+    for contact in &DEMO_CONTACTS {
+        // Valid by construction (the demo tests check it).
+        let added = database.add_contact(contact);
+        debug_assert!(added.is_ok(), "{added:?}");
+    }
+}
+
 fn tx(account_id: u64, counterparty: &str, purpose: &str, amount: Money, date: Date) -> Transaction {
     Transaction {
         account_id,
@@ -758,6 +789,14 @@ mod tests {
         let suggestions = analysis.transfer_suggestions();
         assert_eq!(suggestions.len(), 1, "{suggestions:?}");
         assert_eq!(suggestions[0].reason, crate::reports::SuggestionReason::OwnName);
+    }
+
+    #[test]
+    fn the_demo_has_an_address_book() {
+        let database = Database::seeded(DEMO_DAY);
+        assert_eq!(database.contacts().len(), DEMO_CONTACTS.len());
+        let rent = database.contact_by_iban("DE70500105170000000002").expect("the landlord");
+        assert!(database.transactions.iter().any(|tx| tx.counterparty_iban.as_deref() == Some(rent.iban.as_str())));
     }
 
     #[test]

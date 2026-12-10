@@ -9,6 +9,7 @@ crates/kontofux-gnome/resources/transaction-dialog.ui
 crates/kontofux-gnome/resources/window.ui
 crates/kontofux-gnome/src/account_dialog.rs
 crates/kontofux-gnome/src/accounts.rs
+crates/kontofux-gnome/src/address_book.rs
 crates/kontofux-gnome/src/amount_entry.rs
 crates/kontofux-gnome/src/application.rs
 crates/kontofux-gnome/src/bank_connections.rs
@@ -35,6 +36,7 @@ crates/kontofux-gnome/src/forecast_chart.rs
 crates/kontofux-gnome/src/held_orders.rs
 crates/kontofux-gnome/src/holdings_view.rs
 crates/kontofux-gnome/src/i18n.rs
+crates/kontofux-gnome/src/iban_rows.rs
 crates/kontofux-gnome/src/import_dialog.rs
 crates/kontofux-gnome/src/order_review.rs
 crates/kontofux-gnome/src/overview.rs

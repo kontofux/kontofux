@@ -20,6 +20,7 @@
 
 mod account_dialog;
 mod accounts;
+mod address_book;
 mod amount_entry;
 mod analysis;
 mod application;
@@ -54,6 +55,7 @@ mod forecast_chart;
 mod held_orders;
 mod holdings_view;
 mod i18n;
+mod iban_rows;
 mod import_dialog;
 mod lifecycle;
 mod logging;
