@@ -16,8 +16,10 @@
 //! here, which check every field and keep these invariants:
 //! - every field is valid as [`Contact`] describes it;
 //! - no two contacts have the same IBAN;
-//! - a new or changed IBAN is none of the user's own accounts' (those are
-//!   offered as theirs already); one that became theirs later is kept;
+//! - a new or changed IBAN is none of the user's own accounts' that the
+//!   payment form offers as theirs already
+//!   ([`own_recipient_ibans`](crate::recipients::own_recipient_ibans));
+//!   one that became theirs later is kept;
 //! - ids are never handed out twice, so a removal that is undone brings
 //!   back the same id;
 //! - at most [`MAX_CONTACTS`] contacts.
@@ -132,7 +134,8 @@ pub enum ContactError {
         existing: u64,
     },
     /// One of the user's own accounts, in Kontofux or outside it, has this
-    /// IBAN: it is offered as theirs already.
+    /// IBAN, and the payment form offers it as theirs already (see
+    /// [`own_recipient_ibans`](crate::recipients::own_recipient_ibans)).
     OwnAccount,
 }
 
@@ -242,7 +245,7 @@ impl Database {
         // A contact whose IBAN became one of the user's own accounts later
         // stays editable without changing it.
         let unchanged = changing.is_some_and(|index| self.contacts[index].iban == iban);
-        if !unchanged && self.is_own_iban(iban) {
+        if !unchanged && crate::recipients::own_recipient_ibans(self).contains(iban) {
             return Err(ContactError::OwnAccount);
         }
         let mut others = self.contacts.iter().enumerate().filter(|&(index, _)| Some(index) != changing);
@@ -406,6 +409,21 @@ mod tests {
         assert_eq!(db.add_contact(&input("Me", OWN)), Err(ContactError::OwnAccount));
         assert_eq!(db.add_contact(&input("Me", OUTSIDE)), Err(ContactError::OwnAccount));
         assert!(db.contacts().is_empty());
+    }
+
+    /// Own accounts the payment form doesn't offer (it can't send to them)
+    /// can be contacts, so they can be chosen at all.
+    #[test]
+    fn own_accounts_that_cant_receive_a_transfer_may_be_contacts() {
+        let mut db = Database::default();
+        let dollars = db.add_account("Group", "Dollars".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        db.account_mut(dollars).unwrap().iban = Some(OWN.to_string());
+        db.account_mut(dollars).unwrap().balance = Money::zero(Currency::new("USD").unwrap());
+        let depot = db.add_account("Group", "Depot".into(), AccountType::Depot, Money::zero(Currency::EUR));
+        db.account_mut(depot).unwrap().iban = Some(OUTSIDE.to_string());
+
+        assert!(db.add_contact(&input("Dollar account", OWN)).is_ok());
+        assert!(db.add_contact(&input("Depot", OUTSIDE)).is_ok());
     }
 
     #[test]

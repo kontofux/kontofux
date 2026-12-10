@@ -537,8 +537,8 @@ has a menu with **New Transfer…** and **Transfer To** as well; the button
 itself still adds a transaction. Savings accounts can usually send money
 only to their reference account: a savings account that has one (**Edit
 Account** → **Reference Account**) offers only that account here (nothing
-if it has no IBAN); without one, and for every other account, all your
-accounts are offered. Securities accounts have no **Transfer To**, and it
+if it has no IBAN, or the savings account's own); without one, and for
+every other account, all your accounts are offered. Securities accounts have no **Transfer To**, and it
 never lists contacts. Only this shortcut is restricted: **New Transfer…**
 and **Choose…** always offer all your accounts, since banks differ.
 
@@ -584,7 +584,9 @@ optionally the BIC (filled in from the bank directory for German IBANs), a
 default purpose that a new transfer to the contact starts with, and a note
 that is only for you (e.g. "Landlord"; it is never sent). Someone with two
 accounts gets two contacts. Kontofux refuses an IBAN that another contact
-has already, and one of your own accounts (those are offered as yours).
+has already, and one of your own accounts that **Choose…** offers as yours
+already (accounts in another currency and securities accounts aren't
+offered there, so their IBANs can be contacts).
 
 After a transfer your bank accepted, **Save to Address Book…** on the
 result page adds its payee, filled in for you to check; a transaction's

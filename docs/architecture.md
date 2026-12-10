@@ -80,7 +80,7 @@ book in `contacts.rs`).
 | `depot_settings` | `DepotSettings { account_id, dividends, rejected_payments }` | At most one per depot (none: the defaults): dividend payments attributed to a security by automatic matching, each payment to at most one (at most 10,000), and transactions the user said pay for nothing in it (at most 10,000). The clearing account is the depot's reference account (`Account::reference_account_id`). |
 | `depot_snapshots` | `DepotSnapshot { account_id, as_of, source: Bank \| Manual, total, incomplete, positions }` | A depot's holdings on one day (`SnapshotPosition`: quantity, price, value, the bank's average purchase price and purchase date); one per day, thinned (below). |
 | `security_entries` | `SecurityEntry` | A depot's movements: `Buy`/`Sell` (`Trade`: quantity, price, settlement, fees, taxes), `TransferIn`/`TransferOut`, `Split`; from the user or the bank (`EntrySource::Bank { key, occurrence }`), `Counted`, `Excluded` or `Reversed`; the paying cash transaction (`PaymentLink`: `Open`, `Matched`, `Chosen` or `Removed`, see "Cash payments" below). |
-| `contacts` | `Contact { id, name, iban, bic, purpose, note }` | The address book: people and companies the user pays, one SEPA payee each (the exact holder name as sent, 1–70 characters of the German SEPA set; a SEPA IBAN; optional BIC; an optional default purpose for new transfers, a valid SEPA purpose; an optional private note, never sent, at most 100 characters without control characters). At most 1,000; no two with the same IBAN; a new or changed IBAN is none of the user's own accounts' (one that becomes theirs later is kept). Changed only through `contacts.rs` (`add_contact`, `update_contact`, `remove_contact`; refusals as `ContactError`, per field); ids never reused. Third parties' personal data: `Debug` of `Contact` and `ContactInput` shows none of it, errors no more than a refused character. |
+| `contacts` | `Contact { id, name, iban, bic, purpose, note }` | The address book: people and companies the user pays, one SEPA payee each (the exact holder name as sent, 1–70 characters of the German SEPA set; a SEPA IBAN; optional BIC; an optional default purpose for new transfers, a valid SEPA purpose; an optional private note, never sent, at most 100 characters without control characters). At most 1,000; no two with the same IBAN; a new or changed IBAN is none of the user's own accounts' that the picker offers (`recipients::own_recipient_ibans`; one that becomes theirs later is kept). Changed only through `contacts.rs` (`add_contact`, `update_contact`, `remove_contact`; refusals as `ContactError`, per field); ids never reused. Third parties' personal data: `Debug` of `Contact` and `ContactInput` shows none of it, errors no more than a refused character. |
 
 Every `Date` (`date.rs`) is a real day between 1900-01-01 and 9999-12-31:
 its fields are private, `Date::new` checks them, and decoding (database,
@@ -1777,8 +1777,10 @@ with sender and recipient filled in (`present_transfer(window, from,
 Some(recipient))` → `PayeeFields::choose`). Its items come from
 `recipients::transfer_targets` (`sends_transfers`: linked, euro, not a
 depot; only own accounts, never contacts; a savings account with a valid
-reference account offers only that one, any other account every own
-account the picker lists) and are rebuilt each
+reference account offers only that one, built from the account itself
+rather than picked from the picker's list, which lists an IBAN once under
+the first account that has it; any other account every own account the
+picker lists) and are rebuilt each
 time the menu opens, so they follow accounts, links, references and other
 accounts without a refresh; they activate `win.transfer-to` with target
 `(tst)` (sender, recipient kind `account`, `other` or `contact`, id). Only

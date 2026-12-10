@@ -93,12 +93,20 @@ impl fmt::Debug for RecipientChoice {
 
 /// What the user typed into the picker's search, prepared once for
 /// [`RecipientChoice::matches`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct RecipientSearch {
     /// Trimmed, lower case.
     text: String,
     /// The text as an IBAN (normalised); empty if it can't be part of one.
     iban: String,
+}
+
+/// The search is part of a name, note or IBAN: its `Debug` shows only
+/// whether there is one.
+impl fmt::Debug for RecipientSearch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecipientSearch").field("is_empty", &self.text.is_empty()).finish_non_exhaustive()
+    }
 }
 
 impl RecipientSearch {
@@ -150,19 +158,10 @@ pub fn recipient_choices(db: &Database, sender: Option<u64>) -> Vec<RecipientCho
     let mut taken: HashSet<String> = sender.map(|id| account_ibans(db, id)).unwrap_or_default().into_iter().collect();
     let sender_holder = sender.and_then(|id| db.account(id)).and_then(holder_of);
 
-    let own =
-        db.accounts().filter(|account| Some(account.id) != sender && can_receive(account)).filter_map(|account| {
-            let iban = account_ibans(db, account.id).into_iter().find(|iban| validate_iban(iban).is_ok())?;
-            Some(RecipientChoice {
-                source: RecipientSource::Account(account.id),
-                label: account.name.clone(),
-                holder: holder_of(account).or_else(|| sender_holder.clone()),
-                iban,
-                bic: account.bic.as_deref().and_then(|bic| validate_bic(bic).ok()),
-                purpose: None,
-                note: None,
-            })
-        });
+    let own = db
+        .accounts()
+        .filter(|account| Some(account.id) != sender)
+        .filter_map(|account| own_account_choice(db, account, sender_holder.as_deref()));
     let others = db.other_accounts().iter().filter_map(|other| {
         Some(RecipientChoice {
             source: RecipientSource::OtherAccount(other.id),
@@ -174,8 +173,43 @@ pub fn recipient_choices(db: &Database, sender: Option<u64>) -> Vec<RecipientCho
             note: None,
         })
     });
-    let contacts = contacts_by_name(db).into_iter().filter_map(contact_choice);
+    let own_ibans = own_recipient_ibans(db);
+    let contacts =
+        contacts_by_name(db).into_iter().filter_map(contact_choice).filter(|choice| !own_ibans.contains(&choice.iban));
     own.chain(others).chain(contacts).filter(|choice| taken.insert(choice.iban.clone())).collect()
+}
+
+/// `account` as a recipient, if it can receive a SEPA transfer (see
+/// [`recipient_choices`]); without a holder of its own, it gets
+/// `fallback_holder`, the sender's.
+fn own_account_choice(db: &Database, account: &Account, fallback_holder: Option<&str>) -> Option<RecipientChoice> {
+    if !can_receive(account) {
+        return None;
+    }
+    let iban = account_ibans(db, account.id).into_iter().find(|iban| validate_iban(iban).is_ok())?;
+    Some(RecipientChoice {
+        source: RecipientSource::Account(account.id),
+        label: account.name.clone(),
+        holder: holder_of(account).or_else(|| fallback_holder.map(str::to_owned)),
+        iban,
+        bic: account.bic.as_deref().and_then(|bic| validate_bic(bic).ok()),
+        purpose: None,
+        note: None,
+    })
+}
+
+/// The IBANs that make a payee one of the user's own accounts, normalised:
+/// every valid SEPA IBAN of an account that can receive a transfer (its
+/// own and its bank link's) and of the accounts outside Kontofux. Each
+/// belongs to an account [`recipient_choices`] offers as the user's, so
+/// these are never offered, recognised or stored as contacts. IBANs of
+/// accounts that can't receive a SEPA transfer (other currencies,
+/// securities accounts) aren't among them: they can be contacts.
+pub fn own_recipient_ibans(db: &Database) -> HashSet<String> {
+    let accounts =
+        db.accounts().filter(|account| can_receive(account)).flat_map(|account| account_ibans(db, account.id));
+    let others = db.other_accounts().iter().map(|other| normalize_iban(&other.iban));
+    accounts.chain(others).filter(|iban| validate_iban(iban).is_ok()).collect()
 }
 
 /// The address book sorted by name (case ignored), then by id.
@@ -202,11 +236,12 @@ fn contact_choice(contact: &Contact) -> Option<RecipientChoice> {
 }
 
 /// Whether the payee with `iban` could be added to the address book: the
-/// IBAN is a valid SEPA IBAN, none of the user's own accounts' and no
-/// contact's yet. For offering "Save to Address Book" only; adding checks
-/// everything again.
+/// IBAN is a valid SEPA IBAN, none of the user's own accounts' (see
+/// [`own_recipient_ibans`]) and no contact's yet. For offering "Save to
+/// Address Book" only; adding checks everything again.
 pub fn is_new_payee(db: &Database, iban: &str) -> bool {
-    validate_iban(iban).is_ok_and(|iban| !db.is_own_iban(&iban) && db.contact_by_iban(&iban).is_none())
+    validate_iban(iban)
+        .is_ok_and(|iban| !own_recipient_ibans(db).contains(&iban) && db.contact_by_iban(&iban).is_none())
 }
 
 /// The recipient `iban` belongs to, if it is one [`recipient_choices`]
@@ -230,9 +265,9 @@ pub fn sends_transfers(db: &Database, account_id: u64) -> bool {
 /// (see [`sends_transfers`]; none for an account that doesn't send any):
 /// only the user's own accounts, never contacts. Savings accounts usually
 /// send only to their reference account: one with a (valid) reference
-/// account offers only that, and nothing if it can't receive a transfer.
-/// Any other account, and a savings account without one, offers every own
-/// account [`recipient_choices`] lists.
+/// account offers only that, and nothing if it can't receive a transfer
+/// or has the sender's IBAN. Any other account, and a savings account
+/// without one, offers every own account [`recipient_choices`] lists.
 ///
 /// Only the shortcut is restricted: the transfer form offers every
 /// recipient, since banks differ.
@@ -240,21 +275,30 @@ pub fn transfer_targets(db: &Database, from: u64) -> Vec<RecipientChoice> {
     if !sends_transfers(db, from) {
         return Vec::new();
     }
-    let choices = recipient_choices(db, Some(from))
-        .into_iter()
-        .filter(|choice| choice.section() == RecipientSection::YourAccounts);
     match only_target(db, from) {
-        Some(reference) => choices.filter(|choice| choice.source == reference).collect(),
-        None => choices.collect(),
+        // Built directly rather than picked from `recipient_choices`: that
+        // lists an IBAN under the first account that has it, which may be
+        // another entry of the same bank account.
+        Some(reference) => {
+            let sender_ibans = account_ibans(db, from);
+            let sender_holder = db.account(from).and_then(holder_of);
+            own_account_choice(db, reference, sender_holder.as_deref())
+                .filter(|choice| !sender_ibans.contains(&choice.iban))
+                .into_iter()
+                .collect()
+        }
+        None => recipient_choices(db, Some(from))
+            .into_iter()
+            .filter(|choice| choice.section() == RecipientSection::YourAccounts)
+            .collect(),
     }
 }
 
-/// The one recipient the shortcut of `from` is restricted to, if any: a
+/// The one account the shortcut of `from` is restricted to, if any: a
 /// savings account's reference account.
-fn only_target(db: &Database, from: u64) -> Option<RecipientSource> {
+fn only_target(db: &Database, from: u64) -> Option<&Account> {
     let is_savings = db.account(from)?.account_type == AccountType::Savings;
-    let reference = db.reference_account(from).filter(|_| is_savings)?;
-    Some(RecipientSource::Account(reference.id))
+    db.reference_account(from).filter(|_| is_savings)
 }
 
 /// Whether a SEPA transfer can go to `account`: in euro and not a
@@ -589,6 +633,75 @@ mod tests {
     }
 
     #[test]
+    fn own_accounts_are_those_the_picker_offers() {
+        let mut setup = Setup::new();
+        let giro = setup.account("Giro", AccountType::Checking, Some(GIRO), None);
+        setup.link(giro, AUSTRIAN);
+        setup.db.add_other_account("Bausparen", OTHER, OtherAccountKind::Savings).unwrap();
+        let depot = setup.account("Depot", AccountType::Depot, None, None);
+        setup.link(depot, RENT);
+        let dollars = setup.account("Dollars", AccountType::Checking, Some(CLUB), None);
+        setup.db.account_mut(dollars).unwrap().balance = Money::zero(Currency::new("USD").unwrap());
+
+        let own = own_recipient_ibans(&setup.db);
+
+        let mut own: Vec<&str> = own.iter().map(String::as_str).collect();
+        own.sort_unstable();
+        assert_eq!(own, [AUSTRIAN, OTHER, GIRO]);
+        for (iban, new_payee) in [(RENT, true), (CLUB, true), (GIRO, false), (AUSTRIAN, false), (OTHER, false)] {
+            assert_eq!(is_new_payee(&setup.db, iban), new_payee, "{iban}");
+        }
+    }
+
+    #[test]
+    fn a_contact_for_a_depot_or_foreign_currency_iban_is_offered() {
+        let mut setup = Setup::new();
+        let depot = setup.account("Depot", AccountType::Depot, None, None);
+        setup.link(depot, RENT);
+        let dollars = setup.account("Dollars", AccountType::Checking, Some(CLUB), None);
+        setup.db.account_mut(dollars).unwrap().balance = Money::zero(Currency::new("USD").unwrap());
+        let clearing = setup.db.add_contact(&contact("Depot clearing", RENT, "")).unwrap();
+        let usd = setup.db.add_contact(&contact("Dollar account", CLUB, "")).unwrap();
+
+        assert_eq!(setup.sources(None), [RecipientSource::Contact(clearing), RecipientSource::Contact(usd)]);
+        let known = known_recipient(&setup.db, None, CLUB);
+        assert_eq!(known.map(|choice| choice.source), Some(RecipientSource::Contact(usd)));
+    }
+
+    #[test]
+    fn a_contact_with_an_own_accounts_second_iban_isnt_offered() {
+        let mut setup = Setup::new();
+        let rent = setup.db.add_contact(&contact("Hausverwaltung Schmidt", RENT, "")).unwrap();
+        let club = setup.db.add_contact(&contact("Sportverein", CLUB, "")).unwrap();
+        // The account is offered under its own IBAN; its link's became the
+        // contact's after it was added.
+        let giro = setup.account("Giro", AccountType::Checking, Some(GIRO), None);
+        setup.link(giro, RENT);
+
+        assert_eq!(setup.sources(None), [RecipientSource::Account(giro), RecipientSource::Contact(club)]);
+        assert!(setup.db.contact(rent).is_some(), "kept, only not offered");
+    }
+
+    /// The payment form names a contact by the address book as it is now
+    /// (it asks again when the address book closes), and the result page
+    /// offers saving a payee again after the save was undone.
+    #[test]
+    fn a_changed_or_removed_contact_is_named_and_offered_as_it_is_now() {
+        let mut setup = Setup::new();
+        let rent = setup.db.add_contact(&contact("Hausverwaltung Schmidt", RENT, "")).unwrap();
+        let label = |db: &Database| known_recipient(db, None, RENT).map(|choice| choice.label);
+        assert_eq!(label(&setup.db).as_deref(), Some("Hausverwaltung Schmidt"));
+        assert!(!is_new_payee(&setup.db, RENT));
+
+        setup.db.update_contact(rent, &contact("Hausverwaltung Meyer", RENT, "")).unwrap();
+        assert_eq!(label(&setup.db).as_deref(), Some("Hausverwaltung Meyer"));
+        setup.db.remove_contact(rent).unwrap();
+
+        assert_eq!(label(&setup.db), None);
+        assert!(is_new_payee(&setup.db, RENT));
+    }
+
+    #[test]
     fn only_a_new_valid_sepa_iban_is_a_new_payee() {
         let mut setup = Setup::new();
         setup.account("Giro", AccountType::Checking, Some(GIRO), None);
@@ -613,7 +726,8 @@ mod tests {
         let mut setup = Setup::new();
         setup.account("Tagesgeld", AccountType::Savings, Some(SAVINGS), Some("Erika Mustermann"));
         setup.db.add_contact(&contact("Max Mustermann", RENT, "Vermieter")).unwrap();
-        let debug = format!("{:?}", recipient_choices(&setup.db, None));
+        let debug = format!("{:?} {:?}", recipient_choices(&setup.db, None), RecipientSearch::new("Erika DE02"));
+        assert!(debug.contains("is_empty: false"), "{debug}");
         for secret in ["Tagesgeld", "Erika", "Max", "Vermieter", SAVINGS, RENT, "DE02", "DE53"] {
             assert!(!debug.contains(secret), "{debug}");
         }
@@ -709,6 +823,35 @@ mod tests {
             };
             assert_eq!(targets.targets(from), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn the_reference_is_offered_even_if_another_entry_of_its_bank_account_comes_first() {
+        let mut setup = Setup::new();
+        // The same Giro entered by hand, earlier in the sidebar than the
+        // linked one the savings account's reference is.
+        let copy = setup.account("Giro (import)", AccountType::Checking, Some(GIRO), None);
+        let giro = setup.account("Giro", AccountType::Checking, None, None);
+        setup.link(giro, GIRO);
+        let savings = setup.account("Tagesgeld", AccountType::Savings, None, None);
+        setup.link(savings, SAVINGS);
+        setup.db.set_reference_account(savings, Some(giro)).unwrap();
+        assert_eq!(setup.sources(Some(savings)), [RecipientSource::Account(copy)], "the IBAN is listed once");
+
+        let targets = transfer_targets(&setup.db, savings);
+
+        assert_eq!(targets.len(), 1);
+        assert_eq!((targets[0].source, targets[0].label.as_str()), (RecipientSource::Account(giro), "Giro"));
+        assert_eq!(targets[0].iban, GIRO);
+    }
+
+    #[test]
+    fn a_reference_with_the_senders_iban_leaves_the_shortcut_empty() {
+        let mut t = Targets::new();
+        let copy = t.setup.account("Tagesgeld (by hand)", AccountType::Savings, Some(SAVINGS), None);
+        t.setup.db.set_reference_account(t.savings, Some(copy)).unwrap();
+
+        assert_eq!(t.targets(t.savings), []);
     }
 
     #[test]
