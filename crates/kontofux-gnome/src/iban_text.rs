@@ -35,8 +35,10 @@
 use std::ops::Range;
 
 use adw::prelude::*;
-use gtk::pango;
+use gtk::{gio, glib, pango};
 use kontofux_core::sepa;
+
+use crate::widgets;
 
 /// How visible the dimmed blocks are (Pango's alpha, 0–65535): about 60%,
 /// near libadwaita's dimmed labels, and still readable.
@@ -274,22 +276,27 @@ pub(crate) fn starts_like_iban(text: &str) -> bool {
     text.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
 }
 
-/// A factory for a combo row's items, showing `texts` (by position) with
-/// their IBANs in blocks.
-pub(crate) fn combo_factory(texts: std::rc::Rc<Vec<IbanText>>) -> gtk::SignalListItemFactory {
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let label = gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).build();
-        item.set_child(Some(&label));
-    });
-    factory.connect_bind(move |_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let Some(label) = item.child().and_downcast::<gtk::Label>() else { return };
-        let text = usize::try_from(item.position()).ok().and_then(|position| texts.get(position));
-        set_label(&label, text.unwrap_or(&IbanText::plain(String::new())));
-    });
-    factory
+/// Lists `texts` in `row`, their IBANs in blocks.
+///
+/// The factory takes each text from its item, never from the list item's
+/// position: `row` also uses it for the selected item it shows itself,
+/// which is the first of a list of its own whatever is selected.
+pub(crate) fn fill_combo(row: &adw::ComboRow, texts: Vec<IbanText>) {
+    let factory = widgets::list_item_factory(
+        |_| {
+            let label = gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).build();
+            (label.clone(), label.upcast())
+        },
+        |label, item| widgets::with_item(item, |text: &IbanText| set_label(label, text)),
+    );
+    // The factory first: the row's own can't show these items.
+    row.set_factory(Some(&factory));
+    row.set_model(Some(&combo_items(texts)));
+}
+
+/// The items of [`fill_combo`]: each is its text.
+fn combo_items(texts: Vec<IbanText>) -> gio::ListStore {
+    texts.into_iter().map(glib::BoxedAnyObject::new).collect()
 }
 
 #[cfg(test)]
@@ -391,5 +398,68 @@ mod tests {
         assert!(starts_like_iban("d"));
         assert!(!starts_like_iban("12030000"));
         assert!(!starts_like_iban(""));
+    }
+
+    fn accounts() -> Vec<IbanText> {
+        // Two accounts of the same name without an IBAN read the same, so
+        // items can't be told apart by their text.
+        vec![
+            IbanText::join([Piece::Text("Giro".into()), Piece::Iban(IBAN.into())], " · "),
+            IbanText::plain("Cash"),
+            IbanText::plain("Cash"),
+            IbanText::join([Piece::Text("Savings".into()), Piece::Iban("NO9386011117947".into())], " · "),
+        ]
+    }
+
+    #[test]
+    fn every_combo_item_carries_its_own_text() {
+        let items = combo_items(accounts());
+
+        let carried: Vec<IbanText> = (0..items.n_items())
+            .filter_map(|index| items.item(index).and_downcast::<glib::BoxedAnyObject>())
+            .map(|item| item.borrow::<IbanText>().clone())
+            .collect();
+
+        assert_eq!(carried, accounts());
+    }
+
+    /// The texts of the labels below `widget` (not those of popovers).
+    fn label_texts(widget: &gtk::Widget) -> Vec<String> {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            return vec![label.text().into()];
+        }
+        let mut texts = Vec::new();
+        let mut child = widget.first_child().filter(|_| !widget.is::<gtk::Popover>());
+        while let Some(current) = child {
+            texts.extend(label_texts(&current));
+            child = current.next_sibling();
+        }
+        texts
+    }
+
+    /// Regression: the row showed the first account whichever was
+    /// selected, because the factory looked the text up by position. Needs
+    /// a display (nothing is shown on it); without one only
+    /// `every_combo_item_carries_its_own_text` guards it.
+    #[test]
+    fn a_combo_row_shows_the_selected_items_text() {
+        crate::display_test::with_gtk(|| {
+            let row = crate::plain_text::combo_row("From Account");
+            fill_combo(&row, accounts());
+            // Rows build their items' widgets only inside a window (it is
+            // never shown).
+            let window = gtk::Window::builder().child(&row).build();
+
+            for (selected, text) in accounts().into_iter().enumerate().rev() {
+                row.set_selected(u32::try_from(selected).unwrap());
+
+                let shown = label_texts(row.upcast_ref());
+
+                assert!(shown.contains(&text.text), "{selected} selected, shown: {shown:?}");
+                let others = accounts().into_iter().filter(|other| other.text != text.text);
+                assert!(others.into_iter().all(|other| !shown.contains(&other.text)), "{selected}: {shown:?}");
+            }
+            window.destroy();
+        });
     }
 }

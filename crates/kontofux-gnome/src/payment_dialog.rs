@@ -288,9 +288,7 @@ impl TransferDialog {
                 IbanText::join(std::iter::once(Piece::Text(name.clone())).chain(iban), " · ")
             })
             .collect();
-        let strings: Vec<&str> = labels.iter().map(|label| label.text.as_str()).collect();
-        account.set_model(Some(&gtk::StringList::new(&strings)));
-        account.set_factory(Some(&iban_text::combo_factory(Rc::new(labels))));
+        iban_text::fill_combo(&account, labels);
         let index = account_id.and_then(|id| accounts.iter().position(|(a, _, _)| *a == id)).unwrap_or(0);
         account.set_selected(index as u32);
 

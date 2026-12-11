@@ -117,6 +117,11 @@ with a note where the kernel can't enforce them.
 set it locally too (where the kernel has Landlock and seccomp) to be sure
 they actually ran.
 
+A few tests of `kontofux-gnome` build real widgets (`display_test.rs`), for
+what depends on how GTK and libadwaita behave; they show no window, simulate
+no input and skip with a note where there is no display, as in CI. Keep
+decisions in functions that need no GTK, and test those.
+
 `cargo deny check` (configuration in `deny.toml`) checks the dependencies
 against the RustSec advisories, allows only licenses compatible with
 GPL-3.0-or-later and only crates from crates.io (the library is a path

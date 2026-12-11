@@ -50,6 +50,8 @@ mod depot_overview;
 mod depot_payments;
 mod depot_rows;
 mod dev_mode;
+#[cfg(test)]
+mod display_test;
 mod documents;
 mod edit_group_dialog;
 mod flicker;
