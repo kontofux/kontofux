@@ -160,6 +160,7 @@ fn bring(db: &mut Database, way: Way, format: ImportFormat, entries: Vec<Transac
                     }),
                     holdings: None,
                     security_movements: None,
+                    movements_need_tan: None,
                 })
                 .unwrap();
             (new_transactions, duplicates, completed)

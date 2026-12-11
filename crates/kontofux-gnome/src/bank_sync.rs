@@ -174,6 +174,9 @@ struct SyncReport {
     /// Securities accounts "Synchronize All" left out because their bank
     /// asks for a TAN every time.
     left_out_for_tan: usize,
+    /// Securities accounts it synchronized without their movements, for
+    /// which their bank asks for a TAN every time.
+    movements_left_out: usize,
     cancelled: bool,
     /// No further connection should be synchronized (cancelled, or the bank
     /// service can't run).
@@ -187,6 +190,7 @@ impl SyncReport {
                 self.new_transactions += summary.new_transactions;
                 self.new_security_entries += summary.new_security_entries;
                 self.completed += summary.completed;
+                self.movements_left_out += usize::from(account.notes.movements_left_out);
                 self.updated_accounts += 1;
                 self.payments_executed_despite += summary.payments_executed_despite;
                 if summary.converted_to_depot {
@@ -280,14 +284,14 @@ impl SyncReport {
         let summary = gettext("{transactions}, {accounts}")
             .replace("{transactions}", &transactions)
             .replace("{accounts}", &accounts);
-        match left_out_text(self.left_out_for_tan) {
-            // Translators: a synchronization's summary, then which
-            // securities accounts it left out (a sentence of its own).
-            Some(left_out) => {
-                gettext("{summary}. {left_out}").replace("{summary}", &summary).replace("{left_out}", &left_out)
-            }
-            None => summary,
+        let left_out = [left_out_text(self.left_out_for_tan), movements_left_out_text(self.movements_left_out)];
+        let left_out = left_out.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        if left_out.is_empty() {
+            return summary;
         }
+        // Translators: a synchronization's summary, then which securities
+        // accounts it left out (a sentence of its own).
+        gettext("{summary}. {left_out}").replace("{summary}", &summary).replace("{left_out}", &left_out)
     }
 
     /// The heading of the dialog listing failures and notices.
@@ -365,6 +369,20 @@ fn left_out_text(n: usize) -> Option<String> {
         ngettext(
             "{n} securities account was left out: its bank asks for a TAN every time. Synchronize it on its own.",
             "{n} securities accounts were left out: their banks ask for a TAN every time. Synchronize them on their own.",
+            count(n),
+        )
+        .replace("{n}", &n.to_string())
+    })
+}
+
+/// Says that "Synchronize All" left out the movements of `n` securities
+/// accounts because their bank asks for a TAN for them every time; `None`
+/// for none.
+fn movements_left_out_text(n: usize) -> Option<String> {
+    (n > 0).then(|| {
+        ngettext(
+            "The movements of {n} securities account were left out: its bank asks for a TAN every time. Synchronize it on its own.",
+            "The movements of {n} securities accounts were left out: their banks ask for a TAN every time. Synchronize them on their own.",
             count(n),
         )
         .replace("{n}", &n.to_string())
@@ -619,6 +637,18 @@ mod tests {
         );
         assert_eq!(left_out_text(0), None);
         assert!(left_out_text(2).is_some_and(|text| text.starts_with("2 securities accounts were left out")));
+    }
+
+    #[test]
+    fn movements_left_out_for_a_tan_are_named_in_the_summary() {
+        let mut report = SyncReport::default();
+        let notes = SyncNotes { movements_left_out: true, ..SyncNotes::default() };
+        report.add_account("Depot".into(), &AccountReport { notes, ..ok(0) });
+        assert!(report.failures.is_empty(), "nothing went wrong");
+        let movements = "The movements of 1 securities account were left out: its bank asks for a TAN every time. Synchronize it on its own.";
+        assert_eq!(report.summary(), format!("0 new transactions, 1 account updated. {movements}"));
+        report.left_out_for_tan = 2;
+        assert!(report.summary().ends_with(&format!("Synchronize them on their own. {movements}")));
     }
 
     #[test]

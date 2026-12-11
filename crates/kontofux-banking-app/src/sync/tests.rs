@@ -306,6 +306,7 @@ fn data(transactions: Vec<RemoteTransaction>) -> AccountData {
         depot_movements: None,
         balance_details: kontofux_core::BankExtras::default(),
         statements: Vec::new(),
+        movements_need_tan: false,
     }
 }
 
@@ -876,4 +877,36 @@ fn sync_all_names_the_depots_it_leaves_out_for_a_tan() {
     assert_eq!(left_out_for_tan(&f.db, SyncScope::All), [depot]);
     assert!(left_out_for_tan(&f.db, SyncScope::Connection(f.first)).is_empty(), "synced on purpose");
     assert!(left_out_for_tan(&f.db, SyncScope::Account(depot)).is_empty());
+}
+
+/// Where only the movements need a TAN, the holdings are synced without:
+/// the depot isn't left out, and says what is missing.
+#[test]
+fn sync_all_leaves_out_only_the_movements_where_only_they_need_a_tan() {
+    let (mut f, depot) = with_depot();
+    let plans = plan(&f.db, SyncScope::All, options(), everything());
+    let plan = plans.iter().find(|plan| plan.accounts.iter().any(|planned| planned.account_id == depot)).unwrap();
+    let Request::FetchAccountData { fetch, .. } = plan.request() else { panic!("a fetch") };
+    assert!(fetch.movements_without_tan);
+    let Request::FetchAccountData { fetch, .. } = depot_plan(&f.db, depot).request() else { panic!("a fetch") };
+    assert!(!fetch.movements_without_tan, "on its own it is synced with a TAN");
+
+    let results = plan.accounts.iter().map(|planned| {
+        let mut result = match planned.account_id == depot {
+            true => depot_result(planned, false),
+            false => result_for(planned, Ok(data(Vec::new()))),
+        };
+        if let Some(data) = result.outcome.as_mut().ok().filter(|_| planned.account_id == depot) {
+            (data.depot_movements, data.movements_need_tan) = (None, true);
+        }
+        result
+    });
+    let outcomes = batches(plan, results.collect(), Timestamp(9), TODAY).unwrap();
+    let reports = apply(&mut f.db, outcomes);
+
+    let report = reports.iter().find(|report| report.account_id == depot).unwrap();
+    assert_eq!(report.notes, SyncNotes { movements_left_out: true, ..SyncNotes::default() });
+    assert_eq!(report.result.as_ref().unwrap().holdings, HoldingsUpdate::Recorded);
+    assert!(f.db.account(depot).unwrap().extras.has(keys::MOVEMENTS_NEED_TAN));
+    assert_eq!(f.db.account_link(depot).unwrap().depot_synced_through, None, "they are still to be read");
 }

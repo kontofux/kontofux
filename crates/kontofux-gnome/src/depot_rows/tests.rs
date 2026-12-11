@@ -469,11 +469,17 @@ fn a_linked_depot_says_when_its_bank_sends_nothing_or_needs_a_tan() {
         depot_movements: Availability::NotOffered,
     };
     let nothing = services(Availability::NotOffered, false);
-    assert!(bank_note(true, Some(&nothing)).unwrap().contains("doesn’t provide statements"));
-    assert_eq!(bank_note(true, Some(&services(Availability::Offered, true))), Some(tan_note()));
-    assert_eq!(bank_note(true, Some(&services(Availability::Offered, false))), None);
-    assert_eq!(bank_note(false, Some(&nothing)), None, "a manual depot");
-    assert_eq!(bank_note(true, None), None, "not reported yet");
+    assert!(bank_note(true, Some(&nothing), false).unwrap().contains("doesn’t provide statements"));
+    assert_eq!(bank_note(true, Some(&services(Availability::Offered, true)), false), Some(tan_note()));
+    assert_eq!(bank_note(true, Some(&services(Availability::Offered, false)), false), None);
+    assert_eq!(bank_note(false, Some(&nothing), false), None, "a manual depot");
+    assert_eq!(bank_note(true, None, false), None, "not reported yet");
+    assert_eq!(bank_note(true, Some(&nothing), true), bank_note(true, Some(&nothing), false));
+    let both = AccountServices { depot_movements: Availability::Offered, ..services(Availability::Offered, false) };
+    assert_eq!(bank_note(true, Some(&both), true), Some(movements_tan_note()), "only the movements");
+    assert_eq!(bank_note(true, Some(&both), false), None);
+    let all = AccountServices { holdings_tan_required: true, ..both };
+    assert_eq!(bank_note(true, Some(&all), true), Some(tan_note()), "all of it is left out");
 }
 
 #[test]

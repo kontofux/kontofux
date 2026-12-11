@@ -384,7 +384,7 @@ pub(crate) mod tests {
         for other in [other_login, real_bank] {
             assert_eq!(serves(&other).unwrap_err().kind, BankErrorKind::NotFound);
             let script = ScriptedInteraction::new();
-            let fetch = FetchRequest { accounts: vec![] };
+            let fetch = FetchRequest { accounts: vec![], movements_without_tan: false };
             let error = backend.fetch_account_data(&operation(&script), &other, &fetch).unwrap_err();
             assert_eq!(error.kind, BankErrorKind::NotFound);
             assert!(script.prompts().is_empty(), "refused before anything is asked");
@@ -404,7 +404,7 @@ pub(crate) mod tests {
             depot_movements: None,
         };
         let stranger = AccountRef { iban: Some("DE53123456780000004300".into()), ..AccountRef::default() };
-        let fetch = FetchRequest { accounts: vec![asked(account(0)), asked(stranger)] };
+        let fetch = FetchRequest { accounts: vec![asked(account(0)), asked(stranger)], movements_without_tan: false };
 
         let results = DemoBackend::on(today()).fetch_account_data(&operation(&script), &connection(), &fetch).unwrap();
 

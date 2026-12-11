@@ -1782,7 +1782,8 @@ whole dialog gives every account not read yet that failure (the ones read
 keep their data); a cancel stops the run but keeps what was already
 fetched. Summary toast, or a dialog listing failures with the bank's own
 words, plus notes (`sync::SyncNotes`): entries left out, an incomplete
-answer, a range the bank's retention shortened.
+answer, a range the bank's retention shortened; the depots left out, or
+synced without their movements, for a TAN are a sentence of the summary.
 
 The adapter (`read.rs`) lists the accounts with every login (one request
 more per sync: some banks need the BIC to address an account), reads the
@@ -1819,11 +1820,18 @@ was chosen for: older transactions of a connection don't fetch its depots'
 older movements), where the bank may ask for a TAN. Without one the range
 never starts before the first sync's, even after a long pause or reads that
 never completed, so a sync doesn't grow into one the bank asks a TAN for
-every time. Whether HKWDU itself needs a TAN isn't known (the library
-reports TAN needs only for its own services), so "sync all" gates a depot
-on its holdings' TAN need alone. A depot whose holdings need a TAN every time
+every time. A depot whose holdings need a TAN every time
 (`holdings_tan_required`, from the bank's parameters) is left out of "sync
-all" and synced only on its own or with its connection. A linked account
+all" and synced only on its own or with its connection. Where only the
+movements need one, "sync all" reads the holdings and leaves the movements
+out: it asks for them with `FetchRequest::movements_without_tan`, and the
+adapter, which has the bank's current parameters, decides and answers
+`AccountData::movements_need_tan`. So no TAN is asked for them even in the
+first sync after an update, when the app doesn't know yet. The summary says
+how many depots that were, and the Holdings page says it too: the answer is
+kept with the depot (`MOVEMENTS_NEED_TAN` in its `extras`, the app's own).
+`depot_synced_through` and `backfill_due` stay, so the depot's own sync, which
+asks with a TAN, catches up. A linked account
 that isn't a depot, has no transactions, and for which the bank explicitly
 offers holdings (`Availability::Offered`, not `BankDecides`, which a bank
 that leaves its permissions open reports for every account) is synced as a
@@ -1841,9 +1849,10 @@ again on every sync).
 
 The adapter reads a depot's holdings (HKWPD, MT 535) and movements (HKWDU,
 MT 536) in the dialog of the sync, after its balances and transactions:
-offered where the bank's parameters offer the depot statement for the
-account (with their TAN need) and where the user parameter data permit
-HKWDU for it (left to the bank where they don't say). Lists of depots come
+offered where the bank's parameters offer them and the user parameter data
+permit them for the account (left to the bank where they don't say). Whether
+they need a TAN holds for the whole bank, also where it leaves the permission
+open (`Capabilities::segment_tan_need`). Lists of depots come
 from the library (`Bank::depots`: accounts that permit HKWPD), which the
 setup reports as `AccountType::Depot`. A request the bank doesn't offer
 gives no data, an incomplete one the part read, marked incomplete; any

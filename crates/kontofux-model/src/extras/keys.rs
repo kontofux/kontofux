@@ -640,4 +640,10 @@ keys! {
     /// The orders a limit is for: 1 transfers, 2 instant transfers; all of
     /// them where it is missing.
     LIMITED_ORDERS = 234: Number in [AccountLimit];
+
+    // Further values of securities accounts.
+
+    /// Of a depot: its bank asks for a TAN each time it sends the movements,
+    /// so a synchronization of all accounts leaves them out.
+    MOVEMENTS_NEED_TAN = 239: Flag in [];
 }

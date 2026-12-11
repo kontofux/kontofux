@@ -69,7 +69,9 @@ fn fetch_all<C: Connector>(
     let outcomes = login.per_account(
         &fetch.accounts,
         |wanted| &wanted.account,
-        |login, _, wanted, account| fetch_account(login, account, wanted, &mut budget, &mut extras),
+        |login, _, wanted, account| {
+            fetch_account(login, account, wanted, fetch.movements_without_tan, &mut budget, &mut extras)
+        },
     )?;
     extras.log_left_out();
     Ok(fetch
@@ -88,11 +90,13 @@ struct DepotBudget {
 }
 
 /// The balances, transactions, holdings and movements of `account` that
-/// `wanted` asks for and the bank offers.
+/// `wanted` asks for and the bank offers; movements that need a TAN not if
+/// only those `movements_without_tan` are wanted.
 fn fetch_account<C: Connector>(
     login: &mut LoginOperation<'_, C>,
     account: &Account,
     wanted: &AccountFetch,
+    movements_without_tan: bool,
     budget: &mut DepotBudget,
     extras: &mut Budget,
 ) -> Result<AccountData, Failure> {
@@ -113,7 +117,12 @@ fn fetch_account<C: Connector>(
         add_holdings(login, account, &mut data, budget)?;
     }
     if let Some(range) = wanted.depot_movements.filter(|_| offered.depot_movements.is_usable()) {
-        add_depot_movements(login, account, range, &mut data, budget)?;
+        data.movements_need_tan = services::movements_need_tan(&login.bank.capabilities());
+        if data.movements_need_tan && movements_without_tan {
+            log::info!("left out a depot's movements: the bank asks for a TAN for them");
+        } else {
+            add_depot_movements(login, account, range, &mut data, budget)?;
+        }
     }
     Ok(data)
 }

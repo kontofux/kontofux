@@ -311,6 +311,9 @@ pub struct AccountFetch {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchRequest {
     pub accounts: Vec<AccountFetch>,
+    /// Leave out the movements of depots whose bank asks for a TAN for them
+    /// ([`AccountData::movements_need_tan`]).
+    pub movements_without_tan: bool,
 }
 
 /// What the bank said in one statement (or report) beyond its transactions
@@ -358,6 +361,10 @@ pub struct AccountData {
     /// A depot's movements, if they were requested and the bank provides
     /// them for this account; `None` otherwise.
     pub depot_movements: Option<RemoteDepotMovements>,
+    /// The depot's movements were requested, and the bank asks for a TAN
+    /// each time it sends them: they are only there if the request wants
+    /// them all the same ([`FetchRequest::movements_without_tan`]).
+    pub movements_need_tan: bool,
 }
 
 /// A security as the bank names it. At least one of ISIN, WKN and name is
@@ -1033,6 +1040,7 @@ impl AccountFetchResult {
                         (_, None) => true,
                         (None, Some(_)) => false,
                     }
+                    && (fetch.depot_movements.is_some() || !data.movements_need_tan)
             })
     }
 }
@@ -1460,6 +1468,9 @@ mod tests {
 
         let holdings_only = AccountFetch { depot_movements: None, ..fetch.clone() };
         assert!(!result(None, Some(range(1, Some(20)))).answers(&holdings_only), "movements not asked for");
+        let mut needs_tan = result(None, None);
+        needs_tan.outcome.as_mut().unwrap().movements_need_tan = true;
+        assert!(needs_tan.answers(&fetch) && !needs_tan.answers(&holdings_only));
         let movements_only = AccountFetch { holdings: false, ..fetch };
         assert!(!result(Some(holdings(vec![])), None).answers(&movements_only), "holdings not asked for");
     }

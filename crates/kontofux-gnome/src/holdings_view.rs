@@ -45,6 +45,7 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 use kontofux_core::depot::SecurityKind;
+use kontofux_core::extras::keys;
 use kontofux_core::{AccountServices, BalancePoint, Database, Date, Settings};
 
 use crate::chart_pan::ChartPan;
@@ -751,7 +752,7 @@ impl HoldingsView {
             Some(stale) => format!("{prices} · {stale}"),
             None => prices,
         });
-        set_optional(&self.note, depot_rows::bank_note(linked, services));
+        set_optional(&self.note, depot_rows::bank_note(linked, services, account.extras.has(keys::MOVEMENTS_NEED_TAN)));
         let held = rows.iter().any(|row| !row.closed && !row.uncomputable);
         self.show_menu(depot_edit::holdings_menu(linked, services, !database.securities().is_empty(), held));
 

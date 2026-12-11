@@ -214,6 +214,7 @@ mod tests {
                 }),
                 holdings: None,
                 security_movements: None,
+                movements_need_tan: None,
             })
             .unwrap();
 

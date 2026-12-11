@@ -20,7 +20,10 @@
 //! from further back than a first sync unless asked for that depot
 //! ([`depot_movement_range`]). A depot whose holdings need a TAN every time
 //! is left out of "sync all" (it would ask for a TAN on every sync) and
-//! synced only on its own or with its connection. A linked account without
+//! synced only on its own or with its connection. Where only the movements
+//! need one, "sync all" reads the holdings and leaves out the movements:
+//! the backend decides that when it reads them, by what the bank says then
+//! ([`ConnectionPlan::movements_without_tan`]). A linked account without
 //! transactions for which the bank offers holdings is synced as a depot,
 //! and becomes one once the bank reports a position or movement for it.
 
@@ -88,6 +91,9 @@ pub struct ConnectionPlan {
     pub connection_id: u64,
     pub connection: ConnectionRef,
     pub accounts: Vec<PlannedAccount>,
+    /// Leave out the movements of securities accounts whose bank asks for a
+    /// TAN for them.
+    pub movements_without_tan: bool,
 }
 
 impl ConnectionPlan {
@@ -95,7 +101,10 @@ impl ConnectionPlan {
     pub fn request(&self) -> Request {
         Request::FetchAccountData {
             connection: self.connection.clone(),
-            fetch: FetchRequest { accounts: self.accounts.iter().map(|a| a.fetch.clone()).collect() },
+            fetch: FetchRequest {
+                accounts: self.accounts.iter().map(|a| a.fetch.clone()).collect(),
+                movements_without_tan: self.movements_without_tan,
+            },
         }
     }
 }
@@ -139,6 +148,7 @@ pub fn plan(
                     backend_ref: connection.backend_ref.clone(),
                 },
                 accounts,
+                movements_without_tan: scope == SyncScope::All,
             })
         })
         .collect()
@@ -311,6 +321,9 @@ pub struct SyncNotes {
     /// The bank reported a depot's holdings or movements incompletely:
     /// what it sent was taken, the movements are synced again next time.
     pub depot_incomplete: bool,
+    /// The securities account's movements were left out: its bank asks for a
+    /// TAN for them every time ([`ConnectionPlan::movements_without_tan`]).
+    pub movements_left_out: bool,
 }
 
 impl SyncNotes {
@@ -330,6 +343,7 @@ impl SyncNotes {
             incomplete: data.incomplete,
             kept_since,
             depot_incomplete: holdings.is_some_and(|h| h.incomplete) || movements.is_some_and(|m| m.incomplete),
+            movements_left_out: data.movements_need_tan && movements.is_none(),
         }
     }
 }
@@ -376,6 +390,7 @@ pub fn batches(
                     }),
                     holdings: data.holdings.map(sync_holdings),
                     security_movements: data.depot_movements.map(|movements| sync_movements(movements, fetched_on)),
+                    movements_need_tan: planned.fetch.depot_movements.map(|_| data.movements_need_tan),
                 }
             });
             AccountSyncOutcome { account_id: planned.account_id, result, notes }

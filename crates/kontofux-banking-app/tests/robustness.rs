@@ -111,6 +111,7 @@ fn imported_response() -> ServiceMessage {
             depot_movements: None,
             balance_details: kontofux_core::BankExtras::default(),
             statements: Vec::new(),
+            movements_need_tan: false,
         },
     }];
     let file = ImportedFile { format: FileFormat::Camt, accounts };
@@ -271,6 +272,7 @@ fn synced_depot_data_applies_safely() {
                     transactions: None,
                     holdings: data.holdings.clone().map(sync::sync_holdings),
                     security_movements: data.depot_movements.clone().map(|m| sync::sync_movements(m, fetched_on)),
+                    movements_need_tan: None,
                 };
                 let _ = db.apply_sync_batch(batch);
             }

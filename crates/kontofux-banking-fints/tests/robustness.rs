@@ -325,7 +325,7 @@ fn sync_depot_safely(login: &DepotLogin, holdings: Vec<u8>, movements: Vec<u8>) 
         holdings: true,
         depot_movements: Some(november),
     };
-    let request = FetchRequest { accounts: vec![fetch] };
+    let request = FetchRequest { accounts: vec![fetch], movements_without_tan: false };
     let results = app.run(
         |script| answers(script, &[fixtures::PIN, fixtures::TAN, fixtures::TAN]),
         |backend, op| backend.fetch_account_data(op, &connection(), &request),

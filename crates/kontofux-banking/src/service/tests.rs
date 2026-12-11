@@ -964,6 +964,7 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
         depot_movements: None,
         balance_details: kontofux_model::BankExtras::default(),
         statements: Vec::new(),
+        movements_need_tan: false,
     };
     let account = |iban: &str| AccountRef { iban: Some(iban.into()), ..AccountRef::default() };
     let results = vec![
@@ -990,7 +991,10 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
         holdings: false,
         depot_movements: None,
     };
-    let request = Request::FetchAccountData { connection: connection(), fetch: FetchRequest { accounts: vec![fetch] } };
+    let request = Request::FetchAccountData {
+        connection: connection(),
+        fetch: FetchRequest { accounts: vec![fetch], movements_without_tan: false },
+    };
     let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap() else {
         panic!("not a request")
     };
@@ -1079,7 +1083,10 @@ fn depot_movements_larger_than_one_frame_arrive_complete() {
         holdings: false,
         depot_movements: Some(read_range),
     };
-    let request = Request::FetchAccountData { connection: connection(), fetch: FetchRequest { accounts: vec![fetch] } };
+    let request = Request::FetchAccountData {
+        connection: connection(),
+        fetch: FetchRequest { accounts: vec![fetch], movements_without_tan: false },
+    };
     let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap() else {
         panic!("not a request")
     };

@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::depot::{DepotError, EntryDraft, SecurityDraft, SecurityKind};
+use crate::extras::keys;
 use crate::{
     BackendId, BankAccount, ConnectionKind, Decimal, FinTsPinTan, LinkDecision, PriceUnit, SyncBalance, SyncBatch,
     SyncError, SyncSummary, SyncedTransactions, Timestamp, Transaction,
@@ -118,6 +119,7 @@ fn batch(account_id: u64) -> SyncBatch {
         transactions: None,
         holdings: None,
         security_movements: None,
+        movements_need_tan: None,
     }
 }
 
@@ -892,4 +894,14 @@ fn a_bank_security_is_found_by_its_identifiers_once_it_has_them() {
 
     assert_eq!(db.securities().len(), 1, "found by name, then by the ISIN it got");
     assert_eq!(db.securities()[0].isin.as_ref().map(Isin::as_str), Some(ISIN));
+}
+
+#[test]
+fn a_depot_knows_whether_its_movements_need_a_tan() {
+    let (mut db, depot) = setup();
+    let needs_tan = |db: &Database| db.account(depot).unwrap().extras.has(keys::MOVEMENTS_NEED_TAN);
+    for (said, known) in [(None, false), (Some(true), true), (None, true), (Some(false), false)] {
+        db.apply_sync_batch(SyncBatch { movements_need_tan: said, ..batch(depot) }).unwrap();
+        assert_eq!(needs_tan(&db), known, "{said:?}");
+    }
 }

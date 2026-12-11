@@ -1425,7 +1425,7 @@ mod tests {
         };
         let request = Request::FetchAccountData {
             connection: connection(),
-            fetch: crate::types::FetchRequest { accounts: vec![fetch] },
+            fetch: crate::types::FetchRequest { accounts: vec![fetch], movements_without_tan: false },
         };
         let (session, id) = running_request(request);
         let data = |transactions| crate::types::AccountData {
@@ -1439,6 +1439,7 @@ mod tests {
             depot_movements: None,
             balance_details: kontofux_model::BankExtras::default(),
             statements: Vec::new(),
+            movements_need_tan: false,
         };
         let result = |outcome| crate::types::AccountFetchResult { account: account.clone(), outcome };
         let response = Response::AccountData(vec![

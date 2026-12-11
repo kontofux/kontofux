@@ -767,20 +767,30 @@ pub(crate) fn realised_heading(year: i32) -> String {
 }
 
 /// Why a linked depot can't show what it should, if it can't: its bank
-/// doesn't send statements of holdings, or asks for a TAN for them so
-/// "Synchronize All" leaves it out.
-pub(crate) fn bank_note(linked: bool, services: Option<&AccountServices>) -> Option<String> {
+/// doesn't send statements of holdings, or asks for a TAN for them or for the
+/// movements, so "Synchronize All" leaves them out.
+pub(crate) fn bank_note(linked: bool, services: Option<&AccountServices>, movements_need_tan: bool) -> Option<String> {
     let services = services.filter(|_| linked)?;
     if services.holdings == Availability::NotOffered && services.depot_movements == Availability::NotOffered {
         return Some(gettext("Your bank doesn’t provide statements of this securities account to Kontofux."));
     }
-    services.holdings_tan_required.then(tan_note)
+    if services.holdings_tan_required {
+        return Some(tan_note());
+    }
+    (movements_need_tan && services.depot_movements.is_usable()).then(movements_tan_note)
 }
 
 /// Says that "Synchronize All" leaves a securities account out.
 pub(crate) fn tan_note() -> String {
     gettext(
         "Your bank asks for a TAN each time for this account’s holdings, so Synchronize All Accounts leaves it out. Synchronize it on its own from its menu.",
+    )
+}
+
+/// Says that "Synchronize All" leaves a securities account's movements out.
+pub(crate) fn movements_tan_note() -> String {
+    gettext(
+        "Your bank asks for a TAN each time for this account’s movements, so Synchronize All Accounts leaves them out. Synchronize it on its own from its menu.",
     )
 }
 

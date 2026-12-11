@@ -99,7 +99,7 @@ use recognise::{cross_key_texts, recognise, Bookings, Entry};
 pub use statements::{BankStatement, MAX_STATEMENTS_PER_ACCOUNT};
 
 use crate::depot::merge::{HoldingsUpdate, SyncHoldings, SyncedMovements};
-use crate::extras::Scope;
+use crate::extras::{keys, Scope};
 use crate::fingerprint::{OccurrenceCounter, TransactionFingerprint};
 use crate::{
     AccountType, BankExtras, Database, Date, DismissedBooking, Money, Timestamp, Transaction, TransactionSource,
@@ -175,6 +175,9 @@ pub struct SyncBatch {
     pub holdings: Option<SyncHoldings>,
     /// A depot's movements, if fetched.
     pub security_movements: Option<SyncedMovements>,
+    /// Whether the bank asks for a TAN each time it sends a depot's
+    /// movements; `None` if none were wanted.
+    pub movements_need_tan: Option<bool>,
 }
 
 /// What happened to the account's balance in [`Database::apply_sync_batch`].
@@ -309,6 +312,7 @@ impl Database {
             transactions,
             holdings,
             security_movements,
+            movements_need_tan,
         } = batch;
         let currency = self.account(account_id).ok_or(SyncError::UnknownAccount(account_id))?.currency();
         if !self.account_links.iter().any(|l| l.account_id == account_id && l.connection_id == connection_id) {
@@ -342,6 +346,9 @@ impl Database {
                 summary.reversed_security_entries = outcome.reversed;
                 summary.skipped_security_movements = outcome.skipped;
                 depot_synced_to = complete.then_some(to);
+            }
+            if let Some(needed) = movements_need_tan {
+                self.note_movements_need_tan(account_id, needed);
             }
         }
 
@@ -415,6 +422,20 @@ impl Database {
         summary.payments_executed_despite = reconciled.executed_despite.len();
         self.match_depot_payments();
         Ok(summary)
+    }
+
+    /// Keeps whether the bank of the depot asks for a TAN for its movements.
+    fn note_movements_need_tan(&mut self, account_id: u64, needed: bool) {
+        let account = self.account_mut(account_id);
+        let Some(account) = account.filter(|account| account.extras.has(keys::MOVEMENTS_NEED_TAN) != needed) else {
+            return;
+        };
+        let mut extras = account.extras.edit();
+        match needed {
+            true => _ = extras.mark(keys::MOVEMENTS_NEED_TAN, true),
+            false => extras.remove(keys::MOVEMENTS_NEED_TAN.number()),
+        }
+        account.extras = extras.build();
     }
 
     /// The booking date of the oldest pending entry a bank sync stored for

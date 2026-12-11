@@ -254,6 +254,7 @@ impl BankBackend for FakeBackend {
                         depot_movements: None,
                         balance_details: kontofux_core::BankExtras::default(),
                         statements: Vec::new(),
+                        movements_need_tan: false,
                     }),
                 }
             };

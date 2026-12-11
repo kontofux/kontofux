@@ -12,19 +12,18 @@
 
 mod support;
 
-use kontofux_banking::types::{
-    AccountData, AccountFetch, AccountRef, DateRange, FetchRequest, MovementDirection, MovementIndicator,
-    RemoteAccount, RemoteHoldings, RemotePosition,
-};
-use kontofux_banking::{BankBackend, BankError, SetupRequest, SetupResponse, Validate};
+use kontofux_banking::types::{AccountRef, MovementDirection, MovementIndicator, RemoteHoldings, RemotePosition};
 use kontofux_fints_testkit::bank::{MockDepot, Sca, Scenario, Transaction};
 use kontofux_fints_testkit::fixtures;
 use kontofux_model::{
     AccountType, Availability, Currency, Date, Decimal, Isin, Money, PriceUnit, QuantityKind, SecurityPrice, Wkn,
 };
 
-use crate::support::app::{answers, connection, App};
-use crate::support::depot::{bond, shares_and_fund, total, DEPOT_IBAN, DEPOT_NUMBER, MOVEMENTS};
+use crate::support::app::App;
+use crate::support::depot::{
+    accounts, bond, depot_account, depot_fetch, fetch, november, shares_and_fund, total, DEPOT_IBAN, DEPOT_NUMBER,
+    MOVEMENTS,
+};
 
 /// `document` cut by the bank into three pages, the first cut inside a
 /// field.
@@ -68,45 +67,6 @@ fn per_unit(mantissa: i64, scale: u8, currency: &str) -> SecurityPrice {
 
 fn percent(mantissa: i64, scale: u8) -> SecurityPrice {
     SecurityPrice { value: decimal(mantissa, scale), unit: PriceUnit::PercentOfFace }
-}
-
-/// The login's accounts, as the setup lists them.
-fn accounts(app: &mut App) -> Vec<RemoteAccount> {
-    let request = SetupRequest::RefreshAccounts { connection: connection() };
-    let response = app.run(|script| answers(script, &[fixtures::PIN]), |backend, op| backend.setup(op, &request));
-    match response {
-        Ok(SetupResponse::Accounts(accounts)) => accounts,
-        other => panic!("not accounts: {other:?}"),
-    }
-}
-
-fn depot_account(app: &mut App) -> RemoteAccount {
-    let accounts = accounts(app);
-    accounts.into_iter().find(|account| account.reference.account_number.as_deref() == Some(DEPOT_NUMBER)).unwrap()
-}
-
-/// November, as the movements are asked for.
-fn november() -> DateRange {
-    DateRange { from: day(2026, 11, 1), to: Some(day(2026, 11, 30)) }
-}
-
-fn depot_fetch(account: &AccountRef, holdings: bool, movements: Option<DateRange>) -> AccountFetch {
-    AccountFetch { account: account.clone(), balances: false, transactions: None, holdings, depot_movements: movements }
-}
-
-/// Fetches `fetch`, answering the PIN and a TAN for each page a bank that
-/// wants one may send.
-fn fetch(app: &mut App, fetch: Vec<AccountFetch>) -> Vec<Result<AccountData, BankError>> {
-    let request = FetchRequest { accounts: fetch };
-    let results = app.run(
-        |script| answers(script, &[fixtures::PIN, fixtures::TAN, fixtures::TAN, fixtures::TAN, fixtures::TAN]),
-        |backend, op| backend.fetch_account_data(op, &connection(), &request),
-    );
-    let results = results.unwrap();
-    for result in &results {
-        assert!(result.validate().is_ok(), "what the backend sends is valid: {result:?}");
-    }
-    results.into_iter().map(|result| result.outcome).collect()
 }
 
 fn holdings_of(app: &mut App) -> RemoteHoldings {

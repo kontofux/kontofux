@@ -164,6 +164,7 @@ fn account_data() -> AccountData {
         depot_movements: None,
         balance_details: said(keys::PRODUCT_NAME, "Girokonto"),
         statements: vec![statement()],
+        movements_need_tan: false,
     }
 }
 
@@ -402,6 +403,7 @@ fn client_messages() -> Vec<ClientMessage> {
                             depot_movements: Some(DateRange { from: DAY, to: Some(DAY) }),
                         },
                     ],
+                    movements_without_tan: false,
                 },
             },
         ),
