@@ -979,8 +979,14 @@ needed to open. So a row certainly below the screen waits
 widget of about its height, and the next frames build the rest from the top
 down, 5 ms per frame (`State::build_waiting`), about a third of a second in
 all; what is scrolled to meanwhile is built before the frame that shows it.
-After that every list item has its widgets and scrolling works as if they
-had been there from the start. Another number format fills in the rows on
+Only these rows wait, never one GTK asks for at another time, nor the
+list's last: the Home, End and Page keys create the row they go to and give
+it the keyboard focus at once, which an empty widget can't take (`RowModel`
+knows when it announces a change, `State::may_wait`). The widgets of a row
+are in a `row_stack::RowStack`, a `GtkStack` that passes the focus GTK gives
+the list item on to the row it shows; the list item of a day's heading,
+which has nothing to focus, takes it itself, as the arrow keys and Tab don't
+get past a row that can't. Another number format fills in the rows on
 screen again instead of replacing them. Tooltips of widgets made per row are
 set while the widget is invisible (`widgets::set_tooltip_of_new`): for a
 visible one GTK asks the X server for the pointer each time. Measured on X11

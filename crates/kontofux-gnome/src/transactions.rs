@@ -38,7 +38,8 @@
 // its transactions made scrolling jump). Widgets are built once per
 // recycled list item, when it shows its first row, and only filled in on
 // `bind` from then on; when the list gets new rows, the items below the
-// screen get theirs over the next frames (`crate::first_screen`).
+// screen get theirs over the next frames (`crate::first_screen`), an item
+// GTK asks for at any other time at once.
 // The details of an expanded transaction are looked up in the database by
 // id when it is expanded.
 //
@@ -84,6 +85,7 @@ use crate::purpose_text;
 use crate::row_columns::{self, Columns, WidthClass};
 use crate::row_list::{CatchUp, RowList, SearchTexts};
 use crate::row_model::RowModel;
+use crate::row_stack::RowStack;
 use crate::search_text::SharedName;
 use crate::search_warmup::{self, Job, RowsState, SearchWarmup, Steps};
 use crate::style;
@@ -501,12 +503,21 @@ impl State {
         widgets
     }
 
-    /// Whether the widgets of `item` may be built later (see
-    /// `crate::first_screen`).
+    /// Whether `item`, which gets a row now, may wait for its widgets: only
+    /// one of the many GTK asks for when the rows changed. It asks for a
+    /// single one to give it the keyboard focus (the End key: the last row,
+    /// however far below), which an empty widget can't take. The last row
+    /// of a short list is among the many and never waits, for the same key.
+    fn may_wait(&self, item: &gtk::ListItem) -> bool {
+        self.model.is_announcing()
+            && !self.items.borrow().contains_key(item)
+            && item.position() + 1 < self.model.n_items()
+            && self.can_wait(item)
+    }
+
+    /// Whether the widgets of `item`, which has none, may be built later
+    /// (see `crate::first_screen`).
     fn can_wait(&self, item: &gtk::ListItem) -> bool {
-        if self.items.borrow().contains_key(item) {
-            return false;
-        }
         let Some(list_view) = self.list_view.get().and_then(glib::WeakRef::upgrade) else { return false };
         // The list is at most as high as its window; its own height isn't
         // known yet when the tab is first shown.
@@ -683,7 +694,7 @@ impl State {
         self.build_waiting(None);
         let widgets = self.items.borrow().values().find(|widgets| widgets.bound_transaction() == Some(id)).cloned();
         if let Some(widgets) = widgets {
-            widgets.focus_row();
+            widgets.stack.grab_focus();
         }
     }
 
@@ -1331,11 +1342,9 @@ fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
         // Every row's own click affordance (the month header's button, an
         // expander row's header) gives the feedback; the list item itself
-        // is neither selectable nor activatable, and leaves the keyboard
-        // focus to the row's own controls.
+        // is neither selectable nor activatable.
         item.set_selectable(false);
         item.set_activatable(false);
-        item.set_focusable(false);
     });
     let weak = Rc::downgrade(state);
     factory.connect_bind(move |_, item| {
@@ -1345,7 +1354,13 @@ fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         let Some(row) = item.item().as_ref().and_then(RowModel::row_of) else {
             return;
         };
-        if state.can_wait(item) {
+        // The keyboard focus is for the row's own controls. A day's heading
+        // has none, but the arrow keys, Tab and the Page keys go from item
+        // to item and stop before one that can't take the focus.
+        let day = if let Row::Day(date) = row { Some(state.headings.day(date)) } else { None };
+        item.set_focusable(day.is_some());
+        item.set_accessible_label(day.as_deref().unwrap_or_default());
+        if state.may_wait(item) {
             state.wait(item, &row);
         } else {
             state.widgets_of(item).bind(row, &state);
@@ -1379,7 +1394,7 @@ const PAYEE_START: i32 = 34;
 
 /// The widgets of one list item: one of each row kind, the bound one shown.
 struct ItemWidgets {
-    stack: gtk::Stack,
+    stack: RowStack,
     month: gtk::Button,
     month_label: gtk::Label,
     chevron: gtk::Image,
@@ -1528,10 +1543,7 @@ impl ItemWidgets {
         // second one before the first.
         transaction.add_suffix(&trailing);
 
-        let stack = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
-        stack.add_child(&month);
-        stack.add_child(&day);
-        stack.add_child(&transaction);
+        let stack = RowStack::new(&[month.upcast_ref(), day.upcast_ref(), transaction.upcast_ref()]);
 
         let widgets = Rc::new(ItemWidgets {
             stack,
@@ -1811,7 +1823,7 @@ impl ItemWidgets {
             // any click on a list item does: without it, the selection's
             // keys (Ctrl+M, Delete, Shift+Up/Down) would go wherever the
             // focus was before, e.g. the view switcher.
-            this.focus_row();
+            this.stack.grab_focus();
         });
         self.transaction.add_controller(click);
     }
@@ -1863,13 +1875,6 @@ impl ItemWidgets {
         state.focus_transaction(next);
     }
 
-    /// Gives this row the keyboard focus.
-    fn focus_row(&self) {
-        if !self.transaction.grab_focus() {
-            self.transaction.child_focus(gtk::DirectionType::TabForward);
-        }
-    }
-
     fn bind(&self, row: Row, state: &State) {
         self.bound.replace(Some(row.clone()));
         match row {
@@ -1877,11 +1882,11 @@ impl ItemWidgets {
                 self.month_label.set_label(&state.headings.month((year, month)));
                 let collapsed = state.list.borrow().is_collapsed((year, month));
                 self.chevron.set_icon_name(Some(chevron_icon_name(collapsed)));
-                self.stack.set_visible_child(&self.month);
+                self.stack.show(&self.month);
             }
             Row::Day(date) => {
                 self.day.set_label(&state.headings.day(date));
-                self.stack.set_visible_child(&self.day);
+                self.stack.show(&self.day);
             }
             Row::Transaction(row) => {
                 self.clear_details();
@@ -1913,7 +1918,7 @@ impl ItemWidgets {
                 self.transaction.set_expanded(expanded);
                 self.show_expansion(row.id, state);
                 self.show_selection(state);
-                self.stack.set_visible_child(&self.transaction);
+                self.stack.show(&self.transaction);
             }
         }
     }
@@ -2615,6 +2620,144 @@ mod tests {
             view.clear();
             assert!(state.waiting.borrow().is_empty() && state.items.borrow().is_empty());
             window.destroy();
+        });
+    }
+
+    /// Runs what `view`'s list binds to `key`, as for a key pressed on a
+    /// heading, and lays the list out. Returns the position of the row with
+    /// the keyboard focus then.
+    fn run_binding(view: &TransactionsView, pages: &adw::ViewStack, key: gdk::Key) -> Option<u32> {
+        let list_view = view.state.list_view.get().and_then(glib::WeakRef::upgrade).unwrap();
+        let shortcut = list_view
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(|controller| controller.ok().and_downcast::<gtk::ShortcutController>())
+            .flat_map(|controller| controller.iter::<glib::Object>().flatten().collect::<Vec<_>>())
+            .filter_map(|shortcut| shortcut.downcast::<gtk::Shortcut>().ok())
+            .find(|shortcut| {
+                let trigger = shortcut.trigger().and_downcast::<gtk::KeyvalTrigger>();
+                trigger.is_some_and(|trigger| trigger.keyval() == key && trigger.modifiers().is_empty())
+            })
+            .expect("a list view moves by this key");
+        let action = shortcut.action().unwrap();
+        action.activate(gtk::ShortcutActionFlags::empty(), &list_view, shortcut.arguments().as_ref());
+        lay_out_pages(pages);
+        focused(view)
+    }
+
+    /// The arrow keys, Tab and the Page keys stop before a row that can't
+    /// take the focus.
+    #[test]
+    fn every_row_can_take_the_keyboard_focus() {
+        crate::display_test::with_gtk(|| {
+            let database = big_database(BigDatabase { accounts: 1, years: 1, per_month: 2 });
+            let (view, _, window) = unopened_view();
+            let source =
+                Source { database: &database, account_ids: None, analysis: None, settings: Settings::default() };
+            view.catch_up(CatchUp::Reload, &source, false);
+            view.state.build_waiting(None);
+            let items: Vec<gtk::Widget> =
+                view.state.items.borrow().values().filter_map(|widgets| widgets.stack.parent()).collect();
+            assert_eq!(items.len(), view.state.model.n_items() as usize);
+            for item in items {
+                assert!(item.grab_focus());
+                assert!(focused(&view).is_some());
+            }
+            window.destroy();
+        });
+    }
+
+    /// The position of the row of `view` with the keyboard focus.
+    fn focused(view: &TransactionsView) -> Option<u32> {
+        let focus = view.root.root().and_then(|root| root.focus())?;
+        let items = view.state.items.borrow();
+        // In the row, or (a day's heading) on the list item around it.
+        let has_focus = |widgets: &ItemWidgets| {
+            focus.is_ancestor(&widgets.stack) || widgets.stack.parent().is_some_and(|item| item == focus)
+        };
+        items.iter().find(|(_, widgets)| has_focus(widgets)).map(|(item, _)| item.position())
+    }
+
+    /// GTK gives the focus to a far row by asking for its widgets and
+    /// focusing them at once; without any the key did nothing.
+    #[test]
+    fn the_end_key_reaches_the_last_row_at_once() {
+        crate::display_test::with_gtk(|| {
+            // Fewer rows than GTK asks for at once, and many more.
+            for (per_month, years) in [(2, 1), (10, 5)] {
+                let database = big_database(BigDatabase { accounts: 1, years, per_month });
+                // Right after the list was filled, and later.
+                for later in [false, true] {
+                    let (view, pages, window) = unopened_view();
+                    let source = Source {
+                        database: &database,
+                        account_ids: None,
+                        analysis: None,
+                        settings: Settings::default(),
+                    };
+                    pages.set_visible_child_name("transactions");
+                    view.catch_up(CatchUp::Reload, &source, false);
+                    lay_out_pages(&pages);
+                    assert!(!view.state.waiting.borrow().is_empty());
+                    if later {
+                        view.state.build_waiting(None);
+                        lay_out_pages(&pages);
+                    }
+                    let last = view.state.model.n_items() - 1;
+                    let case = format!("{} rows, later: {later}", last + 1);
+
+                    assert_eq!(run_binding(&view, &pages, gdk::Key::Home), Some(0), "{case}");
+                    assert_eq!(run_binding(&view, &pages, gdk::Key::End), Some(last), "{case}");
+                    let position = view.scrolled.vadjustment();
+                    assert!(position.value() > 0.0, "{case}");
+                    assert_eq!(run_binding(&view, &pages, gdk::Key::Home), Some(0), "{case}");
+                    assert_eq!(position.value(), 0.0, "{case}");
+                    window.destroy();
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn the_page_keys_move_as_if_every_row_had_its_widgets() {
+        crate::display_test::with_gtk(|| {
+            let database = big_database(BigDatabase { accounts: 1, years: 3, per_month: 10 });
+            let moves = |later: bool| {
+                let (view, pages, window) = unopened_view();
+                let source =
+                    Source { database: &database, account_ids: None, analysis: None, settings: Settings::default() };
+                pages.set_visible_child_name("transactions");
+                view.catch_up(CatchUp::Reload, &source, false);
+                lay_out_pages(&pages);
+                if later {
+                    view.state.build_waiting(None);
+                    lay_out_pages(&pages);
+                }
+                let keys = [
+                    gdk::Key::Home,
+                    gdk::Key::Page_Down,
+                    gdk::Key::Page_Down,
+                    gdk::Key::End,
+                    gdk::Key::Page_Up,
+                    gdk::Key::Page_Up,
+                ];
+                let positions = keys.map(|key| {
+                    let position = run_binding(&view, &pages, key);
+                    // A frame passes between two keys.
+                    view.state.build_waiting(Some(first_screen::FRAME_BUDGET));
+                    position
+                });
+                window.destroy();
+                positions
+            };
+            let positions = moves(false);
+            assert_eq!(positions, moves(true));
+            let [home, down, further, end, up, higher] =
+                positions.map(|position| position.expect("a row has the focus"));
+            assert!(
+                home == 0 && home < down && down < further && further < up && higher < up && up < end,
+                "{positions:?}"
+            );
         });
     }
 

@@ -25,7 +25,7 @@
 // row, and a change of the account selection, the search or a collapsed
 // month costs one pass over the rows in Rust and one `items-changed`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::gio;
@@ -42,6 +42,8 @@ mod imp {
     #[derive(Default)]
     pub struct RowModel {
         pub(super) list: RefCell<Rc<RefCell<RowList>>>,
+        /// The list view is being told of a change.
+        pub(super) announcing: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -88,10 +90,19 @@ impl RowModel {
     pub(crate) fn change<R>(&self, change: impl FnOnce(&mut RowList) -> (Vec<Splice>, R)) -> R {
         let list = Rc::clone(&self.imp().list.borrow());
         let (splices, result) = change(&mut list.borrow_mut());
+        self.imp().announcing.set(true);
         for Splice { position, removed, added } in splices {
             self.items_changed(to_u32(position), to_u32(removed), to_u32(added));
         }
+        self.imp().announcing.set(false);
         result
+    }
+
+    /// Whether the list view is being told of a change: it asks for all the
+    /// rows around its position then, and only for rows it needs at once
+    /// (to show or focus them) at any other time.
+    pub(crate) fn is_announcing(&self) -> bool {
+        self.imp().announcing.get()
     }
 
     /// The row an item of this model shows.

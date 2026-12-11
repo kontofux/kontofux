@@ -85,6 +85,7 @@ mod reports_view;
 mod row_columns;
 mod row_list;
 mod row_model;
+mod row_stack;
 mod rule_dialog;
 mod salary_dialog;
 mod saver;
