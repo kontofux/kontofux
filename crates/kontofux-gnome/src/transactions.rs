@@ -85,7 +85,7 @@ use crate::first_screen;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::purpose_text;
 use crate::row_columns::{self, Columns, WidthClass};
-use crate::row_list::{CatchUp, RowList, SearchTexts};
+use crate::row_list::{CatchUp, RowList, SearchTexts, Splice};
 use crate::row_model::RowModel;
 use crate::row_stack::RowStack;
 use crate::search_text::SharedName;
@@ -278,7 +278,7 @@ struct DeferredReload {
     names: RowNames,
     analysis: Option<Arc<Analysis>>,
     reformat: bool,
-    scroll_to_top: bool,
+    to_top: bool,
 }
 
 /// The texts of the day and month headings, each made once (a few
@@ -327,8 +327,6 @@ struct State {
     waiting: RefCell<HashSet<gtk::ListItem>>,
     /// The next frame builds waiting items.
     building_waiting: Cell<bool>,
-    /// The list is about to be scrolled to its top, wherever it is now.
-    going_to_top: Cell<bool>,
     list_view: OnceCell<glib::WeakRef<gtk::ListView>>,
     /// The transactions selected for a batch edit.
     selected: RefCell<RowSelection>,
@@ -431,13 +429,11 @@ impl State {
 
     /// Defers the reload `deferred` (without its job) until the search
     /// texts of `lacking`, the transactions whose new rows would lack them,
-    /// are built on a worker thread; then makes it, scrolling `scrolled` to
-    /// the top if it asks for that.
+    /// are built on a worker thread; then makes it.
     fn defer_reload(
         self: &Rc<Self>,
         deferred: impl FnOnce(u64, Arc<AtomicBool>) -> DeferredReload,
         lacking: Vec<Arc<Transaction>>,
-        scrolled: glib::WeakRef<gtk::ScrolledWindow>,
     ) {
         let job = self.last_deferred.get() + 1;
         self.last_deferred.set(job);
@@ -465,15 +461,33 @@ impl State {
                 }
             };
             let transactions: Vec<&Arc<Transaction>> = deferred.transactions.iter().collect();
-            state.going_to_top.set(deferred.scroll_to_top);
-            state.model.change(|list| {
-                let splices =
-                    list.reload_with_search_texts(&transactions, deferred.names, deferred.analysis.as_deref(), &texts);
-                (splices, ())
+            state.replace_rows(deferred.to_top, |list| {
+                list.reload_with_search_texts(&transactions, deferred.names, deferred.analysis.as_deref(), &texts)
             });
-            let scrolled = scrolled.upgrade().filter(|_| deferred.scroll_to_top);
-            state.caught_up(deferred.reformat, scrolled.as_ref());
+            state.caught_up(deferred.reformat);
         });
+    }
+
+    /// Replaces the rows with `change`, shown from the first one on if
+    /// `to_top`, else where the list is.
+    fn replace_rows(&self, to_top: bool, change: impl FnOnce(&mut RowList) -> Vec<Splice>) {
+        let list_view = self.list_view.get().and_then(glib::WeakRef::upgrade).filter(|_| to_top);
+        let Some(list_view) = list_view else {
+            self.model.change(|list| (change(list), ()));
+            return;
+        };
+        // New rows have no height until they are laid out: scrolled to its
+        // top before that, the list could end up at its end. It would also
+        // ask for the widgets of the rows there when no change is
+        // announced, so none of them could wait (see `Self::may_wait`).
+        // Given its model anew, it starts at the first row.
+        let shown = list_view.model();
+        list_view.set_model(None::<&gtk::SelectionModel>);
+        if let Some(position) = list_view.vadjustment() {
+            position.set_value(0.0);
+        }
+        self.model.change(|list| (change(list), ()));
+        self.model.announce(|| list_view.set_model(shown.as_ref()));
     }
 
     /// Cancels the reload waiting for search texts, if any; returns it.
@@ -524,12 +538,8 @@ impl State {
         // The list is at most as high as its window; its own height isn't
         // known yet when the tab is first shown.
         let room = std::iter::successors(list_view.parent(), |widget| widget.parent()).map(|widget| widget.height());
-        let position = list_view.vadjustment().filter(|_| !self.going_to_top.get());
-        first_screen::can_wait(
-            item.position(),
-            room.max().unwrap_or(0),
-            position.map_or(0.0, |position| position.value()),
-        )
+        let offset = list_view.vadjustment().map_or(0.0, |position| position.value());
+        first_screen::can_wait(item.position(), room.max().unwrap_or(0), offset)
     }
 
     /// Keeps the place of `row` in `item` until a later frame builds its
@@ -587,10 +597,9 @@ impl State {
     }
 
     /// Ends catching up with a change: sizes the columns, shows every row
-    /// anew in another number format (`reformat`), lets go of what is gone,
-    /// lets the search warm-up look at the new rows and scrolls `scrolled`
-    /// to the top, if given.
-    fn caught_up(self: &Rc<Self>, reformat: bool, scrolled: Option<&gtk::ScrolledWindow>) {
+    /// anew in another number format (`reformat`), lets go of what is gone and
+    /// lets the search warm-up look at the new rows.
+    fn caught_up(self: &Rc<Self>, reformat: bool) {
         let amount_chars = self.list.borrow().amounts().chars(self.settings.get());
         self.set_columns(Columns { amount_chars, ..self.columns.get() });
         if reformat {
@@ -599,10 +608,6 @@ impl State {
         self.rows_changed();
         let steps = self.warmup.borrow_mut().rows_changed(self.rows_state());
         self.take_steps(steps);
-        if let Some(scrolled) = scrolled {
-            scrolled.vadjustment().set_value(0.0);
-        }
-        self.going_to_top.set(false);
     }
 
     /// Runs `f` with the rows and whether each is shown.
@@ -735,7 +740,6 @@ impl State {
 /// The Transactions tab's content; see the module documentation.
 pub(crate) struct TransactionsView {
     root: gtk::Box,
-    scrolled: gtk::ScrolledWindow,
     content: gtk::Stack,
     empty: adw::StatusPage,
     search_bar: gtk::SearchBar,
@@ -770,7 +774,6 @@ impl TransactionsView {
             items: RefCell::default(),
             waiting: RefCell::default(),
             building_waiting: Cell::new(false),
-            going_to_top: Cell::new(false),
             list_view: OnceCell::new(),
             selected: RefCell::default(),
             selection_mode: Cell::new(false),
@@ -831,7 +834,6 @@ impl TransactionsView {
         );
         let view = Rc::new(TransactionsView {
             root,
-            scrolled,
             content,
             empty,
             search_bar,
@@ -889,9 +891,10 @@ impl TransactionsView {
 
     /// Catches up with what changed in `source` since the rows were made
     /// (see `crate::row_list::Pending`), changing only the rows that
-    /// differ. `scroll_to_top` after a different account selection; the
-    /// position is kept otherwise.
-    pub(crate) fn catch_up(&self, catch_up: CatchUp, source: &Source<'_>, scroll_to_top: bool) {
+    /// differ. `to_top` after a different account selection (which reloads
+    /// them all): the list starts at its top; the position is kept
+    /// otherwise.
+    pub(crate) fn catch_up(&self, catch_up: CatchUp, source: &Source<'_>, to_top: bool) {
         let names = RowNames::of(source.database);
         // Rows show amounts in the number format; colours follow the CSS.
         // Their menus offer recording as purchases once there is a
@@ -899,13 +902,14 @@ impl TransactionsView {
         let mut reformat = self.state.settings.replace(source.settings).number_format()
             != source.settings.number_format()
             || self.state.has_depots.replace(names.has_depots) != names.has_depots;
-        let mut scroll_to_top = scroll_to_top;
-        let mut catch_up = catch_up;
+        let mut to_top = to_top;
+        // Other accounts' rows replace all.
+        let mut catch_up = if to_top { CatchUp::Reload } else { catch_up };
         // A reload waiting for search texts would show what was there when
         // it was asked for: after any change, reload what is there now.
         if let Some(deferred) = self.state.cancel_deferred_reload() {
             reformat |= deferred.reformat;
-            scroll_to_top |= deferred.scroll_to_top;
+            to_top |= deferred.to_top;
             catch_up = CatchUp::Reload;
         }
         let in_scope =
@@ -942,15 +946,14 @@ impl TransactionsView {
                     names,
                     analysis: source.analysis.cloned(),
                     reformat,
-                    scroll_to_top,
+                    to_top,
                 };
-                self.state.defer_reload(deferred, lacking, self.scrolled.downgrade());
+                self.state.defer_reload(deferred, lacking);
                 return;
             }
-            self.state.going_to_top.set(scroll_to_top);
-            model.change(|list| (list.reload(&transactions, names, source.analysis()), ()));
+            self.state.replace_rows(to_top, |list| list.reload(&transactions, names, source.analysis()));
         }
-        self.state.caught_up(reformat, scroll_to_top.then_some(&self.scrolled));
+        self.state.caught_up(reformat);
     }
 
     /// Shows only the transactions of `selection` (`None`: all again).
@@ -1186,9 +1189,8 @@ impl TransactionsView {
             let order = if value == "oldest" { SortOrder::OldestFirst } else { SortOrder::NewestFirst };
             action.set_state(&value.to_variant());
             if view.state.list.borrow().order() != order {
-                view.state.model.change(|list| (list.set_order(order), ()));
+                view.state.replace_rows(true, |list| list.set_order(order));
                 view.state.rows_changed();
-                view.scrolled.vadjustment().set_value(0.0);
             }
         });
         self.actions.add_action(&sort);
@@ -2608,8 +2610,8 @@ mod tests {
     fn a_list_wider_than_its_window_can_be_scrolled() {
         crate::display_test::with_gtk(|| {
             let view = view();
-            assert_ne!(view.scrolled.hscrollbar_policy(), gtk::PolicyType::Never);
-            assert_ne!(view.scrolled.hscrollbar_policy(), gtk::PolicyType::External);
+            assert_ne!(scrolled(&view).hscrollbar_policy(), gtk::PolicyType::Never);
+            assert_ne!(scrolled(&view).hscrollbar_policy(), gtk::PolicyType::External);
         });
     }
 
@@ -2710,7 +2712,7 @@ mod tests {
     fn the_columns_follow_the_room_of_the_list() {
         crate::display_test::with_gtk(|| {
             let view = view();
-            let bin = view.scrolled.parent().and_downcast::<adw::BreakpointBin>().unwrap();
+            let bin = scrolled(&view).parent().and_downcast::<adw::BreakpointBin>().unwrap();
             for (width, class) in [
                 (900, WidthClass::Wide),
                 (700, WidthClass::Medium),
@@ -2820,6 +2822,16 @@ mod tests {
         pages.allocate(900, 800, -1, None);
     }
 
+    fn scrolled(view: &TransactionsView) -> gtk::ScrolledWindow {
+        let list_view = view.state.list_view.get().and_then(glib::WeakRef::upgrade).unwrap();
+        list_view.parent().and_downcast().unwrap()
+    }
+
+    /// How far `view`'s list is scrolled down.
+    fn position_of(view: &TransactionsView) -> gtk::Adjustment {
+        scrolled(view).vadjustment()
+    }
+
     /// The rows `view`'s items with widgets show, by position.
     fn built(view: &TransactionsView) -> Vec<(u32, Row)> {
         let items = view.state.items.borrow();
@@ -2859,7 +2871,7 @@ mod tests {
             lay_out_pages(&pages);
             state.build_waiting(Some(Duration::ZERO));
             assert_eq!(built(&view).len(), on_screen);
-            view.scrolled.vadjustment().set_value(400.0);
+            position_of(&view).set_value(400.0);
             state.build_waiting(Some(Duration::ZERO));
             assert_eq!(built(&view).len(), on_screen + 400 / first_screen::LEAST_ROW_HEIGHT as usize);
             assert!(in_order(&built(&view)));
@@ -2871,7 +2883,7 @@ mod tests {
 
             // Another account, shown from its top wherever the list was.
             view.catch_up(CatchUp::Reload, &source(Some(&[1])), true);
-            assert_eq!(view.scrolled.vadjustment().value(), 0.0);
+            assert_eq!(position_of(&view).value(), 0.0);
             assert!(!state.waiting.borrow().is_empty());
             assert_eq!(built(&view).len(), on_screen);
             assert!(in_order(&built(&view)));
@@ -2879,6 +2891,167 @@ mod tests {
             // Nothing is left to build once the database locks.
             view.clear();
             assert!(state.waiting.borrow().is_empty() && state.items.borrow().is_empty());
+            window.destroy();
+        });
+    }
+
+    /// Scrolls `view`'s laid-out list far down, where every row has its
+    /// widgets.
+    fn scroll_far_down(view: &TransactionsView, pages: &adw::ViewStack) {
+        let position = position_of(view);
+        position.set_value(position.upper() / 2.0);
+        for _ in 0..2 {
+            lay_out_pages(pages);
+            view.state.build_waiting(None);
+        }
+        assert!(position.value() > 10.0 * position.page_size(), "{}", position.value());
+    }
+
+    /// Checks that `view` got new rows, shown from the top, of which only
+    /// those of the first screen have widgets before the next frames.
+    fn assert_starts_at_the_top(view: &TransactionsView, pages: &adw::ViewStack, case: &str) {
+        let first_screen: Vec<u32> = (0..800 / first_screen::LEAST_ROW_HEIGHT as u32).collect();
+        for _ in 0..2 {
+            let positions: Vec<u32> = built(view).iter().map(|(position, _)| *position).collect();
+            assert_eq!(positions, first_screen, "{case}");
+            assert!(!view.state.waiting.borrow().is_empty(), "{case}");
+            lay_out_pages(pages);
+            assert_eq!(position_of(view).value(), 0.0, "{case}");
+            view.state.build_waiting(Some(Duration::ZERO));
+        }
+        view.state.build_waiting(None);
+        lay_out_pages(pages);
+        assert_eq!(position_of(view).value(), 0.0, "{case}");
+    }
+
+    /// Other rows used to start at their end when the first one was
+    /// another (rows have no height before they are laid out), and all
+    /// about 200 rows GTK asks for got their widgets at once.
+    #[test]
+    fn other_rows_start_at_the_top_however_far_down_the_list_was() {
+        crate::display_test::with_gtk(|| {
+            let mut database = big_database(BigDatabase { accounts: 3, years: 4, per_month: 10 });
+            // The newest month of account 2 is another, that of 3 the same.
+            let end = kontofux_core::Date::new(2026, 6, 1).unwrap();
+            database.transactions.retain(|tx| tx.account_id != 2 || tx.booking_date < end);
+            let (view, pages, window) = unopened_view();
+            let show = |account: u64, to_top| {
+                let source = Source {
+                    database: &database,
+                    account_ids: Some(&[account]),
+                    analysis: None,
+                    settings: Settings::default(),
+                };
+                view.catch_up(CatchUp::Reload, &source, to_top);
+            };
+            pages.set_visible_child_name("transactions");
+            show(1, false);
+            lay_out_pages(&pages);
+
+            for (case, account) in [("another newest month", 2), ("back", 1), ("the same newest month", 3)] {
+                scroll_far_down(&view, &pages);
+                show(account, true);
+                assert_starts_at_the_top(&view, &pages, case);
+            }
+            for order in ["oldest", "newest"] {
+                scroll_far_down(&view, &pages);
+                view.actions.activate_action("sort", Some(&order.to_variant()));
+                assert_starts_at_the_top(&view, &pages, order);
+            }
+
+            // Leaving a figure's transactions for another account changes
+            // the rows twice before they are laid out.
+            let ids = database.transactions.iter().filter(|tx| tx.booking_date.year() < 2026).map(|tx| tx.id).collect();
+            view.set_selection(Some(TransactionSelection { label: String::new(), ids }));
+            lay_out_pages(&pages);
+            scroll_far_down(&view, &pages);
+            view.set_selection(None);
+            show(2, true);
+            assert_starts_at_the_top(&view, &pages, "without the selection");
+
+            // From a list that has nothing to show.
+            scroll_far_down(&view, &pages);
+            view.set_selection(Some(TransactionSelection { label: String::new(), ids: HashSet::new() }));
+            lay_out_pages(&pages);
+            view.set_selection(None);
+            show(1, true);
+            assert_starts_at_the_top(&view, &pages, "from an empty list");
+            window.destroy();
+        });
+    }
+
+    /// With a search, another account's rows come once their search texts
+    /// are built on a worker thread.
+    #[test]
+    fn rows_that_waited_for_their_search_texts_start_at_the_top() {
+        crate::display_test::with_gtk(|| {
+            let mut database = big_database(BigDatabase { accounts: 2, years: 10, per_month: 20 });
+            let end = kontofux_core::Date::new(2026, 6, 1).unwrap();
+            database.transactions.retain(|tx| tx.account_id != 2 || tx.booking_date < end);
+            let (view, pages, window) = unopened_view();
+            let show = |account: u64, to_top| {
+                let source = Source {
+                    database: &database,
+                    account_ids: Some(&[account]),
+                    analysis: None,
+                    settings: Settings::default(),
+                };
+                view.catch_up(CatchUp::Reload, &source, to_top);
+            };
+            let wait_for = |done: &dyn Fn() -> bool| {
+                let started = Instant::now();
+                while !done() {
+                    assert!(started.elapsed() < Duration::from_secs(60), "the worker never finished");
+                    glib::MainContext::default().iteration(false);
+                }
+            };
+            pages.set_visible_child_name("transactions");
+            show(1, false);
+            view.state.change_filter(|filter| filter.set_search("sagt danke"));
+            wait_for(&|| view.state.list.borrow().filter().has_search());
+            lay_out_pages(&pages);
+            scroll_far_down(&view, &pages);
+            let before = position_of(&view).value();
+
+            show(2, true);
+            assert!(view.state.deferred.borrow().is_some(), "nothing to wait for");
+            assert_eq!(position_of(&view).value(), before, "the old rows stay until then");
+            wait_for(&|| view.state.deferred.borrow().is_none());
+
+            assert!(view.state.list.borrow().rows().iter().all(|row| match row {
+                Row::Transaction(row) => row.tx.account_id == 2,
+                _ => true,
+            }));
+            assert_starts_at_the_top(&view, &pages, "after waiting");
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn a_reload_of_the_same_accounts_keeps_the_scroll_position() {
+        crate::display_test::with_gtk(|| {
+            let mut database = big_database(BigDatabase { accounts: 1, years: 4, per_month: 10 });
+            let (view, pages, window) = unopened_view();
+            pages.set_visible_child_name("transactions");
+            let reload = |database: &Database| {
+                let source = Source { database, account_ids: None, analysis: None, settings: Settings::default() };
+                view.catch_up(CatchUp::Reload, &source, false);
+                lay_out_pages(&pages);
+            };
+            reload(&database);
+            scroll_far_down(&view, &pages);
+            let position = position_of(&view);
+            let before = position.value();
+
+            reload(&database);
+            assert_eq!(position.value(), before);
+            // A new transaction at the top.
+            let mut new = Transaction::clone(&database.transactions[0]);
+            new.id = 1_000_000;
+            new.booking_date = kontofux_core::Date::new(2026, 12, 31).unwrap();
+            database.transactions.push(new);
+            reload(&database);
+            assert!((position.value() - before).abs() < position.page_size(), "{} {before}", position.value());
             window.destroy();
         });
     }
@@ -3020,7 +3193,7 @@ mod tests {
 
                     assert_eq!(run_binding(&view, &pages, gdk::Key::Home), Some(0), "{case}");
                     assert_eq!(run_binding(&view, &pages, gdk::Key::End), Some(last), "{case}");
-                    let position = view.scrolled.vadjustment();
+                    let position = position_of(&view);
                     assert!(position.value() > 0.0, "{case}");
                     assert_eq!(run_binding(&view, &pages, gdk::Key::Home), Some(0), "{case}");
                     assert_eq!(position.value(), 0.0, "{case}");

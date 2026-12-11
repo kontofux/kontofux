@@ -984,19 +984,22 @@ needed to open. So a row certainly below the screen waits
 widget of about its height, and the next frames build the rest from the top
 down, 5 ms per frame (`State::build_waiting`), about a third of a second in
 all; what is scrolled to meanwhile is built before the frame that shows it.
-Only these rows wait, never one GTK asks for at another time, nor the
-list's last: the Home, End and Page keys create the row they go to and give
-it the keyboard focus at once, which an empty widget can't take (`RowModel`
-knows when it announces a change, `State::may_wait`). The widgets of a row
-are in a `row_stack::RowStack`, a `GtkStack` that passes the focus GTK gives
-the list item on to the row it shows, and lets go of it when the focus moves
-on in either direction; the list item of a day's heading,
-which has nothing to focus, takes it itself, as the arrow keys and Tab don't
-get past a row that can't. Another number format fills in the rows on
-screen again instead of replacing them. Tooltips of widgets made per row are
-set while the widget is invisible (`widgets::set_tooltip_of_new`): for a
-visible one GTK asks the X server for the pointer each time. Measured on X11
-in a release build, from opening the tab for the first time to its first
+Only these rows wait, never one GTK asks for at another time, nor the list's
+last: the Home, End and Page keys create the row they go to and give it the
+keyboard focus at once, which an empty widget can't take (`RowModel` knows when
+it announces a change, `State::may_wait`). Another account and another order
+start at the list's top: the list view gets its model anew
+(`State::replace_rows`). Scrolling it there instead, before the new rows are
+laid out and have a height, could end at the list's end, and the rows on the
+way couldn't wait. The widgets of a row are in a `row_stack::RowStack`, a
+`GtkStack` that passes the focus GTK gives the list item on to the row it
+shows, and lets go of it when the focus moves on in either direction; the list
+item of a day's heading, which has nothing to focus, takes it itself, as the
+arrow keys and Tab don't get past a row that can't. Another number format fills
+in the rows on screen again instead of replacing them. Tooltips of widgets made
+per row are set while the widget is invisible (`widgets::set_tooltip_of_new`):
+for a visible one GTK asks the X server for the pointer each time. Measured on
+X11 in a release build, from opening the tab for the first time to its first
 frame being laid out: 25 ms instead of 485 ms with 1,000 transactions, 55 ms
 instead of 540 ms with 150,000.
 

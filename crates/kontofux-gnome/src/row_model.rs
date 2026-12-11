@@ -90,12 +90,20 @@ impl RowModel {
     pub(crate) fn change<R>(&self, change: impl FnOnce(&mut RowList) -> (Vec<Splice>, R)) -> R {
         let list = Rc::clone(&self.imp().list.borrow());
         let (splices, result) = change(&mut list.borrow_mut());
-        self.imp().announcing.set(true);
-        for Splice { position, removed, added } in splices {
-            self.items_changed(to_u32(position), to_u32(removed), to_u32(added));
-        }
-        self.imp().announcing.set(false);
+        self.announce(|| {
+            for Splice { position, removed, added } in splices {
+                self.items_changed(to_u32(position), to_u32(removed), to_u32(added));
+            }
+        });
         result
+    }
+
+    /// Runs `tell`, which tells the list view of other rows: of a change,
+    /// or by giving it this model.
+    pub(crate) fn announce(&self, tell: impl FnOnce()) {
+        self.imp().announcing.set(true);
+        tell();
+        self.imp().announcing.set(false);
     }
 
     /// Whether the list view is being told of a change: it asks for all the
