@@ -44,7 +44,10 @@
 //     (see docs/architecture.md, "Saving model").
 //   - While a save runs or is due, the application is held
 //     (`gio::Application::hold`), so closing the last window doesn't end the
-//     process before the data is on disk.
+//     process before the data is on disk. The end of the desktop session
+//     ignores that: it is asked to wait (`KontofuxApplication::
+//     session_ending`), and if it doesn't, `Saver::save_at_exit` saves on
+//     the main thread as the last thing the process does.
 //   - Outcomes are reported to the application, which shows failures with
 //     their cause (see `KontofuxApplication::on_save_finished`). A failed
 //     save is retried with growing delays, unless retrying can't help
@@ -65,7 +68,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_channel::oneshot;
@@ -369,10 +372,40 @@ pub(crate) struct Snapshot {
     pub(crate) database: Arc<Database>,
 }
 
+/// Keeps the last save at exit from meeting the worker thread's: they run
+/// one after the other, and once the last one ran, a save that didn't start
+/// yet is dropped instead of replacing the newest version with an older one.
+#[derive(Debug, Default, Clone)]
+struct SaveGate {
+    /// Whether the last save ran.
+    closed: Arc<Mutex<bool>>,
+}
+
+impl SaveGate {
+    /// Runs `save` unless the last save ran already.
+    fn save<R>(&self, save: impl FnOnce() -> R) -> Option<R> {
+        let closed = self.lock();
+        (!*closed).then(save)
+    }
+
+    /// Runs `save` once a running one has ended, and none after it.
+    fn last_save<R>(&self, save: impl FnOnce() -> R) -> R {
+        let mut closed = self.lock();
+        *closed = true;
+        save()
+    }
+
+    /// A save that panicked leaves nothing inconsistent here.
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.closed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Owned by [`KontofuxApplication`]; see the module documentation.
 #[derive(Default)]
 pub(crate) struct Saver {
     state: RefCell<SaverState<oneshot::Sender<bool>>>,
+    gate: SaveGate,
     hold: RefCell<Option<gio::ApplicationHoldGuard>>,
     /// Why the most recent completed save failed.
     failure: Cell<Option<SaveFailure>>,
@@ -407,6 +440,17 @@ impl Saver {
         self.cancel_retry();
         let next = self.state.borrow_mut().retry(Instant::now());
         self.follow(app, next);
+    }
+
+    /// Saves what a running or due save was to write, blocking until it is
+    /// on disk: only as the last thing the process does, when nothing else
+    /// will run any more.
+    pub(crate) fn save_at_exit(&self, app: &KontofuxApplication) {
+        let Some(Snapshot { file, key, database }) = app.save_snapshot() else { return };
+        match self.gate.last_save(|| kontofux_core::save_database(&file, &key, &database)) {
+            Ok(()) => log::info!("Saved the latest changes while quitting"),
+            Err(e) => log::error!("Failed to save the latest changes while quitting: {e}"),
+        }
     }
 
     /// Stops the timers: the automatic retry and a due save's wake-up.
@@ -614,14 +658,17 @@ fn spawn_save(app: &KontofuxApplication, generation: u64, snapshot: Snapshot) {
     // A strong reference is fine: the application object lives until the
     // process exits, and the hold guard keeps that from happening first.
     let app = app.clone();
+    let gate = app.saver().gate.clone();
     glib::spawn_future_local(async move {
         let result = gio::spawn_blocking(move || {
-            kontofux_core::save_database(&snapshot.file, &snapshot.key, &snapshot.database)
+            gate.save(|| kontofux_core::save_database(&snapshot.file, &snapshot.key, &snapshot.database))
         })
         .await;
         let result = match result {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => {
+            Ok(Some(Ok(()))) => Ok(()),
+            // The process is ending: nobody is left to tell.
+            Ok(None) => Err(SaveFailure::Other),
+            Ok(Some(Err(e))) => {
                 // The message contains no database content.
                 log::error!("Failed to save database (change {generation}): {e}");
                 Err(SaveFailure::of(&e))
@@ -647,6 +694,39 @@ mod tests {
 
     const DELAY: u64 = SAVE_DELAY.as_millis() as u64;
     const MAX: u64 = MAX_SAVE_DELAY.as_millis() as u64;
+
+    #[test]
+    fn no_save_runs_after_the_last_one() {
+        let gate = SaveGate::default();
+        assert_eq!(gate.save(|| "a worker's"), Some("a worker's"));
+
+        assert_eq!(gate.last_save(|| "the newest"), "the newest");
+
+        assert_eq!(gate.save(|| "an older version"), None);
+    }
+
+    #[test]
+    fn the_last_save_waits_for_a_running_one() {
+        let gate = SaveGate::default();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (started, running) = std::sync::mpsc::channel();
+        let worker = {
+            let (gate, order) = (gate.clone(), Arc::clone(&order));
+            std::thread::spawn(move || {
+                gate.save(|| {
+                    started.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(20));
+                    order.lock().unwrap().push("running");
+                })
+            })
+        };
+        running.recv().unwrap();
+
+        gate.last_save(|| order.lock().unwrap().push("last"));
+
+        worker.join().unwrap();
+        assert_eq!(*order.lock().unwrap(), ["running", "last"]);
+    }
 
     /// The saver after one change at 0 whose save runs (generation 1).
     fn saving() -> SaverState<&'static str> {

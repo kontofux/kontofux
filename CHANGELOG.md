@@ -98,9 +98,9 @@ A release's section is also its release notes on GitHub.
   once.
 - Changes are saved together a moment after the last of a series of edits
   (at most 3 seconds after the first) instead of after every single one,
-  which spares the disk and the battery. Quitting, closing the window and
-  locking still save everything first; sending a payment and what the bank
-  reports are saved at once.
+  which spares the disk and the battery. Quitting, closing the window,
+  locking, logging out and shutting down save everything first; sending a
+  payment and what the bank reports are saved at once.
 - "Mark as Recurring…" for many selected transactions, a position's
   dividends, the payment picker of a securities entry and the securities
   payments in "Transfers Between Your Accounts" no longer search the whole

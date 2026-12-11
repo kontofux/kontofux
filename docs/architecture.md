@@ -848,10 +848,19 @@ Every format change follows this procedure:
   (`SaverState`: generations, the delay with the time passed in, waiters for
   `flush`, failures) are GTK-free and unit-tested.
 - Nothing is lost when Kontofux quits, closes or locks normally: those wait
-  for the save. A crash or power loss loses at most the changes of the last
-  3 seconds (plus the time the save they were waiting for takes); what must
-  survive one is flushed (payments, bank checkpoints) or saved at once (bank
-  results).
+  for the save. The end of the desktop session (logging out, shutting down)
+  closes no window: GTK announces it (`GtkApplication::query-end`) and then
+  stops the main loop at once, whatever holds the application. So the
+  announcement starts a due save, saves changes that failed to save once
+  more, and inhibits the logout until that ended
+  (`lifecycle::session_end_decision`, `KontofuxApplication::session_ending`).
+  If the session ends anyway, `shutdown` writes the newest version on the
+  main thread (`Saver::save_at_exit`), after a running save and instead of
+  any that hasn't started (`SaveGate`), so no older version can land last.
+  Only a crash, a kill or a power loss loses changes: at most those of the
+  last 3 seconds (plus the time the save they were waiting for takes); what
+  must survive one is flushed (payments, bank checkpoints) or saved at once
+  (bank results).
 - While a save is running or due the application is held
   (`gio::Application::hold`), so the process can't exit with data in flight.
 - Failures reveal an `AdwBanner` naming the cause (disk full, no permission,

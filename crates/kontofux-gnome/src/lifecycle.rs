@@ -36,6 +36,11 @@
 // latest changes are on disk, and never by dropping changes that could not
 // be saved: those are saved once more first, and only if that fails too is
 // the lock refused.
+//
+// The desktop session ending (logging out, shutting down) asks no window to
+// close: GTK announces it and then quits the application at once. So the
+// announcement starts the save and asks the session to wait for it; should
+// the session end anyway, the last thing the process does is that save.
 
 /// What a window is waiting for before it closes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -170,9 +175,47 @@ pub(crate) fn lock_decision(state: LockState) -> LockDecision {
     }
 }
 
+/// What to do when the desktop session is about to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionEndAction {
+    /// Everything is on disk: nothing to wait for.
+    Allow,
+    /// Save the pending changes now; the session waits until that ended.
+    Save,
+    /// The last save failed: try once more, as for [`Self::Save`].
+    SaveAgain,
+}
+
+/// Decides what the announced end of the desktop session does: a save is
+/// running or due (`save_busy`), or the newest changes failed to save and
+/// nothing is retrying (`unsaved_changes`).
+pub(crate) fn session_end_decision(save_busy: bool, unsaved_changes: bool) -> SessionEndAction {
+    if save_busy {
+        SessionEndAction::Save
+    } else if unsaved_changes {
+        SessionEndAction::SaveAgain
+    } else {
+        SessionEndAction::Allow
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_end_of_the_session_waits_only_for_changes_not_on_disk() {
+        let cases = [
+            ((false, false), SessionEndAction::Allow),
+            ((true, false), SessionEndAction::Save),
+            ((true, true), SessionEndAction::Save),
+            ((false, true), SessionEndAction::SaveAgain),
+        ];
+        for ((save_busy, unsaved_changes), expected) in cases {
+            let decision = session_end_decision(save_busy, unsaved_changes);
+            assert_eq!(decision, expected, "busy: {save_busy}, unsaved: {unsaved_changes}");
+        }
+    }
 
     #[test]
     fn close_decisions() {

@@ -19,6 +19,7 @@
  */
 
 use std::cell::{Cell, Ref, RefCell};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use adw::prelude::*;
@@ -32,7 +33,7 @@ use crate::auto_lock::{IdleMonitor, SleepWatch};
 use crate::bank_service::BankService;
 use crate::change::{Change, Changed, Touched};
 use crate::config::{APP_ID, RESOURCE_BASE_PATH, VERSION};
-use crate::lifecycle::{lock_decision, LockDecision, LockState};
+use crate::lifecycle::{lock_decision, session_end_decision, LockDecision, LockState, SessionEndAction};
 use crate::paths::settings_path;
 use crate::saver::{Saver, SettingsSaver, Snapshot};
 use crate::session::Session;
@@ -93,6 +94,9 @@ mod imp {
         /// database as it was before it (see `crate::undo`).
         pub(super) undo: RefCell<UndoState<Arc<Database>>>,
 
+        /// Makes the desktop session's end wait for a save (see
+        /// [`super::KontofuxApplication::session_ending`]).
+        pub(super) session_inhibitor: Cell<Option<NonZeroU32>>,
         /// A lock that waits for bank activity or a save to end.
         pub(super) lock_requested: Cell<Option<LockTrigger>>,
         /// The requested lock already saved unsaved changes once more.
@@ -126,9 +130,11 @@ mod imp {
             for (action, accelerators) in crate::shortcuts::ACCELERATORS {
                 obj.set_accels_for_action(action, accelerators);
             }
-            // Lets GTK tell when the screen locks (`screensaver-active`),
+            // Lets GTK tell when the screen locks (`screensaver-active`)
+            // and when the desktop session is about to end (`query-end`),
             // through the session manager or, in a sandbox, the portal.
             obj.set_register_session(true);
+            obj.connect_query_end(|app| app.session_ending());
         }
     }
 
@@ -145,6 +151,14 @@ mod imp {
         }
 
         fn shutdown(&self) {
+            // Closing the windows waits for saves, so one is still running
+            // or due only if the desktop session ended without waiting (see
+            // `session_ending`); it may not leave much time, so this comes
+            // first. Changes that could not be saved are left alone: the
+            // user was told and may have chosen to drop them.
+            if self.saver.is_busy() {
+                self.saver.save_at_exit(&self.obj());
+            }
             self.sleep_watch.take();
             self.idle.stop();
             // Decrypted copies of documents the user viewed.
@@ -397,7 +411,32 @@ impl KontofuxApplication {
             }
         }
         if idle {
+            if let Some(inhibitor) = self.imp().session_inhibitor.take() {
+                self.uninhibit(inhibitor.get());
+            }
             self.schedule_lock_attempt();
+        }
+    }
+
+    /// The desktop session is about to end (the user logs out or shuts
+    /// down), which would quit the application without closing its windows:
+    /// saves pending changes now and makes the session wait until that
+    /// ended (see [`Self::on_save_finished`]), successful or not.
+    fn session_ending(&self) {
+        match session_end_decision(self.saver().is_busy(), self.saver().has_unsaved_changes()) {
+            SessionEndAction::Allow => return,
+            SessionEndAction::Save => self.saver().hurry(self),
+            SessionEndAction::SaveAgain => self.saver().retry(self),
+        }
+        let inhibitor = &self.imp().session_inhibitor;
+        if inhibitor.get().is_none() && self.saver().is_busy() {
+            // Translators: why logging out or shutting down has to wait, as
+            // the desktop shows it next to the app's name.
+            let reason = gettext("Saving your latest changes");
+            let window = self.active_window();
+            let cookie = self.inhibit(window.as_ref(), gtk::ApplicationInhibitFlags::LOGOUT, Some(&reason));
+            // 0: the desktop offers no way to wait.
+            inhibitor.set(NonZeroU32::new(cookie));
         }
     }
 
