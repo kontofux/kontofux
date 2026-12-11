@@ -57,7 +57,9 @@ use crate::plain_text;
 use crate::reports_view::{DrillDown, KontofuxReportsView};
 use crate::row_list::Pending;
 use crate::saver::SaveFailure;
+use crate::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use crate::transaction_dialog::{AccountChoice, KontofuxTransactionDialog, TransactionDraft};
+use crate::transaction_rows::transfer_of;
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
 use crate::transfer_shortcut;
 
@@ -617,17 +619,8 @@ impl KontofuxWindow {
             }
         });
         let weak = self.downgrade();
-        let details = Box::new(move |id| {
-            let Some(win) = weak.upgrade() else {
-                return Vec::new();
-            };
-            let app = win.app();
-            let session = app.session();
-            session
-                .as_ref()
-                .and_then(|session| session.database.transaction(id).map(transactions::transaction_details))
-                .unwrap_or_default()
-        });
+        let details =
+            Box::new(move |id| weak.upgrade().and_then(|win| win.transaction_details(id)).unwrap_or_default());
         TransactionsView::new(TransactionsCallbacks {
             on_create_requested,
             transfer_targets: self.transfer_targets(),
@@ -646,20 +639,35 @@ impl KontofuxWindow {
         })
     }
 
-    /// The payee of the transaction `id` as a new contact, if it could be
-    /// added to the address book (see `recipients::is_new_payee`).
-    fn payee_of(&self, id: u64) -> Option<crate::address_book::ContactDraft> {
+    /// What the transaction `id` shows when its row is expanded.
+    fn transaction_details(&self, id: u64) -> Option<TransactionDetails> {
         let app = self.app();
         let session = app.session();
         let database = &session.as_ref()?.database;
         let transaction = database.transaction(id)?;
-        let iban = transaction.counterparty_iban.as_deref()?;
-        kontofux_core::recipients::is_new_payee(database, iban).then(|| {
-            crate::address_book::ContactDraft::payee(
-                &transaction.counterparty,
-                iban,
-                transaction.counterparty_bic.as_deref(),
-            )
+        let context = DetailsContext {
+            transfer: transfer_of(transaction, app.analysis().as_deref()),
+            several_accounts: match self.selected_account_ids(database) {
+                Some(ids) => ids.len() > 1,
+                None => database.account_groups.iter().flat_map(|group| &group.accounts).nth(1).is_some(),
+            },
+            settings: app.settings(),
+        };
+        Some(transaction_details(database, transaction, context))
+    }
+
+    /// The payee of the transaction `id` as a new contact, if it could be
+    /// added to the address book (see `recipients::is_new_payee`): as the
+    /// bank names it, completed by the transfer sent with Kontofux.
+    fn payee_of(&self, id: u64) -> Option<crate::address_book::ContactDraft> {
+        let app = self.app();
+        let session = app.session();
+        let database = &session.as_ref()?.database;
+        let payee = OtherSide::of(database, database.transaction(id)?, None);
+        let iban = payee.iban?.text;
+        kontofux_core::recipients::is_new_payee(database, &iban).then(|| {
+            let name = payee.name.map(|name| name.text).unwrap_or_default();
+            crate::address_book::ContactDraft::payee(&name, &iban, payee.bic.as_ref().map(|bic| bic.text.as_str()))
         })
     }
 

@@ -65,6 +65,14 @@ A release's section is also its release notes on GitHub.
   lines, without the runs of spaces banks pad lines with, and the expanded
   row has a "Purpose" row with the bank's lines. The search finds a purpose
   whatever spaces separate its words. The stored text is unchanged.
+- An expanded transaction shows who the money went to or came from first, as
+  "Recipient" or "Payer" with the name in full, IBAN and BIC, and technical
+  codes last. If your bank didn't send the recipient's IBAN or BIC of a
+  transfer you sent with Kontofux, they are shown "From your transfer"; for a
+  transfer between your accounts, from your other account. New are when a
+  transfer was sent with Kontofux, the purchase or sale of securities a
+  payment belongs to, your bank's reference, how the transaction got into
+  Kontofux and, in a list of several accounts, the account with its IBAN.
 - IBANs are shown in blocks of four characters, in a font of their own made
   from GNOME's Adwaita Mono, in which 0 and O look different. The gaps are
   not in the text: copying an IBAN gives letters and digits only. IBAN fields

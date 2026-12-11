@@ -585,6 +585,8 @@ fn accepted_orders_get_their_booking_too() {
     assert_eq!(db.reconcile_payment_orders(1, NOW), matched(&[id]));
     assert_eq!(db.payment_order(id).unwrap().matched_transaction_id(), Some(tx));
     assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Accepted);
+    assert_eq!(db.payment_order_booked_by(tx).map(PaymentOrder::id), Some(id));
+    assert!(db.payment_order_booked_by(tx + 1).is_none());
 }
 
 #[test]

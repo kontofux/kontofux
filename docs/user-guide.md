@@ -32,9 +32,22 @@ amount are in columns, followed by the row's menu and the arrow that expands
 it; in a narrow window the category is under the amount (with large text the
 menu, too). A category too long
 for its column is shown in full when you point at it or expand the row. A
-row shows the payee in one line and the purpose in at most two; expanded, it
-shows the whole payee, and the purpose in the lines your bank's statement has, and the search finds a purpose however many spaces
-the bank put between its words. A dot in the accent colour at the start of
+row shows the payee in one line and the purpose in at most two. Expanded, it
+shows everything known about the transaction, and every value can be selected
+and copied: first who the money went to or came from (name, IBAN, BIC), the
+purpose in the lines your bank's statement has, dates and, in a list of several
+accounts, which of yours it is on; then its category and what else you can
+change; at the end references and your bank's codes. The search finds a purpose
+however many spaces the bank put between its words.
+
+Not every bank sends the other side's IBAN, and for card payments there is
+none. If you sent the transfer with Kontofux and your bank's booking has its
+reference, the details show the recipient's IBAN and BIC "From your transfer"
+(as long as the order is in **Payment Orders**), and for a transfer between
+your accounts those of your other account. What your bank sent is never
+replaced.
+
+A dot in the accent colour at the start of
 a row marks a transaction you haven't
 reviewed yet; **Reviewed** in its menu (or Ctrl+M) changes that. Pending transactions — announced by
 the bank but not booked yet — are striped and say **Pending** under the amount. Negative
@@ -624,8 +637,8 @@ offered there, so their IBANs can be contacts).
 
 After a transfer your bank accepted, **Save to Address Book…** on the
 result page adds its payee, filled in for you to check; a transaction's
-menu offers **Add Payee to Address Book…** when it names the other side's
-IBAN. Neither appears for an IBAN that is yours or already in the address
+menu offers **Add Payee to Address Book…** when the other side's IBAN is known,
+from your bank or from the transfer you sent. Neither appears for an IBAN that is yours or already in the address
 book. Contacts are kept only in your encrypted database.
 
 ## Where your data is

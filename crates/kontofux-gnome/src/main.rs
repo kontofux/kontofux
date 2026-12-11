@@ -103,6 +103,7 @@ mod standing_orders_view;
 mod statements_view;
 mod style;
 mod tan_image;
+mod transaction_details;
 mod transaction_dialog;
 mod transaction_rows;
 mod transactions;

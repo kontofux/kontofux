@@ -1,0 +1,642 @@
+/* transaction_details.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// What an expanded transaction shows, free of GTK so that it can be tested.
+// Read from the database when a row is expanded, never while the list
+// scrolls: it looks through the payment orders and, for the payment of a
+// purchase or sale, the entries of its securities account.
+//
+// The order is what people look for: who, what for, how much and when, on
+// which account; then (in `crate::transactions`) what they can change; then
+// references, and the bank's technical codes last. Each part is a function
+// returning its rows, and a row without a value is left out, so that further
+// values the bank sends have a place: an account number or an ultimate payer
+// in `other_side_rows`, an original amount or fees in `payment_rows`, codes
+// in `code_rows`.
+//
+// Where the bank doesn't say whose account the money went to, two others
+// may know it: the transfer sent with Kontofux that the transaction booked,
+// and for a transfer between the user's accounts the other account. They
+// only fill in what the bank left out, and only if the bank names no other
+// IBAN, and the row says so.
+
+use gettextrs::gettext;
+use kontofux_core::reports::{Transfer, TransferCounterpart, TransferFound};
+use kontofux_core::sepa::{normalize_iban, validate_any_iban};
+use kontofux_core::{Database, Settings, Transaction, TransactionSource};
+
+use crate::dates::{format_date, format_timestamp};
+use crate::depot_rows::action_text;
+use crate::detail_row::DetailTexts;
+use crate::iban_text::{IbanText, Piece};
+use crate::purpose_text;
+use crate::transaction_rows::provisional_label;
+
+/// What to show of a transaction, besides what can be changed about it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TransactionDetails {
+    /// Who, what for, when, on which account.
+    pub(crate) payment: Vec<DetailTexts>,
+    /// References and technical codes, for below what can be changed.
+    pub(crate) references: Vec<DetailTexts>,
+}
+
+/// What the list the transaction is in knows about it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DetailsContext {
+    /// It moved money between the user's accounts.
+    pub(crate) transfer: Option<Transfer>,
+    /// The list has transactions of several accounts.
+    pub(crate) several_accounts: bool,
+    pub(crate) settings: Settings,
+}
+
+/// The details of `tx`.
+pub(crate) fn transaction_details(
+    database: &Database,
+    tx: &Transaction,
+    context: DetailsContext,
+) -> TransactionDetails {
+    TransactionDetails {
+        payment: [
+            other_side_rows(database, tx, context.transfer),
+            payment_rows(tx),
+            booking_rows(tx),
+            own_side_rows(database, tx, context),
+        ]
+        .concat(),
+        references: [reference_rows(tx), code_rows(tx)].concat(),
+    }
+}
+
+/// The row `title` for `value`, unless there is none.
+fn row(title: String, value: Option<&str>) -> Option<DetailTexts> {
+    let value = value.map(str::trim).filter(|value| !value.is_empty())?;
+    Some(DetailTexts::new(title, value))
+}
+
+// ---------------------------------------------------------------------------
+// The other side
+// ---------------------------------------------------------------------------
+
+/// Who says something about the other side of a transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// The bank (or the user, who entered or edited the transaction).
+    Transaction,
+    /// The transfer sent with Kontofux that the transaction booked.
+    Order,
+    /// The user's account of this name, between which and the transaction's
+    /// own the money moved.
+    OwnAccount(String),
+}
+
+/// Something about the other side and who says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Known {
+    pub(crate) text: String,
+    pub(crate) origin: Origin,
+}
+
+/// The other side of a transaction as far as it is known.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct OtherSide {
+    pub(crate) name: Option<Known>,
+    /// Plain if it is a valid IBAN, else as the bank sent it.
+    pub(crate) iban: Option<Known>,
+    pub(crate) bic: Option<Known>,
+}
+
+/// The other side as one source names it.
+struct Party<'a> {
+    name: Option<&'a str>,
+    iban: Option<&'a str>,
+    bic: Option<&'a str>,
+}
+
+impl OtherSide {
+    /// The other side of `tx`: what the transaction says, completed by the
+    /// transfer it booked, else (if it is a `transfer` between the user's
+    /// accounts) by the other account. Either only counts if the bank names
+    /// no other IBAN.
+    pub(crate) fn of(database: &Database, tx: &Transaction, transfer: Option<Transfer>) -> Self {
+        let mut known = OtherSide::default();
+        known.fill_in(
+            Party {
+                name: Some(&tx.counterparty),
+                iban: tx.counterparty_iban.as_deref(),
+                bic: tx.counterparty_bic.as_deref(),
+            },
+            &Origin::Transaction,
+        );
+        if let Some(order) = database.payment_order_booked_by(tx.id) {
+            let payee =
+                Party { name: Some(order.payee_name()), iban: Some(order.payee_iban()), bic: order.payee_bic() };
+            known.fill_in(payee, &Origin::Order);
+        } else if let Some((party, account)) = transfer.and_then(|transfer| own_account(database, transfer)) {
+            known.fill_in(party, &Origin::OwnAccount(account.to_owned()));
+        }
+        known
+    }
+
+    /// Takes from `party` what isn't known yet, unless it is another one:
+    /// its IBAN isn't the one known.
+    fn fill_in(&mut self, party: Party<'_>, origin: &Origin) {
+        let known = |text: Option<&str>| {
+            let text = text.map(str::trim).filter(|text| !text.is_empty())?;
+            Some(Known { text: text.to_owned(), origin: origin.clone() })
+        };
+        let iban = known(party.iban)
+            .map(|iban| Known { text: validate_any_iban(&iban.text).unwrap_or(iban.text), origin: iban.origin });
+        if let (Some(ours), Some(theirs)) = (&self.iban, &iban) {
+            if normalize_iban(&ours.text) != normalize_iban(&theirs.text) {
+                return;
+            }
+        }
+        self.name = self.name.take().or_else(|| known(party.name));
+        self.iban = self.iban.take().or(iban);
+        self.bic = self.bic.take().or_else(|| known(party.bic));
+    }
+}
+
+/// The user's other account of `transfer`, and what they call it, if it has
+/// an IBAN. Not a securities account: the money for a purchase goes to the
+/// bank's account, not to the one the securities are on.
+fn own_account(database: &Database, transfer: Transfer) -> Option<(Party<'_>, &str)> {
+    if transfer.found == TransferFound::DepotEntry {
+        return None;
+    }
+    match transfer.counterpart {
+        TransferCounterpart::Account(id) => {
+            let account = database.account(id).filter(|account| account.iban.is_some())?;
+            let party =
+                Party { name: account.owner.as_deref(), iban: account.iban.as_deref(), bic: account.bic.as_deref() };
+            Some((party, &account.name))
+        }
+        TransferCounterpart::OtherAccount(id) => {
+            let account = database.other_accounts().iter().find(|account| account.id == id)?;
+            Some((Party { name: None, iban: Some(&account.iban), bic: None }, &account.name))
+        }
+        TransferCounterpart::Unknown => None,
+    }
+}
+
+/// What the other side of a transaction is to the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// The money went to them.
+    Recipient,
+    /// The money came from them.
+    Payer,
+    /// Neither can be said.
+    Unclear,
+}
+
+/// The German business transaction codes of returned and recalled payments
+/// (DFÜ agreement, appendix 3, 8.2.7.1).
+const RETURN_CODES: [&str; 9] = ["108", "109", "110", "111", "159", "160", "181", "183", "184"];
+
+/// Who the other side of `tx` is. A return's statement names the parties of
+/// the original payment, so the money may come back from its recipient; and
+/// money in by a direct debit is either one the user collected or one given
+/// back. Those name neither.
+fn role(tx: &Transaction) -> Role {
+    let says = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.trim().is_empty());
+    let returned =
+        says(&tx.return_reason) || tx.transaction_code.as_deref().is_some_and(|code| RETURN_CODES.contains(&code));
+    let by_debit = says(&tx.mandate_reference) || says(&tx.creditor_id);
+    match tx.amount {
+        _ if returned => Role::Unclear,
+        amount if amount.is_negative() => Role::Recipient,
+        amount if amount.is_zero() || by_debit => Role::Unclear,
+        _ => Role::Payer,
+    }
+}
+
+/// Who the other side is: its name in full, IBAN and BIC.
+fn other_side_rows(database: &Database, tx: &Transaction, transfer: Option<Transfer>) -> Vec<DetailTexts> {
+    let side = OtherSide::of(database, tx, transfer);
+    let (name, iban, bic) = match role(tx) {
+        Role::Recipient => (gettext("Recipient"), gettext("Recipient IBAN"), gettext("Recipient BIC")),
+        // Translators: who money came from, as banks call them on a
+        // statement (the other way round it is the "Recipient").
+        Role::Payer => (gettext("Payer"), gettext("Payer IBAN"), gettext("Payer BIC")),
+        Role::Unclear => (gettext("Counterparty"), gettext("Counterparty IBAN"), gettext("Counterparty BIC")),
+    };
+    [(name, side.name), (iban, side.iban), (bic, side.bic)]
+        .into_iter()
+        .filter_map(|(title, known)| {
+            let Known { text, origin } = known?;
+            Some(DetailTexts::new(title, &text).with_note(origin_text(&origin)))
+        })
+        .collect()
+}
+
+/// Who says something about the other side, if it isn't the transaction.
+fn origin_text(origin: &Origin) -> Option<String> {
+    match origin {
+        Origin::Transaction => None,
+        // Translators: below a recipient's name, IBAN or BIC the bank didn't
+        // send, taken from the transfer the user sent with Kontofux.
+        Origin::Order => Some(gettext("From your transfer")),
+        // Translators: below the IBAN or BIC of the other side that the bank
+        // didn't send, taken from the user's account {account}.
+        Origin::OwnAccount(account) => {
+            Some(gettext("From the details of your account “{account}”").replace("{account}", account))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The payment, its booking and the user's side
+// ---------------------------------------------------------------------------
+
+/// What the payment is for: the bank's text in its lines and the user's.
+fn payment_rows(tx: &Transaction) -> Vec<DetailTexts> {
+    let purpose = purpose_text::purpose_lines(&tx.purpose).join("\n");
+    [row(gettext("Purpose"), Some(&purpose)), row(gettext("Comment"), tx.comment.as_deref())]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// When and how it was booked.
+fn booking_rows(tx: &Transaction) -> Vec<DetailTexts> {
+    let status = provisional_label(tx.status).unwrap_or_else(|| gettext("Booked"));
+    let reviewed = if tx.checkmark { gettext("Yes") } else { gettext("No") };
+    [
+        row(gettext("Booking Date"), Some(&format_date(tx.booking_date))),
+        row(gettext("Value Date"), tx.value_date.map(format_date).as_deref()),
+        row(gettext("Booking Text"), tx.booking_text.as_deref()),
+        row(gettext("Return Reason"), tx.return_reason.as_deref()),
+        row(gettext("Status"), Some(&status)),
+        row(gettext("Reviewed"), Some(&reviewed)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The user's account (where the list doesn't say), and what in Kontofux
+/// the transaction belongs to.
+fn own_side_rows(database: &Database, tx: &Transaction, context: DetailsContext) -> Vec<DetailTexts> {
+    let account = database.account(tx.account_id).filter(|_| context.several_accounts).map(|account| {
+        let iban = account.iban.clone().map(Piece::Iban);
+        let value = IbanText::join(std::iter::once(Piece::Text(account.name.clone())).chain(iban), " · ");
+        // Translators: the user's account a transaction is on.
+        DetailTexts { title: gettext("Your Account"), value, note: None }
+    });
+    let sent = database.payment_order_booked_by(tx.id).map(|order| {
+        let kind = crate::payment_orders_view::kind_label(order.kind());
+        // Translators: when a transaction's transfer was sent, e.g. "Instant
+        // transfer · 11.12.2026 14:05".
+        DetailTexts::new(gettext("Sent With Kontofux"), &format!("{kind} · {}", format_timestamp(order.created_at())))
+    });
+    [account, sent, security_row(database, tx, context)].into_iter().flatten().collect()
+}
+
+/// The purchase or sale of securities `tx` paid for.
+fn security_row(database: &Database, tx: &Transaction, context: DetailsContext) -> Option<DetailTexts> {
+    let transfer = context.transfer.filter(|transfer| transfer.found == TransferFound::DepotEntry)?;
+    let TransferCounterpart::Account(depot) = transfer.counterpart else { return None };
+    let entry = database.security_entries(depot).find(|entry| entry.payment.transaction() == Some(tx.id))?;
+    let security = database.security(entry.security_id)?;
+    let value = format!("{} · {}", security.name, action_text(&entry.kind, context.settings));
+    // Translators: the purchase or sale of securities a transaction paid for.
+    Some(DetailTexts::new(gettext("Securities"), &value))
+}
+
+// ---------------------------------------------------------------------------
+// References and codes
+// ---------------------------------------------------------------------------
+
+/// What identifies the payment, e.g. for a question to the bank or payee.
+fn reference_rows(tx: &Transaction) -> Vec<DetailTexts> {
+    // "#" and a number: a part of a batch, numbered by Kontofux.
+    let bank_reference = tx.provenance.bank_ref.as_deref().filter(|reference| !reference.contains('#'));
+    [
+        row(gettext("Mandate Reference"), tx.mandate_reference.as_deref()),
+        row(gettext("Creditor ID"), tx.creditor_id.as_deref()),
+        row(gettext("End-to-End Reference"), tx.end_to_end_reference.as_deref()),
+        row(gettext("Customer Reference"), tx.customer_reference.as_deref()),
+        row(gettext("Batch Reference"), tx.batch_reference.as_deref()),
+        row(gettext("Bank Reference"), bank_reference),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The bank's technical codes, and how the transaction got into Kontofux
+/// unless the user entered it.
+fn code_rows(tx: &Transaction) -> Vec<DetailTexts> {
+    let source = match tx.provenance.source {
+        TransactionSource::Manual => None,
+        TransactionSource::FileImport(_) => Some(gettext("Imported from a file")),
+        TransactionSource::BankSync { .. } => Some(gettext("Online banking")),
+    };
+    [
+        row(gettext("Purpose Code"), tx.purpose_code.as_deref()),
+        row(gettext("Transaction Code"), tx.transaction_code.as_deref()),
+        row(gettext("Booking Key"), tx.booking_key.as_deref()),
+        row(gettext("Text Key Extension"), tx.text_key_extension.as_deref()),
+        row(gettext("Primanota Number"), tx.primanota_number.as_deref()),
+        // Translators: how a transaction got into Kontofux.
+        row(gettext("Source"), source.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use kontofux_core::{
+        AccountType, BookingStatus, Currency, Date, ImportFormat, Money, PaymentDraft, PaymentOrder, PaymentOrderKind,
+        PaymentRules, Timestamp, TransactionProvenance,
+    };
+
+    use super::*;
+
+    const BANKS_IBAN: &str = "DE89370400440532013000";
+    const PAYEE_IBAN: &str = "DE02120300000000202051";
+    const MAIN_IBAN: &str = "DE79123456780012340001";
+    const SAVINGS_IBAN: &str = "DE25123456780012340003";
+    /// 2026-11-16 12:00 UTC.
+    const NOW: Timestamp = Timestamp(1_794_830_400);
+
+    fn day(day: u32) -> Date {
+        Date::new(2026, 11, day).unwrap()
+    }
+
+    fn eur(minor: i64) -> Money {
+        Money::from_minor(minor, Currency::EUR)
+    }
+
+    fn text(text: &str) -> Option<String> {
+        Some(text.to_owned())
+    }
+
+    /// A main (1) and a savings account (2).
+    fn database() -> Database {
+        let mut database = Database::empty();
+        for (name, kind, iban) in
+            [("Main Account", AccountType::Checking, MAIN_IBAN), ("Rainy Days", AccountType::Savings, SAVINGS_IBAN)]
+        {
+            let id = database.add_account("Bank", name.into(), kind, Money::zero(Currency::EUR));
+            let account = database.account_groups.iter_mut().flat_map(|group| &mut group.accounts);
+            let account = account.into_iter().find(|account| account.id == id).unwrap();
+            account.iban = text(iban);
+            account.bic = text("DEMODEFFXXX");
+            account.owner = text("Alex Example");
+        }
+        database
+    }
+
+    /// Sends 123,45 € from the main account to Erika and returns the order's
+    /// reference.
+    fn send(database: &mut Database) -> String {
+        let draft = PaymentDraft {
+            account_id: 1,
+            kind: PaymentOrderKind::Transfer,
+            payee_name: "Erika Mustermann".into(),
+            payee_iban: PAYEE_IBAN.into(),
+            payee_bic: text("BYLADEM1001"),
+            amount: eur(12_345),
+            purpose: "Rechnung 4711".into(),
+            end_to_end_reference: None,
+            requested_execution_date: None,
+        };
+        let rules = PaymentRules { today: day(16), instant_transfers: false, dated_transfers: false };
+        let order = PaymentOrder::validate_draft(&draft, rules, || "KFXREFERENCE".into(), NOW).unwrap();
+        let id = database.add_payment_order(order, NOW).unwrap();
+        database.confirm_payment_accepted(id, NOW).unwrap();
+        database.payment_order(id).unwrap().end_to_end_reference().to_owned()
+    }
+
+    /// The booking of the transfer [`send`] sent, as `tx` has it otherwise,
+    /// in a database that has recognised it.
+    fn booked(tx: Transaction) -> (Database, Transaction) {
+        let mut database = database();
+        let reference = send(&mut database);
+        let tx =
+            Transaction { amount: eur(-12_345), booking_date: day(17), end_to_end_reference: Some(reference), ..tx };
+        let id = database.add_transaction(1, tx).unwrap();
+        assert_eq!(database.reconcile_payment_orders(1, NOW).matched.len(), 1);
+        let tx = database.transaction(id).unwrap().clone();
+        (database, tx)
+    }
+
+    /// The rows as "title: value (note)".
+    fn shown(rows: &[DetailTexts]) -> Vec<String> {
+        let line = |texts: &DetailTexts| {
+            let note = texts.note.as_ref().map(|note| format!(" ({note})")).unwrap_or_default();
+            format!("{}: {}{note}", texts.title, texts.value.text)
+        };
+        rows.iter().map(line).collect()
+    }
+
+    fn other_side(database: &Database, tx: &Transaction, transfer: Option<Transfer>) -> Vec<String> {
+        shown(&other_side_rows(database, tx, transfer))
+    }
+
+    #[test]
+    fn the_details_start_with_the_other_side_and_end_with_the_codes() {
+        let tx = Transaction {
+            account_id: 1,
+            amount: eur(-9_900),
+            counterparty: "Stadtwerke Musterstadt".into(),
+            purpose: "Abschlag November".into(),
+            booking_date: day(16),
+            value_date: Some(day(17)),
+            counterparty_iban: text("DE89 3704 0044 0532 0130 00"),
+            counterparty_bic: text("COBADEFFXXX"),
+            comment: text("Flat"),
+            mandate_reference: text("STW-4711"),
+            creditor_id: text("DE98ZZZ09999999999"),
+            end_to_end_reference: text("E2E-1"),
+            customer_reference: text("CUST-1"),
+            purpose_code: text("ELEC"),
+            transaction_code: text("105"),
+            booking_key: text("NDDT"),
+            booking_text: text("Lastschrift"),
+            text_key_extension: text("992"),
+            primanota_number: text("9310"),
+            batch_reference: text("BATCH-1"),
+            provenance: TransactionProvenance {
+                source: TransactionSource::FileImport(ImportFormat::Camt),
+                bank_ref: text("BREF-1"),
+                ..TransactionProvenance::default()
+            },
+            ..Transaction::default()
+        };
+        let several = DetailsContext { several_accounts: true, ..DetailsContext::default() };
+
+        let details = transaction_details(&database(), &tx, several);
+
+        assert_eq!(
+            shown(&details.payment),
+            [
+                "Recipient: Stadtwerke Musterstadt",
+                "Recipient IBAN: DE89370400440532013000",
+                "Recipient BIC: COBADEFFXXX",
+                "Purpose: Abschlag November",
+                "Comment: Flat",
+                &format!("Booking Date: {}", format_date(day(16))),
+                &format!("Value Date: {}", format_date(day(17))),
+                "Booking Text: Lastschrift",
+                "Status: Booked",
+                "Reviewed: No",
+                &format!("Your Account: Main Account · {MAIN_IBAN}"),
+            ]
+        );
+        assert_eq!(
+            shown(&details.references),
+            [
+                "Mandate Reference: STW-4711",
+                "Creditor ID: DE98ZZZ09999999999",
+                "End-to-End Reference: E2E-1",
+                "Customer Reference: CUST-1",
+                "Batch Reference: BATCH-1",
+                "Bank Reference: BREF-1",
+                "Purpose Code: ELEC",
+                "Transaction Code: 105",
+                "Booking Key: NDDT",
+                "Text Key Extension: 992",
+                "Primanota Number: 9310",
+                "Source: Imported from a file",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_row_without_a_value_is_left_out() {
+        let tx = Transaction {
+            counterparty: "  ".into(),
+            counterparty_iban: text(""),
+            comment: text(" "),
+            status: BookingStatus::Future,
+            checkmark: true,
+            booking_date: day(16),
+            provenance: TransactionProvenance { bank_ref: text("BATCH#2"), ..TransactionProvenance::default() },
+            ..Transaction::default()
+        };
+        let details = transaction_details(&database(), &tx, DetailsContext::default());
+        let date = format!("Booking Date: {}", format_date(day(16)));
+        assert_eq!(shown(&details.payment), [date.as_str(), "Status: Future", "Reviewed: Yes"]);
+        assert!(details.references.is_empty(), "{:?}", details.references);
+    }
+
+    #[test]
+    fn the_transfer_sent_fills_in_what_the_bank_left_out() {
+        let (database, tx) = booked(Transaction::default());
+        assert_eq!(
+            other_side(&database, &tx, None),
+            [
+                "Recipient: Erika Mustermann (From your transfer)",
+                &format!("Recipient IBAN: {PAYEE_IBAN} (From your transfer)"),
+                "Recipient BIC: BYLADEM1001 (From your transfer)",
+            ]
+        );
+        let sent = format!("Sent With Kontofux: Transfer · {}", format_timestamp(NOW));
+        assert_eq!(shown(&own_side_rows(&database, &tx, DetailsContext::default())), [sent]);
+    }
+
+    #[test]
+    fn what_the_bank_sent_stays() {
+        // The same IBAN in the bank's spelling, the name cut short by it.
+        let (database, tx) = booked(Transaction {
+            counterparty: "ERIKA MUSTERM".into(),
+            counterparty_iban: text("de02 1203 0000 0000 2020 51"),
+            ..Transaction::default()
+        });
+        assert_eq!(
+            other_side(&database, &tx, None),
+            [
+                "Recipient: ERIKA MUSTERM",
+                &format!("Recipient IBAN: {PAYEE_IBAN}"),
+                "Recipient BIC: BYLADEM1001 (From your transfer)",
+            ]
+        );
+    }
+
+    #[test]
+    fn another_iban_from_the_bank_is_shown_alone() {
+        let (database, tx) = booked(Transaction { counterparty_iban: text(BANKS_IBAN), ..Transaction::default() });
+        assert_eq!(other_side(&database, &tx, None), [format!("Recipient IBAN: {BANKS_IBAN}")]);
+    }
+
+    #[test]
+    fn a_transfer_between_own_accounts_has_the_other_accounts_iban() {
+        let mut database = database();
+        let elsewhere = database
+            .add_other_account("Building Savings", PAYEE_IBAN, kontofux_core::reports::OtherAccountKind::Savings)
+            .unwrap();
+        let tx =
+            Transaction { account_id: 1, amount: eur(-100), counterparty: "Alex".into(), ..Transaction::default() };
+        let transfer = |counterpart, found| Some(Transfer { counterpart, found });
+
+        let pair = transfer(TransferCounterpart::Account(2), TransferFound::Pair);
+        let note = "(From the details of your account “Rainy Days”)";
+        assert_eq!(
+            other_side(&database, &tx, pair),
+            [
+                "Recipient: Alex",
+                &format!("Recipient IBAN: {SAVINGS_IBAN} {note}"),
+                &format!("Recipient BIC: DEMODEFFXXX {note}"),
+            ]
+        );
+        let outside = transfer(TransferCounterpart::OtherAccount(elsewhere), TransferFound::Marked);
+        assert_eq!(other_side(&database, &tx, outside).len(), 2);
+        // Nobody knows, or it isn't the account the money went to.
+        for transfer in [
+            None,
+            transfer(TransferCounterpart::Unknown, TransferFound::Marked),
+            transfer(TransferCounterpart::Account(2), TransferFound::DepotEntry),
+        ] {
+            assert_eq!(other_side(&database, &tx, transfer), ["Recipient: Alex"], "{transfer:?}");
+        }
+        // The bank names another account.
+        let tx = Transaction { counterparty_iban: text(BANKS_IBAN), ..tx };
+        assert_eq!(other_side(&database, &tx, pair), ["Recipient: Alex", &format!("Recipient IBAN: {BANKS_IBAN}")]);
+    }
+
+    #[test]
+    fn the_other_side_is_named_by_where_the_money_went() {
+        let tx = |minor| Transaction { amount: eur(minor), ..Transaction::default() };
+        let code = |minor, code: &str| Transaction { transaction_code: text(code), ..tx(minor) };
+        for (tx, expected) in [
+            (tx(-1), Role::Recipient),
+            (tx(1), Role::Payer),
+            (tx(0), Role::Unclear),
+            // A direct debit paid.
+            (Transaction { mandate_reference: text("M-1"), ..tx(-1) }, Role::Recipient),
+            // One collected, or given back.
+            (Transaction { mandate_reference: text("M-1"), ..tx(1) }, Role::Unclear),
+            (Transaction { creditor_id: text("DE98ZZZ09999999999"), ..tx(1) }, Role::Unclear),
+            // A transfer that came back from its recipient.
+            (Transaction { return_reason: text("AC04"), ..tx(1) }, Role::Unclear),
+            (code(1, "159"), Role::Unclear),
+            (code(-1, "109"), Role::Unclear),
+            (code(1, "166"), Role::Payer),
+            (code(-1, "116"), Role::Recipient),
+        ] {
+            assert_eq!(role(&tx), expected, "{tx:?}");
+        }
+    }
+
+    #[test]
+    fn a_booking_without_the_orders_reference_takes_nothing_from_it() {
+        let mut database = database();
+        send(&mut database);
+        let id = database.add_transaction(1, Transaction { amount: eur(-12_345), ..Transaction::default() }).unwrap();
+        // Its booking has no reference: it may be another payment.
+        assert!(database.reconcile_payment_orders(1, NOW).matched.is_empty());
+        let tx = database.transaction(id).unwrap();
+        assert!(other_side(&database, tx, None).is_empty());
+    }
+}

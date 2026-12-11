@@ -38,7 +38,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gettextrs::{gettext, pgettext};
-use kontofux_core::reports::{Analysis, AssignmentSource, TransferCounterpart, TransferFound};
+use kontofux_core::reports::{Analysis, AssignmentSource, Transfer, TransferCounterpart, TransferFound, TransferMark};
 use kontofux_core::{BookingStatus, Category, Database, Date, Money, NumberFormat, Settings, Transaction};
 
 use crate::purpose_text::purpose_summary;
@@ -208,22 +208,23 @@ pub(crate) struct TransferLabel {
 /// Whether `tx` moved money between the user's accounts, as `analysis`
 /// found (with the user's mark as stored now, so a mark shows before the
 /// analysis catches up).
-pub(crate) fn transfer_label(tx: &Transaction, names: &RowNames, analysis: Option<&Analysis>) -> Option<TransferLabel> {
-    use kontofux_core::reports::TransferMark;
+pub(crate) fn transfer_of(tx: &Transaction, analysis: Option<&Analysis>) -> Option<Transfer> {
     let found = analysis.and_then(|analysis| analysis.assignment(tx.id)).and_then(|a| a.transfer);
-    let (counterpart, found) = match (tx.transfer, found) {
-        (Some(TransferMark::NotTransfer), _) => return None,
-        (Some(TransferMark::Transfer), found) => {
-            (found.map_or(TransferCounterpart::Unknown, |t| t.counterpart), TransferFound::Marked)
-        }
+    match (tx.transfer, found) {
+        (Some(TransferMark::NotTransfer), _) => None,
+        (Some(TransferMark::Transfer), found) => Some(Transfer {
+            counterpart: found.map_or(TransferCounterpart::Unknown, |t| t.counterpart),
+            found: TransferFound::Marked,
+        }),
         // A mark cleared since the analysis was made: detection decides
         // with the next one.
-        (None, Some(found)) if found.found == TransferFound::Marked => return None,
-        (None, found) => {
-            let found = found?;
-            (found.counterpart, found.found)
-        }
-    };
+        (None, found) => found.filter(|transfer| transfer.found != TransferFound::Marked),
+    }
+}
+
+/// [`transfer_of`] as the list shows it.
+pub(crate) fn transfer_label(tx: &Transaction, names: &RowNames, analysis: Option<&Analysis>) -> Option<TransferLabel> {
+    let Transfer { counterpart, found } = transfer_of(tx, analysis)?;
     Some(TransferLabel { account: names.accounts.get(&counterpart).cloned(), incoming: tx.amount.minor() > 0, found })
 }
 
@@ -1541,7 +1542,6 @@ mod tests {
 
     #[test]
     fn a_transfer_shows_its_other_account_and_the_users_mark_shows_at_once() {
-        use kontofux_core::reports::TransferMark;
         use kontofux_core::{AccountType, Database};
 
         let mut database = Database::default();

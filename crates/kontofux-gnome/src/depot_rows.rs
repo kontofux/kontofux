@@ -916,7 +916,7 @@ pub(crate) struct EntryTexts {
 }
 
 /// "Buy 1,2345 × 121,50 €", "Transfer In 10 · cost unknown", "Split 1:4".
-fn action_text(kind: &EntryKind, settings: Settings) -> String {
+pub(crate) fn action_text(kind: &EntryKind, settings: Settings) -> String {
     let trade_text =
         |trade: &kontofux_core::depot::Trade| holding_text(&trade.quantity, trade.price.as_ref(), settings);
     match kind {

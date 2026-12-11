@@ -84,7 +84,6 @@ use crate::depot_payments::{record_kind, record_label, RecordKind};
 use crate::detail_row::{detail_row, DetailTexts};
 use crate::first_screen;
 use crate::plain_text::{self, PlainDescriptionExt};
-use crate::purpose_text;
 use crate::row_columns::{self, Columns, WidthClass};
 use crate::row_list::{CatchUp, RowList, SearchTexts, Splice};
 use crate::row_model::RowModel;
@@ -92,9 +91,10 @@ use crate::row_stack::RowStack;
 use crate::search_text::SharedName;
 use crate::search_warmup::{self, Job, RowsState, SearchWarmup, Steps};
 use crate::style;
+use crate::transaction_details::TransactionDetails;
 use crate::transaction_rows::{
-    neighbour, provisional_label, source_text, CategoryLabel, CategorySource, CategoryText, MonthKey, Row, RowFilter,
-    RowNames, RowSelection, SortOrder, TransactionRow, TransferLabel,
+    neighbour, source_text, CategoryLabel, CategorySource, CategoryText, MonthKey, Row, RowFilter, RowNames,
+    RowSelection, SortOrder, TransactionRow, TransferLabel,
 };
 use crate::transfer_shortcut::{AddButton, TargetsSource};
 use crate::widgets::set_tooltip_of_new;
@@ -240,8 +240,8 @@ pub(crate) struct TransactionsCallbacks {
     pub(crate) on_save_payee_requested: Box<dyn Fn(u64)>,
     /// The user stopped showing only a figure's transactions.
     pub(crate) on_selection_cleared: Box<dyn Fn()>,
-    /// The (label, value) details of a transaction that was expanded.
-    pub(crate) details: Box<dyn Fn(u64) -> Vec<(String, String)>>,
+    /// What a transaction shows that was expanded.
+    pub(crate) details: Box<dyn Fn(u64) -> TransactionDetails>,
 }
 
 /// The transactions behind a figure of the Reports tab, to show alone.
@@ -1975,25 +1975,21 @@ impl ItemWidgets {
         if !expanded || !self.details.borrow().is_empty() {
             return;
         }
-        let (purpose, category, transfer, recurring) = match &*self.bound.borrow() {
-            Some(Row::Transaction(row)) => (
-                purpose_detail(&row.tx.purpose),
-                row.labels.category.clone(),
-                row.labels.transfer.clone(),
-                row.labels.recurring,
-            ),
-            _ => (None, None, None, None),
+        let (category, transfer, recurring) = match &*self.bound.borrow() {
+            Some(Row::Transaction(row)) => {
+                (row.labels.category.clone(), row.labels.transfer.clone(), row.labels.recurring)
+            }
+            _ => (None, None, None),
         };
         let recurring = recurring.map(crate::report_text::series_membership);
-        let mut details: Vec<gtk::ListBoxRow> = purpose.into_iter().collect();
+        let TransactionDetails { payment, references } = (state.callbacks.details)(id);
+        let mut details: Vec<gtk::ListBoxRow> = payment.iter().map(|texts| detail(texts, None)).collect();
         details.extend([
             category_detail(category.as_ref()),
             transfer_detail(transfer.as_ref()),
             recurring_detail(recurring.as_deref()),
         ]);
-        details.extend(
-            (state.callbacks.details)(id).iter().map(|(label, value)| detail(&DetailTexts::new(label, value), None)),
-        );
+        details.extend(references.iter().map(|texts| detail(texts, None)));
         for detail in &details {
             self.transaction.add_row(detail);
         }
@@ -2090,13 +2086,6 @@ fn recurring_detail(series: Option<&str>) -> gtk::ListBoxRow {
     detail(&DetailTexts::new(gettext("Recurring Payment"), &value), Some(&button))
 }
 
-/// The purpose row of a transaction's details: the bank's text in its
-/// lines (see [`purpose_text::purpose_lines`]); `None` without a purpose.
-fn purpose_detail(purpose: &str) -> Option<gtk::ListBoxRow> {
-    let lines = purpose_text::purpose_lines(purpose);
-    (!lines.is_empty()).then(|| detail(&DetailTexts::new(gettext("Purpose"), &lines.join("\n")), None))
-}
-
 /// A row of a transaction's expanded details, with `button` if it offers to
 /// change something.
 ///
@@ -2107,73 +2096,6 @@ fn detail(texts: &DetailTexts, button: Option<&gtk::Button>) -> gtk::ListBoxRow 
     let row = detail_row(texts, &Vec::from_iter(button));
     row.add_css_class("property");
     row
-}
-
-/// Every field on `tx` worth showing beyond what the collapsed row already
-/// shows (counterparty, purpose, amount, currency), as (translated label,
-/// display value) pairs — only for fields that actually have a value, so
-/// an expanded transaction with few optional fields set doesn't show a wall
-/// of empty rows. `provenance` is deliberately excluded: it's import
-/// bookkeeping (dedup keys), not data about the transaction itself.
-pub(crate) fn transaction_details(tx: &kontofux_core::Transaction) -> Vec<(String, String)> {
-    let mut details = vec![
-        (gettext("Booking Date"), dates::format_date(tx.booking_date)),
-        (gettext("Status"), provisional_label(tx.status).unwrap_or_else(|| gettext("Booked"))),
-        (gettext("Reviewed"), if tx.checkmark { gettext("Yes") } else { gettext("No") }),
-    ];
-
-    if let Some(value_date) = tx.value_date {
-        details.push((gettext("Value Date"), dates::format_date(value_date)));
-    }
-    if let Some(iban) = &tx.counterparty_iban {
-        // Plain, if it is an IBAN (as the bank sent it otherwise).
-        let shown = kontofux_core::sepa::validate_any_iban(iban).unwrap_or_else(|_| iban.clone());
-        details.push((gettext("Counterparty IBAN"), shown));
-    }
-    if let Some(bic) = &tx.counterparty_bic {
-        details.push((gettext("Counterparty BIC"), bic.clone()));
-    }
-    if let Some(comment) = &tx.comment {
-        details.push((gettext("Comment"), comment.clone()));
-    }
-    if let Some(v) = &tx.mandate_reference {
-        details.push((gettext("Mandate Reference"), v.clone()));
-    }
-    if let Some(v) = &tx.creditor_id {
-        details.push((gettext("Creditor ID"), v.clone()));
-    }
-    if let Some(v) = &tx.end_to_end_reference {
-        details.push((gettext("End-to-End Reference"), v.clone()));
-    }
-    if let Some(v) = &tx.customer_reference {
-        details.push((gettext("Customer Reference"), v.clone()));
-    }
-    if let Some(v) = &tx.purpose_code {
-        details.push((gettext("Purpose Code"), v.clone()));
-    }
-    if let Some(v) = &tx.transaction_code {
-        details.push((gettext("Transaction Code"), v.clone()));
-    }
-    if let Some(v) = &tx.booking_key {
-        details.push((gettext("Booking Key"), v.clone()));
-    }
-    if let Some(v) = &tx.booking_text {
-        details.push((gettext("Booking Text"), v.clone()));
-    }
-    if let Some(v) = &tx.text_key_extension {
-        details.push((gettext("Text Key Extension"), v.clone()));
-    }
-    if let Some(v) = &tx.primanota_number {
-        details.push((gettext("Primanota Number"), v.clone()));
-    }
-    if let Some(v) = &tx.batch_reference {
-        details.push((gettext("Batch Reference"), v.clone()));
-    }
-    if let Some(v) = &tx.return_reason {
-        details.push((gettext("Return Reason"), v.clone()));
-    }
-
-    details
 }
 
 #[cfg(test)]
@@ -2194,9 +2116,6 @@ mod tests {
         assert_eq!(row_states(true, BookingStatus::Booked), "");
         assert_eq!(row_states(false, BookingStatus::Pending), "Unreviewed, Pending");
         assert_eq!(row_states(true, BookingStatus::Future), "Future");
-        let future = Transaction { status: BookingStatus::Future, ..Transaction::default() };
-        let status = transaction_details(&future).into_iter().find(|(label, _)| label == "Status").map(|(_, v)| v);
-        assert_eq!(status.as_deref(), Some("Future"));
     }
 
     #[test]
@@ -2287,11 +2206,11 @@ mod tests {
 
     /// A view whose callbacks do nothing.
     fn view() -> Rc<TransactionsView> {
-        view_with_details(Vec::new)
+        view_with_details(TransactionDetails::default)
     }
 
     /// A view with the given details in every expanded row.
-    fn view_with_details(details: fn() -> Vec<(String, String)>) -> Rc<TransactionsView> {
+    fn view_with_details(details: fn() -> TransactionDetails) -> Rc<TransactionsView> {
         TransactionsView::new(TransactionsCallbacks {
             on_create_requested: Box::new(|| {}),
             transfer_targets: Rc::new(|_| Default::default()),
@@ -2392,8 +2311,8 @@ mod tests {
     }
 
     /// Details as long as they come, with spaces and without.
-    fn long_details() -> Vec<(String, String)> {
-        let mut details = transaction_details(&Transaction {
+    fn long_details() -> TransactionDetails {
+        let details = details_of(Transaction {
             counterparty_iban: Some("MT84 MALT 0110 0001 2345 MTLC AST0 01S".into()),
             counterparty_bic: Some("MALTMTMTXXX".into()),
             comment: Some("Paid for everybody, they give it back at the end of the month ".repeat(5)),
@@ -2403,11 +2322,14 @@ mod tests {
             booking_text: Some("Donaudampfschifffahrtsgesellschaftskapitän".into()),
             ..Transaction::default()
         });
-        details.push(("IBAN".into(), "FR1420041010050500013M02606".into()));
-        let ibans =
-            details.iter().filter(|(_, value)| crate::iban_text::IbanText::detect(value).iban.is_some()).count();
-        assert_eq!(ibans, 2, "shown in the wider IBAN font");
+        let ibans = details.payment.iter().filter(|texts| texts.value.iban.is_some()).count();
+        assert_eq!(ibans, 1, "shown in the wider IBAN font");
         details
+    }
+
+    /// What the app shows of `tx`, in a list of one account.
+    fn details_of(tx: Transaction) -> TransactionDetails {
+        crate::transaction_details::transaction_details(&Database::empty(), &tx, Default::default())
     }
 
     /// The rooms lists of each width have at least with text `scale` times
@@ -2519,10 +2441,14 @@ mod tests {
         });
     }
 
-    /// Every label of a transaction's details, with a value as banks send it.
-    fn everyday_details() -> Vec<(String, String)> {
+    /// Every value banks send, as long as they usually are, for money out and
+    /// in and with notes.
+    fn everyday_details() -> Vec<DetailTexts> {
         let text = |text: &str| Some(text.to_owned());
-        let mut details = transaction_details(&Transaction {
+        let out = Transaction {
+            amount: Money::from_minor(-100, Currency::EUR),
+            counterparty: "Hausverwaltung Schmidt".into(),
+            purpose: "Miete Dezember\nMusterstr. 12".into(),
             booking_date: kontofux_core::Date::new(2026, 12, 11).unwrap(),
             value_date: kontofux_core::Date::new(2026, 12, 14),
             counterparty_iban: text("DE02120300000000202051"),
@@ -2539,26 +2465,50 @@ mod tests {
             text_key_extension: text("992"),
             primanota_number: text("9310"),
             batch_reference: text("SAMMLER-2026-12-11"),
-            return_reason: text("AC04"),
+            provenance: kontofux_core::TransactionProvenance {
+                source: kontofux_core::TransactionSource::BankSync { connection_id: 1 },
+                bank_ref: text("2026345001234567"),
+                ..Default::default()
+            },
             ..Transaction::default()
+        };
+        let returned = Transaction { return_reason: text("AC04"), checkmark: true, ..out.clone() };
+        let pending = Transaction {
+            amount: Money::from_minor(100, Currency::EUR),
+            status: BookingStatus::Pending,
+            mandate_reference: None,
+            creditor_id: None,
+            ..out.clone()
+        };
+        let mut details: Vec<DetailTexts> = [out, returned, pending]
+            .into_iter()
+            .map(details_of)
+            .flat_map(|details| [details.payment, details.references].concat())
+            .collect();
+        details.push(
+            DetailTexts::new("Recipient IBAN", "DE02120300000000202051").with_note(Some("From your transfer".into())),
+        );
+        let account = [
+            crate::iban_text::Piece::Text("Main Account".into()),
+            crate::iban_text::Piece::Iban("DE02120300000000202051".into()),
+        ];
+        details.push(DetailTexts {
+            title: "Your Account".into(),
+            value: crate::iban_text::IbanText::join(account, " · "),
+            note: None,
         });
-        details.extend(["Yes", "No", "Pending"].map(|value| ("Reviewed".to_owned(), value.to_owned())));
         details
     }
 
     #[test]
     fn a_detail_wraps_only_where_it_has_no_room() {
         crate::display_test::with_gtk(|| {
-            let translate = |text: &str| crate::display_test::german(text).unwrap_or(text).to_owned();
             let mut needless = Vec::new();
             for scale in [1.0, 1.25, 1.5, 2.0] {
                 let _scaled = crate::display_test::text_scale(scale);
                 for language in ["English", "German"] {
-                    let shown = |text: &str| if language == "German" { translate(text) } else { text.to_owned() };
-                    let mut details: Vec<gtk::ListBoxRow> = everyday_details()
-                        .iter()
-                        .map(|(label, value)| detail(&DetailTexts::new(shown(label), &shown(value)), None))
-                        .collect();
+                    let mut details: Vec<gtk::ListBoxRow> =
+                        everyday_details().iter().map(|texts| detail(texts, None)).collect();
                     let transfer = |account: Option<&str>| TransferLabel {
                         account: account.map(|name| Rc::new(SharedName::new(name))),
                         incoming: false,
@@ -2815,11 +2765,11 @@ mod tests {
     /// content (800 pixels high) of a window, which is never shown itself
     /// and to be destroyed.
     fn unopened_view() -> (Rc<TransactionsView>, adw::ViewStack, adw::Window) {
-        unopened_view_with_details(Vec::new)
+        unopened_view_with_details(TransactionDetails::default)
     }
 
     fn unopened_view_with_details(
-        details: fn() -> Vec<(String, String)>,
+        details: fn() -> TransactionDetails,
     ) -> (Rc<TransactionsView>, adw::ViewStack, adw::Window) {
         let view = view_with_details(details);
         let pages = adw::ViewStack::new();

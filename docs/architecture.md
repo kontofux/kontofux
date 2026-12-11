@@ -1096,6 +1096,23 @@ the expanded row the lines themselves. The search compares texts with their
 whitespace runs collapsed, the needle too, and also looks in the summary
 where it differs from the purpose.
 
+What an expanded transaction shows is decided in `transaction_details.rs`
+(GTK-free and tested), in the order people look for it: the other side, what
+the payment is for, its booking, the user's account (only in a list of several
+accounts) and what in Kontofux it belongs to; then the rows that offer a change
+(category, transfer, recurring); then references, and technical codes last. Each
+part is a function returning its rows, so a further value has its place. It
+is read when a row is expanded, never on a bind. The other side is "Recipient"
+for money out and "Payer" for money in, but "Counterparty" for a returned
+payment, whose statement names the parties of the original one, and for money
+in by a direct debit. Name, IBAN and BIC are the bank's; what it left out comes
+from the payment order the transaction booked (`payment_order_booked_by`, the
+match made by `reconcile_payment_orders`), else, for a transfer between the
+user's accounts, from the other account, with a note saying so. Neither counts
+if the bank names another IBAN. Nothing of that is stored with the
+transaction, so removing the order from the history takes it away. The same
+(without the own accounts) fills in "Add Payee to Address Book…".
+
 The account sidebar is a `GtkListBox` of `AdwActionRow`s (a few dozen rows,
 no virtualization needed): "All Accounts" and the groups at depth 0, the
 accounts one fixed step deeper (`sidebar_layout.rs`, GTK-free and tested),
@@ -2090,7 +2107,7 @@ toast; a refusal marks the row of `ContactError::field()`. The same editor,
 filled in, is "Save to Address Book…" on a transfer's result page
 (`payment_dialog::offers_save`: accepted, and `recipients::is_new_payee`)
 and "Add Payee to Address Book…" in a transaction's menu (filled from the
-counterparty, offered when the menu opens); bank-supplied names are checked
+counterparty, completed by the transfer sent, `OtherSide::of`; offered when the menu opens); bank-supplied names are checked
 like typed ones when saved. "Transfer To" (`transfer_shortcut.rs`: a submenu of
 a linked account's context menu and of the transactions' "+" button, which
 is an `AdwSplitButton` while one such account is shown) opens New Transfer

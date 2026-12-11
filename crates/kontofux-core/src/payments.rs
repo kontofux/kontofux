@@ -797,6 +797,13 @@ impl Database {
         order.transition(PaymentOrderState::Unknown, at)
     }
 
+    /// The transfer that transaction `transaction_id` booked, if it was sent
+    /// with Kontofux and its booking recognised
+    /// ([`Self::reconcile_payment_orders`]).
+    pub fn payment_order_booked_by(&self, transaction_id: u64) -> Option<&PaymentOrder> {
+        self.payment_orders.iter().find(|order| order.matched_transaction_id == Some(transaction_id))
+    }
+
     /// Removes a finished order from the history.
     pub fn remove_payment_order(&mut self, id: u64) -> Result<(), PaymentOrderError> {
         let order = self.payment_order_mut(id)?;
