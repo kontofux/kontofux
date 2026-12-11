@@ -83,9 +83,10 @@ pub fn statements<'a>(statements: impl IntoIterator<Item = &'a Statement>, budge
     let mut mapped = Mapped::default();
     for statement in statements {
         mapped.skip(statement.unreadable().len());
-        let mut records = EntryRecords::default();
+        let holder = statement.account().name();
+        let mut records = EntryRecords::new(holder);
         for (index, entry) in statement.entries().iter().enumerate() {
-            map_entry(index, entry, &mut mapped, &mut records, budget);
+            map_entry(index, entry, holder, &mut mapped, &mut records, budget);
         }
         let record = RemoteStatement { day: statement_day(statement), extras: records.into_extras(statement) };
         if !record.extras.is_empty() && budget.statement(&record, mapped.statements.len()) {
@@ -103,9 +104,16 @@ fn statement_day(statement: &Statement) -> Option<Date> {
     closing.or_else(last).and_then(date)
 }
 
-/// The transactions of `entry`, the `index`th of its statement; what is
-/// none goes into `records`.
-fn map_entry(index: usize, entry: &Entry, mapped: &mut Mapped, records: &mut EntryRecords, budget: &mut Budget) {
+/// The transactions of `entry`, the `index`th of its statement of an
+/// account held by `holder`; what is none goes into `records`.
+fn map_entry(
+    index: usize,
+    entry: &Entry,
+    holder: Option<&str>,
+    mapped: &mut Mapped,
+    records: &mut EntryRecords,
+    budget: &mut Budget,
+) {
     let status = match entry.status() {
         EntryStatus::Booked => BookingStatus::Booked,
         EntryStatus::Pending => BookingStatus::Pending,
@@ -121,7 +129,8 @@ fn map_entry(index: usize, entry: &Entry, mapped: &mut Mapped, records: &mut Ent
     let dated = Dated { booking_date, value_date, status };
     let reference = entry_reference(entry);
     for part in parts(entry) {
-        let payment = Payment { entry, details: part.details, amount: part.amount };
+        let payment =
+            Payment { entry, details: part.details, amount: part.amount, whole: part.index.is_none(), holder };
         let Some(amount) = money(part.amount) else {
             mapped.skip(1);
             match part.index {

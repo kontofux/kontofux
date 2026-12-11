@@ -92,6 +92,10 @@ impl ExtrasBuilder {
 impl RecordBuilder {
     write_values!(|scalar| scalar);
 
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     /// The record; `None` if it holds nothing.
     pub fn build(self) -> Option<Record> {
         (!self.items.is_empty()).then(|| Record(self.items.into()))

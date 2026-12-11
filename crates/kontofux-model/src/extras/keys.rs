@@ -16,8 +16,8 @@
 //! What an object has a field for (a transaction's counterparty, its
 //! purpose) has a key only for records, which have no fields.
 //!
-//! Numbers below 128 take one byte less in the file: keep the rest of them
-//! for what many transactions or positions may have.
+//! Numbers below 128 take one byte less in the file: 127 is the last one
+//! left, for what many transactions or positions may have.
 
 use super::check::{KeySpec, Scope, MAX_NOTE, MAX_STATUTORY_TEXT, MAX_TEXT};
 use super::{ExactAmount, Flag, Key, Moment, Record, Shape};
@@ -97,7 +97,13 @@ pub fn spec(number: u16) -> Option<&'static KeySpec> {
 
 /// Keys that describe one thing together, so that values of two sources are
 /// never mixed ([`BankExtras::fill_from`](super::BankExtras::fill_from)).
-pub const TOGETHER: &[&[u16]] = &[&[PARTS.number(), PARTS_LEFT_OUT.number()]];
+pub const TOGETHER: &[&[u16]] = &[
+    &[PARTS.number(), PARTS_LEFT_OUT.number(), NESTED.number()],
+    &[ACCOUNT_NUMBER.number(), BANK_CODE.number()],
+    &[INTEREST_TOTAL.number(), INTEREST.number(), INTEREST_RATES.number()],
+    &[REMITTANCES.number(), REFERRED_DOCUMENTS.number(), REFERRED_AMOUNTS.number()],
+    &[ORDER_PAYEE_NAME.number(), ORDER_PAYEE_IBAN.number(), ORDER_PAYEE_BIC.number()],
+];
 
 keys! {
     // Payments: a transaction, a part of a batch, an entry of a statement.
@@ -127,7 +133,7 @@ keys! {
     /// The national bank code of [`ACCOUNT_NUMBER`].
     BANK_CODE = 9: Text in [Transaction, BatchPart, Entry, Statement];
     /// The structured creditor reference (`RF…`).
-    CREDITOR_REFERENCE = 10: Text in [Transaction, BatchPart, Entry];
+    CREDITOR_REFERENCE = 10: Text in [Transaction, BatchPart, Entry, Remittance];
     /// The instruction identification.
     INSTRUCTION_ID = 11: Text in [Transaction, BatchPart, Entry];
     /// The payment information identification of the payment, where the
@@ -173,6 +179,11 @@ keys! {
     ORDER_PAYEE_IBAN = 26: Text in [];
     /// Like [`ORDER_PAYEE_NAME`].
     ORDER_PAYEE_BIC = 27: Text in [];
+    /// When the payment was made, e.g. the card used, where that isn't just
+    /// the day of the booking.
+    PAID_AT = 28: Moment in [Transaction, BatchPart, Entry];
+    /// When the payer's bank took the order on (of an instant transfer).
+    ACCEPTED_AT = 29: Moment in [Transaction, BatchPart, Entry];
 
     // Records that are payments: what a transaction has fields for.
 
@@ -185,9 +196,12 @@ keys! {
     IBAN = 31: Text in [BatchPart, Entry, Statement, Document];
     /// The BIC of the bank of the same.
     BIC = 32: Text in [BatchPart, Entry, Statement, Document];
-    /// An amount with its sign: of a payment, a booking or a balance, or the
-    /// value of a position.
-    AMOUNT = 33: Amount in [BatchPart, Entry, Balance, AmountInCurrency, UncountedPosition];
+    /// An amount with its sign: of a payment, a booking, a balance or an
+    /// interest, or the value of a position. Without one where the record
+    /// says the side itself or the amount has none.
+    AMOUNT = 33: Amount in [
+        BatchPart, Entry, Balance, AmountInCurrency, UncountedPosition, NamedAmount, Charge, Interest, ReferredAmount
+    ];
     /// The purpose, its pieces joined by line breaks.
     PURPOSE = 34: Text(MAX_NOTE) in [BatchPart, Entry];
     END_TO_END_REFERENCE = 35: Text in [BatchPart, Entry];
@@ -212,6 +226,21 @@ keys! {
     /// booking, the others are its payments.
     ENTRY_NUMBER = 49: Number in [Entry];
 
+    // Further values of payments (more of them from 170 on).
+
+    /// The rules the payment was made under, as a code: `INST` an instant
+    /// transfer, `CORE` or `B2B` a direct debit.
+    LOCAL_INSTRUMENT = 50: Text in [Transaction, BatchPart, Entry];
+    /// The reference the first bank gave the payment (`TxId`).
+    TRANSACTION_ID = 51: Text in [Transaction, BatchPart, Entry];
+    /// The identification of the message the payment was submitted in, where
+    /// that isn't [`BATCH_MESSAGE_ID`].
+    MESSAGE_ID = 52: Text in [Transaction, BatchPart, Entry];
+    /// What the bank says about a return in its own words.
+    RETURN_TEXT = 53: Text(MAX_NOTE) in [Transaction, BatchPart, Entry];
+    /// The ultimate payer or payee on the side of the account.
+    OWN_ULTIMATE_PARTY = 54: Text in [Transaction, BatchPart, Entry];
+
     // Statements.
 
     /// The bank's identification of the statement.
@@ -223,25 +252,30 @@ keys! {
     /// 4 closing of a page, 5 interim, 6 available, 7 available at a future
     /// day, 8 expected, 9 another.
     BALANCE_KIND = 58: Number in [Balance];
-    /// The day a balance is of.
-    DAY = 59: Date in [Balance];
+    /// The day a balance is of, or a document.
+    DAY = 59: Date in [Balance, ReferredDocument];
     /// The currency of a statement's account.
     CURRENCY = 60: Currency in [Statement];
-    /// What the bank says in its own words, lines joined by line breaks.
-    NOTES = 61: Text(MAX_NOTE) in [Statement, SubBalance, UncountedMovement];
+    /// What the bank says in its own words, lines joined by line breaks; of
+    /// a [`REMITTANCES`] record what the payer says.
+    NOTES = 61: Text(MAX_NOTE) in [
+        Transaction, BatchPart, Entry, Remittance, Statement, SubBalance, UncountedMovement
+    ];
     /// Entries for information only.
     INFORMATION_ENTRIES = 62: Records(Entry) in [Statement];
     /// Bookings that are no transactions: no date, or an amount that isn't
     /// a whole number of the currency's minor unit.
     UNUSABLE_ENTRIES = 63: Records(Entry) in [Statement];
-    /// How many records the lists of the same set leave out.
-    RECORDS_LEFT_OUT = 64: Number in [Statement, Holdings];
+    /// How many records the lists of the same set leave out (without
+    /// [`PARTS`], which has [`PARTS_LEFT_OUT`]).
+    RECORDS_LEFT_OUT = 64: Number in [Transaction, Statement, Holdings];
     /// How many entries (positions, movements) couldn't be read at all.
     UNREADABLE = 65: Number in [Statement, Holdings];
-    /// The start of the period a statement covers.
-    PERIOD_START = 66: Moment in [Statement];
-    /// The end of the period a statement covers.
-    PERIOD_END = 67: Moment in [Statement];
+    /// The start of the period a statement covers, or a payment or an
+    /// interest is for.
+    PERIOD_START = 66: Moment in [Transaction, BatchPart, Entry, Interest, Statement];
+    /// The end of that period.
+    PERIOD_END = 67: Moment in [Transaction, BatchPart, Entry, Interest, Statement];
     /// When the bank made the statement.
     PREPARED_AT = 68: Moment in [Statement, Holdings];
     /// How much of each security there was when the statement's period
@@ -249,6 +283,19 @@ keys! {
     SECURITY_BALANCES = 69: Records(SecurityBalance) in [Statement];
     /// Movements of securities that are no entries of the depot.
     UNCOUNTED_MOVEMENTS = 70: Records(UncountedMovement) in [Statement];
+
+    // Further values of payments.
+
+    /// The name on the side of the account, where it is the only one the
+    /// bank gives or another than the holder's.
+    OWN_NAME = 71: Text in [Transaction, BatchPart, Entry];
+    /// The unique end-to-end transaction reference, a UUID.
+    UETR = 72: Text in [Transaction, BatchPart, Entry];
+    /// The day the banks settled the payment between them, where it isn't
+    /// the booking or value date.
+    INTERBANK_DATE = 73: Date in [Transaction, BatchPart, Entry];
+    /// The name of the counterparty's bank.
+    BANK_NAME = 74: Text in [Transaction, BatchPart, Entry];
 
     // Accounts: what comes with the balance.
 
@@ -263,8 +310,9 @@ keys! {
     USED_AMOUNT = 79: Amount in [Account];
     /// The overdraft beyond what is available ("Überziehung").
     OVERDRAFT = 80: Amount in [Account];
-    /// When the booked balance was booked.
-    BOOKED_AT = 81: Moment in [Account];
+    /// When the booked balance was booked, or the booking; of a booking
+    /// only with a time.
+    BOOKED_AT = 81: Moment in [Transaction, Entry, Account];
     /// When a credit card account is charged.
     DUE_DATE = 82: Date in [Account];
     /// The amount that can be seized from the turn of the month.
@@ -272,15 +320,28 @@ keys! {
     /// The bank's name for the kind of account.
     PRODUCT_NAME = 84: Text in [Account];
 
+    // Further values of payments.
+
+    /// The counterparty's postal address, lines joined by line breaks.
+    ADDRESS = 85: Text in [Transaction, BatchPart, Entry];
+    /// Who had the payment made, where that is neither side.
+    INITIATING_PARTY = 86: Text in [Transaction, BatchPart, Entry];
+    EXCHANGE_RATES = 87: Records(ExchangeRate) in [Transaction];
+    /// The fees one by one, where they say more than [`CHARGES`].
+    CHARGE_RECORDS = 88: Records(Charge) in [Transaction];
+    /// The number of the card, masked: at most the first six and the last
+    /// four digits.
+    CARD_NUMBER = 89: Text in [Transaction, BatchPart, Entry];
+
     // Positions and movements of securities.
 
     /// The position's values in other currencies than the depot's.
     MARKET_VALUES = 90: Records(AmountInCurrency) in [Position];
     /// The exchange rate between [`EXCHANGE_FROM`] and [`EXCHANGE_TO`] as
     /// the bank writes it.
-    EXCHANGE_RATE = 91: Decimal in [Position];
-    EXCHANGE_FROM = 92: Currency in [Position];
-    EXCHANGE_TO = 93: Currency in [Position];
+    EXCHANGE_RATE = 91: Decimal in [Position, ExchangeRate];
+    EXCHANGE_FROM = 92: Currency in [Position, ExchangeRate];
+    EXCHANGE_TO = 93: Currency in [Position, ExchangeRate];
     /// The accrued interest ("Stückzinsen"), per currency.
     ACCRUED_INTEREST = 94: Records(AmountInCurrency) in [Position, Movement];
     /// The days of [`ACCRUED_INTEREST`].
@@ -340,10 +401,25 @@ keys! {
     /// The cash that moved, as the bank signs it; of an entry only if it
     /// isn't in the depot's currency.
     SETTLEMENT = 119: Amount in [Movement, UncountedMovement];
-    /// The trade date and its time; of an entry only with a time.
-    TRADED_AT = 120: Moment in [Movement, UncountedMovement];
-    /// The settlement date and its time; of an entry only with a time.
-    SETTLED_AT = 121: Moment in [Movement, UncountedMovement];
+    /// The trade date and its time; of an entry only with a time. Of a
+    /// payment the trade it pays.
+    TRADED_AT = 120: Moment in [Movement, UncountedMovement, Transaction, BatchPart, Entry];
+    /// The settlement date and its time; of an entry only with a time. Of a
+    /// payment the one agreed for the trade it pays.
+    SETTLED_AT = 121: Moment in [Movement, UncountedMovement, Transaction, BatchPart, Entry];
+
+    // Further values of payments.
+
+    CARD_BRAND = 122: Text in [Transaction, BatchPart, Entry];
+    /// The name of the terminal the card was used at.
+    TERMINAL_NAME = 123: Text in [Transaction, BatchPart, Entry];
+    TERMINAL_ID = 124: Text in [Transaction, BatchPart, Entry];
+    /// The amount in the currency of the account before the bank's fees,
+    /// without a sign, where no other amount says it.
+    COUNTER_VALUE = 125: Amount in [Transaction, BatchPart, Entry];
+    /// The fees for the whole booking, without a sign, where the payment
+    /// has its own ([`CHARGES`]) or is one of several.
+    BOOKING_CHARGES = 126: Amount in [Transaction, Entry];
 
     // Securities.
 
@@ -355,7 +431,7 @@ keys! {
     INDUSTRY = 132: Text in [Security];
     MATURITY = 133: Date in [Security];
     /// In percent per year.
-    INTEREST_RATE = 134: Decimal in [Security];
+    INTEREST_RATE = 134: Decimal in [Security, InterestRate];
     /// 1 a call, 2 a put, 3 a future.
     CONTRACT_KIND = 135: Number in [Security];
     /// The month a contract expires (`2027-03`).
@@ -395,4 +471,124 @@ keys! {
     PAYMENT_STATUS = 162: Number in [Order];
     /// What the bank said about the result of the payee check.
     PAYEE_CHECK_TEXT = 163: Text in [Order];
+
+    // Further values of payments, rare ones.
+
+    /// The amount the bank had announced, without a sign, where it isn't
+    /// the one booked.
+    ANNOUNCED_AMOUNT = 170: Amount in [Transaction, BatchPart, Entry];
+    /// Amounts the bank names itself.
+    NAMED_AMOUNTS = 171: Records(NamedAmount) in [Transaction];
+    /// The interest in the amount, with the tax on it, without a sign.
+    INTEREST_TOTAL = 172: Amount in [Transaction, BatchPart, Entry];
+    /// The interest in the amount, one by one.
+    INTEREST = 173: Records(Interest) in [Transaction];
+    /// The rates of [`INTEREST`].
+    INTEREST_RATES = 174: Records(InterestRate) in [Transaction];
+    /// The number of an [`INTEREST`] record, from 1, and in a rate that of
+    /// the one it belongs to.
+    INTEREST_NUMBER = 175: Number in [Interest, InterestRate];
+    /// Which of several cards with the same number.
+    CARD_SEQUENCE_NUMBER = 176: Text in [Transaction, BatchPart, Entry];
+    /// The terminal's reference of the card payment.
+    CARD_REFERENCE = 177: Text in [Transaction, BatchPart, Entry];
+    /// Who returned the payment.
+    RETURN_ORIGINATOR = 178: Text in [Transaction, BatchPart, Entry];
+    /// The bank's transaction code of the payment that was returned.
+    ORIGINAL_CODE = 179: Text in [Transaction, BatchPart, Entry];
+    CHEQUE_NUMBER = 180: Text in [Transaction, BatchPart, Entry];
+    /// The reference of the clearing system.
+    CLEARING_REFERENCE = 181: Text in [Transaction, BatchPart, Entry];
+    /// What identifies the payer ("Originators Identification Code").
+    ORIGINATOR_ID = 182: Text in [Transaction, BatchPart, Entry];
+    /// References under names of the bank's own.
+    OTHER_REFERENCES = 183: Records(OtherReference) in [Transaction];
+    /// The purpose in words instead of as a code ([`PURPOSE_CODE`]).
+    PURPOSE_TEXT = 184: Text in [Transaction, BatchPart, Entry];
+    /// What the payment settles, where the payer says it in fields: one
+    /// record per block, unless all it says is [`CREDITOR_REFERENCE`].
+    REMITTANCES = 185: Records(Remittance) in [Transaction];
+    /// The documents (invoices) of [`REMITTANCES`].
+    REFERRED_DOCUMENTS = 186: Records(ReferredDocument) in [Transaction];
+    /// The amounts of those documents.
+    REFERRED_AMOUNTS = 187: Records(ReferredAmount) in [Transaction];
+    /// The number of a [`REMITTANCES`] record, from 1, and in a document or
+    /// an amount that of the one it belongs to.
+    REMITTANCE_NUMBER = 188: Number in [Remittance, ReferredDocument, ReferredAmount];
+    /// Parts of the booking's text that couldn't be read or say something
+    /// else than what was used, as the bank wrote them.
+    OTHER_FIELDS = 189: Records(OtherField) in [Transaction];
+    /// Like [`ADDRESS`], of the counterparty's bank.
+    BANK_ADDRESS = 190: Text in [Transaction, BatchPart, Entry];
+    /// The fees of [`BOOKING_CHARGES`] one by one.
+    BOOKING_CHARGE_RECORDS = 191: Records(Charge) in [Transaction];
+    /// The identification of the message that itemises the booking.
+    DETAILS_MESSAGE_ID = 192: Text in [Transaction, Entry];
+
+    /// The lists of the records of another list: of the [`PARTS`] of a
+    /// transaction, or of a statement's [`INFORMATION_ENTRIES`] and
+    /// [`UNUSABLE_ENTRIES`]. Each is a record of the list [`LIST`] names,
+    /// with the record it belongs to ([`OWNER_NUMBER`]).
+    NESTED = 193: Records(Nested) in [Transaction, Statement];
+    /// The number of the key whose records a [`NESTED`] one is like.
+    LIST = 194: Number in [Nested];
+    /// The position of the record a [`NESTED`] one belongs to, from 1. The
+    /// entries of a statement are counted on from [`INFORMATION_ENTRIES`]
+    /// to [`UNUSABLE_ENTRIES`].
+    OWNER_NUMBER = 195: Number in [Nested];
+
+    // What the records of those lists have.
+
+    /// The bank's name for an amount, a reference, a field or a fee, or a
+    /// rate that is no number.
+    LABEL = 196: Text in [NamedAmount, Charge, InterestRate, OtherReference, OtherField];
+    REFERENCE = 197: Text in [OtherReference];
+    /// What the bank sent, as it sent it.
+    CONTENT = 198: Text(MAX_STATUTORY_TEXT) in [OtherField, UnreadableEntry];
+    /// 1 a credit, 2 a debit; of an interest rate what balances it is for.
+    SIDE = 199: Number in [Charge, InterestRate, ReferredAmount];
+    /// 1 the fee is in the amount booked, 2 it is only announced.
+    INCLUDED = 200: Number in [Charge];
+    /// What kind it is: an ISO code or the bank's own term.
+    KIND_CODE = 201: Text in [Charge, Interest, ReferredDocument];
+    /// The fee in percent.
+    CHARGE_RATE = 202: Decimal in [Charge];
+    /// Who bears the fee: 1 the payee, 2 the payer, 3 both, 4 as the rules of
+    /// the payment say, 5 another.
+    BEARER = 203: Number in [Charge];
+    /// The bank that takes the fee.
+    AGENT = 204: Text in [Charge];
+    TAX_KIND = 205: Text in [Charge, Interest];
+    /// In percent.
+    TAX_RATE = 206: Decimal in [Charge, Interest];
+    TAX_AMOUNT = 207: Amount in [Charge, Interest];
+    /// The amount a rate was given with: 1 that of the order, 2 the settled
+    /// one, 3 the countervalue, 4 the announced one, 5 one the bank names
+    /// itself, 6 another.
+    RATED_AMOUNT = 208: Number in [ExchangeRate];
+    /// The currency one unit of which has the rate (EUR for "1 EUR =
+    /// 1.0850 USD"); missing where the bank doesn't say.
+    UNIT_CURRENCY = 209: Currency in [ExchangeRate];
+    /// The reference of the foreign exchange contract.
+    CONTRACT_ID = 210: Text in [ExchangeRate];
+    /// When the rate was quoted.
+    QUOTED_AT = 211: Moment in [ExchangeRate];
+    REASON = 212: Text in [Interest, ReferredAmount];
+    /// The lowest balance an interest rate is for, without a sign.
+    FROM_BALANCE = 213: Amount in [InterestRate];
+    /// The highest balance an interest rate is for, without a sign.
+    TO_BALANCE = 214: Amount in [InterestRate];
+    /// The kind of the [`CREDITOR_REFERENCE`] of the record.
+    REFERENCE_TYPE = 215: Text in [Remittance];
+    /// Who issued the invoice.
+    INVOICER = 216: Text in [Remittance];
+    /// Who the invoice is for.
+    INVOICEE = 217: Text in [Remittance];
+    DOCUMENT_NUMBER = 218: Text in [ReferredDocument];
+    /// 1 what the documents demand, 2 a discount, 3 a credit note, 4 the tax
+    /// in it, 5 an adjustment, 6 what is paid, 7 another.
+    REFERRED_AMOUNT_KIND = 219: Number in [ReferredAmount];
+    /// The entries counted in [`UNREADABLE`], as far as the bank's text of
+    /// them is known.
+    UNREADABLE_ENTRIES = 220: Records(UnreadableEntry) in [Statement];
 }

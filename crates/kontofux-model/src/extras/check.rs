@@ -20,7 +20,7 @@ pub const MAX_NOTE: usize = 16 << 10;
 /// FinTS allows 65,536 characters, each up to two bytes long here.
 pub const MAX_STATUTORY_TEXT: usize = 128 << 10;
 /// Most keys of one set, and of one record.
-pub const MAX_ITEMS: usize = 128;
+pub const MAX_ITEMS: usize = 256;
 /// Most records of one key.
 pub const MAX_RECORDS: usize = 1_000;
 /// Largest set, in bytes ([`BankExtras::size`]).
@@ -61,6 +61,31 @@ pub enum Scope {
     SecurityBalance,
     /// Record: a movement that is no entry of the depot.
     UncountedMovement,
+    /// Record: the rate of a currency conversion.
+    ExchangeRate,
+    /// Record: an amount under a name of the bank's.
+    NamedAmount,
+    /// Record: a fee.
+    Charge,
+    /// Record: an interest.
+    Interest,
+    /// Record: a rate of an interest.
+    InterestRate,
+    /// Record: a reference under a name of the bank's.
+    OtherReference,
+    /// Record: a block of structured remittance information.
+    Remittance,
+    /// Record: a document (an invoice) a payment is for.
+    ReferredDocument,
+    /// Record: an amount of such documents.
+    ReferredAmount,
+    /// Record: a field of a booking's text that has no other place.
+    OtherField,
+    /// Record: an entry of a statement that couldn't be read.
+    UnreadableEntry,
+    /// Record: one of a list that belongs to a record
+    /// ([`keys::NESTED`]); has what the records of that list have.
+    Nested,
 }
 
 impl Scope {
@@ -156,7 +181,25 @@ fn check_record(record: &Record, scope: Scope) -> Result<(), &'static str> {
     if record.0.is_empty() || record.0.len() > MAX_ITEMS {
         return Err("an empty record, or too many values in one");
     }
-    record.0.iter().try_for_each(|item| check_scalar(admitted(item.key, item.value.shape(), scope)?, &item.value))
+    let listed = match scope {
+        Scope::Nested => Some(nested_scope(record).ok_or("a nested record of no list")?),
+        _ => None,
+    };
+    record.0.iter().try_for_each(|item| {
+        let admitted = |scope| admitted(item.key, item.value.shape(), scope);
+        let spec = match listed {
+            Some(listed) => admitted(Scope::Nested).or_else(|_| admitted(listed))?,
+            None => admitted(scope)?,
+        };
+        check_scalar(spec, &item.value)
+    })
+}
+
+/// What a record of [`keys::NESTED`] is, by the list it names.
+fn nested_scope(record: &Record) -> Option<Scope> {
+    record.get(keys::OWNER_NUMBER).filter(|owner| *owner > 0)?;
+    let list = u16::try_from(record.get(keys::LIST)?).ok()?;
+    keys::spec(list)?.records.filter(|scope| *scope != Scope::Nested)
 }
 
 /// The key `number`, if it exists with `shape` and may be in a `scope`.

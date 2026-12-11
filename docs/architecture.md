@@ -102,7 +102,10 @@ most objects. `Transaction`, `Account`, `BankConnection`, `StatementRecord`,
   currency, an exact amount (`ExactAmount`: also what `Money` can't hold, like
   a tenth of a cent), and a list of records of such values. A record holds no
   list: decoding never recurses, and data with more levels are two lists, the
-  inner one naming the outer record it belongs to.
+  inner one naming the outer record it belongs to (an invoice its block of
+  remittance information, by number). The lists of the payments of a batch and
+  of a statement's entries are all in one list, `NESTED`, each record naming
+  the list it would be in and the record it belongs to (`BankExtras::nested`).
 - Values are the bank's, unchanged: only text too long for its key is cut.
   They are shown, as plain text; nothing recognises, categorises or computes
   with them. `LEARNED_IBAN` and the `ORDER_PAYEE_…` keys are the app's own
@@ -1398,7 +1401,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (25). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (26). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -1986,19 +1989,41 @@ their module documentation):
   reference; `Purp/Cd` is the SEPA purpose code; the creditor id is read
   where the DFÜ agreement puts it (`Cdtr/…/PrvtId/Othr` of scheme `SEPA`).
 - What a transaction has no field for goes into its `extras`
-  (`mapping/extras.rs`, §2): the original amount, the amount before fees and
-  the fees; the ultimate party, the account number and bank code without
-  IBAN; the reversal mark; the structured creditor reference, instruction id,
-  the references of the payment and of its booking where the transaction's
-  is another; the ISO code (`PMNT/RCDT/ESCT`), and the proprietary code where
-  the fields don't give it back; the batch it is or is part of (message id,
-  number of payments, total) and, where the batch stays one transaction, its
-  payments (as many as fit, the others counted). What repeats a field or says
-  nothing (an amount equal to the one booked, a fee of zero, an entry number)
-  is left out: an ordinary camt booking has only its ISO code, an MT940 one
-  nothing. Recognising duplicates doesn't read them.
+  (`mapping/extras.rs`, §2):
+  - amounts: the original, settled, announced amount and the countervalue,
+    exchange rates, amounts the bank names itself; fees and interest, in
+    total and one by one (with the tax);
+  - when: the time of the payment, of its acceptance (instant transfers) and
+    of the booking, the settlement between the banks, the trade or period it
+    pays;
+  - where: the card (its number masked by the library) and the terminal;
+  - who: the ultimate parties of both sides, who had the payment made, the
+    counterparty's address, bank, account number and bank code;
+  - what for: the structured creditor reference, invoices with their amounts,
+    the purpose in words; the bank's words about the payment or a return;
+  - references of every kind, also those of the booking where the
+    transaction's is another;
+  - codes: the ISO code (`PMNT/RCDT/ESCT`), and the proprietary code where the
+    fields don't give it back; the reversal mark, the rules of the payment
+    (`INST`, `CORE`);
+  - the batch it is or is part of (message id, number of payments, total, its
+    fees) and, where the batch stays one transaction, its payments (as many as
+    fit, the others counted);
+  - parts of an MT940 `:86:` that have no place or contradict what was used.
+
+  What the bank says for a booking as a whole (amounts, fees, card) is taken
+  for its only payment where that doesn't say it itself. What repeats a field
+  or says nothing is left out: an amount equal to another one, a fee of zero,
+  an entry number, a time of midnight on the booking's day, a settlement on
+  the booking or value date, a reference equal to another, words that repeat
+  the purpose or booking text, the holder's own name beside a counterparty, a
+  bank code and account number that a German IBAN consists of. So an ordinary
+  camt booking has only its ISO code, an MT940 one nothing. Recognising
+  duplicates doesn't read them.
+- An account number or bank code of the extras is only a text: it may be that
+  of an invalid IBAN or BIC, and nothing is ever prefilled with it.
 - Entries for information only, bookings without a date or with an amount
-  the app can't hold, and the number of unreadable ones go into a
+  the app can't hold, and the number and text of unreadable ones go into a
   `RemoteStatement`, dated by the closing balance or the last booking. The app
   doesn't store these yet.
 - Account: by IBAN, else bank code and number (a camt `Othr/Id` written

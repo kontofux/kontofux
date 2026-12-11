@@ -118,25 +118,36 @@ fn what_is_missing_reads_as_nothing() {
 /// payments have several invoices each, as two lists, the second naming
 /// the payment its records belong to.
 #[test]
-fn lists_within_lists_are_kept_as_two_lists() {
-    const INVOICES: Key<[Record]> = Key::new(60_000);
-    const PAYMENT: Key<i64> = Key::new(60_001);
-    let invoice = |payment, number: &str| {
-        let mut invoice = Record::builder();
-        invoice.put(PAYMENT, payment).text(CREDITOR_REFERENCE, number).put(BOOKING_DATE, date(1));
-        invoice.put(AMOUNT, amount("1.005", "EUR")).put(BALANCE_AT, moment());
-        invoice.build().unwrap()
+fn the_lists_of_a_record_are_kept_beside_it() {
+    let invoice = |owner, number: &str| {
+        nested(owner, REFERRED_DOCUMENTS, |invoice| _ = invoice.text(DOCUMENT_NUMBER, number).put(DAY, date(1)))
     };
     let mut extras = BankExtras::builder();
+    let rate = nested(2, EXCHANGE_RATES, |rate| _ = rate.put(EXCHANGE_FROM, Currency::EUR));
     extras.records(PARTS, vec![record("A"), record("B")]);
-    extras.records(INVOICES, vec![invoice(0, "R-1"), invoice(1, "R-2"), invoice(1, "R-3")]);
+    extras.records(NESTED, vec![invoice(1, "R-1"), invoice(2, "R-2"), rate, invoice(2, "R-3")]);
 
     let decoded: BankExtras = postcard::from_bytes(&encoded(&extras.build())).unwrap();
 
-    let of_second: Vec<_> =
-        decoded.records(INVOICES).iter().filter(|invoice| invoice.get(PAYMENT) == Some(1)).collect();
-    assert_eq!(of_second.iter().map(|i| i.text(CREDITOR_REFERENCE).unwrap()).collect::<Vec<_>>(), ["R-2", "R-3"]);
-    assert_eq!(of_second[0].get(BALANCE_AT), Some(moment()));
+    assert_eq!(decoded.check(Scope::Transaction), Ok(()));
+    let numbers = |owner| -> Vec<_> {
+        decoded.nested(REFERRED_DOCUMENTS, owner).map(|invoice| invoice.text(DOCUMENT_NUMBER).unwrap()).collect()
+    };
+    assert_eq!((numbers(1), numbers(2), numbers(3)), (vec!["R-1"], vec!["R-2", "R-3"], vec![]));
+    assert_eq!(decoded.nested(EXCHANGE_RATES, 2).count(), 1);
+}
+
+/// A nested record has what the list it names has, nothing else.
+#[test]
+fn nested_records_are_checked_as_what_they_are() {
+    let of = |owner, list, set: &dyn Fn(&mut RecordBuilder)| {
+        check(Scope::Transaction, |e| _ = e.records(NESTED, vec![nested(owner, list, set)]))
+    };
+    assert_eq!(of(1, EXCHANGE_RATES, &|r| _ = r.put(EXCHANGE_FROM, Currency::EUR)), Ok(()));
+    assert_eq!(of(1, EXCHANGE_RATES, &|r| _ = r.text(LABEL, "x")), Err("a key that doesn't belong here"));
+    for (owner, list) in [(0, EXCHANGE_RATES), (1, NESTED), (1, Key::new(ISO_CODE.number())), (1, Key::new(65_000))] {
+        assert_eq!(of(owner, list, &|_| ()), Err("a nested record of no list"), "{owner} {}", list.number());
+    }
 }
 
 /// A database written by a newer build: what this one doesn't know stays.
@@ -295,11 +306,24 @@ fn sample(key: &KeySpec) -> Value {
                 Value::Records(_) => panic!("{}: a list in a record", field.name),
             };
             let scope = key.records.unwrap();
+            if scope == Scope::Nested {
+                return Value::Records(
+                    [nested(1, EXCHANGE_RATES, |rate| _ = rate.put(EXCHANGE_FROM, Currency::EUR))].into(),
+                );
+            }
             let fields: Box<[_]> = ALL.iter().filter(|f| f.scopes & scope.bit() != 0).map(field).collect();
             assert!(!fields.is_empty(), "{}: records without fields", key.name);
             return Value::Records([Record(fields)].into());
         }
     })
+}
+
+/// A record of `list` that belongs to the `owner`th record of another one.
+fn nested(owner: i64, list: Key<[Record]>, set: impl FnOnce(&mut RecordBuilder)) -> Record {
+    let mut record = Record::builder();
+    record.put(OWNER_NUMBER, owner).put(LIST, i64::from(list.number()));
+    set(&mut record);
+    record.build().unwrap()
 }
 
 const HOLDERS: [Scope; 9] = [

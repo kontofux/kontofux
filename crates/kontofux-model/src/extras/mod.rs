@@ -210,6 +210,14 @@ impl BankExtras {
         }
     }
 
+    /// The records of `key` that belong to the `owner`th record (from 1) of
+    /// another list of this set ([`keys::NESTED`]).
+    pub fn nested(&self, key: Key<[Record]>, owner: i64) -> impl Iterator<Item = &Record> {
+        self.records(keys::NESTED).iter().filter(move |record| {
+            record.get(keys::OWNER_NUMBER) == Some(owner) && record.get(keys::LIST) == Some(i64::from(key.number))
+        })
+    }
+
     pub fn builder() -> ExtrasBuilder {
         ExtrasBuilder::default()
     }

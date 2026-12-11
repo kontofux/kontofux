@@ -6,13 +6,19 @@
  */
 
 //! What a bank says about its bookings that a transaction has no field for
-//! (`kontofux_model::extras`): an original amount, fees, the ultimate party,
-//! references, the payments of a batch that stays one transaction. Entries
-//! that are no transactions become records of their statement.
+//! (`kontofux_model::extras`): what it says about the payment ([`details`]),
+//! about the booking as a whole, and the payments of a batch that stays one
+//! transaction. Entries that are no transactions become records of their
+//! statement.
 //!
 //! Only what says something is kept, so that an ordinary booking has
 //! nothing but its ISO code: no amount equal to the one booked, no fee of
-//! zero, no code or reference a field already holds, no entry number.
+//! zero, no code, reference or text that a field already holds, no entry
+//! number, no time of midnight, no name of the account's holder beside a
+//! counterparty.
+//!
+//! A record can't hold a list, so those of the payments of a batch and of
+//! the entries of a statement stand beside them (`keys::NESTED`).
 //!
 //! The protocol refuses a response with more than its limits, and a sync
 //! must not fail for what a bank says besides the bookings: everything here
@@ -23,22 +29,27 @@ use kontofux_banking::types::RemoteStatement;
 use kontofux_banking::validate::{
     MAX_EXTRAS_IN_RESPONSE, MAX_EXTRAS_TOTAL, MAX_STATEMENT_RECORDS, MAX_STATEMENT_RECORDS_TOTAL,
 };
-use kontofux_fints_banking::statement::{Batch, Entry, EntryStatus, Statement, TransactionCode, TransactionDetails};
+use kontofux_fints_banking::statement::{
+    Batch, Entry, EntryStatus, Statement, TransactionCode, TransactionDetails, Unreadable,
+};
 use kontofux_fints_banking::Amount;
-use kontofux_model::extras::{keys, ExactAmount, Record, RecordBuilder, MAX_EXTRAS_RECORDS, MAX_EXTRAS_SIZE};
+use kontofux_model::extras::{keys, ExtrasBuilder, Record, RecordBuilder, MAX_EXTRAS_RECORDS, MAX_EXTRAS_SIZE};
 use kontofux_model::BankExtras;
 
 use super::transactions::{entry_reference, is_sequence_number, short, Fields};
 use super::{date, exact};
+use details::{About, List};
+
+mod details;
 
 /// The most the payments of one batch take of a transaction's extras, and
-/// each of the two lists of entries of a statement's: the rest of the limit
-/// is ample for the single values.
-const MAX_PARTS_SIZE: usize = MAX_EXTRAS_SIZE * 3 / 4;
-const MAX_ENTRIES_SIZE: usize = MAX_PARTS_SIZE / 2;
-
-/// How banks say that an id was not given.
-const NOT_PROVIDED: &str = "NOTPROVIDED";
+/// each of the lists of entries of a statement's (for information,
+/// unusable, unreadable).
+const MAX_PARTS_SIZE: usize = MAX_EXTRAS_SIZE / 2;
+const MAX_ENTRIES_SIZE: usize = MAX_EXTRAS_SIZE / 4;
+/// The most the other lists of a set take together, and those that belong
+/// to its records. The rest of the limit is ample for the plain values.
+const MAX_LISTS_SIZE: usize = MAX_EXTRAS_SIZE / 8;
 
 /// How much of what a bank says besides the bookings one response may
 /// still carry, over all its accounts (the protocol's limits).
@@ -107,34 +118,122 @@ pub(super) struct Payment<'a> {
     pub details: Option<&'a TransactionDetails>,
     /// What it booked.
     pub amount: Amount,
+    /// It is the whole booking, not one of several payments.
+    pub whole: bool,
+    /// The name of the account's holder, where the statement gives it.
+    pub holder: Option<&'a str>,
+}
+
+impl<'a> Payment<'a> {
+    /// The booking `entry` as a whole, as a payment with `details`.
+    pub fn whole(entry: &'a Entry, details: Option<&'a TransactionDetails>, holder: Option<&'a str>) -> Self {
+        Payment { entry, details, amount: entry.amount(), whole: true, holder }
+    }
+
+    fn about<'b>(
+        &'b self,
+        fields: &'b Fields,
+        batch_reference: Option<&'b str>,
+        bank_ref: Option<&'b str>,
+    ) -> About<'b> {
+        About {
+            details: self.details,
+            entry: self.entry,
+            whole: self.whole,
+            booked: Some(self.amount),
+            fields,
+            batch_reference,
+            bank_ref,
+            holder: self.holder,
+        }
+    }
 }
 
 /// What the bank said about `payment` beyond the `fields` and the
 /// `bank_ref` of its transaction.
 pub(super) fn of_transaction(payment: &Payment<'_>, fields: &Fields, bank_ref: Option<&str>) -> BankExtras {
-    let Payment { entry, details, amount } = *payment;
+    let Payment { entry, details, .. } = *payment;
     let batch_reference = fields.batch_reference.as_deref();
+    let about = payment.about(fields, batch_reference, bank_ref);
     let mut values = Record::builder();
     codes(&mut values, Some(entry), details, fields);
-    if let Some(details) = details {
-        beyond_fields(&mut values, details, Some(amount), batch_reference, bank_ref);
-    }
+    about.values(&mut values);
     let booking_reference = entry_reference(entry);
     // `reference#2`: the part of a batch that got the booking's reference.
     let repeated = |booking: &str| bank_ref.is_some_and(|own| own.strip_prefix(booking).is_some_and(is_index));
     values.text(keys::BOOKING_REFERENCE, booking_reference.as_deref().filter(|booking| !repeated(booking)));
-    of_booking(&mut values, payment);
+    of_booking(&mut values, payment, &about);
 
     let mut extras = BankExtras::builder();
     extras.values(values);
-    if details.is_none() {
+    let mut lists = about.lists();
+    if let Some((total, records)) = about.booking_charges() {
+        lists.push((keys::BOOKING_CHARGE_RECORDS, details::charge_records(total, records)));
+    }
+    let mut left_out = put_lists(&mut extras, lists);
+    if details.is_none() && !entry.transactions().is_empty() {
         let mut parts = RecordList::new(MAX_PARTS_SIZE);
         for part in entry.transactions() {
-            parts.add(|| part_record(part, batch_reference).build());
+            parts.add(|| part_record(payment, part, batch_reference, None));
         }
-        extras.records(keys::PARTS, parts.records).put(keys::PARTS_LEFT_OUT, some_of(parts.left_out));
+        let mut nested = Nested::default();
+        nested.add(0, parts.lists);
+        left_out += nested.left_out;
+        extras
+            .records(keys::PARTS, parts.records)
+            .put(keys::PARTS_LEFT_OUT, some_of(parts.left_out))
+            .records(keys::NESTED, nested.records);
     }
+    extras.put(keys::RECORDS_LEFT_OUT, some_of(left_out));
     extras.build()
+}
+
+/// Adds `lists` to `extras` as far as there is room for lists; how many
+/// records there wasn't room for.
+fn put_lists(extras: &mut ExtrasBuilder, lists: Vec<List>) -> usize {
+    let (mut room, mut left_out) = (MAX_LISTS_SIZE, 0);
+    for (key, records) in lists {
+        let mut list = RecordList::new(room);
+        for record in records {
+            list.add(|| (record.build(), Vec::new()));
+        }
+        (room, left_out) = (list.room, left_out + list.left_out);
+        extras.records(key, list.records);
+    }
+    left_out
+}
+
+/// The lists that belong to records, as far as there is room for them.
+struct Nested {
+    records: Vec<Record>,
+    room: usize,
+    left_out: usize,
+}
+
+impl Default for Nested {
+    fn default() -> Self {
+        Nested { records: Vec::new(), room: MAX_LISTS_SIZE, left_out: 0 }
+    }
+}
+
+impl Nested {
+    /// Adds the `lists` of the records of a list, each with the index of
+    /// its record, which is listed after `before` others.
+    fn add(&mut self, before: usize, lists: Vec<(usize, List)>) {
+        for (index, (key, records)) in lists {
+            for mut record in records {
+                record.put(keys::OWNER_NUMBER, some_of(before + index + 1)).put(keys::LIST, i64::from(key.number()));
+                let record = record.build().filter(|record| record.size() <= self.room);
+                match record.filter(|_| self.left_out == 0 && self.records.len() < MAX_EXTRAS_RECORDS) {
+                    Some(record) => {
+                        self.room -= record.size();
+                        self.records.push(record);
+                    }
+                    None => self.left_out += 1,
+                }
+            }
+        }
+    }
 }
 
 /// Whether `suffix` is nothing, or what distinguishes the parts of a batch
@@ -156,44 +255,10 @@ fn codes(values: &mut RecordBuilder, entry: Option<&Entry>, details: Option<&Tra
         .text(keys::PROPRIETARY_CODE, codes().find_map(TransactionCode::proprietary).filter(|code| !in_fields(code)));
 }
 
-/// What `details` say that a transaction has no field for: of a payment
-/// that booked `booked` (if known), whose transaction has `batch_reference`
-/// and `bank_ref`.
-fn beyond_fields(
-    values: &mut RecordBuilder,
-    details: &TransactionDetails,
-    booked: Option<Amount>,
-    batch_reference: Option<&str>,
-    bank_ref: Option<&str>,
-) {
-    let booked = booked.and_then(exact).map(ExactAmount::abs);
-    let other_than = |known: [Option<ExactAmount>; 2]| move |amount: &ExactAmount| !known.contains(&Some(*amount));
-    let original = details.original_amount().and_then(exact).filter(other_than([booked, None]));
-    let settlement = details.settlement_amount().and_then(exact).filter(other_than([booked, original]));
-    let charges = details.charges().and_then(exact).filter(|charges| !charges.value.is_zero());
-    values.put(keys::ORIGINAL_AMOUNT, original).put(keys::SETTLEMENT_AMOUNT, settlement).put(keys::CHARGES, charges);
-
-    if let Some(party) = details.counterparty() {
-        values
-            .text(keys::ULTIMATE_PARTY, party.ultimate_name().filter(|ultimate| Some(*ultimate) != party.name()))
-            .text(keys::ACCOUNT_NUMBER, party.account_number())
-            .text(keys::BANK_CODE, party.bank_code());
-    }
-
-    let references = details.references();
-    let other_text = |known: Option<&str>, text: &str| known != Some(short(text).as_str());
-    let batch = references.payment_information_id().filter(|id| other_text(batch_reference, id));
-    values
-        .text(keys::CREDITOR_REFERENCE, details.remittance().creditor_reference())
-        .text(keys::INSTRUCTION_ID, references.instruction_id().filter(|id| *id != NOT_PROVIDED))
-        .text(keys::PAYMENT_INFORMATION_ID, batch)
-        .text(keys::BANK_REFERENCE, references.bank().filter(|id| other_text(bank_ref, id)));
-}
-
 /// What the booking of `payment` says as a whole, where that isn't what is
 /// said about the payment.
-fn of_booking(values: &mut RecordBuilder, payment: &Payment<'_>) {
-    let Payment { entry, details, amount } = *payment;
+fn of_booking(values: &mut RecordBuilder, payment: &Payment<'_>, about: &About<'_>) {
+    let Payment { entry, details, amount, .. } = *payment;
     values.mark(keys::REVERSAL, entry.is_reversal());
     let beside = entry.bank_reference().and(entry.reference()).filter(|own| !is_sequence_number(own));
     values.text(keys::ENTRY_REFERENCE, beside.filter(|own| Some(*own) != entry.bank_reference()));
@@ -207,6 +272,11 @@ fn of_booking(values: &mut RecordBuilder, payment: &Payment<'_>) {
         );
     }
 
+    let charges = about.booking_charges().and_then(|(total, _)| total).and_then(exact);
+    values
+        .put(keys::BOOKED_AT, details::booked_at(entry))
+        .put(keys::BOOKING_CHARGES, charges.filter(|charges| !charges.value.is_zero()))
+        .text(keys::DETAILS_MESSAGE_ID, entry.details_message_id());
     let booked = exact(amount);
     let batch = entry.batch();
     let stated = batch.and_then(Batch::number_of_transactions).map(i64::from);
@@ -240,39 +310,52 @@ fn fields_as_values(record: &mut RecordBuilder, fields: &Fields) {
         .text(keys::BOOKING_TEXT, fields.booking_text.as_deref());
 }
 
-/// The payment `details` of a batch whose record or transaction has
-/// `batch_reference`.
-fn part_record(details: &TransactionDetails, batch_reference: Option<&str>) -> RecordBuilder {
+/// A record of a list, and the lists that belong to it.
+type WithLists = (Option<Record>, Vec<List>);
+
+/// The payment `details` of the batch `booking`, whose record or
+/// transaction has `batch_reference`; `number` as in [`entry_record`].
+fn part_record(
+    booking: &Payment<'_>,
+    details: &TransactionDetails,
+    batch_reference: Option<&str>,
+    number: Option<i64>,
+) -> WithLists {
     let fields = Fields::of(None, Some(details));
     let mut record = Record::builder();
     fields_as_values(&mut record, &fields);
     codes(&mut record, None, Some(details), &fields);
     record.put(keys::AMOUNT, details.amount().and_then(exact));
-    beyond_fields(&mut record, details, details.amount(), batch_reference, None);
-    record
+    let payment = Payment { details: Some(details), whole: false, ..*booking };
+    let about = About { booked: details.amount(), ..payment.about(&fields, batch_reference, None) };
+    about.values(&mut record);
+    record.put(keys::ENTRY_NUMBER, number);
+    (record.build(), about.lists())
 }
 
-/// `payment` with the state and dates of its booking.
-fn entry_record(payment: &Payment<'_>) -> RecordBuilder {
-    let Payment { entry, details, amount } = *payment;
+/// `payment` with the state and dates of its booking; `number` says which
+/// entry it is, where its payments are listed too.
+fn entry_record(payment: &Payment<'_>, number: Option<i64>) -> WithLists {
+    let Payment { entry, details, amount, .. } = *payment;
     let fields = Fields::of(Some(entry), details);
     let mut record = Record::builder();
     fields_as_values(&mut record, &fields);
     codes(&mut record, Some(entry), details, &fields);
     record.put(keys::AMOUNT, exact(amount));
     let batch_reference = entry.batch().and_then(Batch::payment_information_id);
-    if let Some(details) = details {
-        beyond_fields(&mut record, details, Some(amount), batch_reference, None);
-    } else {
+    let about = payment.about(&fields, batch_reference, None);
+    about.values(&mut record);
+    if details.is_none() {
         record.text(keys::PAYMENT_INFORMATION_ID, batch_reference);
     }
-    of_booking(&mut record, payment);
+    of_booking(&mut record, payment, &about);
     record
         .text(keys::BOOKING_REFERENCE, entry_reference(entry).as_deref())
         .put(keys::ENTRY_STATUS, status_number(entry.status()))
         .put(keys::BOOKING_DATE, entry.booking_date_or_statement().and_then(date))
-        .put(keys::VALUE_DATE, entry.value_date().and_then(date));
-    record
+        .put(keys::VALUE_DATE, entry.value_date().and_then(date))
+        .put(keys::ENTRY_NUMBER, number);
+    (record.build(), about.lists())
 }
 
 /// The number of `status` in [`keys::ENTRY_STATUS`].
@@ -288,42 +371,60 @@ fn status_number(status: EntryStatus) -> i64 {
 }
 
 /// The entries of a statement that are no transactions.
-pub(super) struct EntryRecords {
+pub(super) struct EntryRecords<'a> {
+    holder: Option<&'a str>,
     information: RecordList,
     unusable: RecordList,
 }
 
-impl Default for EntryRecords {
-    fn default() -> Self {
-        EntryRecords { information: RecordList::new(MAX_ENTRIES_SIZE), unusable: RecordList::new(MAX_ENTRIES_SIZE) }
+impl<'a> EntryRecords<'a> {
+    /// None yet, of an account held by `holder`.
+    pub fn new(holder: Option<&'a str>) -> Self {
+        EntryRecords {
+            holder,
+            information: RecordList::new(MAX_ENTRIES_SIZE),
+            unusable: RecordList::new(MAX_ENTRIES_SIZE),
+        }
     }
-}
 
-impl EntryRecords {
     /// Keeps `entry`, the `index`th of its statement, which is for
     /// information only.
     pub fn information(&mut self, index: usize, entry: &Entry) {
-        self.information.add_entry(index, entry);
+        self.information.add_entry(index, entry, self.holder);
     }
 
     /// Keeps `entry`, the `index`th of its statement: a booking no
     /// transaction can represent.
     pub fn unusable(&mut self, index: usize, entry: &Entry) {
-        self.unusable.add_entry(index, entry);
+        self.unusable.add_entry(index, entry, self.holder);
     }
 
     /// Keeps a payment of a batch whose other ones are transactions.
     pub fn unusable_part(&mut self, payment: &Payment<'_>) {
-        self.unusable.add(|| entry_record(payment).build());
+        self.unusable.add(|| entry_record(payment, None));
     }
 
     /// What `statement` says beyond its transactions.
     pub fn into_extras(self, statement: &Statement) -> BankExtras {
-        let left_out = self.information.left_out + self.unusable.left_out;
+        let mut unreadable = RecordList::new(MAX_ENTRIES_SIZE);
+        for content in statement.unreadable().iter().filter_map(Unreadable::content) {
+            unreadable.add(|| {
+                let mut record = Record::builder();
+                record.text(keys::CONTENT, content);
+                (record.build(), Vec::new())
+            });
+        }
+        let mut nested = Nested::default();
+        let information = self.information.records.len();
+        nested.add(0, self.information.lists);
+        nested.add(information, self.unusable.lists);
+        let left_out = self.information.left_out + self.unusable.left_out + unreadable.left_out + nested.left_out;
         let mut extras = BankExtras::builder();
         extras
             .records(keys::INFORMATION_ENTRIES, self.information.records)
             .records(keys::UNUSABLE_ENTRIES, self.unusable.records)
+            .records(keys::UNREADABLE_ENTRIES, unreadable.records)
+            .records(keys::NESTED, nested.records)
             .put(keys::RECORDS_LEFT_OUT, some_of(left_out))
             .put(keys::UNREADABLE, some_of(statement.unreadable().len()));
         extras.build()
@@ -333,22 +434,27 @@ impl EntryRecords {
 /// The first records of a list, as many as the limits allow.
 struct RecordList {
     records: Vec<Record>,
+    /// The lists that belong to the records, with the index of theirs.
+    lists: Vec<(usize, List)>,
     room: usize,
     left_out: usize,
 }
 
 impl RecordList {
     fn new(max_size: usize) -> Self {
-        RecordList { records: Vec::new(), room: max_size, left_out: 0 }
+        RecordList { records: Vec::new(), lists: Vec::new(), room: max_size, left_out: 0 }
     }
 
-    /// Adds `record` if there is room. After one was left out all others
-    /// are (and aren't made): what is kept is the beginning of the list.
-    fn add(&mut self, record: impl FnOnce() -> Option<Record>) {
+    /// Adds `record` and the lists that belong to it if there is room.
+    /// After one was left out all others are (and aren't made): what is kept
+    /// is the beginning of the list.
+    fn add(&mut self, record: impl FnOnce() -> WithLists) {
         if self.left_out == 0 && self.records.len() < MAX_EXTRAS_RECORDS {
-            let Some(record) = record() else { return };
+            let (Some(record), lists) = record() else { return };
             if record.size() <= self.room {
                 self.room -= record.size();
+                let index = self.records.len();
+                self.lists.extend(lists.into_iter().map(|list| (index, list)));
                 self.records.push(record);
                 return;
             }
@@ -358,20 +464,18 @@ impl RecordList {
 
     /// Adds `entry`, the `index`th of its statement, and the payments of a
     /// batch after it, all with the same number.
-    fn add_entry(&mut self, index: usize, entry: &Entry) {
-        let whole = |details| Payment { entry, details, amount: entry.amount() };
+    fn add_entry(&mut self, index: usize, entry: &Entry, holder: Option<&str>) {
+        let whole = |details| Payment::whole(entry, details, holder);
         match entry.transactions() {
-            [] => self.add(|| entry_record(&whole(None)).build()),
-            [only] if entry.batch().is_none() => self.add(|| entry_record(&whole(Some(only))).build()),
+            [] => self.add(|| entry_record(&whole(None), None)),
+            [only] if entry.batch().is_none() => self.add(|| entry_record(&whole(Some(only)), None)),
             payments => {
-                let numbered = |mut record: RecordBuilder| {
-                    record.put(keys::ENTRY_NUMBER, some_of(index + 1));
-                    record.build()
-                };
-                self.add(|| numbered(entry_record(&whole(None))));
+                let number = some_of(index + 1);
+                let booking = whole(None);
+                self.add(|| entry_record(&booking, number));
                 let batch_reference = entry.batch().and_then(Batch::payment_information_id);
                 for payment in payments {
-                    self.add(|| numbered(part_record(payment, batch_reference)));
+                    self.add(|| part_record(&booking, payment, batch_reference, number));
                 }
             }
         }
@@ -383,9 +487,10 @@ fn some_of(count: usize) -> Option<i64> {
     i64::try_from(count).ok().filter(|count| *count > 0)
 }
 
-/// The ISO code of `code` as one text.
+/// The ISO code of `code` as one text, `-` for a part that is missing.
 fn iso_code(code: &TransactionCode) -> Option<String> {
-    code.iso().map(|(domain, family, sub_family)| format!("{domain}/{family}/{sub_family}"))
+    let parts = [code.domain(), code.family(), code.sub_family()];
+    parts.iter().any(Option::is_some).then(|| parts.map(|part| part.unwrap_or("-")).join("/"))
 }
 
 /// The bank's own transaction code as German banks write it (DFÜ
