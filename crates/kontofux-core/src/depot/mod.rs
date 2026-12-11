@@ -71,8 +71,8 @@ pub use retention::{DAILY_DAYS, MAX_SNAPSHOTS_PER_ACCOUNT};
 use crate::database::allocate_id;
 use crate::reports::normalize_text;
 use crate::{
-    Account, AccountType, Currency, Database, Date, Decimal, DecimalError, Isin, Money, Quantity, QuantityKind,
-    SecurityPrice, Wkn,
+    Account, AccountType, BankExtras, Currency, Database, Date, Decimal, DecimalError, Isin, Money, Quantity,
+    QuantityKind, SecurityPrice, Wkn,
 };
 
 /// Most securities a database may hold.
@@ -372,6 +372,7 @@ impl Database {
             kind,
             kind_source,
             bank_type_code: None,
+            extras: BankExtras::default(),
         });
         Ok(id)
     }
@@ -408,6 +409,7 @@ impl Database {
             kind,
             kind_source,
             bank_type_code: security.bank_type_code.take(),
+            extras: std::mem::take(&mut security.extras),
         };
         Ok(())
     }
@@ -625,6 +627,7 @@ impl Database {
             source: EntrySource::Manual,
             state: EntryState::Counted,
             note,
+            extras: BankExtras::default(),
         };
         self.check_holdings(account_id, Some(&entry), None)?;
         self.release_payment(payment, id);
@@ -1011,6 +1014,7 @@ impl Database {
                     value: None,
                     bank_cost_price: None,
                     bank_purchase_date: None,
+                    extras: BankExtras::default(),
                 })
             })
             .collect();
@@ -1022,6 +1026,7 @@ impl Database {
             total: None,
             incomplete: false,
             positions,
+            extras: BankExtras::default(),
         })
     }
 
@@ -1376,6 +1381,7 @@ fn manual_positions(
             value,
             bank_cost_price: None,
             bank_purchase_date: None,
+            extras: BankExtras::default(),
         });
     }
     (positions, total)

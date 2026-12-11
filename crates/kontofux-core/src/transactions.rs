@@ -230,7 +230,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{big_database, BIG, HUGE};
-    use crate::Database;
+    use crate::{BankExtras, Database};
 
     fn transaction(id: u64) -> Transaction {
         Transaction { id, counterparty: format!("Payee {id}"), ..Transaction::default() }
@@ -397,6 +397,64 @@ mod tests {
 
         let limit = Duration::from_millis(if cfg!(debug_assertions) { 100 } else { 20 });
         assert!(changed < limit && dropped < limit, "changed in {changed:?}, dropped in {dropped:?}");
+    }
+
+    /// What a history of the size the app aims at costs: its size in the
+    /// file and in memory, and the time to copy, save and load it (without
+    /// the encryption, which takes the same per byte). Run with
+    /// `cargo test --release -p kontofux-core cost_of_a_huge -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn the_cost_of_a_huge_history() {
+        let mut database = big_database(HUGE);
+        report_cost("no bank extras", &database);
+        for transaction in database.transactions.filter_mut(|_| true) {
+            transaction.extras = iso_code();
+        }
+        report_cost("an ISO code each", &database);
+    }
+
+    /// What nearly every booking of a camt statement has, and no more.
+    fn iso_code() -> BankExtras {
+        let mut extras = BankExtras::builder();
+        extras.text(kontofux_model::extras::keys::ISO_CODE, "PMNT/RCDT/ESCT");
+        extras.build()
+    }
+
+    /// Transactions make up nearly all of a database: what each costs is
+    /// paid 150,000 times.
+    #[test]
+    fn bank_extras_cost_a_transaction_without_any_one_byte_and_one_fat_pointer() {
+        assert!(std::mem::size_of::<Transaction>() <= 616, "{}", std::mem::size_of::<Transaction>());
+        let encoded = |transaction: &Transaction| postcard::to_stdvec(transaction).unwrap();
+        let without = encoded(&transaction(1));
+        let with = encoded(&Transaction { extras: iso_code(), ..transaction(1) });
+        // The number of values, then key, tags, length and text.
+        assert_eq!(with.len() - without.len(), 4 + "PMNT/RCDT/ESCT".len());
+        let empty = postcard::to_stdvec(&BankExtras::default()).unwrap();
+        assert_eq!(empty, [0]);
+    }
+
+    fn report_cost(name: &str, database: &Database) {
+        use kontofux_fuzz::TrackingAllocator;
+
+        let best = |f: &dyn Fn() -> Duration| (0..5).map(|_| f()).min().unwrap();
+        let encoded = crate::schema::encode(database).unwrap();
+        TrackingAllocator::reset_held_peak();
+        let decoded = crate::schema::decode(crate::schema::CURRENT_VERSION, &encoded).unwrap();
+        let held = TrackingAllocator::held_peak();
+        assert!(decoded == *database);
+        drop(decoded);
+        let saved = best(&|| timed(|| crate::schema::encode(database).unwrap()).1);
+        let loaded = best(&|| timed(|| crate::schema::decode(crate::schema::CURRENT_VERSION, &encoded).unwrap()).1);
+        let copied = best(&|| timed(|| database.clone()).1);
+        eprintln!(
+            "{name}: {} transactions, {} bytes each in place, {} bytes encoded, {held} bytes in memory, \
+             copied in {copied:?}, encoded in {saved:?}, decoded in {loaded:?}",
+            database.transactions.len(),
+            std::mem::size_of::<Transaction>(),
+            encoded.len(),
+        );
     }
 
     fn timed<T>(f: impl FnOnce() -> T) -> (T, Duration) {

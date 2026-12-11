@@ -32,9 +32,9 @@ use crate::model::ReferenceChoice;
 use crate::reports::BuiltinCategory;
 use crate::BookingStatus;
 use crate::{
-    Account, AccountGroup, AccountType, BackendId, BankAccount, Category, Currency, Database, Date, Decimal, Isin,
-    LinkDecision, Money, PaymentDraft, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentRules, PriceUnit,
-    Quantity, QuantityKind, SecurityPrice, Timestamp, Transaction,
+    Account, AccountGroup, AccountType, BackendId, BankAccount, BankExtras, Category, Currency, Database, Date,
+    Decimal, Isin, LinkDecision, Money, PaymentDraft, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentRules,
+    PriceUnit, Quantity, QuantityKind, SecurityPrice, Timestamp, Transaction,
 };
 
 /// An amount in euro cents, e.g. `eur(320_000)` for 3,200.00 €.
@@ -89,6 +89,7 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 comment: None,
                 balance_date: None,
                 reference: ReferenceChoice::Unset,
+                extras: BankExtras::default(),
             }],
         },
         AccountGroup {
@@ -110,6 +111,7 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 balance_date: None,
                 // Paid from and to the main account.
                 reference: ReferenceChoice::Account(MAIN_ACCOUNT),
+                extras: BankExtras::default(),
             }],
         },
     ]
@@ -141,6 +143,7 @@ fn account(
         comment: None,
         balance_date: None,
         reference: ReferenceChoice::Unset,
+        extras: BankExtras::default(),
     }
 }
 

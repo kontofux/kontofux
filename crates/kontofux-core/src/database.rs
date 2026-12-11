@@ -33,8 +33,8 @@ use crate::sepa::normalize_iban;
 use crate::MAX_BALANCE_POINTS;
 use crate::{
     Account, AccountGroup, AccountLink, AccountType, Attachment, BackendId, BackendState, BalancePeriod, BalancePoint,
-    BankConnection, Category, Currency, CurrencyFlow, Date, DismissedBooking, FinancialSummary, Money, MoneyError,
-    PaymentOrder, Transaction, TransactionSource, Transactions,
+    BankConnection, BankExtras, Category, Currency, CurrencyFlow, Date, DismissedBooking, FinancialSummary, Money,
+    MoneyError, PaymentOrder, StatementRecord, Transaction, TransactionSource, Transactions,
 };
 use kontofux_model::money::CurrencyTotals;
 
@@ -94,6 +94,8 @@ pub struct Database {
     /// The address book. Changed only through the methods of
     /// `crate::contacts`.
     pub(crate) contacts: Vec<Contact>,
+    /// What the banks' statements say beyond their transactions.
+    pub(crate) statement_records: Vec<StatementRecord>,
 }
 
 /// For each kind of entity, one above the highest id ever handed out.
@@ -291,6 +293,7 @@ impl Database {
             comment: None,
             balance_date: None,
             reference: ReferenceChoice::Unset,
+            extras: BankExtras::default(),
         };
 
         self.put_into_group(group_name, account);
@@ -453,6 +456,7 @@ impl Database {
         });
         self.remove_payment_orders_of(id);
         self.dismissed_bookings.retain(|dismissed| dismissed.account_id != id);
+        self.statement_records.retain(|record| record.account_id != id);
         self.remove_depot_data_of(id, &removed);
         for account in self.account_groups.iter_mut().flat_map(|group| &mut group.accounts) {
             if account.reference_account_id() == Some(id) {
@@ -1325,6 +1329,17 @@ mod tests {
 
         assert!(database.transactions.iter().all(|tx| tx.account_id != 1));
         assert_eq!(database.transactions[moved].provenance.origin_account_id, None, "moved away before: stays");
+    }
+
+    #[test]
+    fn remove_account_removes_what_its_statements_said() {
+        let mut database = Database::seeded(DEMO_DAY);
+        let record = |account_id| StatementRecord { account_id, day: DEMO_DAY, extras: BankExtras::default() };
+        database.statement_records = vec![record(1), record(2), record(1)];
+
+        database.remove_account(1);
+
+        assert_eq!(database.statement_records, [record(2)]);
     }
 
     #[test]

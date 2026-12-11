@@ -48,7 +48,7 @@ pub use kontofux_model::{
 use crate::crypto::BlobKey;
 use crate::fingerprint::{FingerprintKey, TransactionFingerprint};
 use crate::login_pin::PinStorage;
-use crate::{BookingStatus, Currency, Money};
+use crate::{BankExtras, BookingStatus, Currency, Money};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
@@ -90,6 +90,9 @@ pub struct Account {
     /// read through [`crate::Database::reference_account`], which ignores
     /// one a file may hold that is no longer valid.
     pub(crate) reference: ReferenceChoice,
+    /// What else the bank said with the latest balance (credit line,
+    /// pending balance, …).
+    pub extras: BankExtras,
 }
 
 /// An account's reference account as stored (see
@@ -167,6 +170,8 @@ pub struct BankConnection {
     /// sent with the next request on the login, so the backend settles
     /// them, until a report no longer lists them.
     pub settled_orders: Vec<String>,
+    /// What the bank said about the login beyond the fields above.
+    pub extras: BankExtras,
 }
 
 /// Links a Kontofux [`Account`] to an account reachable through a
@@ -194,6 +199,10 @@ pub struct AccountLink {
     /// For a depot: the last day covered by the most recent complete fetch
     /// of its movements; the next one continues from shortly before it.
     pub depot_synced_through: Option<Date>,
+    /// Its stored transactions (a depot's movements) come from a version
+    /// that kept less of what the bank says: the next sync reads the first
+    /// sync's range again to complete them.
+    pub backfill_due: bool,
 }
 
 /// File formats a transaction can have been imported from.
@@ -332,6 +341,10 @@ pub struct Transaction {
     /// Reason a direct debit or transfer was returned/reversed, if any.
     pub return_reason: Option<String>,
 
+    /// What else the bank said about it (original amount, fees, the parts
+    /// of a batch, …): shown, never used to recognise or categorise it.
+    pub extras: BankExtras,
+
     pub provenance: TransactionProvenance,
 }
 
@@ -375,6 +388,7 @@ impl Default for Transaction {
             primanota_number: None,
             batch_reference: None,
             return_reason: None,
+            extras: BankExtras::default(),
             provenance: TransactionProvenance::default(),
         }
     }
@@ -529,6 +543,21 @@ pub struct StatementInfo {
     /// Whether the user has opened or exported it (new statements are
     /// highlighted until then).
     pub viewed: bool,
+    /// What else the bank said about the document (its notes on the closing
+    /// of the account, …).
+    pub extras: BankExtras,
+}
+
+/// What the bank said in one statement (or report) of an account beyond its
+/// transactions: its balances, number, notes, and entries that are no
+/// transactions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatementRecord {
+    pub account_id: u64,
+    /// The day of the closing balance, else of the last booking, else the
+    /// day the statement was read.
+    pub day: Date,
+    pub extras: BankExtras,
 }
 
 /// A document attached to an account or transaction. The content lives in

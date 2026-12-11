@@ -25,7 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use kontofux_core::{content_hash, Database, Date, NewStatement, StatementInfo};
+use kontofux_core::{content_hash, BankExtras, Database, Date, NewStatement, StatementInfo};
 
 use crate::sync::account_ref;
 use kontofux_banking::error::{BankError, BankErrorKind};
@@ -216,6 +216,7 @@ fn new_statement(account_id: u64, statement: Statement, received_on: Date) -> Re
         period_start: statement.period_start,
         period_end: statement.period_end,
         viewed: false,
+        extras: BankExtras::default(),
     };
     ReceivedStatement {
         statement: NewStatement {

@@ -352,6 +352,7 @@ mod tests {
                 synced_through: None,
                 services: None,
                 depot_synced_through: None,
+                backfill_due: false,
             });
         }
 

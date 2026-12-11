@@ -32,7 +32,7 @@ kontofux-gnome                              composition root: serve(adapter)
 
 | Crate | Responsibility |
 |-------|----------------|
-| `kontofux-model` | The value types both processes share: exact money and currencies, dates, a bank connection's identity and settings (`BackendId`, `ConnectionKind`, `BackendState`, …), standing order schedules, the SEPA and FinTS input rules, shared limits, and what the demo database and the offline demo backend share (`offline_demo`). No cryptography, no file access, no database. |
+| `kontofux-model` | The value types both processes share: exact money and currencies, dates, a bank connection's identity and settings (`BackendId`, `ConnectionKind`, `BackendState`, …), standing order schedules, what banks say beyond the fields (`extras`, §2), the SEPA and FinTS input rules, shared limits, and what the demo database and the offline demo backend share (`offline_demo`). No cryptography, no file access, no database. |
 | `kontofux-core` | Domain model, the encrypted database file (format, encryption, versioning), the merge of synced and imported statements, payment orders, settings; builds on `kontofux-model` and re-exports it. No UI, no C dependencies, no banking-backend names or types; everything is unit-testable. |
 | `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary): windows, dialogs, the session, the background saver, i18n, dev mode and app-data paths, and the client side of online banking (starts the bank helper, prompt and progress dialogs). Depends on `kontofux-banking` and `kontofux-banking-app` only — never on an adapter. |
 | `kontofux-banking` | Backend-neutral online banking (§9, §10): the `BankBackend` trait and neutral data types, Kontofux's prompt/event model (the `Operation` records what the user answered), the protocol and its framing, the service loop (helper side), the client session logic (app side), the capability model, log forwarding, image decoding for the helper (feature `decode`), and the rules every backend shares: what was reviewed is what is sent (`PreparedOrder::check_describes`), flicker codes (`hhd`). Depends on `kontofux-model`, not on `kontofux-core`. |
@@ -65,14 +65,14 @@ book in `contacts.rs`).
 | Collection | Type | Notes |
 |------------|------|-------|
 | `account_groups` | `AccountGroup { id, name, accounts: Vec<Account> }` | User-defined grouping; empty groups are removed. |
-| — | `Account` | `account_type` (`Checking`, `Savings`, `CreditCard`, `Cash`, `Loan`, `Investment`: an account with only a balance, `Depot`: a securities account, see "Securities accounts" below), `balance: Money` (its currency *is* the account currency), `available_balance: Option<Money>` (same currency), IBAN/BIC/local account number and bank code, `balance_date`, `reference: ReferenceChoice` (`Unset`, `Cleared` by the user, or `Account(id)`: the account its money moves to and from by default: a depot's clearing account, a savings account's account to transfer to; any other account that isn't a depot, set only through `Database::set_reference_account`, `Unset` again when that account is deleted; only an `Unset` one is ever preset). |
-| `transactions` | `Transaction` | `amount: Money` (signed), dates, `status: BookingStatus` (`Booked`, or provisional: `Pending`, `Future`), SEPA/bank fields, user fields (category, transfer mark `TransferMark::{Transfer \| NotTransfer}`, comment, checkmark), `provenance`. In memory a `Transactions` (`transactions.rs`): each transaction behind its own `Arc`, so copies of the database share them (see §7); stored exactly like a `Vec<Transaction>`. |
+| — | `Account` | `account_type` (`Checking`, `Savings`, `CreditCard`, `Cash`, `Loan`, `Investment`: an account with only a balance, `Depot`: a securities account, see "Securities accounts" below), `balance: Money` (its currency *is* the account currency), `available_balance: Option<Money>` (same currency), IBAN/BIC/local account number and bank code, `balance_date`, `reference: ReferenceChoice` (`Unset`, `Cleared` by the user, or `Account(id)`: the account its money moves to and from by default: a depot's clearing account, a savings account's account to transfer to; any other account that isn't a depot, set only through `Database::set_reference_account`, `Unset` again when that account is deleted; only an `Unset` one is ever preset), `extras`: what the bank says with the balance (below). |
+| `transactions` | `Transaction` | `amount: Money` (signed), dates, `status: BookingStatus` (`Booked`, or provisional: `Pending`, `Future`), SEPA/bank fields, user fields (category, transfer mark `TransferMark::{Transfer \| NotTransfer}`, comment, checkmark), `extras` (below), `provenance`. In memory a `Transactions` (`transactions.rs`): each transaction behind its own `Arc`, so copies of the database share them (see §7); stored exactly like a `Vec<Transaction>`. |
 | `categories` | `Category { id, parent_id, builtin, name, role, color }` | At most two levels. Default categories carry a `BuiltinCategory` key and `name: None` (the UI shows the translated label until the user renames them). `role` (Spending, Income, Saving, Excluded) is set on top-level categories; children copy it. Types in `reports/model.rs`. |
 | `category_rules` | `CategoryRule { id, category_id, conditions, enabled }` | The user's categorisation rules: 1–8 `RuleCondition`s (IBAN, creditor id, mandate, transaction code, counterparty is/contains, purpose/text contains, direction, amount range, account), at least one identifying. |
 | `budgets` | `Budget { id, category_id, limits, rollover }` | One per spending category: the amount per report period over time (`BudgetLimit { from, amount }`, sorted, a period's limit is the last starting by its end) and whether what is left carries over. |
 | `report_settings` | `ReportSettings` | Period mode of all accounts (salary, calendar month, fixed day) and those of groups and accounts with their own (`ScopePeriod { owner: PeriodOwner::{Group \| Account}, mode }`), salary choice, switched-off built-in rules, decisions about recurring payments (`RecurringOverride { key: SeriesKey { payee, direction, amount }, decision: NotRecurring \| Ended { last } }`), payments marked as recurring (`ManualRecurring { key, cadence, next, transaction }`), the user's accounts outside Kontofux (`OtherAccount { id, name, iban, kind: Savings \| Everyday }`, at most 100, unique IBANs no account in Kontofux has) and payees rejected as own accounts (`rejected_transfers: Vec<PayeeKey>`, IBAN or name keys, at most 1,000). |
 | `bank_connections` | `BankConnection` | One online-banking login: `kind: ConnectionKind`, `backend: BackendId`, `backend_ref`, `last_sync`, `pin: PinStorage` (`Off` by default, `Pending`, or `Stored(LoginSecret)` — the login PIN, only if the user turned on "Remember PIN"; see §9 "Remembered PINs"). Never holds a TAN. |
-| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements). |
+| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements); `backfill_due`: its transactions were stored by a version that kept less of what the bank says (set by the migration to version 3), so the next sync is to read the first sync's range again. |
 | `payment_orders` | `PaymentOrder` | Outgoing transfers and standing orders (new or changed) with an explicit state machine (`Draft ⇄ Validated → Sending → Accepted/Rejected/NotSent/Unknown/Cancelled`, `Unknown → Accepted/Cancelled`, a booking proving `Rejected/NotSent/Cancelled → Accepted`) and its history (whose last entry is the state; fields private, made only by validation), the unique end-to-end reference, the backend's reserved job reference (`backend_ref`), the Verification-of-Payee result, whether the user sent despite the payee warning, and the booking it was matched with. See §9 "Payments". |
 | `attachments` | `Attachment` | Metadata of encrypted documents (e-statements: `StatementInfo` with year/number/period, `acknowledged`, `viewed`); size + BLAKE2s-256 `content_hash`; content in a separate encrypted blob (`BlobId`, see §5 "Attachment blobs"). |
 | `backend_states` | `Vec<BackendState>` | Persistent data of the banking backend, one per login (`(backend, login)`, `Database::set_backend_state`), kept only inside the encrypted database. `Debug` never prints the content. |
@@ -81,7 +81,40 @@ book in `contacts.rs`).
 | `depot_settings` | `DepotSettings { account_id, dividends, rejected_payments }` | At most one per depot (none: the defaults): dividend payments attributed to a security by automatic matching, each payment to at most one (at most 10,000), and transactions the user said pay for nothing in it (at most 10,000). The clearing account is the depot's reference account (`Account::reference_account_id`). |
 | `depot_snapshots` | `DepotSnapshot { account_id, as_of, source: Bank \| Manual, total, incomplete, positions }` | A depot's holdings on one day (`SnapshotPosition`: quantity, price, value, the bank's average purchase price and purchase date); one per day, thinned (below). |
 | `security_entries` | `SecurityEntry` | A depot's movements: `Buy`/`Sell` (`Trade`: quantity, price, settlement, fees, taxes), `TransferIn`/`TransferOut`, `Split`; from the user or the bank (`EntrySource::Bank { key, occurrence }`), `Counted`, `Excluded` or `Reversed`; the paying cash transaction (`PaymentLink`: `Open`, `Matched`, `Chosen` or `Removed`, see "Cash payments" below). |
+| `statement_records` | `StatementRecord { account_id, day, extras }` | What the banks' statements say beyond their transactions (below): balances, number, notes, entries that are no transactions. Removed with the account. Nothing writes them yet. |
 | `contacts` | `Contact { id, name, iban, bic, purpose, note }` | The address book: people and companies the user pays, one SEPA payee each (the exact holder name as sent, 1–70 characters of the German SEPA set; a SEPA IBAN; optional BIC; an optional default purpose for new transfers, a valid SEPA purpose; an optional private note, never sent, at most 100 characters without control characters). At most 1,000; no two with the same IBAN; a new or changed IBAN is none of the user's own accounts' that the picker offers (`recipients::own_recipient_ibans`; one that becomes theirs later is kept). Changed only through `contacts.rs` (`add_contact`, `update_contact`, `remove_contact`; refusals as `ContactError`, per field); ids never reused. Third parties' personal data: `Debug` of `Contact` and `ContactInput` shows none of it, errors no more than a refused character. |
+
+### What banks say beyond the fields
+
+A bank says far more about a booking, an account or a security than most of
+them have: an original amount, fees, the payments of a batch, the credit
+line, accrued interest. Such data are no fields but a `BankExtras`
+(`kontofux-model`'s `extras`): a sorted list of (key, value) pairs, empty for
+most objects. `Transaction`, `Account`, `BankConnection`, `StatementRecord`,
+`StatementInfo`, `PaymentOrder`, `Security`, `DepotSnapshot`,
+`SnapshotPosition` and `SecurityEntry` have one.
+
+- The **keys** are constants (`extras::keys`) that carry the type of their
+  value, so a wrong one doesn't compile. Each has a number, a shape and a
+  meaning; the table, with where a key may occur, is in `keys.rs`.
+- The **shapes** are a flag, a whole number (or code), a text, a day, a day
+  with an optional time and UTC offset (`Moment`), an exact decimal, a
+  currency, an exact amount (`ExactAmount`: also what `Money` can't hold, like
+  a tenth of a cent), and a list of records of such values. A record holds no
+  list: decoding never recurses, and data with more levels are two lists, the
+  inner one naming the outer record it belongs to.
+- Values are the bank's, unchanged: only text too long for its key is cut.
+  They are shown, as plain text; nothing recognises, categorises or computes
+  with them. `LEARNED_IBAN` and the `ORDER_PAYEE_…` keys are the app's own
+  additions and never come from a bank.
+- `BankExtras` sits behind an `Arc`: copying an object copies none of it.
+  `Debug` prints keys and shapes, never a value.
+- Costs, measured with 149,400 generated transactions (release build): one
+  byte each in the file and 16 bytes in memory where there is nothing; with an
+  ISO transaction code each, as camt bookings have, the file grows by 2.7 MB
+  (51.8 instead of 49.1 MB) and memory by 10.5 MB (143.7 instead of
+  133.3 MB), encoding takes 39 instead of 37 ms, decoding 72 instead of 61 ms,
+  copying the database 0.4 ms either way.
 
 Every `Date` (`date.rs`) is a real day between 1900-01-01 and 9999-12-31:
 its fields are private, `Date::new` checks them, and decoding (database,
@@ -749,16 +782,35 @@ and compares it with `schema::tests::sample_database()`, which covers every
 persisted type and variant; `decode` also rejects trailing bytes and unknown
 versions. So a format change can't slip through unnoticed.
 
-**Status: released.** Version 0.0.1, the first release, writes schema version
-1, 0.0.2 (securities accounts) version 2 and 0.0.3 (the address book)
-version 3, the current one; their fixtures `db-v1-sample.kfxdb`,
-`db-v2-sample.kfxdb` and `db-v3-sample.kfxdb` are never changed.
+**Keys and shapes.** What a bank sends and Kontofux doesn't store yet
+needs no format change: it gets a key of `BankExtras` (§2, "What banks say
+beyond the fields"). The rules:
+
+- A key's number, shape and meaning never change, and a number is never used
+  again. `the_number_and_shape_of_every_key_are_fixed` (`kontofux-model`)
+  compares the table with `extras/keys.txt`, to which lines are only added.
+- A new **key** needs no new schema version. A build that doesn't know it
+  keeps it: decoding accepts unknown keys, and an edit of the object leaves
+  them alone.
+- A new **shape**, a change of one, or a `BankExtras` on another type changes
+  the format and needs a new version, as any field does.
+- Decoding checks the structure (keys ascending, real dates, times,
+  currencies, decimals), not what a key may hold: a limit on the length of a
+  text or a list is the helper protocol's (§9) and may change.
+- What identifies, categorises or sums up objects stays a field: it must
+  not be missing unnoticed because a build doesn't know a key.
+
+**Status.** Version 0.0.1, the first release, writes schema version 1, 0.0.2
+(securities accounts) version 2 and 0.0.4 (the address book, `BankExtras`)
+version 3, the current one; 0.0.3 was never released. The fixtures of released
+versions (`db-v1-sample.kfxdb`, `db-v2-sample.kfxdb`, and
+`db-v3-sample.kfxdb` from 0.0.4 on) are never changed.
 
 | Version | Written by | Frozen in | Migration |
 |---------|------------|-----------|-----------|
 | 1 | 0.0.1 | `schema/v1.rs` | `v1::migrate` → 2: `AccountType::Depot`, the depot fields of `AccountServices` (`holdings`, `depot_movements`: `BankDecides` until the bank's next report; `holdings_tan_required: false`) and `AccountLink.depot_synced_through` (`None`), `Account.reference` (`ReferenceChoice::Unset`), the counters `security` and `security_entry` (0) and the four depot collections (empty) are new; nothing else changes meaning. |
-| 2 | 0.0.2 | `schema/v2.rs` | `v2::migrate` → 3: the counter `contact` (0) and `contacts`, the address book (empty), are new; nothing else changes. `v1::migrate` produces these types (version 1 reaches 3 through 2); the value checks (dates, currencies, decimals, ISINs, …) are `v2`'s. |
-| 3 | 0.0.3 | — (current) | — |
+| 2 | 0.0.2 | `schema/v2.rs` | `v2::migrate` → 3: the counter `contact` (0), `contacts`, the address book (empty), `statement_records` (empty), the `extras` of ten types (none) and `AccountLink.backfill_due` (true) are new; nothing else changes. `v1::migrate` produces these types (version 1 reaches 3 through 2); the value checks (dates, currencies, decimals, ISINs, …) are `v2`'s. |
+| 3 | 0.0.4 | — (current) | — |
 
 Every format change follows this procedure:
 

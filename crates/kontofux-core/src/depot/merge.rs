@@ -61,7 +61,8 @@ use super::{
 use crate::database::next_free_id;
 use crate::reports::normalize_text;
 use crate::{
-    AccountType, BalanceUpdate, Currency, Database, Date, Isin, Money, Quantity, QuantityKind, SecurityPrice, Wkn,
+    AccountType, BalanceUpdate, BankExtras, Currency, Database, Date, Isin, Money, Quantity, QuantityKind,
+    SecurityPrice, Wkn,
 };
 
 /// Longest bank code for a type of security kept, in characters.
@@ -340,6 +341,7 @@ impl Database {
                 quantity_kind,
                 kind_source: KindSource::Guessed,
                 bank_type_code: type_code,
+                extras: BankExtras::default(),
             };
             let id = security.id;
             index.insert(&security, self.securities.len());
@@ -424,6 +426,7 @@ impl Database {
             total,
             incomplete: !complete,
             positions,
+            extras: BankExtras::default(),
         };
         if self.add_depot_snapshot(snapshot).is_err() {
             return (HoldingsUpdate::NotADepot, BalanceUpdate::NotReported);
@@ -467,6 +470,7 @@ impl Database {
             value,
             bank_cost_price: fitting(position.cost_price),
             bank_purchase_date: position.purchase_date.filter(|date| *date <= fetched_on),
+            extras: BankExtras::default(),
         })
     }
 
@@ -653,6 +657,7 @@ impl Database {
             source: EntrySource::Bank { key, occurrence },
             state: EntryState::Counted,
             note: (!note.is_empty()).then_some(note),
+            extras: BankExtras::default(),
         })
     }
 

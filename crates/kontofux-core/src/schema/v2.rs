@@ -36,7 +36,14 @@
 // `migrate` turns a version 2 database into the current one, field by
 // field; what version 3 added starts empty:
 // - `IdCounters` gained `contact` (0);
-// - `Database` gained `contacts` (the address book, empty).
+// - `Database` gained `contacts` (the address book) and `statement_records`
+//   (both empty);
+// - `AccountLink` gained `backfill_due` (true: version 2 kept less of what a
+//   bank says about a transaction, so the next sync reads the last ones
+//   again);
+// - `Account`, `Transaction`, `BankConnection`, `PaymentOrder`,
+//   `StatementInfo`, `Security`, `DepotSnapshot`, `SnapshotPosition` and
+//   `SecurityEntry` gained `extras` (none).
 
 use serde::{Deserialize, Deserializer};
 use zeroize::Zeroize;
@@ -96,13 +103,14 @@ impl<T: Migrate> Migrate for Vec<T> {
     }
 }
 
-/// A struct copied field by field.
+/// A struct copied field by field; `new` lists the fields version 3 added
+/// and what they start with.
 macro_rules! migrate_struct {
-    ($from:ident => $($to:ident)::+ { $($field:ident),* $(,)? }) => {
+    ($from:ident => $($to:ident)::+ { $($field:ident),* $(,)? } $(new { $($new:ident: $value:expr),* $(,)? })?) => {
         impl Migrate for $from {
             type Current = $($to)::+;
             fn migrate(self) -> Result<Self::Current, Invalid> {
-                Ok($($to)::+ { $($field: self.$field.migrate()?),* })
+                Ok($($to)::+ { $($field: self.$field.migrate()?,)* $($($new: $value),*)? })
             }
         }
     };
@@ -301,6 +309,7 @@ impl Migrate for Database {
             depot_snapshots: self.depot_snapshots.migrate()?,
             security_entries: self.security_entries.migrate()?,
             contacts: Vec::new(),
+            statement_records: Vec::new(),
         })
     }
 }
@@ -373,7 +382,7 @@ pub(super) struct Account {
 migrate_struct!(Account => current::Account {
     id, name, account_type, balance, available_balance, owner, iban, bic, account_number, bank_code, comment,
     balance_date, reference,
-});
+} new { extras: current::BankExtras::default() });
 
 #[derive(Deserialize)]
 pub(super) enum ReferenceChoice {
@@ -448,7 +457,7 @@ migrate_struct!(Transaction => current::Transaction {
     counterparty_bic, category_id, transfer, comment, checkmark, mandate_reference, creditor_id,
     end_to_end_reference, customer_reference, purpose_code, transaction_code, booking_key, booking_text,
     text_key_extension, primanota_number, batch_reference, return_reason, provenance,
-});
+} new { extras: current::BankExtras::default() });
 
 #[derive(Deserialize)]
 pub(super) enum BookingStatus {
@@ -888,7 +897,7 @@ pub(super) struct BankConnection {
 
 migrate_struct!(BankConnection => current::BankConnection {
     id, name, kind, backend, backend_ref, last_sync, pin, tracked_orders, settled_orders,
-});
+} new { extras: current::BankExtras::default() });
 
 #[derive(Deserialize)]
 pub(super) enum ConnectionKind {
@@ -1004,7 +1013,7 @@ pub(super) struct AccountLink {
 migrate_struct!(AccountLink => current::AccountLink {
     account_id, connection_id, backend_ref, iban, account_number, sub_account_id, last_sync, synced_through,
     services, depot_synced_through,
-});
+} new { backfill_due: true });
 
 #[derive(Deserialize)]
 pub(super) struct AccountServices {
@@ -1135,6 +1144,7 @@ impl Migrate for PaymentOrder {
             matched_transaction_id: self.matched_transaction_id,
             created_at: self.created_at.migrate()?,
             history: self.history.migrate()?,
+            extras: current::BankExtras::default(),
         };
         // The same invariants version 2 checked when decoding.
         current::PaymentOrder::try_from(stored).map_err(|_| Invalid)
@@ -1396,7 +1406,9 @@ pub(super) struct StatementInfo {
     pub(super) viewed: bool,
 }
 
-migrate_struct!(StatementInfo => current::StatementInfo { year, number, period_start, period_end, viewed });
+migrate_struct!(StatementInfo => current::StatementInfo {
+    year, number, period_start, period_end, viewed,
+} new { extras: current::BankExtras::default() });
 
 // Securities accounts.
 
@@ -1463,7 +1475,7 @@ pub(super) struct Security {
 
 migrate_struct!(Security => current::depot::Security {
     id, isin, wkn, name, currency, quantity_kind, kind, kind_source, bank_type_code,
-});
+} new { extras: current::BankExtras::default() });
 
 #[derive(Deserialize)]
 pub(super) enum SecurityKind {
@@ -1532,7 +1544,7 @@ pub(super) struct DepotSnapshot {
 
 migrate_struct!(DepotSnapshot => current::depot::DepotSnapshot {
     account_id, as_of, as_of_minutes, source, total, incomplete, positions,
-});
+} new { extras: current::BankExtras::default() });
 
 #[derive(Deserialize)]
 pub(super) struct SnapshotPosition {
@@ -1547,7 +1559,7 @@ pub(super) struct SnapshotPosition {
 
 migrate_struct!(SnapshotPosition => current::depot::SnapshotPosition {
     security_id, quantity, price, price_date, value, bank_cost_price, bank_purchase_date,
-});
+} new { extras: current::BankExtras::default() });
 
 #[derive(Deserialize)]
 pub(super) struct SecurityEntry {
@@ -1565,7 +1577,7 @@ pub(super) struct SecurityEntry {
 
 migrate_struct!(SecurityEntry => current::depot::SecurityEntry {
     id, account_id, security_id, date, settlement_date, kind, payment, source, state, note,
-});
+} new { extras: current::BankExtras::default() });
 
 #[derive(Deserialize)]
 pub(super) enum PaymentLink {

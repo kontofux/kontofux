@@ -40,6 +40,7 @@ mod booking;
 mod connection;
 pub mod date;
 pub mod exact_bytes;
+pub mod extras;
 pub mod fints;
 pub mod money;
 pub mod offline_demo;
@@ -53,6 +54,7 @@ pub use account::{AccountType, BankAccount};
 pub use booking::BookingStatus;
 pub use connection::{BackendId, BackendIdError, BackendState, ConnectionKind, FinTsPinTan, FinTsTanMethod};
 pub use date::{Date, DateInputError, InvalidDate, Timestamp};
+pub use extras::BankExtras;
 pub use money::{Currency, CurrencyError, Money, MoneyError, ParseMoneyError};
 pub use payment::{
     HeldPayment, HeldStandingOrder, HeldTransfer, InstantStatus, PayeeVerification, StandingOrderChangeRules,

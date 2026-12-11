@@ -203,6 +203,7 @@ fn link(synced_through: Option<Date>) -> AccountLink {
         synced_through,
         services: None,
         depot_synced_through: None,
+        backfill_due: false,
     }
 }
 

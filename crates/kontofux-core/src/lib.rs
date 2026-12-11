@@ -65,9 +65,9 @@ use std::path::Path;
 // helper uses without this crate's storage and cryptography; re-exported so
 // the app sees one crate.
 pub use kontofux_model::{
-    exact_bytes, fints, offline_demo, sepa, BankAccount, BookingStatus, Currency, CurrencyError, DateInputError,
-    Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin, Money, MoneyError, ParseMoneyError, PriceUnit,
-    Quantity, QuantityKind, SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
+    exact_bytes, extras, fints, offline_demo, sepa, BankAccount, BankExtras, BookingStatus, Currency, CurrencyError,
+    DateInputError, Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin, Money, MoneyError, ParseMoneyError,
+    PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
 };
 
 pub use attachments::{
@@ -87,8 +87,8 @@ pub use model::{
     DoubtReason, FinTsPinTan, FinTsTanMethod, HeldPayment, HeldStandingOrder, HeldTransfer, ImportFormat,
     InstantStatus, LeadDays, NotSentReason, PayeeVerification, PaymentOrder, PaymentOrderEvent, PaymentOrderKind,
     PaymentOrderState, StandingOrderChangeRules, StandingOrderPart, StandingOrderPeriod, StandingOrderSchedule,
-    StandingOrderSuspension, StatementInfo, Timestamp, TrackedOrder, TrackedStatus, Transaction, TransactionProvenance,
-    TransactionSource,
+    StandingOrderSuspension, StatementInfo, StatementRecord, Timestamp, TrackedOrder, TrackedStatus, Transaction,
+    TransactionProvenance, TransactionSource,
 };
 pub use number_format::{NumberFormat, ParseDecimalError};
 pub use payments::{

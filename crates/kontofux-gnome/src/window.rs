@@ -1805,8 +1805,12 @@ mod tests {
 
     #[test]
     fn apply_transaction_draft_keeps_fields_the_dialog_does_not_edit() {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.text(kontofux_core::extras::keys::ULTIMATE_PARTY, "Shop");
+        let extras = extras.build();
         let existing = kontofux_core::Transaction {
             id: 7,
+            extras: extras.clone(),
             mandate_reference: Some("MNDT".to_string()),
             provenance: kontofux_core::TransactionProvenance {
                 bank_ref: Some("ASR-1".to_string()),
@@ -1832,6 +1836,7 @@ mod tests {
         assert_eq!(edited.counterparty, "New");
         assert_eq!(edited.amount, draft.amount);
         assert_eq!(edited.mandate_reference.as_deref(), Some("MNDT"));
+        assert_eq!(edited.extras, extras);
         assert_eq!(edited.provenance.bank_ref.as_deref(), Some("ASR-1"));
     }
 

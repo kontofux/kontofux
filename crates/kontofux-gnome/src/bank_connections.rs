@@ -714,6 +714,7 @@ mod tests {
             pin: PinStorage::Off,
             tracked_orders: vec![tracked("1"), tracked("2")],
             settled_orders: vec!["2".into()],
+            extras: kontofux_core::BankExtras::default(),
         };
         assert_eq!(unsettled_orders(&connection), 1, "a settled one is gone with the next request anyway");
         assert!(removal_text(1).contains("Payment Orders"));
@@ -752,6 +753,7 @@ mod tests {
             pin: PinStorage::Off,
             tracked_orders: vec![],
             settled_orders: vec![],
+            extras: kontofux_core::BankExtras::default(),
         };
         let info = ConnectionInfo::from(&connection);
         assert_eq!(connection_subtitle(&info), "12030000 · erika");

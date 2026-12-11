@@ -852,6 +852,7 @@ fn many_new_securities_merge_quickly_among_many_stored_ones() {
             kind: SecurityKind::Unknown,
             kind_source: KindSource::Guessed,
             bank_type_code: None,
+            extras: BankExtras::default(),
         });
     }
     let positions: Vec<SyncPosition> = (0..MAX_SNAPSHOT_POSITIONS)

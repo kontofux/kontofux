@@ -41,6 +41,7 @@ use crate::model::{
 };
 use crate::sepa::{self, AmountError, BicError, DateError, IbanError, ScheduleError, TextError};
 use kontofux_model::money::Money;
+use kontofux_model::BankExtras;
 
 /// Prefix of the end-to-end references Kontofux generates.
 const REFERENCE_PREFIX: &str = "KFX";
@@ -223,6 +224,8 @@ pub struct PaymentOrder {
     /// Every state the order went through, oldest first; never empty. The
     /// last entry is the current state.
     history: Vec<PaymentOrderEvent>,
+    /// What else the bank said about the order (its identification, …).
+    extras: BankExtras,
 }
 
 /// [`PaymentOrder`] as decoded, before its invariants are checked.
@@ -245,6 +248,7 @@ pub(crate) struct StoredPaymentOrder {
     pub(crate) matched_transaction_id: Option<u64>,
     pub(crate) created_at: Timestamp,
     pub(crate) history: Vec<PaymentOrderEvent>,
+    pub(crate) extras: BankExtras,
 }
 
 impl TryFrom<StoredPaymentOrder> for PaymentOrder {
@@ -271,6 +275,7 @@ impl TryFrom<StoredPaymentOrder> for PaymentOrder {
             matched_transaction_id: stored.matched_transaction_id,
             created_at: stored.created_at,
             history: stored.history,
+            extras: stored.extras,
         })
     }
 }
@@ -343,6 +348,7 @@ impl PaymentOrder {
                 PaymentOrderEvent { at: now, state: PaymentOrderState::Draft },
                 PaymentOrderEvent { at: now, state: PaymentOrderState::Validated },
             ],
+            extras: BankExtras::default(),
         })
     }
 
@@ -400,6 +406,7 @@ impl PaymentOrder {
                 PaymentOrderEvent { at: now, state: PaymentOrderState::Draft },
                 PaymentOrderEvent { at: now, state: PaymentOrderState::Validated },
             ],
+            extras: BankExtras::default(),
         })
     }
 
@@ -467,6 +474,11 @@ impl PaymentOrder {
     /// means the money never moved, although the order is `Accepted`.
     pub fn instant_status(&self) -> Option<InstantStatus> {
         self.instant_status
+    }
+
+    /// What else the bank said about the order.
+    pub fn extras(&self) -> &BankExtras {
+        &self.extras
     }
 
     /// The booking this order resulted in, once a sync or import found it.
@@ -999,7 +1011,16 @@ impl PaymentOrder {
             matched_transaction_id: Some(4),
             created_at: Timestamp(1_780_000_000),
             history,
+            extras: {
+                let mut extras = BankExtras::builder();
+                extras.text(kontofux_model::extras::keys::ORDER_ID, (id == 5).then_some("ORDER-1"));
+                extras.build()
+            },
         }
+    }
+
+    pub(crate) fn without_extras(self) -> Self {
+        Self { extras: BankExtras::default(), ..self }
     }
 }
 
