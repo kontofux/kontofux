@@ -46,7 +46,7 @@ use kontofux_banking::{
 };
 use kontofux_model::offline_demo::{self, DemoAccount};
 use kontofux_model::{
-    Availability, BackendId, Currency, Date, HeldPayment, Money, StandingOrderPeriod, StandingOrderSchedule, Timestamp,
+    Availability, BackendId, Currency, Date, HeldPayment, Money, StandingOrderPeriod, StandingOrderSchedule,
 };
 
 /// What the capabilities call the backend.
@@ -58,21 +58,10 @@ pub struct DemoBackend {
 }
 
 impl DemoBackend {
-    /// The backend, with today's date (UTC) for the checks of execution
-    /// dates.
-    pub fn new() -> Self {
-        Self::on(Date::from_day_number(Timestamp::now().0.div_euclid(86_400)))
-    }
-
-    /// The backend as if today were `today`.
+    /// The backend with today's date, which it checks execution dates
+    /// against: the local one, as in the app's forms.
     pub fn on(today: Date) -> Self {
         Self { today }
-    }
-}
-
-impl Default for DemoBackend {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

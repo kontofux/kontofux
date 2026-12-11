@@ -20,7 +20,10 @@ kontofux-banking = { path = "../kontofux-banking" }
 kontofux-banking-fints = { path = "../kontofux-banking-fints" }
 # Dev mode's offline demo backend (`--demo-offline`).
 kontofux-banking-demo = { path = "../kontofux-banking-demo" }
-# Redirecting the standard file descriptors before the backend starts.
+# The local date the offline demo backend starts with.
+kontofux-model = { path = "../kontofux-model" }
+# Redirecting the standard file descriptors before the backend starts; the
+# local date.
 libc.workspace = true
 log.workspace = true
 # Process hardening, Landlock and seccomp (src/sandbox.rs).
@@ -30,4 +33,3 @@ kontofux-sandbox = { path = "../kontofux-sandbox" }
 # Random names for the tests' temporary directories (already in the
 # lockfile through kontofux-core).
 getrandom.workspace = true
-kontofux-model = { path = "../kontofux-model" }

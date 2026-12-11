@@ -25,7 +25,7 @@ use kontofux_banking::{
     ImportFileRequest, OrderRequest, PaymentKind, PaymentOutcome, PaymentRequest, Prompt, Request, RequestProblem,
     Response, Secret, SetupRequest, SetupResponse,
 };
-use kontofux_model::{offline_demo, BackendId, ConnectionKind, Currency, Date, FinTsPinTan, Money};
+use kontofux_model::{offline_demo, BackendId, ConnectionKind, Currency, Date, FinTsPinTan, Money, Timestamp};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_kontofux-bank-helper");
 
@@ -500,6 +500,21 @@ fn demo_connection() -> ConnectionRef {
     ConnectionRef { kind: offline_demo::connection_kind(), backend_ref: Some(offline_demo::LOGIN.into()) }
 }
 
+/// A transfer from the demo login's main account.
+fn demo_transfer() -> PaymentRequest {
+    PaymentRequest {
+        order_ref: 1,
+        account: AccountRef { iban: Some(offline_demo::ACCOUNTS[0].iban.into()), ..AccountRef::default() },
+        kind: PaymentKind::Standard,
+        payee_name: "Erika Mustermann".into(),
+        payee_iban: "DE53123456780000004300".into(),
+        payee_bic: None,
+        amount: Money::from_minor(2_000, Currency::EUR),
+        purpose: "Demo".into(),
+        end_to_end_reference: "KFX-1".into(),
+    }
+}
+
 /// Sends `request` as request `id` and answers its prompts (any PIN, a
 /// TAN) until its response.
 fn request_answering(stdin: &mut ChildStdin, stdout: &mut ChildStdout, id: u64, request: Request) -> Response {
@@ -546,17 +561,7 @@ fn the_offline_demo_answers_like_a_bank_without_network() {
         assert_eq!(sandbox.protection(), Protection::Full, "{sandbox}");
     }
 
-    let order = OrderRequest::Transfer(PaymentRequest {
-        order_ref: 1,
-        account: AccountRef { iban: Some(offline_demo::ACCOUNTS[0].iban.into()), ..AccountRef::default() },
-        kind: PaymentKind::Standard,
-        payee_name: "Erika Mustermann".into(),
-        payee_iban: "DE53123456780000004300".into(),
-        payee_bic: None,
-        amount: Money::from_minor(2_000, Currency::EUR),
-        purpose: "Demo".into(),
-        end_to_end_reference: "KFX-1".into(),
-    });
+    let order = OrderRequest::Transfer(demo_transfer());
     let prepare = Request::PrepareOrder { connection: demo_connection(), order: order.clone() };
     let Response::Prepared(prepared) = request_answering(&mut stdin, &mut stdout, 1, prepare) else {
         panic!("not prepared")
@@ -576,4 +581,44 @@ fn the_offline_demo_answers_like_a_bank_without_network() {
     let (code, log) = finish(child);
     assert_eq!(code, 0, "{log:#?}");
     assert_all_lines_are_records(&log);
+}
+
+/// The demo bank's "tomorrow" (the earliest execution date it takes) in
+/// the time zone `tz`.
+fn demo_tomorrow(tz: &str) -> Date {
+    let version = PROTOCOL_VERSION.to_string();
+    let mut child = spawn_with(&["--protocol", &version, "--demo-offline"], &[("TZ", tz)]);
+    let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    ready(&mut stdin, &mut stdout);
+    let order = OrderRequest::Transfer(PaymentRequest {
+        kind: PaymentKind::Scheduled(Date::new(2020, 1, 2).unwrap()),
+        ..demo_transfer()
+    });
+    let prepare = Request::PrepareOrder { connection: demo_connection(), order };
+    let response = request(&mut stdin, &mut stdout, 1, prepare);
+    let ServiceMessage::Response { outcome: Err(error), .. } = response else { panic!("{response:?}") };
+    let Some(RequestProblem::ExecutionDateNotAllowed { earliest: Some(earliest), .. }) = error.problem else {
+        panic!("{error:?}")
+    };
+    write_message(&mut stdin, &ClientMessage::Shutdown).unwrap();
+    child.stdin = Some(stdin);
+    assert_eq!(finish(child).0, 0);
+    earliest
+}
+
+/// The app's forms go by the local date, so the demo bank must too. The
+/// zones are 26 hours apart: their dates always differ, and at least one
+/// isn't UTC's.
+#[test]
+fn the_offline_demo_goes_by_the_local_date() {
+    // POSIX zones: the sign is that of UTC minus local time.
+    for (tz, hours) in [("EAST-14", 14), ("WEST+12", -12)] {
+        let tomorrow = |at: Timestamp| Date::from_day_number((at.0 + hours * 3600).div_euclid(86_400)).add_days(1);
+        let before = tomorrow(Timestamp::now());
+
+        let earliest = demo_tomorrow(tz);
+
+        // Midnight may have passed meanwhile.
+        assert!([before, tomorrow(Timestamp::now())].contains(&earliest), "{tz}: {earliest:?}, not {before:?}");
+    }
 }

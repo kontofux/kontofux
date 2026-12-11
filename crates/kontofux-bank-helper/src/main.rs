@@ -23,6 +23,7 @@
 //! reports what the sandbox enforces in its `Ready` message.
 
 mod args;
+mod clock;
 mod fds;
 mod logging;
 mod sandbox;
@@ -98,7 +99,8 @@ fn main() -> ExitCode {
         },
         Backend::OfflineDemo => {
             log::info!("running the offline demo backend: nothing is sent to any bank");
-            run(DemoBackend::new(), &args, channels.input, channels.output)
+            // Before the sandbox, which hides the system's time zone.
+            run(DemoBackend::on(clock::local_today()), &args, channels.input, channels.output)
         }
     }
 }

@@ -2187,8 +2187,9 @@ state, no record of orders):
   electronic statements: none; the login lists the demo accounts and one
   TAN method ("Demo TAN");
 - orders are prepared like a bank checks them (an account of the demo
-  login, execution dates and schedules within the SEPA limits, a held
-  order the bank lists); the recipe is the order itself, encoded, and the
+  login, execution dates and schedules within the SEPA limits from the
+  local date on, as in the app's forms (read before the sandbox applies,
+  which hides the time zone), a held order the bank lists); the recipe is the order itself, encoded, and the
   order is "sent" only if preparing it again today gives exactly what was
   reviewed;
 - sending asks the PIN, then Verification of Payee from a built-in table
