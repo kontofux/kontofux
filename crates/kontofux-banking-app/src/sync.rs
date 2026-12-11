@@ -244,10 +244,15 @@ pub(crate) fn account_ref(connection: &BankConnection, link: &AccountLink) -> Ac
 /// before the end of its last sync (the last [`FIRST_SYNC_DAYS`] days for
 /// the first one) until today — reaching back to its oldest stored pending
 /// entry, so that gets replaced, as long as that stays within the first
-/// sync's range, and to `history_from` if given.
+/// sync's range, and to `history_from` if given. Once after an update that
+/// keeps more of what banks say, it reads the first sync's range again
+/// ([`AccountLink::backfill_due`], until a read is complete).
 pub fn transaction_range(link: &AccountLink, oldest_pending: Option<Date>, options: SyncOptions) -> DateRange {
     let first_sync_from = options.today.add_days(1 - FIRST_SYNC_DAYS);
-    let reach_back = oldest_pending.filter(|pending| *pending >= first_sync_from);
+    let reach_back = match link.backfill_due {
+        true => Some(first_sync_from),
+        false => oldest_pending.filter(|pending| *pending >= first_sync_from),
+    };
     sync_range(link.synced_through, reach_back, options)
 }
 
@@ -257,13 +262,14 @@ pub fn transaction_range(link: &AccountLink, oldest_pending: Option<Date>, optio
 /// Without `history_from` it never starts before the last
 /// [`FIRST_SYNC_DAYS`] days, so an automatic sync asks for no TAN for older
 /// movements, even after a long pause or reads that never completed;
-/// older ones are fetched when asked for.
+/// older ones are fetched when asked for. All of those days are read again
+/// once after an update, as for [`transaction_range`].
 pub fn depot_movement_range(link: &AccountLink, options: SyncOptions) -> DateRange {
-    let range = sync_range(link.depot_synced_through, None, options);
+    let first_sync_from = options.today.add_days(1 - FIRST_SYNC_DAYS);
+    let range = sync_range(link.depot_synced_through, link.backfill_due.then_some(first_sync_from), options);
     if options.history_from.is_some() {
         return range;
     }
-    let first_sync_from = options.today.add_days(1 - FIRST_SYNC_DAYS);
     DateRange { from: range.from.max(first_sync_from), ..range }
 }
 

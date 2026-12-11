@@ -43,7 +43,9 @@
 //   again);
 // - `Account`, `Transaction`, `BankConnection`, `PaymentOrder`,
 //   `StatementInfo`, `Security`, `DepotSnapshot`, `SnapshotPosition` and
-//   `SecurityEntry` gained `extras` (none).
+//   `SecurityEntry` gained `extras` (none, but a note on the accounts with
+//   bookings from a bank or a file that version 2 and older read some of them
+//   differently: `crate::sync::mark_read_earlier`).
 
 use serde::{Deserialize, Deserializer};
 use zeroize::Zeroize;
@@ -62,7 +64,9 @@ pub(super) fn decode(plaintext: &[u8]) -> Result<current::Database, DatabaseErro
 /// currency, backend id, decimal, ISIN or WKN, a payment order without
 /// history).
 pub(super) fn migrate(database: Database) -> Result<current::Database, DatabaseError> {
-    database.migrate().map_err(|Invalid| DatabaseError::Corrupted(Corruption::Encoding))
+    let mut database = database.migrate().map_err(|Invalid| DatabaseError::Corrupted(Corruption::Encoding))?;
+    crate::sync::mark_read_earlier(&mut database);
+    Ok(database)
 }
 
 /// A stored value no valid version 2 database holds.

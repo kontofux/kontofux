@@ -470,7 +470,11 @@ and **Bank Connections** → a connection → **Fetch Older Transactions…** ge
 older history (most banks ask for a TAN for that; a bank keeps only a
 limited history, and Kontofux tells you when it sent less). Transactions
 already in Kontofux are recognised and not added twice; your categories and
-comments stay. Transactions your bank hasn't booked yet are marked
+comments stay. If the bank says more about one of them than Kontofux has, such
+as the original amount of a payment abroad, it is added to the details: the
+summary says how many were “completed with more details”. After an update from
+Kontofux 0.0.1 or 0.0.2, the first synchronization of each account reads the
+last 90 days again once for that. Transactions your bank hasn't booked yet are marked
 **Pending**, or **Future** when the bank has them on its books for a later
 date; they are replaced by the booking once it arrives and don't count
 towards the balance. If the bank didn't send everything, Kontofux adds the

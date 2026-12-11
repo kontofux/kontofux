@@ -913,6 +913,10 @@ pub(crate) mod tests {
         database.contacts.clear();
         database.next_ids.contact = 0;
         database.statement_records.clear();
+        // The highest id of a transaction from a bank or a file.
+        let mut read_earlier = BankExtras::builder();
+        read_earlier.put(keys::READ_EARLIER_THROUGH, 4);
+        database.account_mut(1).unwrap().extras = read_earlier.build();
         database
     }
 

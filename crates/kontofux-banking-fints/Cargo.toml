@@ -26,6 +26,10 @@ serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 kontofux-banking = { path = "../kontofux-banking", features = ["testing"] }
+# What an earlier version stored, recognised in today's reading
+# (tests/earlier_reading.rs).
+kontofux-banking-app = { path = "../kontofux-banking-app" }
+kontofux-core = { path = "../kontofux-core" }
 # Mutation tests of the readers of bank data (tests/robustness.rs).
 kontofux-fuzz = { path = "../kontofux-fuzz" }
 kontofux-fints-testkit.workspace = true

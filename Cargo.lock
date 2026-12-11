@@ -908,6 +908,8 @@ version = "0.0.3"
 dependencies = [
  "base64ct",
  "kontofux-banking",
+ "kontofux-banking-app",
+ "kontofux-core",
  "kontofux-fints-banking",
  "kontofux-fints-formats",
  "kontofux-fints-http",

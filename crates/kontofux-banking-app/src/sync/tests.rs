@@ -229,6 +229,26 @@ fn the_range_reaches_back_to_stored_pending_entries_but_not_beyond_the_first_syn
     assert_eq!(transaction_range(&synced, Some(day(1, 2)), options()).from, day(5, 5));
 }
 
+/// After an update that keeps more of what banks say: once as far back as
+/// a first sync, which needs no TAN where that needed none, then as ever.
+#[test]
+fn an_update_reads_the_first_sync_range_once_more() {
+    let due = |link: AccountLink| AccountLink { backfill_due: true, ..link };
+    let synced = due(link(Some(day(5, 15))));
+    assert_eq!(transaction_range(&synced, None, options()).from, day(2, 20));
+    assert_eq!(transaction_range(&synced, Some(day(4, 30)), options()).from, day(2, 20));
+    let long_ago = due(link(Some(day(1, 15))));
+    assert_eq!(transaction_range(&long_ago, None, options()).from, day(1, 5), "further back if that is due");
+    let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };
+    assert_eq!(transaction_range(&synced, None, older).from, day(1, 1));
+
+    let depot = due(AccountLink { depot_synced_through: Some(day(5, 15)), ..link(None) });
+    assert_eq!(depot_movement_range(&depot, options()).from, day(2, 20));
+    let long_ago = due(AccountLink { depot_synced_through: Some(day(1, 15)), ..link(None) });
+    assert_eq!(depot_movement_range(&long_ago, options()).from, day(2, 20), "never further without being asked");
+    assert_eq!(depot_movement_range(&depot, older).from, day(1, 1));
+}
+
 #[test]
 fn older_history_can_be_requested() {
     let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };

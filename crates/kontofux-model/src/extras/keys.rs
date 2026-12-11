@@ -591,4 +591,14 @@ keys! {
     /// The entries counted in [`UNREADABLE`], as far as the bank's text of
     /// them is known.
     UNREADABLE_ENTRIES = 220: Records(UnreadableEntry) in [Statement];
+
+    // What only the app adds.
+
+    /// The purpose as it is read now, where an earlier version of Kontofux
+    /// read less of it. Never read to recognise a transaction.
+    LEARNED_PURPOSE = 221: Text(MAX_NOTE) in [];
+    /// Of an account: the highest id of a transaction from a bank or a file
+    /// that Kontofux 0.0.1 or 0.0.2 stored, which read some of them
+    /// differently (see `sync/earlier.rs` of `kontofux-core`).
+    READ_EARLIER_THROUGH = 222: Number in [];
 }

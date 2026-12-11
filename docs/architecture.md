@@ -72,7 +72,7 @@ book in `contacts.rs`).
 | `budgets` | `Budget { id, category_id, limits, rollover }` | One per spending category: the amount per report period over time (`BudgetLimit { from, amount }`, sorted, a period's limit is the last starting by its end) and whether what is left carries over. |
 | `report_settings` | `ReportSettings` | Period mode of all accounts (salary, calendar month, fixed day) and those of groups and accounts with their own (`ScopePeriod { owner: PeriodOwner::{Group \| Account}, mode }`), salary choice, switched-off built-in rules, decisions about recurring payments (`RecurringOverride { key: SeriesKey { payee, direction, amount }, decision: NotRecurring \| Ended { last } }`), payments marked as recurring (`ManualRecurring { key, cadence, next, transaction }`), the user's accounts outside Kontofux (`OtherAccount { id, name, iban, kind: Savings \| Everyday }`, at most 100, unique IBANs no account in Kontofux has) and payees rejected as own accounts (`rejected_transfers: Vec<PayeeKey>`, IBAN or name keys, at most 1,000). |
 | `bank_connections` | `BankConnection` | One online-banking login: `kind: ConnectionKind`, `backend: BackendId`, `backend_ref`, `last_sync`, `pin: PinStorage` (`Off` by default, `Pending`, or `Stored(LoginSecret)` — the login PIN, only if the user turned on "Remember PIN"; see §9 "Remembered PINs"). Never holds a TAN. |
-| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements); `backfill_due`: its transactions were stored by a version that kept less of what the bank says (set by the migration to version 3), so the next sync is to read the first sync's range again. |
+| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements); `backfill_due`: its transactions were stored by a version that kept less of what the bank says (set by the migration to version 3), so the next sync reads the first sync's range again, until one is complete (§9). |
 | `payment_orders` | `PaymentOrder` | Outgoing transfers and standing orders (new or changed) with an explicit state machine (`Draft ⇄ Validated → Sending → Accepted/Rejected/NotSent/Unknown/Cancelled`, `Unknown → Accepted/Cancelled`, a booking proving `Rejected/NotSent/Cancelled → Accepted`) and its history (whose last entry is the state; fields private, made only by validation), the unique end-to-end reference, the backend's reserved job reference (`backend_ref`), the Verification-of-Payee result, whether the user sent despite the payee warning, and the booking it was matched with. See §9 "Payments". |
 | `attachments` | `Attachment` | Metadata of encrypted documents (e-statements: `StatementInfo` with year/number/period, `acknowledged`, `viewed`); size + BLAKE2s-256 `content_hash`; content in a separate encrypted blob (`BlobId`, see §5 "Attachment blobs"). |
 | `backend_states` | `Vec<BackendState>` | Persistent data of the banking backend, one per login (`(backend, login)`, `Database::set_backend_state`), kept only inside the encrypted database. `Debug` never prints the content. |
@@ -108,7 +108,7 @@ most objects. `Transaction`, `Account`, `BankConnection`, `StatementRecord`,
   the list it would be in and the record it belongs to (`BankExtras::nested`).
 - Values are the bank's, unchanged: only text too long for its key is cut.
   They are shown, as plain text; nothing recognises, categorises or computes
-  with them. `LEARNED_IBAN` and the `ORDER_PAYEE_…` keys are the app's own
+  with them. The `LEARNED_…` and `ORDER_PAYEE_…` keys are the app's own
   additions and never come from a bank.
 - `BankExtras` sits behind an `Arc`: copying an object copies none of it.
   `Debug` prints keys and shapes, never a value.
@@ -801,7 +801,9 @@ beyond the fields"). The rules:
   currencies, decimals), not what a key may hold: a limit on the length of a
   text or a list is the helper protocol's (§9) and may change.
 - What identifies, categorises or sums up objects stays a field: it must
-  not be missing unnoticed because a build doesn't know a key.
+  not be missing unnoticed because a build doesn't know a key. (The note
+  `READ_EARLIER_THROUGH` on an account is no exception: without it, bookings
+  stored by 0.0.1 and 0.0.2 could come in twice, none could get lost.)
 
 **Status.** Version 0.0.1, the first release, writes schema version 1, 0.0.2
 (securities accounts) version 2 and 0.0.4 (the address book, `BankExtras`)
@@ -812,7 +814,7 @@ versions (`db-v1-sample.kfxdb`, `db-v2-sample.kfxdb`, and
 | Version | Written by | Frozen in | Migration |
 |---------|------------|-----------|-----------|
 | 1 | 0.0.1 | `schema/v1.rs` | `v1::migrate` → 2: `AccountType::Depot`, the depot fields of `AccountServices` (`holdings`, `depot_movements`: `BankDecides` until the bank's next report; `holdings_tan_required: false`) and `AccountLink.depot_synced_through` (`None`), `Account.reference` (`ReferenceChoice::Unset`), the counters `security` and `security_entry` (0) and the four depot collections (empty) are new; nothing else changes meaning. |
-| 2 | 0.0.2 | `schema/v2.rs` | `v2::migrate` → 3: the counter `contact` (0), `contacts`, the address book (empty), `statement_records` (empty), the `extras` of ten types (none) and `AccountLink.backfill_due` (true) are new; nothing else changes. `v1::migrate` produces these types (version 1 reaches 3 through 2); the value checks (dates, currencies, decimals, ISINs, …) are `v2`'s. |
+| 2 | 0.0.2 | `schema/v2.rs` | `v2::migrate` → 3: the counter `contact` (0), `contacts`, the address book (empty), `statement_records` (empty), the `extras` of ten types (none, but `READ_EARLIER_THROUGH` on accounts with bookings from a bank or a file, §9) and `AccountLink.backfill_due` (true) are new; nothing else changes. `v1::migrate` produces these types (version 1 reaches 3 through 2); the value checks (dates, currencies, decimals, ISINs, …) are `v2`'s. |
 | 3 | 0.0.4 | — (current) | — |
 
 Every format change follows this procedure:
@@ -1779,7 +1781,13 @@ Date range per account (`sync::transaction_range`): first sync = the last
 later syncs start `OVERLAP_DAYS` (10) before the link's `synced_through`,
 and reach back to the oldest stored provisional entry (within the
 first-sync range) so it gets replaced; "Fetch Older Transactions…" lowers
-the start to a chosen day. Every range ends today (local date).
+the start to a chosen day. Every range ends today (local date). Where
+`AccountLink::backfill_due` is set (an update keeps more of what banks say),
+the range starts no later than a first sync's, so the stored transactions of
+those 90 days are completed without the user doing anything, and without a TAN
+where a first sync needs none. The flag goes with the first complete read of
+the transactions (of a depot: of its movements); a sync that fails, is
+cancelled or incomplete leaves it.
 
 Securities accounts (depots) are planned differently (`sync::plan`): no
 balances or transactions, but the statement of holdings and the movements
@@ -1842,8 +1850,41 @@ vanished meanwhile):
   with the same fp1 fingerprint and occurrence (among all stored ones if the
   entry has no reference, among those without a reference if it has one).
   Booked entries are numbered before provisional ones. Duplicates are
-  skipped: the stored transaction, with all user edits, stays as it is.
+  skipped: the stored transaction, with all user edits, stays as it is, but
+  for what it learns (next point).
   Manually entered transactions have no fingerprint and are never matched.
+- **Completing** (`sync/complete.rs`): a stored transaction that exactly one
+  entry of the batch is learns what it lacks from it, e.g. from a camt file
+  after a sync in MT940: the `extras` it has no value for (what belongs
+  together only together, `keys::TOGETHER`) and the fields that are only shown
+  (BIC, customer reference, booking key, text key extension, prima nota, batch
+  reference, return reason). What it has stays. Never filled: what the user
+  can edit; the purpose code, transaction code and booking text, as rules and
+  the salary detection read them and old transactions would change their
+  category by themselves; the end-to-end reference, mandate, creditor id and
+  IBAN, as they recognise it across sources. A missing IBAN is kept as
+  `LEARNED_IBAN` and shown like the bank's. `SyncSummary::completed` and
+  `ImportSummary::completed` count them; nothing is copied where nothing is
+  added.
+- **What earlier versions read** (`sync/earlier.rs`): the library's readers of
+  0.0.1 and 0.0.2 read some texts differently, so a booking without a usable
+  reference would come in twice. MT940: text behind `IBAN+` and `BIC+` was
+  lost with the IBAN or BIC, text behind `PURP+` was a part of the purpose code;
+  camt: the own side as the counterparty, or none where there is one now. For
+  an entry nothing else recognises, the fingerprint of what those versions
+  would have read is looked up: the purpose without up to three of its pieces,
+  as many as there is something to lose them behind, or the counterparty empty
+  or the account's own. The fingerprint keeps the content as it was read, also
+  of edited and deleted bookings. Status, end-to-end reference, mandate, IBAN
+  (unless it was missing), purpose code and bank reference must agree, and each
+  booking is taken for one entry at most. Only transactions up to the id noted
+  on the account by the migration (`READ_EARLIER_THROUGH`) count, and the
+  deleted ones of such an account. The stored texts stay; a purpose of which a
+  part was lost is kept beside them (`LEARNED_PURPOSE`) where it is clear whose
+  it is. Known limits: two bookings of a day, amount, party and references that
+  only the lost text told apart (if only one was stored, the first one listed
+  is taken for it), and a side turned by an IBAN in `Othr/Id` where the account
+  has no holder's name: that comes in twice.
 - **Deleted bookings**: `Database::remove_transaction` remembers a deleted
   bank or file booking (`dismissed_bookings`); it is recognised like a
   stored one (reference + same booking, or fingerprint and occurrence), but
@@ -1858,8 +1899,12 @@ vanished meanwhile):
   provisional (same fingerprint) is neither superseded nor succeeded. The
   user's category, transfer mark, comment, checkmark and attachments move
   to the successor, found by (in this order) bank reference within 14 days,
-  end-to-end reference + amount, identical content, amount + counterparty
+  end-to-end reference + amount, identical content (also as an earlier
+  version read it), amount + counterparty
   within 14 days, or a unique same-counterparty entry within 14 days (tips).
+  The successor also inherits what only the provisional entry said about the
+  payment (its original amount, say), if the amount is the same: else it may be
+  another payment.
   An edited provisional entry without a successor is kept, never deleted
   silently. Other provisional entries of the account (outside the range,
   e.g. from a camt.052 or MT942 file) are replaced only by a *booking* of
@@ -1949,7 +1994,7 @@ One dialog (`kontofux-gnome/src/import_dialog.rs`):
    Exactly one match is preselected; several (`Ambiguous`), none or an
    unidentified statement are left to the user ("Do Not Import" preselected
    with a hint), never guessed. A preview per statement (new / already
-   imported / provisional replaced) runs `import_transactions` on
+   imported / completed with more details / provisional replaced) runs `import_transactions` on
    `Database::account_snapshot` (that account only) on a worker thread.
 3. Import (`Database::import_transactions`) applies the same merge as a
    sync (no range, so only superseded or clearly succeeded provisional

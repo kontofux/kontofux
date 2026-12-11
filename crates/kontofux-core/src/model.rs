@@ -91,7 +91,9 @@ pub struct Account {
     /// one a file may hold that is no longer valid.
     pub(crate) reference: ReferenceChoice,
     /// What else the bank said with the latest balance (credit line,
-    /// pending balance, …).
+    /// pending balance, …), and what the app notes on the account
+    /// (`keys::READ_EARLIER_THROUGH`): a later balance replaces only what the
+    /// bank said.
     pub extras: BankExtras,
 }
 
@@ -343,6 +345,8 @@ pub struct Transaction {
 
     /// What else the bank said about it (original amount, fees, the parts
     /// of a batch, …): shown, never used to recognise or categorise it.
+    /// Also what the app learned since and keeps apart from the fields
+    /// (`keys::LEARNED_IBAN`, `ORDER_PAYEE_IBAN`, …).
     pub extras: BankExtras,
 
     pub provenance: TransactionProvenance,

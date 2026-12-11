@@ -62,6 +62,9 @@ pub struct ImportSummary {
     /// makes importing the same statement twice harmless. Includes entries
     /// the user deleted after an earlier import or sync.
     pub skipped_duplicates: usize,
+    /// Of those stored, the ones that learned something the statement says
+    /// about them.
+    pub completed: usize,
     /// Entries of the file that couldn't be imported (see
     /// [`ParsedStatement::skipped_entries`]).
     pub skipped_entries: usize,
@@ -147,6 +150,7 @@ impl Database {
             imported: merged.inserted - merged.successors,
             replaced_pending: merged.successors,
             skipped_duplicates: merged.duplicates,
+            completed: merged.completed,
             skipped_entries: statement.skipped_entries,
             reconciled_payments: reconciled.matched.len(),
             payments_executed_despite: reconciled.executed_despite.len(),

@@ -1234,3 +1234,6 @@ fn an_earlier_identical_purchase_in_a_file_does_not_replace_a_pending_entry() {
     assert_eq!(pending_entry.category_id, Some(4));
     assert!(!pending_entry.status.is_booked());
 }
+
+mod completing;
+mod earlier;

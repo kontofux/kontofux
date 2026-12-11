@@ -84,6 +84,11 @@ impl ExtrasBuilder {
         self
     }
 
+    /// Removes the value of the key `number`, if there is one.
+    pub fn remove(&mut self, number: u16) {
+        self.items.retain(|item| item.key != number);
+    }
+
     pub fn build(self) -> BankExtras {
         BankExtras((!self.items.is_empty()).then(|| self.items.into()))
     }

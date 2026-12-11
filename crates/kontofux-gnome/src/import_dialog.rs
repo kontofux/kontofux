@@ -112,6 +112,7 @@ pub(crate) fn group_statements(statements: &[ParsedStatement]) -> Vec<Vec<usize>
 fn add_summary(total: &mut ImportSummary, summary: &ImportSummary) {
     total.imported += summary.imported;
     total.skipped_duplicates += summary.skipped_duplicates;
+    total.completed += summary.completed;
     total.skipped_entries += summary.skipped_entries;
     total.replaced_pending += summary.replaced_pending;
     total.reconciled_payments += summary.reconciled_payments;
@@ -190,6 +191,9 @@ pub(crate) fn preview_text(summary: &ImportSummary) -> String {
         ngettext("{n} already imported", "{n} already imported", count(summary.skipped_duplicates))
             .replace("{n}", &summary.skipped_duplicates.to_string()),
     ];
+    if summary.completed > 0 {
+        parts.push(completed_text(summary.completed));
+    }
     if summary.replaced_pending > 0 {
         parts.push(
             ngettext("{n} pending entry replaced", "{n} pending entries replaced", count(summary.replaced_pending))
@@ -208,6 +212,18 @@ pub(crate) fn preview_text(summary: &ImportSummary) -> String {
     parts.join(" · ")
 }
 
+/// How many stored transactions learned something the bank says about
+/// them.
+pub(crate) fn completed_text(completed: usize) -> String {
+    // Translators: {n} transactions that were there already.
+    ngettext(
+        "{n} completed with more details",
+        "{n} completed with more details",
+        u32::try_from(completed).unwrap_or(u32::MAX),
+    )
+    .replace("{n}", &completed.to_string())
+}
+
 /// How many entries of a file were not importable.
 fn skipped_text(skipped: usize) -> String {
     ngettext(
@@ -218,9 +234,14 @@ fn skipped_text(skipped: usize) -> String {
     .replace("{n}", &skipped.to_string())
 }
 
+/// Whether an import left every transaction as it was.
+fn changed_nothing(total: &ImportSummary) -> bool {
+    total.imported == 0 && total.replaced_pending == 0 && total.completed == 0
+}
+
 /// The result of the whole import, for a toast.
 pub(crate) fn result_text(total: &ImportSummary) -> String {
-    if total.imported == 0 && total.replaced_pending == 0 {
+    if changed_nothing(total) {
         let nothing = gettext("Nothing new to import");
         return match total.skipped_entries {
             0 => nothing,
@@ -739,7 +760,7 @@ impl Import {
         let Some(Ok((total, token))) = imported else {
             return;
         };
-        if total.imported == 0 && total.replaced_pending == 0 {
+        if changed_nothing(&total) {
             // Nothing worth undoing: don't keep the copy for it.
             app.forget_undo(token);
             window.show_toast(&result_text(&total));
@@ -857,6 +878,7 @@ mod tests {
         let summary = ImportSummary {
             imported: 3,
             skipped_duplicates: 1,
+            completed: 0,
             replaced_pending: 0,
             skipped_entries: 0,
             reconciled_payments: 0,
@@ -870,6 +892,11 @@ mod tests {
         assert!(preview_text(&with_skipped).ends_with("1 entry skipped (no booking or no date)"));
         let with_payment = ImportSummary { reconciled_payments: 1, ..summary };
         assert!(preview_text(&with_payment).ends_with("1 sent payment recognised"));
+        let completing = ImportSummary { imported: 0, skipped_duplicates: 4, completed: 2, ..summary };
+        assert_eq!(
+            result_text(&completing),
+            "Imported: 0 new entries · 4 already imported · 2 completed with more details"
+        );
         assert_eq!(result_text(&ImportSummary::default()), "Nothing new to import");
         assert!(result_text(&summary).starts_with("Imported: 3 new entries"));
     }

@@ -39,6 +39,7 @@ use crate::bank_service::{self, BankFailure};
 use crate::bank_setup::bank_message_label;
 use crate::change::Change;
 use crate::dates::{format_date, format_timestamp, today};
+use crate::import_dialog::completed_text;
 use crate::KontofuxWindow;
 
 /// Synchronizes the accounts in `scope`, fetching transactions from
@@ -160,6 +161,8 @@ struct Failure {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct SyncReport {
     new_transactions: usize,
+    /// Stored transactions that learned something the bank says about them.
+    completed: usize,
     /// New movements of securities accounts.
     new_security_entries: usize,
     updated_accounts: usize,
@@ -183,6 +186,7 @@ impl SyncReport {
             Ok(summary) => {
                 self.new_transactions += summary.new_transactions;
                 self.new_security_entries += summary.new_security_entries;
+                self.completed += summary.completed;
                 self.updated_accounts += 1;
                 self.payments_executed_despite += summary.payments_executed_despite;
                 if summary.converted_to_depot {
@@ -246,7 +250,9 @@ impl SyncReport {
     }
 
     /// "12 new transactions, 2 accounts updated"; with "3 new securities
-    /// transactions" where a securities account brought any.
+    /// transactions" where a securities account brought any, and "40
+    /// completed with more details" where the bank said more about stored
+    /// ones (as after an update that keeps more of it).
     fn summary(&self) -> String {
         let mut transactions = ngettext("{} new transaction", "{} new transactions", count(self.new_transactions))
             .replace("{}", &self.new_transactions.to_string());
@@ -261,6 +267,12 @@ impl SyncReport {
             transactions = gettext("{transactions}, {securities}")
                 .replace("{transactions}", &transactions)
                 .replace("{securities}", &securities);
+        }
+        if self.completed > 0 {
+            // Translators: e.g. "12 new transactions, 40 completed with more details".
+            transactions = gettext("{transactions}, {completed}")
+                .replace("{transactions}", &transactions)
+                .replace("{completed}", &completed_text(self.completed));
         }
         let accounts = ngettext("{} account updated", "{} accounts updated", count(self.updated_accounts))
             .replace("{}", &self.updated_accounts.to_string());
@@ -549,6 +561,17 @@ mod tests {
         report.add_account("Depot".into(), &depot);
         assert_eq!(report.summary(), "2 new transactions, 3 new securities transactions, 2 accounts updated");
         assert!(report.failures.is_empty() && report.notices.is_empty());
+    }
+
+    #[test]
+    fn transactions_that_got_more_details_are_counted_where_there_are_any() {
+        let mut report = SyncReport::default();
+        let mut more = ok(0);
+        if let Ok(summary) = &mut more.result {
+            summary.completed = 40;
+        }
+        report.add_account("Giro".into(), &more);
+        assert_eq!(report.summary(), "0 new transactions, 40 completed with more details, 1 account updated");
     }
 
     #[test]

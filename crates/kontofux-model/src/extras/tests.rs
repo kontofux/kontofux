@@ -354,9 +354,10 @@ fn a_key_is_admitted_only_where_it_belongs() {
 
 #[test]
 fn what_only_the_app_adds_never_comes_from_the_helper() {
-    for key in [LEARNED_IBAN, ORDER_PAYEE_NAME, ORDER_PAYEE_IBAN, ORDER_PAYEE_BIC] {
+    for key in [LEARNED_IBAN, LEARNED_PURPOSE, ORDER_PAYEE_NAME, ORDER_PAYEE_IBAN, ORDER_PAYEE_BIC] {
         assert_eq!(check(Scope::Transaction, |e| _ = e.text(key, "x")), Err("a key that doesn't belong here"));
     }
+    assert!(check(Scope::Account, |e| _ = e.put(READ_EARLIER_THROUGH, 1)).is_err());
 }
 
 #[test]
