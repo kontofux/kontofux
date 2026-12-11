@@ -152,6 +152,33 @@ KONTOFUX_FUZZ_ITERATIONS=200000 KONTOFUX_FUZZ_SEED=$(date +%s) cargo test --work
 
 A failure names the seed that reproduces it.
 
+## Disk space
+
+A debug build with all tests, clippy and the meson build takes about 8 GB in
+`target/` and `_build/`. Two things keep it from growing far beyond that:
+
+- `Cargo.toml` gives only Kontofux's own crates full debug information
+  (`[profile.dev.package."*"]`): breakpoints and variables work in them, a
+  backtrace names the functions of the dependencies and also the lines of the
+  kontofux-fints library. To step through another dependency, give it
+  `debug = true` in a section of its own for the time being.
+- Cargo never removes what it built for earlier dependencies, features,
+  compilers or settings. `build-aux/trim-build-dirs.py` removes what no build
+  has used for three days (`--days`), and old sessions of the incremental
+  compilation:
+
+  ```sh
+  python3 build-aux/trim-build-dirs.py            # --dry-run only lists it
+  ```
+
+  It takes about a second, removes nothing while cargo or the compiler runs, and
+  never touches `target/ci-tools`. VS Code's "build" task (also before
+  "Run Kontofux") ends with it; without VS Code, run it now and then, e.g. after
+  the checks above. What it removes by mistake is only built again.
+
+`cargo clean` removes `target/` altogether, `target/ci-tools` included;
+`rm -rf target/debug target/release` keeps that.
+
 ## Pinned build inputs
 
 A build or CI run must not change because something upstream moved. Each

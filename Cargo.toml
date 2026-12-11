@@ -70,6 +70,26 @@ codegen-units = 1
 # Enough for backtraces and profiling; distributions split it off.
 debug = "line-tables-only"
 
+# Debug information is most of what a debug build takes on the disk, in every
+# test program again. Kontofux's own crates have all of it. Of the
+# dependencies backtraces name the functions, of the kontofux-fints library
+# also the lines. (Not `split-debuginfo = "unpacked"`, which would save more:
+# every build then leaves the files of the one before behind.)
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.kontofux-fints]
+debug = "line-tables-only"
+
+[profile.dev.package.kontofux-fints-banking]
+debug = "line-tables-only"
+
+[profile.dev.package.kontofux-fints-formats]
+debug = "line-tables-only"
+
+[profile.dev.package.kontofux-fints-http]
+debug = "line-tables-only"
+
 # The database KDF (Argon2id, 64 MiB) and AEAD are unusably slow without
 # optimisation: unoptimised, a single unlock takes seconds, which makes the
 # test suite (which opens the committed fixture databases) and `--dev` runs
