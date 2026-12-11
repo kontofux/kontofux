@@ -2263,7 +2263,7 @@ never the built-in registration. Capabilities say `kontofux-fints (demo bank)`. 
 the demo bank running, dev mode works as before (demo data); bank
 operations fail with a network error. Release runs never pass
 `--demo-bank`; a developer who wants a real bank uses a non-dev run with a
-throwaway `XDG_DATA_HOME`, by hand — agents never do.
+throwaway `XDG_DATA_HOME`, by hand.
 
 ### Dev mode: the offline demo bank
 
