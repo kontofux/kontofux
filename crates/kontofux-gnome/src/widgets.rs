@@ -93,26 +93,6 @@ pub(crate) fn set_button_wraps(button: &gtk::Button, wraps: bool) {
     }
 }
 
-/// A row suffix holding `children` side by side or, where there is no room
-/// for that, below each other, so that it needs no more than the widest.
-pub(crate) fn wrapping_suffix(children: &[&gtk::Widget]) -> adw::WrapBox {
-    // Lines are filled, not aligned: libadwaita 1.7 moves a child that
-    // needs more than a line out of an aligned one.
-    let suffix = adw::WrapBox::builder()
-        .justify(adw::JustifyMode::Fill)
-        .justify_last_line(true)
-        .child_spacing(6)
-        .line_spacing(6)
-        .margin_top(6)
-        .margin_bottom(6)
-        .valign(gtk::Align::Center)
-        .build();
-    for child in children {
-        suffix.append(*child);
-    }
-    suffix
-}
-
 /// A `GtkListBox` styled as a boxed list, without selection.
 pub(crate) fn boxed_list() -> gtk::ListBox {
     let list = gtk::ListBox::new();

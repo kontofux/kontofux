@@ -38,23 +38,12 @@ use crate::application::KontofuxApplication;
 use crate::bank_setup::plain_row;
 use crate::change::Change;
 use crate::dates::{format_date, format_timestamp};
+use crate::detail_row::{detail_row, DetailTexts};
 use crate::payment_dialog::payee_result_text;
 use crate::payment_form::{format_amount, schedule_text};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets;
 use crate::KontofuxWindow;
-
-/// Puts `buttons` at the end of `row`, below each other and their texts in
-/// several lines where a narrow dialog or large text needs it: the dialog
-/// can't be scrolled sideways and would cut them off.
-fn add_buttons(row: &adw::ActionRow, buttons: &[&gtk::Button]) {
-    for button in buttons {
-        button.set_valign(gtk::Align::Center);
-        widgets::set_button_wraps(button, true);
-    }
-    let children: Vec<&gtk::Widget> = buttons.iter().map(|button| button.upcast_ref()).collect();
-    row.add_suffix(&widgets::wrapping_suffix(&children));
-}
 
 /// A state's label.
 pub(crate) fn state_label(state: &PaymentOrderState) -> String {
@@ -451,7 +440,7 @@ impl View {
                 "Kontofux's banking records hold this order, but Kontofux has no payment order for it (it may have been removed from the history). Check your account for it, then dismiss it.",
             )
         };
-        let explanation = plain_row(&gettext("Check Your Account"), Some(&text));
+        let mut buttons = Vec::new();
         if !found.dismissed {
             let dismiss = gtk::Button::with_mnemonic(&gettext("_Dismiss"));
             let (connection, entry) = (found.connection_id, found.order.entry.clone());
@@ -461,10 +450,11 @@ impl View {
                     view.dismiss(connection, &entry);
                 }
             });
-            add_buttons(&explanation, &[&dismiss]);
+            buttons.push(dismiss);
             row.set_expanded(true);
         }
-        row.add_row(&explanation);
+        let explanation = DetailTexts::new(gettext("Check Your Account"), &text);
+        row.add_row(&detail_row(&explanation, &buttons.iter().collect::<Vec<_>>()));
         row
     }
 
@@ -579,11 +569,11 @@ impl View {
     fn add_actions(self: &Rc<Self>, row: &adw::ExpanderRow, order: &PaymentOrder) {
         let id = order.id();
         if *order.state() == PaymentOrderState::Unknown {
-            let explanation = plain_row(
-                &gettext("Check Your Account"),
-                Some(&gettext(
+            let explanation = DetailTexts::new(
+                gettext("Check Your Account"),
+                &gettext(
                     "Kontofux couldn't tell whether the bank executed this order. Check your account, then record what you found. Don't send the order again before.",
-                )),
+                ),
             );
             let executed = gtk::Button::with_mnemonic(&gettext("_Executed"));
             let not_executed = gtk::Button::with_mnemonic(&gettext("_Not Executed"));
@@ -595,20 +585,17 @@ impl View {
                     }
                 });
             }
-            add_buttons(&explanation, &[&executed, &not_executed]);
-            row.add_row(&explanation);
+            row.add_row(&detail_row(&explanation, &[&executed, &not_executed]));
         } else if order.state().is_final() {
             let remove = gtk::Button::with_mnemonic(&gettext("_Remove from History"));
             remove.add_css_class("flat");
-            let action = plain_row("", None);
-            add_buttons(&action, &[&remove]);
             let weak = Rc::downgrade(self);
             remove.connect_clicked(move |_| {
                 if let Some(view) = weak.upgrade() {
                     view.remove(id);
                 }
             });
-            row.add_row(&action);
+            row.add_row(&detail_row(&DetailTexts::new("", ""), &[&remove]));
         }
     }
 
@@ -791,26 +778,38 @@ mod tests {
         assert!(needs_attention(database.payment_order(id).unwrap()), "outcome unknown");
     }
 
+    /// The rows of an order with buttons, in English and as long as in German.
     #[test]
-    fn an_orders_buttons_fit_the_least_window_with_large_text() {
+    fn an_orders_buttons_fit_the_least_window_and_wrap_only_where_needed() {
         crate::display_test::with_gtk(|| {
-            // The least window's, less the dialog's margins.
-            let room = 360 - 2 * 12;
             for scale in [1.0, 1.25, 1.5, 2.0] {
                 let _scaled = crate::display_test::text_scale(scale);
-                // Also as long as their German texts.
-                for labels in [["Executed", "Not Executed"], ["Ausgeführt", "Nicht ausgeführt"]] {
-                    let buttons = labels.map(gtk::Button::with_label);
-                    let row =
-                        plain_row("Check Your Account", Some("Kontofux couldn't tell whether the bank executed it."));
-                    add_buttons(&row, &[&buttons[0], &buttons[1]]);
-                    let least = row.measure(gtk::Orientation::Horizontal, -1).0;
-                    assert!(least <= room, "{scale}, {labels:?}: {least}");
+                let explanation = "Kontofux couldn't tell whether the bank executed this order. Check your account, then record what you found. Don't send the order again before.";
+                let cases: [(&str, &str, &[&str]); 3] = [
+                    ("Check Your Account", explanation, &["_Executed", "_Not Executed"]),
+                    ("Check Your Account", explanation, &["_Dismiss"]),
+                    ("", "", &["_Remove from History"]),
+                ];
+                for (title, text, labels) in cases {
+                    for german in [false, true] {
+                        let shown = |text: &str| match crate::display_test::german(text).filter(|_| german) {
+                            Some(translation) => translation.to_owned(),
+                            None => text.to_owned(),
+                        };
+                        let buttons: Vec<_> =
+                            labels.iter().map(|label| gtk::Button::with_mnemonic(&shown(label))).collect();
+                        let texts = DetailTexts::new(shown(title), &shown(text));
+                        let row = detail_row(&texts, &buttons.iter().collect::<Vec<_>>());
+                        // The least window's, less the dialog's margins.
+                        for room in [360 - 2 * 12, 560, 1200] {
+                            let case = format!("{scale}, {labels:?}, German: {german}, {room}");
+                            let least = row.measure(gtk::Orientation::Horizontal, -1).0;
+                            assert!(least <= room, "{case}: {least}");
+                            let needless = crate::display_test::needless_breaks(&row, room);
+                            assert!(needless.is_empty(), "{case}: {needless:?}");
+                        }
+                    }
                 }
-                let row = plain_row("", None);
-                add_buttons(&row, &[&gtk::Button::with_label("Aus dem Verlauf entfernen")]);
-                let least = row.measure(gtk::Orientation::Horizontal, -1).0;
-                assert!(least <= room, "{scale}: {least}");
             }
         });
     }

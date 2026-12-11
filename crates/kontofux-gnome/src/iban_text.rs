@@ -160,10 +160,12 @@ fn over(attribute: impl Into<pango::Attribute>, range: &Range<usize>) -> pango::
 }
 
 /// Gives `label` (showing `text.text`) the IBAN's blocks and, for screen
-/// readers, its printed form.
+/// readers, its printed form. Where the label has to break a word, it adds
+/// no hyphen: in an IBAN or a reference that reads like a part of it.
 fn show_blocks(label: &gtk::Label, text: &IbanText) {
-    let attributes = text.iban.clone().and_then(|iban| attributes(&text.text, iban));
-    label.set_attributes(attributes.as_ref());
+    let attributes = text.iban.clone().and_then(|iban| attributes(&text.text, iban)).unwrap_or_default();
+    attributes.insert(pango::AttrInt::new_insert_hyphens(false));
+    label.set_attributes(Some(&attributes));
     if text.iban.is_some() {
         label.update_property(&[gtk::accessible::Property::Label(&text.spoken())]);
     } else {
@@ -196,11 +198,8 @@ pub(crate) fn set_title(row: &(impl IsA<adw::PreferencesRow> + IsA<gtk::Widget>)
 }
 
 /// Gives the label of `row` with style class `class` showing `text` the
-/// IBAN's blocks.
+/// IBAN's blocks ([`show_blocks`]).
 fn show_in_row(row: &gtk::Widget, class: &str, text: &IbanText) {
-    if text.iban.is_none() {
-        return;
-    }
     if let Some(label) = find_label(row, class, &text.text) {
         show_blocks(&label, text);
     }
@@ -563,7 +562,8 @@ mod tests {
                 let label = gtk::Label::new(None);
                 set_label(&label, &IbanText::detect(IBAN));
                 assert_eq!(label.text(), IBAN);
-                assert!(label.attributes().is_none());
+                let types: Vec<_> = label.attributes().unwrap().attributes().iter().map(|a| a.type_()).collect();
+                assert_eq!(types, [pango::AttrType::InsertHyphens], "no font, no blocks");
 
                 let field = crate::plain_text::entry_row("IBAN");
                 connect_entry(&field, |_| true);

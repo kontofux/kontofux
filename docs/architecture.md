@@ -1037,10 +1037,18 @@ A `GtkListView` is as wide as the least width of its widest row, and neither
 an `AdwBreakpointBin` nor a window with breakpoints is kept from getting
 narrower than its content: what is too wide is cut off at its end, for every
 row and without a sign. So nothing in a row may
-need more than the narrowest window has: the values in an expanded row wrap,
-anywhere if they must, a button that doesn't fit beside its value goes below
-it (`widgets::wrapping_suffix`), and tests check the least width of long
-values at every width class and at larger text. What can't fit (amounts in
+need more than the narrowest window has. An expanded row's details are
+`detail_row::detail_row`s: name, value and a note below each other, each as
+wide as the row, and a button beside them or, where they don't fit in whole
+lines, below them (`side_by_side.rs`). They wrap between words, inside one only
+if it is wider than the row, and then without adding a hyphen, which in an IBAN
+or a reference reads like a part of it. A wrapping label must not simply be put
+at the end of an `AdwActionRow`: a `GtkBox` asks it for the width it needs *for
+the row's height*, which for a row as high as two lines is half a line, however
+much room there is. Tests check the least width of long values at every width
+class and at larger text, and with `display_test::needless_breaks` that nothing
+is broken that has room, in the details, the Holdings tab, Payment Orders and
+the rows of the order review and the bank's questions. What can't fit (amounts in
 millions at twice the text size in the least window) makes the list scroll
 sideways.
 The category's tooltip is made when asked for: set on every bind it cost

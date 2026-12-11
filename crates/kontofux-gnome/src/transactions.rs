@@ -81,6 +81,7 @@ use kontofux_core::{Database, Settings, Transaction};
 
 use crate::dates;
 use crate::depot_payments::{record_kind, record_label, RecordKind};
+use crate::detail_row::{detail_row, DetailTexts};
 use crate::first_screen;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::purpose_text;
@@ -96,7 +97,7 @@ use crate::transaction_rows::{
     RowNames, RowSelection, SortOrder, TransactionRow, TransferLabel,
 };
 use crate::transfer_shortcut::{AddButton, TargetsSource};
-use crate::widgets::{set_button_wraps, set_tooltip_of_new, wrapping_suffix};
+use crate::widgets::set_tooltip_of_new;
 
 /// A batch edit of the selected transactions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1443,7 +1444,7 @@ struct ItemWidgets {
     /// The row menu's section with "Add Payee to Address Book…", filled
     /// each time the menu opens.
     payee_section: gio::Menu,
-    details: RefCell<Vec<Detail>>,
+    details: RefCell<Vec<gtk::ListBoxRow>>,
     /// The row currently shown.
     bound: RefCell<Option<Row>>,
 }
@@ -1632,9 +1633,6 @@ impl ItemWidgets {
             old.remove(&self.menu_button);
             place.append(&self.menu_button);
         }
-        for detail in &*self.details.borrow() {
-            detail.set_columns(columns);
-        }
         self.show_category_parts(columns, !self.category.label().is_empty(), self.transfer_icon.get_visible());
     }
 
@@ -1665,7 +1663,7 @@ impl ItemWidgets {
     /// Whether `widget` is (in) one of the expanded details.
     fn in_details(&self, widget: &gtk::Widget) -> bool {
         self.details.borrow().iter().any(|detail| {
-            let row: &gtk::Widget = detail.row.upcast_ref();
+            let row: &gtk::Widget = detail.upcast_ref();
             widget == row || widget.is_ancestor(row)
         })
     }
@@ -1987,16 +1985,17 @@ impl ItemWidgets {
             _ => (None, None, None, None),
         };
         let recurring = recurring.map(crate::report_text::series_membership);
-        let mut details: Vec<Detail> = purpose.into_iter().collect();
+        let mut details: Vec<gtk::ListBoxRow> = purpose.into_iter().collect();
         details.extend([
             category_detail(category.as_ref()),
             transfer_detail(transfer.as_ref()),
             recurring_detail(recurring.as_deref()),
         ]);
-        details.extend((state.callbacks.details)(id).iter().map(|(label, value)| Detail::new(label, value)));
+        details.extend(
+            (state.callbacks.details)(id).iter().map(|(label, value)| detail(&DetailTexts::new(label, value), None)),
+        );
         for detail in &details {
-            detail.set_columns(state.columns.get());
-            self.transaction.add_row(&detail.row);
+            self.transaction.add_row(detail);
         }
         self.details.replace(details);
     }
@@ -2024,7 +2023,7 @@ impl ItemWidgets {
 
     fn clear_details(&self) {
         for detail in self.details.take() {
-            self.transaction.remove(&detail.row);
+            self.transaction.remove(&detail);
         }
     }
 }
@@ -2039,7 +2038,7 @@ fn set_class(widget: &impl IsA<gtk::Widget>, name: &str, on: bool) {
 }
 
 /// The category row of a transaction's details, with "Change…".
-fn category_detail(category: Option<&CategoryLabel>) -> Detail {
+fn category_detail(category: Option<&CategoryLabel>) -> gtk::ListBoxRow {
     let value = match category {
         None => gettext("Without category"),
         Some(category) => match category.source {
@@ -2049,23 +2048,16 @@ fn category_detail(category: Option<&CategoryLabel>) -> Detail {
             _ => gettext("{category} (automatic)").replace("{category}", &category.name),
         },
     };
-    let change = gtk::Button::builder()
-        .label(gettext("C_hange…"))
-        .use_underline(true)
-        .valign(gtk::Align::Center)
-        .action_name("row.category")
-        .build();
-    let detail = Detail::with_button(&gettext("Category"), &value, change);
-    if let Some(source) = category.and_then(|category| source_text(category.source)) {
-        detail.row.set_subtitle(&source);
-    }
-    detail
+    let change =
+        gtk::Button::builder().label(gettext("C_hange…")).use_underline(true).action_name("row.category").build();
+    let note = category.and_then(|category| source_text(category.source));
+    detail(&DetailTexts::new(gettext("Category"), &value).with_note(note), Some(&change))
 }
 
 /// The transfer row of a transaction's details: its other account and how
 /// Kontofux knows (`None`: no transfer), with a button saying the
 /// opposite.
-fn transfer_detail(transfer: Option<&TransferLabel>) -> Detail {
+fn transfer_detail(transfer: Option<&TransferLabel>) -> gtk::ListBoxRow {
     let value = transfer.map_or_else(
         || gettext("No"),
         |transfer| {
@@ -2077,108 +2069,44 @@ fn transfer_detail(transfer: Option<&TransferLabel>) -> Detail {
     } else {
         (gettext("Mark as _Transfer"), gettext("Mark as Transfer Between My Accounts"))
     };
-    let button = gtk::Button::builder()
-        .label(label)
-        .use_underline(true)
-        .valign(gtk::Align::Center)
-        .action_name("row.transfer")
-        .build();
+    let button = gtk::Button::builder().label(label).use_underline(true).action_name("row.transfer").build();
     button.update_property(&[gtk::accessible::Property::Label(&name)]);
-    let detail = Detail::with_button(&gettext("Transfer Between Your Accounts"), &value, button);
-    if let Some(transfer) = transfer {
-        detail.row.set_subtitle(&crate::report_text::transfer_found_text(transfer.found));
-    }
-    detail
+    let note = transfer.map(|transfer| crate::report_text::transfer_found_text(transfer.found));
+    let texts = DetailTexts::new(gettext("Transfer Between Your Accounts"), &value).with_note(note);
+    detail(&texts, Some(&button))
 }
 
 /// The recurring payment row of a transaction's details: the series it
 /// belongs to (`None`: none), with "Mark…" or "Edit…".
-fn recurring_detail(series: Option<&str>) -> Detail {
+fn recurring_detail(series: Option<&str>) -> gtk::ListBoxRow {
     let value = series.map_or_else(|| gettext("No"), str::to_owned);
     let (label, name) = if series.is_some() {
         (gettext("Ed_it…"), gettext("Edit Recurring Payment…"))
     } else {
         (gettext("_Mark…"), gettext("Mark as Recurring…"))
     };
-    let button = gtk::Button::builder()
-        .label(label)
-        .use_underline(true)
-        .valign(gtk::Align::Center)
-        .action_name("row.recurring")
-        .build();
+    let button = gtk::Button::builder().label(label).use_underline(true).action_name("row.recurring").build();
     button.update_property(&[gtk::accessible::Property::Label(&name)]);
-    Detail::with_button(&gettext("Recurring Payment"), &value, button)
+    detail(&DetailTexts::new(gettext("Recurring Payment"), &value), Some(&button))
 }
 
 /// The purpose row of a transaction's details: the bank's text in its
-/// lines (see [`purpose_text::purpose_lines`]), selectable; `None` without
-/// a purpose.
-fn purpose_detail(purpose: &str) -> Option<Detail> {
+/// lines (see [`purpose_text::purpose_lines`]); `None` without a purpose.
+fn purpose_detail(purpose: &str) -> Option<gtk::ListBoxRow> {
     let lines = purpose_text::purpose_lines(purpose);
-    if lines.is_empty() {
-        return None;
-    }
-    let row = plain_text::action_row(&gettext("Purpose"), &lines.join("\n"));
-    row.add_css_class("property");
-    row.set_subtitle_selectable(true);
-    Some(Detail { row, button: None })
+    (!lines.is_empty()).then(|| detail(&DetailTexts::new(gettext("Purpose"), &lines.join("\n")), None))
 }
 
-/// A row of a transaction's expanded details.
+/// A row of a transaction's expanded details, with `button` if it offers to
+/// change something.
 ///
 /// Nothing in it may need more room than the rows of the list have: the
 /// list is as wide as its widest row needs, so one long value would push
-/// every row's amount out of the window. So its texts wrap, anywhere if
-/// they must.
-struct Detail {
-    row: adw::ActionRow,
-    /// What it offers to change.
-    button: Option<gtk::Button>,
-}
-
-impl Detail {
-    /// "label: value". The value is selectable so the user can copy e.g. an
-    /// IBAN or a mandate reference out of it.
-    fn new(label: &str, value: &str) -> Self {
-        let row = plain_text::action_row(label, "");
-        let value = detail_value(value);
-        // As the title's, seen when the value has several lines.
-        value.set_margin_top(6);
-        value.set_margin_bottom(6);
-        row.add_suffix(&value);
-        Detail { row, button: None }
-    }
-
-    /// "label: value" with `button`, which is below the value if they don't
-    /// fit side by side.
-    fn with_button(label: &str, value: &str, button: gtk::Button) -> Self {
-        let row = plain_text::action_row(label, "");
-        row.add_suffix(&wrapping_suffix(&[detail_value(value).upcast_ref(), button.upcast_ref()]));
-        Detail { row, button: Some(button) }
-    }
-
-    /// Follows the room of the list: the button's text is in one line
-    /// unless large text may make that wider than the row.
-    fn set_columns(&self, columns: Columns) {
-        if let Some(button) = &self.button {
-            set_button_wraps(button, columns.width == WidthClass::Tight);
-        }
-    }
-}
-
-/// A detail's value, at the end of its row.
-fn detail_value(value: &str) -> gtk::Label {
-    let label = gtk::Label::builder()
-        .valign(gtk::Align::Center)
-        .selectable(true)
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .xalign(1.0)
-        .justify(gtk::Justification::Right)
-        .build();
-    crate::iban_text::set_label(&label, &crate::iban_text::IbanText::detect(value));
-    label.add_css_class("dim-label");
-    label
+/// every row's amount out of the window (see [`detail_row`]).
+fn detail(texts: &DetailTexts, button: Option<&gtk::Button>) -> gtk::ListBoxRow {
+    let row = detail_row(texts, &Vec::from_iter(button));
+    row.add_css_class("property");
+    row
 }
 
 /// Every field on `tx` worth showing beyond what the collapsed row already
@@ -2542,8 +2470,12 @@ mod tests {
                                 }
                                 widgets.set_columns(Columns { width, ..Columns::default() });
                                 for detail in widgets.details.borrow().iter() {
-                                    let least = detail.row.measure(gtk::Orientation::Horizontal, -1).0;
-                                    assert!(least <= room, "{scale} {width:?} {}: {least}", detail.row.title());
+                                    let least = detail.measure(gtk::Orientation::Horizontal, -1).0;
+                                    assert!(
+                                        least <= room,
+                                        "{scale} {width:?} {}: {least}",
+                                        crate::display_test::labels(detail.upcast_ref())[0].label()
+                                    );
                                 }
                                 widgets.unbind();
                             }
@@ -2558,28 +2490,107 @@ mod tests {
     fn every_text_of_the_details_can_be_read_and_selected() {
         crate::display_test::with_gtk(|| {
             let value = "a value with many words ".repeat(20);
-            for columns in [WidthClass::Narrow, WidthClass::Tight].map(|width| Columns { width, ..Columns::default() })
-            {
-                let button = gtk::Button::with_label("Mark as a transfer between accounts");
-                for detail in [Detail::new("Comment", &value), Detail::with_button("Transfer", &value, button)] {
-                    detail.set_columns(columns);
-                    detail.row.measure(gtk::Orientation::Horizontal, -1);
-                    let (_, height, _, _) = detail.row.measure(gtk::Orientation::Vertical, 328);
-                    detail.row.allocate(328, height, -1, None);
-                    let inside = |widget: &gtk::Widget| {
-                        let bounds = widget.compute_bounds(&detail.row).unwrap();
-                        assert!(bounds.x() >= 0.0 && bounds.x() + bounds.width() <= 328.0, "{bounds:?}");
-                        assert!(bounds.y() >= 0.0 && bounds.y() + bounds.height() <= height as f32, "{bounds:?}");
-                    };
-                    let label = find(detail.row.upcast_ref(), "dim-label").and_downcast::<gtk::Label>().unwrap();
-                    assert!(label.is_selectable() && label.text() == value);
-                    assert!(!label.layout().is_ellipsized() && label.layout().line_count() > 1);
+            let texts = DetailTexts::new("Transfer", &value).with_note(Some("marked by you".into()));
+            let button = gtk::Button::with_label("Mark as a transfer between accounts");
+            button.set_action_name(Some("row.test"));
+            for (detail, buttons) in [(detail(&texts, None), 0), (detail(&texts, Some(&button)), 1)] {
+                let row = detail.upcast_ref::<gtk::Widget>();
+                row.measure(gtk::Orientation::Horizontal, -1);
+                let (_, height, _, _) = row.measure(gtk::Orientation::Vertical, 328);
+                row.allocate(328, height, -1, None);
+                let inside = |widget: &gtk::Widget| {
+                    let bounds = widget.compute_bounds(row).unwrap();
+                    assert!(bounds.x() >= 0.0 && bounds.x() + bounds.width() <= 328.0, "{bounds:?}");
+                    assert!(bounds.y() >= 0.0 && bounds.y() + bounds.height() <= height as f32, "{bounds:?}");
+                };
+                for class in ["title", "subtitle", "caption"] {
+                    let label = crate::display_test::labels(row).into_iter().find(|label| label.has_css_class(class));
+                    let label = label.unwrap();
+                    assert!(!label.layout().is_ellipsized(), "{class}");
+                    assert_eq!(label.is_selectable(), class == "subtitle", "{class}");
                     inside(label.upcast_ref());
-                    if let Some(button) = &detail.button {
-                        inside(button.upcast_ref());
+                }
+                let shown: Vec<_> = crate::display_test::labels(row).iter().map(|label| label.text()).collect();
+                assert!(shown.iter().any(|text| *text == value));
+                let found = find_action(row, "row.test");
+                assert_eq!(found.iter().count(), buttons);
+                found.iter().for_each(|button| inside(button.upcast_ref()));
+            }
+        });
+    }
+
+    /// Every label of a transaction's details, with a value as banks send it.
+    fn everyday_details() -> Vec<(String, String)> {
+        let text = |text: &str| Some(text.to_owned());
+        let mut details = transaction_details(&Transaction {
+            booking_date: kontofux_core::Date::new(2026, 12, 11).unwrap(),
+            value_date: kontofux_core::Date::new(2026, 12, 14),
+            counterparty_iban: text("DE02120300000000202051"),
+            counterparty_bic: text("BYLADEM1001"),
+            comment: text("Geteilt mit Erika"),
+            mandate_reference: text("M-2026-0815"),
+            creditor_id: text("DE98ZZZ09999999999"),
+            end_to_end_reference: text("KFX2026121108154711ABCDEF"),
+            customer_reference: text("NSCT2634500012345000000001"),
+            purpose_code: text("SALA"),
+            transaction_code: text("116"),
+            booking_key: text("NTRF"),
+            booking_text: text("Überweisungsauftrag"),
+            text_key_extension: text("992"),
+            primanota_number: text("9310"),
+            batch_reference: text("SAMMLER-2026-12-11"),
+            return_reason: text("AC04"),
+            ..Transaction::default()
+        });
+        details.extend(["Yes", "No", "Pending"].map(|value| ("Reviewed".to_owned(), value.to_owned())));
+        details
+    }
+
+    #[test]
+    fn a_detail_wraps_only_where_it_has_no_room() {
+        crate::display_test::with_gtk(|| {
+            let translate = |text: &str| crate::display_test::german(text).unwrap_or(text).to_owned();
+            let mut needless = Vec::new();
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                for language in ["English", "German"] {
+                    let shown = |text: &str| if language == "German" { translate(text) } else { text.to_owned() };
+                    let mut details: Vec<gtk::ListBoxRow> = everyday_details()
+                        .iter()
+                        .map(|(label, value)| detail(&DetailTexts::new(shown(label), &shown(value)), None))
+                        .collect();
+                    let transfer = |account: Option<&str>| TransferLabel {
+                        account: account.map(|name| Rc::new(SharedName::new(name))),
+                        incoming: false,
+                        found: TransferFound::Pair,
+                    };
+                    details.extend([
+                        category_detail(None),
+                        category_detail(Some(&CategoryLabel {
+                            name: Rc::new(SharedName::new("Groceries")),
+                            source: CategorySource::Automatic,
+                        })),
+                        transfer_detail(None),
+                        transfer_detail(Some(&transfer(Some("Emergency Fund")))),
+                        transfer_detail(Some(&transfer(None))),
+                        recurring_detail(None),
+                        recurring_detail(Some("Monthly · found automatically")),
+                    ]);
+                    for detail in &details {
+                        if language == "German" {
+                            crate::display_test::show_german(detail.upcast_ref());
+                        }
+                        for room in [328, 420, 600, 900] {
+                            let found = crate::display_test::needless_breaks(detail, room);
+                            let title = crate::display_test::labels(detail.upcast_ref())[0].label();
+                            needless.extend(
+                                found.into_iter().map(|found| format!("{language} {scale} {room} {title}: {found}")),
+                            );
+                        }
                     }
                 }
             }
+            assert!(needless.is_empty(), "{} needless breaks:\n{}", needless.len(), needless.join("\n"));
         });
     }
 
@@ -2599,6 +2610,10 @@ mod tests {
                 for heading in [widgets.month.upcast_ref::<gtk::Widget>(), widgets.day.upcast_ref()] {
                     let least = heading.measure(gtk::Orientation::Horizontal, -1).0;
                     assert!(least <= 360 - 2 * 16, "{scale}: {least}");
+                    for room in [360 - 2 * 16, 600, 900] {
+                        let needless = crate::display_test::needless_breaks(heading, room);
+                        assert!(needless.is_empty(), "{scale}, {room}: {needless:?}");
+                    }
                 }
             }
         });

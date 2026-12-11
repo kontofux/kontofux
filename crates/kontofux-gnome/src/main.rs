@@ -49,6 +49,7 @@ mod depot_edit;
 mod depot_overview;
 mod depot_payments;
 mod depot_rows;
+mod detail_row;
 mod dev_mode;
 #[cfg(test)]
 mod display_test;
@@ -96,6 +97,7 @@ mod secure_text;
 mod session;
 mod settings_dialog;
 mod shortcuts;
+mod side_by_side;
 mod sidebar_layout;
 mod standing_orders_view;
 mod statements_view;

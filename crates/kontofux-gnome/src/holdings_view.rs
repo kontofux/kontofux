@@ -1292,6 +1292,8 @@ impl EntryWidgets {
         // Under the amount, and wraps: beside it, it would widen the row
         // (and with it the whole list) past a narrow window's edge.
         let status = wrapping_label(&["caption"]);
+        // Its words stay whole: the title has more lines to give.
+        status.set_wrap_mode(gtk::pango::WrapMode::Word);
         status.set_xalign(1.0);
         status.set_justify(gtk::Justification::Right);
         status.add_css_class("dim-label");
@@ -2412,6 +2414,79 @@ mod tests {
                 for widget in [position.row.upcast_ref(), position.heading.upcast_ref::<gtk::Widget>()] {
                     assert_fits(widget, LEAST_ROOM, t, &format!("{case}, row"));
                 }
+            });
+        });
+    }
+
+    /// Fails if a text in `widget` is broken without need in a list or page of
+    /// any width from the least window's on.
+    fn assert_breaks_only_where_needed(widget: &impl IsA<gtk::Widget>, case: &str) {
+        for room in [LEAST_ROOM, 420, 600, 900, 1600] {
+            let needless = crate::display_test::needless_breaks(widget, room);
+            assert!(needless.is_empty(), "{case}, {room}: {needless:#?}");
+        }
+    }
+
+    #[test]
+    fn a_row_wraps_only_where_it_has_no_room() {
+        crate::display_test::with_gtk(|| {
+            for_each_size_and_language(|case, t| {
+                for (status, amount) in [
+                    ("Not counted", None),
+                    ("Reversed by the bank", None),
+                    ("Not counted", Some(-1_234)),
+                    ("Reversed by the bank", Some(-12_345_678)),
+                ] {
+                    let widgets = EntryWidgets::new();
+                    let texts = EntryTexts {
+                        title: "Demo World ETF".into(),
+                        subtitle: "11.12.2026 · 12,5 × 119,50 €".into(),
+                        amount: amount.map(|amount| Money::from_minor(amount, Currency::EUR)),
+                        status: Some(
+                            crate::display_test::german(status)
+                                .filter(|_| case.starts_with("German"))
+                                .unwrap_or(status)
+                                .into(),
+                        ),
+                        linked: true,
+                        accessible: String::new(),
+                    };
+                    widgets.show(&texts, Settings::default());
+                    assert_breaks_only_where_needed(&widgets.row, &format!("{case}, {status}"));
+                }
+                for (value, gain) in
+                    [("1.234,56 €", "+123,45 € · +11,1 %"), ("1.234.567,89 €", "+123.456,78 € · +11,1 %")]
+                {
+                    let position = PositionWidgets::new(&Weak::new());
+                    position.row.set_title("Demo World ETF");
+                    position.row.set_subtitle("12,5 × 119,501234 €");
+                    position.value.set_label(value);
+                    position.gain.set_label(&breaking_between_parts(gain));
+                    position.heading_label.set_label(&t("Closed Positions ({n})").replace("{n}", "12"));
+                    for widget in [position.row.upcast_ref(), position.heading.upcast_ref::<gtk::Widget>()] {
+                        assert_breaks_only_where_needed(widget, &format!("{case}, {value}"));
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn a_detail_wraps_only_where_it_has_no_room() {
+        use MismatchAction::{AddPurchase, AddSplit, UseBankAverage};
+        crate::display_test::with_gtk(|| {
+            for_each_size_and_language(|case, t| {
+                let detail = Detail::new();
+                let mut data = full_detail(t);
+                data.actions = vec![AddPurchase, AddSplit, UseBankAverage];
+                detail.fill(&data, Settings::default());
+                let content = detail.page.child().and_downcast::<adw::ToolbarView>().unwrap().content();
+                let viewport = content.and_downcast::<gtk::ScrolledWindow>().unwrap().child().unwrap();
+                let body = viewport.first_child().unwrap();
+                if t("Holdings") != "Holdings" {
+                    crate::display_test::show_german(&body);
+                }
+                assert_breaks_only_where_needed(&body, case);
             });
         });
     }

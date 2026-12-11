@@ -146,6 +146,92 @@ pub(crate) fn show_german(widget: &gtk::Widget) {
     std::iter::successors(widget.first_child(), gtk::Widget::next_sibling).for_each(|child| show_german(&child));
 }
 
+/// Lays `widget` out `room` wide, as a list does its rows, and lists every
+/// text in it that is broken without need: into several lines although all of
+/// the widget fits beside each other in whole lines; inside a word that would
+/// fit the width its label can have; in a button that could have room for its
+/// line; or, in a text to copy, with a hyphen
+/// that isn't in it (in an IBAN or a reference it reads like a part of it).
+pub(crate) fn needless_breaks(widget: &impl IsA<gtk::Widget>, room: i32) -> Vec<String> {
+    let widget = widget.as_ref();
+    let (least, natural, ..) = widget.measure(gtk::Orientation::Horizontal, -1);
+    let width = room.max(least);
+    let height = widget.measure(gtk::Orientation::Vertical, width).0;
+    widget.allocate(width, height, -1, None);
+    let mut breaks = Vec::new();
+    for label in labels(widget) {
+        let (text, layout) = (label.text(), label.layout());
+        let lines: Vec<_> = (0..layout.line_count()).filter_map(|line| layout.line_readonly(line)).collect();
+        if natural <= width && lines.len() > text.split('\n').count() {
+            breaks.push(format!("“{text}” is in {} lines although there is room", lines.len()));
+        }
+        // What the label could have if everything else were as narrow as it
+        // can be.
+        let (label_least, label_natural, ..) = label.measure(gtk::Orientation::Horizontal, -1);
+        let most = label_least + width - least;
+        if label.ancestor(gtk::Button::static_type()).is_some() && label_natural <= most && lines.len() > 1 {
+            breaks.push(format!("the button “{text}” is in {} lines, {label_natural} of {most} wide", lines.len()));
+        }
+        for line in &lines {
+            let start = line.start_index() as usize;
+            if let Some(word) = word_broken_at(&layout, &text, start).filter(|(_, width)| *width <= most) {
+                breaks.push(format!("“{}” is broken, {} of {most} wide", word.0, word.1));
+            }
+        }
+        if label.is_selectable() && shows_added_hyphens(&layout, &text) {
+            breaks.push(format!("“{text}” is shown with hyphens it doesn't have"));
+        }
+    }
+    breaks
+}
+
+/// The word of `text`, shown by `layout`, in the middle of which the byte
+/// `at` is, and its width; `None` between words (or after a hyphen).
+fn word_broken_at(layout: &gtk::pango::Layout, text: &str, at: usize) -> Option<(String, i32)> {
+    let ends_word = |c: char| (c.is_whitespace() && c != '\u{a0}') || matches!(c, '-' | '–' | '/');
+    let (before, after) = (&text[..at], &text[at..]);
+    if before.is_empty() || after.is_empty() || before.ends_with(ends_word) || after.starts_with(ends_word) {
+        return None;
+    }
+    let start = before.rfind(ends_word).map_or(0, |end| end + before[end..].chars().next().map_or(0, char::len_utf8));
+    let end = at + after.find(ends_word).unwrap_or(after.len());
+    let whole = layout.copy();
+    whole.set_width(-1);
+    let x = |byte: usize| i32::try_from(byte).map_or(0, |byte| whole.index_to_pos(byte).x());
+    let width = (x(end) - x(start)) / gtk::pango::SCALE + 1;
+    Some((text[start..end].to_owned(), width))
+}
+
+/// Whether `layout` shows hyphens in places where it breaks `text` that the
+/// text doesn't have: more glyphs than characters.
+fn shows_added_hyphens(layout: &gtk::pango::Layout, text: &str) -> bool {
+    let mut iter = layout.iter();
+    loop {
+        if let Some(run) = iter.run_readonly() {
+            let (start, length) = (run.item().offset() as usize, run.item().length() as usize);
+            let characters = text[start..start + length].chars().count();
+            if run.glyph_string().num_glyphs() as usize > characters {
+                return true;
+            }
+        }
+        if !iter.next_run() {
+            return false;
+        }
+    }
+}
+
+/// The labels in `widget` that are shown and have a text.
+pub(crate) fn labels(widget: &gtk::Widget) -> Vec<gtk::Label> {
+    if !widget.is_visible() {
+        return Vec::new();
+    }
+    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+        return if label.text().is_empty() { Vec::new() } else { vec![label.clone()] };
+    }
+    let children = std::iter::successors(widget.first_child(), gtk::Widget::next_sibling);
+    children.flat_map(|child| labels(&child)).collect()
+}
+
 /// The shortcuts `widget` handles itself.
 pub(crate) fn shortcuts(widget: &impl IsA<gtk::Widget>) -> Vec<gtk::Shortcut> {
     let controllers = widget.observe_controllers();
