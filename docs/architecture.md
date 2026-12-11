@@ -750,15 +750,15 @@ persisted type and variant; `decode` also rejects trailing bytes and unknown
 versions. So a format change can't slip through unnoticed.
 
 **Status: released.** Version 0.0.1, the first release, writes schema version
-1, and 0.0.2 (securities accounts) version 2; their fixtures
-`db-v1-sample.kfxdb` and `db-v2-sample.kfxdb` are never changed. Schema
-version 3 (the address book) is the current one.
+1, 0.0.2 (securities accounts) version 2 and 0.0.3 (the address book)
+version 3, the current one; their fixtures `db-v1-sample.kfxdb`,
+`db-v2-sample.kfxdb` and `db-v3-sample.kfxdb` are never changed.
 
 | Version | Written by | Frozen in | Migration |
 |---------|------------|-----------|-----------|
 | 1 | 0.0.1 | `schema/v1.rs` | `v1::migrate` → 2: `AccountType::Depot`, the depot fields of `AccountServices` (`holdings`, `depot_movements`: `BankDecides` until the bank's next report; `holdings_tan_required: false`) and `AccountLink.depot_synced_through` (`None`), `Account.reference` (`ReferenceChoice::Unset`), the counters `security` and `security_entry` (0) and the four depot collections (empty) are new; nothing else changes meaning. |
 | 2 | 0.0.2 | `schema/v2.rs` | `v2::migrate` → 3: the counter `contact` (0) and `contacts`, the address book (empty), are new; nothing else changes. `v1::migrate` produces these types (version 1 reaches 3 through 2); the value checks (dates, currencies, decimals, ISINs, …) are `v2`'s. |
-| 3 | current | — | — |
+| 3 | 0.0.3 | — (current) | — |
 
 Every format change follows this procedure:
 

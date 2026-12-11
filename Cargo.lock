@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "kontofux-bank-helper"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "getrandom 0.4.3",
  "kontofux-banking",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "kontofux-banking"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "kontofux-core",
  "kontofux-fuzz",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "kontofux-banking-app"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "kontofux-banking",
  "kontofux-core",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "kontofux-banking-demo"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "kontofux-banking",
  "kontofux-model",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "kontofux-banking-fints"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "base64ct",
  "kontofux-banking",
@@ -921,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "kontofux-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "aho-corasick",
  "argon2",
@@ -994,11 +994,11 @@ version = "0.0.0"
 
 [[package]]
 name = "kontofux-fuzz"
-version = "0.0.2"
+version = "0.0.3"
 
 [[package]]
 name = "kontofux-gnome"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "futures-channel",
  "getrandom 0.4.3",
@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "kontofux-model"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "postcard",
  "serde",
@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "kontofux-sandbox"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "libc",
  "log",

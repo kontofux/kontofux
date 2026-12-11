@@ -75,6 +75,18 @@
   </branding>
 
   <releases>
+    <release version="0.0.3" date="2026-12-11" type="stable">
+      <description translate="no">
+        <p>An address book, easier transfers to your own accounts, and a faster transaction list.</p>
+        <ul>
+          <li>Choose the recipient of a transfer from your own accounts and a new address book, or use “Transfer To” in an account’s menu</li>
+          <li>The electronic statements of all accounts are in the main menu under “Statements”</li>
+          <li>IBANs are shown in blocks of four characters, and the rows of the transaction list line up in columns</li>
+          <li>Kontofux stays fast with a long history</li>
+          <li>The database is converted to a new format, which Kontofux 0.0.2 and older can’t open; a backup of the old file is kept next to it until you change the password or the remembered PINs</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.0.2" date="2026-12-10" type="stable">
       <description translate="no">
         <p>Securities accounts, and a fix for online banking.</p>

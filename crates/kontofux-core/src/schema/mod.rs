@@ -25,10 +25,12 @@
 // is recorded in the authenticated envelope header, outside the encoding,
 // so a reader knows what it is about to decode.
 //
-// Kontofux 0.0.1, the first release, wrote schema version 1, and 0.0.2
-// version 2: users have such databases. Each older version is frozen in its
-// own module (`v1`, `v2`) and migrated step by step to the current version
-// when it is opened: version 1 to version 2, version 2 to the current one.
+// Kontofux 0.0.1, the first release, wrote schema version 1, 0.0.2 version 2
+// and 0.0.3 version 3, the current one: users have such databases, so the
+// encoding of a released version never changes. Each older version is frozen
+// in its own module (`v1`, `v2`) and migrated step by step to the current
+// version when it is opened: version 1 to version 2, version 2 to the
+// current one.
 // Every change of the encoding needs a version bump and a tested migration
 // — see docs/architecture.md, "Schema versioning and migration policy", and
 // `tests/fixtures/README.md`.
@@ -106,7 +108,8 @@ pub(crate) mod tests {
     /// deterministic content. `tests/fixtures/db-v3-sample.kfxdb` holds
     /// exactly this, so any change to the encoding of `crate::model` makes
     /// the format guard (`current_format_fixture_decodes_to_the_sample`)
-    /// fail. Extend it whenever a persisted type or variant is added.
+    /// fail. Extend it whenever a persisted type or variant is added, with a
+    /// new schema version and fixture: version 3 is released (0.0.3).
     pub(crate) fn sample_database() -> Database {
         let eur = |minor| Money::from_minor(minor, Currency::EUR);
         let date = |day| Date::new(2026, 5, day).unwrap();

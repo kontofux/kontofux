@@ -21,7 +21,7 @@ resolver = "3"
 # meson.build repeats it (meson can't read it from here; `meson setup` and a
 # test check that they agree, and that the metainfo's newest release and
 # CHANGELOG.md's newest section name it). See docs/releasing.md.
-version = "0.0.2"
+version = "0.0.3"
 edition = "2021"
 # The oldest Rust that builds Kontofux (the kontofux-fints library needs
 # 1.85; 1.89 is kept so newer standard library APIs stay usable). Clippy's

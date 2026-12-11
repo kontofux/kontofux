@@ -7,44 +7,41 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-11
+
 ### Added
 
-- Choosing the recipient of a transfer, standing order or scheduled
-  transfer from your own accounts: **Choose…** next to "Recipient" lists
-  your accounts in Kontofux and your accounts outside it, searchable by
-  name or IBAN, and fills in holder, IBAN and BIC. A typed IBAN of one of
-  your accounts is named below "Recipient" and fills in an empty name; a
-  transfer to the account it is sent from is refused.
+- An address book (main menu → "Address Book") for the people and companies
+  you pay regularly: account holder, IBAN, optional BIC, an optional default
+  purpose for new transfers and a private note, sorted by name and searchable
+  by name, note or IBAN. Adding, changing and removing a contact can be undone.
+  "Save to Address Book…" adds the payee of a transfer your bank accepted,
+  "Add Payee to Address Book…" in a transaction's menu its other side.
+- **Choose…** next to "Recipient" in a transfer, standing order or scheduled
+  transfer lists your own accounts (in Kontofux and outside it) and your
+  contacts, searchable by name, note or IBAN, and fills in holder, IBAN and
+  BIC, and a contact's default purpose unless you typed one. A typed IBAN of an
+  own account or a contact is named below "Recipient" and fills in an empty
+  name. A transfer to the account it is sent from is refused.
 - "Transfer To" in a linked account's menu, and in the menu of the
-  transactions' "+" button while one linked account is shown (the button
-  still adds a transaction): opens a new transfer from that account to the
-  own account picked, filled in. A savings account with a reference
-  account offers only that one; New Transfer itself is never restricted.
+  transactions' "+" button while one linked account is shown, opens a new
+  transfer to the own account picked, filled in. A savings account with a
+  reference account offers only that one there; New Transfer isn't
+  restricted.
 - A savings account gets its login's only checking account as reference
   account, like a securities account: when its bank connection is set up,
   or at its next synchronization (never over one chosen or set to none).
-- An address book (main menu → "Address Book"): people and companies you
-  pay regularly, each with the account holder's name, IBAN, optional BIC,
-  an optional default purpose for new transfers and a private note,
-  searchable and sorted by name; adding, changing and removing a contact
-  can be undone. **Choose…** in a transfer, standing order or scheduled
-  transfer lists the contacts after your own accounts (and fills in a
-  contact's default purpose unless you typed one), and a typed IBAN of a
-  contact is named too. After a transfer your bank accepted, "Save to
-  Address Book…" adds its payee; a transaction's menu offers "Add Payee to
-  Address Book…". The demo database (`--dev`) has a few made-up contacts.
-- Main menu → "Statements" lists the stored electronic statements of what
-  is selected in the sidebar: one account, a group or all accounts, one
-  list per account, with its group's name among all accounts; "Fetch New"
-  there fetches for all of them. The sidebar's badge of new statements is a
-  button that opens the account's statements, and the message after "Fetch
-  Electronic Statements" has a "Show" button when new ones arrived.
-- Demo mode (`--dev`): a newly created demo database has a bank
-  connection "Demo Bank (offline)" for its checking and savings accounts,
-  so transfers, standing orders, the payee check and the PIN, TAN and
-  approval dialogs can be tried without any bank. Nothing is sent; the
-  demo bank runs inside Kontofux's sandboxed bank helper without network
-  access and works only in demo mode.
+- Main menu → "Statements" lists the stored electronic statements of what is
+  selected in the sidebar: one account, a group or all accounts, with "Fetch
+  New" for all of them. The sidebar's badge of new statements opens the
+  account's statements, and the message after "Fetch Electronic Statements"
+  has a "Show" button when new ones arrived.
+- Demo mode (`--dev`): a newly created demo database has a few made-up
+  contacts and a bank connection "Demo Bank (offline)" for its checking and
+  savings accounts, so transfers, standing orders, the payee check and the
+  PIN, TAN and approval dialogs can be tried without any bank. Nothing is
+  sent: the demo bank runs inside Kontofux's sandboxed bank helper without
+  network access and works only in demo mode.
 
 ### Changed
 
@@ -57,94 +54,60 @@ A release's section is also its release notes on GitHub.
   changes them, or strengthens the password's key derivation: the copy
   would keep the old secrets. Kontofux 0.0.2 and older can't open a
   database once a newer version has saved it.
-- A transaction's purpose reads as text: the row shows it as one paragraph
-  of at most two lines, without the runs of spaces banks pad lines with, and
-  the expanded row has a "Purpose" row with the bank's lines. The search
-  finds a purpose whatever spaces separate its words. The stored text is
-  unchanged.
-- The transaction list's rows line up like a table: category, amount, menu
-  button and arrow are in the same place in every row, however long a
-  category or an amount is, and the month and day headings line up with
-  them. "Pending" is now under the amount; in a narrow window the category
-  is there too. A payee too long for one line is shown in full in the
-  expanded row. Scrolling takes less work per row than before.
-- Scrolling the page up or down over a chart with a long history scrolls
-  the page again instead of stopping at the chart. The Overview's and the
-  Holdings tab's balance charts and the Reports tab's charts move sideways
-  with horizontal scrolling, Shift and the mouse wheel, or their scrollbar.
-- The sidebar indents the accounts below their group, and the menu
-  buttons of groups and accounts line up in one column. A change of
-  balances, synchronization times or new statements updates the rows in
-  place, so keyboard focus stays where it was.
 - "Import Bank Statements…" is now called "Import Transactions from File…"
-  (still Ctrl+I): it reads CAMT and MT940 files into transactions, while
-  "Statements" now always means the documents your bank sends.
-- Kontofux stays responsive with a long history: changing, undoing or
-  saving no longer copies every transaction, which kept the window from
-  reacting for a moment after an edit and used a copy's worth of memory
-  for each undo, save and report in progress.
-- The transaction list stays quick with a long history: marking,
-  categorising, editing or deleting a transaction updates only its row,
-  searching, filtering, collapsing a month and switching between accounts
-  no longer slow down with the number of transactions, and the list takes
-  less memory. The Overview is recalculated only while it is shown.
-- The Transactions tab opens without a noticeable delay, and selecting
-  another account or searching shows its rows sooner: only the rows on the
-  screen are built at once, those below it right after.
-- IBANs are shown in blocks of four characters everywhere, with gaps between
-  them that are not in the text: copying or selecting an IBAN gives it as
-  banks take it, letters and digits only. They have a font of their own, made
-  from GNOME's Adwaita Mono, so that all characters are equally wide and 0 and
-  O look different. IBAN fields take a pasted or typed IBAN without its
-  spaces, dashes or dots and in upper case, and no longer insert spaces when
-  you leave them.
-- The first letter typed into the transaction search no longer makes the
-  window stall for a moment with a long history: what the search looks in
-  is prepared in the background as soon as the search opens, and the
-  memory it takes is freed again when the search closes. Selecting other
-  accounts while a search is shown prepares their transactions in the
-  background too.
-- An edit that can no longer be undone (because something else changed
-  since, or no Undo was offered) frees the memory kept for undoing it at
-  once.
+  (still Ctrl+I), so that "Statements" always means the documents your bank
+  sends.
+- The transaction list's rows line up like a table: category, amount, menu
+  button and arrow are in the same place in every row, and "Pending" is under
+  the amount. In a narrow window the category is there too. A payee too long
+  for one line is shown in full in the expanded row.
+- A transaction's purpose reads as text: the row shows it in at most two
+  lines, without the runs of spaces banks pad lines with, and the expanded
+  row has a "Purpose" row with the bank's lines. The search finds a purpose
+  whatever spaces separate its words. The stored text is unchanged.
+- IBANs are shown in blocks of four characters, in a font of their own made
+  from GNOME's Adwaita Mono, in which 0 and O look different. The gaps are
+  not in the text: copying an IBAN gives letters and digits only. IBAN fields
+  take a pasted or typed IBAN without its spaces, dashes or dots and in upper
+  case.
+- The sidebar indents the accounts below their group, and the menu buttons
+  of groups and accounts line up in one column. New balances,
+  synchronization times and statements no longer move the keyboard focus.
+- Scrolling up or down over a chart with a long history scrolls the page
+  instead of stopping at the chart. The charts move sideways with horizontal
+  scrolling, Shift and the mouse wheel, or their scrollbar.
+- Kontofux stays fast with a long history and takes less memory: editing,
+  undoing and saving, opening the Transactions tab, switching accounts,
+  searching, filtering and scrolling, "Mark as Recurring…", "Transfers
+  Between Your Accounts…" and the payments and dividends of securities
+  accounts no longer slow down noticeably with the number of transactions.
+- "Payment Orders" opens at once with a long history: it lists the newest 50
+  orders and all that need your attention, **Show Older Orders** adds more.
+- "New Transfer", "Standing Orders" and "Scheduled Transfers" open at once
+  the first time after Kontofux started, and show that online banking is
+  being checked.
 - Changes are saved together a moment after the last of a series of edits
   (at most 3 seconds after the first) instead of after every single one,
   which spares the disk and the battery. Quitting, closing the window,
   locking, logging out and shutting down save everything first; sending a
   payment and what the bank reports are saved at once.
-- "Mark as Recurring…" for many selected transactions, a position's
-  dividends, the payment picker of a securities entry and the securities
-  payments in "Transfers Between Your Accounts" no longer search the whole
-  history once per transaction, which made them slow with a long history.
-- "Payment Orders" opens at once with a long history: it lists the newest
-  50 orders and all that need your attention, **Show Older Orders** adds
-  more, and an order's details are filled in when it is expanded.
-- "New Transfer", "Standing Orders" and "Scheduled Transfers" open at
-  once the first time after Kontofux started, showing that online banking
-  is being checked, instead of reacting only after that check. An account
-  without a bank connection is told without starting the bank helper.
-- The category picker reuses its rows while scrolling instead of building
-  new ones, and the Holdings tab changes only the rows of its lists that
-  differ after an edit or a synchronization, keeping the keyboard focus
-  and the scroll position.
-- Preferences no longer has an "Online Banking" page. The banking
-  library's version is now part of the troubleshooting information (About
-  Kontofux → Troubleshooting), and the About dialog's legal section names
-  the banking library and the source of the bank directory.
+- Preferences no longer has an "Online Banking" page. The banking library's
+  version is now part of the troubleshooting information (About Kontofux →
+  Troubleshooting), and the About dialog's legal section names the banking
+  library and the source of the bank directory.
 
 ### Fixed
 
-- German: every entry of the main menu has its own access key; "Import
-  Transactions from File", "Find Transactions" and "Change Password" no
-  longer share theirs with "About Kontofux", "Lock" and "New Transfer".
 - Expanding a transaction with a long comment, reference or category no
   longer pushes the amounts, menus and arrows of all rows out of the window:
-  long values take several lines. In narrow windows with large text the
-  list's rows, a securities account's movements and the buttons in "Payment
-  Orders" are no longer cut off either.
+  long values take several lines. In narrow windows with large text a
+  securities account's movements and the buttons in "Payment Orders" are no
+  longer cut off either.
 - The transaction list can be used from the keyboard alone: the arrow keys
   and Tab no longer stop at a month's heading, and Home, End, Page Up and
   Page Down move through the list from there.
+- German: every entry of the main menu has its own access key; some shared
+  theirs, such as "Find Transactions" and "Lock".
 
 ## [0.0.2] - 2026-12-10
 
@@ -264,6 +227,7 @@ The first release.
   files.
 - English and German user interface.
 
-[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.2...HEAD
+[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.3...HEAD
+[0.0.3]: https://github.com/kontofux/kontofux/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/kontofux/kontofux/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/kontofux/kontofux/releases/tag/v0.0.1
