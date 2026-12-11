@@ -79,6 +79,7 @@ use gtk::{gdk, gio, glib};
 use kontofux_core::reports::Analysis;
 use kontofux_core::{Database, Settings, Transaction};
 
+use crate::bank_details::Section;
 use crate::dates;
 use crate::depot_payments::{record_kind, record_label, RecordKind};
 use crate::detail_row::{detail_row, DetailTexts};
@@ -93,7 +94,7 @@ use crate::search_warmup::{self, Job, RowsState, SearchWarmup, Steps};
 use crate::style;
 use crate::transaction_details::TransactionDetails;
 use crate::transaction_rows::{
-    neighbour, source_text, CategoryLabel, CategorySource, CategoryText, MonthKey, Row, RowFilter, RowNames,
+    neighbour, row_title, source_text, CategoryLabel, CategorySource, CategoryText, MonthKey, Row, RowFilter, RowNames,
     RowSelection, SortOrder, TransactionRow, TransferLabel,
 };
 use crate::transfer_shortcut::{AddButton, TargetsSource};
@@ -1922,7 +1923,7 @@ impl ItemWidgets {
                 let (tx, labels) = (&*row.tx, &row.labels);
                 // Made once per row, not on every bind while scrolling.
                 let texts = row.texts(state.settings.get());
-                self.transaction.set_title(&tx.counterparty);
+                self.transaction.set_title(row_title(tx));
                 self.transaction.set_subtitle(row.summary());
                 self.amount.set_label(&texts.amount);
                 style::mark_negative(&self.amount, tx.amount.is_negative());
@@ -1982,14 +1983,15 @@ impl ItemWidgets {
             _ => (None, None, None),
         };
         let recurring = recurring.map(crate::report_text::series_membership);
-        let TransactionDetails { payment, references } = (state.callbacks.details)(id);
+        let TransactionDetails { payment, batch, more } = (state.callbacks.details)(id);
         let mut details: Vec<gtk::ListBoxRow> = payment.iter().map(|texts| detail(texts, None)).collect();
+        details.extend(section(batch));
         details.extend([
             category_detail(category.as_ref()),
             transfer_detail(transfer.as_ref()),
             recurring_detail(recurring.as_deref()),
         ]);
-        details.extend(references.iter().map(|texts| detail(texts, None)));
+        details.extend(section(more));
         for detail in &details {
             self.transaction.add_row(detail);
         }
@@ -2084,6 +2086,48 @@ fn recurring_detail(series: Option<&str>) -> gtk::ListBoxRow {
     let button = gtk::Button::builder().label(label).use_underline(true).action_name("row.recurring").build();
     button.update_property(&[gtk::accessible::Property::Label(&name)]);
     detail(&DetailTexts::new(gettext("Recurring Payment"), &value), Some(&button))
+}
+
+/// How many rows a section of the details shows before "Show All": a batch
+/// may have a thousand payments.
+const SECTION_ROWS: usize = 20;
+
+/// `section` as a row that opens to its rows, which are made then; `None`
+/// if it has none.
+fn section(section: Section) -> Option<gtk::ListBoxRow> {
+    let Section { title, subtitle, rows } = section;
+    if rows.is_empty() {
+        return None;
+    }
+    let expander = plain_text::expander_row(&title, &subtitle);
+    let rows = RefCell::new(rows);
+    expander.connect_expanded_notify(move |expander| {
+        let mut rows = rows.take();
+        // A few more than fit are shown at once rather than behind a button.
+        let later =
+            if rows.len() > SECTION_ROWS + SECTION_ROWS / 2 { rows.split_off(SECTION_ROWS) } else { Vec::new() };
+        rows.iter().for_each(|texts| expander.add_row(&detail(texts, None)));
+        if !later.is_empty() {
+            expander.add_row(&show_all_row(expander, later));
+        }
+    });
+    Some(expander.upcast())
+}
+
+/// The last row of the section `expander`, which replaces itself by `later`.
+fn show_all_row(expander: &adw::ExpanderRow, later: Vec<DetailTexts>) -> adw::ButtonRow {
+    let count = u32::try_from(later.len()).unwrap_or(u32::MAX);
+    // Translators: shows the {n} rows of a list that are left out so far.
+    let row = plain_text::button_row(
+        &ngettext("Show {n} More", "Show {n} More", count).replace("{n}", &later.len().to_string()),
+    );
+    let (expander, later) = (expander.downgrade(), RefCell::new(later));
+    row.connect_activated(move |row| {
+        let Some(expander) = expander.upgrade() else { return };
+        later.take().iter().for_each(|texts| expander.add_row(&detail(texts, None)));
+        expander.remove(row);
+    });
+    row
 }
 
 /// A row of a transaction's expanded details, with `button` if it offers to
@@ -2320,6 +2364,7 @@ mod tests {
             end_to_end_reference: Some("W".repeat(140)),
             return_reason: Some("AC04".into()),
             booking_text: Some("Donaudampfschifffahrtsgesellschaftskapitän".into()),
+            extras: crate::bank_details::tests::everything(),
             ..Transaction::default()
         });
         let ibans = details.payment.iter().filter(|texts| texts.value.iban.is_some()).count();
@@ -2370,6 +2415,14 @@ mod tests {
             state.expanded.borrow_mut().extend(rows.iter().filter_map(Row::transaction).map(|row| row.id));
             for scale in [1.0, 1.25, 1.5, 2.0] {
                 let _scaled = crate::display_test::text_scale(scale);
+                // What opens further down is the same in every row and width.
+                let opened = section(long_details().more).and_downcast::<adw::ExpanderRow>().unwrap();
+                opened.set_expanded(true);
+                let least = opened.measure(gtk::Orientation::Horizontal, -1).0;
+                assert!(
+                    crate::display_test::labels(opened.upcast_ref()).len() > 40 && least <= 328,
+                    "{scale}: {least}"
+                );
                 for (width, room) in least_rooms(scale) {
                     // Expanded in a list of another width before.
                     for before in [width, WidthClass::Tight, WidthClass::Wide] {
@@ -2470,20 +2523,23 @@ mod tests {
                 bank_ref: text("2026345001234567"),
                 ..Default::default()
             },
+            extras: crate::bank_details::tests::everything(),
             ..Transaction::default()
         };
-        let returned = Transaction { return_reason: text("AC04"), checkmark: true, ..out.clone() };
+        // The rows of what the bank says more are the same: once is enough.
+        let plain = Transaction { extras: Default::default(), ..out.clone() };
+        let returned = Transaction { return_reason: text("AC04"), checkmark: true, ..plain.clone() };
         let pending = Transaction {
             amount: Money::from_minor(100, Currency::EUR),
             status: BookingStatus::Pending,
             mandate_reference: None,
             creditor_id: None,
-            ..out.clone()
+            ..plain
         };
         let mut details: Vec<DetailTexts> = [out, returned, pending]
             .into_iter()
             .map(details_of)
-            .flat_map(|details| [details.payment, details.references].concat())
+            .flat_map(|details| [details.payment, details.batch.rows, details.more.rows].concat())
             .collect();
         details.push(
             DetailTexts::new("Recipient IBAN", "DE02120300000000202051").with_note(Some("From your transfer".into())),
@@ -2514,6 +2570,10 @@ mod tests {
                         incoming: false,
                         found: TransferFound::Pair,
                     };
+                    let more =
+                        details_of(Transaction { purpose_code: Some("SALA".into()), ..Transaction::default() }).more;
+                    details.extend(section(Section { title: "Payments in This Batch".into(), ..more.clone() }));
+                    details.extend(section(more));
                     details.extend([
                         category_detail(None),
                         category_detail(Some(&CategoryLabel {
@@ -2541,6 +2601,39 @@ mod tests {
                 }
             }
             assert!(needless.is_empty(), "{} needless breaks:\n{}", needless.len(), needless.join("\n"));
+        });
+    }
+
+    /// A batch may have a thousand payments: nothing is made of them before
+    /// they are asked for, and then not all at once.
+    #[test]
+    fn a_section_makes_its_rows_when_it_is_opened() {
+        crate::display_test::with_gtk(|| {
+            let rows = |count: usize| {
+                let rows = (1..=count).map(|n| DetailTexts::new(format!("Payment {n}"), "1,00 €")).collect();
+                let row = section(Section { title: "Payments".into(), subtitle: "many".into(), rows }).unwrap();
+                row.downcast::<adw::ExpanderRow>().unwrap()
+            };
+            // The title and subtitle, then a title and a value per row.
+            let shown = |row: &adw::ExpanderRow| (crate::display_test::labels(row.upcast_ref()).len() - 2) / 2;
+            let batch = rows(1_000);
+            assert_eq!(shown(&batch), 0);
+            batch.set_expanded(true);
+            assert_eq!(shown(&batch), SECTION_ROWS);
+            let more = find(batch.upcast_ref(), "button").and_downcast::<adw::ButtonRow>().expect("Show More");
+            assert_eq!(more.title(), "Show 980 More");
+            more.emit_by_name::<()>("activated", &[]);
+            assert_eq!(shown(&batch), 1_000);
+            assert!(find(batch.upcast_ref(), "button").is_none());
+            // Closed and opened again.
+            batch.set_expanded(false);
+            batch.set_expanded(true);
+            assert_eq!(shown(&batch), 1_000);
+
+            let few = rows(SECTION_ROWS + 1);
+            few.set_expanded(true);
+            assert_eq!(shown(&few), SECTION_ROWS + 1, "no button for a single row");
+            assert!(section(Section::default()).is_none(), "no section without rows");
         });
     }
 

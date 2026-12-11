@@ -27,6 +27,11 @@ use crate::{
     TransactionProvenance, TransactionSource,
 };
 
+/// The database dev mode starts with, made on `today`.
+pub fn demo_database(today: Date) -> Database {
+    Database::seeded(today)
+}
+
 /// The size of the big databases the default test suite uses: 10 accounts
 /// with 10 years of 25 bookings a month, 30,000 transactions. Large enough
 /// to show a cost that grows with the history, small enough for the

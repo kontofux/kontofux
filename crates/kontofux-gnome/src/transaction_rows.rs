@@ -301,8 +301,18 @@ impl RowTexts {
             states: row_states(tx.checkmark, tx.status),
             // Translators: the check box selecting a transaction, e.g.
             // "Select “REWE Markt”".
-            select: gettext("Select “{name}”").replace("{name}", &tx.counterparty),
+            select: gettext("Select “{name}”").replace("{name}", row_title(tx)),
         }
+    }
+}
+
+/// What a transaction's row is called: the counterparty, or where the bank
+/// names none (a batch, a fee) what it calls the booking.
+pub(crate) fn row_title(tx: &Transaction) -> &str {
+    if tx.counterparty.trim().is_empty() {
+        tx.booking_text.as_deref().unwrap_or_default()
+    } else {
+        &tx.counterparty
     }
 }
 

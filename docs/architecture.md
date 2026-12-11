@@ -1155,11 +1155,14 @@ where it differs from the purpose.
 
 What an expanded transaction shows is decided in `transaction_details.rs`
 (GTK-free and tested), in the order people look for it: the other side, what
-the payment is for, its booking, the user's account (only in a list of several
-accounts) and what in Kontofux it belongs to; then the rows that offer a change
-(category, transfer, recurring); then references, and technical codes last. Each
+the amount is made of, what the payment is for, its booking, the user's account
+(only in a list of several accounts) and what in Kontofux it belongs to; the
+payments of a batch; then the rows that offer a change (category, transfer,
+recurring); then references, and technical codes last. Each
 part is a function returning its rows, so a further value has its place. It
-is read when a row is expanded, never on a bind. The other side is "Recipient"
+is read when a row is expanded, never on a bind. The payments of a batch and the
+references and codes are `Section`s: an expander row each, whose rows are made
+when it is opened (of a long batch the first 20, the others on request). The other side is "Recipient"
 for money out and "Payer" for money in, but "Counterparty" for a returned
 payment, whose statement names the parties of the original one, and for money
 in by a direct debit. Name, IBAN and BIC are the bank's (the IBAN also if another
@@ -1169,6 +1172,21 @@ match made by `reconcile_payment_orders`, or what the transaction kept of it),
 else, for a transfer between the user's accounts, from the other account, with
 a note saying so. Neither counts if the bank names another IBAN. The same
 (without the own accounts) fills in "Add Payee to Address Book…".
+
+What the bank says beyond the fields (`extras`, §2) is in `bank_details.rs`
+(GTK-free and tested). Amounts there have no sign and no colour, as they are no
+movements of the account; a time with an offset from UTC is shown in local time;
+an account number or bank code is shown only where no IBAN is known, as plain
+text, and fills in nothing. Stored, but not shown, as it repeats something or
+only means something to the bank: the entry's own references and codes where the
+payment has others (`BOOKING_REFERENCE`, `ENTRY_REFERENCE`,
+`BOOKING_ISO_CODE`, `BOOKING_PROPRIETARY_CODE`, `DETAILS_MESSAGE_ID`), the
+payment's bank reference, payment information id and raw proprietary code, the
+code of a returned payment, clearing reference, originator id, card sequence
+number, the times of the booking, the settlement between banks and a trade, who
+bears and takes a fee and the tax on it, contract and time of an exchange rate,
+issuer and recipient of an invoice, the address of the other side's bank, and
+the lists that belong to the payments of a batch (`NESTED`).
 
 The account sidebar is a `GtkListBox` of `AdwActionRow`s (a few dozen rows,
 no virtualization needed): "All Accounts" and the groups at depth 0, the

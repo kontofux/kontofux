@@ -67,7 +67,10 @@ In `--dev` mode:
   months of transactions ending on the day it is created (salary, rent,
   fixed costs, groceries, card spending, transfers between the demo
   accounts) and a payment order with its booking, which has no IBAN: the
-  transaction's details take it from the order. A normal database starts empty, apart from the default
+  transaction's details take it from the order. The last complete month has one
+  of each kind a bank says more about (`demo_data/bank_details.rs`): a hotel
+  paid in US dollars, a direct debit by a payment service, a returned one, a
+  transfer with an account number instead of an IBAN and a batch. A normal database starts empty, apart from the default
   category list.
 - The window title starts with "DEMO", so it's never ambiguous which mode a
   running window is in.

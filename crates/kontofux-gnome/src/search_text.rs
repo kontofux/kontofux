@@ -19,9 +19,11 @@ use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
 
+use kontofux_core::extras::keys;
 use kontofux_core::{DecimalSeparator, NumberFormat, Transaction};
 
 use crate::purpose_text::purpose_summary;
+use crate::transaction_rows::row_title;
 
 /// `text` as the search compares it: every run of whitespace one space
 /// (none at either end), lower case.
@@ -68,7 +70,9 @@ fn same_words(a: &str, b: &str) -> bool {
 }
 
 /// The text the search looks in for `tx`, apart from the names of its
-/// category and transfer account (see [`SharedName`]): counterparty,
+/// category and transfer account (see [`SharedName`]): the row's title, the
+/// counterparty (also on
+/// whose behalf it paid or was paid, and those of a batch's payments),
 /// purpose (also as the row shows it, where a word cut between two of the
 /// bank's pieces is whole), the counterparty's IBAN without spaces, the
 /// comment and the amount as typed with either decimal separator and no
@@ -77,7 +81,11 @@ fn same_words(a: &str, b: &str) -> bool {
 /// thread.
 pub(crate) fn transaction_text(tx: &Transaction) -> Arc<str> {
     let mut text = String::with_capacity(tx.counterparty.len() + tx.purpose.len() + 64);
-    push_field(&mut text, &tx.counterparty);
+    push_field(&mut text, row_title(tx));
+    push_field(&mut text, tx.extras.text(keys::ULTIMATE_PARTY).unwrap_or_default());
+    for payment in tx.extras.records(keys::PARTS) {
+        push_field(&mut text, payment.text(keys::NAME).unwrap_or_default());
+    }
     push_field(&mut text, &tx.purpose);
     // The summary differs only where it glues a word cut between two
     // pieces; mostly it is the purpose again.
@@ -187,6 +195,29 @@ mod tests {
             &*transaction_text(&tx),
             "rewe markt\neinkauf filiale 12\nde89370400440532013000\nwocheneinkauf\n1234,50\n1234.50"
         );
+    }
+
+    #[test]
+    fn who_is_behind_a_payment_and_in_a_batch_is_found() {
+        let part = |name| {
+            let mut part = kontofux_core::extras::Record::builder();
+            part.text(keys::NAME, name).text(keys::PURPOSE, "Not searched");
+            part.build()
+        };
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras
+            .text(keys::ULTIMATE_PARTY, "Corner  Shop")
+            .records(keys::PARTS, [part("Erika"), part("Max")].into_iter().flatten().collect());
+        let tx = Transaction { extras: extras.build(), ..transaction("PayPal", "Order 1", 0) };
+        assert_eq!(&*transaction_text(&tx), "paypal\ncorner shop\nerika\nmax\norder 1\n0,00\n0.00");
+    }
+
+    #[test]
+    fn a_booking_without_a_counterparty_is_found_by_its_title() {
+        let tx = Transaction { booking_text: Some("Sammelüberweisung".into()), ..transaction(" ", "", 0) };
+        assert_eq!(&*transaction_text(&tx), "sammelüberweisung\n0,00\n0.00");
+        let tx = Transaction { counterparty: "Erika".into(), ..tx };
+        assert_eq!(&*transaction_text(&tx), "erika\n0,00\n0.00", "not shown in the row");
     }
 
     #[test]

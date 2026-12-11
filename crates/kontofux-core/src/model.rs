@@ -46,6 +46,7 @@ pub use kontofux_model::{
 };
 
 use crate::crypto::BlobKey;
+use crate::extras::keys;
 use crate::fingerprint::{FingerprintKey, TransactionFingerprint};
 use crate::login_pin::PinStorage;
 use crate::{BankExtras, BookingStatus, Currency, Money};
@@ -356,6 +357,14 @@ impl Transaction {
     /// The current fingerprint scheme's key for this transaction's content.
     pub fn fingerprint_key(&self) -> FingerprintKey {
         FingerprintKey::compute(self.booking_date, self.amount, &self.counterparty, &self.purpose)
+    }
+
+    /// The purpose to show: in full where an earlier version of Kontofux
+    /// lost a part of it, unless the transaction was edited since (then the
+    /// text may be the user's own).
+    pub fn whole_purpose(&self) -> &str {
+        let unchanged = || self.provenance.fingerprint.is_some_and(|stored| stored.key == self.fingerprint_key());
+        self.extras.text(keys::LEARNED_PURPOSE).filter(|_| unchanged()).unwrap_or(&self.purpose)
     }
 }
 

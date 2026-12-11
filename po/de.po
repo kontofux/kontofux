@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-11 15:50+0100\n"
+"POT-Creation-Date: 2026-12-11 17:13+0100\n"
 "PO-Revision-Date: 2026-12-07 12:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -72,7 +72,7 @@ msgstr "Kontoinhaber"
 
 #: crates/kontofux-gnome/resources/account-dialog.ui:87
 #: crates/kontofux-gnome/resources/transaction-dialog.ui:124
-#: crates/kontofux-gnome/src/transaction_details.rs:270
+#: crates/kontofux-gnome/src/transaction_details.rs:305
 msgid "Comment"
 msgstr "Kommentar"
 
@@ -116,6 +116,7 @@ msgid "BIC"
 msgstr "BIC"
 
 #: crates/kontofux-gnome/resources/account-dialog.ui:143
+#: crates/kontofux-gnome/src/transaction_details.rs:260
 msgid "Account Number"
 msgstr "Kontonummer"
 
@@ -124,6 +125,7 @@ msgstr "Kontonummer"
 #: crates/kontofux-gnome/src/bank_setup.rs:1300
 #: crates/kontofux-gnome/src/bank_setup.rs:1495
 #: crates/kontofux-gnome/src/bank_setup.rs:1509
+#: crates/kontofux-gnome/src/transaction_details.rs:261
 msgid "Bank Code"
 msgstr "Bankleitzahl"
 
@@ -265,7 +267,7 @@ msgstr "Kategorie im Verlauf"
 #: crates/kontofux-gnome/resources/transaction-dialog.ui:118
 #: crates/kontofux-gnome/src/budget_dialog.rs:116
 #: crates/kontofux-gnome/src/rule_dialog.rs:432
-#: crates/kontofux-gnome/src/transactions.rs:2050
+#: crates/kontofux-gnome/src/transactions.rs:2052
 msgid "Category"
 msgstr "Kategorie"
 
@@ -482,7 +484,7 @@ msgid "Transaction"
 msgstr "Transaktion"
 
 #: crates/kontofux-gnome/resources/transaction-dialog.ui:60
-#: crates/kontofux-gnome/src/transaction_details.rs:237
+#: crates/kontofux-gnome/src/transaction_details.rs:254
 msgid "Counterparty"
 msgstr "Gegenseite"
 
@@ -491,7 +493,7 @@ msgstr "Gegenseite"
 #: crates/kontofux-gnome/src/order_review.rs:252
 #: crates/kontofux-gnome/src/payment_form.rs:398
 #: crates/kontofux-gnome/src/payment_orders_view.rs:514
-#: crates/kontofux-gnome/src/transaction_details.rs:270
+#: crates/kontofux-gnome/src/transaction_details.rs:305
 msgid "Purpose"
 msgstr "Verwendungszweck"
 
@@ -502,7 +504,7 @@ msgid "Amount"
 msgstr "Betrag"
 
 #: crates/kontofux-gnome/resources/transaction-dialog.ui:86
-#: crates/kontofux-gnome/src/transaction_details.rs:281
+#: crates/kontofux-gnome/src/transaction_details.rs:316
 msgid "Booking Date"
 msgstr "Buchungsdatum"
 
@@ -512,17 +514,17 @@ msgid "Choose Date…"
 msgstr "Datum auswählen …"
 
 #: crates/kontofux-gnome/resources/transaction-dialog.ui:102
-#: crates/kontofux-gnome/src/transaction_details.rs:282
+#: crates/kontofux-gnome/src/transaction_details.rs:317
 msgid "Value Date"
 msgstr "Wertstellung"
 
 #: crates/kontofux-gnome/resources/transaction-dialog.ui:132
-#: crates/kontofux-gnome/src/transaction_details.rs:285
+#: crates/kontofux-gnome/src/transaction_details.rs:319
 msgid "Status"
 msgstr "Status"
 
 #: crates/kontofux-gnome/resources/transaction-dialog.ui:136
-#: crates/kontofux-gnome/src/transaction_details.rs:278
+#: crates/kontofux-gnome/src/transaction_details.rs:313
 msgid "Booked"
 msgstr "Gebucht"
 
@@ -531,7 +533,7 @@ msgid "Off for a planned or pending transaction"
 msgstr "Aus bei einer geplanten oder vorgemerkten Transaktion"
 
 #: crates/kontofux-gnome/resources/transaction-dialog.ui:144
-#: crates/kontofux-gnome/src/transaction_details.rs:286
+#: crates/kontofux-gnome/src/transaction_details.rs:320
 msgid "Reviewed"
 msgstr "Geprüft"
 
@@ -930,8 +932,8 @@ msgstr "Gelöschte Transaktionen wieder _zulassen …"
 
 #: crates/kontofux-gnome/src/accounts.rs:567
 #: crates/kontofux-gnome/src/categories_dialog.rs:280
-#: crates/kontofux-gnome/src/transactions.rs:149
-#: crates/kontofux-gnome/src/transactions.rs:1256
+#: crates/kontofux-gnome/src/transactions.rs:150
+#: crates/kontofux-gnome/src/transactions.rs:1257
 msgid "_Delete…"
 msgstr "_Löschen …"
 
@@ -1429,6 +1431,289 @@ msgstr[1] ""
 "geklärt ist. Wenn Sie die Verbindung entfernen, gehen sie verloren: Prüfen "
 "Sie sie vorher unter „Zahlungsaufträge“ und auf Ihrem Konto."
 
+#. Translators: the amount of the order where the bank booked
+#. another one.
+#: crates/kontofux-gnome/src/bank_details.rs:95
+msgid "Original Amount"
+msgstr "Ursprungsbetrag"
+
+#: crates/kontofux-gnome/src/bank_details.rs:97
+msgid "Amount in Foreign Currency"
+msgstr "Betrag in Fremdwährung"
+
+#. Translators: {rate} is e.g. "1 EUR = 1.0850 USD".
+#: crates/kontofux-gnome/src/bank_details.rs:100
+msgid "Exchange rate: {rate}"
+msgstr "Umrechnungskurs: {rate}"
+
+#: crates/kontofux-gnome/src/bank_details.rs:103
+msgid "Exchange Rate"
+msgstr "Umrechnungskurs"
+
+#
+#. Translators: what a payment would have booked without the bank's
+#. fees.
+#: crates/kontofux-gnome/src/bank_details.rs:110
+msgid "Amount Before Fees"
+msgstr "Betrag vor Gebühren"
+
+#: crates/kontofux-gnome/src/bank_details.rs:148
+msgid "Not all of it is in the amount booked"
+msgstr "Nicht alles davon ist im gebuchten Betrag enthalten"
+
+#: crates/kontofux-gnome/src/bank_details.rs:149
+#: crates/kontofux-gnome/src/depot_dialogs.rs:310
+msgid "Fees"
+msgstr "Gebühren"
+
+#: crates/kontofux-gnome/src/bank_details.rs:164
+msgid "Interest"
+msgstr "Zinsen"
+
+#: crates/kontofux-gnome/src/bank_details.rs:194
+msgid "Takes back an earlier booking"
+msgstr "Macht eine frühere Buchung rückgängig"
+
+#. Translators: {code} is a bank's code for why a payment was
+#. returned, e.g. "AC04".
+#: crates/kontofux-gnome/src/bank_details.rs:199
+#: crates/kontofux-gnome/src/bank_details.rs:201
+msgid "Return Reason"
+msgstr "Rückgabegrund"
+
+#: crates/kontofux-gnome/src/bank_details.rs:200
+msgid "Code {code}"
+msgstr "Code {code}"
+
+#. Translators: a booking that undoes an earlier one ("Storno").
+#: crates/kontofux-gnome/src/bank_details.rs:204
+msgid "Reversal"
+msgstr "Storno"
+
+#: crates/kontofux-gnome/src/bank_details.rs:214
+msgid "and {n} more"
+msgid_plural "and {n} more"
+msgstr[0] "und {n} weitere"
+msgstr[1] "und {n} weitere"
+
+#. Translators: what the bank adds to a payment in its own words.
+#: crates/kontofux-gnome/src/bank_details.rs:218
+msgid "Note From the Bank"
+msgstr "Hinweis der Bank"
+
+#. Translators: an amount of an invoice, followed by the amount.
+#: crates/kontofux-gnome/src/bank_details.rs:232
+msgid "Due"
+msgstr "Fällig"
+
+#. Translators: an amount of an invoice, followed by the amount:
+#. a discount for paying early ("Skonto").
+#: crates/kontofux-gnome/src/bank_details.rs:235
+msgid "Discount"
+msgstr "Skonto"
+
+#: crates/kontofux-gnome/src/bank_details.rs:236
+msgid "Credit note"
+msgstr "Gutschrift"
+
+#: crates/kontofux-gnome/src/bank_details.rs:237
+msgid "Adjustment"
+msgstr "Anpassung"
+
+#: crates/kontofux-gnome/src/bank_details.rs:238
+msgid "Paid"
+msgstr "Gezahlt"
+
+#: crates/kontofux-gnome/src/bank_details.rs:244
+msgid "Invoice"
+msgid_plural "Invoices"
+msgstr[0] "Rechnung"
+msgstr[1] "Rechnungen"
+
+#. Translators: the day (and time) a payment was made, e.g. with a card.
+#: crates/kontofux-gnome/src/bank_details.rs:253
+msgid "Paid On"
+msgstr "Bezahlt am"
+
+#: crates/kontofux-gnome/src/bank_details.rs:253
+msgid "Card"
+msgstr "Karte"
+
+#: crates/kontofux-gnome/src/bank_details.rs:289
+msgid "One of {n} payment, {amount} in total"
+msgid_plural "One of {n} payments, {amount} in total"
+msgstr[0] "Eine von {n} Zahlungen, insgesamt {amount}"
+msgstr[1] "Eine von {n} Zahlungen, insgesamt {amount}"
+
+#. Translators: several payments the bank booked as one
+#. ("Sammelbuchung").
+#: crates/kontofux-gnome/src/bank_details.rs:296
+msgid "Batch Booking"
+msgstr "Sammelbuchung"
+
+#: crates/kontofux-gnome/src/bank_details.rs:305
+#: crates/kontofux-gnome/src/report_text.rs:778
+#: crates/kontofux-gnome/src/reports_view.rs:1102
+msgid "{n} payment"
+msgid_plural "{n} payments"
+msgstr[0] "{n} Zahlung"
+msgstr[1] "{n} Zahlungen"
+
+#: crates/kontofux-gnome/src/bank_details.rs:318
+msgid "{n} more payment isn't stored."
+msgid_plural "{n} more payments aren't stored."
+msgstr[0] "{n} weitere Zahlung ist nicht gespeichert."
+msgstr[1] "{n} weitere Zahlungen sind nicht gespeichert."
+
+#. Translators: the single payments of a batch booking
+#. ("Einzelposten").
+#: crates/kontofux-gnome/src/bank_details.rs:325
+msgid "Payments in This Batch"
+msgstr "Einzelposten"
+
+#. Translators: a payment of a batch whose other side has no name.
+#: crates/kontofux-gnome/src/bank_details.rs:336
+msgid "Payment {n}"
+msgstr "Zahlung {n}"
+
+#: crates/kontofux-gnome/src/bank_details.rs:370
+msgid "Address"
+msgstr "Anschrift"
+
+#. Translators: the name of the bank the other side of a payment has
+#. its account at.
+#: crates/kontofux-gnome/src/bank_details.rs:373
+msgid "Other Side's Bank"
+msgstr "Bank der Gegenseite"
+
+#. Translators: who had a payment made, e.g. a payment service.
+#: crates/kontofux-gnome/src/bank_details.rs:375
+msgid "Initiated By"
+msgstr "Eingereicht von"
+
+#. Translators: the name a payment gives for the user's own side.
+#: crates/kontofux-gnome/src/bank_details.rs:377
+msgid "Your Side According to the Bank"
+msgstr "Ihre Seite laut Bank"
+
+#. Translators: the person or company on whose behalf the user's side
+#. paid or was paid.
+#: crates/kontofux-gnome/src/bank_details.rs:380
+msgid "On Behalf Of"
+msgstr "Im Auftrag von"
+
+#: crates/kontofux-gnome/src/bank_details.rs:381
+msgid "Returned By"
+msgstr "Zurückgegeben von"
+
+#: crates/kontofux-gnome/src/bank_details.rs:382
+msgid "Card Terminal"
+msgstr "Kartenterminal"
+
+#: crates/kontofux-gnome/src/bank_details.rs:383
+msgid "Accepted On"
+msgstr "Angenommen am"
+
+#: crates/kontofux-gnome/src/bank_details.rs:384
+msgid "Period"
+msgstr "Zeitraum"
+
+#: crates/kontofux-gnome/src/bank_details.rs:385
+msgid "Announced Amount"
+msgstr "Angekündigter Betrag"
+
+#. Translators: the amount of the only payment a bank lists for a
+#. booking of another amount.
+#: crates/kontofux-gnome/src/bank_details.rs:388
+msgid "Amount of the Payment"
+msgstr "Betrag der Zahlung"
+
+#: crates/kontofux-gnome/src/bank_details.rs:389
+msgid "Fees for the Whole Booking"
+msgstr "Gebühren der gesamten Buchung"
+
+#. Translators: an amount the bank gives without a name.
+#: crates/kontofux-gnome/src/bank_details.rs:397
+msgid "Further Amount"
+msgstr "Weiterer Betrag"
+
+#. Translators: a reference with check digits that the payee gave the
+#. payer, e.g. on an invoice ("RF18…").
+#: crates/kontofux-gnome/src/bank_details.rs:420
+msgid "Creditor Reference"
+msgstr "Strukturierte Referenz"
+
+#: crates/kontofux-gnome/src/bank_details.rs:421
+msgid "Batch Message ID"
+msgstr "Nachrichten-ID des Sammlers"
+
+#: crates/kontofux-gnome/src/bank_details.rs:422
+msgid "Message ID"
+msgstr "Nachrichten-ID"
+
+#: crates/kontofux-gnome/src/bank_details.rs:423
+msgid "Instruction ID"
+msgstr "Instruktions-ID"
+
+#: crates/kontofux-gnome/src/bank_details.rs:424
+msgid "Transaction ID"
+msgstr "Transaktions-ID"
+
+#. Translators: the unique reference of a transfer between banks,
+#. also called UETR in other languages.
+#: crates/kontofux-gnome/src/bank_details.rs:427
+msgid "UETR"
+msgstr "UETR"
+
+#: crates/kontofux-gnome/src/bank_details.rs:428
+msgid "Card Payment Reference"
+msgstr "Referenz der Kartenzahlung"
+
+#: crates/kontofux-gnome/src/bank_details.rs:429
+msgid "Cheque Number"
+msgstr "Schecknummer"
+
+#: crates/kontofux-gnome/src/bank_details.rs:434
+msgid "Further Reference"
+msgstr "Weitere Referenz"
+
+#: crates/kontofux-gnome/src/bank_details.rs:445
+#: crates/kontofux-gnome/src/bank_prompts.rs:169
+#: crates/kontofux-gnome/src/order_review.rs:280
+#: crates/kontofux-gnome/src/payment_orders_view.rs:116
+msgid "Instant transfer"
+msgstr "Echtzeitüberweisung"
+
+#. Translators: the kind of direct debit that can be given back for
+#. eight weeks ("SEPA-Basislastschrift").
+#: crates/kontofux-gnome/src/bank_details.rs:448
+msgid "SEPA Core Direct Debit"
+msgstr "SEPA-Basislastschrift"
+
+#. Translators: the kind of direct debit between companies that can't
+#. be given back ("SEPA-Firmenlastschrift").
+#: crates/kontofux-gnome/src/bank_details.rs:451
+msgid "SEPA Business-to-Business Direct Debit"
+msgstr "SEPA-Firmenlastschrift"
+
+#. Translators: the rules a payment was made under, e.g. "Instant
+#. transfer".
+#: crates/kontofux-gnome/src/bank_details.rs:457
+msgid "Payment Scheme"
+msgstr "Zahlungsart"
+
+#. Translators: the international code for the kind of a payment
+#. ("ISO-Geschäftsvorfallcode").
+#: crates/kontofux-gnome/src/bank_details.rs:460
+msgid "ISO Transaction Code"
+msgstr "ISO-Geschäftsvorfallcode"
+
+#. Translators: a part of a booking's text Kontofux doesn't know the
+#. meaning of.
+#: crates/kontofux-gnome/src/bank_details.rs:467
+msgid "Further Text"
+msgstr "Weiterer Text"
+
 #: crates/kontofux-gnome/src/bank_progress.rs:47
 msgid "Your last answer did not reach the bank. Please answer again."
 msgstr ""
@@ -1513,12 +1798,6 @@ msgstr "Wird abgebrochen …"
 msgid "Transfer"
 msgstr "Überweisung"
 
-#: crates/kontofux-gnome/src/bank_prompts.rs:169
-#: crates/kontofux-gnome/src/order_review.rs:280
-#: crates/kontofux-gnome/src/payment_orders_view.rs:116
-msgid "Instant transfer"
-msgstr "Echtzeitüberweisung"
-
 #: crates/kontofux-gnome/src/bank_prompts.rs:170
 #: crates/kontofux-gnome/src/payment_orders_view.rs:117
 msgid "New standing order"
@@ -1580,7 +1859,7 @@ msgstr "Auftrag"
 #: crates/kontofux-gnome/src/order_review.rs:244
 #: crates/kontofux-gnome/src/payment_form.rs:395
 #: crates/kontofux-gnome/src/payment_form.rs:406
-#: crates/kontofux-gnome/src/transaction_details.rs:233
+#: crates/kontofux-gnome/src/transaction_details.rs:250
 msgid "Recipient"
 msgstr "Empfänger"
 
@@ -3177,7 +3456,7 @@ msgstr[1] ""
 #. Translators: separates states of a transaction, e.g. "Unreviewed,
 #. Pending".
 #: crates/kontofux-gnome/src/categories_dialog.rs:161
-#: crates/kontofux-gnome/src/transaction_rows.rs:375
+#: crates/kontofux-gnome/src/transaction_rows.rs:385
 msgid ", "
 msgstr ", "
 
@@ -3384,7 +3663,7 @@ msgstr "Kategorien und Regeln"
 #: crates/kontofux-gnome/src/categorise_dialog.rs:61
 #: crates/kontofux-gnome/src/report_text.rs:335
 #: crates/kontofux-gnome/src/report_text.rs:1012
-#: crates/kontofux-gnome/src/transactions.rs:965
+#: crates/kontofux-gnome/src/transactions.rs:966
 #: crates/kontofux-gnome/src/window.rs:1641
 msgid "{n} transaction"
 msgid_plural "{n} transactions"
@@ -3463,7 +3742,7 @@ msgstr "Transaktionen kategorisieren"
 #: crates/kontofux-gnome/src/category_picker.rs:80
 #: crates/kontofux-gnome/src/report_text.rs:954
 #: crates/kontofux-gnome/src/reports_view.rs:1543
-#: crates/kontofux-gnome/src/transactions.rs:2039
+#: crates/kontofux-gnome/src/transactions.rs:2041
 msgid "Without category"
 msgstr "Ohne Kategorie"
 
@@ -3510,7 +3789,7 @@ msgstr "Q{quarter} '{year}"
 #. {month} have two digits, {year} four. Use "-" with the year first or
 #. "." with the day first (German: "{day}.{month}.{year}"): only these
 #. two forms can be typed back into date fields.
-#: crates/kontofux-gnome/src/dates.rs:66
+#: crates/kontofux-gnome/src/dates.rs:67
 msgid "{year}-{month}-{day}"
 msgstr "{day}.{month}.{year}"
 
@@ -3518,38 +3797,38 @@ msgstr "{day}.{month}.{year}"
 #. (German: "{day}. {month} {year}").
 #. Translators: a date with the abbreviated month, e.g. "28 Oct 2025"
 #. (German: "{day}. {month} {year}").
-#: crates/kontofux-gnome/src/dates.rs:74
+#: crates/kontofux-gnome/src/dates.rs:75
 #: crates/kontofux-gnome/src/report_text.rs:96
 msgid "{day} {month} {year}"
 msgstr "{day}. {month} {year}"
 
 #. Translators: a month heading, e.g. "April 2026".
-#: crates/kontofux-gnome/src/dates.rs:83
+#: crates/kontofux-gnome/src/dates.rs:84
 msgid "{month} {year}"
 msgstr "{month} {year}"
 
 #. Translators: a day on the balance chart's axis, e.g. "15 Apr"
 #. (German: "{day}. {month}"); {month} is the abbreviated month name.
-#: crates/kontofux-gnome/src/dates.rs:90
+#: crates/kontofux-gnome/src/dates.rs:91
 msgid "{day} {month}"
 msgstr "{day}. {month}"
 
 #. Translators: a date (formatted as above) and a time of day.
-#: crates/kontofux-gnome/src/dates.rs:105
+#: crates/kontofux-gnome/src/dates.rs:110
 msgid "{date} {time}"
 msgstr "{date}, {time}"
 
 #. Translators: {field} is e.g. "Booking date", {example} today's
 #. date as dates are shown.
-#: crates/kontofux-gnome/src/dates.rs:145
+#: crates/kontofux-gnome/src/dates.rs:164
 msgid "{field}: enter a date like {example}."
 msgstr "{field}: Bitte ein Datum wie {example} eingeben."
 
-#: crates/kontofux-gnome/src/dates.rs:150
+#: crates/kontofux-gnome/src/dates.rs:169
 msgid "{field}: this day doesn't exist."
 msgstr "{field}: Diesen Tag gibt es nicht."
 
-#: crates/kontofux-gnome/src/dates.rs:153
+#: crates/kontofux-gnome/src/dates.rs:172
 msgid "{field}: the year must lie between 1900 and 9999."
 msgstr "{field}: Das Jahr muss zwischen 1900 und 9999 liegen."
 
@@ -3582,10 +3861,6 @@ msgstr "Valutatag (optional)"
 #: crates/kontofux-gnome/src/depot_edit.rs:615
 msgid "Quantity"
 msgstr "Stückzahl"
-
-#: crates/kontofux-gnome/src/depot_dialogs.rs:310
-msgid "Fees"
-msgstr "Gebühren"
 
 #: crates/kontofux-gnome/src/depot_dialogs.rs:311
 msgid "Taxes Withheld"
@@ -4870,7 +5145,7 @@ msgid "Sort Positions"
 msgstr "Positionen sortieren"
 
 #: crates/kontofux-gnome/src/holdings_view.rs:378
-#: crates/kontofux-gnome/src/transactions.rs:824
+#: crates/kontofux-gnome/src/transactions.rs:825
 msgid "Show _All"
 msgstr "_Alle anzeigen"
 
@@ -5391,7 +5666,7 @@ msgstr "Von Konto"
 
 #: crates/kontofux-gnome/src/order_review.rs:254
 #: crates/kontofux-gnome/src/payment_orders_view.rs:515
-#: crates/kontofux-gnome/src/transaction_details.rs:333
+#: crates/kontofux-gnome/src/transaction_details.rs:367
 msgid "End-to-End Reference"
 msgstr "Ende-zu-Ende-Referenz"
 
@@ -6588,7 +6863,7 @@ msgid "_Mark"
 msgstr "_Markieren"
 
 #: crates/kontofux-gnome/src/recurring_dialog.rs:188
-#: crates/kontofux-gnome/src/transactions.rs:2086
+#: crates/kontofux-gnome/src/transactions.rs:2088
 msgid "Recurring Payment"
 msgstr "Regelmäßige Zahlung"
 
@@ -7098,13 +7373,6 @@ msgstr[1] ""
 msgid "Nothing more is due in this period."
 msgstr "In diesem Zeitraum ist nichts mehr fällig."
 
-#: crates/kontofux-gnome/src/report_text.rs:778
-#: crates/kontofux-gnome/src/reports_view.rs:1102
-msgid "{n} payment"
-msgid_plural "{n} payments"
-msgstr[0] "{n} Zahlung"
-msgstr[1] "{n} Zahlungen"
-
 #. Translators: {amount} e.g. "820,00 €", {n} the number of
 #. payments.
 #: crates/kontofux-gnome/src/report_text.rs:784
@@ -7595,7 +7863,7 @@ msgid "Ended"
 msgstr "Beendet"
 
 #: crates/kontofux-gnome/src/reports_view.rs:1125
-#: crates/kontofux-gnome/src/transactions.rs:2048
+#: crates/kontofux-gnome/src/transactions.rs:2050
 msgid "C_hange…"
 msgstr "Ä_ndern …"
 
@@ -7745,22 +8013,22 @@ msgid "Counterparty, Purpose or Booking Text Contains"
 msgstr "Gegenseite, Verwendungszweck oder Buchungstext enthält"
 
 #: crates/kontofux-gnome/src/rule_dialog.rs:104
-#: crates/kontofux-gnome/src/transaction_details.rs:237
+#: crates/kontofux-gnome/src/transaction_details.rs:254
 msgid "Counterparty IBAN"
 msgstr "IBAN der Gegenseite"
 
 #: crates/kontofux-gnome/src/rule_dialog.rs:105
-#: crates/kontofux-gnome/src/transaction_details.rs:332
+#: crates/kontofux-gnome/src/transaction_details.rs:366
 msgid "Creditor ID"
 msgstr "Gläubiger-ID"
 
 #: crates/kontofux-gnome/src/rule_dialog.rs:106
-#: crates/kontofux-gnome/src/transaction_details.rs:331
+#: crates/kontofux-gnome/src/transaction_details.rs:365
 msgid "Mandate Reference"
 msgstr "Mandatsreferenz"
 
 #: crates/kontofux-gnome/src/rule_dialog.rs:107
-#: crates/kontofux-gnome/src/transaction_details.rs:353
+#: crates/kontofux-gnome/src/transaction_details.rs:389
 msgid "Transaction Code"
 msgstr "Geschäftsvorfallcode"
 
@@ -8298,114 +8566,136 @@ msgstr "Verkleinern"
 msgid "Zoom In"
 msgstr "Vergrößern"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:233
+#. Translators: heads references and codes the bank sent with a
+#. transaction, shown when it is opened.
+#: crates/kontofux-gnome/src/transaction_details.rs:85
+msgid "More From the Bank"
+msgstr "Weitere Angaben der Bank"
+
+#: crates/kontofux-gnome/src/transaction_details.rs:86
+msgid "References and technical details"
+msgstr "Referenzen und technische Angaben"
+
+#: crates/kontofux-gnome/src/transaction_details.rs:250
 msgid "Recipient IBAN"
 msgstr "IBAN des Empfängers"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:233
+#: crates/kontofux-gnome/src/transaction_details.rs:250
 msgid "Recipient BIC"
 msgstr "BIC des Empfängers"
 
 #. Translators: who money came from, as banks call them on a
 #. statement (the other way round it is the "Recipient").
-#: crates/kontofux-gnome/src/transaction_details.rs:236
+#: crates/kontofux-gnome/src/transaction_details.rs:253
 msgid "Payer"
 msgstr "Auftraggeber"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:236
+#: crates/kontofux-gnome/src/transaction_details.rs:253
 msgid "Payer IBAN"
 msgstr "IBAN des Auftraggebers"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:236
+#: crates/kontofux-gnome/src/transaction_details.rs:253
 msgid "Payer BIC"
 msgstr "BIC des Auftraggebers"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:237
+#: crates/kontofux-gnome/src/transaction_details.rs:254
 msgid "Counterparty BIC"
 msgstr "BIC der Gegenseite"
 
+#. Translators: on whose behalf the recipient of a payment is paid,
+#. e.g. the shop behind a payment service ("Abweichender Empfänger").
+#: crates/kontofux-gnome/src/transaction_details.rs:266
+msgid "Ultimate Recipient"
+msgstr "Abweichender Empfänger"
+
+#. Translators: on whose behalf the payer pays ("Abweichender
+#. Auftraggeber").
+#: crates/kontofux-gnome/src/transaction_details.rs:269
+msgid "Ultimate Payer"
+msgstr "Abweichender Auftraggeber"
+
+#: crates/kontofux-gnome/src/transaction_details.rs:270
+msgid "Ultimate Counterparty"
+msgstr "Abweichende Gegenseite"
+
 #. Translators: below a recipient's name, IBAN or BIC the bank didn't
 #. send, taken from the transfer the user sent with Kontofux.
-#: crates/kontofux-gnome/src/transaction_details.rs:254
+#: crates/kontofux-gnome/src/transaction_details.rs:289
 msgid "From your transfer"
 msgstr "Aus Ihrer Überweisung"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:258
+#: crates/kontofux-gnome/src/transaction_details.rs:293
 msgid "From the details of your account “{account}”"
 msgstr "Aus den Angaben zu Ihrem Konto „{account}“"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:279
+#: crates/kontofux-gnome/src/transaction_details.rs:314
 msgid "Yes"
 msgstr "Ja"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:279
-#: crates/kontofux-gnome/src/transactions.rs:2058
-#: crates/kontofux-gnome/src/transactions.rs:2078
+#: crates/kontofux-gnome/src/transaction_details.rs:314
+#: crates/kontofux-gnome/src/transactions.rs:2060
+#: crates/kontofux-gnome/src/transactions.rs:2080
 msgid "No"
 msgstr "Nein"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:283
+#: crates/kontofux-gnome/src/transaction_details.rs:318
 msgid "Booking Text"
 msgstr "Buchungstext"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:284
-msgid "Return Reason"
-msgstr "Rückgabegrund"
-
 #. Translators: the user's account a transaction is on.
-#: crates/kontofux-gnome/src/transaction_details.rs:300
+#: crates/kontofux-gnome/src/transaction_details.rs:334
 msgid "Your Account"
 msgstr "Ihr Konto"
 
 #. Translators: when a transaction's transfer was sent, e.g. "Instant
 #. transfer · 11.12.2026 14:05".
-#: crates/kontofux-gnome/src/transaction_details.rs:306
+#: crates/kontofux-gnome/src/transaction_details.rs:340
 msgid "Sent With Kontofux"
 msgstr "Mit Kontofux gesendet"
 
 #. Translators: the purchase or sale of securities a transaction paid for.
-#: crates/kontofux-gnome/src/transaction_details.rs:319
+#: crates/kontofux-gnome/src/transaction_details.rs:353
 msgid "Securities"
 msgstr "Wertpapiere"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:334
+#: crates/kontofux-gnome/src/transaction_details.rs:368
 msgid "Customer Reference"
 msgstr "Kundenreferenz"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:335
+#: crates/kontofux-gnome/src/transaction_details.rs:369
 msgid "Batch Reference"
 msgstr "Sammlerreferenz"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:336
+#: crates/kontofux-gnome/src/transaction_details.rs:370
 msgid "Bank Reference"
 msgstr "Bankreferenz"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:348
+#: crates/kontofux-gnome/src/transaction_details.rs:384
 msgid "Imported from a file"
 msgstr "Aus Datei importiert"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:349
+#: crates/kontofux-gnome/src/transaction_details.rs:385
 msgid "Online banking"
 msgstr "Onlinebanking"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:352
+#: crates/kontofux-gnome/src/transaction_details.rs:388
 msgid "Purpose Code"
 msgstr "Purpose Code"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:354
+#: crates/kontofux-gnome/src/transaction_details.rs:390
 msgid "Booking Key"
 msgstr "Buchungsschlüssel"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:355
+#: crates/kontofux-gnome/src/transaction_details.rs:391
 msgid "Text Key Extension"
 msgstr "Textschlüsselergänzung"
 
-#: crates/kontofux-gnome/src/transaction_details.rs:356
+#: crates/kontofux-gnome/src/transaction_details.rs:392
 msgid "Primanota Number"
 msgstr "Primanota-Nummer"
 
 #. Translators: how a transaction got into Kontofux.
-#: crates/kontofux-gnome/src/transaction_details.rs:358
+#: crates/kontofux-gnome/src/transaction_details.rs:399
 msgid "Source"
 msgstr "Herkunft"
 
@@ -8449,89 +8739,89 @@ msgstr "Der Betrag muss eine Zahl sein, zum Beispiel {example}."
 msgid "Select “{name}”"
 msgstr "„{name}“ auswählen"
 
-#: crates/kontofux-gnome/src/transaction_rows.rs:359
+#: crates/kontofux-gnome/src/transaction_rows.rs:369
 msgid "Categorised automatically"
 msgstr "Automatisch kategorisiert"
 
-#: crates/kontofux-gnome/src/transaction_rows.rs:360
+#: crates/kontofux-gnome/src/transaction_rows.rs:370
 msgid "Categorised by your rule"
 msgstr "Durch Ihre Regel kategorisiert"
 
-#: crates/kontofux-gnome/src/transaction_rows.rs:361
+#: crates/kontofux-gnome/src/transaction_rows.rs:371
 msgid "A transfer between your accounts"
 msgstr "Eine Umbuchung zwischen Ihren Konten"
 
-#: crates/kontofux-gnome/src/transaction_rows.rs:370
-#: crates/kontofux-gnome/src/transactions.rs:1503
-#: crates/kontofux-gnome/src/transactions.rs:1505
+#: crates/kontofux-gnome/src/transaction_rows.rs:380
+#: crates/kontofux-gnome/src/transactions.rs:1504
+#: crates/kontofux-gnome/src/transactions.rs:1506
 msgid "Unreviewed"
 msgstr "Ungeprüft"
 
-#: crates/kontofux-gnome/src/transaction_rows.rs:383
+#: crates/kontofux-gnome/src/transaction_rows.rs:393
 msgid "Pending"
 msgstr "Vorgemerkt"
 
 #. Translators: a transaction the bank has on its books for a later
 #. date (not booked yet), shown like "Pending".
-#: crates/kontofux-gnome/src/transaction_rows.rs:386
+#: crates/kontofux-gnome/src/transaction_rows.rs:396
 msgctxt "transaction status"
 msgid "Future"
 msgstr "Terminiert"
 
 #
-#: crates/kontofux-gnome/src/transactions.rs:132
+#: crates/kontofux-gnome/src/transactions.rs:133
 msgid "Mark as _Transfer Between My Accounts"
 msgstr "Als U_mbuchung zwischen meinen Konten markieren"
 
 #
-#: crates/kontofux-gnome/src/transactions.rs:133
+#: crates/kontofux-gnome/src/transactions.rs:134
 msgid "Mark as _Not a Transfer"
 msgstr "Als k_eine Umbuchung markieren"
 
-#: crates/kontofux-gnome/src/transactions.rs:141
+#: crates/kontofux-gnome/src/transactions.rs:142
 msgid "Mark as _Reviewed"
 msgstr "Als _geprüft markieren"
 
-#: crates/kontofux-gnome/src/transactions.rs:142
-#: crates/kontofux-gnome/src/transactions.rs:1249
+#: crates/kontofux-gnome/src/transactions.rs:143
+#: crates/kontofux-gnome/src/transactions.rs:1250
 msgid "Mark as _Unreviewed"
 msgstr "Als _ungeprüft markieren"
 
-#: crates/kontofux-gnome/src/transactions.rs:143
-#: crates/kontofux-gnome/src/transactions.rs:1546
+#: crates/kontofux-gnome/src/transactions.rs:144
+#: crates/kontofux-gnome/src/transactions.rs:1547
 msgid "Change _Category…"
 msgstr "_Kategorie ändern …"
 
-#: crates/kontofux-gnome/src/transactions.rs:144
-#: crates/kontofux-gnome/src/transactions.rs:1250
-#: crates/kontofux-gnome/src/transactions.rs:1547
+#: crates/kontofux-gnome/src/transactions.rs:145
+#: crates/kontofux-gnome/src/transactions.rs:1251
+#: crates/kontofux-gnome/src/transactions.rs:1548
 msgid "_Mark as Recurring…"
 msgstr "Als _regelmäßig markieren …"
 
-#: crates/kontofux-gnome/src/transactions.rs:147
+#: crates/kontofux-gnome/src/transactions.rs:148
 msgid "_Edit This Transaction…"
 msgstr "Diese Transaktion _bearbeiten …"
 
-#: crates/kontofux-gnome/src/transactions.rs:153
+#: crates/kontofux-gnome/src/transactions.rs:154
 msgid "{n} Selected Transaction"
 msgid_plural "{n} Selected Transactions"
 msgstr[0] "{n} ausgewählte Transaktion"
 msgstr[1] "{n} ausgewählte Transaktionen"
 
-#: crates/kontofux-gnome/src/transactions.rs:817
+#: crates/kontofux-gnome/src/transactions.rs:818
 msgid "Search counterparty, purpose, IBAN, amount…"
 msgstr "Gegenpartei, Verwendungszweck, IBAN, Betrag suchen …"
 
-#: crates/kontofux-gnome/src/transactions.rs:970
+#: crates/kontofux-gnome/src/transactions.rs:971
 msgid "{selection} · {count}"
 msgstr "{selection} · {count}"
 
-#: crates/kontofux-gnome/src/transactions.rs:1020
-#: crates/kontofux-gnome/src/transactions.rs:1025
+#: crates/kontofux-gnome/src/transactions.rs:1021
+#: crates/kontofux-gnome/src/transactions.rs:1026
 msgid "No Transactions"
 msgstr "Keine Transaktionen"
 
-#: crates/kontofux-gnome/src/transactions.rs:1022
+#: crates/kontofux-gnome/src/transactions.rs:1023
 msgid ""
 "Securities accounts have no transactions: purchases and sales appear on the "
 "paying account, and each securities account shows its own on its Holdings "
@@ -8541,7 +8831,7 @@ msgstr ""
 "Konto, das sie bezahlt, und jedes Depot zeigt seine eigenen auf seiner Seite "
 "„Bestand“."
 
-#: crates/kontofux-gnome/src/transactions.rs:1027
+#: crates/kontofux-gnome/src/transactions.rs:1028
 msgid ""
 "Add one with the + button, import a statement file or synchronize with your "
 "bank."
@@ -8549,151 +8839,157 @@ msgstr ""
 "Fügen Sie eine mit der Schaltfläche + hinzu, importieren Sie eine "
 "Kontoauszugsdatei oder synchronisieren Sie mit Ihrer Bank."
 
-#: crates/kontofux-gnome/src/transactions.rs:1030
+#: crates/kontofux-gnome/src/transactions.rs:1031
 msgid "No Matching Transactions"
 msgstr "Keine passenden Transaktionen"
 
-#: crates/kontofux-gnome/src/transactions.rs:1031
+#: crates/kontofux-gnome/src/transactions.rs:1032
 msgid "Try a different search or filter."
 msgstr "Versuchen Sie eine andere Suche oder einen anderen Filter."
 
-#: crates/kontofux-gnome/src/transactions.rs:1101
-#: crates/kontofux-gnome/src/transactions.rs:1104
+#: crates/kontofux-gnome/src/transactions.rs:1102
+#: crates/kontofux-gnome/src/transactions.rs:1105
 msgid "Search Transactions"
 msgstr "Transaktionen suchen"
 
-#: crates/kontofux-gnome/src/transactions.rs:1109
+#: crates/kontofux-gnome/src/transactions.rs:1110
 msgid "Only _Unreviewed"
 msgstr "Nur _ungeprüfte"
 
-#: crates/kontofux-gnome/src/transactions.rs:1110
+#: crates/kontofux-gnome/src/transactions.rs:1111
 msgid "Only _Pending"
 msgstr "Nur _vorgemerkte"
 
-#: crates/kontofux-gnome/src/transactions.rs:1112
+#: crates/kontofux-gnome/src/transactions.rs:1113
 msgid "_Newest First"
 msgstr "_Neueste zuerst"
 
-#: crates/kontofux-gnome/src/transactions.rs:1113
+#: crates/kontofux-gnome/src/transactions.rs:1114
 msgid "_Oldest First"
 msgstr "Ä_lteste zuerst"
 
-#: crates/kontofux-gnome/src/transactions.rs:1119
-#: crates/kontofux-gnome/src/transactions.rs:1123
+#: crates/kontofux-gnome/src/transactions.rs:1120
+#: crates/kontofux-gnome/src/transactions.rs:1124
 msgid "Filter and Order"
 msgstr "Filtern und sortieren"
 
-#: crates/kontofux-gnome/src/transactions.rs:1125
+#: crates/kontofux-gnome/src/transactions.rs:1126
 msgid "_Collapse All"
 msgstr "Alle _einklappen"
 
-#: crates/kontofux-gnome/src/transactions.rs:1135
+#: crates/kontofux-gnome/src/transactions.rs:1136
 msgid "_Expand All"
 msgstr "Alle _ausklappen"
 
-#: crates/kontofux-gnome/src/transactions.rs:1147
-#: crates/kontofux-gnome/src/transactions.rs:1151
+#: crates/kontofux-gnome/src/transactions.rs:1148
+#: crates/kontofux-gnome/src/transactions.rs:1152
 msgid "Select Transactions"
 msgstr "Transaktionen auswählen"
 
-#: crates/kontofux-gnome/src/transactions.rs:1237
+#: crates/kontofux-gnome/src/transactions.rs:1238
 msgid "Mark _Reviewed"
 msgstr "Als _geprüft markieren"
 
-#: crates/kontofux-gnome/src/transactions.rs:1243
+#: crates/kontofux-gnome/src/transactions.rs:1244
 msgid "C_ategory…"
 msgstr "_Kategorie …"
 
-#: crates/kontofux-gnome/src/transactions.rs:1254
+#: crates/kontofux-gnome/src/transactions.rs:1255
 msgid "Select _All"
 msgstr "_Alle auswählen"
 
-#: crates/kontofux-gnome/src/transactions.rs:1260
-#: crates/kontofux-gnome/src/transactions.rs:1263
+#: crates/kontofux-gnome/src/transactions.rs:1261
+#: crates/kontofux-gnome/src/transactions.rs:1264
 msgid "More Actions"
 msgstr "Weitere Aktionen"
 
-#: crates/kontofux-gnome/src/transactions.rs:1294
+#: crates/kontofux-gnome/src/transactions.rs:1295
 msgid "Nothing selected"
 msgstr "Nichts ausgewählt"
 
-#: crates/kontofux-gnome/src/transactions.rs:1296
+#: crates/kontofux-gnome/src/transactions.rs:1297
 msgid "{n} selected"
 msgid_plural "{n} selected"
 msgstr[0] "{n} ausgewählt"
 msgstr[1] "{n} ausgewählt"
 
-#: crates/kontofux-gnome/src/transactions.rs:1542
+#: crates/kontofux-gnome/src/transactions.rs:1543
 msgid "_Reviewed"
 msgstr "_Geprüft"
 
-#: crates/kontofux-gnome/src/transactions.rs:1545
+#: crates/kontofux-gnome/src/transactions.rs:1546
 msgid "_Edit Transaction…"
 msgstr "Transaktion _bearbeiten …"
 
 #
-#: crates/kontofux-gnome/src/transactions.rs:1548
+#: crates/kontofux-gnome/src/transactions.rs:1549
 msgid "_Transfer Between My Accounts"
 msgstr "_Umbuchung zwischen meinen Konten"
 
-#: crates/kontofux-gnome/src/transactions.rs:1549
+#: crates/kontofux-gnome/src/transactions.rs:1550
 msgid "_Delete Transaction"
 msgstr "Transaktion _löschen"
 
-#: crates/kontofux-gnome/src/transactions.rs:1555
+#: crates/kontofux-gnome/src/transactions.rs:1556
 msgid "Transaction Actions"
 msgstr "Transaktionsaktionen"
 
-#: crates/kontofux-gnome/src/transactions.rs:1814
+#: crates/kontofux-gnome/src/transactions.rs:1815
 msgid "Add Payee to _Address Book…"
 msgstr "Zahlungspartner ins _Adressbuch aufnehmen …"
 
 #. Translators: a category chosen by Kontofux, e.g. "Groceries
 #. (automatic)".
-#: crates/kontofux-gnome/src/transactions.rs:2044
+#: crates/kontofux-gnome/src/transactions.rs:2046
 msgid "{category} (automatic)"
 msgstr "{category} (automatisch)"
 
 #
-#: crates/kontofux-gnome/src/transactions.rs:2064
+#: crates/kontofux-gnome/src/transactions.rs:2066
 msgid "_Not a Transfer"
 msgstr "_Keine Umbuchung"
 
 #
-#: crates/kontofux-gnome/src/transactions.rs:2064
+#: crates/kontofux-gnome/src/transactions.rs:2066
 msgid "Not a Transfer Between My Accounts"
 msgstr "Keine Umbuchung zwischen meinen Konten"
 
 #
-#: crates/kontofux-gnome/src/transactions.rs:2066
+#: crates/kontofux-gnome/src/transactions.rs:2068
 msgid "Mark as _Transfer"
 msgstr "Als _Umbuchung markieren"
 
 #
-#: crates/kontofux-gnome/src/transactions.rs:2066
+#: crates/kontofux-gnome/src/transactions.rs:2068
 msgid "Mark as Transfer Between My Accounts"
 msgstr "Als Umbuchung zwischen meinen Konten markieren"
 
 #
-#: crates/kontofux-gnome/src/transactions.rs:2071
+#: crates/kontofux-gnome/src/transactions.rs:2073
 msgid "Transfer Between Your Accounts"
 msgstr "Umbuchung zwischen Ihren Konten"
 
-#: crates/kontofux-gnome/src/transactions.rs:2080
+#: crates/kontofux-gnome/src/transactions.rs:2082
 msgid "Ed_it…"
 msgstr "Be_arbeiten …"
 
-#: crates/kontofux-gnome/src/transactions.rs:2080
+#: crates/kontofux-gnome/src/transactions.rs:2082
 msgid "Edit Recurring Payment…"
 msgstr "Regelmäßige Zahlung bearbeiten …"
 
-#: crates/kontofux-gnome/src/transactions.rs:2082
+#: crates/kontofux-gnome/src/transactions.rs:2084
 msgid "_Mark…"
 msgstr "_Markieren …"
 
-#: crates/kontofux-gnome/src/transactions.rs:2082
+#: crates/kontofux-gnome/src/transactions.rs:2084
 msgid "Mark as Recurring…"
 msgstr "Als regelmäßig markieren …"
+
+#: crates/kontofux-gnome/src/transactions.rs:2122
+msgid "Show {n} More"
+msgid_plural "Show {n} More"
+msgstr[0] "{n} weiteren anzeigen"
+msgstr[1] "{n} weitere anzeigen"
 
 #: crates/kontofux-gnome/src/transfer_shortcut.rs:133
 msgid "T_ransfer To"

@@ -24,6 +24,8 @@
 // layer the UI reads directly. The default categories are in
 // `reports::builtin`.
 
+mod bank_details;
+
 use kontofux_model::offline_demo;
 
 use crate::contacts::ContactInput;
@@ -177,7 +179,8 @@ const DEMO_MONTHS: u32 = 14;
 /// About 14 months of everyday banking up to `today`: salary on the last
 /// banking day (with a raise and a Christmas bonus), rent, utilities,
 /// subscriptions, weekly groceries, card spending settled monthly from the
-/// main account, savings transfers between the user's own accounts, a few
+/// main account, savings transfers between the user's own accounts, one of
+/// each kind a bank says more about (`bank_details`), a few
 /// transactions the user categorised by hand, a few no rule knows and a
 /// pending card payment. Categories come from the built-in rules unless
 /// noted (`categories` resolves the keys of the hand-picked ones).
@@ -199,6 +202,7 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
             transaction_code: Some("153".to_string()),
             purpose_code: Some("SALA".to_string()),
             booking_text: Some("Lohn, Gehalt, Rente".to_string()),
+            extras: bank_details::salary(),
             ..tx(
                 MAIN_ACCOUNT,
                 "ACME Software GmbH",
@@ -384,6 +388,13 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
         if month == 7 {
             card(&mut demo, "Booking.com", "Hotel Ostsee", 42_000, day(11));
             card(&mut demo, "Lufthansa", "Flug MUC-HAM", 31_000, day(11));
+        }
+        // In the last complete month, one of each kind a bank says more about.
+        if index == month_index(today) - 1 {
+            if demo.push(bank_details::card_payment_abroad(day(12))) {
+                card_spending += bank_details::HOTEL;
+            }
+            bank_details::of_a_month(day).into_iter().for_each(|tx| _ = demo.push(tx));
         }
 
         // The card bill of last month, from the main account; the card
@@ -928,6 +939,25 @@ mod tests {
             assert_eq!(booking.counterparty, order.payee_name());
             assert_eq!(offline_demo::holder(order.payee_iban()).map(|holder| holder.name), Some(order.payee_name()));
             assert!(booking.booking_date < today);
+        }
+    }
+
+    /// One of each kind of transaction whose details show more than its
+    /// fields.
+    #[test]
+    fn the_demo_has_transactions_a_bank_says_more_about() {
+        use crate::extras::{keys, Scope};
+        for today in [DEMO_DAY, Date::new(2026, 1, 1).unwrap(), Date::new(2028, 3, 31).unwrap()] {
+            let database = Database::seeded(today);
+            let with = |holds: fn(&Transaction) -> bool| database.transactions.iter().filter(|tx| holds(tx)).count();
+            assert_eq!(with(|tx| tx.extras.get(keys::ORIGINAL_AMOUNT).is_some()), 1, "paid in another currency");
+            assert_eq!(with(|tx| tx.extras.text(keys::ULTIMATE_PARTY).is_some()), 1);
+            assert_eq!(with(|tx| tx.extras.text(keys::RETURN_TEXT).is_some() && tx.return_reason.is_some()), 1);
+            assert_eq!(with(|tx| tx.extras.text(keys::ACCOUNT_NUMBER).is_some() && tx.counterparty_iban.is_none()), 1);
+            assert_eq!(with(|tx| tx.extras.records(keys::PARTS).len() == 3), 1);
+            for tx in seed_transactions(&default_categories(), today) {
+                assert_eq!(tx.extras.check(Scope::Transaction), Ok(()), "as a bank could send it: {tx:?}");
+            }
         }
     }
 

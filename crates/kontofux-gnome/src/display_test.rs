@@ -188,13 +188,26 @@ pub(crate) fn needless_breaks(widget: &impl IsA<gtk::Widget>, room: i32) -> Vec<
 /// The word of `text`, shown by `layout`, in the middle of which the byte
 /// `at` is, and its width; `None` between words (or after a hyphen).
 fn word_broken_at(layout: &gtk::pango::Layout, text: &str, at: usize) -> Option<(String, i32)> {
-    let ends_word = |c: char| (c.is_whitespace() && c != '\u{a0}') || matches!(c, '-' | '–' | '/');
-    let (before, after) = (&text[..at], &text[at..]);
-    if before.is_empty() || after.is_empty() || before.ends_with(ends_word) || after.starts_with(ends_word) {
+    // Lines may break after a hyphen, but not before a digit (UAX #14): the
+    // whole of "2026-11-10" is one word.
+    let ends_word = |end: usize| {
+        let next = text[end..].chars().next();
+        match text[..end].chars().next_back() {
+            Some('-' | '–') => next.is_none_or(|c| !c.is_ascii_digit()),
+            Some(c) => {
+                c == '/'
+                    || (c.is_whitespace() && c != '\u{a0}')
+                    || next.is_some_and(|c| c.is_whitespace() && c != '\u{a0}')
+            }
+            None => true,
+        }
+    };
+    if at >= text.len() || ends_word(at) {
         return None;
     }
-    let start = before.rfind(ends_word).map_or(0, |end| end + before[end..].chars().next().map_or(0, char::len_utf8));
-    let end = at + after.find(ends_word).unwrap_or(after.len());
+    let ends = || text.char_indices().map(|(index, _)| index).chain([text.len()]);
+    let start = ends().rfind(|end| *end < at && ends_word(*end)).unwrap_or(0);
+    let end = ends().find(|end| *end > at && ends_word(*end)).unwrap_or(text.len());
     let whole = layout.copy();
     whole.set_width(-1);
     let x = |byte: usize| i32::try_from(byte).map_or(0, |byte| whole.index_to_pos(byte).x());

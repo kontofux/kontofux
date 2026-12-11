@@ -37,13 +37,24 @@ shows everything known about the transaction, and every value can be selected
 and copied: first who the money went to or came from (name, IBAN, BIC), the
 purpose in the lines your bank's statement has, dates and, in a list of several
 accounts, which of yours it is on; then its category and what else you can
-change; at the end references and your bank's codes. The search finds a purpose
-however many spaces the bank put between its words.
+change. **More From the Bank** at the end opens to references (such as the
+mandate of a direct debit) and your bank's codes. A transaction your bank gives
+no name for is called what the bank calls the booking. The search finds a
+purpose however many spaces the bank put between its words.
+
+Where your bank says more, the details have it: for a payment in another
+currency the **Amount in Foreign Currency** with the exchange rate and the bank's
+**Fees**; when and with which card it was paid; on whose behalf somebody was paid,
+e.g. the shop behind a payment service (**Ultimate Recipient**; the search finds
+it); why a payment was returned, in the bank's words; invoice numbers. If your
+bank booked several payments as one, **Payments in This Batch** opens to each of
+them (the search finds their names, too). Old transfers may have an account
+number and bank code instead of an IBAN.
 
 Not every bank sends the other side's IBAN, and for card payments there is
 none. If you sent the transfer with Kontofux and your bank's booking has its
 reference, the details show the recipient's IBAN and BIC "From your transfer"
-(as long as the order is in **Payment Orders**), and for a transfer between
+(also after the order is removed from **Payment Orders**), and for a transfer between
 your accounts those of your other account. What your bank sent is never
 replaced.
 
