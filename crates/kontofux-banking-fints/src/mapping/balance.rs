@@ -28,6 +28,7 @@ const LIMITED_ORDERS: [(SegmentId, i64); 2] =
 pub fn balance_details(balances: &Balances, account: &Account) -> BankExtras {
     let booked = balances.booked();
     let pending = balances.pending().filter(|pending| pending.amount() != booked.amount());
+    let product = Some(balances.product_name()).filter(|name| !name.trim().is_empty()).or(account.product_name());
     let mut extras = BankExtras::builder();
     extras
         .put(keys::BALANCE_AT, moment(booked.date(), booked.time()))
@@ -38,7 +39,7 @@ pub fn balance_details(balances: &Balances, account: &Account) -> BankExtras {
         .put(keys::BOOKED_AT, balances.booked_at().and_then(|(day, time)| moment(day, time)))
         .put(keys::DUE_DATE, balances.due_date().and_then(date))
         .put(keys::SEIZABLE_AMOUNT, not_zero(balances.seizable()))
-        .text(keys::PRODUCT_NAME, balances.product_name());
+        .text(keys::PRODUCT_NAME, product);
     if let Some(pending) = pending.filter(|pending| not_zero(Some(pending.amount())).is_some()) {
         extras.put(keys::PENDING_AT, moment(pending.date(), pending.time()));
     }

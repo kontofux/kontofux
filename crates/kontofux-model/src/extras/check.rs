@@ -114,6 +114,18 @@ pub struct KeySpec {
     pub(super) scopes: u64,
 }
 
+impl KeySpec {
+    /// Whether the helper may send it as a part of a `scope`.
+    pub fn belongs_to(&self, scope: Scope) -> bool {
+        self.scopes & scope.bit() != 0
+    }
+
+    /// Whether the helper may send it at all.
+    pub fn comes_from_the_helper(&self) -> bool {
+        self.scopes != 0
+    }
+}
+
 /// The longest text of `key`.
 pub(super) fn max_text(key: u16) -> usize {
     keys::spec(key).map_or(MAX_TEXT, |spec| spec.max_text)

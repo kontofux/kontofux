@@ -31,9 +31,13 @@ pub(super) fn about(extras: &mut ExtrasBuilder, statement: &Statement) -> usize 
         .put(keys::PERIOD_END, period.and_then(|period| moment(period.to())))
         .put(keys::CURRENCY, statement.currency().and_then(|currency| Currency::new(currency.as_str()).ok()))
         .text(keys::NAME, party.name())
+        .text(keys::IBAN, party.iban().map(|iban| iban.as_str()))
         .text(keys::BIC, party.bic().map(|bic| bic.as_str()))
+        .text(keys::ACCOUNT_NUMBER, party.account_number())
+        .text(keys::BANK_CODE, party.bank_code())
         .text(keys::ADDRESS, party.address().map(address).as_deref())
-        .text(keys::BANK_NAME, party.bank_name());
+        .text(keys::BANK_NAME, party.bank_name())
+        .text(keys::BANK_ADDRESS, party.bank_address().map(address).as_deref());
 
     let summary = statement.summary();
     extras.put(keys::NET_TOTAL, summary.and_then(|summary| summary.net()).and_then(decimal));

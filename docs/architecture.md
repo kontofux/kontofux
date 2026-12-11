@@ -1995,7 +1995,7 @@ vanished meanwhile):
   overlapping ranges it makes a new one each time. Read again, its values
   replace the stored ones, and what it doesn't repeat stays; two statements of
   one read that can't be told apart are one record, the first one's values
-  first. What the account itself says (holder, BIC, currency) isn't
+  first. What the account itself says (holder, IBAN, BIC, currency, …) isn't
   kept again. Imported files do the same, and so do a depot's statements of
   movements (number, period, how much of each security there was before and
   after). Only the account dialog shows something of them:
@@ -2140,8 +2140,10 @@ their module documentation):
   `RemoteStatement`, dated by the closing balance or the last booking, with
   what the statement says as a whole (`mapping/extras/statement.rs`): id and
   number, period and time it was made, balances with their credit lines, totals,
-  interest conditions, notes, and the holder, address and bank it names.
-- With the balance (`mapping/balance.rs`): product, credit line, amount used,
+  interest conditions, notes, and the account, holder, address and bank it
+  names.
+- With the balance (`mapping/balance.rs`): product (else that of the user
+  parameter data), credit line, amount used,
   overdraft, pending balance (unless it is the booked one), due date, seizable
   amount, when it was booked, and the account's limits from the user parameter
   data, in general and for (instant) transfers. Zeros are left out.
@@ -2547,6 +2549,8 @@ the order.
   the names, IBAN and BIC on it, its file name (only a text, never a path), the
   notes on the closing of the account, on terms, and the advertisement. The
   receipt code isn't kept: it is valid for one answer of the bank.
+- Every key the helper may send is sent in `tests/inventory.rs`, for documents
+  that say all of it.
 - Not kept, on purpose: page numbers and whether more pages follow, the
   account a depot's statement names (the one it was asked for), what the reader
   noticed about the form; the own side's address and bank in a booking (the

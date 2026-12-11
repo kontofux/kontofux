@@ -219,8 +219,13 @@ impl About<'_> {
             .text(keys::OWN_NAME, name.filter(|name| only_name || self.holder != Some(*name)))
             .text(keys::OWN_ULTIMATE_PARTY, ultimate.filter(|own| name != Some(*own) && self.holder != Some(*own)));
         let sides = [self.holder, name, ultimate, other.and_then(Party::name), other.and_then(Party::ultimate_name)];
-        let initiating = details.initiating_party().and_then(Party::name);
-        values.text(keys::INITIATING_PARTY, initiating.filter(|initiating| !sides.contains(&Some(*initiating))));
+        let initiating = details.initiating_party();
+        let address_known = other.and_then(Party::address);
+        let initiating_address = initiating.and_then(Party::address).filter(|own| Some(*own) != address_known);
+        let initiating = initiating.and_then(Party::name).filter(|name| !sides.contains(&Some(*name)));
+        values
+            .text(keys::INITIATING_PARTY, initiating)
+            .text(keys::INITIATING_ADDRESS, initiating_address.map(address).as_deref());
     }
 
     /// The references, each unless another one says it.

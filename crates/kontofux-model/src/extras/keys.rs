@@ -546,8 +546,9 @@ keys! {
     /// Parts of the booking's text that couldn't be read or say something
     /// else than what was used, as the bank wrote them.
     OTHER_FIELDS = 189: Records(OtherField) in [Transaction];
-    /// Like [`ADDRESS`], of the counterparty's bank.
-    BANK_ADDRESS = 190: Text in [Transaction, BatchPart, Entry];
+    /// Like [`ADDRESS`], of the counterparty's bank, or of the bank of a
+    /// statement's account.
+    BANK_ADDRESS = 190: Text in [Transaction, BatchPart, Entry, Statement];
     /// The fees of [`BOOKING_CHARGES`] one by one.
     BOOKING_CHARGE_RECORDS = 191: Records(Charge) in [Transaction];
     /// The identification of the message that itemises the booking.
@@ -675,4 +676,7 @@ keys! {
     /// Of a depot: its bank asks for a TAN each time it sends the movements,
     /// so a synchronization of all accounts leaves them out.
     MOVEMENTS_NEED_TAN = 239: Flag in [];
+
+    /// Like [`ADDRESS`], of [`INITIATING_PARTY`].
+    INITIATING_ADDRESS = 240: Text in [Transaction, BatchPart, Entry];
 }
