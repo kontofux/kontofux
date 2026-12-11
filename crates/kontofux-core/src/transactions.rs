@@ -360,10 +360,13 @@ mod tests {
         assert_ne!(*crate::schema::encode(&session).unwrap(), *encoded);
     }
 
-    /// Generous limits: the structural test above is the real guard; this
-    /// one catches a return to deep copies (est. 15 ms for 30,000
-    /// transactions in a release build, several times that unoptimised).
+    /// The structural test above is the real guard; this one shows a return
+    /// to deep copies in figures (est. 15 ms for 30,000 transactions in a
+    /// release build, several times that unoptimised). Not in the default
+    /// suite: a busy machine may take longer than a few milliseconds for
+    /// anything.
     #[test]
+    #[ignore]
     fn copying_a_big_database_is_quick() {
         let database = big_database(BIG);
 

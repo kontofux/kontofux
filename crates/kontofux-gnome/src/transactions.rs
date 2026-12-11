@@ -2466,10 +2466,45 @@ mod tests {
         });
     }
 
+    /// All of `widget`'s descendants and itself.
+    fn with_descendants(widget: &gtk::Widget) -> Vec<gtk::Widget> {
+        let children = std::iter::successors(widget.first_child(), gtk::Widget::next_sibling);
+        std::iter::once(widget.clone()).chain(children.flat_map(|child| with_descendants(&child))).collect()
+    }
+
+    /// Each tooltip set costs a round trip to the X server: set on every
+    /// bind they cost several times the rest of it.
+    #[test]
+    fn binding_a_recycled_row_sets_no_tooltips() {
+        crate::display_test::with_gtk(|| {
+            let view = view();
+            let widgets = ItemWidgets::new(&view.state);
+            let set = Rc::new(Cell::new(0));
+            for widget in with_descendants(widgets.stack.upcast_ref()) {
+                for property in ["tooltip-text", "tooltip-markup", "has-tooltip"] {
+                    let set = Rc::clone(&set);
+                    widget.connect_notify_local(Some(property), move |_, _| set.set(set.get() + 1));
+                }
+            }
+            for row in mixed_rows() {
+                widgets.bind(row, &view.state);
+                widgets.unbind();
+            }
+            assert_eq!(set.get(), 0);
+
+            widgets.amount.set_tooltip_text(Some("seen"));
+            assert!(set.get() > 0, "the test would see one");
+        });
+    }
+
     /// What scrolling costs per row that comes into view: binding it to a
     /// recycled widget and laying that out. (Before the rows had fixed
-    /// columns: 210 µs and 790 µs; with them 37 µs and 375 µs.)
+    /// columns: 210 µs and 790 µs; with them 37 µs and 375 µs.) Not in the
+    /// default suite: how long it takes depends on the machine and what
+    /// else it does. Run it with
+    /// `cargo test -p kontofux-gnome recycled_row_is_cheap -- --ignored --nocapture`.
     #[test]
+    #[ignore]
     fn binding_a_recycled_row_is_cheap() {
         crate::display_test::with_gtk(|| {
             let view = view();
