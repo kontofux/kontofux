@@ -2798,7 +2798,13 @@ mod tests {
     /// content (800 pixels high) of a window, which is never shown itself
     /// and to be destroyed.
     fn unopened_view() -> (Rc<TransactionsView>, adw::ViewStack, adw::Window) {
-        let view = view();
+        unopened_view_with_details(Vec::new)
+    }
+
+    fn unopened_view_with_details(
+        details: fn() -> Vec<(String, String)>,
+    ) -> (Rc<TransactionsView>, adw::ViewStack, adw::Window) {
+        let view = view_with_details(details);
         let pages = adw::ViewStack::new();
         pages.add_named(&gtk::Label::new(None), Some("other"));
         pages.add_named(view.widget(), Some("transactions"));
@@ -2916,6 +2922,58 @@ mod tests {
             for item in items {
                 assert!(item.grab_focus());
                 assert!(focused(&view).is_some());
+            }
+            window.destroy();
+        });
+    }
+
+    /// Going backwards, the row with the focus used to take it again.
+    #[test]
+    fn the_keyboard_focus_moves_through_every_row_in_both_directions() {
+        crate::display_test::with_gtk(|| {
+            let database = big_database(BigDatabase { accounts: 1, years: 1, per_month: 2 });
+            let (view, _, window) = unopened_view_with_details(long_details);
+            let source =
+                Source { database: &database, account_ids: None, analysis: None, settings: Settings::default() };
+            view.catch_up(CatchUp::Reload, &source, false);
+            view.state.build_waiting(None);
+            let list_view = view.state.list_view.get().and_then(glib::WeakRef::upgrade).unwrap();
+            let last = view.state.model.n_items() - 1;
+            let expanded = built(&view).into_iter().find_map(|(_, row)| match row {
+                Row::Transaction(row) => Some(row.id),
+                _ => None,
+            });
+
+            for (expand, selecting) in [(false, false), (true, false), (false, true), (true, true)] {
+                for widgets in view.state.items.borrow().values() {
+                    let id = widgets.bound_transaction();
+                    widgets.transaction.set_expanded(expand && id.is_some() && id == expanded);
+                }
+                view.state.set_selection_mode(selecting);
+                for (direction, rows) in [
+                    (gtk::DirectionType::TabForward, (0..=last).collect::<Vec<_>>()),
+                    (gtk::DirectionType::Down, (0..=last).collect()),
+                    (gtk::DirectionType::TabBackward, (0..=last).rev().collect()),
+                    (gtk::DirectionType::Up, (0..=last).rev().collect()),
+                ] {
+                    let case = format!("{direction:?}, expanded: {expand}, selecting: {selecting}");
+                    let row_at = |position| {
+                        let items = view.state.items.borrow();
+                        let (_, widgets) = items.iter().find(|(item, _)| item.position() == position).unwrap();
+                        Rc::clone(widgets)
+                    };
+                    row_at(rows[0]).stack.parent().unwrap().grab_focus();
+                    let mut passed = vec![focused(&view).expect("the first row takes the focus")];
+                    // In a window that isn't shown only the rows take the
+                    // focus, not what else is in them.
+                    while passed.len() < rows.len() && list_view.child_focus(direction) {
+                        passed.push(focused(&view).expect("a row takes the focus"));
+                    }
+                    assert_eq!(passed, rows, "{case}");
+                    let transaction = (0..=last).map(row_at).find(|row| row.bound_transaction().is_some()).unwrap();
+                    transaction.stack.grab_focus();
+                    assert!(!transaction.stack.child_focus(direction), "{case}: the row keeps the focus");
+                }
             }
             window.destroy();
         });

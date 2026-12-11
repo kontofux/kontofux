@@ -989,7 +989,8 @@ list's last: the Home, End and Page keys create the row they go to and give
 it the keyboard focus at once, which an empty widget can't take (`RowModel`
 knows when it announces a change, `State::may_wait`). The widgets of a row
 are in a `row_stack::RowStack`, a `GtkStack` that passes the focus GTK gives
-the list item on to the row it shows; the list item of a day's heading,
+the list item on to the row it shows, and lets go of it when the focus moves
+on in either direction; the list item of a day's heading,
 which has nothing to focus, takes it itself, as the arrow keys and Tab don't
 get past a row that can't. Another number format fills in the rows on
 screen again instead of replacing them. Tooltips of widgets made per row are

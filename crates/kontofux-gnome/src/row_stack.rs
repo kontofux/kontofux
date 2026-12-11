@@ -67,6 +67,13 @@ mod imp {
             let Some(row) = self.stack.visible_child() else { return false };
             row.grab_focus() || row.child_focus(gtk::DirectionType::TabForward)
         }
+
+        fn focus(&self, direction: gtk::DirectionType) -> bool {
+            // GTK's default would give the focus back to the row it is
+            // leaving. (A row off the screen isn't mapped and takes the
+            // focus only when it is grabbed.)
+            self.stack.child_focus(direction) || (self.obj().focus_child().is_none() && self.grab_focus())
+        }
     }
 }
 
