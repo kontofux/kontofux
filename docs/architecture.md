@@ -857,6 +857,11 @@ Every format change follows this procedure:
   If the session ends anyway, `shutdown` writes the newest version on the
   main thread (`Saver::save_at_exit`), after a running save and instead of
   any that hasn't started (`SaveGate`), so no older version can land last.
+  The end of the session waits for saves only, not for a bank operation that is running (unlike
+  closing a window, which asks, and locking, which waits): the operation is
+  cut off. A payment being sent was saved as `Sending` before, so it becomes
+  `Unknown` at the next start and is never sent again by itself, but the
+  user has to check with the bank what waiting a few seconds would have told.
   Only a crash, a kill or a power loss loses changes: at most those of the
   last 3 seconds (plus the time the save they were waiting for takes); what
   must survive one is flushed (payments, bank checkpoints) or saved at once
