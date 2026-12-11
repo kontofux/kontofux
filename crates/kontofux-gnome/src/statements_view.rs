@@ -57,6 +57,9 @@ pub(crate) fn statement_title(info: Option<&StatementInfo>, received: Timestamp)
 struct ScopeAccount {
     id: u64,
     name: String,
+    /// The account's group in the sidebar, where the dialog covers all
+    /// groups: accounts of different banks often have the same name.
+    group: Option<String>,
     /// Linked to a bank: its statements can be fetched.
     linked: bool,
 }
@@ -75,21 +78,25 @@ impl Scope {
     /// The scope of `filter` in `database`; `None` if its group or account
     /// is gone.
     fn of(database: &kontofux_core::Database, filter: AccountFilter) -> Option<Self> {
-        let account = |account: &kontofux_core::Account| ScopeAccount {
+        let scoped = |account: &kontofux_core::Account, group: Option<&str>| ScopeAccount {
             id: account.id,
             name: account.name.clone(),
+            group: group.map(str::to_owned),
             linked: database.account_link(account.id).is_some(),
         };
         let groups = &database.account_groups;
         let (name, accounts) = match filter {
-            AccountFilter::All => (None, groups.iter().flat_map(|group| &group.accounts).map(account).collect()),
+            AccountFilter::All => {
+                let accounts = groups.iter().flat_map(|group| group.accounts.iter().map(move |a| (a, &group.name)));
+                (None, accounts.map(|(account, group)| scoped(account, Some(group))).collect())
+            }
             AccountFilter::Group(id) => {
                 let group = groups.iter().find(|group| group.id == id)?;
-                (Some(group.name.as_str()), group.accounts.iter().map(account).collect())
+                (Some(group.name.as_str()), group.accounts.iter().map(|account| scoped(account, None)).collect())
             }
             AccountFilter::Account(id) => {
                 let found = database.account(id)?;
-                (Some(found.name.as_str()), vec![account(found)])
+                (Some(found.name.as_str()), vec![scoped(found, None)])
             }
         };
         let title = match name {
@@ -127,13 +134,14 @@ impl Scope {
         }
     }
 
-    /// The heading of an account's statements: its name, unless the dialog
-    /// is about that account alone.
-    fn heading<'a>(&self, account: &'a ScopeAccount) -> &'a str {
+    /// The heading of an account's statements, and the line below it: its
+    /// name and, among all accounts, its group; nothing if the dialog is
+    /// about that account alone.
+    fn heading<'a>(&self, account: &'a ScopeAccount) -> (&'a str, &'a str) {
         if self.is_single_account() {
-            ""
+            ("", "")
         } else {
-            &account.name
+            (&account.name, account.group.as_deref().unwrap_or_default())
         }
     }
 }
@@ -246,7 +254,8 @@ impl View {
         };
         self.stack.set_visible_child_name(if by_account.is_empty() { "empty" } else { "list" });
         for (account, statements) in by_account {
-            let group = plain_text::preferences_group(self.scope.heading(account), "");
+            let (title, description) = self.scope.heading(account);
+            let group = plain_text::preferences_group(title, description);
             for statement in statements {
                 group.add(&self.row(statement));
             }
@@ -713,9 +722,23 @@ mod tests {
     fn statements_are_headed_by_their_account_unless_the_dialog_is_about_one() {
         let (db, giro, ..) = database();
         let all = Scope::of(&db, AccountFilter::All).unwrap();
-        assert_eq!(all.heading(&all.accounts[0]), "Giro");
+        assert_eq!(all.heading(&all.accounts[0]), ("Giro", "Bank"));
+        let group = Scope::of(&db, AccountFilter::Group(db.account_groups[0].id)).unwrap();
+        assert_eq!(group.heading(&group.accounts[0]), ("Giro", ""), "the title names the group");
         let single = Scope::of(&db, AccountFilter::Account(giro)).unwrap();
-        assert_eq!(single.heading(&single.accounts[0]), "");
+        assert_eq!(single.heading(&single.accounts[0]), ("", ""));
+    }
+
+    #[test]
+    fn accounts_of_the_same_name_at_two_banks_are_told_apart() {
+        use kontofux_core::{AccountType, Currency, Money};
+        let (mut db, ..) = database();
+        db.add_account("Other Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+
+        let all = Scope::of(&db, AccountFilter::All).unwrap();
+
+        let giros: Vec<_> = all.accounts.iter().map(|a| all.heading(a)).filter(|(name, _)| *name == "Giro").collect();
+        assert_eq!(giros, [("Giro", "Bank"), ("Giro", "Other Bank")]);
     }
 
     #[test]

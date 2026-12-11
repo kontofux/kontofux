@@ -1836,7 +1836,8 @@ as delivered that the app hasn't stored:
   scope (main menu "Statements"; an account's context menu, for linked
   accounts and accounts with stored statements; the account row's badge of
   new statements, a button): one account, a group's or all accounts, one
-  list per account with statements (`Scope`, GTK-free and tested); new ones
+  list per account with statements, among all accounts with its group's name
+  below the account's (`Scope`, GTK-free and tested); new ones
   badged, open/save as (see §5 "Attachment blobs"). "Fetch New" there
   fetches the scope (`StatementScope::{All, Group, Account}`), "Fetch
   Electronic Statements" in the main menu all accounts, its toast offering
@@ -1899,9 +1900,10 @@ backend's capabilities are asked from the helper when first needed in a
 run (not at unlock, which would start a helper in every run), callers
 arriving meanwhile sharing that answer (`asked_once.rs`), and while they
 are asked the dialog is already open with a "checking" page. "Payment
-Orders" (`payment_orders_view.rs`) lists the newest 50 orders and older
-ones a page at a time, building an order's detail rows on its first
-expansion.
+Orders" (`payment_orders_view.rs`) lists the newest 50 orders, every older one that needs the user's
+attention (outcome unknown, executed after all, a failed instant transfer)
+and the others a page at a time (`Listed`, GTK-free and tested), building an
+order's detail rows on its first expansion.
 The three forms share their payee rows (`payment_form.rs::PayeeFields`; the
 IBAN, Bank and BIC rows with the bank directory lookup are `iban_rows.rs`,
 which the address book's editor uses too). Its "Choose…" picker

@@ -18,9 +18,12 @@
 // The history has no limit, so the dialog shows the newest orders first
 // and older ones a page at a time ("Show Older Orders"), and an order's
 // detail rows are built when it is first expanded: years of transfers
-// don't delay the dialog or keep thousands of rows alive.
+// don't delay the dialog or keep thousands of rows alive. An order that
+// needs the user's attention is listed however old it is: alerts send the
+// user here to check it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -151,7 +154,9 @@ pub(crate) fn present(window: &KontofuxWindow) {
         dialog: dialog.clone(),
         list,
         stack,
-        page: Cell::new(Page::default()),
+        limit: Cell::new(PAGE_SIZE),
+        unrecognised: Cell::new(0),
+        listed: RefCell::default(),
         older: RefCell::new(None),
     });
     view.refresh();
@@ -257,68 +262,79 @@ fn count_u32(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// How many orders the history shows at first, and how many more each
-/// "Show Older Orders" adds.
+/// How many orders the history shows at first (besides those that need
+/// attention), and how many more each "Show Older Orders" adds.
 const PAGE_SIZE: usize = 50;
 
-/// Which of the history's orders (newest first) are shown: the first
-/// `shown` of `total`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Page {
-    shown: usize,
-    total: usize,
+/// The orders of the history that are listed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Listed {
+    /// Their ids, newest first.
+    ids: Vec<u64>,
+    /// Older ones are left for "Show Older Orders".
+    has_older: bool,
 }
 
-impl Default for Page {
-    /// Nothing listed yet; the first page is wanted.
-    fn default() -> Self {
-        Page { shown: PAGE_SIZE, total: 0 }
+impl Listed {
+    /// Of `history` (newest first: each order's id and whether it needs
+    /// the user's attention), every order that needs attention and the
+    /// `limit` newest others.
+    fn of(history: impl IntoIterator<Item = (u64, bool)>, limit: usize) -> Self {
+        let mut listed = Listed::default();
+        let mut others = 0;
+        for (id, needs_attention) in history {
+            if !needs_attention {
+                if others == limit {
+                    listed.has_older = true;
+                    continue;
+                }
+                others += 1;
+            }
+            listed.ids.push(id);
+        }
+        listed
+    }
+
+    /// Where the orders are that this list has and `shown` doesn't, as
+    /// (position, id) in this list, so that inserting them in this order
+    /// turns `shown` into it; `None` if that isn't possible (an order
+    /// shown is gone from the list).
+    fn added_to(&self, shown: &[u64]) -> Option<Vec<(usize, u64)>> {
+        let mut shown = shown.iter().peekable();
+        let added = self.ids.iter().copied().enumerate().filter(|(_, id)| shown.next_if_eq(&id).is_none()).collect();
+        shown.next().is_none().then_some(added)
     }
 }
 
-impl Page {
-    /// The page of a history of `total` orders that shows what this one
-    /// showed (at least the first page; fewer if fewer are left).
-    fn of(self, total: usize) -> Page {
-        Page { shown: self.shown.max(PAGE_SIZE).min(total), total }
-    }
-
-    /// The page after "Show Older Orders".
-    fn older(self) -> Page {
-        Page { shown: self.shown.saturating_add(PAGE_SIZE).min(self.total), total: self.total }
-    }
-
-    /// Orders not shown yet.
-    fn has_older(self) -> bool {
-        self.shown < self.total
-    }
-}
-
-/// Whether an order's row opens expanded: it needs the user's attention.
-fn opens_expanded(order: &PaymentOrder) -> bool {
+/// Whether an order needs the user's attention: it is always listed, and
+/// its row opens expanded.
+fn needs_attention(order: &PaymentOrder) -> bool {
     *order.state() == PaymentOrderState::Unknown
         || order.executed_despite().is_some()
         || order.instant_status() == Some(InstantStatus::Failed)
 }
 
-/// The orders `range` of the history (newest first) with the names of
-/// their accounts.
-fn orders_in(app: &KontofuxApplication, range: std::ops::Range<usize>) -> Vec<(PaymentOrder, String)> {
-    let session = app.session();
-    let Some(database) = session.as_ref().map(|session| &session.database) else { return Vec::new() };
-    database
-        .payment_orders()
-        .skip(range.start)
-        .take(range.len())
-        .map(|order| {
-            let account = database.account(order.account_id()).map(|a| a.name.clone()).unwrap_or_default();
-            (order.clone(), account)
-        })
-        .collect()
+/// The history's orders to list, with `limit` that need no attention.
+fn listed_orders(app: &KontofuxApplication, limit: usize) -> Listed {
+    app.with_database(|database| {
+        Listed::of(database.payment_orders().map(|order| (order.id(), needs_attention(order))), limit)
+    })
+    .unwrap_or_default()
 }
 
-fn order_count(app: &KontofuxApplication) -> usize {
-    app.session().as_ref().map_or(0, |session| session.database.payment_orders().count())
+/// The orders `ids` with the names of their accounts, by id.
+fn orders_of(app: &KontofuxApplication, ids: impl Iterator<Item = u64>) -> HashMap<u64, (PaymentOrder, String)> {
+    let ids: HashSet<u64> = ids.collect();
+    app.with_database(|database| {
+        let wanted = database.payment_orders().filter(|order| ids.contains(&order.id()));
+        wanted
+            .map(|order| {
+                let account = database.account(order.account_id()).map(|a| a.name.clone()).unwrap_or_default();
+                (order.id(), (order.clone(), account))
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 struct View {
@@ -326,40 +342,49 @@ struct View {
     dialog: adw::Dialog,
     list: gtk::ListBox,
     stack: gtk::Stack,
-    /// The orders listed.
-    page: Cell<Page>,
+    /// How many orders that need no attention are listed at most.
+    limit: Cell<usize>,
+    /// The rows above the orders: bank orders Kontofux doesn't know.
+    unrecognised: Cell<usize>,
+    /// The orders listed, below those.
+    listed: RefCell<Vec<u64>>,
     /// "Show Older Orders", while there are older ones.
     older: RefCell<Option<adw::ButtonRow>>,
 }
 
 impl View {
-    /// Lists the history anew, as many orders as before.
+    /// Lists the history anew, as many pages as before.
     fn refresh(self: &Rc<Self>) {
         self.list.remove_all();
         self.older.take();
+        self.listed.take();
         let Some(app) = self.app.upgrade() else { return };
-        let page = self.page.get().of(order_count(&app));
-        self.page.set(page);
-        let unrecognised: Vec<UnrecognisedOrder> =
-            app.session().as_ref().map(|session| orders::unrecognised(&session.database)).unwrap_or_default();
-        let empty = page.total == 0 && unrecognised.is_empty();
-        self.stack.set_visible_child_name(if empty { "empty" } else { "list" });
+        let unrecognised = app.with_database(orders::unrecognised).unwrap_or_default();
+        self.unrecognised.set(unrecognised.len());
         for found in unrecognised {
             self.list.append(&self.unrecognised_row(&found));
         }
-        self.append_orders(&app, 0..page.shown);
+        let listed = listed_orders(&app, self.limit.get());
+        let added = listed.ids.iter().copied().enumerate().collect();
+        self.insert_orders(&app, listed, added);
+        let empty = self.list.first_child().is_none();
+        self.stack.set_visible_child_name(if empty { "empty" } else { "list" });
     }
 
-    /// Appends the rows of the orders `range` and, if older ones are left,
-    /// "Show Older Orders".
-    fn append_orders(self: &Rc<Self>, app: &KontofuxApplication, range: std::ops::Range<usize>) {
+    /// Inserts the rows of the orders `added` (position and id in
+    /// `listed`, see [`Listed::added_to`]), which makes the list show
+    /// `listed`, and offers "Show Older Orders" if older ones are left.
+    fn insert_orders(self: &Rc<Self>, app: &KontofuxApplication, listed: Listed, added: Vec<(usize, u64)>) {
         if let Some(older) = self.older.take() {
             self.list.remove(&older);
         }
-        for (order, account) in orders_in(app, range) {
-            self.list.append(&self.row(app, order, account));
+        let mut orders = orders_of(app, added.iter().map(|(_, id)| *id));
+        for (position, id) in added {
+            if let Some((order, account)) = orders.remove(&id) {
+                self.list.insert(&self.row(app, order, account), self.row_index(position));
+            }
         }
-        if self.page.get().has_older() {
+        if listed.has_older {
             let older = plain_text::button_row(&gettext("Show _Older Orders"));
             older.set_use_underline(true);
             let weak = Rc::downgrade(self);
@@ -371,25 +396,30 @@ impl View {
             self.list.append(&older);
             self.older.replace(Some(older));
         }
+        self.listed.replace(listed.ids);
     }
 
-    /// Adds the next page of older orders below the ones shown.
+    /// The list row of the order at `position` of the listed ones.
+    fn row_index(&self, position: usize) -> i32 {
+        i32::try_from(self.unrecognised.get() + position).unwrap_or(i32::MAX)
+    }
+
+    /// Adds the next page of older orders to the ones shown.
     fn show_older(self: &Rc<Self>) {
         let Some(app) = self.app.upgrade() else { return };
-        let page = self.page.get();
-        if order_count(&app) != page.total {
+        self.limit.set(self.limit.get().saturating_add(PAGE_SIZE));
+        let listed = listed_orders(&app, self.limit.get());
+        let added = listed.added_to(&self.listed.borrow());
+        let Some(added) = added else {
             // The history changed meanwhile: the shown rows may be stale.
-            self.page.set(page.older());
             self.refresh();
             return;
-        }
-        let older = page.older();
-        self.page.set(older);
-        // The focus was on the button, which goes: the first older order
-        // takes its place and the focus.
-        let first_new = self.older.borrow().as_ref().map(|button| button.index());
-        self.append_orders(&app, page.shown..older.shown);
-        if let Some(row) = first_new.and_then(|index| self.list.row_at_index(index)) {
+        };
+        // The focus was on the button, which goes: the first order added
+        // gets it.
+        let first = added.first().map(|(position, _)| self.row_index(*position));
+        self.insert_orders(&app, listed, added);
+        if let Some(row) = first.and_then(|index| self.list.row_at_index(index)) {
             row.grab_focus();
         }
     }
@@ -450,7 +480,7 @@ impl View {
             icon.add_css_class("warning");
         }
         row.add_prefix(&icon);
-        if opens_expanded(&order) {
+        if needs_attention(&order) {
             self.add_details(&row, &order, &account);
             row.set_expanded(true);
         } else {
@@ -664,26 +694,61 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_history_is_shown_a_page_at_a_time() {
-        let first = Page::default().of(120);
-        assert_eq!(first, Page { shown: PAGE_SIZE, total: 120 });
-        assert!(first.has_older());
-        let second = first.older();
-        assert_eq!(second.shown, 2 * PAGE_SIZE);
-        let last = second.older();
-        assert_eq!(last.shown, 120, "no more than there are");
-        assert!(!last.has_older());
-        assert_eq!(last.older(), last);
+    /// A history of the orders `newest` down to 1; those of `attention`
+    /// need it.
+    fn history(newest: u64, attention: &'static [u64]) -> impl Iterator<Item = (u64, bool)> {
+        (1..=newest).rev().map(move |id| (id, attention.contains(&id)))
     }
 
     #[test]
-    fn listing_the_history_again_keeps_the_pages_shown() {
-        let shown = Page::default().of(120).older();
-        assert_eq!(shown.of(121).shown, 2 * PAGE_SIZE, "a new order: as many as before");
-        assert_eq!(shown.of(30), Page { shown: 30, total: 30 }, "removed ones: all left");
-        assert_eq!(Page::default().of(0), Page { shown: 0, total: 0 });
-        assert_eq!(Page { shown: 0, total: 0 }.of(80).shown, PAGE_SIZE, "at least the first page");
+    fn the_history_is_listed_up_to_the_limit() {
+        assert_eq!(Listed::of(history(0, &[]), 3), Listed { ids: vec![], has_older: false });
+        assert_eq!(Listed::of(history(2, &[]), 3), Listed { ids: vec![2, 1], has_older: false });
+        assert_eq!(Listed::of(history(3, &[]), 3), Listed { ids: vec![3, 2, 1], has_older: false });
+        assert_eq!(Listed::of(history(5, &[]), 3), Listed { ids: vec![5, 4, 3], has_older: true });
+    }
+
+    #[test]
+    fn orders_needing_attention_are_always_listed() {
+        // (orders, those needing attention, limit) -> listed, more left
+        type Case = (u64, &'static [u64], usize, &'static [u64], bool);
+        let cases: [Case; 5] = [
+            (9, &[2], 3, &[9, 8, 7, 2], true),
+            (9, &[1, 4, 8], 3, &[9, 8, 7, 6, 4, 1], true),
+            // They don't count towards the page.
+            (5, &[5, 4], 3, &[5, 4, 3, 2, 1], false),
+            (4, &[1], 3, &[4, 3, 2, 1], false),
+            (3, &[1, 2, 3], 0, &[3, 2, 1], false),
+        ];
+        for (newest, attention, limit, ids, has_older) in cases {
+            let listed = Listed::of(history(newest, attention), limit);
+            assert_eq!(listed, Listed { ids: ids.to_vec(), has_older }, "{newest} {attention:?} {limit}");
+        }
+    }
+
+    #[test]
+    fn an_older_page_goes_between_the_orders_shown() {
+        let shown = Listed::of(history(9, &[2, 5]), 2);
+        assert_eq!(shown.ids, [9, 8, 5, 2]);
+        let next = Listed::of(history(9, &[2, 5]), 4);
+        let added = next.added_to(&shown.ids).unwrap();
+        assert_eq!(added, [(2, 7), (3, 6)]);
+
+        let mut list = shown.ids;
+        for (position, id) in added {
+            list.insert(position, id);
+        }
+
+        assert_eq!(list, next.ids);
+        assert_eq!(next.added_to(&list), Some(vec![]));
+    }
+
+    #[test]
+    fn a_shown_order_that_is_gone_needs_a_new_list() {
+        let next = Listed::of(history(9, &[]), 4);
+        assert_eq!(next.added_to(&[9, 8, 2]), None, "no longer needs attention");
+        assert_eq!(next.added_to(&[10, 9]), None, "removed");
+        assert_eq!(next.added_to(&[8, 7]), Some(vec![(0, 9), (3, 6)]), "a new order");
     }
 
     #[test]
@@ -708,13 +773,13 @@ mod tests {
         let rules =
             PaymentRules { today: Date::new(2026, 11, 16).unwrap(), instant_transfers: false, dated_transfers: false };
         let order = PaymentOrder::validate_draft(&draft, rules, || "REF1".into(), now).unwrap();
-        assert!(!opens_expanded(&order), "{:?}", order.state());
+        assert!(!needs_attention(&order), "{:?}", order.state());
         let id = database.add_payment_order(order, now).unwrap();
-        assert!(!opens_expanded(database.payment_order(id).unwrap()), "being sent");
+        assert!(!needs_attention(database.payment_order(id).unwrap()), "being sent");
 
         database.record_payment_in_doubt(id, now).unwrap();
 
-        assert!(opens_expanded(database.payment_order(id).unwrap()), "outcome unknown");
+        assert!(needs_attention(database.payment_order(id).unwrap()), "outcome unknown");
     }
 
     #[test]

@@ -35,10 +35,10 @@ A release's section is also its release notes on GitHub.
   Address Book…". The demo database (`--dev`) has a few made-up contacts.
 - Main menu → "Statements" lists the stored electronic statements of what
   is selected in the sidebar: one account, a group or all accounts, one
-  list per account; "Fetch New" there fetches for all of them. The
-  sidebar's badge of new statements is a button that opens the account's
-  statements, and the message after "Fetch Electronic Statements" has a
-  "Show" button when new ones arrived.
+  list per account, with its group's name among all accounts; "Fetch New"
+  there fetches for all of them. The sidebar's badge of new statements is a
+  button that opens the account's statements, and the message after "Fetch
+  Electronic Statements" has a "Show" button when new ones arrived.
 - Demo mode (`--dev`): a newly created demo database has a bank
   connection "Demo Bank (offline)" for its checking and savings accounts,
   so transfers, standing orders, the payee check and the PIN, TAN and
@@ -106,8 +106,8 @@ A release's section is also its release notes on GitHub.
   payments in "Transfers Between Your Accounts" no longer search the whole
   history once per transaction, which made them slow with a long history.
 - "Payment Orders" opens at once with a long history: it lists the newest
-  50 orders, **Show Older Orders** adds more, and an order's details are
-  filled in when it is expanded.
+  50 orders and all that need your attention, **Show Older Orders** adds
+  more, and an order's details are filled in when it is expanded.
 - "New Transfer", "Standing Orders" and "Scheduled Transfers" open at
   once the first time after Kontofux started, showing that online banking
   is being checked, instead of reacting only after that check. An account

@@ -501,7 +501,8 @@ arrived, **Show** on the message lists them.
 
 Main menu → **Statements** lists the stored statements of what is selected
 in the sidebar: one account, a group, or all accounts (one list per
-account). An account's context menu → **Statements** lists that account's.
+account, with its group's name). An account's context menu → **Statements**
+lists that account's.
 New statements are marked until you open them; an account that has some
 shows a document button in the sidebar, which opens its statements.
 **Open** shows a statement in your PDF viewer (from a temporary decrypted
@@ -575,9 +576,10 @@ decide whether to cancel or send anyway — "Send Anyway" moves the risk of a
 wrong payee to you.
 
 Sent orders are listed under **Payment Orders**, the newest first; **Show
-Older Orders** at the end of the list adds older ones. If Kontofux can't tell
-whether the bank received a transfer (e.g. the connection dropped), it says
-so and never sends it again by itself: check with your bank, then mark the
+Older Orders** at the end of the list adds older ones. An order you should
+check is always listed, however old it is. If Kontofux can't tell whether
+the bank received a transfer (e.g. the connection dropped), it says so and
+never sends it again by itself: check with your bank, then mark the
 order there. Kontofux keeps track of such orders until you have checked them,
 and learns by itself when the bank turns out to have accepted one; an order
 it can't match to one of its own is listed with **Dismiss**. The next
