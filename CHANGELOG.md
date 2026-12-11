@@ -101,8 +101,9 @@ A release's section is also its release notes on GitHub.
 - Expanding a transaction with a long comment, reference or category no
   longer pushes the amounts, menus and arrows of all rows out of the window:
   long values take several lines. In narrow windows with large text a
-  securities account's movements and the buttons in "Payment Orders" are no
-  longer cut off either.
+  securities account's figures, positions and movements and the buttons in
+  "Payment Orders" are no longer cut off either, nor, with text of any size,
+  the gain in a position's detail.
 - The transaction list can be used from the keyboard alone: the arrow keys
   and Tab no longer stop at a month's heading, and Home, End, Page Up and
   Page Down move through the list from there. So can the positions and

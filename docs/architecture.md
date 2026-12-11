@@ -1100,9 +1100,13 @@ the tab is visible. Their rows are `AdwActionRow`s, which can't take the
 keyboard focus outside a `GtkListBox` (but stop Tab and the arrow keys when
 asked to), so the list item around a row or a month's heading has the focus
 and the accessible label, and Enter, Space and a click activate it; only the
-closed positions' heading is a button with a focus of its own. A position's detail is an `AdwNavigationView` page
-inside the tab, built once and refilled, that lists the newest 100 entries
-itself and the rest on the Movements list (filtered to the security).
+closed positions' heading is a button with a focus of its own. Like the
+transaction list, the tab fits the narrowest window with large text: figures
+above the lists go below each other, a gain breaks between its amount and its
+percentage, and a list whose amounts still don't fit scrolls sideways. A
+position's detail is an `AdwNavigationView` page inside the tab, built once
+and refilled, that lists the newest 100 entries itself and the rest on the
+Movements list (filtered to the security).
 Unknown figures are "—", never partial sums presented as the whole: the
 header's gains leave out the positions whose gain isn't known and say so.
 What the user changes there (an entry opened or added, a mismatch

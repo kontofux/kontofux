@@ -237,21 +237,17 @@ impl HoldingsView {
         name.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let value = heading_label("title-2");
         value.add_css_class("numeric");
-        let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let title_line = wrapping_line(12);
         title_line.append(&name);
         title_line.append(&value);
         // Each gain is red on its own when it is a loss.
-        let unrealised = heading_label("numeric");
+        let unrealised = figure_label(0.0, &["numeric"]);
         let unrealised_heading = heading_label("dim-label");
         unrealised_heading.set_label(&gettext("Unrealised"));
-        let unrealised_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        unrealised_line.append(&unrealised_heading);
-        unrealised_line.append(&unrealised);
+        let unrealised_line = figure_line(&unrealised_heading, &unrealised);
         let realised = heading_label("numeric");
         let realised_heading = heading_label("dim-label");
-        let realised_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        realised_line.append(&realised_heading);
-        realised_line.append(&realised);
+        let realised_line = figure_line(&realised_heading, &realised);
         let left_out = wrapping_label(&["caption", "dim-label"]);
         let stale_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
         stale_icon.add_css_class("warning");
@@ -308,14 +304,17 @@ impl HoldingsView {
             .valign(gtk::Align::Center)
             .build();
         add_button.update_property(&[gtk::accessible::Property::Label(&gettext("Add"))]);
-        let spacer = gtk::Box::builder().hexpand(true).build();
-        let toolbar =
-            gtk::Box::builder().spacing(8).margin_start(16).margin_end(16).margin_top(12).margin_bottom(8).build();
+        let controls = gtk::Box::builder().spacing(8).hexpand(true).halign(gtk::Align::End).build();
+        controls.append(&kind_filter);
+        controls.append(&sort_button);
+        controls.append(&add_button);
+        let toolbar = wrapping_line(8);
+        toolbar.set_margin_start(16);
+        toolbar.set_margin_end(16);
+        toolbar.set_margin_top(12);
+        toolbar.set_margin_bottom(8);
         toolbar.append(&mode);
-        toolbar.append(&spacer);
-        toolbar.append(&kind_filter);
-        toolbar.append(&sort_button);
-        toolbar.append(&add_button);
+        toolbar.append(&controls);
 
         let positions = gio::ListStore::new::<glib::BoxedAnyObject>();
         let positions_view = list_view(&positions, &position_factory(&state));
@@ -325,10 +324,10 @@ impl HoldingsView {
         movements_banner.set_button_label(Some(&gettext("Show _All")));
         let movements_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         movements_box.append(&movements_banner);
-        movements_box.append(&scrolled(&movements_view));
+        movements_box.append(&scrolled_list(&movements_view));
         let empty = adw::StatusPage::builder().icon_name("view-list-bullet-symbolic").vexpand(true).build();
         let content = gtk::Stack::builder().vexpand(true).build();
-        content.add_named(&scrolled(&positions_view), Some(POSITIONS));
+        content.add_named(&scrolled_list(&positions_view), Some(POSITIONS));
         content.add_named(&movements_box, Some(MOVEMENTS));
         content.add_named(&empty, Some("empty"));
 
@@ -608,7 +607,7 @@ impl HoldingsView {
         );
         style::mark_negative(&self.value, summary.value.is_some_and(|value| value.is_negative()));
         let (unrealised, loss) = depot_rows::unrealised_text(&summary, settings);
-        self.unrealised.set_label(&unrealised);
+        self.unrealised.set_label(&breaking_between_parts(&unrealised));
         style::mark_negative(&self.unrealised, loss);
         self.realised_heading.set_label(&depot_rows::realised_heading(today.year()));
         let (realised, loss) = depot_rows::realised_text(&summary, account.currency(), settings);
@@ -848,6 +847,40 @@ fn wrapping_label(classes: &[&str]) -> gtk::Label {
     label
 }
 
+/// A label of figures, its text set with [`breaking_between_parts`].
+fn figure_label(xalign: f32, classes: &[&str]) -> gtk::Label {
+    let justify = if xalign > 0.5 { gtk::Justification::Right } else { gtk::Justification::Left };
+    let label = gtk::Label::builder().xalign(xalign).justify(justify).wrap(true).build();
+    for class in classes {
+        label.add_css_class(class);
+    }
+    label
+}
+
+/// `text` ("+123,45 € · +11,1 %") as a [`figure_label`] shows it: where
+/// there is no room for one line, each of its parts gets its own; an amount
+/// is never torn apart.
+fn breaking_between_parts(text: &str) -> String {
+    let parts: Vec<String> = text.split(" · ").map(|part| part.replace(' ', "\u{a0}")).collect();
+    parts.join("\u{a0}· ")
+}
+
+/// A line of widgets `spacing` apart which go below each other only where
+/// not even their least widths fit beside each other: what is wider than
+/// the window is cut off without a sign, with all rows of the list below.
+fn wrapping_line(spacing: i32) -> adw::WrapBox {
+    adw::WrapBox::builder().child_spacing(spacing).line_spacing(spacing).wrap_policy(adw::WrapPolicy::Minimum).build()
+}
+
+/// `heading` and `figure` beside each other or, where there is no room for
+/// that, below each other.
+fn figure_line(heading: &gtk::Label, figure: &gtk::Label) -> adw::WrapBox {
+    let line = adw::WrapBox::builder().child_spacing(6).build();
+    line.append(heading);
+    line.append(figure);
+    line
+}
+
 /// Shows `text` on `label`, or hides it without one.
 fn set_optional(label: &gtk::Label, text: Option<String>) {
     label.set_visible(text.is_some());
@@ -873,6 +906,15 @@ fn list_view(store: &gio::ListStore, factory: &gtk::SignalListItemFactory) -> gt
 
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(child).build()
+}
+
+/// Scrolls `list`, whose rows fit any window; only huge amounts in large
+/// text in the least one don't. Then it can be scrolled sideways: the
+/// window would cut the amounts off without a sign.
+fn scrolled_list(list: &gtk::ListView) -> gtk::ScrolledWindow {
+    let scrolled = scrolled(list);
+    scrolled.set_hscrollbar_policy(gtk::PolicyType::Automatic);
+    scrolled
 }
 
 /// Puts `items` into `store`: replaces everything if `rebind`, else only
@@ -1015,9 +1057,7 @@ impl PositionWidgets {
         warning.add_css_class("warning");
         let value = gtk::Label::builder().xalign(1.0).build();
         value.add_css_class("numeric");
-        let gain = gtk::Label::builder().xalign(1.0).build();
-        gain.add_css_class("caption");
-        gain.add_css_class("numeric");
+        let gain = figure_label(1.0, &["caption", "numeric"]);
         let figures = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
         figures.append(&value);
         figures.append(&gain);
@@ -1025,7 +1065,7 @@ impl PositionWidgets {
         row.add_suffix(&figures);
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
 
-        let heading_label = heading_label("heading");
+        let heading_label = wrapping_label(&["heading"]);
         heading_label.set_hexpand(true);
         let chevron = gtk::Image::from_icon_name("pan-end-symbolic");
         let inner = gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(6).margin_bottom(6).build();
@@ -1054,7 +1094,7 @@ impl PositionWidgets {
                 self.row.set_title(&texts.title);
                 self.row.set_subtitle(&texts.subtitle);
                 self.value.set_label(&texts.value);
-                self.gain.set_label(&texts.gain);
+                self.gain.set_label(&breaking_between_parts(&texts.gain));
                 self.gain.set_visible(!texts.gain.is_empty());
                 style::mark_negative(&self.gain, texts.loss);
                 self.warning.set_visible(texts.warning.is_some());
@@ -1089,21 +1129,22 @@ struct EntryWidgets {
 impl EntryWidgets {
     fn new() -> Self {
         let row = plain_text::action_row("", "");
-        // Wraps before it widens the row (and with it the whole list) past
-        // a narrow window's edge, which would cut the amounts off.
+        // Under the amount, and wraps: beside it, it would widen the row
+        // (and with it the whole list) past a narrow window's edge.
         let status = wrapping_label(&["caption"]);
-        status.set_valign(gtk::Align::Center);
         status.set_xalign(1.0);
         status.set_justify(gtk::Justification::Right);
         status.add_css_class("dim-label");
         let linked = gtk::Image::from_icon_name("insert-link-symbolic");
         linked.set_tooltip_text(Some(&depot_rows::linked_text()));
         linked.set_accessible_role(gtk::AccessibleRole::Presentation);
-        let amount = gtk::Label::builder().valign(gtk::Align::Center).xalign(1.0).build();
+        let amount = gtk::Label::builder().xalign(1.0).build();
         amount.add_css_class("numeric");
-        row.add_suffix(&status);
+        let figures = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+        figures.append(&amount);
+        figures.append(&status);
         row.add_suffix(&linked);
-        row.add_suffix(&amount);
+        row.add_suffix(&figures);
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
         EntryWidgets { row, amount, status, linked }
     }
@@ -1113,6 +1154,7 @@ impl EntryWidgets {
         self.row.set_subtitle(&texts.subtitle);
         let amount = texts.amount.map(|amount| depot_rows::money_text(amount, settings)).unwrap_or_default();
         self.amount.set_label(&amount);
+        self.amount.set_visible(!amount.is_empty());
         style::mark_negative(&self.amount, texts.amount.is_some_and(|amount| amount.is_negative()));
         set_optional(&self.status, texts.status.clone());
         self.linked.set_visible(texts.linked);
@@ -1242,15 +1284,20 @@ impl Detail {
         value.add_css_class("numeric");
         let holding = wrapping_label(&["numeric"]);
         let price_as_of = wrapping_label(&["caption", "dim-label"]);
-        let gain = heading_label("title-2");
-        gain.add_css_class("numeric");
+        let gain = figure_label(0.0, &["title-2", "numeric"]);
         let cost = wrapping_label(&["numeric"]);
         let cost_source = wrapping_label(&["caption", "dim-label"]);
         let value_card = card(&gettext("Value"), &[value.upcast_ref(), holding.upcast_ref(), price_as_of.upcast_ref()]);
         let gain_card = card(&gettext("Gain"), &[gain.upcast_ref(), cost.upcast_ref(), cost_source.upcast_ref()]);
-        let cards = gtk::Box::builder().spacing(12).homogeneous(true).build();
-        cards.append(&value_card);
-        cards.append(&gain_card);
+        // Equally wide, also where they are below each other.
+        let cards = wrapping_line(12);
+        cards.set_justify(adw::JustifyMode::Fill);
+        cards.set_justify_last_line(true);
+        let width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        for card in [&value_card, &gain_card] {
+            width.add_widget(card);
+            cards.append(card);
+        }
 
         let axis = gtk::DrawingArea::builder().accessible_role(gtk::AccessibleRole::Presentation).build();
         let plot = gtk::DrawingArea::builder().accessible_role(gtk::AccessibleRole::Img).hexpand(true).build();
@@ -1457,7 +1504,7 @@ impl Detail {
         self.value.set_label(&detail.value);
         self.holding.set_label(&detail.holding);
         set_optional(&self.price_as_of, detail.price_as_of.clone());
-        self.gain.set_label(&detail.gain);
+        self.gain.set_label(&breaking_between_parts(&detail.gain));
         style::mark_negative(&self.gain, detail.loss);
         self.cost.set_label(&detail.cost);
         self.cost_source.set_label(&detail.cost_source);
@@ -1593,7 +1640,7 @@ mod tests {
     #[test]
     fn a_movement_fits_the_least_window_with_large_text() {
         crate::display_test::with_gtk(|| {
-            for scale in [1.0, 1.25, 1.5] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
                 let _scaled = crate::display_test::text_scale(scale);
                 let widgets = EntryWidgets::new();
                 let long = "A security whose name goes on and on ".repeat(5);
@@ -1868,5 +1915,58 @@ mod tests {
             }
             window.destroy();
         });
+    }
+
+    /// Amounts up to a million, a long name and a status in the least
+    /// window (360 pixels): what doesn't fit is cut off without a sign.
+    #[test]
+    fn the_tab_fits_the_least_window_with_large_text() {
+        crate::display_test::with_gtk(|| {
+            let least = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Horizontal, -1).0;
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                let (view, window, _) = unshown_view(&depot());
+                view.value.set_label("1.234.567,89 €");
+                view.unrealised.set_label(&breaking_between_parts("+123.456,78 € · +11,1 %"));
+                view.realised_heading.set_label("Realisiert 2026");
+                view.realised.set_label("+123.456,78 €");
+                view.kind_filter.set_model(Some(&gtk::StringList::new(&["All Types", "Bonds and Certificates"])));
+                view.kind_filter.set_visible(true);
+                let tab = view.navigation.visible_page().unwrap().child().unwrap();
+                let lists = [&view.positions_view, &view.movements_view];
+                for list in lists {
+                    list.parent().unwrap().set_visible(false);
+                }
+                assert!(least(&tab) <= 360, "{scale}, above the lists: {}", least(&tab));
+                let gain = "+123.456,78 € · +11,1 %";
+                let detail = &view.detail;
+                detail.value.set_label("1.234.567,89 €");
+                detail.gain.set_label(&breaking_between_parts(gain));
+                detail.cost.set_label("Einstand 1.111.111,11 € · Durchschnitt 107,0094 €");
+                let detail = detail.page.upcast_ref();
+                assert!(least(detail) <= 360, "{scale}, a position's detail: {}", least(detail));
+                window.destroy();
+
+                let position = PositionWidgets::new(&Weak::new());
+                position.row.set_title(&"A security whose name goes on and on ".repeat(5));
+                position.warning.set_visible(true);
+                position.value.set_label("1.234.567,89 €");
+                position.gain.set_label(&breaking_between_parts(gain));
+                // "Closed Positions (12)" in German.
+                position.heading_label.set_label("Geschlossene Positionen (12)");
+                for widget in [position.row.upcast_ref(), position.heading.upcast_ref()] {
+                    assert!(least(widget) <= 360 - 2 * 16, "{scale}, a position: {}", least(widget));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_gain_breaks_only_between_its_parts() {
+        for (text, shown) in
+            [("+1.234,56 € · +11,1 %", "+1.234,56\u{a0}€\u{a0}· +11,1\u{a0}%"), ("-12,00 €", "-12,00\u{a0}€"), ("", "")]
+        {
+            assert_eq!(breaking_between_parts(text), shown);
+        }
     }
 }
