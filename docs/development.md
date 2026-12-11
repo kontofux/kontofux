@@ -119,7 +119,8 @@ they actually ran.
 
 A few tests of `kontofux-gnome` build real widgets (`display_test.rs`), for
 what depends on how GTK and libadwaita behave; they show no window, simulate
-no input and skip with a note where there is no display, as in CI. Keep
+no input and skip with a note where there is no display, as in CI. Tests
+that only lay out text (the IBAN font) need no display and run everywhere. Keep
 decisions in functions that need no GTK, and test those.
 
 `cargo deny check` (configuration in `deny.toml`) checks the dependencies
@@ -167,6 +168,8 @@ pin says how to find the current value):
 | Rust SDK extension of the Flatpak (`rust-stable//25.08`) | OSTree commit | `build-aux/flatpak/build.sh` |
 | flatpak-builder-tools (cargo-sources.json) | commit | `build-aux/flatpak/build.sh` |
 | cargo-deny | version and SHA-256 | `build-aux/ci/install-cargo-deny.sh` |
+| adwaita-fonts release the IBAN font is made from | version and SHA-256 | `build-aux/iban-font/build.py` |
+| fontTools, which makes it | version and SHA-256 | `build-aux/iban-font/requirements.txt` |
 
 Not pinned, on purpose: the Debian and Ubuntu packages the jobs install
 with `apt-get` (Debian stable only gets security fixes, and superseded
@@ -174,6 +177,32 @@ package versions disappear from the mirrors, so a pin would break the
 build instead of protecting it; the image digest fixes the base), and the
 hosted runner image (`ubuntu-latest`, updated by GitHub every week; the
 builds run in the pinned containers or with pinned tools).
+
+## The IBAN font
+
+IBANs are shown in a small font of Kontofux's own, "Kontofux IBAN"
+(`crates/kontofux-gnome/resources/fonts/`): the capital letters and digits of
+Adwaita Mono, and of each a wide form with a gap on its right (why and how it
+is used: [architecture.md](architecture.md), "Payments"). The font is
+committed, so building Kontofux needs no font tools. To change it (the gap
+is `GAP`) or to take a newer adwaita-fonts release, edit
+`build-aux/iban-font/build.py` and run it in a virtual environment:
+
+```sh
+python3 -m venv target/ci-tools/font-venv
+target/ci-tools/font-venv/bin/pip install --require-hashes -r build-aux/iban-font/requirements.txt
+target/ci-tools/font-venv/bin/python build-aux/iban-font/build.py           # downloads the release, writes the font
+target/ci-tools/font-venv/bin/python build-aux/iban-font/build.py --check   # compares with the committed font
+```
+
+The same script, release and fontTools give the same bytes. The tests of
+`iban_font.rs` check the font as Pango lays it out; update the widths there
+with it.
+
+Adwaita Mono is under the SIL Open Font License 1.1, which applies to
+derived fonts too: the font stays under it, has a name of its own, keeps the
+upstream copyright notices in its name table, and its licence text
+(`KontofuxIBAN-LICENSE.txt`, written by the script) is installed next to it.
 
 ## Translations
 

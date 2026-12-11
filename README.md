@@ -188,6 +188,12 @@ the terms of the [GNU General Public License](COPYING), version 3 or (at
 your option) any later version. Licensing information for every file is in
 [`REUSE.toml`](REUSE.toml) and [`LICENSES/`](LICENSES/).
 
+The font IBANs are shown in, "Kontofux IBAN", is derived from Adwaita Mono
+([adwaita-fonts](https://gitlab.gnome.org/GNOME/adwaita-fonts), itself based
+on [Iosevka](https://typeof.net/Iosevka/)) and is under the
+[SIL Open Font License 1.1](crates/kontofux-gnome/resources/fonts/KontofuxIBAN-LICENSE.txt)
+like it.
+
 ## Acknowledgements
 
 The [GNOME](https://www.gnome.org) project and the
