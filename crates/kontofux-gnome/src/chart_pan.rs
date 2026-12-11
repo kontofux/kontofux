@@ -19,7 +19,9 @@
 // lets everything else through to the page, which keeps its kinetic
 // scrolling; a touchpad gesture keeps the axis it started with, so a
 // slightly diagonal vertical swipe never pans. Clicks and tooltips add the
-// offset to their position (`content_x`).
+// offset to their position (`content_x`). The scrollbar scrolls the same
+// way: GTK's own handling would pan the chart with a vertical wheel, too,
+// and stop the page whenever the pointer crosses the thin strip.
 //
 // The decisions are pure functions (`route_scroll`, `panned`, `revealed`,
 // `is_at_end`), tested without a display.
@@ -126,6 +128,25 @@ pub(crate) fn position(
     (upper, panned(value, 0.0, 0.0, upper, page))
 }
 
+/// Turns off the scrollbar's own scroll handling, which takes a scroll in
+/// any direction; dragging, clicks and keys stay. Should a later GTK handle
+/// scrolling differently, the scrollbar just keeps doing so.
+fn ignore_scrolling(scrollbar: &gtk::Scrollbar) {
+    let mut part = scrollbar.first_child();
+    while let Some(current) = part {
+        for controller in scroll_controllers(&current) {
+            controller.set_propagation_phase(gtk::PropagationPhase::None);
+        }
+        part = current.next_sibling();
+    }
+}
+
+/// The scroll controllers of `widget` itself.
+fn scroll_controllers(widget: &gtk::Widget) -> Vec<gtk::EventControllerScroll> {
+    let controllers = widget.observe_controllers();
+    (0..controllers.n_items()).filter_map(|index| controllers.item(index).and_downcast()).collect()
+}
+
 /// How far one step of a mouse wheel pans a viewport `page` wide: the
 /// distance `GtkScrolledWindow` scrolls, so the chart feels like the page.
 fn wheel_step(page: f64) -> f64 {
@@ -186,6 +207,8 @@ impl ChartPan {
         let resized = pan.clone();
         plot.connect_resize(move |_, width, _| resized.relayout(f64::from(width)));
         plot.add_controller(pan.scroll_controller());
+        ignore_scrolling(scrollbar);
+        scrollbar.add_controller(pan.scroll_controller());
         pan
     }
 
@@ -270,7 +293,8 @@ impl ChartPan {
                 state.gesture.set(None);
             }
         });
-        // The plot owns the controller; the pan doesn't own the plot.
+        // The plot (or scrollbar) owns the controller; the pan owns
+        // neither.
         let pan = self.clone();
         controller.connect_scroll(move |controller, dx, dy| {
             let wheel = controller.unit() == gdk::ScrollUnit::Wheel;
@@ -416,5 +440,23 @@ mod tests {
         let offset = 520.0;
         assert_eq!(layout.index_at(30.0 + offset), Some(10));
         assert_eq!(layout.index_at(30.0), Some(0), "the unpanned position names another slot");
+    }
+
+    /// A vertical wheel over the scrollbar goes to the page like one over
+    /// the plot: only the pan's own controller handles scrolling there.
+    #[test]
+    fn the_scrollbar_leaves_scrolling_to_the_pan() {
+        crate::display_test::with_gtk(|| {
+            let scrollbar = gtk::Scrollbar::new(gtk::Orientation::Horizontal, None::<&gtk::Adjustment>);
+            let range = scrollbar.first_child().expect("the scrollbar's range");
+            assert_eq!(scroll_controllers(&range).len(), 1, "GTK's own handling");
+
+            ChartPan::new(&gtk::DrawingArea::new(), &gtk::DrawingArea::new(), &scrollbar);
+
+            assert!(scroll_controllers(&range).iter().all(|c| c.propagation_phase() == gtk::PropagationPhase::None));
+            let own = scroll_controllers(scrollbar.upcast_ref());
+            assert_eq!(own.len(), 1);
+            assert_eq!(own[0].propagation_phase(), gtk::PropagationPhase::Bubble);
+        });
     }
 }

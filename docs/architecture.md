@@ -1056,7 +1056,8 @@ and tooltips add the offset, and a `GtkScrollbar` below the plot shows it
 while there is something to pan. Its scroll controller pans on horizontal
 scrolling and Shift+wheel and lets everything else through to the page
 (`route_scroll`, pure and tested; a touchpad gesture keeps the axis it
-started with). The balance charts follow the newest data until the user
+started with), over the plot and over the scrollbar, whose own scroll
+handling, which would take vertical scrolling too, is turned off. The balance charts follow the newest data until the user
 pans away (`ChartPan::follow_end`), the period charts bring the selected
 period into view (`ChartPan::reveal`), also before the first layout.
 
