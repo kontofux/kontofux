@@ -105,7 +105,9 @@ A release's section is also its release notes on GitHub.
   longer cut off either.
 - The transaction list can be used from the keyboard alone: the arrow keys
   and Tab no longer stop at a month's heading, and Home, End, Page Up and
-  Page Down move through the list from there.
+  Page Down move through the list from there. So can the positions and
+  movements of a securities account, whose rows the keyboard didn't reach at
+  all.
 - Selecting another account or sort order with the transaction list scrolled
   down always shows the list from its top; it could show its end.
 - German: every entry of the main menu has its own access key; some shared

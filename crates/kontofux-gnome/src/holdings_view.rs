@@ -39,7 +39,7 @@
 // and kept; the window updates it while it is shown (see `crate::window`).
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gettextrs::gettext;
@@ -53,6 +53,7 @@ use crate::depot_rows::{
     self, EntryTexts, HoldingsItem, MovementItem, MovementRow, PositionDetail, PositionRow, PositionSort,
 };
 use crate::plain_text::{self, PlainDescriptionExt};
+use crate::row_stack::RowStack;
 use crate::widgets::{self, with_item};
 use crate::{dates, style};
 
@@ -472,6 +473,7 @@ impl HoldingsView {
                 Request::ToggleClosed => {
                     view.state.closed_expanded.set(!view.state.closed_expanded.get());
                     view.show_positions(false, false);
+                    view.focus_closed_heading();
                 }
                 Request::OpenEntry(entry) => view.act(|account| HoldingsAction::OpenEntry { account, entry }),
             }
@@ -716,6 +718,19 @@ impl HoldingsView {
         self.show_content();
     }
 
+    /// Gives the closed positions' heading the keyboard focus again, which
+    /// its button lost with the list item replaced when it was pressed.
+    fn focus_closed_heading(&self) {
+        let is_heading = |item: &HoldingsItem| matches!(item, HoldingsItem::ClosedHeading { .. });
+        let heading = (0..self.positions.n_items()).find(|position| {
+            let item = self.positions.item(*position).and_downcast::<glib::BoxedAnyObject>();
+            item.is_some_and(|item| is_heading(&item.borrow()))
+        });
+        if let Some(heading) = heading {
+            self.positions_view.scroll_to(heading, gtk::ListScrollFlags::FOCUS, None);
+        }
+    }
+
     /// Puts the movements (of the security chosen, if any) in the list,
     /// like [`Self::show_positions`].
     fn show_movements(&self, to_top: bool, rebind: bool) {
@@ -840,10 +855,10 @@ fn set_optional(label: &gtk::Label, text: Option<String>) {
 }
 
 /// A boxed list of `store`'s items. Activating an activatable item (a
-/// click, as on the rows of a `GtkListBox`, or Enter and Space on its row,
-/// see [`activate_by_keys`]) emits the list view's `activate`.
+/// click, as on the rows of a `GtkListBox`, Enter or Space) emits the list
+/// view's `activate`.
 fn list_view(store: &gio::ListStore, factory: &gtk::SignalListItemFactory) -> gtk::ListView {
-    gtk::ListView::builder()
+    let list = gtk::ListView::builder()
         .model(&gtk::NoSelection::new(Some(store.clone())))
         .factory(factory)
         .single_click_activate(true)
@@ -851,7 +866,9 @@ fn list_view(store: &gio::ListStore, factory: &gtk::SignalListItemFactory) -> gt
         .margin_end(16)
         .margin_bottom(16)
         .css_classes(["boxed-list"])
-        .build()
+        .build();
+    activate_by_space(&list);
+    list
 }
 
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
@@ -904,10 +921,12 @@ fn changed_range(old_len: usize, new_len: usize, same: impl Fn(usize, usize) -> 
     Some(Splice { position: prefix, removed: old_len - prefix - suffix, added: new_len - prefix - suffix })
 }
 
-/// A [`widgets::list_item_factory`] whose list items take no focus and
-/// aren't selectable: the keyboard focus goes to the row inside (or the
-/// heading's button), which shows it and is labelled for screen readers.
-/// `bind` decides whether the item is activatable.
+/// A [`widgets::list_item_factory`] whose list items aren't selectable.
+/// `bind` decides whether the item is activatable and which widget gets the
+/// keyboard focus: the list item itself, then labelled for screen readers,
+/// or what it shows (the closed positions' heading is a button). An item
+/// must have either: the arrow keys and Tab don't get past one that can't
+/// take the focus.
 fn factory<W: 'static>(
     build: impl Fn(&gtk::ListItem) -> (W, gtk::Widget) + 'static,
     bind: impl Fn(&W, &gtk::ListItem) + 'static,
@@ -915,39 +934,41 @@ fn factory<W: 'static>(
     let build = move |item: &gtk::ListItem| {
         item.set_selectable(false);
         item.set_activatable(false);
-        item.set_focusable(false);
         build(item)
     };
     widgets::list_item_factory(build, bind)
 }
 
-/// Lets Enter and Space on `row`, which holds the keyboard focus of the
-/// list item `item`, activate the item as a click does: through the list
-/// view's `list.activate-item` action, so that both end in its `activate`
-/// signal. Handled before the row's own key bindings (a row outside a
-/// `GtkListBox` activates nothing by itself).
-fn activate_by_keys(row: &impl IsA<gtk::Widget>, item: &gtk::ListItem) {
-    let item = item.downgrade();
-    let action = gtk::CallbackAction::new(move |widget, _| {
-        let Some(item) = item.upgrade().filter(|item| item.is_activatable()) else {
-            return glib::Propagation::Proceed;
-        };
-        let position = item.position();
-        if position == gtk::INVALID_LIST_POSITION {
-            return glib::Propagation::Proceed;
-        }
-        match widget.activate_action("list.activate-item", Some(&position.to_variant())) {
-            Ok(()) => glib::Propagation::Stop,
-            Err(_) => glib::Propagation::Proceed,
+/// Lets Space on a list item of `list` activate it, as Enter and a click
+/// do: GTK has it select the item, which these lists don't offer.
+fn activate_by_space(list: &gtk::ListView) {
+    let action = gtk::CallbackAction::new(|widget, _| {
+        let focus = widget.root().and_then(|root| root.focus());
+        // Not a button in an item: that handles the key itself.
+        match focus.filter(|focus| focus.parent().as_ref() == Some(widget)) {
+            Some(item) => {
+                item.activate();
+                glib::Propagation::Stop
+            }
+            None => glib::Propagation::Proceed,
         }
     });
     let controller = gtk::ShortcutController::new();
+    // Before the list item's own key bindings.
     controller.set_propagation_phase(gtk::PropagationPhase::Capture);
-    for key in [gdk::Key::Return, gdk::Key::ISO_Enter, gdk::Key::KP_Enter, gdk::Key::space, gdk::Key::KP_Space] {
+    for key in [gdk::Key::space, gdk::Key::KP_Space] {
         let trigger = gtk::KeyvalTrigger::new(key, gdk::ModifierType::empty());
         controller.add_shortcut(gtk::Shortcut::new(Some(trigger), Some(action.clone())));
     }
-    row.add_controller(controller);
+    list.add_controller(controller);
+}
+
+/// Makes `row`, shown by a list item, leave clicks and the keyboard focus
+/// to that item: a `GtkListBoxRow` outside a `GtkListBox` takes neither (it
+/// claims the focus without getting it, which stops Tab and the arrow keys).
+fn leave_to_list_item(row: &adw::ActionRow) {
+    row.set_activatable(false);
+    row.set_can_focus(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -956,7 +977,7 @@ fn activate_by_keys(row: &impl IsA<gtk::Widget>, item: &gtk::ListItem) {
 
 /// The widgets of one item of the positions list.
 struct PositionWidgets {
-    stack: gtk::Stack,
+    stack: RowStack,
     row: adw::ActionRow,
     value: gtk::Label,
     gain: gtk::Label,
@@ -968,11 +989,28 @@ struct PositionWidgets {
 
 fn position_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
     let weak = Rc::downgrade(state);
-    let build = move |item: &gtk::ListItem| {
-        // The list item is activated, not the row (see `list_view`).
+    let build = move |_: &gtk::ListItem| {
+        let widgets = PositionWidgets::new(&weak);
+        let child = widgets.stack.clone().upcast();
+        (widgets, child)
+    };
+    let weak = Rc::downgrade(state);
+    factory(build, move |widgets: &PositionWidgets, item| {
+        let Some(state) = weak.upgrade() else { return };
+        item.set_activatable(false);
+        with_item(item, |bound: &HoldingsItem| {
+            let activatable = position_request(bound).is_some();
+            item.set_activatable(activatable);
+            item.set_focusable(activatable);
+            item.set_accessible_label(&widgets.bind(bound, &state));
+        });
+    })
+}
+
+impl PositionWidgets {
+    fn new(state: &Weak<State>) -> Self {
         let row = plain_text::action_row("", "");
-        row.set_activatable(false);
-        activate_by_keys(&row, item);
+        leave_to_list_item(&row);
         let warning = gtk::Image::from_icon_name("dialog-warning-symbolic");
         warning.add_css_class("warning");
         let value = gtk::Label::builder().xalign(1.0).build();
@@ -996,33 +1034,20 @@ fn position_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         let heading = gtk::Button::builder().child(&inner).margin_top(12).build();
         heading.add_css_class("flat");
         heading.add_css_class("kontofux-month-header");
-        let weak_state = weak.clone();
+        let weak_state = Weak::clone(state);
         heading.connect_clicked(move |_| {
             if let Some(state) = weak_state.upgrade() {
                 state.request(Request::ToggleClosed);
             }
         });
 
-        let stack = gtk::Stack::new();
-        stack.add_child(&row);
-        stack.add_child(&heading);
-        let widgets =
-            PositionWidgets { stack: stack.clone(), row, value, gain, warning, heading, heading_label, chevron };
-        (widgets, stack.upcast())
-    };
-    let weak = Rc::downgrade(state);
-    factory(build, move |widgets: &PositionWidgets, item| {
-        let Some(state) = weak.upgrade() else { return };
-        item.set_activatable(false);
-        with_item(item, |bound: &HoldingsItem| {
-            item.set_activatable(position_request(bound).is_some());
-            widgets.bind(bound, &state);
-        });
-    })
-}
+        let stack = RowStack::new(&[row.upcast_ref(), heading.upcast_ref()]);
+        PositionWidgets { stack, row, value, gain, warning, heading, heading_label, chevron }
+    }
 
-impl PositionWidgets {
-    fn bind(&self, item: &HoldingsItem, state: &State) {
+    /// Shows `item`; returns what a screen reader reads when its list item
+    /// has the focus (nothing for the heading, whose button has it).
+    fn bind(&self, item: &HoldingsItem, state: &State) -> String {
         match item {
             HoldingsItem::Position(row) => {
                 let texts = depot_rows::position_texts(row, state.statement_date.get(), state.settings.get());
@@ -1034,14 +1059,15 @@ impl PositionWidgets {
                 style::mark_negative(&self.gain, texts.loss);
                 self.warning.set_visible(texts.warning.is_some());
                 self.warning.set_tooltip_text(texts.warning.as_deref());
-                self.row.update_property(&[gtk::accessible::Property::Label(&texts.accessible)]);
-                self.stack.set_visible_child(&self.row);
+                self.stack.show(&self.row);
+                texts.accessible
             }
             HoldingsItem::ClosedHeading { count, expanded } => {
                 self.heading_label.set_label(&depot_rows::closed_heading_text(*count));
                 self.chevron.set_icon_name(Some(if *expanded { "pan-down-symbolic" } else { "pan-end-symbolic" }));
                 self.heading.update_state(&[gtk::accessible::State::Expanded(Some(*expanded))]);
-                self.stack.set_visible_child(&self.heading);
+                self.stack.show(&self.heading);
+                String::new()
             }
         }
     }
@@ -1096,22 +1122,18 @@ impl EntryWidgets {
 
 /// The widgets of one item of the movements list.
 struct MovementWidgets {
-    stack: gtk::Stack,
+    stack: RowStack,
     month: gtk::Label,
     entry: EntryWidgets,
 }
 
 fn movement_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
-    let build = |item: &gtk::ListItem| {
+    let build = |_: &gtk::ListItem| {
         let month = gtk::Label::builder().xalign(0.0).margin_start(8).margin_top(16).margin_bottom(6).build();
         month.add_css_class("title-4");
-        // The list item is activated, not the row (see `list_view`).
         let entry = EntryWidgets::new();
-        entry.row.set_activatable(false);
-        activate_by_keys(&entry.row, item);
-        let stack = gtk::Stack::new();
-        stack.add_child(&month);
-        stack.add_child(&entry.row);
+        leave_to_list_item(&entry.row);
+        let stack = RowStack::new(&[month.upcast_ref(), entry.row.upcast_ref()]);
         (MovementWidgets { stack: stack.clone(), month, entry }, stack.upcast())
     };
     let weak = Rc::downgrade(state);
@@ -1120,17 +1142,22 @@ fn movement_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         item.set_activatable(false);
         with_item(item, |bound: &MovementItem| {
             item.set_activatable(movement_request(bound).is_some());
-            match bound {
+            let label = match bound {
                 MovementItem::Month(year, month) => {
-                    widgets.month.set_label(&dates::format_month(*year, *month));
-                    widgets.stack.set_visible_child(&widgets.month);
+                    let month = dates::format_month(*year, *month);
+                    widgets.month.set_label(&month);
+                    widgets.stack.show(&widgets.month);
+                    month
                 }
                 MovementItem::Entry(row) => {
                     let settings = state.settings.get();
-                    widgets.entry.show(&depot_rows::entry_texts(row, true, settings), settings);
-                    widgets.stack.set_visible_child(&widgets.entry.row);
+                    let texts = depot_rows::entry_texts(row, true, settings);
+                    widgets.entry.show(&texts, settings);
+                    widgets.stack.show(&widgets.entry.row);
+                    texts.accessible
                 }
-            }
+            };
+            item.set_accessible_label(&label);
         });
     })
 }
@@ -1676,5 +1703,170 @@ mod tests {
         }
         assert_eq!(opened, entries, "every entry, in the list's order");
         assert_eq!(request_at(&store, items.len() as u32, movement_request), None);
+    }
+
+    /// What a view was asked to do.
+    #[derive(Default)]
+    struct Asked {
+        actions: RefCell<Vec<HoldingsAction>>,
+        /// The positions whose detail it looked up.
+        details: RefCell<Vec<u64>>,
+    }
+
+    /// A view of `database`'s depot with its closed positions shown, as the
+    /// content of a window, which is never shown itself and to be
+    /// destroyed.
+    fn unshown_view(database: &Database) -> (Rc<HoldingsView>, adw::Window, Rc<Asked>) {
+        let asked = Rc::new(Asked::default());
+        let (details, actions) = (Rc::clone(&asked), Rc::clone(&asked));
+        let source = move |_, security| {
+            details.details.borrow_mut().push(security);
+            None
+        };
+        let view =
+            HoldingsView::new(Box::new(source), Box::new(move |action| actions.actions.borrow_mut().push(action)));
+        let today = Date::new(2026, 6, 1).unwrap();
+        view.update(database, DEPOT, false, None, Settings::default(), today);
+        view.state.request(Request::ToggleClosed);
+        // A list view has rows only in a window.
+        let window = adw::Window::builder().content(view.widget()).build();
+        (view, window, asked)
+    }
+
+    fn lay_out(view: &HoldingsView) {
+        let widget = view.widget();
+        widget.measure(gtk::Orientation::Horizontal, -1);
+        widget.measure(gtk::Orientation::Vertical, 900);
+        widget.allocate(900, 800, -1, None);
+    }
+
+    /// The list items of `list`, all of which have widgets, in order.
+    fn items(list: &gtk::ListView) -> Vec<gtk::Widget> {
+        let items: Vec<gtk::Widget> = std::iter::successors(list.first_child(), gtk::Widget::next_sibling).collect();
+        assert_eq!(items.len(), list.model().unwrap().n_items() as usize);
+        items
+    }
+
+    /// The position in `list` of the row with the keyboard focus.
+    fn focused(list: &gtk::ListView) -> Option<usize> {
+        let focus = list.root().and_then(|root| root.focus())?;
+        items(list).iter().position(|item| focus == *item || focus.is_ancestor(item))
+    }
+
+    #[test]
+    fn the_keyboard_focus_moves_through_every_row_in_both_directions() {
+        crate::display_test::with_gtk(|| {
+            let (view, window, _) = unshown_view(&depot());
+            for (name, list, rows) in [(POSITIONS, &view.positions_view, 3), (MOVEMENTS, &view.movements_view, 5)] {
+                view.mode.set_active_name(Some(name));
+                lay_out(&view);
+                assert_eq!(items(list).len(), rows, "{name}");
+                let down: Vec<usize> = (0..rows).collect();
+                let up: Vec<usize> = (0..rows).rev().collect();
+                for (direction, order, leaves) in [
+                    (gtk::DirectionType::TabForward, &down, true),
+                    (gtk::DirectionType::TabBackward, &up, true),
+                    // As in every `GtkListView`, the arrow keys stay in it.
+                    (gtk::DirectionType::Down, &down, false),
+                    (gtk::DirectionType::Up, &up, false),
+                ] {
+                    let case = format!("{name}, {direction:?}");
+                    assert!(items(list)[order[0]].grab_focus(), "{case}");
+                    let mut passed = vec![focused(list)];
+                    while passed.len() < rows && list.child_focus(direction) {
+                        passed.push(focused(list));
+                    }
+                    let order: Vec<Option<usize>> = order.iter().copied().map(Some).collect();
+                    assert_eq!(passed, order, "{case}");
+                    assert_eq!(!list.child_focus(direction), leaves, "{case}: past the last row");
+                }
+            }
+            window.destroy();
+        });
+    }
+
+    /// Runs what `widget` itself binds to `key`, as for that key pressed in
+    /// it; whether it handled it.
+    fn press(widget: &gtk::Widget, key: gdk::Key) -> bool {
+        crate::display_test::shortcuts(widget)
+            .into_iter()
+            .filter(|shortcut| {
+                let trigger = shortcut.trigger().and_downcast::<gtk::KeyvalTrigger>();
+                trigger.is_some_and(|trigger| trigger.keyval() == key && trigger.modifiers().is_empty())
+            })
+            .any(|shortcut| {
+                let action = shortcut.action().unwrap();
+                action.activate(gtk::ShortcutActionFlags::empty(), widget, shortcut.arguments().as_ref())
+            })
+    }
+
+    #[test]
+    fn home_end_and_the_page_keys_give_a_row_the_focus() {
+        crate::display_test::with_gtk(|| {
+            let (view, window, _) = unshown_view(&depot());
+            for (name, list, last) in [(POSITIONS, &view.positions_view, 2), (MOVEMENTS, &view.movements_view, 4)] {
+                view.mode.set_active_name(Some(name));
+                lay_out(&view);
+                for (key, row) in
+                    [(gdk::Key::End, last), (gdk::Key::Home, 0), (gdk::Key::Page_Down, last), (gdk::Key::Page_Up, 0)]
+                {
+                    assert!(press(list.upcast_ref(), key), "{name}: {key:?}");
+                    lay_out(&view);
+                    assert_eq!(focused(list), Some(row), "{name}: {key:?}");
+                }
+            }
+            window.destroy();
+        });
+    }
+
+    /// Enter and Space on a row open it, as a click does.
+    #[test]
+    fn enter_and_space_open_the_focused_row() {
+        crate::display_test::with_gtk(|| {
+            let (view, window, asked) = unshown_view(&depot());
+            let model = |list: &gtk::ListView| list.model().unwrap();
+            for (name, list) in [(POSITIONS, &view.positions_view), (MOVEMENTS, &view.movements_view)] {
+                view.mode.set_active_name(Some(name));
+                lay_out(&view);
+                for (position, item) in (0..).zip(items(list)) {
+                    let request = if name == POSITIONS {
+                        request_at(&model(list), position, position_request)
+                    } else {
+                        request_at(&model(list), position, movement_request)
+                    };
+                    for key in [gdk::Key::Return, gdk::Key::space] {
+                        assert!(item.grab_focus());
+                        let focus = list.root().unwrap().focus().unwrap();
+                        // The list's own keys come first, then the item's.
+                        let _ = press(list.upcast_ref(), key) || press(&focus, key);
+                        let details = asked.details.take().into_iter().map(Request::OpenDetail);
+                        let entries = asked.actions.take().into_iter().filter_map(|action| match action {
+                            HoldingsAction::OpenEntry { account: DEPOT, entry } => Some(Request::OpenEntry(entry)),
+                            _ => None,
+                        });
+                        let opened: Vec<Request> = details.chain(entries).collect();
+                        assert_eq!(opened, Vec::from_iter(request), "{name}: {key:?} at {position}");
+                    }
+                }
+            }
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn expanding_the_closed_positions_keeps_the_focus_on_their_heading() {
+        crate::display_test::with_gtk(|| {
+            let (view, window, _) = unshown_view(&depot());
+            let list = &view.positions_view;
+            lay_out(&view);
+            for rows in [2, 3, 2] {
+                assert!(items(list)[1].grab_focus());
+                let heading = list.root().unwrap().focus().and_downcast::<gtk::Button>().unwrap();
+                heading.emit_clicked();
+                lay_out(&view);
+                assert_eq!((items(list).len(), focused(list)), (rows, Some(1)));
+            }
+            window.destroy();
+        });
     }
 }

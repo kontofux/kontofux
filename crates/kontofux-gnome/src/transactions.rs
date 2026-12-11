@@ -3061,12 +3061,8 @@ mod tests {
     /// the keyboard focus then.
     fn run_binding(view: &TransactionsView, pages: &adw::ViewStack, key: gdk::Key) -> Option<u32> {
         let list_view = view.state.list_view.get().and_then(glib::WeakRef::upgrade).unwrap();
-        let shortcut = list_view
-            .observe_controllers()
-            .iter::<glib::Object>()
-            .filter_map(|controller| controller.ok().and_downcast::<gtk::ShortcutController>())
-            .flat_map(|controller| controller.iter::<glib::Object>().flatten().collect::<Vec<_>>())
-            .filter_map(|shortcut| shortcut.downcast::<gtk::Shortcut>().ok())
+        let shortcut = crate::display_test::shortcuts(&list_view)
+            .into_iter()
             .find(|shortcut| {
                 let trigger = shortcut.trigger().and_downcast::<gtk::KeyvalTrigger>();
                 trigger.is_some_and(|trigger| trigger.keyval() == key && trigger.modifiers().is_empty())

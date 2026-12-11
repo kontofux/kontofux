@@ -17,8 +17,8 @@
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-// What a list item of the Transactions tab holds: the widgets of each kind
-// of row, the one it has now shown.
+// What a list item of the Transactions tab and of the Holdings tab's lists
+// holds: the widgets of each kind of row, the one it has now shown.
 //
 // `GtkListView` moves the keyboard focus to a row with Home, End and the
 // Page keys by calling `grab_focus` on the item, which calls it on the

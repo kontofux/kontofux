@@ -1096,7 +1096,11 @@ database (`Database::depot_position`, `depot_position_history`,
 `depot_dividends`): rows, texts, accessible labels, price age, header
 figures, the distribution by security type. Positions and movements are
 virtualized `GtkListView`s like the transaction list, updated only while
-the tab is visible; a position's detail is an `AdwNavigationView` page
+the tab is visible. Their rows are `AdwActionRow`s, which can't take the
+keyboard focus outside a `GtkListBox` (but stop Tab and the arrow keys when
+asked to), so the list item around a row or a month's heading has the focus
+and the accessible label, and Enter, Space and a click activate it; only the
+closed positions' heading is a button with a focus of its own. A position's detail is an `AdwNavigationView` page
 inside the tab, built once and refilled, that lists the newest 100 entries
 itself and the rest on the Movements list (filtered to the security).
 Unknown figures are "—", never partial sums presented as the whole: the

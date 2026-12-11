@@ -17,6 +17,9 @@
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, Mutex, OnceLock};
 
+use gtk::glib;
+use gtk::prelude::*;
+
 type Job = Box<dyn FnOnce() + Send>;
 
 /// The shared thread: where its jobs go, and whether it has GTK (there is a
@@ -83,4 +86,15 @@ pub(crate) fn text_scale(scale: f64) -> impl Drop {
     // 96 dots per inch, in 1024ths.
     settings.set_gtk_xft_dpi((scale * 96.0 * 1024.0).round() as i32);
     restore
+}
+
+/// The shortcuts `widget` handles itself.
+pub(crate) fn shortcuts(widget: &impl IsA<gtk::Widget>) -> Vec<gtk::Shortcut> {
+    let controllers = widget.observe_controllers();
+    let controllers = controllers.iter::<glib::Object>().flatten();
+    controllers
+        .filter_map(|controller| controller.downcast::<gtk::ShortcutController>().ok())
+        .flat_map(|controller| controller.iter::<glib::Object>().flatten().collect::<Vec<_>>())
+        .filter_map(|shortcut| shortcut.downcast().ok())
+        .collect()
 }
