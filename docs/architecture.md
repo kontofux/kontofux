@@ -1935,8 +1935,9 @@ order's detail rows on its first expansion.
 The three forms share their payee rows (`payment_form.rs::PayeeFields`; the
 IBAN, Bank and BIC rows with the bank directory lookup are `iban_rows.rs`,
 which the address book's editor uses too). Its "Choose…" picker
-(`recipient_picker.rs`, a sectioned, filtered `GtkListView` built when it
-opens and dropped when it closes) offers the user's own accounts and the
+(`recipient_picker.rs`, a sectioned, filtered `GtkListView` filled right
+before it opens, with a height computed from the number of choices that a
+search doesn't change, and dropped when it closes) offers the user's own accounts and the
 address book (`kontofux-core/src/recipients.rs`: accounts in Kontofux in
 euro with a SEPA IBAN, not depots, then the accounts outside Kontofux
 ("Your Accounts"), then the contacts by name ("Address Book"); never the

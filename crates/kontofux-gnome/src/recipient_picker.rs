@@ -17,8 +17,8 @@
 // holds it: the next choice replaces it and another IBAN removes it, while
 // whatever the user typed stays (`RowText`).
 //
-// The list is built from the database each time the popover opens and
-// dropped when it closes: at most about 1,100 rows, so no cache to keep
+// The list is built from the database each time the popover is about to
+// open (before GTK sizes it) and dropped when it closes: at most about 1,100 rows, so no cache to keep
 // up to date. It is a virtualised `GtkListView` over one model per section
 // (`GtkFlattenListModel` gives the sections), filtered in its model. What
 // it shows and how a choice fills the form are plain functions, tested
@@ -94,6 +94,30 @@ pub(crate) fn empty_text(searching: bool) -> String {
 /// of changes with a delay).
 pub(crate) fn first_match<'a>(choices: &'a [RecipientChoice], search: &RecipientSearch) -> Option<&'a RecipientChoice> {
     choices.iter().find(|choice| choice.matches(search))
+}
+
+/// Heights in the list at the default font size: a row (two lines), a
+/// section's heading, and the list's own padding.
+const ROW_HEIGHT: usize = 38;
+const HEADING_HEIGHT: usize = 24;
+const LIST_PADDING: usize = 12;
+/// The least height, in the same unit: room for [`empty_text`].
+const MIN_HEIGHT: usize = 110;
+/// The most height, in pixels: the popover has to fit next to its button.
+const MAX_HEIGHT: i32 = 420;
+
+/// The height of the part of the picker with the list, in pixels, for
+/// sections of `rows` choices each, with text `text_scale` times its
+/// default size. It stays the same while searching, so the popover neither
+/// jumps nor moves while the user types; names that take a second line
+/// scroll.
+pub(crate) fn list_height(rows: &[usize], text_scale: f64) -> i32 {
+    let content = rows.iter().fold(LIST_PADDING, |height, rows| {
+        height.saturating_add(HEADING_HEIGHT).saturating_add(rows.saturating_mul(ROW_HEIGHT))
+    });
+    let height = content.max(MIN_HEIGHT) as f64 * text_scale;
+    // In range once capped.
+    height.ceil().min(f64::from(MAX_HEIGHT)) as i32
 }
 
 /// `choices` grouped by section, in the order sections are shown; within
@@ -265,7 +289,16 @@ impl RecipientPicker {
         let button = picker_button();
         let picker = Picker::new();
         button.set_popover(Some(&picker.popover));
-        picker.connect_choosing(choices, on_pick);
+        picker.connect_choosing(on_pick);
+        // Asked each time before the popover shows. Its `show` signal would
+        // be too late: GTK has placed the popover by then, in the size of
+        // the empty list, and corrects that only with some later event.
+        let weak = Rc::downgrade(&picker);
+        button.set_create_popup_func(move |_| {
+            if let Some(picker) = weak.upgrade() {
+                picker.fill(choices());
+            }
+        });
         let popover = picker.popover.downgrade();
         picker.edit.connect_clicked(move |_| {
             if let Some(popover) = popover.upgrade() {
@@ -331,12 +364,7 @@ impl Picker {
             .css_classes(["navigation-sidebar"])
             .build();
         list.update_property(&[gtk::accessible::Property::Label(&gettext("Recipients"))]);
-        let scrolled = gtk::ScrolledWindow::builder()
-            .child(&list)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(420)
-            .build();
+        let scrolled = gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).build();
         let empty = gtk::Label::builder()
             .wrap(true)
             .justify(gtk::Justification::Center)
@@ -402,17 +430,12 @@ impl Picker {
         self.search.add_controller(keys);
     }
 
-    /// Lists `choices()` whenever the popover opens, and hands the one
-    /// activated to `on_pick` after closing it.
-    fn connect_choosing(
-        self: &Rc<Self>,
-        choices: impl Fn() -> Vec<RecipientChoice> + 'static,
-        on_pick: impl Fn(RecipientChoice) + 'static,
-    ) {
+    /// Hands the choice activated to `on_pick` after closing the popover.
+    fn connect_choosing(self: &Rc<Self>, on_pick: impl Fn(RecipientChoice) + 'static) {
         let weak = Rc::downgrade(self);
         self.popover.connect_show(move |_| {
             if let Some(picker) = weak.upgrade() {
-                picker.fill(choices());
+                picker.search.grab_focus();
             }
         });
         let weak = Rc::downgrade(self);
@@ -454,11 +477,14 @@ impl Picker {
         self.filter.changed(gtk::FilterChange::Different);
     }
 
-    /// Lists `choices` afresh, unfiltered.
+    /// Lists `choices` afresh, unfiltered, and gives the list its height.
     fn fill(&self, choices: Vec<RecipientChoice>) {
         self.search.set_text("");
         self.query.replace(RecipientSearch::default());
         let grouped = sections(choices);
+        let rows: Vec<usize> = grouped.iter().map(Vec::len).collect();
+        let text_scale = adw::LengthUnit::Sp.to_px(1.0, Some(&self.stack.settings()));
+        self.stack.set_height_request(list_height(&rows, text_scale));
         self.shown.replace(grouped.iter().flatten().cloned().collect());
         let models: Vec<gio::ListModel> = grouped
             .into_iter()
@@ -472,7 +498,6 @@ impl Picker {
         self.sections.splice(0, self.sections.n_items(), &models);
         self.filter.changed(gtk::FilterChange::LessStrict);
         self.update_empty();
-        self.search.grab_focus();
     }
 
     /// Drops the list (it holds names and IBANs) once the popover closed.
@@ -800,5 +825,50 @@ mod tests {
         assert!(!is_sender_iban(&sender, "DE89370400440532013000"));
         assert!(!is_sender_iban(&sender, ""));
         assert!(!is_sender_iban(&[], IBAN));
+    }
+
+    #[test]
+    fn the_list_is_as_high_as_its_choices_up_to_a_limit() {
+        let cases: [(&str, &[usize], f64, i32); 8] = [
+            ("nothing to choose", &[], 1.0, 110),
+            ("one account: room for the empty text of a search", &[1], 1.0, 110),
+            ("a few accounts", &[3], 1.0, 150),
+            ("accounts and contacts", &[3, 4], 1.0, 326),
+            ("too many for the popover", &[3, 20], 1.0, 420),
+            ("the largest address book", &[100, 1_000], 1.0, 420),
+            ("larger text", &[3], 1.5, 225),
+            ("much larger text", &[3, 4], 2.0, 420),
+        ];
+        for (name, rows, text_scale, height) in cases {
+            assert_eq!(list_height(rows, text_scale), height, "{name}");
+        }
+        assert_eq!(list_height(&[usize::MAX, usize::MAX], 1.0), 420);
+    }
+
+    #[test]
+    fn the_popover_has_its_height_before_it_is_shown_and_keeps_it_while_searching() {
+        crate::display_test::with_gtk(|| {
+            let height = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Vertical, 360).1;
+            let choices = || {
+                let accounts = (0..3).map(|id| choice(RecipientSource::Account(id), None));
+                accounts.chain((0..4).map(|id| choice(RecipientSource::Contact(id), None))).collect::<Vec<_>>()
+            };
+            let picker = Picker::new();
+            picker.fill(choices());
+            let filled = height(picker.popover.child().unwrap().upcast_ref());
+            let shown = height(picker.stack.upcast_ref());
+            let content = height(picker.list.upcast_ref());
+            // The constants fit the theme: no row is cut off, no gap below.
+            assert!((shown - content).abs() <= content / 10, "{shown} for {content}");
+
+            for text in ["tages", "nobody has this name", ""] {
+                picker.apply_search(text);
+                assert_eq!(height(picker.popover.child().unwrap().upcast_ref()), filled, "{text:?}");
+            }
+            // Opened again after it closed.
+            picker.clear();
+            picker.fill(choices());
+            assert_eq!(height(picker.popover.child().unwrap().upcast_ref()), filled);
+        });
     }
 }
