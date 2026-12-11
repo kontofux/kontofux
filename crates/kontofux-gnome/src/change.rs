@@ -39,7 +39,7 @@ pub(crate) enum Change {
     /// How reports are laid out: the period mode and the salary choice.
     ReportSettings,
     /// Only marks on transactions that the transaction list shows (the
-    /// "Reviewed" mark): no balance or total changes.
+    /// "Reviewed" mark), or their details: no balance or total changes.
     TransactionMarks,
     /// Only what the account sidebar shows besides balances: stored
     /// statements, bank links, remembered deletions.

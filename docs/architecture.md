@@ -1162,12 +1162,12 @@ part is a function returning its rows, so a further value has its place. It
 is read when a row is expanded, never on a bind. The other side is "Recipient"
 for money out and "Payer" for money in, but "Counterparty" for a returned
 payment, whose statement names the parties of the original one, and for money
-in by a direct debit. Name, IBAN and BIC are the bank's; what it left out comes
+in by a direct debit. Name, IBAN and BIC are the bank's (the IBAN also if another
+source told it later, `LEARNED_IBAN`); what it left out comes
 from the payment order the transaction booked (`payment_order_booked_by`, the
-match made by `reconcile_payment_orders`), else, for a transfer between the
-user's accounts, from the other account, with a note saying so. Neither counts
-if the bank names another IBAN. Nothing of that is stored with the
-transaction, so removing the order from the history takes it away. The same
+match made by `reconcile_payment_orders`, or what the transaction kept of it),
+else, for a transfer between the user's accounts, from the other account, with
+a note saying so. Neither counts if the bank names another IBAN. The same
 (without the own accounts) fills in "Add Payee to Address Book…".
 
 The account sidebar is a `GtkListBox` of `AdwActionRow`s (a few dozen rows,
@@ -2368,7 +2368,11 @@ bank's rules, unsettled orders, stale, cancelled, other).
    recorded as `Rejected`/`NotSent`/`Cancelled` with a generated (`KFX…`)
    reference are matched too: they become `Accepted`, and the app warns that
    they were executed after all (a possible double payment). The user can
-   resolve an unknown order in "Payment Orders" after checking.
+   resolve an unknown order in "Payment Orders" after checking. Where the
+   bank doesn't name the payee completely, the matched transaction keeps the
+   order's (`ORDER_PAYEE_NAME`, `…_IBAN`, `…_BIC` in its `extras`), at the
+   latest when the order is removed from the history or goes with its account:
+   it belongs to the transaction's details. Nothing is recognised by it.
 
 **Tracked orders.** The library's order record is the backend's safety
 net (written before an order leaves, so a crash at any point leaves the

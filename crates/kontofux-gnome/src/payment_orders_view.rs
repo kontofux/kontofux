@@ -628,9 +628,10 @@ impl View {
         dialog.connect_response(None, move |_, response| {
             let Some(view) = weak.upgrade() else { return };
             let Some(app) = view.app.upgrade() else { return };
-            if response == "remove"
-                && matches!(app.try_mutate(Change::Hidden, |db| db.remove_payment_order(id)), Some(Ok(_)))
-            {
+            // Its transaction may take over who it went to.
+            let booking = app.with_database(|db| db.payment_order(id)?.matched_transaction_id()).flatten();
+            let change = booking.map_or(Change::Hidden.into(), |booking| Change::TransactionMarks.on([booking]));
+            if response == "remove" && matches!(app.try_mutate(change, |db| db.remove_payment_order(id)), Some(Ok(_))) {
                 view.refresh();
             }
         });

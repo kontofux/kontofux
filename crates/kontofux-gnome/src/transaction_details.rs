@@ -25,6 +25,7 @@
 // IBAN, and the row says so.
 
 use gettextrs::gettext;
+use kontofux_core::extras::keys;
 use kontofux_core::reports::{Transfer, TransferCounterpart, TransferFound};
 use kontofux_core::sepa::{normalize_iban, validate_any_iban};
 use kontofux_core::{Database, Settings, Transaction, TransactionSource};
@@ -119,8 +120,9 @@ struct Party<'a> {
 }
 
 impl OtherSide {
-    /// The other side of `tx`: what the transaction says, completed by the
-    /// transfer it booked, else (if it is a `transfer` between the user's
+    /// The other side of `tx`: what the transaction says (also the IBAN it
+    /// learned from another source), completed by the transfer it booked,
+    /// also one no longer in the history, else (if it is a `transfer` between the user's
     /// accounts) by the other account. Either only counts if the bank names
     /// no other IBAN.
     pub(crate) fn of(database: &Database, tx: &Transaction, transfer: Option<Transfer>) -> Self {
@@ -128,7 +130,7 @@ impl OtherSide {
         known.fill_in(
             Party {
                 name: Some(&tx.counterparty),
-                iban: tx.counterparty_iban.as_deref(),
+                iban: tx.extras.text(keys::LEARNED_IBAN).or(tx.counterparty_iban.as_deref()),
                 bic: tx.counterparty_bic.as_deref(),
             },
             &Origin::Transaction,
@@ -136,6 +138,13 @@ impl OtherSide {
         if let Some(order) = database.payment_order_booked_by(tx.id) {
             let payee =
                 Party { name: Some(order.payee_name()), iban: Some(order.payee_iban()), bic: order.payee_bic() };
+            known.fill_in(payee, &Origin::Order);
+        } else if let Some(iban) = tx.extras.text(keys::ORDER_PAYEE_IBAN) {
+            let payee = Party {
+                name: tx.extras.text(keys::ORDER_PAYEE_NAME),
+                iban: Some(iban),
+                bic: tx.extras.text(keys::ORDER_PAYEE_BIC),
+            };
             known.fill_in(payee, &Origin::Order);
         } else if let Some((party, account)) = transfer.and_then(|transfer| own_account(database, transfer)) {
             known.fill_in(party, &Origin::OwnAccount(account.to_owned()));
@@ -627,6 +636,41 @@ mod tests {
         ] {
             assert_eq!(role(&tx), expected, "{tx:?}");
         }
+    }
+
+    /// The payee of a sent transfer doesn't go with the order's record.
+    #[test]
+    fn an_order_removed_from_the_history_leaves_who_its_transfer_went_to() {
+        let mut database = database();
+        let reference = send(&mut database);
+        let booking = Transaction {
+            amount: eur(-12_345),
+            booking_date: Date::new(2026, 11, 17).unwrap(),
+            end_to_end_reference: Some(reference),
+            ..Transaction::default()
+        };
+        let id = database.add_transaction(1, booking).unwrap();
+        let [order] = database.reconcile_payment_orders(1, NOW).matched[..] else { panic!("not matched") };
+        let before = other_side(&database, database.transaction(id).unwrap(), None);
+        assert!(before.len() >= 2, "{before:?}");
+
+        database.remove_payment_order(order).unwrap();
+
+        assert_eq!(other_side(&database, database.transaction(id).unwrap(), None), before);
+    }
+
+    #[test]
+    fn an_iban_learned_from_another_source_is_the_banks() {
+        let mut learned = kontofux_core::BankExtras::builder();
+        learned.text(keys::LEARNED_IBAN, BANKS_IBAN);
+        let tx = Transaction {
+            counterparty: "Alex".into(),
+            amount: eur(-1),
+            extras: learned.build(),
+            ..Transaction::default()
+        };
+        let expected = ["Recipient: Alex".to_owned(), format!("Recipient IBAN: {BANKS_IBAN}")];
+        assert_eq!(other_side(&database(), &tx, None), expected);
     }
 
     #[test]

@@ -40,6 +40,8 @@ use crate::model::{
     StandingOrderSchedule, Timestamp,
 };
 use crate::sepa::{self, AmountError, BicError, DateError, IbanError, ScheduleError, TextError};
+use crate::Transaction;
+use kontofux_model::extras::keys;
 use kontofux_model::money::Money;
 use kontofux_model::BankExtras;
 
@@ -595,6 +597,16 @@ impl PaymentOrder {
             }
     }
 
+    /// Whether `tx`, its booking, says who it went to as well as the order
+    /// does, or keeps it already.
+    fn payee_is_known_to(&self, tx: &Transaction) -> bool {
+        let same_iban = |iban: &str| sepa::normalize_iban(iban) == self.payee_iban;
+        let said = !tx.counterparty.trim().is_empty()
+            && tx.counterparty_iban.as_deref().is_some_and(same_iban)
+            && (self.payee_bic.is_none() || tx.counterparty_bic.is_some());
+        said || tx.extras.text(keys::ORDER_PAYEE_IBAN).is_some()
+    }
+
     /// Whether `other` is about the same payment as far as a double payment
     /// goes: both pay, from the same account, to the same IBAN, the same
     /// amount.
@@ -816,19 +828,47 @@ impl Database {
         self.payment_orders.iter().find(|order| order.matched_transaction_id == Some(transaction_id))
     }
 
-    /// Removes a finished order from the history.
+    /// Removes a finished order from the history. The transaction it was
+    /// matched with keeps who it went to.
     pub fn remove_payment_order(&mut self, id: u64) -> Result<(), PaymentOrderError> {
         let order = self.payment_order_mut(id)?;
         if !order.state().is_final() {
             return Err(PaymentOrderError::StillOpen);
         }
+        self.keep_payees(|order| order.id == id);
         self.payment_orders.retain(|order| order.id != id);
         Ok(())
     }
 
-    /// Removes the payment orders of an account that is removed.
+    /// Removes the payment orders of an account that is removed. Their
+    /// transactions stay if the user moved them to another account.
     pub(crate) fn remove_payment_orders_of(&mut self, account_id: u64) {
+        self.keep_payees(|order| order.account_id == account_id);
         self.payment_orders.retain(|order| order.account_id != account_id);
+    }
+
+    /// Keeps the payee of each matched order that `select` accepts with its
+    /// transaction (`keys::ORDER_PAYEE_NAME`, …), as the bank often doesn't
+    /// say who a transfer went to and the order can go. Nothing where the
+    /// bank does say it.
+    fn keep_payees(&mut self, select: impl Fn(&PaymentOrder) -> bool) {
+        let matched = self.payment_orders.iter().filter(|order| select(order));
+        let payees: std::collections::HashMap<u64, &PaymentOrder> =
+            matched.filter_map(|order| Some((order.matched_transaction_id?, order))).collect();
+        if payees.is_empty() {
+            return;
+        }
+        let lacks_payee = |tx: &Transaction| payees.get(&tx.id).is_some_and(|order| !order.payee_is_known_to(tx));
+        for tx in self.transactions.filter_mut(lacks_payee) {
+            if let Some(order) = payees.get(&tx.id) {
+                let mut extras = tx.extras.edit();
+                extras
+                    .text(keys::ORDER_PAYEE_NAME, &*order.payee_name)
+                    .text(keys::ORDER_PAYEE_IBAN, &*order.payee_iban)
+                    .text(keys::ORDER_PAYEE_BIC, order.payee_bic.as_deref());
+                tx.extras = extras.build();
+            }
+        }
     }
 
     /// The account's payment orders, for a snapshot of it.
@@ -873,7 +913,8 @@ impl Database {
     /// negated amount, booked no earlier than the day before the order was
     /// created, that no other order claims — and only if exactly one entry
     /// fits. A matched order with an unknown outcome becomes `Accepted` (it
-    /// was executed).
+    /// was executed). The entry keeps the order's payee where the bank doesn't
+    /// name it.
     ///
     /// Orders recorded as not executed (rejected, not sent, cancelled) are
     /// matched too if their reference is one Kontofux generated (it can
@@ -940,6 +981,7 @@ impl Database {
             }
             result.matched.push(order.id);
         }
+        self.keep_payees(|order| result.matched.contains(&order.id));
         result
     }
 
@@ -1013,7 +1055,7 @@ impl PaymentOrder {
             history,
             extras: {
                 let mut extras = BankExtras::builder();
-                extras.text(kontofux_model::extras::keys::ORDER_ID, (id == 5).then_some("ORDER-1"));
+                extras.text(keys::ORDER_ID, (id == 5).then_some("ORDER-1"));
                 extras.build()
             },
         }
