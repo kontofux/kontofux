@@ -137,6 +137,11 @@ A release's section is also its release notes on GitHub.
 - German: every entry of the main menu has its own access key; "Import
   Transactions from File", "Find Transactions" and "Change Password" no
   longer share theirs with "About Kontofux", "Lock" and "New Transfer".
+- Expanding a transaction with a long comment, reference or category no
+  longer pushes the amounts, menus and arrows of all rows out of the window:
+  long values take several lines. In narrow windows with large text the
+  list's rows, a securities account's movements and the buttons in "Payment
+  Orders" are no longer cut off either.
 - The transaction list can be used from the keyboard alone: the arrow keys
   and Tab no longer stop at a month's heading, and Home, End, Page Up and
   Page Down move through the list from there.

@@ -29,7 +29,8 @@ Transactions tab, **Search** (Ctrl+F) finds transactions by counterparty,
 purpose, IBAN, comment, category or amount; the filter button narrows the
 list to unreviewed or pending entries and changes the order. Category and
 amount are in columns, followed by the row's menu and the arrow that expands
-it; in a narrow window the category is under the amount. A category too long
+it; in a narrow window the category is under the amount (with large text the
+menu, too). A category too long
 for its column is shown in full when you point at it or expand the row. A
 row shows the payee in one line and the purpose in at most two; expanded, it
 shows the whole payee, and the purpose in the lines your bank's statement has, and the search finds a purpose however many spaces

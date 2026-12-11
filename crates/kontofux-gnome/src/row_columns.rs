@@ -31,6 +31,9 @@ use kontofux_core::{Currency, Money, Settings};
 
 use crate::transaction_rows::amount_text;
 
+/// The list is at most this wide (in sp) to be [`WidthClass::Tight`]: the
+/// least window, as soon as text is larger than normal.
+pub(crate) const TIGHT_MAX_WIDTH: f64 = 340.0;
 /// The list is at most this wide (in sp) to be [`WidthClass::Narrow`].
 pub(crate) const NARROW_MAX_WIDTH: f64 = 600.0;
 /// The list is at most this wide (in sp) to be [`WidthClass::Medium`].
@@ -44,6 +47,9 @@ const MIN_AMOUNT_CHARS: usize = 11;
 /// How much room the list has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum WidthClass {
+    /// As narrow, and no room for a menu button's column either: the menu
+    /// button is under the amount, too.
+    Tight,
     /// No room for a category column: the category is under the amount.
     Narrow,
     Medium,
@@ -74,11 +80,16 @@ pub(crate) struct CategoryParts {
 }
 
 impl Columns {
+    /// Whether the menu button has a column of its own, after the amount.
+    pub(crate) fn menu_column(self) -> bool {
+        self.width != WidthClass::Tight
+    }
+
     /// The category column's width in characters; `None` if there is no
     /// such column and the category is under the amount.
     pub(crate) fn category_chars(self) -> Option<i32> {
         match self.width {
-            WidthClass::Narrow => None,
+            WidthClass::Tight | WidthClass::Narrow => None,
             WidthClass::Medium => Some(16),
             WidthClass::Wide => Some(24),
         }
@@ -196,14 +207,17 @@ mod tests {
             assert_eq!(parts(width, true, false), (true, true), "{width:?}");
             assert_eq!(parts(width, true, true), (true, true), "{width:?}");
         }
-        assert_eq!(parts(WidthClass::Narrow, false, false), (false, false));
-        assert_eq!(parts(WidthClass::Narrow, true, false), (true, false));
-        assert_eq!(parts(WidthClass::Narrow, true, true), (true, true));
+        for width in [WidthClass::Narrow, WidthClass::Tight] {
+            assert_eq!(parts(width, false, false), (false, false), "{width:?}");
+            assert_eq!(parts(width, true, false), (true, false), "{width:?}");
+            assert_eq!(parts(width, true, true), (true, true), "{width:?}");
+        }
     }
 
     #[test]
     fn a_wider_list_has_a_wider_category_column() {
         let chars = |width| Columns { width, ..Columns::default() }.category_chars();
+        assert_eq!(chars(WidthClass::Tight), None);
         assert_eq!(chars(WidthClass::Narrow), None);
         assert!(chars(WidthClass::Medium).is_some() && chars(WidthClass::Medium) < chars(WidthClass::Wide));
     }

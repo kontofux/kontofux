@@ -46,7 +46,9 @@
 // The rows read as a table: payee and purpose take the room the others
 // leave, category, amount, menu button and arrow sit in columns of the same
 // width in every row (`crate::row_columns`), kept where a row has nothing
-// to show in one. In a narrow list the category is under the amount.
+// to show in one. In a narrow list the category is under the amount, and
+// with large text in the narrowest windows the menu button too. The details
+// of an expanded row wrap, so that they never widen the list.
 //
 // An unreviewed transaction has a small dot in the accent colour, a pending
 // one faint stripes and "Pending" under its amount. A transfer between the
@@ -94,7 +96,7 @@ use crate::transaction_rows::{
     RowNames, RowSelection, SortOrder, TransactionRow, TransferLabel,
 };
 use crate::transfer_shortcut::{AddButton, TargetsSource};
-use crate::widgets::set_tooltip_of_new;
+use crate::widgets::{set_button_wraps, set_tooltip_of_new, wrapping_suffix};
 
 /// A batch edit of the selected transactions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -792,8 +794,12 @@ impl TransactionsView {
             .css_classes(["boxed-list"])
             .build();
         let _ = state.list_view.set(list_view.downgrade());
+        // The rows fit any window (see `crate::row_columns`); only huge
+        // amounts in large text in the least one don't. Then the list can
+        // be scrolled sideways: the breakpoint bin around it would cut the
+        // amounts off without a sign.
         let scrolled = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .vexpand(true)
             .child(&list_view)
@@ -1321,10 +1327,12 @@ fn follow_width(state: &Rc<State>, child: &impl IsA<gtk::Widget>) -> adw::Breakp
     // The last one that matches applies.
     let medium = at_most(row_columns::MEDIUM_MAX_WIDTH);
     let narrow = at_most(row_columns::NARROW_MAX_WIDTH);
+    let tight = at_most(row_columns::TIGHT_MAX_WIDTH);
     let weak = Rc::downgrade(state);
     bin.connect_current_breakpoint_notify(move |bin| {
         let Some(state) = weak.upgrade() else { return };
         let width = match bin.current_breakpoint() {
+            Some(current) if current == tight => WidthClass::Tight,
             Some(current) if current == narrow => WidthClass::Narrow,
             Some(current) if current == medium => WidthClass::Medium,
             _ => WidthClass::Wide,
@@ -1404,9 +1412,9 @@ struct ItemWidgets {
     select: gtk::CheckButton,
     /// The accent-coloured dot of an unreviewed transaction.
     unreviewed: gtk::Box,
-    /// The columns after the payee: the category's, unless the list is
-    /// narrow (see [`Self::set_columns`]), the amount's and the menu
-    /// button.
+    /// The columns after the payee: the category's, the amount's and the
+    /// menu button's, as far as the list has room for them (see
+    /// [`Self::set_columns`]).
     trailing: gtk::Box,
     /// The transfer icon's slot and the category.
     category_box: gtk::Box,
@@ -1433,7 +1441,7 @@ struct ItemWidgets {
     /// The row menu's section with "Add Payee to Address Book…", filled
     /// each time the menu opens.
     payee_section: gio::Menu,
-    details: RefCell<Vec<adw::ActionRow>>,
+    details: RefCell<Vec<Detail>>,
     /// The row currently shown.
     bound: RefCell<Option<Row>>,
 }
@@ -1446,6 +1454,8 @@ impl ItemWidgets {
         let month_label = gtk::Label::builder()
             .halign(gtk::Align::Start)
             .hexpand(true)
+            .wrap(true)
+            .xalign(0.0)
             .margin_start(PAYEE_START - style::MONTH_HEADER_PADDING)
             .build();
         // Scrolling past a month boundary should be obvious at a glance.
@@ -1465,6 +1475,8 @@ impl ItemWidgets {
 
         let day = gtk::Label::builder()
             .halign(gtk::Align::Start)
+            .wrap(true)
+            .xalign(0.0)
             .margin_start(PAYEE_START)
             .margin_top(12)
             .margin_bottom(2)
@@ -1607,6 +1619,20 @@ impl ItemWidgets {
                 place.append(&self.category_box);
             }
         }
+        // After the amount in the row, or last under it.
+        let (place, align) = if columns.menu_column() {
+            (&self.trailing, gtk::Align::Fill)
+        } else {
+            (&self.amount_box, gtk::Align::End)
+        };
+        self.menu_button.set_halign(align);
+        if let Some(old) = self.menu_button.parent().and_downcast::<gtk::Box>().filter(|old| old != place) {
+            old.remove(&self.menu_button);
+            place.append(&self.menu_button);
+        }
+        for detail in &*self.details.borrow() {
+            detail.set_columns(columns);
+        }
         self.show_category_parts(columns, !self.category.label().is_empty(), self.transfer_icon.get_visible());
     }
 
@@ -1636,7 +1662,10 @@ impl ItemWidgets {
 
     /// Whether `widget` is (in) one of the expanded details.
     fn in_details(&self, widget: &gtk::Widget) -> bool {
-        self.details.borrow().iter().any(|row| widget == row.upcast_ref::<gtk::Widget>() || widget.is_ancestor(row))
+        self.details.borrow().iter().any(|detail| {
+            let row: &gtk::Widget = detail.row.upcast_ref();
+            widget == row || widget.is_ancestor(row)
+        })
     }
 
     fn connect(self: &Rc<Self>, state: &Rc<State>) {
@@ -1948,7 +1977,7 @@ impl ItemWidgets {
         }
         let (purpose, category, transfer, recurring) = match &*self.bound.borrow() {
             Some(Row::Transaction(row)) => (
-                purpose_detail_row(&row.tx.purpose),
+                purpose_detail(&row.tx.purpose),
                 row.labels.category.clone(),
                 row.labels.transfer.clone(),
                 row.labels.recurring,
@@ -1956,17 +1985,18 @@ impl ItemWidgets {
             _ => (None, None, None, None),
         };
         let recurring = recurring.map(crate::report_text::series_membership);
-        let mut rows: Vec<adw::ActionRow> = purpose.into_iter().collect();
-        rows.extend([
-            category_detail_row(category.as_ref()),
-            transfer_detail_row(transfer.as_ref()),
-            recurring_detail_row(recurring.as_deref()),
+        let mut details: Vec<Detail> = purpose.into_iter().collect();
+        details.extend([
+            category_detail(category.as_ref()),
+            transfer_detail(transfer.as_ref()),
+            recurring_detail(recurring.as_deref()),
         ]);
-        rows.extend((state.callbacks.details)(id).iter().map(|(label, value)| detail_row(label, value)));
-        for row in &rows {
-            self.transaction.add_row(row);
+        details.extend((state.callbacks.details)(id).iter().map(|(label, value)| Detail::new(label, value)));
+        for detail in &details {
+            detail.set_columns(state.columns.get());
+            self.transaction.add_row(&detail.row);
         }
-        self.details.replace(rows);
+        self.details.replace(details);
     }
 
     /// Lets go of the bound row (its texts stay until the next bind).
@@ -1991,8 +2021,8 @@ impl ItemWidgets {
     }
 
     fn clear_details(&self) {
-        for row in self.details.take() {
-            self.transaction.remove(&row);
+        for detail in self.details.take() {
+            self.transaction.remove(&detail.row);
         }
     }
 }
@@ -2007,7 +2037,7 @@ fn set_class(widget: &impl IsA<gtk::Widget>, name: &str, on: bool) {
 }
 
 /// The category row of a transaction's details, with "Change…".
-fn category_detail_row(category: Option<&CategoryLabel>) -> adw::ActionRow {
+fn category_detail(category: Option<&CategoryLabel>) -> Detail {
     let value = match category {
         None => gettext("Without category"),
         Some(category) => match category.source {
@@ -2017,34 +2047,29 @@ fn category_detail_row(category: Option<&CategoryLabel>) -> adw::ActionRow {
             _ => gettext("{category} (automatic)").replace("{category}", &category.name),
         },
     };
-    let row = detail_row(&gettext("Category"), &value);
-    if let Some(source) = category.and_then(|category| source_text(category.source)) {
-        row.set_subtitle(&source);
-    }
     let change = gtk::Button::builder()
         .label(gettext("C_hange…"))
         .use_underline(true)
         .valign(gtk::Align::Center)
         .action_name("row.category")
         .build();
-    row.add_suffix(&change);
-    row
+    let detail = Detail::with_button(&gettext("Category"), &value, change);
+    if let Some(source) = category.and_then(|category| source_text(category.source)) {
+        detail.row.set_subtitle(&source);
+    }
+    detail
 }
 
 /// The transfer row of a transaction's details: its other account and how
 /// Kontofux knows (`None`: no transfer), with a button saying the
 /// opposite.
-fn transfer_detail_row(transfer: Option<&TransferLabel>) -> adw::ActionRow {
+fn transfer_detail(transfer: Option<&TransferLabel>) -> Detail {
     let value = transfer.map_or_else(
         || gettext("No"),
         |transfer| {
             crate::report_text::transfer_text(transfer.account.as_deref().map(SharedName::shown), transfer.incoming)
         },
     );
-    let row = detail_row(&gettext("Transfer Between Your Accounts"), &value);
-    if let Some(transfer) = transfer {
-        row.set_subtitle(&crate::report_text::transfer_found_text(transfer.found));
-    }
     let (label, name) = if transfer.is_some() {
         (gettext("_Not a Transfer"), gettext("Not a Transfer Between My Accounts"))
     } else {
@@ -2057,15 +2082,17 @@ fn transfer_detail_row(transfer: Option<&TransferLabel>) -> adw::ActionRow {
         .action_name("row.transfer")
         .build();
     button.update_property(&[gtk::accessible::Property::Label(&name)]);
-    row.add_suffix(&button);
-    row
+    let detail = Detail::with_button(&gettext("Transfer Between Your Accounts"), &value, button);
+    if let Some(transfer) = transfer {
+        detail.row.set_subtitle(&crate::report_text::transfer_found_text(transfer.found));
+    }
+    detail
 }
 
 /// The recurring payment row of a transaction's details: the series it
 /// belongs to (`None`: none), with "Mark…" or "Edit…".
-fn recurring_detail_row(series: Option<&str>) -> adw::ActionRow {
+fn recurring_detail(series: Option<&str>) -> Detail {
     let value = series.map_or_else(|| gettext("No"), str::to_owned);
-    let row = detail_row(&gettext("Recurring Payment"), &value);
     let (label, name) = if series.is_some() {
         (gettext("Ed_it…"), gettext("Edit Recurring Payment…"))
     } else {
@@ -2078,17 +2105,13 @@ fn recurring_detail_row(series: Option<&str>) -> adw::ActionRow {
         .action_name("row.recurring")
         .build();
     button.update_property(&[gtk::accessible::Property::Label(&name)]);
-    row.add_suffix(&button);
-    row
+    Detail::with_button(&gettext("Recurring Payment"), &value, button)
 }
 
-/// A "label: value" row for a transaction's expanded detail area. The value
-/// is selectable so the user can copy e.g. an IBAN or a mandate reference
-/// out of it.
 /// The purpose row of a transaction's details: the bank's text in its
 /// lines (see [`purpose_text::purpose_lines`]), selectable; `None` without
 /// a purpose.
-fn purpose_detail_row(purpose: &str) -> Option<adw::ActionRow> {
+fn purpose_detail(purpose: &str) -> Option<Detail> {
     let lines = purpose_text::purpose_lines(purpose);
     if lines.is_empty() {
         return None;
@@ -2096,18 +2119,64 @@ fn purpose_detail_row(purpose: &str) -> Option<adw::ActionRow> {
     let row = plain_text::action_row(&gettext("Purpose"), &lines.join("\n"));
     row.add_css_class("property");
     row.set_subtitle_selectable(true);
-    Some(row)
+    Some(Detail { row, button: None })
 }
 
-fn detail_row(label: &str, value: &str) -> adw::ActionRow {
-    let row = plain_text::action_row(label, "");
+/// A row of a transaction's expanded details.
+///
+/// Nothing in it may need more room than the rows of the list have: the
+/// list is as wide as its widest row needs, so one long value would push
+/// every row's amount out of the window. So its texts wrap, anywhere if
+/// they must.
+struct Detail {
+    row: adw::ActionRow,
+    /// What it offers to change.
+    button: Option<gtk::Button>,
+}
 
-    let value_label = gtk::Label::builder().valign(gtk::Align::Center).selectable(true).build();
-    crate::iban_text::set_label(&value_label, &crate::iban_text::IbanText::detect(value));
-    value_label.add_css_class("dim-label");
-    row.add_suffix(&value_label);
+impl Detail {
+    /// "label: value". The value is selectable so the user can copy e.g. an
+    /// IBAN or a mandate reference out of it.
+    fn new(label: &str, value: &str) -> Self {
+        let row = plain_text::action_row(label, "");
+        let value = detail_value(value);
+        // As the title's, seen when the value has several lines.
+        value.set_margin_top(6);
+        value.set_margin_bottom(6);
+        row.add_suffix(&value);
+        Detail { row, button: None }
+    }
 
-    row
+    /// "label: value" with `button`, which is below the value if they don't
+    /// fit side by side.
+    fn with_button(label: &str, value: &str, button: gtk::Button) -> Self {
+        let row = plain_text::action_row(label, "");
+        row.add_suffix(&wrapping_suffix(&[detail_value(value).upcast_ref(), button.upcast_ref()]));
+        Detail { row, button: Some(button) }
+    }
+
+    /// Follows the room of the list: the button's text is in one line
+    /// unless large text may make that wider than the row.
+    fn set_columns(&self, columns: Columns) {
+        if let Some(button) = &self.button {
+            set_button_wraps(button, columns.width == WidthClass::Tight);
+        }
+    }
+}
+
+/// A detail's value, at the end of its row.
+fn detail_value(value: &str) -> gtk::Label {
+    let label = gtk::Label::builder()
+        .valign(gtk::Align::Center)
+        .selectable(true)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .xalign(1.0)
+        .justify(gtk::Justification::Right)
+        .build();
+    crate::iban_text::set_label(&label, &crate::iban_text::IbanText::detect(value));
+    label.add_css_class("dim-label");
+    label
 }
 
 /// Every field on `tx` worth showing beyond what the collapsed row already
@@ -2288,6 +2357,11 @@ mod tests {
 
     /// A view whose callbacks do nothing.
     fn view() -> Rc<TransactionsView> {
+        view_with_details(Vec::new)
+    }
+
+    /// A view with the given details in every expanded row.
+    fn view_with_details(details: fn() -> Vec<(String, String)>) -> Rc<TransactionsView> {
         TransactionsView::new(TransactionsCallbacks {
             on_create_requested: Box::new(|| {}),
             transfer_targets: Rc::new(|_| Default::default()),
@@ -2302,7 +2376,7 @@ mod tests {
             offers_payee: Box::new(|_| false),
             on_save_payee_requested: Box::new(|_| {}),
             on_selection_cleared: Box::new(|| {}),
-            details: Box::new(|_| Vec::new()),
+            details: Box::new(move |_| details()),
         })
     }
 
@@ -2387,50 +2461,226 @@ mod tests {
         (bounds.x(), bounds.x() + bounds.width())
     }
 
+    /// Details as long as they come, with spaces and without.
+    fn long_details() -> Vec<(String, String)> {
+        let mut details = transaction_details(&Transaction {
+            counterparty_iban: Some("MT84 MALT 0110 0001 2345 MTLC AST0 01S".into()),
+            counterparty_bic: Some("MALTMTMTXXX".into()),
+            comment: Some("Paid for everybody, they give it back at the end of the month ".repeat(5)),
+            mandate_reference: Some("MANDATE-2026-0815-4711-ABCDEFGHIJKL".into()),
+            end_to_end_reference: Some("W".repeat(140)),
+            return_reason: Some("AC04".into()),
+            booking_text: Some("Donaudampfschifffahrtsgesellschaftskapitän".into()),
+            ..Transaction::default()
+        });
+        details.push(("IBAN".into(), "FR1420041010050500013M02606".into()));
+        let ibans =
+            details.iter().filter(|(_, value)| crate::iban_text::IbanText::detect(value).iban.is_some()).count();
+        assert_eq!(ibans, 2, "shown in the wider IBAN font");
+        details
+    }
+
+    /// The rooms lists of each width have at least with text `scale` times
+    /// its normal size: in the least window (360 pixels) and from each
+    /// breakpoint on, less the list's margins.
+    fn least_rooms(scale: f64) -> Vec<(WidthClass, i32)> {
+        let sides = [
+            (WidthClass::Tight, 0.0, row_columns::TIGHT_MAX_WIDTH),
+            (WidthClass::Narrow, row_columns::TIGHT_MAX_WIDTH, row_columns::NARROW_MAX_WIDTH),
+            (WidthClass::Medium, row_columns::NARROW_MAX_WIDTH, row_columns::MEDIUM_MAX_WIDTH),
+            (WidthClass::Wide, row_columns::MEDIUM_MAX_WIDTH, f64::INFINITY),
+        ];
+        sides
+            .into_iter()
+            .filter(|(_, _, most)| most * scale >= 360.0)
+            .map(|(width, least, _)| (width, ((least * scale) as i32 + 1).max(360) - 2 * 16))
+            .collect()
+    }
+
+    /// The button in `widget` with the action `name`.
+    fn find_action(widget: &gtk::Widget, name: &str) -> Option<gtk::Button> {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>().filter(|b| b.action_name().as_deref() == Some(name))
+        {
+            return Some(button.clone());
+        }
+        std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
+            .find_map(|child| find_action(&child, name))
+    }
+
+    /// The list is as wide as its widest row needs, so a single one that
+    /// needs more than there is cuts off the amounts of all.
     #[test]
-    fn every_row_has_its_columns_in_the_same_place() {
+    fn no_expanded_row_is_wider_than_the_list() {
         crate::display_test::with_gtk(|| {
-            let view = view();
+            let view = view_with_details(long_details);
             let state = &view.state;
             let rows = mixed_rows();
-            let amounts = AmountRange::of(rows.iter().filter_map(Row::transaction).map(|row| row.tx.amount));
-            // In the least room of each width (the window's least is 360),
-            // less the list's margins.
-            // One recycled item and one per row: what a row showed before
-            // must not matter.
-            let recycled = ItemWidgets::new(state);
-            for (width, room) in [(WidthClass::Wide, 729), (WidthClass::Medium, 569), (WidthClass::Narrow, 328)] {
-                state.set_columns(Columns { width, amount_chars: amounts.chars(Settings::default()) });
-                recycled.set_columns(state.columns.get());
-                let mut places = Vec::new();
-                for selecting in [false, true] {
-                    state.selection_mode.set(selecting);
-                    for row in &rows {
-                        let fresh = ItemWidgets::new(state);
-                        for widgets in [&fresh, &recycled] {
-                            widgets.bind(row.clone(), state);
-                            let (least, _, _, _) = widgets.stack.measure(gtk::Orientation::Horizontal, -1);
-                            assert!(least <= room, "{width:?}: {least}");
-                            lay_out(widgets, room);
-                            let arrow = find(widgets.stack.upcast_ref(), "expander-row-arrow").unwrap();
-                            let in_column = width != WidthClass::Narrow;
-                            let category = in_column.then(|| span(widgets, &widgets.category));
-                            places.push((
-                                category,
-                                span(widgets, &widgets.amount),
-                                span(widgets, &widgets.menu_button),
-                                span(widgets, &arrow),
-                            ));
-                            widgets.unbind();
+            state.expanded.borrow_mut().extend(rows.iter().filter_map(Row::transaction).map(|row| row.id));
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                for (width, room) in least_rooms(scale) {
+                    // Expanded in a list of another width before.
+                    for before in [width, WidthClass::Tight, WidthClass::Wide] {
+                        for selecting in [false, true] {
+                            state.selection_mode.set(selecting);
+                            state.set_columns(Columns { width: before, ..Columns::default() });
+                            for row in &rows {
+                                let widgets = ItemWidgets::new(state);
+                                widgets.bind(row.clone(), state);
+                                assert!(widgets.details.borrow().len() > 10, "not expanded");
+                                // As long as their German texts.
+                                let item = widgets.stack.upcast_ref();
+                                for (name, text) in [
+                                    ("row.transfer", "Als Umbuchung markieren"),
+                                    ("row.category", "Ändern …"),
+                                    ("row.recurring", "Bearbeiten …"),
+                                ] {
+                                    let button = find_action(item, name).expect("an expanded row has its buttons");
+                                    button.set_label(text);
+                                }
+                                widgets.set_columns(Columns { width, ..Columns::default() });
+                                for detail in widgets.details.borrow().iter() {
+                                    let least = detail.row.measure(gtk::Orientation::Horizontal, -1).0;
+                                    assert!(least <= room, "{scale} {width:?} {}: {least}", detail.row.title());
+                                }
+                                widgets.unbind();
+                            }
                         }
                     }
                 }
-                assert!(places.iter().all(|place| *place == places[0]), "{width:?}: {places:#?}");
-                let (category, amount, menu, arrow) = places[0];
-                assert_eq!(category.is_some(), width != WidthClass::Narrow);
-                assert!(category.is_none_or(|(_, end)| end < amount.0), "{places:?}");
-                assert!(amount.1 < menu.0 && menu.1 < arrow.0 && arrow.1 < room as f32, "{places:?}");
             }
+        });
+    }
+
+    #[test]
+    fn every_text_of_the_details_can_be_read_and_selected() {
+        crate::display_test::with_gtk(|| {
+            let value = "a value with many words ".repeat(20);
+            for columns in [WidthClass::Narrow, WidthClass::Tight].map(|width| Columns { width, ..Columns::default() })
+            {
+                let button = gtk::Button::with_label("Mark as a transfer between accounts");
+                for detail in [Detail::new("Comment", &value), Detail::with_button("Transfer", &value, button)] {
+                    detail.set_columns(columns);
+                    detail.row.measure(gtk::Orientation::Horizontal, -1);
+                    let (_, height, _, _) = detail.row.measure(gtk::Orientation::Vertical, 328);
+                    detail.row.allocate(328, height, -1, None);
+                    let inside = |widget: &gtk::Widget| {
+                        let bounds = widget.compute_bounds(&detail.row).unwrap();
+                        assert!(bounds.x() >= 0.0 && bounds.x() + bounds.width() <= 328.0, "{bounds:?}");
+                        assert!(bounds.y() >= 0.0 && bounds.y() + bounds.height() <= height as f32, "{bounds:?}");
+                    };
+                    let label = find(detail.row.upcast_ref(), "dim-label").and_downcast::<gtk::Label>().unwrap();
+                    assert!(label.is_selectable() && label.text() == value);
+                    assert!(!label.layout().is_ellipsized() && label.layout().line_count() > 1);
+                    inside(label.upcast_ref());
+                    if let Some(button) = &detail.button {
+                        inside(button.upcast_ref());
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn headings_fit_the_least_window_with_large_text() {
+        crate::display_test::with_gtk(|| {
+            let view = view();
+            for scale in [1.0, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                let widgets = ItemWidgets::new(&view.state);
+                // As long as in other languages.
+                for (heading, text) in
+                    [(&widgets.month_label, "Septiembre de 2026"), (&widgets.day, "Donnerstag, 24. September 2026")]
+                {
+                    heading.set_label(text);
+                }
+                for heading in [widgets.month.upcast_ref::<gtk::Widget>(), widgets.day.upcast_ref()] {
+                    let least = heading.measure(gtk::Orientation::Horizontal, -1).0;
+                    assert!(least <= 360 - 2 * 16, "{scale}: {least}");
+                }
+            }
+        });
+    }
+
+    /// With text twice as large, amounts in millions don't fit the least
+    /// window in any way.
+    #[test]
+    fn a_list_wider_than_its_window_can_be_scrolled() {
+        crate::display_test::with_gtk(|| {
+            let view = view();
+            assert_ne!(view.scrolled.hscrollbar_policy(), gtk::PolicyType::Never);
+            assert_ne!(view.scrolled.hscrollbar_policy(), gtk::PolicyType::External);
+        });
+    }
+
+    /// [`mixed_rows`] with amounts of up to 11 characters.
+    fn everyday_rows() -> Vec<Row> {
+        let amounts = [-254, -123_456, 250_000, 100, -99_999];
+        let row = |(row, minor): (Row, i64)| {
+            let row = row.transaction().unwrap();
+            let tx = Transaction { amount: Money::from_minor(minor, Currency::EUR), ..Transaction::clone(&row.tx) };
+            Row::Transaction(Rc::new(TransactionRow::new(&Arc::new(tx), row.labels.clone())))
+        };
+        mixed_rows().into_iter().zip(amounts).map(row).collect()
+    }
+
+    /// Lays `rows` out in the least room of each width at text `scale`
+    /// times its normal size and checks that they fit, with their columns in
+    /// the same place in all of them.
+    fn check_columns(rows: &[Row], scale: f64, selection_modes: &[bool]) {
+        let _scaled = crate::display_test::text_scale(scale);
+        let view = view();
+        let state = &view.state;
+        let amounts = AmountRange::of(rows.iter().filter_map(Row::transaction).map(|row| row.tx.amount));
+        // One recycled item and one per row: what a row showed before must
+        // not matter.
+        let recycled = ItemWidgets::new(state);
+        let rooms = least_rooms(scale);
+        // Wider and narrower again, as the window is resized.
+        for &(width, room) in rooms.iter().chain(rooms.iter().rev()) {
+            let case = format!("{width:?} at {scale}");
+            state.set_columns(Columns { width, amount_chars: amounts.chars(Settings::default()) });
+            recycled.set_columns(state.columns.get());
+            let mut places = Vec::new();
+            for &selecting in selection_modes {
+                state.selection_mode.set(selecting);
+                for row in rows {
+                    let fresh = ItemWidgets::new(state);
+                    for widgets in [&fresh, &recycled] {
+                        widgets.bind(row.clone(), state);
+                        let (least, _, _, _) = widgets.stack.measure(gtk::Orientation::Horizontal, -1);
+                        assert!(least <= room, "{case}: {least} of {room}");
+                        lay_out(widgets, room);
+                        let arrow = find(widgets.stack.upcast_ref(), "expander-row-arrow").unwrap();
+                        let in_column = state.columns.get().category_chars().is_some();
+                        let category = in_column.then(|| span(widgets, &widgets.category));
+                        let amount = span(widgets, &widgets.amount);
+                        places.push((category, amount, span(widgets, &widgets.menu_button), span(widgets, &arrow)));
+                        widgets.unbind();
+                    }
+                }
+            }
+            assert!(places.iter().all(|place| *place == places[0]), "{case}: {places:#?}");
+            let (category, amount, menu, arrow) = places[0];
+            assert_eq!(category.is_some(), matches!(width, WidthClass::Wide | WidthClass::Medium), "{case}");
+            assert!(category.is_none_or(|(_, end)| end < amount.0), "{case}: {places:?}");
+            assert!(menu.1 < arrow.0 && arrow.1 < room as f32, "{case}: {places:?}");
+            if width == WidthClass::Tight {
+                assert_eq!(menu.1, amount.1, "{case}: the menu button is under the amount");
+            } else {
+                assert!(amount.1 < menu.0, "{case}: {places:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_row_has_its_columns_in_the_same_place() {
+        crate::display_test::with_gtk(|| {
+            for scale in [1.0, 1.1, 1.25] {
+                check_columns(&mixed_rows(), scale, &[false, true]);
+            }
+            check_columns(&everyday_rows(), 1.5, &[false, true]);
+            check_columns(&everyday_rows(), 2.0, &[false]);
         });
     }
 
@@ -2461,9 +2711,13 @@ mod tests {
         crate::display_test::with_gtk(|| {
             let view = view();
             let bin = view.scrolled.parent().and_downcast::<adw::BreakpointBin>().unwrap();
-            for (width, class) in
-                [(900, WidthClass::Wide), (700, WidthClass::Medium), (400, WidthClass::Narrow), (900, WidthClass::Wide)]
-            {
+            for (width, class) in [
+                (900, WidthClass::Wide),
+                (700, WidthClass::Medium),
+                (360, WidthClass::Narrow),
+                (330, WidthClass::Tight),
+                (900, WidthClass::Wide),
+            ] {
                 bin.measure(gtk::Orientation::Horizontal, -1);
                 bin.allocate(width, 400, -1, None);
                 assert_eq!(view.state.columns.get().width, class, "{width}");

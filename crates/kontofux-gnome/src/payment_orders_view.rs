@@ -44,6 +44,18 @@ use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets;
 use crate::KontofuxWindow;
 
+/// Puts `buttons` at the end of `row`, below each other and their texts in
+/// several lines where a narrow dialog or large text needs it: the dialog
+/// can't be scrolled sideways and would cut them off.
+fn add_buttons(row: &adw::ActionRow, buttons: &[&gtk::Button]) {
+    for button in buttons {
+        button.set_valign(gtk::Align::Center);
+        widgets::set_button_wraps(button, true);
+    }
+    let children: Vec<&gtk::Widget> = buttons.iter().map(|button| button.upcast_ref()).collect();
+    row.add_suffix(&widgets::wrapping_suffix(&children));
+}
+
 /// A state's label.
 pub(crate) fn state_label(state: &PaymentOrderState) -> String {
     match state {
@@ -442,7 +454,6 @@ impl View {
         let explanation = plain_row(&gettext("Check Your Account"), Some(&text));
         if !found.dismissed {
             let dismiss = gtk::Button::with_mnemonic(&gettext("_Dismiss"));
-            dismiss.set_valign(gtk::Align::Center);
             let (connection, entry) = (found.connection_id, found.order.entry.clone());
             let weak = Rc::downgrade(self);
             dismiss.connect_clicked(move |_| {
@@ -450,7 +461,7 @@ impl View {
                     view.dismiss(connection, &entry);
                 }
             });
-            explanation.add_suffix(&dismiss);
+            add_buttons(&explanation, &[&dismiss]);
             row.set_expanded(true);
         }
         row.add_row(&explanation);
@@ -577,22 +588,20 @@ impl View {
             let executed = gtk::Button::with_mnemonic(&gettext("_Executed"));
             let not_executed = gtk::Button::with_mnemonic(&gettext("_Not Executed"));
             for (button, was_executed) in [(&executed, true), (&not_executed, false)] {
-                button.set_valign(gtk::Align::Center);
                 let weak = Rc::downgrade(self);
                 button.connect_clicked(move |_| {
                     if let Some(view) = weak.upgrade() {
                         view.resolve(id, was_executed);
                     }
                 });
-                explanation.add_suffix(button);
             }
+            add_buttons(&explanation, &[&executed, &not_executed]);
             row.add_row(&explanation);
         } else if order.state().is_final() {
             let remove = gtk::Button::with_mnemonic(&gettext("_Remove from History"));
-            remove.set_valign(gtk::Align::Center);
             remove.add_css_class("flat");
             let action = plain_row("", None);
-            action.add_suffix(&remove);
+            add_buttons(&action, &[&remove]);
             let weak = Rc::downgrade(self);
             remove.connect_clicked(move |_| {
                 if let Some(view) = weak.upgrade() {
@@ -780,6 +789,30 @@ mod tests {
         database.record_payment_in_doubt(id, now).unwrap();
 
         assert!(needs_attention(database.payment_order(id).unwrap()), "outcome unknown");
+    }
+
+    #[test]
+    fn an_orders_buttons_fit_the_least_window_with_large_text() {
+        crate::display_test::with_gtk(|| {
+            // The least window's, less the dialog's margins.
+            let room = 360 - 2 * 12;
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                // Also as long as their German texts.
+                for labels in [["Executed", "Not Executed"], ["Ausgeführt", "Nicht ausgeführt"]] {
+                    let buttons = labels.map(gtk::Button::with_label);
+                    let row =
+                        plain_row("Check Your Account", Some("Kontofux couldn't tell whether the bank executed it."));
+                    add_buttons(&row, &[&buttons[0], &buttons[1]]);
+                    let least = row.measure(gtk::Orientation::Horizontal, -1).0;
+                    assert!(least <= room, "{scale}, {labels:?}: {least}");
+                }
+                let row = plain_row("", None);
+                add_buttons(&row, &[&gtk::Button::with_label("Aus dem Verlauf entfernen")]);
+                let least = row.measure(gtk::Orientation::Horizontal, -1).0;
+                assert!(least <= room, "{scale}: {least}");
+            }
+        });
     }
 
     #[test]

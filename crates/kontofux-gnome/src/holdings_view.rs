@@ -1063,8 +1063,12 @@ struct EntryWidgets {
 impl EntryWidgets {
     fn new() -> Self {
         let row = plain_text::action_row("", "");
-        let status = gtk::Label::builder().valign(gtk::Align::Center).build();
-        status.add_css_class("caption");
+        // Wraps before it widens the row (and with it the whole list) past
+        // a narrow window's edge, which would cut the amounts off.
+        let status = wrapping_label(&["caption"]);
+        status.set_valign(gtk::Align::Center);
+        status.set_xalign(1.0);
+        status.set_justify(gtk::Justification::Right);
         status.add_css_class("dim-label");
         let linked = gtk::Image::from_icon_name("insert-link-symbolic");
         linked.set_tooltip_text(Some(&depot_rows::linked_text()));
@@ -1557,6 +1561,29 @@ mod tests {
 
         fill(&store, vec![1, 2, 9, 4], true);
         assert_eq!(changes.borrow().last(), Some(&(0, 4, 4)), "rebinding replaces everything");
+    }
+
+    #[test]
+    fn a_movement_fits_the_least_window_with_large_text() {
+        crate::display_test::with_gtk(|| {
+            for scale in [1.0, 1.25, 1.5] {
+                let _scaled = crate::display_test::text_scale(scale);
+                let widgets = EntryWidgets::new();
+                let long = "A security whose name goes on and on ".repeat(5);
+                let texts = EntryTexts {
+                    title: long.clone(),
+                    subtitle: long,
+                    amount: Some(Money::from_minor(-12_345_678, Currency::EUR)),
+                    // "Reversed by the bank" in German.
+                    status: Some("Von der Bank storniert".into()),
+                    linked: true,
+                    accessible: String::new(),
+                };
+                widgets.show(&texts, Settings::default());
+                let least = widgets.row.measure(gtk::Orientation::Horizontal, -1).0;
+                assert!(least <= 360 - 2 * 16, "{scale}: {least}");
+            }
+        });
     }
 
     fn draft(security_id: u64, month: u32, kind: EntryKind) -> EntryDraft {

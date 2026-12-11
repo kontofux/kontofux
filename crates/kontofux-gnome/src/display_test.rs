@@ -68,3 +68,19 @@ pub(crate) fn with_fonts(test: impl FnOnce() + Send + 'static) {
         resume_unwind(panic);
     }
 }
+
+/// Text `scale` times its normal size (the desktop's text scaling) for the
+/// widgets made until the result is dropped; on the GTK thread.
+pub(crate) fn text_scale(scale: f64) -> impl Drop {
+    struct Restore(gtk::Settings, i32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            self.0.set_gtk_xft_dpi(self.1);
+        }
+    }
+    let settings = gtk::Settings::default().expect("tests of text sizes have a display");
+    let restore = Restore(settings.clone(), settings.gtk_xft_dpi());
+    // 96 dots per inch, in 1024ths.
+    settings.set_gtk_xft_dpi((scale * 96.0 * 1024.0).round() as i32);
+    restore
+}

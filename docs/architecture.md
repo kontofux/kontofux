@@ -1010,6 +1010,19 @@ a reload formats two amounts per currency; it doesn't change with a search
 or while scrolling. An `AdwBreakpointBin` around the list picks the
 category's width, or in a narrow list puts it under the amount. Either
 change sets the columns of the recycled rows once (`State::set_columns`).
+With text larger than normal in the narrowest windows the menu button is
+under the amount, too (`WidthClass::Tight`).
+
+A `GtkListView` is as wide as the least width of its widest row, and neither
+an `AdwBreakpointBin` nor a window with breakpoints is kept from getting
+narrower than its content: what is too wide is cut off at its end, for every
+row and without a sign. So nothing in a row may
+need more than the narrowest window has: the values in an expanded row wrap,
+anywhere if they must, a button that doesn't fit beside its value goes below
+it (`widgets::wrapping_suffix`), and tests check the least width of long
+values at every width class and at larger text. What can't fit (amounts in
+millions at twice the text size in the least window) makes the list scroll
+sideways.
 The category's tooltip is made when asked for: set on every bind it cost
 several times the rest of the bind.
 
