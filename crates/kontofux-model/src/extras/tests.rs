@@ -208,6 +208,13 @@ fn times_of_day_exist() {
 
 #[test]
 fn exact_amounts_become_money_only_exactly() {
+    for minor in [0, -1, 1_250, i64::MAX] {
+        let of_yen = Money::from_minor(minor, Currency::new("JPY").unwrap());
+        for money in [Money::from_minor(minor, Currency::EUR), of_yen] {
+            assert_eq!(ExactAmount::of(money).unwrap().to_money(), Some(money));
+        }
+    }
+    assert_eq!(ExactAmount::of(Money::from_minor(i64::MIN, Currency::EUR)), None);
     let money = |value: &str, currency: &str| amount(value, currency).to_money();
     let of = |minor, currency: &str| Some(Money::from_minor(minor, Currency::new(currency).unwrap()));
     assert_eq!(money("12.5", "EUR"), of(1_250, "EUR"));

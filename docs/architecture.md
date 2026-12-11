@@ -77,9 +77,9 @@ book in `contacts.rs`).
 | `attachments` | `Attachment` | Metadata of encrypted documents (e-statements: `StatementInfo` with year/number/period, `acknowledged`, `viewed`); size + BLAKE2s-256 `content_hash`; content in a separate encrypted blob (`BlobId`, see §5 "Attachment blobs"). |
 | `backend_states` | `Vec<BackendState>` | Persistent data of the banking backend, one per login (`(backend, login)`, `Database::set_backend_state`), kept only inside the encrypted database. `Debug` never prints the content. |
 | `dismissed_bookings` | `DismissedBooking` | Bank or file bookings the user deleted (origin account, date, amount, status, `bank_ref`, fingerprint), so an overlapping sync or re-import doesn't bring them back; at most 1000 per account (newest booking dates), removed with the account. See §9 "Sync and duplicate detection". |
-| `securities` | `Security { id, isin, wkn, name, currency, quantity_kind, kind, kind_source, bank_type_code }` | Shared by every depot; unique by ISIN, by WKN and (without either) by normalised name; at most 10,000. `kind: SecurityKind` (`Unknown`, `Stock`, `Etf`, `Fund`, `Bond`, `Certificate`, `Warrant`, `Etc`, `Other`; only ever appended) groups it in reports; `kind_source` (`Guessed`, `Bank`, `User`) says who decided it: a choice of the user's is never replaced, a guess (`depot::guess_kind`: only the words "ETF", "ETC" and "ETN" in the name count) follows the name. `bank_type_code` keeps the bank's own code for the type ("Wertpapierart", capped at 35 characters), not mapped to a kind. |
+| `securities` | `Security { id, isin, wkn, name, currency, quantity_kind, kind, kind_source, bank_type_code, extras }` | Shared by every depot; unique by ISIN, by WKN and (without either) by normalised name; at most 10,000. `kind: SecurityKind` (`Unknown`, `Stock`, `Etf`, `Fund`, `Bond`, `Certificate`, `Warrant`, `Etc`, `Other`; only ever appended) groups it in reports; `kind_source` (`Guessed`, `Bank`, `User`) says who decided it: a choice of the user's is never replaced, a guess (`depot::guess_kind`: only the words "ETF", "ETC" and "ETN" in the name count) follows the name. `bank_type_code` keeps the bank's own code for the type ("Wertpapierart", capped at 35 characters), not mapped to a kind; `extras` its terms as the bank gives them (maturity, interest rate, issuer's country, the terms of a contract). |
 | `depot_settings` | `DepotSettings { account_id, dividends, rejected_payments }` | At most one per depot (none: the defaults): dividend payments attributed to a security by automatic matching, each payment to at most one (at most 10,000), and transactions the user said pay for nothing in it (at most 10,000). The clearing account is the depot's reference account (`Account::reference_account_id`). |
-| `depot_snapshots` | `DepotSnapshot { account_id, as_of, source: Bank \| Manual, total, incomplete, positions }` | A depot's holdings on one day (`SnapshotPosition`: quantity, price, value, the bank's average purchase price and purchase date); one per day, thinned (below). |
+| `depot_snapshots` | `DepotSnapshot { account_id, as_of, source: Bank \| Manual, total, incomplete, positions, extras }` | A depot's holdings on one day (`SnapshotPosition`: quantity, price, value, the bank's average purchase price and purchase date, `extras`); one per day, thinned (below). |
 | `security_entries` | `SecurityEntry` | A depot's movements: `Buy`/`Sell` (`Trade`: quantity, price, settlement, fees, taxes), `TransferIn`/`TransferOut`, `Split`; from the user or the bank (`EntrySource::Bank { key, occurrence }`), `Counted`, `Excluded` or `Reversed`; the paying cash transaction (`PaymentLink`: `Open`, `Matched`, `Chosen` or `Removed`, see "Cash payments" below). |
 | `statement_records` | `StatementRecord { account_id, day, extras }` | What the banks' statements say beyond their transactions (below): balances, number, notes, credit lines, totals, period, interest conditions, entries that are no transactions. One per account, day and statement number, at most 20,000 per account (the oldest go); removed with the account. §9 "Sync and duplicate detection". |
 | `contacts` | `Contact { id, name, iban, bic, purpose, note }` | The address book: people and companies the user pays, one SEPA payee each (the exact holder name as sent, 1–70 characters of the German SEPA set; a SEPA IBAN; optional BIC; an optional default purpose for new transfers, a valid SEPA purpose; an optional private note, never sent, at most 100 characters without control characters). At most 1,000; no two with the same IBAN; a new or changed IBAN is none of the user's own accounts' that the picker offers (`recipients::own_recipient_ibans`; one that becomes theirs later is kept). Changed only through `contacts.rs` (`add_contact`, `update_contact`, `remove_contact`; refusals as `ContactError`, per field); ids never reused. Third parties' personal data: `Debug` of `Contact` and `ContactInput` shows none of it, errors no more than a refused character. |
@@ -103,8 +103,9 @@ most objects. `Transaction`, `Account`, `BankConnection`, `StatementRecord`,
   a tenth of a cent), and a list of records of such values. A record holds no
   list: decoding never recurses, and data with more levels are two lists, the
   inner one naming the outer record it belongs to (an invoice its block of
-  remittance information, by number). The lists of the payments of a batch and
-  of a statement's entries are all in one list, `NESTED`, each record naming
+  remittance information, by number). The lists of the payments of a batch, of
+  a statement's entries and of the positions and movements a depot doesn't
+  count are all in one list, `NESTED`, each record naming
   the list it would be in and the record it belongs to (`BankExtras::nested`).
 - Values are the bank's, unchanged: only text too long for its key is cut.
   They are shown, as plain text; nothing recognises, categorises or computes
@@ -117,7 +118,12 @@ most objects. `Transaction`, `Account`, `BankConnection`, `StatementRecord`,
   ISO transaction code each, as camt bookings have, the file grows by 2.7 MB
   (51.8 instead of 49.1 MB) and memory by 10.5 MB (143.7 instead of
   133.3 MB), encoding takes 39 instead of 37 ms, decoding 72 instead of 61 ms,
-  copying the database 0.4 ms either way.
+  copying the database 0.4 ms either way. 300 statements of a depot with 50
+  positions each, as many as ten years of daily syncs leave, take 1.7 instead
+  of 0.6 MB in the file and 9.6 instead of 2.3 MB of memory with what a bank
+  usually says about a position (where the price is from, how the units are
+  kept, the interest of bonds); copied in 0.2 ms, encoded and decoded in 5 ms
+  each.
 
 Every `Date` (`date.rs`) is a real day between 1900-01-01 and 9999-12-31:
 its fields are private, `Date::new` checks them, and decoding (database,
@@ -1965,6 +1971,23 @@ vanished meanwhile):
   product, credit line, pending balance, limits, …) replaces what it said
   before in the account's `extras`; the app's own notes there stay
   (`BankExtras::updated`).
+- **What the banks say about depots** (`depot/merge.rs`): a position's and a
+  statement's `extras` are kept with the snapshot, and go with it when the
+  history is thinned. A position listed twice keeps the parts of both, its
+  interest and values in other currencies added up. A security's terms are the
+  last ones a bank said; one it doesn't mention stays, as another bank's depot
+  may hold the same security. An entry keeps what it has no field for: the
+  reason (`MOVEMENT_KIND`), cash in another currency or of no purchase or sale
+  (`SETTLEMENT`), the price of a transfer. Cost, gains and the matching of
+  payments don't read any of it. An entry read again learns what it lacks and
+  keeps what it has; the bank's note and price stand beside the user's where
+  they differ (`NOTES`, `PRICE`), also where the bank's entry takes the place
+  of the user's. Positions and movements that don't count (not above zero,
+  another kind of quantity, beyond a limit, what the adapter couldn't
+  represent, a reversal of a stored entry, a merge that was undone) are records
+  of the snapshot (`UNCOUNTED_POSITIONS`) or of the statement
+  (`UNCOUNTED_MOVEMENTS`), in one form wherever they were sorted out
+  (`depot/uncounted.rs`, `mapping/extras/depot.rs`).
 - **Statements** (`sync/statements.rs`): what a statement says beyond its
   transactions becomes the account's `StatementRecord` of that day (of the
   closing balance, else the last booking, else the day it was read) and
@@ -1972,8 +1995,10 @@ vanished meanwhile):
   overlapping ranges it makes a new one each time. Read again, its values
   replace the stored ones, and what it doesn't repeat stays; two statements of
   one read that can't be told apart are one record, the first one's values
-  first. What the account itself says (holder, BIC, currency) isn't kept again.
-  Imported files do the same. Only the account dialog shows something of them:
+  first. What the account itself says (holder, BIC, currency) isn't
+  kept again. Imported files do the same, and so do a depot's statements of
+  movements (number, period, how much of each security there was before and
+  after). Only the account dialog shows something of them:
   the newest interest conditions, and the credit line where the balance came
   without one (`bank_facts.rs`, GTK-free and tested, in the group "From the
   Bank" with the account's `extras` but for the amount that can be seized).
@@ -2501,7 +2526,25 @@ the order.
   incomplete, as does anything the reader noticed about a value or an item
   (`Severity` above `Notice`). Over a response, positions and movements
   beyond the protocol's limits are left out, counted and mark the data
-  incomplete.
+  incomplete. All of these are kept as records, with everything the bank said
+  about them.
+- What it says about a depot beyond that goes into the `extras`
+  (`mapping/extras/depot.rs`): of a position the accrued interest and its days,
+  the exchange rate, values `Money` can't hold, what kind of price it is, its
+  source, market and time, and its parts (blocked, on loan, pending, …) with
+  custody, place, country, depot key, end of a block and notes; of a security
+  the issuer's country and industry, maturity, interest rate and the terms of a
+  contract; of a movement the accrued interest, the price's source and the
+  times; of the statements their number, when they were made, their period, the
+  totals of parts that don't add up, how much of each security there was before
+  and after, and how many items couldn't be read (the library doesn't give
+  their text). Nothing is kept for an ordinary position: one part, all of it
+  available, at a market price without a source. The messages of one statement
+  (pages with the same number) are one.
+- Not kept, on purpose: page numbers and whether more pages follow, the
+  account a depot's statement names (the one it was asked for), what the reader
+  noticed about the form; the own side's address and bank in a booking (the
+  account's).
 
 ### Dev mode: the demo bank
 

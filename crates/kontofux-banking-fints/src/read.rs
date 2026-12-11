@@ -114,14 +114,14 @@ fn fetch_account<C: Connector>(
         add_transactions(login, account, range, &mut data, extras)?;
     }
     if wanted.holdings && offered.holdings.is_usable() {
-        add_holdings(login, account, &mut data, budget)?;
+        add_holdings(login, account, &mut data, budget, extras)?;
     }
     if let Some(range) = wanted.depot_movements.filter(|_| offered.depot_movements.is_usable()) {
         data.movements_need_tan = services::movements_need_tan(&login.bank.capabilities());
         if data.movements_need_tan && movements_without_tan {
             log::info!("left out a depot's movements: the bank asks for a TAN for them");
         } else {
-            add_depot_movements(login, account, range, &mut data, budget)?;
+            add_depot_movements(login, account, range, &mut data, budget, extras)?;
         }
     }
     Ok(data)
@@ -135,13 +135,14 @@ fn add_holdings<C: Connector>(
     account: &Account,
     data: &mut AccountData,
     budget: &mut DepotBudget,
+    extras: &mut Budget,
 ) -> Result<(), Failure> {
     let Some((read, incomplete)) =
         partial(login.session().run(|bank, credentials| bank.holdings(credentials, account)))?
     else {
         return Ok(());
     };
-    let holdings = securities::holdings(&read, budget.positions.min(MAX_DEPOT_POSITIONS), incomplete);
+    let holdings = securities::holdings(&read, budget.positions.min(MAX_DEPOT_POSITIONS), incomplete, extras);
     budget.positions -= holdings.positions.len();
     log::info!(
         "read {} positions of a depot ({} left out{})",
@@ -163,6 +164,7 @@ fn add_depot_movements<C: Connector>(
     range: DateRange,
     data: &mut AccountData,
     budget: &mut DepotBudget,
+    extras: &mut Budget,
 ) -> Result<(), Failure> {
     let Some(period) = period(range) else {
         return Ok(());
@@ -173,7 +175,7 @@ fn add_depot_movements<C: Connector>(
         return Ok(());
     };
     let faces = data.holdings.as_ref().map(FaceCurrencies::of).unwrap_or_default();
-    let movements = securities::movements(&read, range, &faces, budget.movements, incomplete);
+    let movements = securities::movements(&read, range, &faces, budget.movements, incomplete, extras);
     budget.movements -= movements.entries.len();
     log::info!(
         "read {} movements of a depot from {} ({} left out{})",
@@ -209,10 +211,8 @@ fn partial<V: 'static>(
 /// The booked balance and the amount available, as of the booked
 /// balance's date, and what else the bank says about the `account`.
 fn add_balances(data: &mut AccountData, balances: &Balances, account: &Account, extras: &mut Budget) {
-    let details = mapping::balance_details(balances, account);
-    if extras.account(&details) {
-        data.balance_details = details;
-    }
+    data.balance_details = mapping::balance_details(balances, account);
+    extras.bound(&mut data.balance_details);
     let booked = balances.booked();
     let date = mapping::date(booked.date());
     let mut balance = |amount| match money(amount) {

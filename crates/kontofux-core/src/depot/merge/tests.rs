@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::depot::{DepotError, EntryDraft, SecurityDraft, SecurityKind};
-use crate::extras::keys;
+use crate::extras::{ExtrasBuilder, Key, RecordBuilder};
 use crate::{
     BackendId, BankAccount, ConnectionKind, Decimal, FinTsPinTan, LinkDecision, PriceUnit, SyncBalance, SyncBatch,
     SyncError, SyncSummary, SyncedTransactions, Timestamp, Transaction,
@@ -68,7 +68,13 @@ fn link(db: &mut Database, account: u64, backend_ref: &str) {
 }
 
 fn security(isin: &str, name: &str) -> SyncSecurity {
-    SyncSecurity { isin: Some(Isin::new(isin).unwrap()), wkn: None, name: name.into(), type_code: None }
+    SyncSecurity {
+        isin: Some(Isin::new(isin).unwrap()),
+        wkn: None,
+        name: name.into(),
+        type_code: None,
+        extras: crate::BankExtras::default(),
+    }
 }
 
 fn movement(direction: MovementDirection, quantity: &str, settlement: Option<i64>, trade: u32) -> SyncMovement {
@@ -83,6 +89,7 @@ fn movement(direction: MovementDirection, quantity: &str, settlement: Option<i64
         settlement_date: Some(day(trade + 2)),
         reversal: false,
         narrative: String::new(),
+        extras: crate::BankExtras::default(),
     }
 }
 
@@ -99,11 +106,19 @@ fn position(isin: &str, name: &str, quantity: &str, value: Option<i64>) -> SyncP
         market_values: value.map(eur).into_iter().collect(),
         cost_price: None,
         purchase_date: None,
+        extras: crate::BankExtras::default(),
     }
 }
 
 fn holdings(as_of: u32, total: Option<Money>, positions: Vec<SyncPosition>) -> SyncHoldings {
-    SyncHoldings { as_of: Some(day(as_of)), as_of_minutes: None, total_value: total, positions, complete: true }
+    SyncHoldings {
+        as_of: Some(day(as_of)),
+        as_of_minutes: None,
+        total_value: total,
+        positions,
+        complete: true,
+        extras: crate::BankExtras::default(),
+    }
 }
 
 fn batch(account_id: u64) -> SyncBatch {
@@ -125,7 +140,13 @@ fn batch(account_id: u64) -> SyncBatch {
 
 fn with_movements(account_id: u64, entries: Vec<SyncMovement>) -> SyncBatch {
     SyncBatch {
-        security_movements: Some(SyncedMovements { from: day(1), to: day(20), entries, complete: true }),
+        security_movements: Some(SyncedMovements {
+            from: day(1),
+            to: day(20),
+            entries,
+            complete: true,
+            statements: Vec::new(),
+        }),
         ..batch(account_id)
     }
 }
@@ -185,7 +206,13 @@ fn every_part_of_a_movement_s_content_changes_its_key_but_the_reversal_flag() {
         assert_eq!(movement_key(&other), key, "{other:?}");
     }
     let by_name = |name: &str| SyncMovement {
-        security: SyncSecurity { isin: None, wkn: None, name: name.into(), type_code: None },
+        security: SyncSecurity {
+            isin: None,
+            wkn: None,
+            name: name.into(),
+            type_code: None,
+            extras: crate::BankExtras::default(),
+        },
         ..base.clone()
     };
     assert_eq!(movement_key(&by_name("Example  Share ")), movement_key(&by_name("Example Share")));
@@ -471,7 +498,13 @@ fn movements_that_cannot_be_used_are_skipped_and_counted_but_dont_hold_the_range
         receipt("-1", 10_000, 4),
         SyncMovement { trade_date: None, settlement_date: None, ..receipt("1", 10_000, 4) },
         SyncMovement {
-            security: SyncSecurity { isin: None, wkn: None, name: " \t".into(), type_code: None },
+            security: SyncSecurity {
+                isin: None,
+                wkn: None,
+                name: " \t".into(),
+                type_code: None,
+                extras: crate::BankExtras::default(),
+            },
             ..receipt("1", 1, 4)
         },
         receipt("1", 10_000, 4),
@@ -506,6 +539,7 @@ fn only_a_complete_read_of_the_movements_advances_the_sync_progress() {
             to: day(15),
             entries: vec![receipt("1", 10_000, 4)],
             complete: false,
+            statements: Vec::new(),
         }),
         ..batch(depot)
     };
@@ -518,7 +552,13 @@ fn only_a_complete_read_of_the_movements_advances_the_sync_progress() {
     assert_eq!(link_of(&db, depot).depot_synced_through, Some(day(20)));
 
     let backwards = SyncBatch {
-        security_movements: Some(SyncedMovements { from: day(5), to: day(4), entries: vec![], complete: true }),
+        security_movements: Some(SyncedMovements {
+            from: day(5),
+            to: day(4),
+            entries: vec![],
+            complete: true,
+            statements: Vec::new(),
+        }),
         ..batch(depot)
     };
     assert_eq!(db.apply_sync_batch(backwards), Err(SyncError::InvalidRange));
@@ -651,6 +691,7 @@ fn the_bank_s_securities_join_those_stored() {
         wkn: Some(Wkn::new("514000").unwrap()),
         name: "EXAMPLE SHARE  AG".into(),
         type_code: Some(format!("  A{}\u{1}", "x".repeat(40))),
+        extras: crate::BankExtras::default(),
     };
     let mut share = position(ISIN, "", "1", None);
     share.security = SyncSecurity { name: "example share".into(), ..with_wkn.clone() };
@@ -729,6 +770,7 @@ fn an_account_without_transactions_becomes_a_depot_and_one_with_does_not() {
                 to: day(20),
                 entries: vec![receipt("1", 1, 4)],
                 complete: true,
+                statements: Vec::new(),
             }),
             ..with_holdings(used, holdings(19, Some(eur(1_000)), vec![position(ISIN, "Example Share", "1", None)]))
         })
@@ -760,7 +802,13 @@ fn an_empty_statement_converts_no_account() {
     let empty = db.add_account("Bank", "Unknown".into(), AccountType::Checking, eur(0));
     link(&mut db, empty, "empty");
     let batch = SyncBatch {
-        security_movements: Some(SyncedMovements { from: day(1), to: day(20), entries: vec![], complete: true }),
+        security_movements: Some(SyncedMovements {
+            from: day(1),
+            to: day(20),
+            entries: vec![],
+            complete: true,
+            statements: Vec::new(),
+        }),
         ..with_holdings(empty, holdings(19, Some(eur(0)), vec![]))
     };
 
@@ -861,7 +909,13 @@ fn many_new_securities_merge_quickly_among_many_stored_ones() {
     }
     let positions: Vec<SyncPosition> = (0..MAX_SNAPSHOT_POSITIONS)
         .map(|index| SyncPosition {
-            security: SyncSecurity { isin: None, wkn: None, name: format!("New Security {index}"), type_code: None },
+            security: SyncSecurity {
+                isin: None,
+                wkn: None,
+                name: format!("New Security {index}"),
+                type_code: None,
+                extras: crate::BankExtras::default(),
+            },
             ..position(ISIN, "", "1", Some(100))
         })
         .collect();
@@ -882,7 +936,13 @@ fn many_new_securities_merge_quickly_among_many_stored_ones() {
 fn a_bank_security_is_found_by_its_identifiers_once_it_has_them() {
     let (mut db, depot) = setup();
     let named = SyncPosition {
-        security: SyncSecurity { isin: None, wkn: None, name: "Example Share".into(), type_code: None },
+        security: SyncSecurity {
+            isin: None,
+            wkn: None,
+            name: "Example Share".into(),
+            type_code: None,
+            extras: crate::BankExtras::default(),
+        },
         ..position(ISIN, "", "1", None)
     };
     let with_isin = position(ISIN, "Example Share", "1", None);
@@ -894,6 +954,269 @@ fn a_bank_security_is_found_by_its_identifiers_once_it_has_them() {
 
     assert_eq!(db.securities().len(), 1, "found by name, then by the ISIN it got");
     assert_eq!(db.securities()[0].isin.as_ref().map(Isin::as_str), Some(ISIN));
+}
+
+// -- What the bank says beyond the fields ----------------------------------------
+
+fn said(set: impl FnOnce(&mut ExtrasBuilder)) -> BankExtras {
+    let mut extras = BankExtras::builder();
+    set(&mut extras);
+    extras.build()
+}
+
+fn record(set: impl FnOnce(&mut RecordBuilder)) -> Record {
+    let mut record = Record::builder();
+    set(&mut record);
+    record.build().unwrap()
+}
+
+fn amount_record(money: Money) -> Record {
+    record(|record| _ = record.put(keys::AMOUNT, ExactAmount::of(money)))
+}
+
+fn amounts(extras: &BankExtras, key: Key<[Record]>) -> Vec<Money> {
+    extras.records(key).iter().map(|record| record.get(keys::AMOUNT).unwrap().to_money().unwrap()).collect()
+}
+
+fn blocked(quantity: &str) -> Record {
+    record(|part| _ = part.put(keys::SUB_BALANCE_KIND, 1).quantity(&units(quantity)))
+}
+
+fn statement(extras: BankExtras) -> crate::BankStatement {
+    crate::BankStatement { day: Some(day(20)), extras }
+}
+
+#[test]
+fn a_statement_of_holdings_keeps_all_the_bank_says() {
+    let (mut db, depot) = setup();
+    let mut share = position(ISIN, "Example Share", "10", Some(100_000));
+    share.market_values = vec![usd(106_000), eur(100_000), eur(99_999)];
+    share.extras = said(|extras| _ = extras.put(keys::ACCRUED_DAYS, 12));
+    share.security.extras = said(|extras| _ = extras.text(keys::ISSUER_COUNTRY, "DE"));
+    let mut pending = position(OTHER_ISIN, "Other Share", "-3", Some(-30_000));
+    pending.price = Some(per_unit("100"));
+    pending.extras =
+        said(|extras| _ = extras.put(keys::PRICE_KIND, 2).records(keys::SUB_BALANCES, vec![blocked("-3")]));
+    let statement = SyncHoldings {
+        extras: said(|extras| _ = extras.text(keys::STATEMENT_NUMBER, "7").put(keys::RECORDS_LEFT_OUT, 1)),
+        ..holdings(20, None, vec![share, pending])
+    };
+
+    let summary = db.apply_sync_batch(with_holdings(depot, statement)).unwrap();
+
+    assert_eq!(summary.holdings, HoldingsUpdate::Incomplete);
+    let snapshot = db.depot_snapshots(depot)[0];
+    let [counted] = &snapshot.positions[..] else { panic!("{snapshot:?}") };
+    assert_eq!(counted.value, Some(eur(100_000)));
+    assert_eq!(counted.extras.get(keys::ACCRUED_DAYS), Some(12));
+    assert_eq!(amounts(&counted.extras, keys::MARKET_VALUES), [usd(106_000), eur(99_999)], "but the one in the field");
+    let security = db.security(counted.security_id).unwrap();
+    assert_eq!(security.extras.text(keys::ISSUER_COUNTRY), Some("DE"));
+
+    let extras = &snapshot.extras;
+    assert_eq!((extras.text(keys::STATEMENT_NUMBER), extras.get(keys::RECORDS_LEFT_OUT)), (Some("7"), Some(1)));
+    let [uncounted] = extras.records(keys::UNCOUNTED_POSITIONS) else { panic!("{extras:?}") };
+    assert_eq!((uncounted.text(keys::ISIN), uncounted.text(keys::NAME)), (Some(OTHER_ISIN), Some("Other Share")));
+    assert_eq!(uncounted.get(keys::UNITS), Some(dec("-3")));
+    assert_eq!(uncounted.get(keys::AMOUNT), ExactAmount::of(eur(-30_000)));
+    assert_eq!((uncounted.get(keys::PRICE), uncounted.get(keys::PRICE_KIND)), (ExactAmount::of(eur(10_000)), Some(2)));
+    let parts: Vec<_> = extras.nested(keys::SUB_BALANCES, 1).map(|part| part.get(keys::UNITS)).collect();
+    assert_eq!(parts, [Some(dec("-3"))]);
+}
+
+#[test]
+fn uncounted_positions_join_those_the_backend_left_out() {
+    let (mut db, depot) = setup();
+    let unread = record(|position| _ = position.text(keys::NAME, "Unknown Bond"));
+    let part = record(|part| _ = part.put(keys::SUB_BALANCE_KIND, 1));
+    let of_unread = said(|extras| _ = extras.records(keys::SUB_BALANCES, vec![part])).lists_of(1);
+    let mut short = position(ISIN, "Example Share", "-1", None);
+    short.extras = said(|extras| _ = extras.records(keys::SUB_BALANCES, vec![blocked("-1")]));
+    let statement = SyncHoldings {
+        extras: said(|extras| {
+            extras.records(keys::UNCOUNTED_POSITIONS, vec![unread]).records(keys::NESTED, of_unread);
+        }),
+        ..holdings(20, None, vec![short])
+    };
+
+    db.apply_sync_batch(with_holdings(depot, statement)).unwrap();
+
+    let extras = &db.depot_snapshots(depot)[0].extras;
+    let names: Vec<_> = extras.records(keys::UNCOUNTED_POSITIONS).iter().map(|r| r.text(keys::NAME)).collect();
+    assert_eq!(names, [Some("Unknown Bond"), Some("Example Share")]);
+    let units_of =
+        |owner| extras.nested(keys::SUB_BALANCES, owner).map(|part| part.get(keys::UNITS)).collect::<Vec<_>>();
+    assert_eq!((units_of(1), units_of(2)), (vec![None], vec![Some(dec("-1"))]));
+    assert_eq!(extras.check(crate::extras::Scope::Holdings), Ok(()), "the same form as the backend's");
+}
+
+#[test]
+fn a_position_listed_twice_keeps_the_parts_of_both_and_adds_up_their_interest() {
+    let (mut db, depot) = setup();
+    let listed = |quantity: &str, interest: i64, parts: Vec<Record>| {
+        let mut share = position(ISIN, "Example Share", quantity, Some(10_000));
+        share.market_values.push(usd(11_000));
+        share.extras = said(|extras| {
+            extras
+                .put(keys::ACCRUED_DAYS, 12)
+                .records(keys::ACCRUED_INTEREST, vec![amount_record(eur(interest))])
+                .records(keys::SUB_BALANCES, parts);
+        });
+        share
+    };
+    let positions = vec![listed("10", 150, vec![]), listed("5", 70, vec![blocked("5")])];
+
+    db.apply_sync_batch(with_holdings(depot, holdings(20, None, positions))).unwrap();
+
+    let [share] = &db.depot_snapshots(depot)[0].positions[..] else { panic!() };
+    assert_eq!((share.quantity.value, share.value), (dec("15"), Some(eur(20_000))));
+    assert_eq!(amounts(&share.extras, keys::ACCRUED_INTEREST), [eur(220)]);
+    assert_eq!(amounts(&share.extras, keys::MARKET_VALUES), [usd(22_000)]);
+    let parts: Vec<_> = share
+        .extras
+        .records(keys::SUB_BALANCES)
+        .iter()
+        .map(|p| (p.get(keys::SUB_BALANCE_KIND), p.get(keys::UNITS)))
+        .collect();
+    assert_eq!(parts, [(Some(13), Some(dec("10"))), (Some(1), Some(dec("5")))]);
+}
+
+/// Two banks tell different things about the same security: what one of
+/// them doesn't mention isn't gone.
+#[test]
+fn a_security_keeps_the_last_word_about_each_of_its_terms() {
+    let (mut db, depot) = setup();
+    let mut sync = |extras: BankExtras| {
+        let mut bond = position(ISIN, "Example Bond", "10", Some(100_000));
+        bond.security.extras = extras;
+        db.apply_sync_batch(with_holdings(depot, holdings(20, None, vec![bond]))).unwrap();
+        db.securities()[0].extras.clone()
+    };
+    sync(said(|e| _ = e.text(keys::ISSUER_COUNTRY, "DE").put(keys::INTEREST_RATE, dec("4.25"))));
+    let extras = sync(said(|e| _ = e.put(keys::INTEREST_RATE, dec("4.5")).put(keys::MATURITY, day(28))));
+    assert_eq!((extras.get(keys::INTEREST_RATE), extras.get(keys::MATURITY)), (Some(dec("4.5")), Some(day(28))));
+    assert_eq!(extras.text(keys::ISSUER_COUNTRY), Some("DE"));
+    assert_eq!(sync(BankExtras::default()), extras, "a bank that says nothing changes nothing");
+}
+
+#[test]
+fn an_entry_keeps_what_it_has_no_field_for() {
+    let (mut db, depot) = setup();
+    let abroad = SyncMovement { settlement: Some(usd(-100_000)), ..receipt("10", 0, 4) };
+    let corporate = SyncMovement {
+        indicator: MovementIndicator::CorporateAction,
+        price: Some(per_unit("98.5")),
+        settlement_date: Some(day(2)),
+        ..receipt("4", 5_000, 5)
+    };
+    db.apply_sync_batch(with_movements(depot, vec![receipt("1", 10_000, 3), abroad, corporate])).unwrap();
+
+    let [plain, abroad, corporate] = entries(&db, depot)[..] else { panic!() };
+    assert_eq!(plain.extras, said(|e| _ = e.put(keys::MOVEMENT_KIND, 1)), "its fields say the rest");
+    let EntryKind::Buy(trade) = &abroad.kind else { panic!("{abroad:?}") };
+    assert_eq!(trade.settlement, None, "nothing is converted");
+    assert_eq!(abroad.extras.get(keys::SETTLEMENT), ExactAmount::of(usd(-100_000)));
+    assert!(matches!(corporate.kind, EntryKind::TransferIn { cost: None, .. }));
+    assert_eq!(corporate.extras.get(keys::MOVEMENT_KIND), Some(2));
+    assert_eq!(corporate.extras.get(keys::SETTLEMENT), ExactAmount::of(eur(5_000)));
+    assert_eq!(corporate.extras.get(keys::PRICE), ExactAmount::of(eur(9_850)));
+    assert_eq!(corporate.settlement_date, None, "before the trade");
+    assert_eq!(corporate.extras.get(keys::SETTLED_AT).map(|at| at.date), Some(day(2)));
+}
+
+/// What 0.0.2 stored lacks all of it; the next sync reads the last 90 days
+/// again. What the user changed stays, and so do the figures.
+#[test]
+fn an_entry_read_again_learns_what_it_lacks() {
+    let (mut db, depot) = setup();
+    let bank = |days: i64| SyncMovement {
+        price: Some(per_unit("100")),
+        narrative: "Kauf".into(),
+        extras: said(|e| _ = e.put(keys::ACCRUED_DAYS, days).text(keys::PRICE_MARKET, "XETR")),
+        ..receipt("10", 100_500, 4)
+    };
+    let other = SyncMovement { extras: BankExtras::default(), ..receipt("1", 10_000, 5) };
+    db.apply_sync_batch(with_movements(depot, vec![bank(3), other.clone()])).unwrap();
+    for entry in &mut db.security_entries {
+        entry.extras = BankExtras::default();
+    }
+    let edited = db.security_entries[0].clone();
+    let EntryKind::Buy(trade) = edited.kind.clone() else { panic!() };
+    let draft = EntryDraft {
+        security_id: edited.security_id,
+        date: edited.date,
+        settlement_date: edited.settlement_date,
+        kind: EntryKind::Buy(Trade { price: Some(per_unit("99")), ..trade }),
+        payment: edited.payment,
+        note: Some("Mine".into()),
+    };
+    db.update_security_entry(edited.id, draft).unwrap();
+    db.set_security_entry_counted(db.security_entries[1].id, false).unwrap();
+    let before = db.clone();
+
+    let summary = db.apply_sync_batch(with_movements(depot, vec![bank(3), other.clone()])).unwrap();
+
+    assert_eq!((summary.new_security_entries, summary.completed_security_entries), (0, 2));
+    let [edited, excluded] = entries(&db, depot)[..] else { panic!() };
+    let without_extras = |entry: &SecurityEntry| SecurityEntry { extras: BankExtras::default(), ..entry.clone() };
+    assert_eq!([without_extras(edited), without_extras(excluded)][..], before.security_entries[..]);
+    assert_eq!(edited.extras.get(keys::ACCRUED_DAYS), Some(3));
+    assert_eq!(edited.extras.text(keys::NOTES), Some("Kauf"), "the bank's note beside the user's");
+    assert_eq!(edited.extras.get(keys::PRICE), ExactAmount::of(eur(10_000)), "its price beside the user's");
+    assert_eq!(excluded.extras.get(keys::MOVEMENT_KIND), Some(1));
+    let figures = |db: &Database| db.depot_position(depot, edited.security_id).unwrap().unwrap();
+    assert_eq!(figures(&db), figures(&before));
+
+    let completed = db.clone();
+    let summary = db.apply_sync_batch(with_movements(depot, vec![bank(9), other])).unwrap();
+    assert_eq!(summary.completed_security_entries, 0, "what it has stays");
+    assert_eq!(db.security_entries, completed.security_entries);
+}
+
+#[test]
+fn a_bank_entry_in_place_of_a_manual_one_keeps_both_notes() {
+    let (mut db, depot) = setup();
+    let mut draft = manual_buy(&mut db, "10", 100_500, 4);
+    draft.note = Some("Mine".into());
+    db.add_security_entry(depot, draft).unwrap();
+    let bank = SyncMovement { narrative: "Kauf".into(), ..receipt("10", 100_500, 4) };
+    assert_eq!(db.apply_sync_batch(with_movements(depot, vec![bank])).unwrap().absorbed_security_entries, 1);
+    let entry = entries(&db, depot)[0];
+    assert_eq!((entry.note.as_deref(), entry.extras.text(keys::NOTES)), (Some("Mine"), Some("Kauf")));
+}
+
+#[test]
+fn movements_that_are_no_entries_are_kept_with_their_statement() {
+    let (mut db, depot) = setup();
+    let reversal = SyncMovement { reversal: true, narrative: "Storno".into(), ..receipt("1", 10_000, 4) };
+    let nothing = SyncMovement { narrative: "Nullbestand".into(), ..receipt("0", 10_000, 5) };
+    let mut batch = with_movements(depot, vec![receipt("1", 10_000, 4), reversal, nothing]);
+    let movements = batch.security_movements.as_mut().unwrap();
+    movements.statements = vec![statement(said(|extras| _ = extras.text(keys::STATEMENT_NUMBER, "8")))];
+    db.apply_sync_batch(batch.clone()).unwrap();
+
+    let [kept] = &db.statement_records[..] else { panic!("{:?}", db.statement_records) };
+    assert_eq!((kept.account_id, kept.day, kept.extras.text(keys::STATEMENT_NUMBER)), (depot, day(20), Some("8")));
+    let uncounted = kept.extras.records(keys::UNCOUNTED_MOVEMENTS);
+    let notes: Vec<_> = uncounted.iter().map(|m| (m.text(keys::NOTES), m.has(keys::REVERSAL))).collect();
+    assert_eq!(notes, [(Some("Nullbestand"), false), (Some("Storno"), true)]);
+    assert_eq!(uncounted[0].get(keys::SETTLEMENT), ExactAmount::of(eur(10_000)));
+    assert_eq!(uncounted[0].get(keys::TRADED_AT).map(|at| at.date), Some(day(5)));
+    assert_eq!(uncounted[0].get(keys::DIRECTION), Some(1));
+    assert_eq!(kept.extras.check(crate::extras::Scope::Statement), Ok(()));
+
+    let before = db.clone();
+    db.apply_sync_batch(batch).unwrap();
+    assert_eq!(db.statement_records, before.statement_records, "the same statement again");
+}
+
+#[test]
+fn a_merge_undone_keeps_the_movements_as_records() {
+    let (mut db, depot) = setup();
+    let huge = |trade| receipt("9000000000000000000", 100, trade);
+    let outcome = db.apply_sync_batch(with_movements(depot, vec![huge(4), huge(5)])).unwrap();
+    assert_eq!((outcome.skipped_security_movements, entries(&db, depot).len()), (2, 0));
+    assert_eq!(db.statement_records[0].extras.records(keys::UNCOUNTED_MOVEMENTS).len(), 2);
 }
 
 #[test]

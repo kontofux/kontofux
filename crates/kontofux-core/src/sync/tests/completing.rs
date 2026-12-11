@@ -215,7 +215,8 @@ fn a_securities_account_needs_a_complete_read_of_its_movements() {
     let link = db.account_links.iter_mut().find(|link| link.account_id == depot).unwrap();
     link.backfill_due = true;
     let movements = |complete| {
-        let movements = SyncedMovements { from: day(1), to: day(20), entries: vec![], complete };
+        let movements =
+            SyncedMovements { from: day(1), to: day(20), entries: vec![], complete, statements: Vec::new() };
         SyncBatch { transactions: None, security_movements: Some(movements), ..batch(depot, vec![]) }
     };
 

@@ -8,7 +8,8 @@
 //! Making a [`BankExtras`] or [`Record`].
 
 use super::value::{Scalar, Value};
-use super::{check, BankExtras, Flag, Item, Key, Plain, Record};
+use super::{check, keys, BankExtras, ExactAmount, Flag, Item, Key, Plain, Record};
+use crate::{Decimal, PriceUnit, Quantity, QuantityKind, SecurityPrice};
 
 /// Sets `key` to `value` in `items`, which stay sorted.
 fn put<V>(items: &mut Vec<Item<V>>, key: u16, value: V) {
@@ -101,11 +102,45 @@ impl RecordBuilder {
         self.items.is_empty()
     }
 
+    /// Sets every plain value of `extras`; its lists have no place in a record
+    /// ([`BankExtras::lists_of`]).
+    pub fn plain_values(&mut self, extras: &BankExtras) -> &mut Self {
+        for Item { key, value } in extras.items() {
+            if let Value::Plain(value) = value {
+                put(&mut self.items, *key, value.clone());
+            }
+        }
+        self
+    }
+
+    /// Sets how much of a security it is ([`keys::UNITS`] or
+    /// [`keys::FACE_AMOUNT`]).
+    pub fn quantity(&mut self, quantity: &Quantity) -> &mut Self {
+        match quantity.kind {
+            QuantityKind::Units => self.put(keys::UNITS, quantity.value),
+            QuantityKind::FaceAmount(currency) => {
+                self.put(keys::FACE_AMOUNT, ExactAmount { value: quantity.value, currency })
+            }
+        }
+    }
+
+    /// Sets `price` at `per_unit` or `percent`, as it is meant.
+    pub fn price(&mut self, (per_unit, percent): PriceKeys, price: Option<SecurityPrice>) -> &mut Self {
+        match price.map(|price| (price.unit, price.value)) {
+            Some((PriceUnit::PerUnit(currency), value)) => self.put(per_unit, ExactAmount { value, currency }),
+            Some((PriceUnit::PercentOfFace, value)) => self.put(percent, value),
+            None => self,
+        }
+    }
+
     /// The record; `None` if it holds nothing.
     pub fn build(self) -> Option<Record> {
         (!self.items.is_empty()).then(|| Record(self.items.into()))
     }
 }
+
+/// Where a price goes: per unit, and in percent of the nominal amount.
+pub type PriceKeys = (Key<ExactAmount>, Key<Decimal>);
 
 /// `text` without NUL characters, cut to at most `max` bytes at a
 /// character boundary.

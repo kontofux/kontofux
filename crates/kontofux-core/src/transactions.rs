@@ -230,7 +230,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{big_database, BIG, HUGE};
-    use crate::{BankExtras, Database};
+    use crate::{BankExtras, Currency, Database, Decimal, Money, Quantity, SecurityPrice};
 
     fn transaction(id: u64) -> Transaction {
         Transaction { id, counterparty: format!("Payee {id}"), ..Transaction::default() }
@@ -412,6 +412,83 @@ mod tests {
             transaction.extras = iso_code();
         }
         report_cost("an ISO code each", &database);
+    }
+
+    /// The same for years of a big depot's statements: as many snapshots as
+    /// are kept of ten years of daily syncs, each of 50 positions, without
+    /// and with what a bank usually says about each.
+    #[test]
+    #[ignore]
+    fn the_cost_of_years_of_holdings() {
+        let mut database = depot_history(300, 50);
+        report_cost("300 statements, no bank extras", &database);
+        for position in database.depot_snapshots.iter_mut().flat_map(|snapshot| &mut snapshot.positions) {
+            position.extras = usually_said(position.security_id);
+        }
+        report_cost("300 statements with bank extras", &database);
+
+        let (copy, cloned) = timed(|| database.clone());
+        let ((), dropped) = timed(|| drop(copy));
+        let limit = Duration::from_millis(if cfg!(debug_assertions) { 50 } else { 10 });
+        assert!(cloned < limit && dropped < limit, "copied in {cloned:?}, dropped in {dropped:?}");
+    }
+
+    fn depot_history(snapshots: i64, positions: u64) -> Database {
+        use crate::depot::{DepotSnapshot, SnapshotPosition, SnapshotSource};
+        let mut database = Database::empty();
+        let depot = database.add_account("Bank", "Depot".into(), crate::AccountType::Depot, Money::zero(Currency::EUR));
+        let quantity = Quantity { kind: crate::QuantityKind::Units, value: Decimal::new(123_456, 3).unwrap() };
+        let value = Decimal::new(119_501, 3).unwrap();
+        let price = SecurityPrice { value, unit: crate::PriceUnit::PerUnit(Currency::EUR) };
+        let position = |security_id| SnapshotPosition {
+            security_id,
+            quantity,
+            price: Some(price),
+            price_date: None,
+            value: Some(Money::from_minor(1_475_311, Currency::EUR)),
+            bank_cost_price: Some(price),
+            bank_purchase_date: None,
+            extras: BankExtras::default(),
+        };
+        database.depot_snapshots = (0..snapshots)
+            .map(|day| DepotSnapshot {
+                account_id: depot,
+                as_of: crate::test_util::DEMO_DAY.add_days(day),
+                as_of_minutes: Some(1_050),
+                source: SnapshotSource::Bank,
+                total: Some(Money::from_minor(73_765_550, Currency::EUR)),
+                incomplete: false,
+                positions: (1..=positions).map(position).collect(),
+                extras: BankExtras::default(),
+            })
+            .collect();
+        database
+    }
+
+    /// Where the price is from and how the units are kept; of every fifth
+    /// position, a bond, the accrued interest too.
+    fn usually_said(security: u64) -> BankExtras {
+        use crate::extras::{keys, ExactAmount, Moment, Record, TimeOfDay};
+        let quoted = Moment { date: crate::test_util::DEMO_DAY, time: TimeOfDay::new(63_000, None).ok() };
+        let mut part = Record::builder();
+        part.put(keys::SUB_BALANCE_KIND, 13)
+            .mark(keys::AVAILABLE, true)
+            .put(keys::UNITS, Decimal::new(123_456, 3).ok())
+            .text(keys::COUNTRY, "DE")
+            .put(keys::CUSTODY, 1)
+            .text(keys::LOCATION, "Clearstream Frankfurt");
+        let mut interest = Record::builder();
+        interest.put(keys::AMOUNT, ExactAmount::of(Money::from_minor(6_812, Currency::EUR)));
+        let mut extras = BankExtras::builder();
+        extras
+            .put(keys::PRICE_SOURCE, 1)
+            .text(keys::PRICE_MARKET, "XETR")
+            .put(keys::PRICE_QUOTED_AT, quoted)
+            .records(keys::SUB_BALANCES, part.build().into_iter().collect());
+        if security.is_multiple_of(5) {
+            extras.put(keys::ACCRUED_DAYS, 117).records(keys::ACCRUED_INTEREST, interest.build().into_iter().collect());
+        }
+        extras.build()
     }
 
     /// What nearly every booking of a camt statement has, and no more.

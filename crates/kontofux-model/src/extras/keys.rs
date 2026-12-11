@@ -102,11 +102,24 @@ pub const TOGETHER: &[&[u16]] = &[
     &[ACCOUNT_NUMBER.number(), BANK_CODE.number()],
     &[INTEREST_TOTAL.number(), INTEREST.number(), INTEREST_RATES.number()],
     &[REMITTANCES.number(), REFERRED_DOCUMENTS.number(), REFERRED_AMOUNTS.number()],
-    &[INFORMATION_ENTRIES.number(), UNUSABLE_ENTRIES.number(), NESTED.number()],
+    &[INFORMATION_ENTRIES.number(), UNUSABLE_ENTRIES.number(), UNCOUNTED_MOVEMENTS.number(), NESTED.number()],
     &[UNREADABLE.number(), UNREADABLE_ENTRIES.number()],
     &[BALANCES.number(), CREDIT_LINES.number()],
     &[ENTRY_TOTALS.number(), NET_TOTAL.number()],
+    &[ACCRUED_INTEREST.number(), ACCRUED_DAYS.number()],
+    ABOUT_PRICE,
+    &[STRIKE_PRICE.number(), STRIKE_CURRENCY.number()],
     &[ORDER_PAYEE_NAME.number(), ORDER_PAYEE_IBAN.number(), ORDER_PAYEE_BIC.number()],
+];
+
+/// What describes the price of a security, for the values of one source.
+pub const ABOUT_PRICE: &[u16] = &[
+    PRICE.number(),
+    PRICE_PERCENT.number(),
+    PRICE_KIND.number(),
+    PRICE_SOURCE.number(),
+    PRICE_MARKET.number(),
+    PRICE_QUOTED_AT.number(),
 ];
 
 keys! {
@@ -262,9 +275,10 @@ keys! {
     /// The currency of a statement's account.
     CURRENCY = 60: Currency in [Statement];
     /// What the bank says in its own words, lines joined by line breaks; of
-    /// a [`REMITTANCES`] record what the payer says.
+    /// a [`REMITTANCES`] record what the payer says, of a movement only where
+    /// its note is another text.
     NOTES = 61: Text(MAX_NOTE) in [
-        Transaction, BatchPart, Entry, Remittance, Statement, SubBalance, UncountedMovement
+        Transaction, BatchPart, Entry, Remittance, Statement, SubBalance, UncountedMovement, Movement
     ];
     /// Entries for information only.
     INFORMATION_ENTRIES = 62: Records(Entry) in [Statement];
@@ -273,7 +287,7 @@ keys! {
     UNUSABLE_ENTRIES = 63: Records(Entry) in [Statement];
     /// How many records the lists of the same set leave out (without
     /// [`PARTS`], which has [`PARTS_LEFT_OUT`]).
-    RECORDS_LEFT_OUT = 64: Number in [Transaction, Statement, Holdings];
+    RECORDS_LEFT_OUT = 64: Number in [Transaction, Statement, Holdings, Position];
     /// How many entries (positions, movements) couldn't be read at all.
     UNREADABLE = 65: Number in [Statement, Holdings];
     /// The start of the period a statement covers, or a payment or an
@@ -342,26 +356,28 @@ keys! {
 
     // Positions and movements of securities.
 
-    /// The position's values in other currencies than the depot's.
+    /// The position's values in other currencies than the depot's, and any
+    /// that isn't a whole number of its currency's minor unit.
     MARKET_VALUES = 90: Records(AmountInCurrency) in [Position];
     /// The exchange rate between [`EXCHANGE_FROM`] and [`EXCHANGE_TO`] as
     /// the bank writes it.
-    EXCHANGE_RATE = 91: Decimal in [Position, ExchangeRate];
-    EXCHANGE_FROM = 92: Currency in [Position, ExchangeRate];
-    EXCHANGE_TO = 93: Currency in [Position, ExchangeRate];
+    EXCHANGE_RATE = 91: Decimal in [Position, ExchangeRate, UncountedPosition];
+    EXCHANGE_FROM = 92: Currency in [Position, ExchangeRate, UncountedPosition];
+    EXCHANGE_TO = 93: Currency in [Position, ExchangeRate, UncountedPosition];
     /// The accrued interest ("Stückzinsen"), per currency.
     ACCRUED_INTEREST = 94: Records(AmountInCurrency) in [Position, Movement];
     /// The days of [`ACCRUED_INTEREST`].
     ACCRUED_DAYS = 95: Number in [Position, Movement, UncountedPosition, UncountedMovement];
-    /// What the price is: 1 of the market, 2 indicative, 3 another.
-    PRICE_KIND = 96: Number in [Position, Movement];
+    /// What the price is: 1 of the market, 2 indicative, 3 another. A price
+    /// without it is of the market.
+    PRICE_KIND = 96: Number in [Position, Movement, UncountedPosition, UncountedMovement, SecurityBalance];
     /// Where the price is from: 1 a local market, 2 a theoretical value, 3 a
     /// vendor, 4 another.
-    PRICE_SOURCE = 97: Number in [Position, Movement];
+    PRICE_SOURCE = 97: Number in [Position, Movement, UncountedPosition, UncountedMovement, SecurityBalance];
     /// The market or vendor of the price.
-    PRICE_MARKET = 98: Text in [Position, Movement];
-    /// When the price was quoted.
-    PRICE_QUOTED_AT = 99: Moment in [Position, Movement];
+    PRICE_MARKET = 98: Text in [Position, Movement, UncountedPosition, UncountedMovement, SecurityBalance];
+    /// When the price was quoted; of a position only with a time.
+    PRICE_QUOTED_AT = 99: Moment in [Position, Movement, UncountedPosition, UncountedMovement, SecurityBalance];
     /// The parts of a position, unless it is all plainly available.
     SUB_BALANCES = 100: Records(SubBalance) in [Position];
     /// What part of a position it is: 1 blocked, 2 borrowed, 3 collateral
@@ -393,10 +409,12 @@ keys! {
     UNCOUNTED_POSITIONS = 111: Records(UncountedPosition) in [Holdings];
     ISIN = 112: Text in [UncountedPosition, SecurityBalance, UncountedMovement];
     WKN = 113: Text in [UncountedPosition, SecurityBalance, UncountedMovement];
-    /// A price per unit.
-    PRICE = 114: Amount in [UncountedPosition, SecurityBalance, UncountedMovement];
-    /// A price in percent of the nominal amount.
-    PRICE_PERCENT = 115: Decimal in [UncountedPosition, SecurityBalance, UncountedMovement];
+    /// A price per unit; of an entry only where it has no field for it (it is
+    /// no purchase or sale).
+    PRICE = 114: Amount in [UncountedPosition, SecurityBalance, UncountedMovement, Movement];
+    /// A price in percent of the nominal amount; of an entry like
+    /// [`PRICE`].
+    PRICE_PERCENT = 115: Decimal in [UncountedPosition, SecurityBalance, UncountedMovement, Movement];
     /// 1 the first of the period, 2 the first of a page, 3 the last of the
     /// period, 4 the last of a page.
     SECURITY_BALANCE_TIMING = 116: Number in [SecurityBalance];
@@ -405,13 +423,15 @@ keys! {
     /// Why they moved: 1 a trade or transfer, 2 a corporate action,
     /// 3 collateral, 4 lending, 5 another reason.
     MOVEMENT_KIND = 118: Number in [Movement, UncountedMovement];
-    /// The cash that moved, as the bank signs it; of an entry only if it
-    /// isn't in the depot's currency.
+    /// The cash that moved, as the bank signs it; of an entry only where it
+    /// has no field for it (another currency than the depot's, or no purchase
+    /// or sale).
     SETTLEMENT = 119: Amount in [Movement, UncountedMovement];
     /// The trade date and its time; of an entry only with a time. Of a
     /// payment the trade it pays.
     TRADED_AT = 120: Moment in [Movement, UncountedMovement, Transaction, BatchPart, Entry];
-    /// The settlement date and its time; of an entry only with a time. Of a
+    /// The settlement date and its time; of an entry only with a time, or if
+    /// it is before the trade date. Of a
     /// payment the one agreed for the trade it pays.
     SETTLED_AT = 121: Moment in [Movement, UncountedMovement, Transaction, BatchPart, Entry];
 
@@ -432,24 +452,24 @@ keys! {
 
     /// What the bank holds the security in ("Depotwährung"): a currency
     /// code, `STK` for pieces, `KON` for contracts.
-    DEPOT_CURRENCY = 130: Text in [Security];
-    ISSUER_COUNTRY = 131: Text in [Security];
+    DEPOT_CURRENCY = 130: Text in [Security, UncountedPosition];
+    ISSUER_COUNTRY = 131: Text in [Security, UncountedPosition];
     /// The bank's code for the issuer's industry.
-    INDUSTRY = 132: Text in [Security];
-    MATURITY = 133: Date in [Security];
+    INDUSTRY = 132: Text in [Security, UncountedPosition];
+    MATURITY = 133: Date in [Security, UncountedPosition];
     /// In percent per year.
-    INTEREST_RATE = 134: Decimal in [Security, InterestRate];
+    INTEREST_RATE = 134: Decimal in [Security, InterestRate, UncountedPosition];
     /// 1 a call, 2 a put, 3 a future.
-    CONTRACT_KIND = 135: Number in [Security];
+    CONTRACT_KIND = 135: Number in [Security, UncountedPosition];
     /// The month a contract expires (`2027-03`).
-    CONTRACT_EXPIRY = 136: Text in [Security];
-    CONTRACT_VERSION = 137: Number in [Security];
-    CONTRACT_SIZE = 138: Number in [Security];
-    CONTRACT_SYMBOL = 139: Text in [Security];
-    UNDERLYING_ISIN = 140: Text in [Security];
-    UNDERLYING_WKN = 141: Text in [Security];
-    STRIKE_PRICE = 142: Decimal in [Security];
-    STRIKE_CURRENCY = 143: Currency in [Security];
+    CONTRACT_EXPIRY = 136: Text in [Security, UncountedPosition];
+    CONTRACT_VERSION = 137: Number in [Security, UncountedPosition];
+    CONTRACT_SIZE = 138: Number in [Security, UncountedPosition];
+    CONTRACT_SYMBOL = 139: Text in [Security, UncountedPosition];
+    UNDERLYING_ISIN = 140: Text in [Security, UncountedPosition];
+    UNDERLYING_WKN = 141: Text in [Security, UncountedPosition];
+    STRIKE_PRICE = 142: Decimal in [Security, UncountedPosition];
+    STRIKE_CURRENCY = 143: Currency in [Security, UncountedPosition];
 
     // Electronic statement documents.
 
@@ -534,10 +554,11 @@ keys! {
     DETAILS_MESSAGE_ID = 192: Text in [Transaction, Entry];
 
     /// The lists of the records of another list: of the [`PARTS`] of a
-    /// transaction, or of a statement's [`INFORMATION_ENTRIES`] and
-    /// [`UNUSABLE_ENTRIES`]. Each is a record of the list [`LIST`] names,
+    /// transaction, of a statement's [`INFORMATION_ENTRIES`] and
+    /// [`UNUSABLE_ENTRIES`], of a depot statement's [`UNCOUNTED_MOVEMENTS`], or
+    /// of holdings' [`UNCOUNTED_POSITIONS`]. Each is a record of the list [`LIST`] names,
     /// with the record it belongs to ([`OWNER_NUMBER`]).
-    NESTED = 193: Records(Nested) in [Transaction, Statement];
+    NESTED = 193: Records(Nested) in [Transaction, Statement, Holdings];
     /// The number of the key whose records a [`NESTED`] one is like.
     LIST = 194: Number in [Nested];
     /// The position of the record a [`NESTED`] one belongs to, from 1. The
@@ -559,7 +580,7 @@ keys! {
     /// 1 the fee is in the amount booked, 2 it is only announced.
     INCLUDED = 200: Number in [Charge];
     /// What kind it is: an ISO code or the bank's own term.
-    KIND_CODE = 201: Text in [Charge, Interest, ReferredDocument];
+    KIND_CODE = 201: Text in [Charge, Interest, ReferredDocument, UncountedPosition];
     /// The fee in percent.
     CHARGE_RATE = 202: Decimal in [Charge];
     /// Who bears the fee: 1 the payee, 2 the payer, 3 both, 4 as the rules of
@@ -643,6 +664,14 @@ keys! {
 
     // Further values of securities accounts.
 
+    /// The totals of the parts of a statement of holdings, where the depot's
+    /// total doesn't say them (several currencies, or a part without one).
+    PART_TOTALS = 235: Records(AmountInCurrency) in [Holdings];
+    /// The purchase price per unit.
+    COST_PER_UNIT = 236: Amount in [UncountedPosition];
+    /// The purchase price in percent of the nominal amount.
+    COST_PERCENT = 237: Decimal in [UncountedPosition];
+    PURCHASED_ON = 238: Date in [UncountedPosition];
     /// Of a depot: its bank asks for a TAN each time it sends the movements,
     /// so a synchronization of all accounts leaves them out.
     MOVEMENTS_NEED_TAN = 239: Flag in [];

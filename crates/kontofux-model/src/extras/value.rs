@@ -70,6 +70,14 @@ pub struct ExactAmount {
 }
 
 impl ExactAmount {
+    /// `amount` exactly; `None` for the one amount a [`Decimal`] can't hold
+    /// (`i64::MIN` minor units).
+    pub fn of(amount: Money) -> Option<ExactAmount> {
+        let currency = amount.currency();
+        let scale = u8::try_from(currency.exponent()).ok()?;
+        Some(ExactAmount { value: Decimal::new(amount.minor(), scale).ok()?, currency })
+    }
+
     /// The same amount in the minor unit of its currency, if it is a whole
     /// number of them that fits.
     pub fn to_money(self) -> Option<Money> {

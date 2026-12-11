@@ -51,6 +51,7 @@ mod model;
 mod retention;
 #[cfg(test)]
 mod tests;
+mod uncounted;
 mod views;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};

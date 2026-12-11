@@ -45,7 +45,7 @@ use std::sync::Arc;
 use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub use builder::{bounded, ExtrasBuilder, RecordBuilder};
+pub use builder::{bounded, ExtrasBuilder, PriceKeys, RecordBuilder};
 pub use check::{
     KeySpec, Scope, MAX_ITEMS as MAX_EXTRAS_ITEMS, MAX_NOTE, MAX_RECORDS as MAX_EXTRAS_RECORDS,
     MAX_SIZE as MAX_EXTRAS_SIZE, MAX_STATUTORY_TEXT, MAX_TEXT,
@@ -218,6 +218,17 @@ impl BankExtras {
         })
     }
 
+    /// The records of every list of this set as those of the `owner`th record
+    /// (from 1) of another list ([`keys::NESTED`]), for a record that says
+    /// what this set does.
+    pub fn lists_of(&self, owner: i64) -> Vec<Record> {
+        let lists = self.items().iter().filter_map(|item| match &item.value {
+            Value::Records(records) if item.key != keys::NESTED.number() => Some((item.key, records)),
+            _ => None,
+        });
+        lists.flat_map(|(list, records)| records.iter().map(move |record| record.nested_in(list, owner))).collect()
+    }
+
     pub fn builder() -> ExtrasBuilder {
         ExtrasBuilder::default()
     }
@@ -268,6 +279,20 @@ impl Record {
 
     pub fn builder() -> RecordBuilder {
         RecordBuilder::default()
+    }
+
+    /// This record of the list `list` as one that belongs to the `owner`th
+    /// record (from 1) of another list ([`keys::NESTED`]).
+    fn nested_in(&self, list: u16, owner: i64) -> Record {
+        let mut items = self.0.to_vec();
+        for (key, value) in [(keys::LIST, i64::from(list)), (keys::OWNER_NUMBER, owner)] {
+            let item = Item { key: key.number(), value: Scalar::Number(value) };
+            match items.binary_search_by_key(&item.key, |item| item.key) {
+                Ok(index) => items[index] = item,
+                Err(index) => items.insert(index, item),
+            }
+        }
+        Record(items.into())
     }
 }
 

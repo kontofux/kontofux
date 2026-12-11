@@ -40,6 +40,7 @@ use super::transactions::{entry_reference, is_sequence_number, short, Fields};
 use super::{date, exact};
 use details::{About, List};
 
+pub(super) mod depot;
 mod details;
 mod statement;
 
@@ -86,18 +87,21 @@ impl Budget {
         self.count(fits)
     }
 
-    /// Whether what is said about an account still fits into the response.
-    pub fn account(&mut self, details: &BankExtras) -> bool {
-        let size = details.size();
+    /// Empties `extras`, which are said about an account, a position or a
+    /// security and travel in the response, if they don't fit into it.
+    pub fn bound(&mut self, extras: &mut BankExtras) {
+        let size = extras.size();
         let fits = size <= self.in_response;
         if fits {
             self.in_response -= size;
+        } else {
+            *extras = BankExtras::default();
         }
-        self.count(fits)
+        self.count(fits);
     }
 
-    /// Whether the extras of one more transaction, which travel ahead of
-    /// the response, still fit.
+    /// Whether the extras of one more transaction or movement, which travel
+    /// ahead of the response, still fit.
     pub(super) fn ahead(&mut self, extras: &BankExtras) -> bool {
         let size = extras.size();
         let fits = size <= self.ahead;
@@ -117,7 +121,7 @@ impl Budget {
     pub fn log_left_out(&self) {
         if self.left_out > 0 {
             log::warn!(
-                "left out what the bank says about {} bookings, statements and accounts: too much",
+                "left out what the bank says about {} bookings, statements, accounts and positions: too much",
                 self.left_out
             );
         }

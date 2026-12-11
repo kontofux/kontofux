@@ -426,8 +426,10 @@ pub fn sync_holdings(holdings: RemoteHoldings) -> SyncHoldings {
                 market_values: position.market_values,
                 cost_price: position.cost_price,
                 purchase_date: position.purchase_date,
+                extras: position.extras,
             })
             .collect(),
+        extras: holdings.extras,
     }
 }
 
@@ -443,6 +445,7 @@ pub fn sync_movements(movements: RemoteDepotMovements, fetched_on: Date) -> Sync
         to: movements.read_range.to.unwrap_or(fetched_on),
         complete: !movements.incomplete,
         entries: movements.entries.into_iter().map(sync_movement).collect(),
+        statements: movements.statements.into_iter().map(sync_statement).collect(),
     }
 }
 
@@ -467,11 +470,18 @@ fn sync_movement(movement: RemoteSecurityMovement) -> SyncMovement {
         settlement_date: movement.settlement_date,
         reversal: movement.reversal,
         narrative: movement.narrative,
+        extras: movement.extras,
     }
 }
 
 fn sync_security(security: RemoteSecurity) -> SyncSecurity {
-    SyncSecurity { isin: security.isin, wkn: security.wkn, name: security.name, type_code: security.type_code }
+    SyncSecurity {
+        isin: security.isin,
+        wkn: security.wkn,
+        name: security.name,
+        type_code: security.type_code,
+        extras: security.extras,
+    }
 }
 
 /// A bank's booking as a (not yet stored) Kontofux transaction.

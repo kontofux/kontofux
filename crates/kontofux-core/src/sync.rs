@@ -230,6 +230,9 @@ pub struct SyncSummary {
     pub reversed_security_entries: usize,
     /// Of the depot's movements, those that couldn't be used.
     pub skipped_security_movements: usize,
+    /// Of the depot's entries, those that learned something the bank says
+    /// about them.
+    pub completed_security_entries: usize,
     pub holdings: HoldingsUpdate,
     /// The account had no transactions and the bank reported depot data
     /// for it: it is a securities account now.
@@ -339,13 +342,21 @@ impl Database {
             if let Some(holdings) = holdings {
                 (summary.holdings, summary.balance) = self.record_bank_holdings(account_id, holdings, fetched_on);
             }
-            if let Some(SyncedMovements { to, entries, complete, .. }) = security_movements {
-                let outcome = self.merge_security_movements(account_id, entries);
+            if let Some(SyncedMovements { to, entries, complete, mut statements, .. }) = security_movements {
+                let (outcome, uncounted) = self.merge_security_movements(account_id, &entries);
                 summary.new_security_entries = outcome.inserted;
                 summary.absorbed_security_entries = outcome.absorbed;
                 summary.reversed_security_entries = outcome.reversed;
                 summary.skipped_security_movements = outcome.skipped;
+                summary.completed_security_entries = outcome.completed;
                 depot_synced_to = complete.then_some(to);
+                if !uncounted.is_empty() {
+                    // With one read they are the pages of one statement.
+                    let mut last = statements.pop().unwrap_or_default();
+                    last.extras = uncounted.added_to(&last.extras, keys::UNCOUNTED_MOVEMENTS);
+                    statements.push(last);
+                }
+                self.record_statements(account_id, statements, fetched_on);
             }
             if let Some(needed) = movements_need_tan {
                 self.note_movements_need_tan(account_id, needed);

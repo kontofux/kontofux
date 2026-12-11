@@ -910,3 +910,34 @@ fn sync_all_leaves_out_only_the_movements_where_only_they_need_a_tan() {
     assert!(f.db.account(depot).unwrap().extras.has(keys::MOVEMENTS_NEED_TAN));
     assert_eq!(f.db.account_link(depot).unwrap().depot_synced_through, None, "they are still to be read");
 }
+
+#[test]
+fn what_the_bank_says_about_a_depot_reaches_the_database() {
+    let (mut f, depot) = with_depot();
+    let said = |key, text: &str| {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.text(key, text);
+        extras.build()
+    };
+    let plan = depot_plan(&f.db, depot);
+    let mut result = depot_result(&plan.accounts[0], false);
+    let data = result.outcome.as_mut().unwrap();
+    let holdings = data.holdings.as_mut().unwrap();
+    holdings.extras = said(keys::STATEMENT_NUMBER, "1");
+    holdings.positions[0].extras = said(keys::PRICE_MARKET, "XETR");
+    holdings.positions[0].security.extras = said(keys::ISSUER_COUNTRY, "DE");
+    let movements = data.depot_movements.as_mut().unwrap();
+    movements.entries[0].extras = said(keys::PRICE_MARKET, "XFRA");
+    movements.statements = vec![RemoteStatement { day: Some(TODAY), extras: said(keys::STATEMENT_NUMBER, "2") }];
+
+    apply(&mut f.db, batches(&plan, vec![result], Timestamp(9), TODAY).unwrap());
+
+    let snapshot = f.db.depot_snapshots(depot)[0];
+    assert_eq!(snapshot.extras.text(keys::STATEMENT_NUMBER), Some("1"));
+    assert_eq!(snapshot.positions[0].extras.text(keys::PRICE_MARKET), Some("XETR"));
+    assert_eq!(f.db.securities()[0].extras.text(keys::ISSUER_COUNTRY), Some("DE"));
+    let entry = f.db.security_entries(depot).next().unwrap();
+    assert_eq!(entry.extras.text(keys::PRICE_MARKET), Some("XFRA"));
+    let statement = f.db.newest_statement(depot, |_| true).unwrap();
+    assert_eq!(statement.extras.text(keys::STATEMENT_NUMBER), Some("2"));
+}

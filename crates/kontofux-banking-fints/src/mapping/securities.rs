@@ -27,6 +27,9 @@
 //!   counted, as are those the library couldn't read. A market value that
 //!   can't be represented is left out of its position, which then makes
 //!   the holdings incomplete.
+//! - What the bank says beyond the fields goes into the `extras` (`extras/depot.rs`),
+//!   and so does what is left out: a position into those of the holdings, a
+//!   movement into those of its statement.
 //! - What the reader noticed about a value or an item (not a mere notice
 //!   about the form) makes the result incomplete: it is never presented as
 //!   all the bank holds.
@@ -43,18 +46,20 @@ use kontofux_banking::validate::{
     MAX_MARKET_VALUES, MAX_NARRATIVE_LEN, MAX_SECURITY_NAME_LEN, MAX_SECURITY_TYPE_CODE_LEN,
 };
 use kontofux_fints_banking::securities::{
-    Position, PriceValue, SecurityId, SecurityTransaction, SettlementDirection, Timestamp, TransactionIndicator,
+    Position, PriceValue, SecurityId, SecurityMovements, SecurityTransaction, SettlementDirection, Timestamp,
+    TransactionIndicator,
 };
 use kontofux_fints_banking::securities::{Price, Quantity as BankQuantity, QuantityKind as BankQuantityKind};
 use kontofux_fints_banking::statement::{Diagnostic, Severity};
 use kontofux_fints_banking::{DepotActivity, Holdings};
 use kontofux_model::{BankExtras, Currency, Isin, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn};
 
+use super::extras::depot::{self, MovementStatements, Uncounted};
 use super::transactions::bounded;
-use super::{date, decimal, money};
+use super::{date, decimal, money, Budget};
 
 /// "Depotwährung" of a security quoted in pieces.
-const PIECES: &str = "STK";
+pub(super) const PIECES: &str = "STK";
 /// "Depotwährung" of a contract.
 const CONTRACTS: &str = "KON";
 
@@ -90,8 +95,8 @@ impl FaceCurrencies {
 
 /// `read` as the app's holdings, with at most `max_positions` positions
 /// (more are left out and counted); `incomplete` if the library reported
-/// it so.
-pub fn holdings(read: &Holdings, max_positions: usize, incomplete: bool) -> RemoteHoldings {
+/// it so. What is said beyond the fields is kept as far as `budget` allows.
+pub fn holdings(read: &Holdings, max_positions: usize, incomplete: bool, budget: &mut Budget) -> RemoteHoldings {
     let mut mapped = RemoteHoldings {
         as_of: read.as_of().and_then(|as_of| date(as_of.date())),
         as_of_minutes: read.as_of().and_then(minutes),
@@ -104,19 +109,24 @@ pub fn holdings(read: &Holdings, max_positions: usize, incomplete: bool) -> Remo
     for statement in read.statements() {
         mapped.skipped = add(mapped.skipped, statement.unreadable().len());
     }
+    let mut uncounted = Uncounted::default();
     for bank in read.positions() {
         match position(bank) {
-            Some(_) if mapped.positions.len() >= max_positions => {
-                mapped.skipped = add(mapped.skipped, 1);
-                mapped.incomplete = true;
-            }
-            Some((position, values_complete)) => {
+            Some((mut position, values_complete)) if mapped.positions.len() < max_positions => {
                 mapped.incomplete |= !values_complete;
+                budget.bound(&mut position.extras);
+                budget.bound(&mut position.security.extras);
                 mapped.positions.push(position);
             }
-            None => mapped.skipped = add(mapped.skipped, 1),
+            beyond => {
+                mapped.incomplete |= beyond.is_some();
+                mapped.skipped = add(mapped.skipped, 1);
+                uncounted.position(bank);
+            }
         }
     }
+    mapped.extras = depot::of_holdings(read, uncounted);
+    budget.bound(&mut mapped.extras);
     mapped
 }
 
@@ -125,14 +135,15 @@ pub fn holdings(read: &Holdings, max_positions: usize, incomplete: bool) -> Remo
 fn position(bank: &Position) -> Option<(RemotePosition, bool)> {
     let details = bank.details();
     let type_code = details.and_then(|details| details.security_type()).and_then(type_code);
-    let security = security(bank.security(), type_code)?;
+    let mut security = security(bank.security(), type_code)?;
+    if let Some(details) = details {
+        security.extras = depot::of_security(details, bank.total());
+    }
     let bank_values = bank.market_values();
     let market_values: Vec<Money> =
-        bank_values.iter().filter_map(|value| money(*value)).take(MAX_MARKET_VALUES).collect();
+        bank_values.iter().take(MAX_MARKET_VALUES).filter_map(|value| money(*value)).collect();
     let values_complete = market_values.len() == bank_values.len();
-    let named = details.and_then(|details| details.currency_or_kind()).and_then(face_currency);
-    let face = named.or_else(|| bank_values.last().and_then(|value| Currency::new(value.currency.as_str()).ok()));
-    let quantity = quantity(bank.total(), face)?;
+    let quantity = quantity(bank.total(), face_of(bank))?;
     let cost_price = details.and_then(|details| {
         let value = decimal(details.cost_price()?)?;
         let unit = match details.cost_price_currency() {
@@ -149,21 +160,28 @@ fn position(bank: &Position) -> Option<(RemotePosition, bool)> {
         market_values,
         cost_price,
         purchase_date: details.and_then(|details| details.purchase_date()).and_then(date),
-        extras: BankExtras::default(),
+        extras: depot::of_position(bank, |index, value| index < MAX_MARKET_VALUES && money(value).is_some()),
     };
     Some((position, values_complete))
+}
+
+/// The currency of the nominal amounts of the position `bank`.
+pub(super) fn face_of(bank: &Position) -> Option<Currency> {
+    let named = bank.details().and_then(|details| details.currency_or_kind()).and_then(face_currency);
+    named.or_else(|| bank.market_values().last().and_then(|value| Currency::new(value.currency.as_str()).ok()))
 }
 
 /// The movements of `read` within `requested`, with at most
 /// `max_movements` (more are left out and counted); `incomplete` if the
 /// library reported them so. `faces` names the currencies of nominal
-/// amounts.
+/// amounts. What is said beyond the fields is kept as far as `budget` allows.
 pub fn movements(
     read: &DepotActivity,
     requested: DateRange,
     faces: &FaceCurrencies,
     max_movements: usize,
     incomplete: bool,
+    budget: &mut Budget,
 ) -> RemoteDepotMovements {
     let mut mapped = RemoteDepotMovements {
         read_range: read_range(read, requested),
@@ -172,39 +190,52 @@ pub fn movements(
         skipped: 0,
         statements: Vec::new(),
     };
-    for statement in read.statements() {
-        mapped.skipped = add(mapped.skipped, statement.unreadable().len());
-        for securities in statement.securities() {
-            let price = securities.price().and_then(price);
+    let mut statements = MovementStatements::default();
+    for page in read.statements() {
+        mapped.skipped = add(mapped.skipped, page.unreadable().len());
+        let statement = statements.of(page);
+        for securities in page.securities() {
+            let held_in = security(securities.security(), None).and_then(|security| faces.of_security(&security));
+            statement.balances_of(securities, held_in);
             for transaction in securities.transactions() {
-                match movement(securities.security(), price, transaction, faces) {
-                    Some(_) if mapped.entries.len() >= max_movements => {
-                        mapped.skipped = add(mapped.skipped, 1);
-                        mapped.incomplete = true;
+                match movement(securities, transaction, held_in) {
+                    Some(mut movement) if mapped.entries.len() < max_movements => {
+                        if !budget.ahead(&movement.extras) {
+                            movement.extras = BankExtras::default();
+                        }
+                        mapped.entries.push(movement);
                     }
-                    Some(movement) => mapped.entries.push(movement),
-                    None => mapped.skipped = add(mapped.skipped, 1),
+                    beyond => {
+                        mapped.incomplete |= beyond.is_some();
+                        mapped.skipped = add(mapped.skipped, 1);
+                        statement.uncounted(securities, transaction, held_in);
+                    }
                 }
             }
+        }
+    }
+    for statement in statements.into_remote() {
+        if budget.statement(&statement, mapped.statements.len()) {
+            mapped.statements.push(statement);
         }
     }
     mapped
 }
 
-/// `bank` (of `id`, at `price`) as the app's movement; `None` if it can't
-/// be represented.
+/// `bank`, one of the movements of `securities`, as the app's movement;
+/// `None` if it can't be represented. `held_in` is the currency of nominal
+/// amounts of the security, where the holdings name it.
 fn movement(
-    id: &SecurityId,
-    price: Option<SecurityPrice>,
+    securities: &SecurityMovements,
     bank: &SecurityTransaction,
-    faces: &FaceCurrencies,
+    held_in: Option<Currency>,
 ) -> Option<RemoteSecurityMovement> {
-    let security = security(id, None)?;
+    let security = security(securities.security(), None)?;
     let settlement = match bank.amount() {
         Some(amount) => Some(money(amount)?),
         None => None,
     };
-    let face = faces.of_security(&security).or_else(|| settlement.map(|amount| amount.currency()));
+    let face = held_in.or_else(|| settlement.map(|amount| amount.currency()));
     let trade_date = bank.trade_date().and_then(|day| date(day.date()));
     let settlement_date = bank.settlement_date().and_then(|day| date(day.date()));
     if trade_date.is_none() && settlement_date.is_none() {
@@ -228,12 +259,12 @@ fn movement(
         },
         security,
         settlement,
-        price,
+        price: securities.price().and_then(price),
         trade_date,
         settlement_date,
         reversal: bank.is_reversal(),
         narrative: bounded(&bank.narrative().join("\n"), MAX_NARRATIVE_LEN),
-        extras: BankExtras::default(),
+        extras: depot::of_movement(securities.price(), bank),
     })
 }
 
@@ -257,7 +288,7 @@ fn type_code(code: &str) -> Option<String> {
 
 /// The currency of a nominal amount the details name ("Depotwährung"),
 /// unless they say the security is quoted in pieces or a contract.
-fn face_currency(text: &str) -> Option<Currency> {
+pub(super) fn face_currency(text: &str) -> Option<Currency> {
     let text = text.trim();
     (text != PIECES && text != CONTRACTS).then(|| Currency::new(text).ok()).flatten()
 }
