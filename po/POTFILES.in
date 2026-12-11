@@ -14,6 +14,7 @@ crates/kontofux-gnome/src/amount_entry.rs
 crates/kontofux-gnome/src/application.rs
 crates/kontofux-gnome/src/bank_connections.rs
 crates/kontofux-gnome/src/bank_details.rs
+crates/kontofux-gnome/src/bank_facts.rs
 crates/kontofux-gnome/src/bank_progress.rs
 crates/kontofux-gnome/src/bank_prompts.rs
 crates/kontofux-gnome/src/bank_service.rs

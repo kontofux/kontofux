@@ -199,6 +199,7 @@ impl Database {
         demo_data::seed_budgets(&mut database);
         demo_data::seed_contacts(&mut database);
         demo_data::seed_offline_demo_connection(&mut database);
+        demo_data::seed_account_data(&mut database, today);
         // Valid by construction: a valid IBAN no account in Kontofux has.
         let _ = database.add_other_account(
             "Building Savings",

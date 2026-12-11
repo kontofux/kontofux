@@ -116,6 +116,13 @@
                 </child>
 
                 <child>
+                  <object class="AdwPreferencesGroup" id="facts_group">
+                    <property name="title" translatable="yes">From the Bank</property>
+                    <property name="visible">False</property>
+                  </object>
+                </child>
+
+                <child>
                   <object class="AdwPreferencesGroup">
                     <property name="title" translatable="yes">Bank Details</property>
                     <child>

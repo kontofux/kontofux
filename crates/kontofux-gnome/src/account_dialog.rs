@@ -48,10 +48,12 @@ use kontofux_core::depot::account_type_change;
 use kontofux_core::{sepa, Account, AccountType, Date, Money, NumberFormat};
 
 use crate::amount_entry::{amount_error_message, connect_amount_with_currency_row, parse_amount_text, parse_currency};
+use crate::bank_facts::{self, BankFact};
 use crate::dates;
 use crate::i18n::gettext_noop;
 use crate::payment_form::iban_problem;
-use crate::plain_text::PlainDescriptionExt;
+use crate::plain_text::{self, PlainDescriptionExt};
+use crate::style;
 
 /// The account types offered in the dialog's Type dropdown, paired with
 /// their (untranslated) display labels; translated at the point of use,
@@ -255,6 +257,8 @@ mod imp {
         #[template_child]
         pub balance_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
+        pub facts_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
         pub new_group_row: TemplateChild<adw::EntryRow>,
         #[template_child]
         pub owner_row: TemplateChild<adw::EntryRow>,
@@ -353,18 +357,29 @@ impl KontofuxAccountDialog {
     /// An "Edit Account" dialog pre-filled from `account`'s current values
     /// (a member of the group named `current_group_name`), exposing every
     /// field on it (unlike the create dialog, which only shows the subset
-    /// worth typing in by hand for a brand new account).
+    /// worth typing in by hand for a brand new account), and `said`, what
+    /// the bank says about it.
     pub(crate) fn new_for_edit(
         account: &Account,
         current_group_name: &str,
         existing_groups: &[String],
         facts: AccountFacts,
         references: &[ReferenceCandidate],
+        said: &bank_facts::BankFacts,
         format: NumberFormat,
     ) -> Self {
         let dialog: Self = glib::Object::builder().build();
         dialog.setup(existing_groups, Some((account, current_group_name)), facts, references, format);
+        dialog.show_facts(said);
         dialog
+    }
+
+    /// Lists what the bank says about the account, to read and copy.
+    fn show_facts(&self, said: &bank_facts::BankFacts) {
+        let group = &self.imp().facts_group;
+        group.set_visible(!said.facts.is_empty());
+        group.set_plain_description(&said.as_of.as_deref().map(bank_facts::as_of).unwrap_or_default());
+        said.facts.iter().for_each(|fact| group.add(&fact_row(fact)));
     }
 
     /// Registers `f` to run once the user successfully submits the form.
@@ -734,6 +749,15 @@ impl KontofuxAccountDialog {
     }
 }
 
+/// A row showing what the bank says.
+fn fact_row(fact: &BankFact) -> adw::ActionRow {
+    let row = plain_text::action_row(&fact.title, &fact.value);
+    row.set_subtitle_selectable(true);
+    row.add_css_class("property");
+    style::mark_negative(&row, fact.negative);
+    row
+}
+
 /// `row`'s text, trimmed, or `None` if that leaves nothing — the shape
 /// every free-text `Option<String>` account field on the draft needs.
 fn optional_text(row: &adw::EntryRow) -> Option<String> {
@@ -748,6 +772,38 @@ fn optional_text(row: &adw::EntryRow) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long product name or several interest rates go on on further lines.
+    #[test]
+    fn what_the_bank_says_fits_the_least_window() {
+        crate::display_test::with_gtk(|| {
+            let fact = |title: &str, value: &str| BankFact { title: title.into(), value: value.into(), negative: true };
+            let facts = [
+                fact("Overdraft Beyond the Credit Line", "1.234.567,89 €"),
+                fact("Limit for Instant Transfers", "100.000,00 € per month"),
+                fact("Account Product", "Sparkassen-Girokonto Komfort Online mit Dispositionskredit"),
+                fact("Interest Rates", "Dispositionskredit: 9,75 % (up to 2.000,00 €)\nAs of 2026-12-10"),
+            ];
+            for scale in [1.0, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                for language in ["English", "German"] {
+                    for fact in &facts {
+                        let row = fact_row(fact);
+                        if language == "German" {
+                            crate::display_test::show_german(row.upcast_ref());
+                        }
+                        let room = 360 - 2 * 12;
+                        let least = row.measure(gtk::Orientation::Horizontal, -1).0;
+                        assert!(least <= room, "{language} {scale} {}: {least}", fact.title);
+                        for room in [room, 396] {
+                            let needless = crate::display_test::needless_breaks(&row, room);
+                            assert!(needless.is_empty(), "{language} {scale} {room}: {needless:?}");
+                        }
+                    }
+                }
+            }
+        });
+    }
 
     #[test]
     fn a_new_securities_account_goes_to_the_investments_group() {

@@ -12,7 +12,7 @@
 
 use super::{direct_debit, eur, tx, HOLDER, MAIN_ACCOUNT, VISA};
 use crate::extras::{keys, ExactAmount, Moment, Record, RecordBuilder, TimeOfDay};
-use crate::{BankExtras, Currency, Date, Decimal, Transaction};
+use crate::{BankExtras, BankStatement, Currency, Date, Decimal, Transaction};
 
 /// What the hotel cost on the card: 129.00 US dollars are 118.89 €, and the
 /// bank takes 1.75 % for it.
@@ -177,6 +177,54 @@ fn batch(booked: Date) -> Transaction {
         extras: extras.build(),
         ..tx(MAIN_ACCOUNT, "", "", eur(-7_200), booked)
     }
+}
+
+/// What the bank says about the main account with its balance of `today`.
+pub(super) fn of_main_account(today: Date) -> BankExtras {
+    let mut extras = BankExtras::builder();
+    let limit = record(|limit| {
+        limit.put(keys::LIMITED_ORDERS, 1).put(keys::LIMIT_KIND, 2).put(keys::AMOUNT, amount(500_000, "EUR"));
+    });
+    extras
+        .put(keys::BALANCE_AT, at(today, 8, 15))
+        .text(keys::PRODUCT_NAME, "Girokonto Komfort")
+        .put(keys::PENDING_BALANCE, amount(-14_567, "EUR"))
+        .put(keys::PENDING_AT, at(today, 8, 15))
+        .put(keys::CREDIT_LINE, amount(200_000, "EUR"))
+        .records(keys::ACCOUNT_LIMITS, limit.into_iter().collect());
+    extras.build()
+}
+
+/// What the bank says about the credit card account, whose bill is due on
+/// `due`.
+pub(super) fn of_card(today: Date, due: Date) -> BankExtras {
+    let mut extras = BankExtras::builder();
+    extras
+        .put(keys::BALANCE_AT, at(today, 8, 15))
+        .text(keys::PRODUCT_NAME, "Visa Classic")
+        .put(keys::CREDIT_LINE, amount(300_000, "EUR"))
+        .put(keys::DUE_DATE, due);
+    extras.build()
+}
+
+/// What a statement of the main account says besides its bookings.
+pub(super) fn statement(day: Date) -> BankStatement {
+    let conditions = record(|conditions| {
+        conditions.put(keys::INTEREST_NUMBER, 1).text(keys::KIND_CODE, "Dispositionskredit");
+    });
+    let rate = record(|rate| {
+        rate.put(keys::INTEREST_NUMBER, 1)
+            .put(keys::INTEREST_RATE, hundredths(975))
+            .put(keys::TO_BALANCE, amount(200_000, "EUR"))
+            .put(keys::SIDE, 2);
+    });
+    let mut extras = BankExtras::builder();
+    extras
+        .text(keys::STATEMENT_ID, "DEMO-STATEMENT")
+        .text(keys::STATEMENT_NUMBER, "43")
+        .records(keys::INTEREST, conditions.into_iter().collect())
+        .records(keys::INTEREST_RATES, rate.into_iter().collect());
+    BankStatement { day: Some(day), extras: extras.build() }
 }
 
 /// What the bank says about a salary.

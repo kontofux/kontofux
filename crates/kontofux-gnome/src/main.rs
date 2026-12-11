@@ -28,6 +28,7 @@ mod asked_once;
 mod auto_lock;
 mod bank_connections;
 mod bank_details;
+mod bank_facts;
 mod bank_progress;
 mod bank_prompts;
 mod bank_service;

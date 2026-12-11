@@ -70,7 +70,9 @@ In `--dev` mode:
   transaction's details take it from the order. The last complete month has one
   of each kind a bank says more about (`demo_data/bank_details.rs`): a hotel
   paid in US dollars, a direct debit by a payment service, a returned one, a
-  transfer with an account number instead of an IBAN and a batch. A normal database starts empty, apart from the default
+  transfer with an account number instead of an IBAN and a batch. **Edit
+  Account** of the main account and the Visa card has a group "From the Bank".
+  A normal database starts empty, apart from the default
   category list.
 - The window title starts with "DEMO", so it's never ambiguous which mode a
   running window is in.

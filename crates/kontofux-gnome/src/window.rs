@@ -46,6 +46,7 @@ use crate::account_dialog::{
 };
 use crate::accounts;
 use crate::application::{KontofuxApplication, LockTrigger, UndoOutcome, UndoToken};
+use crate::bank_facts::bank_facts;
 use crate::change::{Change, Changed, Touched, Views};
 use crate::depot_edit;
 use crate::depot_overview::DepotOverview;
@@ -1075,6 +1076,7 @@ impl KontofuxWindow {
             &existing_groups,
             facts,
             &reference_candidates(database),
+            &bank_facts(database, account, app.settings()),
             app.settings().number_format(),
         );
         drop(session_ref);

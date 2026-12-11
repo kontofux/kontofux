@@ -405,11 +405,11 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
                 "Demo Bank Kreditkarten",
                 "Kreditkartenabrechnung",
                 eur(-card_spending_last_month),
-                day(22),
+                day(CARD_BILL_DAY),
             ));
             demo.push(Transaction {
                 counterparty_iban: Some(MAIN_IBAN.to_string()),
-                ..tx(VISA, "Main Account", "Ausgleich Kreditkarte", eur(card_spending_last_month), day(22))
+                ..tx(VISA, "Main Account", "Ausgleich Kreditkarte", eur(card_spending_last_month), day(CARD_BILL_DAY))
             });
         }
         card_spending_last_month = card_spending;
@@ -752,6 +752,26 @@ pub(crate) fn seed_offline_demo_connection(database: &mut Database) {
     let linked = database.link_bank_accounts(connection, &decisions);
     debug_assert!(linked.is_ok(), "{linked:?}");
 }
+
+/// What the bank says about the main and the card account, as of `today`.
+pub(crate) fn seed_account_data(database: &mut Database, today: Date) {
+    let due = [today, today.add_days(31)]
+        .into_iter()
+        .find_map(|day| Date::new(day.year(), day.month(), CARD_BILL_DAY).filter(|due| *due > today));
+    let said = [
+        (MAIN_ACCOUNT, bank_details::of_main_account(today)),
+        (VISA, bank_details::of_card(today, due.unwrap_or(today))),
+    ];
+    for (id, extras) in said {
+        if let Some(account) = database.account_mut(id) {
+            account.extras = extras;
+        }
+    }
+    database.record_statements(MAIN_ACCOUNT, vec![bank_details::statement(today.add_days(-1))], today);
+}
+
+/// The day of the month the card account is settled.
+const CARD_BILL_DAY: u32 = 22;
 
 /// The demo address book ([`DEMO_CONTACTS`]).
 pub(crate) fn seed_contacts(database: &mut Database) {
