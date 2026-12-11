@@ -137,6 +137,45 @@ fn request_at<T: 'static>(
     request(&item)
 }
 
+/// An entry opened from the movements list, which gets the keyboard focus
+/// back when its dialog closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OpenedEntry {
+    entry: u64,
+    /// Its neighbours in the list, which get the focus if it was deleted:
+    /// the next entry, then the previous one.
+    next: Option<u64>,
+    previous: Option<u64>,
+    /// It was opened by a click, not from the keyboard.
+    by_pointer: bool,
+}
+
+impl OpenedEntry {
+    /// The entry at `position` of `movements`.
+    fn at(movements: &impl IsA<gio::ListModel>, position: u32, by_pointer: bool) -> Option<Self> {
+        let entry_at = |position| match request_at(movements, position, movement_request) {
+            Some(Request::OpenEntry(entry)) => Some(entry),
+            _ => None,
+        };
+        Some(OpenedEntry {
+            entry: entry_at(position)?,
+            next: (position + 1..movements.n_items()).find_map(entry_at),
+            previous: (0..position).rev().find_map(entry_at),
+            by_pointer,
+        })
+    }
+
+    /// Where in `movements` the focus goes: wherever the entry is now, or to
+    /// a neighbour.
+    fn focus_position(&self, movements: &impl IsA<gio::ListModel>) -> Option<u32> {
+        let position_of = |entry| {
+            let request = Some(Request::OpenEntry(entry));
+            (0..movements.n_items()).find(|position| request_at(movements, *position, movement_request) == request)
+        };
+        [Some(self.entry), self.next, self.previous].into_iter().flatten().find_map(position_of)
+    }
+}
+
 /// Carries out a [`Request`].
 type RequestHandler = Box<dyn Fn(Request)>;
 
@@ -156,6 +195,9 @@ struct State {
     statement_date: Cell<Option<Date>>,
     /// The security whose detail is pushed.
     detail_of: Cell<Option<u64>>,
+    /// Whether the pointer, not the keyboard, was used last in the movements
+    /// list.
+    by_pointer: Cell<bool>,
     /// Set while the view changes its own controls.
     updating: Cell<bool>,
     detail_source: DetailSource,
@@ -234,6 +276,7 @@ impl HoldingsView {
             settings: Cell::default(),
             statement_date: Cell::new(None),
             detail_of: Cell::new(None),
+            by_pointer: Cell::new(false),
             updating: Cell::new(false),
             detail_source,
             actions,
@@ -472,9 +515,14 @@ impl HoldingsView {
         self.movements_view.connect_activate(move |list, position| {
             let (Some(view), Some(model)) = (weak.upgrade(), list.model()) else { return };
             if let Some(request) = request_at(&model, position, movement_request) {
+                let opened = OpenedEntry::at(&model, position, view.state.by_pointer.get());
                 view.state.request(request);
+                if let Some(opened) = opened {
+                    view.return_focus_after_dialog(opened);
+                }
             }
         });
+        self.watch_pointer();
         let weak = Rc::downgrade(self);
         self.state.requests.replace(Some(Box::new(move |request| {
             let Some(view) = weak.upgrade() else { return };
@@ -490,6 +538,78 @@ impl HoldingsView {
         })));
         self.connect_menu_actions();
         self.connect_detail();
+    }
+
+    /// Notes in the state whether the movements list is used with the
+    /// pointer or the keyboard.
+    fn watch_pointer(&self) {
+        let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let weak = Rc::downgrade(&self.state);
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(state) = weak.upgrade() {
+                state.by_pointer.set(true);
+            }
+        });
+        let key = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        let weak = Rc::downgrade(&self.state);
+        key.connect_key_pressed(move |_, _, _, _| {
+            if let Some(state) = weak.upgrade() {
+                state.by_pointer.set(false);
+            }
+            glib::Propagation::Proceed
+        });
+        self.movements_view.add_controller(click);
+        self.movements_view.add_controller(key);
+    }
+
+    /// The dialog on top of the view's window.
+    fn visible_dialog(&self) -> Option<adw::Dialog> {
+        self.navigation.root().and_downcast::<adw::ApplicationWindow>()?.visible_dialog()
+    }
+
+    /// Has the dialog `opened` was just opened in give the keyboard focus
+    /// back to it. libadwaita does that itself, but to the list item, which
+    /// is gone if the entry was changed or deleted.
+    fn return_focus_after_dialog(self: &Rc<Self>, opened: OpenedEntry) {
+        let Some(dialog) = self.visible_dialog() else { return };
+        let weak = Rc::downgrade(self);
+        dialog.connect_closed(move |_| {
+            let Some(view) = weak.upgrade().filter(|view| !view.movements_have_focus()) else { return };
+            // The list must have laid out the change, and a question on top
+            // of the dialog must have closed: in the next frame.
+            let weak = Rc::downgrade(&view);
+            let next_frame = Cell::new(false);
+            view.movements_view.add_tick_callback(move |_, _| {
+                if !next_frame.replace(true) {
+                    return glib::ControlFlow::Continue;
+                }
+                if let Some(view) = weak.upgrade().filter(|view| view.visible_dialog().is_none()) {
+                    view.return_focus(opened);
+                }
+                glib::ControlFlow::Break
+            });
+        });
+    }
+
+    fn movements_have_focus(&self) -> bool {
+        let focus = self.movements_view.root().and_then(|root| root.focus());
+        focus.is_some_and(|focus| focus.is_ancestor(&self.movements_view))
+    }
+
+    /// Gives the keyboard focus to `opened` or, if it is gone, to its
+    /// neighbour. The list scrolls there unless it was used with the
+    /// pointer.
+    fn return_focus(&self, opened: OpenedEntry) {
+        let list = &self.movements_view;
+        let Some(position) = opened.focus_position(&self.movements) else { return };
+        // This only chooses the row: a list takes the focus itself only if it
+        // had it before.
+        list.scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
+        list.grab_focus();
+        if let Some(scrolled) = list.vadjustment().filter(|_| opened.by_pointer) {
+            // Makes the list keep to where it is instead of to the row.
+            scrolled.emit_by_name::<()>("value-changed", &[]);
+        }
     }
 
     /// Hands the action `make` builds for the depot shown to the window.
@@ -1621,7 +1741,7 @@ impl Detail {
 
 #[cfg(test)]
 mod tests {
-    use kontofux_core::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, Trade};
+    use kontofux_core::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, SecurityEntry, Trade};
     use kontofux_core::{AccountType, Currency, Decimal, Money, Quantity, QuantityKind};
 
     use super::*;
@@ -1711,19 +1831,22 @@ mod tests {
         EntryDraft { security_id, date, settlement_date: None, kind, payment: PaymentLink::Open, note: None }
     }
 
+    fn trade(units: i64) -> Trade {
+        Trade {
+            quantity: Quantity { kind: QuantityKind::Units, value: Decimal::from_integer(units).unwrap() },
+            price: None,
+            settlement: Some(Money::from_minor(10_000, Currency::EUR)),
+            fees: None,
+            taxes: None,
+        }
+    }
+
     /// A depot with an open position (bought in May) and a closed one
     /// (bought in April, sold in May).
     fn depot() -> Database {
         let mut database = Database::empty();
         let zero = Money::zero(Currency::EUR);
         assert_eq!(database.add_account("Investments", "Broker".into(), AccountType::Depot, zero), DEPOT);
-        let trade = Trade {
-            quantity: Quantity { kind: QuantityKind::Units, value: Decimal::from_integer(1).unwrap() },
-            price: None,
-            settlement: Some(Money::from_minor(10_000, Currency::EUR)),
-            fees: None,
-            taxes: None,
-        };
         for (name, sold) in [("Held", false), ("Sold", true)] {
             let security = database
                 .add_security(SecurityDraft {
@@ -1735,9 +1858,23 @@ mod tests {
                     kind: None,
                 })
                 .unwrap();
-            database.add_security_entry(DEPOT, draft(security, 4, EntryKind::Buy(trade.clone()))).unwrap();
+            database.add_security_entry(DEPOT, draft(security, 4, EntryKind::Buy(trade(1)))).unwrap();
             if sold {
-                database.add_security_entry(DEPOT, draft(security, 5, EntryKind::Sell(trade.clone()))).unwrap();
+                database.add_security_entry(DEPOT, draft(security, 5, EntryKind::Sell(trade(1)))).unwrap();
+            }
+        }
+        database
+    }
+
+    /// [`depot`] with 60 more purchases, 10 in each month from January to June
+    /// of the year before.
+    fn many_movements() -> Database {
+        let mut database = depot();
+        for month in 1..=6 {
+            for day in 11..=20 {
+                let mut bought = draft(1, month, EntryKind::Buy(trade(1)));
+                bought.date = Date::new(2025, month, day).unwrap();
+                database.add_security_entry(DEPOT, bought).unwrap();
             }
         }
         database
@@ -1951,6 +2088,90 @@ mod tests {
                 }
             }
             window.destroy();
+        });
+    }
+
+    /// Changes the entry `id` of a depot.
+    type ChangeEntry = fn(&mut Database, u64);
+
+    /// An entry saved in its place (with a note), moved to another one (by
+    /// its date) and deleted.
+    const CHANGES: [ChangeEntry; 3] = [
+        |database, id| redate(database, id, database.security_entry(id).unwrap().date),
+        |database, id| redate(database, id, Date::new(2020, 1, 5).unwrap()),
+        |database, id| database.remove_security_entry(id).unwrap(),
+    ];
+
+    fn redate(database: &mut Database, id: u64, date: Date) {
+        let SecurityEntry { security_id, settlement_date, kind, payment, .. } =
+            database.security_entry(id).unwrap().clone();
+        let note = Some("Changed".into());
+        let changed = EntryDraft { security_id, date, settlement_date, kind, payment, note };
+        database.update_security_entry(id, changed).unwrap();
+    }
+
+    #[test]
+    fn the_focus_returns_to_the_entry_or_if_it_is_gone_to_its_neighbour() {
+        let database = many_movements();
+        let list_of = |database: &Database| {
+            store_of(depot_rows::movement_items(depot_rows::movement_rows(database, DEPOT, None)))
+        };
+        let before = list_of(&database);
+        let opened: Vec<OpenedEntry> =
+            (0..before.n_items()).filter_map(|position| OpenedEntry::at(&before, position, false)).collect();
+        assert_eq!(opened.len(), 63, "every entry, no month");
+        for (index, entry) in opened.iter().enumerate() {
+            for (change, gone) in CHANGES.iter().zip([false, false, true]) {
+                let mut database = database.clone();
+                change(&mut database, entry.entry);
+                let after = list_of(&database);
+                let position = entry.focus_position(&after).unwrap();
+                let neighbour = opened.get(index + 1).unwrap_or(&opened[opened.len() - 2]).entry;
+                let expected = if gone { neighbour } else { entry.entry };
+                assert_eq!(request_at(&after, position, movement_request), Some(Request::OpenEntry(expected)));
+            }
+        }
+        assert_eq!(opened[0].focus_position(&list_of(&without_entries())), None);
+    }
+
+    #[test]
+    fn an_entry_changed_or_deleted_returns_the_focus_to_the_list_which_scrolls_only_for_the_keyboard() {
+        crate::display_test::with_gtk(|| {
+            for (change, moves) in CHANGES.iter().zip([false, true, false]) {
+                for by_pointer in [false, true] {
+                    let mut database = many_movements();
+                    let (view, window, asked) = unshown_view(&database);
+                    let list = &view.movements_view;
+                    view.mode.set_active_name(Some(MOVEMENTS));
+                    lay_out(&view);
+                    let position = 24;
+                    list.scroll_to(position, gtk::ListScrollFlags::NONE, None);
+                    lay_out(&view);
+                    let opened = OpenedEntry::at(&view.movements, position, by_pointer).unwrap();
+                    let scrolled = || list.vadjustment().unwrap().value();
+                    let before = scrolled();
+                    assert!(before > 0.0);
+
+                    change(&mut database, opened.entry);
+                    view.update(&database, DEPOT, false, None, Settings::default(), Date::new(2026, 6, 1).unwrap());
+                    lay_out(&view);
+                    gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+                    view.return_focus(opened);
+                    lay_out(&view);
+
+                    assert!(view.movements_have_focus());
+                    assert_eq!(scrolled() != before, moves && !by_pointer, "{before} → {}", scrolled());
+                    assert!(press(&list.root().unwrap().focus().unwrap(), gdk::Key::Return));
+                    let expected = opened.focus_position(&view.movements).unwrap();
+                    let expected = request_at(&view.movements, expected, movement_request);
+                    let entries = asked.actions.take().into_iter().filter_map(|action| match action {
+                        HoldingsAction::OpenEntry { entry, .. } => Some(Request::OpenEntry(entry)),
+                        _ => None,
+                    });
+                    assert_eq!(entries.collect::<Vec<_>>(), Vec::from_iter(expected));
+                    window.destroy();
+                }
+            }
         });
     }
 

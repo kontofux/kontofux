@@ -1117,7 +1117,9 @@ the controls above the lists and the buttons in a position's detail go below
 each other, long button labels wrap, the security type chosen is shortened, a
 gain breaks between its amount and its percentage, as the last resort an
 amount before its currency, and a list or a detail whose amounts still don't
-fit scrolls sideways. A
+fit scrolls sideways. When the dialog of an entry opened from the Movements
+list closes, the entry gets the keyboard focus back, or its neighbour if it was
+deleted: the change replaced the list item libadwaita would give it to. A
 position's detail is an `AdwNavigationView` page inside the tab, built once
 and refilled, that lists the newest 100 entries itself and the rest on the
 Movements list (filtered to the security).

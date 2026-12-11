@@ -114,7 +114,7 @@ A release's section is also its release notes on GitHub.
   and Tab no longer stop at a month's heading, and Home, End, Page Up and
   Page Down move through the list from there. So can the positions and
   movements of a securities account, whose rows the keyboard didn't reach at
-  all.
+  all; after changing or deleting a movement you are back at its place.
 - Selecting another account or sort order with the transaction list scrolled
   down always shows the list from its top; it could show its end.
 - German: every entry of the main menu has its own access key; some shared
