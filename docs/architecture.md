@@ -1112,9 +1112,12 @@ keyboard focus outside a `GtkListBox` (but stop Tab and the arrow keys when
 asked to), so the list item around a row or a month's heading has the focus
 and the accessible label, and Enter, Space and a click activate it; only the
 closed positions' heading is a button with a focus of its own. Like the
-transaction list, the tab fits the narrowest window with large text: figures
-above the lists go below each other, a gain breaks between its amount and its
-percentage, and a list whose amounts still don't fit scrolls sideways. A
+transaction list, the tab fits the narrowest window with large text: figures,
+the controls above the lists and the buttons in a position's detail go below
+each other, long button labels wrap, the security type chosen is shortened, a
+gain breaks between its amount and its percentage, as the last resort an
+amount before its currency, and a list or a detail whose amounts still don't
+fit scrolls sideways. A
 position's detail is an `AdwNavigationView` page inside the tab, built once
 and refilled, that lists the newest 100 entries itself and the rest on the
 Movements list (filtered to the security).

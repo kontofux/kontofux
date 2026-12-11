@@ -119,9 +119,11 @@ they actually ran.
 
 A few tests of `kontofux-gnome` build real widgets (`display_test.rs`), for
 what depends on how GTK and libadwaita behave; they show no window, simulate
-no input and skip with a note where there is no display, as in CI. Tests
-that only lay out text (the IBAN font) need no display and run everywhere. Keep
-decisions in functions that need no GTK, and test those.
+no input and skip with a note where there is no display, as in CI. Those that
+check what fits a narrow window with large text use the font DejaVu Sans, not
+the desktop's, so that they give the same result on every machine that has it.
+Tests that only lay out text (the IBAN font) need no display and run
+everywhere. Keep decisions in functions that need no GTK, and test those.
 
 `cargo deny check` (configuration in `deny.toml`) checks the dependencies
 against the RustSec advisories, allows only licenses compatible with

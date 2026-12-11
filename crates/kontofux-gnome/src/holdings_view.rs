@@ -208,6 +208,14 @@ impl std::fmt::Debug for HoldingsView {
     }
 }
 
+/// The least width of the window (`window.ui`), and what it leaves inside the
+/// tab's margins and inside those of a card there.
+const LEAST_WINDOW: i32 = 360;
+const LEAST_ROOM: i32 = LEAST_WINDOW - 2 * 16;
+const LEAST_CARD_ROOM: i32 = LEAST_ROOM - 2 * CARD_MARGIN;
+/// Beside a card's content.
+const CARD_MARGIN: i32 = 12;
+
 const POSITIONS: &str = "positions";
 const MOVEMENTS: &str = "movements";
 
@@ -235,8 +243,7 @@ impl HoldingsView {
         let name = heading_label("title-2");
         name.set_hexpand(true);
         name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let value = heading_label("title-2");
-        value.add_css_class("numeric");
+        let value = figure_label(0.0, &["title-2", "numeric"]);
         let title_line = wrapping_line(12);
         title_line.append(&name);
         title_line.append(&value);
@@ -283,6 +290,7 @@ impl HoldingsView {
         let kind_filter =
             gtk::DropDown::builder().valign(gtk::Align::Center).tooltip_text(gettext("Security Type")).build();
         kind_filter.update_property(&[gtk::accessible::Property::Label(&gettext("Security Type"))]);
+        shorten_choice(&kind_filter);
         let sort_menu = gio::Menu::new();
         for (label, sort) in [
             (gettext("By _Value"), PositionSort::Value),
@@ -308,7 +316,10 @@ impl HoldingsView {
         controls.append(&kind_filter);
         controls.append(&sort_button);
         controls.append(&add_button);
+        // The toggle is shortened only where it doesn't fit on a line of
+        // its own.
         let toolbar = wrapping_line(8);
+        toolbar.set_wrap_policy(adw::WrapPolicy::Natural);
         toolbar.set_margin_start(16);
         toolbar.set_margin_end(16);
         toolbar.set_margin_top(12);
@@ -324,10 +335,10 @@ impl HoldingsView {
         movements_banner.set_button_label(Some(&gettext("Show _All")));
         let movements_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         movements_box.append(&movements_banner);
-        movements_box.append(&scrolled_list(&movements_view));
+        movements_box.append(&scrolled(&movements_view));
         let empty = adw::StatusPage::builder().icon_name("view-list-bullet-symbolic").vexpand(true).build();
         let content = gtk::Stack::builder().vexpand(true).build();
-        content.add_named(&scrolled_list(&positions_view), Some(POSITIONS));
+        content.add_named(&scrolled(&positions_view), Some(POSITIONS));
         content.add_named(&movements_box, Some(MOVEMENTS));
         content.add_named(&empty, Some("empty"));
 
@@ -602,9 +613,8 @@ impl HoldingsView {
         let summary = depot_rows::depot_summary(database, account_id, &rows);
 
         self.name.set_label(&account.name);
-        self.value.set_label(
-            &summary.value.map_or_else(|| depot_rows::UNKNOWN.to_string(), |v| depot_rows::money_text(v, settings)),
-        );
+        let value = summary.value.map(|value| depot_rows::money_text(value, settings));
+        show_figure(&self.value, value.as_deref().unwrap_or(depot_rows::UNKNOWN), LEAST_ROOM);
         style::mark_negative(&self.value, summary.value.is_some_and(|value| value.is_negative()));
         let (unrealised, loss) = depot_rows::unrealised_text(&summary, settings);
         self.unrealised.set_label(&breaking_between_parts(&unrealised));
@@ -847,7 +857,8 @@ fn wrapping_label(classes: &[&str]) -> gtk::Label {
     label
 }
 
-/// A label of figures, its text set with [`breaking_between_parts`].
+/// A label of figures, its text set with [`breaking_between_parts`] or
+/// [`show_figure`].
 fn figure_label(xalign: f32, classes: &[&str]) -> gtk::Label {
     let justify = if xalign > 0.5 { gtk::Justification::Right } else { gtk::Justification::Left };
     let label = gtk::Label::builder().xalign(xalign).justify(justify).wrap(true).build();
@@ -865,11 +876,47 @@ fn breaking_between_parts(text: &str) -> String {
     parts.join("\u{a0}· ")
 }
 
+/// Shows `text`, an amount or a gain, on `label` (a [`figure_label`]), with
+/// the currency below the amount only if the least window, which leaves the
+/// label `room`, has none for both: with large text.
+fn show_figure(label: &gtk::Label, text: &str, room: i32) {
+    let whole = breaking_between_parts(text);
+    label.set_label(&whole);
+    if label.measure(gtk::Orientation::Horizontal, -1).0 > room {
+        label.set_label(&whole.replacen('\u{a0}', " ", 1));
+    }
+}
+
 /// A line of widgets `spacing` apart which go below each other only where
 /// not even their least widths fit beside each other: what is wider than
 /// the window is cut off without a sign, with all rows of the list below.
 fn wrapping_line(spacing: i32) -> adw::WrapBox {
     adw::WrapBox::builder().child_spacing(spacing).line_spacing(spacing).wrap_policy(adw::WrapPolicy::Minimum).build()
+}
+
+/// A button whose label goes on on further lines where there is no room for
+/// it, in the middle of a word if need be: German ones are long.
+fn wrapping_button() -> gtk::Button {
+    let button = gtk::Button::with_label("");
+    widgets::set_button_wraps(&button, true);
+    if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    }
+    button
+}
+
+/// Has `dropdown`, whose choices are texts, shorten the one it shows where
+/// there is no room for it; its list shows them in full.
+fn shorten_choice(dropdown: &gtk::DropDown) {
+    dropdown.set_list_factory(dropdown.factory().as_ref());
+    let build = |_: &gtk::ListItem| {
+        let label = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        (label.clone(), label.upcast())
+    };
+    dropdown.set_factory(Some(&widgets::list_item_factory(build, |label: &gtk::Label, item| {
+        let choice = item.item().and_downcast::<gtk::StringObject>();
+        label.set_label(&choice.map(|choice| choice.string()).unwrap_or_default());
+    })));
 }
 
 /// `heading` and `figure` beside each other or, where there is no room for
@@ -904,17 +951,11 @@ fn list_view(store: &gio::ListStore, factory: &gtk::SignalListItemFactory) -> gt
     list
 }
 
+/// Scrolls `child`, which fits any window; only huge amounts in large text
+/// in the least one don't. Then it can be scrolled sideways: the window
+/// would cut the amounts off without a sign.
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
-    gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(child).build()
-}
-
-/// Scrolls `list`, whose rows fit any window; only huge amounts in large
-/// text in the least one don't. Then it can be scrolled sideways: the
-/// window would cut the amounts off without a sign.
-fn scrolled_list(list: &gtk::ListView) -> gtk::ScrolledWindow {
-    let scrolled = scrolled(list);
-    scrolled.set_hscrollbar_policy(gtk::PolicyType::Automatic);
-    scrolled
+    gtk::ScrolledWindow::builder().vexpand(true).child(child).build()
 }
 
 /// Puts `items` into `store`: replaces everything if `rebind`, else only
@@ -1055,8 +1096,7 @@ impl PositionWidgets {
         leave_to_list_item(&row);
         let warning = gtk::Image::from_icon_name("dialog-warning-symbolic");
         warning.add_css_class("warning");
-        let value = gtk::Label::builder().xalign(1.0).build();
-        value.add_css_class("numeric");
+        let value = figure_label(1.0, &["numeric"]);
         let gain = figure_label(1.0, &["caption", "numeric"]);
         let figures = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
         figures.append(&value);
@@ -1233,7 +1273,7 @@ struct Detail {
     mismatch: gtk::Box,
     mismatch_label: gtk::Label,
     /// The mismatch banner's buttons, one per action.
-    mismatch_buttons: gtk::Box,
+    mismatch_buttons: adw::WrapBox,
     on_mismatch: MismatchHandler,
     duplicate: gtk::Box,
     duplicate_label: gtk::Label,
@@ -1257,8 +1297,8 @@ fn card(title: &str, children: &[&gtk::Widget]) -> gtk::Frame {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(4)
-        .margin_start(16)
-        .margin_end(16)
+        .margin_start(CARD_MARGIN)
+        .margin_end(CARD_MARGIN)
         .margin_top(16)
         .margin_bottom(16)
         .build();
@@ -1280,8 +1320,7 @@ impl Detail {
         let kind = plain_text::combo_row(&gettext("Security Type"));
         let kind_list = widgets::boxed_list();
         kind_list.append(&kind);
-        let value = heading_label("title-2");
-        value.add_css_class("numeric");
+        let value = figure_label(0.0, &["title-2", "numeric"]);
         let holding = wrapping_label(&["numeric"]);
         let price_as_of = wrapping_label(&["caption", "dim-label"]);
         let gain = figure_label(0.0, &["title-2", "numeric"]);
@@ -1331,7 +1370,8 @@ impl Detail {
         mismatch.add_css_class("card");
         let inner =
             gtk::Box::builder().spacing(12).margin_start(16).margin_end(16).margin_top(12).margin_bottom(12).build();
-        let mismatch_buttons = gtk::Box::builder().spacing(8).halign(gtk::Align::Start).build();
+        // Below each other where they don't fit beside each other.
+        let mismatch_buttons = adw::WrapBox::builder().child_spacing(8).line_spacing(8).build();
         let mismatch_text =
             gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).hexpand(true).build();
         mismatch_text.append(&mismatch_label);
@@ -1345,7 +1385,9 @@ impl Detail {
         let duplicate_icon = gtk::Image::from_icon_name("dialog-information-symbolic");
         duplicate_icon.set_valign(gtk::Align::Start);
         duplicate_icon.set_accessible_role(gtk::AccessibleRole::Presentation);
-        let duplicate_button = gtk::Button::with_mnemonic(&gettext("_Review Entry"));
+        let duplicate_button = wrapping_button();
+        duplicate_button.set_use_underline(true);
+        duplicate_button.set_label(&gettext("_Review Entry"));
         duplicate_button.set_halign(gtk::Align::Start);
         let duplicate_text =
             gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).hexpand(true).build();
@@ -1366,7 +1408,7 @@ impl Detail {
         let tax_note = wrapping_label(&["caption", "dim-label"]);
         tax_note.set_label(&depot_rows::tax_note());
 
-        let entries_heading = heading_label("heading");
+        let entries_heading = wrapping_label(&["heading"]);
         entries_heading.set_label(&gettext("Purchases and Sales"));
         entries_heading.set_hexpand(true);
         let add_menu = gio::Menu::new();
@@ -1390,7 +1432,8 @@ impl Detail {
         entries_empty.set_label(&gettext(
             "No purchases or sales yet. Add them to have Kontofux compute the cost and gains of this position itself.",
         ));
-        let more = gtk::Button::builder().halign(gtk::Align::Center).build();
+        let more = wrapping_button();
+        more.set_halign(gtk::Align::Center);
         more.add_css_class("pill");
 
         let body = gtk::Box::builder()
@@ -1477,9 +1520,12 @@ impl Detail {
     /// Puts a button per action into the mismatch banner.
     fn show_mismatch_actions(&self, actions: &[MismatchAction]) {
         crate::widgets::release_focus_within(&self.mismatch_buttons);
-        widgets::remove_children(&self.mismatch_buttons);
+        while let Some(button) = self.mismatch_buttons.first_child() {
+            self.mismatch_buttons.remove(&button);
+        }
         for action in actions {
-            let button = gtk::Button::with_label(&action.label());
+            let button = wrapping_button();
+            button.set_label(&action.label());
             let handler = Rc::downgrade(&self.on_mismatch);
             let action = *action;
             button.connect_clicked(move |_| {
@@ -1501,10 +1547,10 @@ impl Detail {
         let kinds: Vec<&str> = data.kinds.iter().map(String::as_str).collect();
         self.kind.set_model(Some(&gtk::StringList::new(&kinds)));
         self.kind.set_selected(data.kind_selected);
-        self.value.set_label(&detail.value);
+        show_figure(&self.value, &detail.value, LEAST_CARD_ROOM);
         self.holding.set_label(&detail.holding);
         set_optional(&self.price_as_of, detail.price_as_of.clone());
-        self.gain.set_label(&breaking_between_parts(&detail.gain));
+        show_figure(&self.gain, &detail.gain, LEAST_CARD_ROOM);
         style::mark_negative(&self.gain, detail.loss);
         self.cost.set_label(&detail.cost);
         self.cost_source.set_label(&detail.cost_source);
@@ -1763,7 +1809,7 @@ mod tests {
     /// A view of `database`'s depot with its closed positions shown, as the
     /// content of a window, which is never shown itself and to be
     /// destroyed.
-    fn unshown_view(database: &Database) -> (Rc<HoldingsView>, adw::Window, Rc<Asked>) {
+    fn unshown_view(database: &Database) -> (Rc<HoldingsView>, adw::ApplicationWindow, Rc<Asked>) {
         let asked = Rc::new(Asked::default());
         let (details, actions) = (Rc::clone(&asked), Rc::clone(&asked));
         let source = move |_, security| {
@@ -1776,8 +1822,16 @@ mod tests {
         view.update(database, DEPOT, false, None, Settings::default(), today);
         view.state.request(Request::ToggleClosed);
         // A list view has rows only in a window.
-        let window = adw::Window::builder().content(view.widget()).build();
+        let window = adw::ApplicationWindow::builder().content(view.widget()).build();
         (view, window, asked)
+    }
+
+    /// A depot that has never held anything.
+    fn without_entries() -> Database {
+        let mut database = Database::empty();
+        let zero = Money::zero(Currency::EUR);
+        database.add_account("Investments", "Broker".into(), AccountType::Depot, zero);
+        database
     }
 
     fn lay_out(view: &HoldingsView) {
@@ -1917,47 +1971,227 @@ mod tests {
         });
     }
 
-    /// Amounts up to a million, a long name and a status in the least
-    /// window (360 pixels): what doesn't fit is cut off without a sign.
+    const LONG_NAME: &str = "A security whose name goes on and on, Inhaber-Teilschuldverschreibungen, and on ";
+
+    /// Runs `test` for every text size, in English and German, with the
+    /// case's name and what translates a message of the source.
+    fn for_each_size_and_language(test: impl Fn(&str, &dyn Fn(&str) -> String)) {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let _scaled = crate::display_test::text_scale(scale);
+            test(&format!("English, {scale}"), &|text| text.to_string());
+            test(&format!("German, {scale}"), &|text| {
+                crate::display_test::german(text).unwrap_or_else(|| panic!("no translation: {text}")).to_string()
+            });
+        }
+    }
+
+    /// Fails if `widget`, whose labels `translate` translates first, needs
+    /// more than `room`: a window cuts off what is wider without a sign.
+    fn assert_fits(widget: &impl IsA<gtk::Widget>, room: i32, translate: &dyn Fn(&str) -> String, case: &str) {
+        if translate("Holdings") != "Holdings" {
+            crate::display_test::show_german(widget.as_ref());
+        }
+        let least = widget.measure(gtk::Orientation::Horizontal, -1).0;
+        assert!(least <= room, "{case}: {least} of {room}");
+    }
+
+    /// A position with amounts up to a million and everything a detail can
+    /// show, all at once.
+    fn full_detail(t: &dyn Fn(&str) -> String) -> DetailData {
+        let figure = |text: &str, figures: &[(&str, &str)]| {
+            figures.iter().fold(t(text), |text, (name, figure)| text.replace(name, figure))
+        };
+        let detail = PositionDetail {
+            identifiers: format!("ISIN IE00B0000007 · WKN A0DEMO · {}", t("Other Securities")),
+            value: "1.234.567,89 €".into(),
+            holding: "12.345.678,123456 × 119,501234 €".into(),
+            price_as_of: Some(figure("Price as of {day}", &[("{day}", "30. September 2026")])),
+            gain: "+123.456,78 € · +11,1 %".into(),
+            loss: false,
+            cost: figure(
+                "Cost {cost} · average {average}",
+                &[("{cost}", "1.111.111,11 €"), ("{average}", "107,009412 €")],
+            ),
+            cost_source: t("Cost basis from your bank’s average purchase price"),
+            mismatch: Some(format!(
+                "{} {}",
+                figure(
+                    "Your entries explain {entries} of the {bank} your bank reports. Older purchases, a transfer or a split may be missing.",
+                    &[("{entries}", "12.345.678,123456"), ("{bank}", "1.234.567.890,123456")],
+                ),
+                figure("A {old}:{new} split would explain the difference.", &[("{old}", "1"), ("{new}", "100")]),
+            )),
+            bank_unused: Some(figure(
+                "Your bank’s average purchase price: {price} (not used: your entries explain the whole position)",
+                &[("{price}", "1.234.567,89 €")],
+            )),
+            realised: Some(format!(
+                "{} · {}",
+                figure(
+                    "Realised {total} ({year}: {this_year})",
+                    &[("{total}", "+123.456,78 €"), ("{year}", "2026"), ("{this_year}", "-123.456,78 €")],
+                ),
+                figure("Taxes withheld {amount}", &[("{amount}", "123.456,78 €")]),
+            )),
+            realised_loss: true,
+            after_taxes: Some(t("Sales without known taxes count with what was paid out after taxes.")),
+            dividends: Some(figure("Dividends received {amount}", &[("{amount}", "123.456,78 €")])),
+        };
+        let database = depot();
+        let entry = depot_rows::movement_rows(&database, DEPOT, None).remove(0);
+        let point = |day| BalancePoint {
+            period_start: Date::new(2026, 6, day).unwrap(),
+            balance: Money::from_minor(123_456_789, Currency::EUR),
+        };
+        DetailData {
+            name: LONG_NAME.repeat(3),
+            detail,
+            entries: vec![entry; depot_rows::DETAIL_ENTRIES + 1],
+            history: vec![point(1), point(8)],
+            kinds: vec![figure("Automatic ({kind})", &[("{kind}", &t("ETC or ETN"))])],
+            kind_selected: 0,
+            actions: Vec::new(),
+            duplicate: Some((
+                figure(
+                    "An entry of yours may describe the same movement as one from your bank on {day}. If so, delete yours: the bank’s stays.",
+                    &[("{day}", "30. September 2026")],
+                ),
+                1,
+            )),
+        }
+    }
+
+    /// [`assert_fits`] for the page and what it can scroll.
+    fn assert_detail_fits(detail: &Detail, translate: &dyn Fn(&str) -> String, case: &str) {
+        assert_fits(&detail.page, LEAST_WINDOW, translate, case);
+        let content = detail.page.child().and_downcast::<adw::ToolbarView>().unwrap().content();
+        let body = content.and_downcast::<gtk::ScrolledWindow>().unwrap().child().unwrap();
+        assert_fits(&body, LEAST_WINDOW, translate, &format!("{case}, scrolled"));
+    }
+
+    #[test]
+    fn a_position_s_detail_fits_the_least_window_with_large_text() {
+        use MismatchAction::{AddPurchase, AddSale, AddSplit, UseBankAverage};
+        crate::display_test::with_gtk(|| {
+            for_each_size_and_language(|case, t| {
+                let detail = Detail::new();
+                let mut data = full_detail(t);
+                for actions in [
+                    vec![],
+                    vec![AddSale],
+                    vec![AddPurchase],
+                    vec![AddPurchase, AddSplit],
+                    vec![AddPurchase, UseBankAverage],
+                    vec![AddPurchase, AddSplit, UseBankAverage],
+                ] {
+                    let case = format!("{case}, {actions:?}");
+                    data.actions = actions;
+                    detail.fill(&data, Settings::default());
+                    assert_detail_fits(&detail, t, &case);
+                }
+                // A position without any figures or entries.
+                let nothing = PositionDetail {
+                    value: depot_rows::UNKNOWN.into(),
+                    holding: String::new(),
+                    gain: depot_rows::UNKNOWN.into(),
+                    cost: String::new(),
+                    cost_source: t("The figures of this position can’t be computed."),
+                    price_as_of: None,
+                    mismatch: None,
+                    bank_unused: None,
+                    realised: None,
+                    after_taxes: None,
+                    dividends: None,
+                    ..data.detail
+                };
+                data = DetailData { detail: nothing, entries: vec![], history: vec![], duplicate: None, ..data };
+                detail.fill(&data, Settings::default());
+                assert_detail_fits(&detail, t, &format!("{case}, without figures"));
+            });
+        });
+    }
+
     #[test]
     fn the_tab_fits_the_least_window_with_large_text() {
         crate::display_test::with_gtk(|| {
-            let least = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Horizontal, -1).0;
-            for scale in [1.0, 1.25, 1.5, 2.0] {
-                let _scaled = crate::display_test::text_scale(scale);
-                let (view, window, _) = unshown_view(&depot());
-                view.value.set_label("1.234.567,89 €");
-                view.unrealised.set_label(&breaking_between_parts("+123.456,78 € · +11,1 %"));
-                view.realised_heading.set_label("Realisiert 2026");
-                view.realised.set_label("+123.456,78 €");
-                view.kind_filter.set_model(Some(&gtk::StringList::new(&["All Types", "Bonds and Certificates"])));
-                view.kind_filter.set_visible(true);
-                let tab = view.navigation.visible_page().unwrap().child().unwrap();
-                let lists = [&view.positions_view, &view.movements_view];
-                for list in lists {
-                    list.parent().unwrap().set_visible(false);
+            for_each_size_and_language(|case, t| {
+                for database in [depot(), without_entries()] {
+                    let (view, window, _) = unshown_view(&database);
+                    view.name.set_label(&LONG_NAME.repeat(3));
+                    show_figure(&view.value, "1.234.567,89 €", LEAST_ROOM);
+                    view.unrealised.set_label(&breaking_between_parts("+123.456,78 € · +11,1 %"));
+                    view.realised_heading.set_label(&t("Realised in {year}").replace("{year}", "2026"));
+                    view.realised.set_label("+123.456,78 €");
+                    let left_out = "Without {n} positions whose gain isn’t known.";
+                    set_optional(&view.left_out, Some(t(left_out).replace("{n}", "12")));
+                    let prices =
+                        t("Prices as of {when} · from your bank").replace("{when}", "30. September 2026, 23:59");
+                    let stale = t("The prices are {n} days old.").replace("{n}", "123");
+                    view.prices.set_label(&format!("{prices} · {stale}"));
+                    view.stale_icon.set_visible(true);
+                    let note = "Your bank asks for a TAN each time for this account’s holdings, so Synchronize All Accounts leaves it out. Synchronize it on its own from its menu.";
+                    set_optional(&view.note, Some(t(note)));
+                    view.kind_filter.set_visible(true);
+                    view.movements_banner.set_title(&t("Only “{name}”").replace("{name}", &LONG_NAME.repeat(3)));
+                    view.movements_banner.set_revealed(true);
+                    let tab = view.navigation.visible_page().unwrap().child().unwrap();
+                    // Their rows: `a_position_s_row_fits…`, `a_movement_fits…`.
+                    for list in [&view.positions_view, &view.movements_view] {
+                        list.parent().unwrap().set_visible(false);
+                    }
+                    for kind in ["All Types", "Other Securities", "Certificates", "Warrants"] {
+                        view.kind_filter.set_model(Some(&gtk::StringList::new(&[&t(kind)])));
+                        for list in [POSITIONS, MOVEMENTS] {
+                            view.mode.set_active_name(Some(list));
+                            assert_fits(&tab, LEAST_WINDOW, t, &format!("{case}, {kind}, {list}"));
+                        }
+                    }
+                    window.destroy();
                 }
-                assert!(least(&tab) <= 360, "{scale}, above the lists: {}", least(&tab));
-                let gain = "+123.456,78 € · +11,1 %";
-                let detail = &view.detail;
-                detail.value.set_label("1.234.567,89 €");
-                detail.gain.set_label(&breaking_between_parts(gain));
-                detail.cost.set_label("Einstand 1.111.111,11 € · Durchschnitt 107,0094 €");
-                let detail = detail.page.upcast_ref();
-                assert!(least(detail) <= 360, "{scale}, a position's detail: {}", least(detail));
-                window.destroy();
+            });
+        });
+    }
 
+    /// "Positions" and "Movements" are shortened only where they don't fit on
+    /// a line of their own.
+    #[test]
+    fn the_toggle_of_the_lists_is_shortened_only_on_a_line_of_its_own() {
+        crate::display_test::with_gtk(|| {
+            for_each_size_and_language(|case, t| {
+                let (view, window, _) = unshown_view(&depot());
+                view.kind_filter.set_model(Some(&gtk::StringList::new(&[&t("Other Securities")])));
+                view.kind_filter.set_visible(true);
+                let toolbar = view.mode.parent().unwrap();
+                if t("Holdings") != "Holdings" {
+                    crate::display_test::show_german(&toolbar);
+                }
+                let natural = view.mode.measure(gtk::Orientation::Horizontal, -1).1;
+                for room in [LEAST_ROOM, 400, 500, 900] {
+                    let height = toolbar.measure(gtk::Orientation::Vertical, room).0;
+                    toolbar.allocate(room + 2 * 16, height, -1, None);
+                    let width = view.mode.compute_bounds(&toolbar).unwrap().width() as i32;
+                    assert_eq!(width, natural.min(room), "{case}, with room for {room}");
+                }
+                window.destroy();
+            });
+        });
+    }
+
+    #[test]
+    fn a_position_s_row_fits_the_least_window_with_large_text() {
+        crate::display_test::with_gtk(|| {
+            for_each_size_and_language(|case, t| {
                 let position = PositionWidgets::new(&Weak::new());
-                position.row.set_title(&"A security whose name goes on and on ".repeat(5));
+                position.row.set_title(&LONG_NAME.repeat(3));
+                position.row.set_subtitle("12.345.678,123456 × 119,501234 €");
                 position.warning.set_visible(true);
                 position.value.set_label("1.234.567,89 €");
-                position.gain.set_label(&breaking_between_parts(gain));
-                // "Closed Positions (12)" in German.
-                position.heading_label.set_label("Geschlossene Positionen (12)");
-                for widget in [position.row.upcast_ref(), position.heading.upcast_ref()] {
-                    assert!(least(widget) <= 360 - 2 * 16, "{scale}, a position: {}", least(widget));
+                position.gain.set_label(&breaking_between_parts("+123.456,78 € · +11,1 %"));
+                position.heading_label.set_label(&t("Closed Positions ({n})").replace("{n}", "1234"));
+                for widget in [position.row.upcast_ref(), position.heading.upcast_ref::<gtk::Widget>()] {
+                    assert_fits(widget, LEAST_ROOM, t, &format!("{case}, row"));
                 }
-            }
+            });
         });
     }
 

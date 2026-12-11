@@ -14,6 +14,7 @@
 // display: up to Pango 1.56 a font added for one thread changes the list of
 // fonts every thread reads, without a lock.
 
+use std::collections::HashMap;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, Mutex, OnceLock};
 
@@ -73,19 +74,76 @@ pub(crate) fn with_fonts(test: impl FnOnce() + Send + 'static) {
 }
 
 /// Text `scale` times its normal size (the desktop's text scaling) for the
-/// widgets made until the result is dropped; on the GTK thread.
+/// widgets made until the result is dropped; on the GTK thread. Its font and
+/// widths are the same whatever the desktop is set to: DejaVu Sans is the
+/// widest of the usual fonts, what fits in it fits in GNOME's own. (Where it
+/// isn't installed, its replacement is the system's choice.)
 pub(crate) fn text_scale(scale: f64) -> impl Drop {
-    struct Restore(gtk::Settings, i32);
+    struct Restore {
+        settings: gtk::Settings,
+        dpi: i32,
+        font: Option<glib::GString>,
+        hint_metrics: bool,
+    }
     impl Drop for Restore {
         fn drop(&mut self) {
-            self.0.set_gtk_xft_dpi(self.1);
+            self.settings.set_gtk_xft_dpi(self.dpi);
+            self.settings.set_gtk_font_name(self.font.as_deref());
+            self.settings.set_gtk_hint_font_metrics(self.hint_metrics);
         }
     }
     let settings = gtk::Settings::default().expect("tests of text sizes have a display");
-    let restore = Restore(settings.clone(), settings.gtk_xft_dpi());
+    let restore = Restore {
+        settings: settings.clone(),
+        dpi: settings.gtk_xft_dpi(),
+        font: settings.gtk_font_name(),
+        hint_metrics: settings.is_gtk_hint_font_metrics(),
+    };
+    settings.set_gtk_font_name(Some("DejaVu Sans 11"));
+    settings.set_gtk_hint_font_metrics(false);
     // 96 dots per inch, in 1024ths.
     settings.set_gtk_xft_dpi((scale * 96.0 * 1024.0).round() as i32);
     restore
+}
+
+/// The German translation of `text`, a message of the source (of a plural:
+/// its plural form); `None` if it isn't one. Translations can't be turned on
+/// in a test: they are chosen once for the whole process.
+pub(crate) fn german(text: &str) -> Option<&'static str> {
+    static CATALOG: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let catalog =
+        CATALOG.get_or_init(|| parse_catalog(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../po/de.po"))));
+    catalog.get(text).map(String::as_str)
+}
+
+/// The messages of the catalog `po` and their translations.
+fn parse_catalog(po: &str) -> HashMap<String, String> {
+    let parse_entry = |entry: &str| {
+        let mut fields: HashMap<&str, String> = HashMap::new();
+        let mut field = "";
+        for line in entry.lines().filter(|line| !line.starts_with('#')) {
+            // `msgid "text"`, continued by lines of only `"text"`.
+            let (keyword, text) = line.split_once('"')?;
+            field = if keyword.is_empty() { field } else { keyword.trim_end() };
+            let text = text.strip_suffix('"')?.replace("\\n", "\n").replace("\\\"", "\"");
+            fields.entry(field).or_default().push_str(&text);
+        }
+        // The header is the translation of the empty message.
+        let message = fields.remove("msgid_plural").or_else(|| fields.remove("msgid")).filter(|m| !m.is_empty())?;
+        Some((message, fields.remove("msgstr[1]").or_else(|| fields.remove("msgstr"))?))
+    };
+    po.split("\n\n").filter_map(parse_entry).collect()
+}
+
+/// Shows the labels in `widget` in German whose text is a message of the
+/// source.
+pub(crate) fn show_german(widget: &gtk::Widget) {
+    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+        if let Some(text) = german(&label.label()) {
+            label.set_label(text);
+        }
+    }
+    std::iter::successors(widget.first_child(), gtk::Widget::next_sibling).for_each(|child| show_german(&child));
 }
 
 /// The shortcuts `widget` handles itself.
