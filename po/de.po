@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-11 09:49+0100\n"
+"POT-Creation-Date: 2026-12-11 10:04+0100\n"
 "PO-Revision-Date: 2026-12-07 12:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -1152,36 +1152,36 @@ msgstr "Dieser Betrag ist zu groß."
 
 #. Translators: why logging out or shutting down has to wait, as
 #. the desktop shows it next to the app's name.
-#: crates/kontofux-gnome/src/application.rs:435
+#: crates/kontofux-gnome/src/application.rs:436
 msgid "Saving your latest changes"
 msgstr "Ihre letzten Änderungen werden gespeichert"
 
-#: crates/kontofux-gnome/src/application.rs:446
+#: crates/kontofux-gnome/src/application.rs:447
 msgid "Preferences could not be saved and apply only until Kontofux quits"
 msgstr ""
 "Die Einstellungen konnten nicht gespeichert werden und gelten nur, bis "
 "Kontofux beendet wird"
 
-#: crates/kontofux-gnome/src/application.rs:533
+#: crates/kontofux-gnome/src/application.rs:534
 msgid "Kontofux locks once the bank operation has finished"
 msgstr "Kontofux sperrt, sobald der Bankvorgang abgeschlossen ist"
 
-#: crates/kontofux-gnome/src/application.rs:598
+#: crates/kontofux-gnome/src/application.rs:599
 msgid "Kontofux can't lock while your latest changes are not saved"
 msgstr ""
 "Kontofux kann nicht sperren, solange Ihre letzten Änderungen nicht "
 "gespeichert sind"
 
 #. Translators: Replace "translator-credits" with your name/username, and optionally an email or URL.
-#: crates/kontofux-gnome/src/application.rs:729
+#: crates/kontofux-gnome/src/application.rs:730
 msgid "translator-credits"
 msgstr "Niklas Hoffmann <11975471+NHoff95@users.noreply.github.com>"
 
-#: crates/kontofux-gnome/src/application.rs:746
+#: crates/kontofux-gnome/src/application.rs:747
 msgid "Bank Directory"
 msgstr "Bankverzeichnis"
 
-#: crates/kontofux-gnome/src/application.rs:749
+#: crates/kontofux-gnome/src/application.rs:750
 msgid ""
 "Bank names and FinTS addresses are derived from the FinTS institute list of "
 "Die Deutsche Kreditwirtschaft. This data is not covered by Kontofux’s "
@@ -1190,6 +1190,16 @@ msgstr ""
 "Banknamen und FinTS-Adressen stammen aus der FinTS-Institutsliste der "
 "Deutschen Kreditwirtschaft. Diese Daten fallen nicht unter die Lizenz von "
 "Kontofux."
+
+#: crates/kontofux-gnome/src/application.rs:756
+msgid ""
+"The font IBANs are shown in is derived from Adwaita Mono and covered by the "
+"<a href=\"https://openfontlicense.org\">SIL Open Font License, version 1.1</"
+"a>."
+msgstr ""
+"Die Schrift, in der IBANs angezeigt werden, ist von Adwaita Mono abgeleitet "
+"und steht unter der <a href=\"https://openfontlicense.org\">SIL Open Font "
+"License, Version 1.1</a>."
 
 #: crates/kontofux-gnome/src/bank_connections.rs:58
 #: crates/kontofux-gnome/src/bank_connections.rs:239

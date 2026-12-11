@@ -21,6 +21,7 @@ compile from source.
 | Meson, Ninja | Meson ≥ 1.0 |
 | GTK | ≥ 4.16 |
 | libadwaita | ≥ 1.7 (GNOME 48) |
+| Pango | ≥ 1.56 (GNOME 48; comes with GTK) |
 | A C compiler (gcc or clang) | any recent version (aws-lc, the TLS cryptography, compiles C sources) |
 | kontofux-fints | checked out next to this repository, see [below](#the-kontofux-fints-library) |
 | gettext, desktop-file-utils, AppStream | for translations and the metadata checks |

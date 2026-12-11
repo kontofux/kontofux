@@ -91,11 +91,13 @@ A release's section is also its release notes on GitHub.
 - The Transactions tab opens without a noticeable delay, and selecting
   another account or searching shows its rows sooner: only the rows on the
   screen are built at once, those below it right after.
-- IBANs are shown in blocks of four characters everywhere, every second
-  block lighter, without spaces in the text: copying or selecting an IBAN
-  gives it as banks take it, letters and digits only. IBAN fields take a
-  pasted or typed IBAN without its spaces, dashes or dots and in upper
-  case, and no longer insert spaces when you leave them.
+- IBANs are shown in blocks of four characters everywhere, with gaps between
+  them that are not in the text: copying or selecting an IBAN gives it as
+  banks take it, letters and digits only. They have a font of their own, made
+  from GNOME's Adwaita Mono, so that all characters are equally wide and 0 and
+  O look different. IBAN fields take a pasted or typed IBAN without its
+  spaces, dashes or dots and in upper case, and no longer insert spaces when
+  you leave them.
 - The first letter typed into the transaction search no longer makes the
   window stall for a moment with a long history: what the search looks in
   is prepared in the background as soon as the search opens, and the

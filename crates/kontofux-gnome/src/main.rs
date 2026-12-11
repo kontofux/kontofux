@@ -60,6 +60,7 @@ mod forecast_chart;
 mod held_orders;
 mod holdings_view;
 mod i18n;
+mod iban_font;
 mod iban_rows;
 mod iban_text;
 mod import_dialog;

@@ -29,6 +29,11 @@ kontofux-sandbox = { path = "../kontofux-sandbox" }
 # getuid and O_NOFOLLOW for the private documents directory.
 libc.workspace = true
 log.workspace = true
+# The same pango that gtk4 re-exports as `gtk::pango`, named for the API that
+# takes a font from a file (Pango 1.56, the GNOME 48 release; src/iban_font.rs),
+# and the font map GTK takes its fonts from.
+pango = { version = "0.20", features = ["v1_56"] }
+pangocairo = "0.20"
 zeroize.workspace = true
 
 [dev-dependencies]

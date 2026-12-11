@@ -7,21 +7,17 @@
 
 // IBANs as Kontofux shows and takes them: always the plain IBAN, letters
 // and digits only, so that selecting and copying one (or a middle click,
-// or dragging it) gives exactly what a bank's form accepts. The blocks of
-// four people read it in are shown with Pango attributes only, never with
-// characters in the text: every second block is dimmed.
+// or dragging it) gives exactly what a bank's form accepts. The gaps
+// between the blocks of four people read it in are in the font, never in
+// the text: Pango attributes give the IBAN Kontofux's own font
+// (`crate::iban_font`) and every fourth character the font's wide form of
+// it, which has the gap on its right.
 //
-// Why not gaps: Pango has no attribute for space on one side of a
-// character. Letter spacing puts half of it before and half after each
-// character it applies to (measured with Pango 1.56: a single character
-// with 8 px gets 4 px on either side), so a gap after every fourth
-// character can't be made from it: one on that character also opens one
-// before it, and cancelling that with negative spacing on its neighbours
-// grows by a block's worth with every block (groups of four are even, so
-// the corrections never cancel out). A shape attribute would add space,
-// but GTK then draws nothing for the character it replaces. Dimming every
-// second block marks the blocks exactly, in labels and while typing, and
-// leaves the text alone.
+// Why a font: Pango has no attribute for space on one side of a character.
+// Letter spacing puts half of it before and half after each character it
+// applies to, and a shape attribute makes GTK draw nothing for the
+// character it replaces. A glyph's own width is the one thing everything
+// follows: cursor, selection, ellipsis and right-to-left text.
 //
 // Screen readers get the IBAN in its printed form (blocks separated by
 // spaces, `sepa::format_iban`): read as one word, 22 characters are hard
@@ -38,11 +34,7 @@ use adw::prelude::*;
 use gtk::{gio, glib, pango};
 use kontofux_core::sepa;
 
-use crate::widgets;
-
-/// How visible the dimmed blocks are (Pango's alpha, 0–65535): about 60%,
-/// near libadwaita's dimmed labels, and still readable.
-const DIMMED_ALPHA: u16 = 39_000;
+use crate::{iban_font, widgets};
 
 /// The shortest IBAN there is (Norway's), so that a short code that
 /// happens to have matching check digits isn't taken for one.
@@ -65,27 +57,14 @@ pub(crate) fn cleaned_insertion(text: &str) -> Option<String> {
     (cleaned != text).then_some(cleaned)
 }
 
-/// The byte ranges of the blocks of four characters of `text[iban]` that
-/// are shown dimmed: the second, fourth and so on. Empty if `iban` isn't a
-/// range of `text` on character boundaries.
-pub(crate) fn dimmed_blocks(text: &str, iban: Range<usize>) -> Vec<Range<usize>> {
+/// The byte ranges of the characters of `text[iban]` a gap follows: every
+/// fourth one, but never the last. Empty if `iban` isn't a range of `text`
+/// on character boundaries.
+fn block_ends(text: &str, iban: Range<usize>) -> Vec<Range<usize>> {
     let Some(part) = text.get(iban.clone()) else { return Vec::new() };
-    let mut blocks = Vec::new();
-    let mut start = None;
-    let mut chars = part.char_indices().enumerate().peekable();
-    while let Some((index, (offset, _))) = chars.next() {
-        let block = index / 4;
-        if block % 2 == 1 && index % 4 == 0 {
-            start = Some(iban.start + offset);
-        }
-        let ends_block = index % 4 == 3 || chars.peek().is_none();
-        if let (true, Some(from)) = (ends_block, start) {
-            let end = chars.peek().map_or(iban.end, |(_, (next, _))| iban.start + next);
-            blocks.push(from..end);
-            start = None;
-        }
-    }
-    blocks
+    let starts: Vec<usize> = part.char_indices().map(|(offset, _)| iban.start + offset).collect();
+    // A character ends where the next one starts; the last has no next one.
+    starts.windows(2).skip(3).step_by(4).map(|pair| pair[0]..pair[1]).collect()
 }
 
 /// One piece of a text that shows an IBAN (see [`IbanText::join`]).
@@ -156,32 +135,35 @@ impl IbanText {
             None => self.text.clone(),
         }
     }
-
-    /// The byte ranges shown dimmed (see [`dimmed_blocks`]).
-    pub(crate) fn dimmed(&self) -> Vec<Range<usize>> {
-        self.iban.clone().map(|iban| dimmed_blocks(&self.text, iban)).unwrap_or_default()
-    }
 }
 
-/// The attributes that show `ranges` dimmed; `None` for none.
-fn attributes(ranges: &[Range<usize>]) -> Option<pango::AttrList> {
-    if ranges.is_empty() {
+/// The attributes that show the IBAN at `iban` in `text` in blocks; `None`
+/// if there is none, or without the font: it then shows like other text.
+fn attributes(text: &str, iban: Range<usize>) -> Option<pango::AttrList> {
+    if !iban_font::is_loaded() || text.get(iban.clone()).is_none_or(str::is_empty) {
         return None;
     }
     let list = pango::AttrList::new();
-    for range in ranges {
-        let mut dimmed = pango::AttrInt::new_foreground_alpha(DIMMED_ALPHA);
-        dimmed.set_start_index(u32::try_from(range.start).unwrap_or(u32::MAX));
-        dimmed.set_end_index(u32::try_from(range.end).unwrap_or(u32::MAX));
-        list.insert(dimmed);
+    list.insert(over(pango::AttrString::new_family(iban_font::FAMILY), &iban));
+    for end in block_ends(text, iban) {
+        list.insert(over(pango::AttrFontFeatures::new(iban_font::WIDE_FORMS), &end));
     }
     Some(list)
+}
+
+/// `attribute`, applying to the byte range `range`.
+fn over(attribute: impl Into<pango::Attribute>, range: &Range<usize>) -> pango::Attribute {
+    let mut attribute = attribute.into();
+    attribute.set_start_index(u32::try_from(range.start).unwrap_or(u32::MAX));
+    attribute.set_end_index(u32::try_from(range.end).unwrap_or(u32::MAX));
+    attribute
 }
 
 /// Gives `label` (showing `text.text`) the IBAN's blocks and, for screen
 /// readers, its printed form.
 fn show_blocks(label: &gtk::Label, text: &IbanText) {
-    label.set_attributes(attributes(&text.dimmed()).as_ref());
+    let attributes = text.iban.clone().and_then(|iban| attributes(&text.text, iban));
+    label.set_attributes(attributes.as_ref());
     if text.iban.is_some() {
         label.update_property(&[gtk::accessible::Property::Label(&text.spoken())]);
     } else {
@@ -263,8 +245,8 @@ pub(crate) fn connect_entry(row: &adw::EntryRow, blocks: fn(&str) -> bool) {
     }
     let show = move |row: &adw::EntryRow| {
         let text = row.text();
-        let ranges = if blocks(&text) { dimmed_blocks(&text, 0..text.len()) } else { Vec::new() };
-        row.set_attributes(attributes(&ranges).as_ref());
+        let attributes = if blocks(&text) { attributes(&text, 0..text.len()) } else { None };
+        row.set_attributes(attributes.as_ref());
     };
     show(row);
     row.connect_changed(show);
@@ -325,23 +307,29 @@ mod tests {
     }
 
     #[test]
-    fn every_second_block_of_four_is_dimmed() {
-        for (text, iban, dimmed) in [
-            (IBAN, 0..22, vec![(4, 8), (12, 16), (20, 22)]),
-            ("DE02", 0..4, vec![]),
-            ("DE021", 0..5, vec![(4, 5)]),
-            ("DE0212030000", 0..12, vec![(4, 8)]),
+    fn every_fourth_character_but_the_last_ends_a_block() {
+        for (text, iban, ends) in [
+            (IBAN, 0..22, vec![(3, 4), (7, 8), (11, 12), (15, 16), (19, 20)]),
             ("", 0..0, vec![]),
+            ("D", 0..1, vec![]),
+            ("DE0", 0..3, vec![]),
+            // Nothing follows the last character, so neither does a gap.
+            ("DE02", 0..4, vec![]),
+            ("DE021", 0..5, vec![(3, 4)]),
+            ("DE021203", 0..8, vec![(3, 4)]),
+            ("DE0212030", 0..9, vec![(3, 4), (7, 8)]),
             // In a longer text, by bytes: "Grüße" has two 2-byte letters,
             // " · " a 2-byte dot.
-            ("Grüße · DE02120300000000202051", 11..33, vec![(15, 19), (23, 27), (31, 33)]),
-            ("DE02120300000000202051 · Note", 0..22, vec![(4, 8), (12, 16), (20, 22)]),
+            ("Grüße · DE02120300000000202051", 11..33, vec![(14, 15), (18, 19), (22, 23), (26, 27), (30, 31)]),
+            ("DE0212 · Note", 0..6, vec![(3, 4)]),
+            // Whatever is typed into a field, by characters.
+            ("DEÄÖÜ", 0..8, vec![(4, 6)]),
             // Not a range of the text: nothing.
             ("DE02", 0..9, vec![]),
             ("Grüße", 3..5, vec![]),
         ] {
-            let dimmed: Vec<Range<usize>> = dimmed.into_iter().map(|(start, end)| start..end).collect();
-            assert_eq!(dimmed_blocks(text, iban.clone()), dimmed, "{text:?} {iban:?}");
+            let ends: Vec<Range<usize>> = ends.into_iter().map(|(start, end)| start..end).collect();
+            assert_eq!(block_ends(text, iban.clone()), ends, "{text:?} {iban:?}");
         }
     }
 
@@ -359,7 +347,6 @@ mod tests {
         );
         assert_eq!(joined.text, format!("Grüße · {IBAN} · 3"));
         assert_eq!(joined.iban, Some(11..33));
-        assert_eq!(joined.dimmed(), [15..19, 23..27, 31..33]);
         assert_eq!(IbanText::join([Piece::Text("a".into())], " · "), IbanText::plain("a"));
 
         let only = IbanText::join([Piece::Iban("de02 1203 0000 0000 2020 51".into())], " · ");
@@ -460,6 +447,130 @@ mod tests {
                 assert!(others.into_iter().all(|other| !shown.contains(&other.text)), "{selected}: {shown:?}");
             }
             window.destroy();
+        });
+    }
+
+    /// How wide each character of `text[iban]` is as `layout` has it, in
+    /// pixels.
+    fn advances(layout: &pango::Layout, iban: &Range<usize>) -> Vec<i32> {
+        let mut advances = Vec::new();
+        let mut iter = layout.iter();
+        loop {
+            if usize::try_from(iter.index()).is_ok_and(|index| iban.contains(&index)) {
+                advances.push(iter.cluster_extents().1.width() / pango::SCALE);
+            }
+            if !iter.next_cluster() {
+                return advances;
+            }
+        }
+    }
+
+    /// Checks that of `advances` (the widths of an IBAN's characters) only
+    /// every fourth one is wider, and not the last. Rounding may move a
+    /// character by a pixel.
+    fn assert_gaps_after_blocks(advances: &[i32], context: &str) {
+        let normal = advances[0];
+        for (index, &advance) in advances.iter().enumerate() {
+            let has_gap = index % 4 == 3 && index + 1 < advances.len();
+            let wider = advance - normal;
+            // The gap is 0.57 of a character.
+            let right = if has_gap { wider > normal / 3 && wider < normal } else { wider.abs() <= 1 };
+            assert!(right, "{context}: character {index} in {advances:?}");
+        }
+    }
+
+    #[test]
+    fn the_gaps_are_after_every_fourth_character_of_the_iban_only() {
+        crate::display_test::with_fonts(|| {
+            for (text, iban) in [
+                (IBAN, 0..22),
+                ("DE021203", 0..8),
+                ("Grüße · DE02120300000000202051 · Note", 11..33),
+                // Right-to-left text around it: the IBAN itself isn't.
+                ("\u{5e9}\u{5dc}\u{5d5}\u{5dd} · NO9386011117947", 12..27),
+            ] {
+                let layout = pango::Layout::new(&pangocairo::FontMap::default().create_context());
+                for font in ["Sans 11", "Sans Bold 11", "Sans 22"] {
+                    layout.set_font_description(Some(&pango::FontDescription::from_string(font)));
+                    layout.set_attributes(attributes(text, iban.clone()).as_ref());
+                    layout.set_text(text);
+
+                    let advances = advances(&layout, &iban);
+                    assert_eq!(advances.len(), iban.len(), "{text}");
+                    assert_gaps_after_blocks(&advances, &format!("{text}, {font}"));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn characters_the_font_lacks_come_from_another_one() {
+        crate::display_test::with_fonts(|| {
+            let text = "DE0ä?1/de02";
+            let layout = pango::Layout::new(&pangocairo::FontMap::default().create_context());
+            layout.set_attributes(attributes(text, 0..text.len()).as_ref());
+            layout.set_text(text);
+
+            assert_eq!(layout.unknown_glyphs_count(), 0);
+        });
+    }
+
+    #[test]
+    fn without_an_iban_or_the_font_a_text_has_no_attributes() {
+        crate::display_test::with_fonts(|| {
+            assert!(attributes(IBAN, 0..22).is_some());
+            assert!(attributes("", 0..0).is_none());
+            assert!(attributes("DE02", 0..9).is_none());
+            assert!(iban_font::tests::without_font(|| attributes(IBAN, 0..22)).is_none());
+        });
+    }
+
+    /// Needs a display (nothing is shown on it); without one the tests above
+    /// check the same attributes.
+    #[test]
+    fn labels_and_fields_hold_the_plain_iban_and_show_gaps() {
+        crate::display_test::with_gtk(|| {
+            let text = IbanText::join([Piece::Text("Grüße".into()), Piece::Iban(IBAN.into())], " · ");
+            let label = gtk::Label::new(None);
+            set_label(&label, &text);
+            assert_eq!(label.text(), format!("Grüße · {IBAN}"));
+            assert_gaps_after_blocks(&advances(&label.layout(), &text.iban.unwrap()), "label");
+
+            let row = crate::plain_text::action_row("Account", "");
+            set_subtitle(&row, &IbanText::detect(IBAN));
+            let subtitle = find_label(row.upcast_ref(), "subtitle", IBAN).expect("the subtitle's label");
+            assert_gaps_after_blocks(&advances(&subtitle.layout(), &(0..22)), "subtitle");
+
+            let field = crate::plain_text::entry_row("IBAN");
+            connect_entry(&field, |_| true);
+            let window = gtk::Window::builder().child(&field).build();
+            field.set_text("de02 1203 0000 0000 2020 51");
+            assert_eq!(field.text(), IBAN);
+            let entry = field.delegate().and_downcast::<gtk::Text>().expect("the row's text widget");
+            entry.measure(gtk::Orientation::Horizontal, -1);
+            let cursor: Vec<f32> = (0..=22).map(|position| entry.compute_cursor_extents(position).0.x()).collect();
+            let steps: Vec<i32> = cursor.windows(2).map(|pair| (pair[1] - pair[0]).round() as i32).collect();
+            assert_gaps_after_blocks(&steps, "field");
+            window.destroy();
+        });
+    }
+
+    /// Needs a display, like the one above.
+    #[test]
+    fn without_the_font_labels_and_fields_show_the_plain_iban() {
+        crate::display_test::with_gtk(|| {
+            iban_font::tests::without_font(|| {
+                let label = gtk::Label::new(None);
+                set_label(&label, &IbanText::detect(IBAN));
+                assert_eq!(label.text(), IBAN);
+                assert!(label.attributes().is_none());
+
+                let field = crate::plain_text::entry_row("IBAN");
+                connect_entry(&field, |_| true);
+                field.set_text(IBAN);
+                assert_eq!(field.text(), IBAN);
+                assert!(field.attributes().is_none());
+            });
         });
     }
 }

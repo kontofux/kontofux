@@ -1977,23 +1977,40 @@ notes are never logged; `RecipientChoice`'s `Debug` leaves them out.
 
 IBANs are shown and held plain, letters and digits only (`iban_text.rs`,
 GTK-free core and tested), so selecting, copying, dragging or the primary
-selection give what a bank takes. The blocks of four are Pango attributes
-only: every second block is dimmed (foreground alpha), in labels, row
-subtitles and titles (rows have no API for their labels' attributes, so
-the label is found by its stock style class and text; failing that the
-IBAN shows without blocks) and in combo items (a factory). Gaps can't be
-made that way: letter spacing puts half its space before and half after a
-character, so a gap after every fourth one would need corrections that grow
-with each block. IBAN fields (`connect_entry`) clean what is inserted on
-their text widget's `insert-text` (the delegate: a row doesn't pass that
-signal on), dropping spaces, dashes, dots and invisible joiners and
-upper-casing letters, also for text the app sets, so GTK keeps the cursor
-and undo right; they no longer reformat on leaving. Rows that show any
-value (`bank_setup::plain_row`, the transaction details, the bank prompts)
-group a value that is exactly a valid IBAN (`IbanText::detect`); texts
-that embed one build it with its range (`IbanText::fill`/`join`). Screen
-readers get the IBAN in printed form (`IbanText::spoken`, with spaces):
-accessible texts are never copied.
+selection give what a bank takes. The gaps between the blocks of four are in
+a font: "Kontofux IBAN" (`iban_font.rs`) has the capital letters and digits
+of Adwaita Mono and a wide form of each, the same glyph with 0.34 of the font
+size more room on its right, swapped in by the OpenType feature `ss01`. The
+IBAN's byte range gets the font as a Pango attribute, every fourth character
+but the last the feature (`attributes`): in labels, row subtitles and titles
+(rows have no API for their labels' attributes, so the label is found by its
+stock style class and text; failing that the IBAN shows without gaps), in
+combo items (a factory) and in fields. A feature rather than a second font
+family: it doesn't split the text run, and one file can't be half missing.
+Pango alone can't do it: letter spacing puts half its space before and half
+after a character. Since the gap is part of the character's width, cursor,
+selection, ellipsis and right-to-left text need nothing more. Characters the
+font lacks (odd input in a field) come from the system's fonts. Its line
+metrics are those of Adwaita Sans, GNOME's interface font, so a line is as
+tall with an IBAN as without; there is one weight, bold is synthesised.
+
+The font is installed with the app's data and added to GTK's font map at
+startup, before the first widget (`pango_font_map_add_font_file`, Pango 1.56;
+about a millisecond): only Kontofux has it. Pango from 1.57 on forgets added
+fonts when GTK has it read the system's fonts anew (a font was installed
+while the app runs); the app then adds it again. If it can't be loaded, that
+is logged and IBANs show like other text, without gaps. How it is made and
+licensed: [development.md](development.md#the-iban-font).
+
+IBAN fields (`connect_entry`) clean what is inserted on their text widget's
+`insert-text` (the delegate: a row doesn't pass that signal on), dropping
+spaces, dashes, dots and invisible joiners and upper-casing letters, also for
+text the app sets, so GTK keeps the cursor and undo right; they no longer
+reformat on leaving. Rows that show any value (`bank_setup::plain_row`, the
+transaction details, the bank prompts) group a value that is exactly a valid
+IBAN (`IbanText::detect`); texts that embed one build it with its range
+(`IbanText::fill`/`join`). Screen readers get the IBAN in printed form
+(`IbanText::spoken`, with spaces): accessible texts are never copied.
 
 The address book (`address_book.rs`, main menu and "Edit Address Book…" in
 the picker) lists the contacts sorted by name in a filtered `GtkListView`

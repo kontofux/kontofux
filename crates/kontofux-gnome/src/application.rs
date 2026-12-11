@@ -141,6 +141,7 @@ mod imp {
     impl ApplicationImpl for KontofuxApplication {
         fn startup(&self) {
             self.parent_startup();
+            crate::iban_font::load_installed();
             // Copies left by a crash (see `crate::documents`).
             if let Some(dir) = crate::paths::opened_documents_dir() {
                 crate::documents::remove_copies(&dir);
@@ -735,7 +736,7 @@ impl KontofuxApplication {
             .debug_info_filename("kontofux-debug-info.txt")
             .build();
         // The banking library is under the app's licence; the bank
-        // directory's data is not (it stays with its source).
+        // directory's data is not (it stays with its source), nor is the font.
         about.add_legal_section(
             "kontofux-fints",
             Some("© 2025-2026 The Kontofux contributors"),
@@ -747,6 +748,12 @@ impl KontofuxApplication {
             Some("© Die Deutsche Kreditwirtschaft"),
             gtk::License::Custom,
             Some(&gettext("Bank names and FinTS addresses are derived from the FinTS institute list of Die Deutsche Kreditwirtschaft. This data is not covered by Kontofux’s licence.")),
+        );
+        about.add_legal_section(
+            crate::iban_font::FAMILY,
+            Some(crate::iban_font::COPYRIGHT),
+            gtk::License::Custom,
+            Some(&gettext("The font IBANs are shown in is derived from Adwaita Mono and covered by the <a href=\"https://openfontlicense.org\">SIL Open Font License, version 1.1</a>.")),
         );
 
         about.present(self.active_window().as_ref());
