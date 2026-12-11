@@ -54,6 +54,7 @@ mod dev_mode;
 mod display_test;
 mod documents;
 mod edit_group_dialog;
+mod first_screen;
 mod flicker;
 mod forecast_chart;
 mod held_orders;

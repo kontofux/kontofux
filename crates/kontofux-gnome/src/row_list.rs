@@ -200,15 +200,6 @@ impl RowList {
         }
     }
 
-    /// Every shown row changed (e.g. the number format did): to show
-    /// again as they are.
-    pub(crate) fn everything(&self) -> Vec<Splice> {
-        match self.len() {
-            0 => Vec::new(),
-            len => vec![Splice { position: 0, removed: len, added: len }],
-        }
-    }
-
     /// Shows `transactions` (of the selected accounts, newest first, see
     /// `Database::transactions_newest_first`) labelled with `names` and
     /// `analysis`, keeping the rows that still show their transaction.

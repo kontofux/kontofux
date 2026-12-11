@@ -966,9 +966,27 @@ Binding a row to a recycled widget while scrolling only sets texts made
 once per row: the purpose summary, the amount in the number format, the
 category's text and the accessible texts are cached on the row (`TransactionRow::{summary, texts}`,
 made the first time it is shown) and the headings' dates per view;
-widgets are built in the factory's `setup`, details only on expansion, and
+widgets are built once per list item, details only on expansion, and
 `unbind` lets go of the row. Nothing outside the list follows the scroll
 position.
+
+`GtkListView` asks for the widgets of about 200 rows as soon as it gets new
+ones, whatever fits on the screen, and gives none of the old ones a new row
+when all are replaced (the tab's first opening, another account, a search).
+Building, styling and measuring those took nearly all of the time the tab
+needed to open. So a row certainly below the screen waits
+(`first_screen.rs`, GTK-free and tested): its list item holds an empty
+widget of about its height, and the next frames build the rest from the top
+down, 5 ms per frame (`State::build_waiting`), about a third of a second in
+all; what is scrolled to meanwhile is built before the frame that shows it.
+After that every list item has its widgets and scrolling works as if they
+had been there from the start. Another number format fills in the rows on
+screen again instead of replacing them. Tooltips of widgets made per row are
+set while the widget is invisible (`widgets::set_tooltip_of_new`): for a
+visible one GTK asks the X server for the pointer each time. Measured on X11
+in a release build, from opening the tab for the first time to its first
+frame being laid out: 25 ms instead of 485 ms with 1,000 transactions, 55 ms
+instead of 540 ms with 150,000.
 
 The rows read as a table (`row_columns.rs`, GTK-free and tested). Each is an
 `AdwExpanderRow` with a single suffix, a box of columns that have the same

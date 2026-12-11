@@ -88,6 +88,9 @@ A release's section is also its release notes on GitHub.
   searching, filtering, collapsing a month and switching between accounts
   no longer slow down with the number of transactions, and the list takes
   less memory. The Overview is recalculated only while it is shown.
+- The Transactions tab opens without a noticeable delay, and selecting
+  another account or searching shows its rows sooner: only the rows on the
+  screen are built at once, those below it right after.
 - IBANs are shown in blocks of four characters everywhere, every second
   block lighter, without spaces in the text: copying or selecting an IBAN
   gives it as banks take it, letters and digits only. IBAN fields take a

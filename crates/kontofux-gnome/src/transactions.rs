@@ -36,9 +36,11 @@
 // month, a heading per day, then that day's transactions), each a small
 // fixed shape that `GtkListView` estimates well (one row per day with all
 // its transactions made scrolling jump). Widgets are built once per
-// recycled list item (`setup`) and only filled in on `bind`; the details of
-// an expanded transaction are looked up in the database by id when it is
-// expanded.
+// recycled list item, when it shows its first row, and only filled in on
+// `bind` from then on; when the list gets new rows, the items below the
+// screen get theirs over the next frames (`crate::first_screen`).
+// The details of an expanded transaction are looked up in the database by
+// id when it is expanded.
 //
 // The rows read as a table: payee and purpose take the room the others
 // leave, category, amount, menu button and arrow sit in columns of the same
@@ -66,6 +68,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
@@ -75,6 +78,7 @@ use kontofux_core::{Database, Settings, Transaction};
 
 use crate::dates;
 use crate::depot_payments::{record_kind, record_label, RecordKind};
+use crate::first_screen;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::purpose_text;
 use crate::row_columns::{self, Columns, WidthClass};
@@ -88,6 +92,7 @@ use crate::transaction_rows::{
     RowNames, RowSelection, SortOrder, TransactionRow, TransferLabel,
 };
 use crate::transfer_shortcut::{AddButton, TargetsSource};
+use crate::widgets::set_tooltip_of_new;
 
 /// A batch edit of the selected transactions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,8 +316,15 @@ struct State {
     /// [`State::set_columns`].
     columns: Cell<Columns>,
     callbacks: TransactionsCallbacks,
-    /// The widgets of every list item, to fill in on bind.
+    /// The widgets of every list item that has them, to fill in on bind.
     items: RefCell<HashMap<gtk::ListItem, Rc<ItemWidgets>>>,
+    /// The list items whose widgets the next frames build (see
+    /// `crate::first_screen`).
+    waiting: RefCell<HashSet<gtk::ListItem>>,
+    /// The next frame builds waiting items.
+    building_waiting: Cell<bool>,
+    /// The list is about to be scrolled to its top, wherever it is now.
+    going_to_top: Cell<bool>,
     list_view: OnceCell<glib::WeakRef<gtk::ListView>>,
     /// The transactions selected for a batch edit.
     selected: RefCell<RowSelection>,
@@ -449,6 +461,7 @@ impl State {
                 }
             };
             let transactions: Vec<&Arc<Transaction>> = deferred.transactions.iter().collect();
+            state.going_to_top.set(deferred.scroll_to_top);
             state.model.change(|list| {
                 let splices =
                     list.reload_with_search_texts(&transactions, deferred.names, deferred.analysis.as_deref(), &texts);
@@ -476,6 +489,90 @@ impl State {
         }
     }
 
+    /// The widgets of `item`, built if it has none, shown instead of what
+    /// kept its place while it waited.
+    fn widgets_of(self: &Rc<Self>, item: &gtk::ListItem) -> Rc<ItemWidgets> {
+        if let Some(widgets) = self.items.borrow().get(item) {
+            return Rc::clone(widgets);
+        }
+        let widgets = ItemWidgets::new(self);
+        item.set_child(Some(&widgets.stack));
+        self.items.borrow_mut().insert(item.clone(), Rc::clone(&widgets));
+        widgets
+    }
+
+    /// Whether the widgets of `item` may be built later (see
+    /// `crate::first_screen`).
+    fn can_wait(&self, item: &gtk::ListItem) -> bool {
+        if self.items.borrow().contains_key(item) {
+            return false;
+        }
+        let Some(list_view) = self.list_view.get().and_then(glib::WeakRef::upgrade) else { return false };
+        // The list is at most as high as its window; its own height isn't
+        // known yet when the tab is first shown.
+        let room = std::iter::successors(list_view.parent(), |widget| widget.parent()).map(|widget| widget.height());
+        let position = list_view.vadjustment().filter(|_| !self.going_to_top.get());
+        first_screen::can_wait(
+            item.position(),
+            room.max().unwrap_or(0),
+            position.map_or(0.0, |position| position.value()),
+        )
+    }
+
+    /// Keeps the place of `row` in `item` until a later frame builds its
+    /// widgets.
+    fn wait(self: &Rc<Self>, item: &gtk::ListItem, row: &Row) {
+        item.set_child(Some(&gtk::Box::builder().height_request(first_screen::height_of_waiting(row)).build()));
+        self.waiting.borrow_mut().insert(item.clone());
+        let Some(list_view) = self.list_view.get().and_then(glib::WeakRef::upgrade) else { return };
+        if self.building_waiting.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        // The first frame only shows the rows that have their widgets.
+        let budget = Cell::new(Duration::ZERO);
+        list_view.add_tick_callback(move |_, _| {
+            let Some(state) = weak.upgrade() else { return glib::ControlFlow::Break };
+            state.build_waiting(Some(budget.replace(first_screen::FRAME_BUDGET)));
+            let done = state.waiting.borrow().is_empty();
+            state.building_waiting.set(!done);
+            if done {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    /// Builds the widgets of waiting items from the top down: those that
+    /// can't wait any longer (the list was scrolled), and more of them for
+    /// as long as `budget` (`None`: all).
+    fn build_waiting(self: &Rc<Self>, budget: Option<Duration>) {
+        let started = Instant::now();
+        let mut items: Vec<gtk::ListItem> = self.waiting.borrow().iter().cloned().collect();
+        items.sort_unstable_by_key(|item| item.position());
+        for item in items {
+            if budget.is_some_and(|budget| started.elapsed() >= budget) && self.can_wait(&item) {
+                break;
+            }
+            self.waiting.borrow_mut().remove(&item);
+            if let Some(row) = item.item().as_ref().and_then(RowModel::row_of) {
+                self.widgets_of(&item).bind(row, self);
+            }
+        }
+    }
+
+    /// Shows every row on screen anew (in another number format).
+    fn bind_again(&self) {
+        let items: Vec<Rc<ItemWidgets>> = self.items.borrow().values().cloned().collect();
+        for widgets in items {
+            let row = widgets.bound.borrow().clone();
+            if let Some(row) = row {
+                widgets.bind(row, self);
+            }
+        }
+    }
+
     /// Ends catching up with a change: sizes the columns, shows every row
     /// anew in another number format (`reformat`), lets go of what is gone,
     /// lets the search warm-up look at the new rows and scrolls `scrolled`
@@ -484,7 +581,7 @@ impl State {
         let amount_chars = self.list.borrow().amounts().chars(self.settings.get());
         self.set_columns(Columns { amount_chars, ..self.columns.get() });
         if reformat {
-            self.model.change(|list| (list.everything(), ()));
+            self.bind_again();
         }
         self.rows_changed();
         let steps = self.warmup.borrow_mut().rows_changed(self.rows_state());
@@ -492,6 +589,7 @@ impl State {
         if let Some(scrolled) = scrolled {
             scrolled.vadjustment().set_value(0.0);
         }
+        self.going_to_top.set(false);
     }
 
     /// Runs `f` with the rows and whether each is shown.
@@ -578,10 +676,11 @@ impl State {
     }
 
     /// Moves the keyboard focus to transaction `id`, if it is shown.
-    fn focus_transaction(&self, id: u64) {
+    fn focus_transaction(self: &Rc<Self>, id: u64) {
         let Some(list_view) = self.list_view.get().and_then(glib::WeakRef::upgrade) else { return };
         let Some(position) = self.list.borrow().position_of(id) else { return };
         list_view.scroll_to(to_u32(position), gtk::ListScrollFlags::FOCUS, None);
+        self.build_waiting(None);
         let widgets = self.items.borrow().values().find(|widgets| widgets.bound_transaction() == Some(id)).cloned();
         if let Some(widgets) = widgets {
             widgets.focus_row();
@@ -656,6 +755,9 @@ impl TransactionsView {
             columns: Cell::default(),
             callbacks,
             items: RefCell::default(),
+            waiting: RefCell::default(),
+            building_waiting: Cell::new(false),
+            going_to_top: Cell::new(false),
             list_view: OnceCell::new(),
             selected: RefCell::default(),
             selection_mode: Cell::new(false),
@@ -828,6 +930,7 @@ impl TransactionsView {
                 self.state.defer_reload(deferred, lacking, self.scrolled.downgrade());
                 return;
             }
+            self.state.going_to_top.set(scroll_to_top);
             model.change(|list| (list.reload(&transactions, names, source.analysis()), ()));
         }
         self.state.caught_up(reformat, scroll_to_top.then_some(&self.scrolled));
@@ -1220,15 +1323,12 @@ fn follow_width(state: &Rc<State>, child: &impl IsA<gtk::Widget>) -> adw::Breakp
     bin
 }
 
-/// The factory of the list's rows: widgets per recycled list item, filled
-/// in on bind.
+/// The factory of the list's rows: widgets per recycled list item, built
+/// for its first row and filled in on bind.
 fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    let weak = Rc::downgrade(state);
-    factory.connect_setup(move |_, item| {
-        let (Some(state), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>()) else {
-            return;
-        };
+    factory.connect_setup(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
         // Every row's own click affordance (the month header's button, an
         // expander row's header) gives the feedback; the list item itself
         // is neither selectable nor activatable, and leaves the keyboard
@@ -1236,9 +1336,6 @@ fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         item.set_selectable(false);
         item.set_activatable(false);
         item.set_focusable(false);
-        let widgets = ItemWidgets::new(&state);
-        item.set_child(Some(&widgets.stack));
-        state.items.borrow_mut().insert(item.clone(), widgets);
     });
     let weak = Rc::downgrade(state);
     factory.connect_bind(move |_, item| {
@@ -1248,9 +1345,10 @@ fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         let Some(row) = item.item().as_ref().and_then(RowModel::row_of) else {
             return;
         };
-        let widgets = state.items.borrow().get(item).cloned();
-        if let Some(widgets) = widgets {
-            widgets.bind(row, &state);
+        if state.can_wait(item) {
+            state.wait(item, &row);
+        } else {
+            state.widgets_of(item).bind(row, &state);
         }
     });
     // The row goes with its item: a recycled widget keeps no transaction.
@@ -1259,6 +1357,7 @@ fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         let (Some(state), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>()) else {
             return;
         };
+        state.waiting.borrow_mut().remove(item);
         let widgets = state.items.borrow().get(item).cloned();
         if let Some(widgets) = widgets {
             widgets.unbind();
@@ -1267,6 +1366,7 @@ fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
     let weak = Rc::downgrade(state);
     factory.connect_teardown(move |_, item| {
         if let (Some(state), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>()) {
+            state.waiting.borrow_mut().remove(item);
             state.items.borrow_mut().remove(item);
         }
     });
@@ -1369,8 +1469,8 @@ impl ItemWidgets {
             .accessible_role(gtk::AccessibleRole::Img)
             .halign(gtk::Align::Center)
             .valign(gtk::Align::Center)
-            .tooltip_text(gettext("Unreviewed"))
             .build();
+        set_tooltip_of_new(&unreviewed, &gettext("Unreviewed"));
         unreviewed.add_css_class("kontofux-unreviewed-dot");
         unreviewed.update_property(&[gtk::accessible::Property::Label(&gettext("Unreviewed"))]);
         let dot_slot = gtk::Box::builder().width_request(8).valign(gtk::Align::Center).build();
@@ -1757,7 +1857,7 @@ impl ItemWidgets {
 
     /// Shift+Up/Down: extends the selection from its anchor (or this row)
     /// to the next shown transaction and moves the focus there.
-    fn extend_to_neighbour(&self, state: &State, id: u64, forward: bool) {
+    fn extend_to_neighbour(&self, state: &Rc<State>, id: u64, forward: bool) {
         let Some(next) = state.with_shown(|rows, shown| neighbour(rows, shown, id, forward)) else { return };
         state.change_selection(|selection, rows, shown| selection.extend_to(rows, shown, Some(id), next, false));
         state.focus_transaction(next);
@@ -2078,8 +2178,8 @@ mod tests {
     use crate::row_columns::AmountRange;
     use crate::transaction_rows::{row_states, RowLabels};
     use kontofux_core::reports::TransferFound;
-    use kontofux_core::{BookingStatus, Currency, Money, Transaction};
-    use std::time::{Duration, Instant};
+    use kontofux_core::test_support::{big_database, BigDatabase};
+    use kontofux_core::{BookingStatus, Currency, DecimalSeparator, Money, Transaction};
 
     const CTRL: gdk::ModifierType = gdk::ModifierType::CONTROL_MASK;
     const SHIFT: gdk::ModifierType = gdk::ModifierType::SHIFT_MASK;
@@ -2397,6 +2497,139 @@ mod tests {
             eprintln!("per row: bind {bind:?}, layout {layout:?}");
             assert!(bind < Duration::from_micros(200), "{bind:?}");
             assert!(layout < Duration::from_millis(1), "{layout:?}");
+        });
+    }
+
+    /// A view as before its tab is first shown: not laid out yet, in the
+    /// content (800 pixels high) of a window, which is never shown itself
+    /// and to be destroyed.
+    fn unopened_view() -> (Rc<TransactionsView>, adw::ViewStack, adw::Window) {
+        let view = view();
+        let pages = adw::ViewStack::new();
+        pages.add_named(&gtk::Label::new(None), Some("other"));
+        pages.add_named(view.widget(), Some("transactions"));
+        // A list view has rows only in a window.
+        let window = adw::Window::builder().content(&pages).build();
+        lay_out_pages(&pages);
+        (view, pages, window)
+    }
+
+    fn lay_out_pages(pages: &adw::ViewStack) {
+        pages.measure(gtk::Orientation::Horizontal, -1);
+        pages.measure(gtk::Orientation::Vertical, 900);
+        pages.allocate(900, 800, -1, None);
+    }
+
+    /// The rows `view`'s items with widgets show, by position.
+    fn built(view: &TransactionsView) -> Vec<(u32, Row)> {
+        let items = view.state.items.borrow();
+        let mut rows: Vec<(u32, Row)> = items
+            .iter()
+            .filter_map(|(item, widgets)| Some((item.position(), widgets.bound.borrow().clone()?)))
+            .collect();
+        rows.sort_unstable_by_key(|(position, _)| *position);
+        rows
+    }
+
+    /// Building the widgets of every row GTK asks for (about 200) made
+    /// opening the tab slow.
+    #[test]
+    fn only_the_first_screens_rows_get_widgets_at_once_and_the_others_soon() {
+        crate::display_test::with_gtk(|| {
+            let database = big_database(BigDatabase { accounts: 2, years: 2, per_month: 10 });
+            let settings = Settings::default();
+            let source = |account_ids| Source { database: &database, account_ids, analysis: None, settings };
+            let (view, pages, window) = unopened_view();
+            let state = &view.state;
+            let on_screen = 800 / first_screen::LEAST_ROW_HEIGHT as usize;
+            let in_order = |rows: &[(u32, Row)]| {
+                let list = state.list.borrow();
+                rows.iter().zip(0..).all(|((position, row), i)| *position == i && list.shown(i as usize) == Some(row))
+            };
+
+            pages.set_visible_child_name("transactions");
+            view.catch_up(CatchUp::Reload, &source(None), false);
+            let asked_for = state.items.borrow().len() + state.waiting.borrow().len();
+            assert!(asked_for > 2 * on_screen, "nothing waits: {asked_for}");
+            assert_eq!(built(&view).len(), on_screen);
+            assert!(in_order(&built(&view)));
+
+            // The first frame builds no others; scrolled down a little, it
+            // builds those that come into view.
+            lay_out_pages(&pages);
+            state.build_waiting(Some(Duration::ZERO));
+            assert_eq!(built(&view).len(), on_screen);
+            view.scrolled.vadjustment().set_value(400.0);
+            state.build_waiting(Some(Duration::ZERO));
+            assert_eq!(built(&view).len(), on_screen + 400 / first_screen::LEAST_ROW_HEIGHT as usize);
+            assert!(in_order(&built(&view)));
+
+            state.build_waiting(None);
+            assert!(state.waiting.borrow().is_empty());
+            assert_eq!(built(&view).len(), asked_for);
+            assert!(in_order(&built(&view)));
+
+            // Another account, shown from its top wherever the list was.
+            view.catch_up(CatchUp::Reload, &source(Some(&[1])), true);
+            assert_eq!(view.scrolled.vadjustment().value(), 0.0);
+            assert!(!state.waiting.borrow().is_empty());
+            assert_eq!(built(&view).len(), on_screen);
+            assert!(in_order(&built(&view)));
+
+            // Nothing is left to build once the database locks.
+            view.clear();
+            assert!(state.waiting.borrow().is_empty() && state.items.borrow().is_empty());
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn rows_are_as_high_as_expected_before_they_are_built() {
+        crate::display_test::with_gtk(|| {
+            let view = view();
+            let widgets = ItemWidgets::new(&view.state);
+            let height = |row: Row| {
+                widgets.bind(row, &view.state);
+                widgets.stack.measure(gtk::Orientation::Vertical, 800).0
+            };
+            let month = height(Row::Month((2026, 5)));
+            let day = height(Row::Day(kontofux_core::Date::new(2026, 5, 1).unwrap()));
+            let least = mixed_rows().into_iter().map(height).min().unwrap();
+            eprintln!("month {month}, day {day}, transaction {least}");
+            assert!(month >= first_screen::LEAST_ROW_HEIGHT, "{month}");
+            assert!(day + least >= 2 * first_screen::LEAST_ROW_HEIGHT, "{day} + {least}");
+        });
+    }
+
+    /// Opening the tab for the first time used to build every row twice:
+    /// for its transactions, then for the number format.
+    #[test]
+    fn another_number_format_fills_in_the_same_widgets_again() {
+        crate::display_test::with_gtk(|| {
+            let database = big_database(BigDatabase { accounts: 1, years: 1, per_month: 2 });
+            let (view, _, window) = unopened_view();
+            let show = |decimal_separator| {
+                let settings = Settings { decimal_separator, ..Settings::default() };
+                let source = Source { database: &database, account_ids: None, analysis: None, settings };
+                view.catch_up(CatchUp::Reload, &source, false);
+                let items = view.state.items.borrow();
+                let transactions = items.iter().filter(|(_, widgets)| widgets.bound_transaction().is_some());
+                let mut shown: Vec<(u32, *const ItemWidgets, String)> = transactions
+                    .map(|(item, widgets)| (item.position(), Rc::as_ptr(widgets), widgets.amount.label().into()))
+                    .collect();
+                shown.sort_unstable();
+                shown
+            };
+            let comma = show(DecimalSeparator::Comma);
+            let period = show(DecimalSeparator::Period);
+
+            assert!(!comma.is_empty());
+            assert_eq!(comma.len(), period.len());
+            for ((_, widgets, comma), (_, same, period)) in comma.iter().zip(&period) {
+                assert_eq!(widgets, same);
+                assert_eq!(*period, comma.replace('.', "'").replace(',', ".").replace('\'', ","));
+            }
+            window.destroy();
         });
     }
 }

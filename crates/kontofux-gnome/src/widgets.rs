@@ -72,6 +72,18 @@ pub(crate) fn string_expression() -> gtk::PropertyExpression {
     gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<&gtk::Expression>, "string")
 }
 
+/// Gives `widget`, which is in no window yet, the tooltip `text`; for
+/// widgets made many at a time (a list's rows). For a visible widget GTK
+/// looks up at once what is under the pointer, which asks the X server
+/// each time and takes longer than making the widget.
+pub(crate) fn set_tooltip_of_new(widget: &impl IsA<gtk::Widget>, text: &str) {
+    let widget = widget.as_ref();
+    let visible = widget.get_visible();
+    widget.set_visible(false);
+    widget.set_tooltip_text(Some(text));
+    widget.set_visible(visible);
+}
+
 /// A `GtkListBox` styled as a boxed list, without selection.
 pub(crate) fn boxed_list() -> gtk::ListBox {
     let list = gtk::ListBox::new();
