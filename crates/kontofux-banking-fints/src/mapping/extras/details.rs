@@ -264,7 +264,7 @@ impl About<'_> {
 }
 
 /// `set` as a record.
-fn with(set: impl FnOnce(&mut RecordBuilder)) -> RecordBuilder {
+pub(super) fn with(set: impl FnOnce(&mut RecordBuilder)) -> RecordBuilder {
     let mut record = Record::builder();
     set(&mut record);
     record
@@ -288,7 +288,7 @@ fn not_zero(amount: Option<Amount>) -> Option<ExactAmount> {
     amount.and_then(exact).filter(|amount| !amount.value.is_zero())
 }
 
-fn has_time(at: &DateTime) -> bool {
+pub(super) fn has_time(at: &DateTime) -> bool {
     (at.time().hour(), at.time().minute(), at.time().second()) != (0, 0, 0)
 }
 
@@ -312,7 +312,7 @@ fn code_text(code: &TransactionCode) -> Option<String> {
 }
 
 /// `address` as lines: street, what else there is, post box, town, country.
-fn address(address: &Address) -> String {
+pub(super) fn address(address: &Address) -> String {
     let joined = |parts: [Option<&str>; 2]| parts.into_iter().flatten().collect::<Vec<_>>().join(" ");
     let mut lines = vec![joined([address.street(), address.building_number()])];
     lines.extend(address.lines().iter().cloned());
@@ -422,7 +422,7 @@ fn tax(record: &mut RecordBuilder, tax: Option<&Tax>) {
 
 /// The interest one by one, and its rates with the number of what they
 /// belong to. What says nothing is left out.
-fn interest(records: &[Interest]) -> (Vec<RecordBuilder>, Vec<RecordBuilder>) {
+pub(super) fn interest(records: &[Interest]) -> (Vec<RecordBuilder>, Vec<RecordBuilder>) {
     let (mut list, mut rates) = (Vec::new(), Vec::new());
     for interest in records {
         let record = with(|record| {

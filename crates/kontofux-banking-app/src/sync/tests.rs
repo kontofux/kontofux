@@ -12,6 +12,7 @@ use kontofux_core::{
 
 use super::*;
 use kontofux_banking::types::AccountData;
+use kontofux_core::extras::keys;
 use kontofux_core::BookingStatus;
 
 fn day(month: u32, day: u32) -> Date {
@@ -346,6 +347,35 @@ fn bank_bookings_become_transactions_field_by_field() {
         to_transaction(RemoteTransaction { counterparty_name: None, ..remote("x", -1, BookingStatus::Pending) });
     assert_eq!(anonymous.counterparty, "");
     assert!(!anonymous.status.is_booked());
+}
+
+/// What the bank says beyond balances and transactions goes through as it
+/// is.
+#[test]
+fn what_is_said_about_the_account_and_in_statements_reaches_the_batch() {
+    let said = |key, text: &str| {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.text(key, text);
+        extras.build()
+    };
+    let f = fixture();
+    let plans = plan(&f.db, SyncScope::Connection(f.first), options(), everything());
+    let details = said(keys::PRODUCT_NAME, "Giro");
+    let notes = said(keys::NOTES, "Rechnungsabschluss");
+    let first = AccountData {
+        balance_details: details.clone(),
+        statements: vec![RemoteStatement { day: Some(day(5, 18)), extras: notes.clone() }],
+        ..data(Vec::new())
+    };
+    let results =
+        vec![result_for(&plans[0].accounts[0], Ok(first)), result_for(&plans[0].accounts[1], Ok(data(Vec::new())))];
+
+    let outcomes = batches(&plans[0], results, Timestamp(77), TODAY).unwrap();
+
+    let batch = outcomes[0].result.as_ref().unwrap();
+    assert_eq!(batch.balance_details, details);
+    assert_eq!(batch.statements, [BankStatement { day: Some(day(5, 18)), extras: notes }]);
+    assert!(outcomes[1].result.as_ref().unwrap().statements.is_empty());
 }
 
 #[test]

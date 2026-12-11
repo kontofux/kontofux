@@ -101,7 +101,7 @@ fn fetch_account<C: Connector>(
     if wanted.balances && offered.balance.is_usable() {
         let balances = login.session().run(|bank, credentials| bank.balance(credentials, account));
         match balances {
-            Ok(reply) => add_balances(&mut data, reply.value()),
+            Ok(reply) => add_balances(&mut data, reply.value(), account, extras),
             Err(Failure::Bank(Error::NotOffered(_))) => {}
             Err(failure) => return Err(failure),
         }
@@ -198,8 +198,12 @@ fn partial<V: 'static>(
 }
 
 /// The booked balance and the amount available, as of the booked
-/// balance's date.
-fn add_balances(data: &mut AccountData, balances: &Balances) {
+/// balance's date, and what else the bank says about the `account`.
+fn add_balances(data: &mut AccountData, balances: &Balances, account: &Account, extras: &mut Budget) {
+    let details = mapping::balance_details(balances, account);
+    if extras.account(&details) {
+        data.balance_details = details;
+    }
     let booked = balances.booked();
     let date = mapping::date(booked.date());
     let mut balance = |amount| match money(amount) {

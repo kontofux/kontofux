@@ -246,6 +246,17 @@ impl BankExtras {
         self.0 = Some(items.into());
         true
     }
+
+    /// This set with all that the bank says about a `scope` replaced by
+    /// `latest`; what only the app adds, and keys this build doesn't know,
+    /// stay.
+    pub fn updated(&self, scope: Scope, latest: &BankExtras) -> BankExtras {
+        let is_the_banks = |key: u16| keys::spec(key).is_some_and(|spec| spec.scopes & scope.bit() != 0);
+        let mut items: Vec<Item<Value>> = self.items().iter().filter(|item| !is_the_banks(item.key)).cloned().collect();
+        items.extend(latest.items().iter().filter(|item| is_the_banks(item.key)).cloned());
+        items.sort_unstable_by_key(|item| item.key);
+        BankExtras((!items.is_empty()).then(|| items.into()))
+    }
 }
 
 impl Record {

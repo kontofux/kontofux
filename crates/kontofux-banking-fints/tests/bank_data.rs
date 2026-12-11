@@ -183,7 +183,9 @@ fn an_ordinary_mt940_entry_has_no_extras() {
         :62F:C260102EUR87,50\r\n-";
     let account = read(document);
     assert!(extras(&account, "Rechnung 9").is_empty(), "{:?}", extras(&account, "Rechnung 9"));
-    assert!(account.data.statements.is_empty());
+    let [statement] = &account.data.statements[..] else { panic!("{:?}", account.data.statements) };
+    assert!(statement.extras.records(keys::INFORMATION_ENTRIES).is_empty());
+    assert!(statement.extras.records(keys::UNUSABLE_ENTRIES).is_empty(), "{statement:?}");
 }
 
 // -- Entries that are no transactions -----------------------------------------------

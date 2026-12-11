@@ -23,13 +23,14 @@ use kontofux_banking::{
 };
 use kontofux_banking_fints::FintsBackend;
 use kontofux_fints_banking::transport::Delivery;
-use kontofux_fints_banking::{ReturnCode, SegmentId};
+use kontofux_fints_banking::{AccountLimitKind, ReturnCode, SegmentId};
 use kontofux_fints_testkit::bank::{
-    At, Fault, MockBalance, MockBank, MockStatement, MockTanMedium, MockTanMethod, Reshape, Sca, Scenario, Target,
-    Transaction,
+    At, Fault, MockAccount, MockBalance, MockBank, MockStatement, MockTanMedium, MockTanMethod, Reshape, Sca, Scenario,
+    Target, Transaction,
 };
 use kontofux_fints_testkit::fixtures;
-use kontofux_model::{AccountServices, Availability, BackendState, ConnectionKind, Currency, Date, Money};
+use kontofux_model::extras::{keys, ExactAmount, Moment, TimeOfDay};
+use kontofux_model::{AccountServices, Availability, BackendState, BankExtras, ConnectionKind, Currency, Date, Money};
 
 use kontofux_banking_fints::store::Checkpoints;
 
@@ -211,6 +212,66 @@ fn a_whole_setup_leads_to_the_accounts_and_two_syncs() {
     let second = app.fetch(&connection(&login), vec![fetch_of(&account.reference, day(1, 1))]);
     assert!(second[0].is_ok());
     assert_eq!((app.secret_prompts(), app.tan_prompts()), (1, 0), "the PIN once, no TAN");
+}
+
+/// What else a bank says with the balance, and the limits it names in its
+/// parameters.
+#[test]
+fn a_balance_comes_with_all_the_bank_says_about_the_account() {
+    let exact = |value: &str| Some(ExactAmount { value: value.parse().unwrap(), currency: Currency::EUR });
+    let time = |hour, minute| kontofux_fints_banking::Time::new(hour, minute, 0).unwrap();
+    let at = |day, seconds| Some(Moment { date: day, time: TimeOfDay::new(seconds, None).ok() });
+    let balance = MockBalance::new(fixtures::iban(fixtures::IBAN), fixtures::euros(12_345), fixtures::date(1, 5))
+        .time(time(8, 15))
+        .pending(fixtures::euros(-4_500))
+        .credit_line(fixtures::euros(200_000))
+        .available(fixtures::euros(0))
+        .used(fixtures::euros(10_000))
+        .overdraft(fixtures::euros(2_500))
+        .booked_at(fixtures::date(1, 4), Some(time(23, 30)))
+        .due_date(fixtures::date(2, 1))
+        .seizable(fixtures::euros(150_000));
+    let account = MockAccount::new(fixtures::iban(fixtures::IBAN), fixtures::HOLDER)
+        .product_name("Girokonto Komfort")
+        .transaction_limit(Transaction::CreditTransfer, AccountLimitKind::Day, fixtures::euros(500_000));
+    let mock = MockBank::new(Scenario::new().accounts(vec![account]).balance(balance).statement(camt_statement()));
+    let mut app = App::new(&mock);
+    let (login, account) = set_up(&mut app);
+
+    let fetched = app.fetch(&connection(&login), vec![fetch_of(&account.reference, day(1, 1))]);
+
+    let details = &fetched[0].as_ref().unwrap().balance_details;
+    assert_eq!(details.get(keys::BALANCE_AT), at(day(1, 5), 29_700));
+    assert_eq!(details.get(keys::PENDING_BALANCE), exact("-45"));
+    assert_eq!(details.get(keys::PENDING_AT), at(day(1, 5), 29_700));
+    assert_eq!(details.get(keys::CREDIT_LINE), exact("2000"));
+    assert_eq!(details.get(keys::USED_AMOUNT), exact("100"));
+    assert_eq!(details.get(keys::OVERDRAFT), exact("25"));
+    assert_eq!(details.get(keys::BOOKED_AT), at(day(1, 4), 84_600));
+    assert_eq!(details.get(keys::DUE_DATE), Some(day(2, 1)));
+    assert!(details.text(keys::PRODUCT_NAME).is_some());
+    let [limit] = details.records(keys::ACCOUNT_LIMITS) else { panic!("{details:?}") };
+    assert_eq!((limit.get(keys::LIMIT_KIND), limit.get(keys::LIMITED_ORDERS)), (Some(2), Some(1)));
+    assert_eq!(limit.get(keys::AMOUNT), exact("5000"));
+}
+
+/// Zeros, and the booked balance sent again as the pending one, say nothing.
+#[test]
+fn what_says_nothing_about_the_account_is_left_out() {
+    let balance = MockBalance::new(fixtures::iban(fixtures::IBAN), fixtures::euros(12_345), fixtures::date(1, 5))
+        .pending(fixtures::euros(12_345))
+        .credit_line(fixtures::euros(0))
+        .used(fixtures::euros(0));
+    let mock = MockBank::new(Scenario::new().balance(balance).statement(camt_statement()));
+    let mut app = App::new(&mock);
+    let (login, account) = set_up(&mut app);
+    let fetched = app.fetch(&connection(&login), vec![fetch_of(&account.reference, day(1, 1))]);
+    let mut details = fetched[0].as_ref().unwrap().balance_details.edit();
+    details.remove(keys::PRODUCT_NAME.number());
+    details.remove(keys::BOOKED_AT.number());
+    let mut expected = BankExtras::builder();
+    expected.put(keys::BALANCE_AT, Moment { date: day(1, 5), time: None });
+    assert_eq!(details.build(), expected.build());
 }
 
 #[test]

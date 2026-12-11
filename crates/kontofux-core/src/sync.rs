@@ -86,6 +86,7 @@
 mod complete;
 mod earlier;
 mod recognise;
+mod statements;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -95,10 +96,14 @@ use complete::{completed, inherit};
 pub(crate) use earlier::mark as mark_read_earlier;
 use earlier::EarlierReading;
 use recognise::{cross_key_texts, recognise, Bookings, Entry};
+pub use statements::{BankStatement, MAX_STATEMENTS_PER_ACCOUNT};
 
 use crate::depot::merge::{HoldingsUpdate, SyncHoldings, SyncedMovements};
+use crate::extras::Scope;
 use crate::fingerprint::{OccurrenceCounter, TransactionFingerprint};
-use crate::{AccountType, Database, Date, DismissedBooking, Money, Timestamp, Transaction, TransactionSource};
+use crate::{
+    AccountType, BankExtras, Database, Date, DismissedBooking, Money, Timestamp, Transaction, TransactionSource,
+};
 
 /// References banks put in place of a missing one; never used to recognise
 /// a booking.
@@ -158,6 +163,12 @@ pub struct SyncBatch {
     pub booked_balance: Option<SyncBalance>,
     /// The balance including pending entries, if the bank reported one.
     pub available_balance: Option<SyncBalance>,
+    /// What else the bank said with the booked balance: the account's
+    /// `extras`, as far as they are the bank's.
+    pub balance_details: BankExtras,
+    /// What the statements the transactions come from say beyond them, in
+    /// the bank's order.
+    pub statements: Vec<BankStatement>,
     /// The transactions, if they were fetched (ignored for a depot).
     pub transactions: Option<SyncedTransactions>,
     /// A depot's statement of holdings, if fetched.
@@ -266,7 +277,9 @@ impl Database {
     /// The bank's booked balance becomes the account's balance (with its
     /// date) unless it is in another currency or older than the balance
     /// the account already has; the available balance is stored along with
-    /// it. The link's and connection's last sync time is updated: only call
+    /// it, and what else the bank said with it replaces what it said before.
+    /// What the statements say beyond their transactions is kept
+    /// (`sync/statements.rs`). The link's and connection's last sync time is updated: only call
     /// this for data that was fetched successfully.
     ///
     /// For a securities account, the holdings become its snapshot and its
@@ -291,6 +304,8 @@ impl Database {
             fetched_on,
             booked_balance,
             available_balance,
+            balance_details,
+            statements,
             transactions,
             holdings,
             security_movements,
@@ -370,6 +385,7 @@ impl Database {
                     account.balance = balance.amount;
                     account.balance_date = Some(date);
                     account.available_balance = None;
+                    account.extras = account.extras.updated(Scope::Account, &balance_details);
                     BalanceUpdate::Updated
                 }
             }
@@ -380,6 +396,8 @@ impl Database {
                 account.available_balance = Some(available.amount);
             }
         }
+
+        self.record_statements(account_id, statements, fetched_on);
 
         if let Some(link) =
             self.account_links.iter_mut().find(|l| l.account_id == account_id && l.connection_id == connection_id)

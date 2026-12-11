@@ -360,6 +360,24 @@ fn what_only_the_app_adds_never_comes_from_the_helper() {
     assert!(check(Scope::Account, |e| _ = e.put(READ_EARLIER_THROUGH, 1)).is_err());
 }
 
+/// A later balance replaces all the bank said with the earlier one, but
+/// neither the app's note nor what another version stored.
+#[test]
+fn an_update_replaces_only_what_the_bank_says_about_the_scope() {
+    let unknown: Key<i64> = Key::new(65_000);
+    let mut stored = BankExtras::builder();
+    stored.text(PRODUCT_NAME, "Giro").put(DUE_DATE, date(1)).put(READ_EARLIER_THROUGH, 7).put(unknown, 1);
+    let mut latest = BankExtras::builder();
+    latest.text(PRODUCT_NAME, "Giro Plus").put(READ_EARLIER_THROUGH, 99);
+
+    let updated = stored.clone().build().updated(Scope::Account, &latest.build());
+
+    let mut expected = BankExtras::builder();
+    expected.text(PRODUCT_NAME, "Giro Plus").put(READ_EARLIER_THROUGH, 7).put(unknown, 1);
+    assert_eq!(updated, expected.build());
+    assert!(BankExtras::default().updated(Scope::Account, &BankExtras::default()).is_empty());
+}
+
 #[test]
 fn unknown_keys_and_other_shapes_are_refused() {
     assert_eq!(check(Scope::Transaction, |e| _ = e.text(Key::new(65_000), "x")), Err("unknown key"));
@@ -396,8 +414,8 @@ fn texts_lists_and_sets_are_bounded() {
 /// the limit leaves room for new ones.
 #[test]
 fn the_most_values_one_set_may_have_exceed_its_keys() {
-    for bit in 0..32 {
-        let keys = ALL.iter().filter(|key| key.scopes & (1 << bit) != 0).count();
+    for bit in 0..u64::BITS {
+        let keys = ALL.iter().filter(|key| key.scopes & (1_u64 << bit) != 0).count();
         assert!(keys * 2 <= MAX_EXTRAS_ITEMS, "{keys} keys in one scope");
     }
 }

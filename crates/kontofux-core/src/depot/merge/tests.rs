@@ -113,6 +113,8 @@ fn batch(account_id: u64) -> SyncBatch {
         fetched_on: day(20),
         booked_balance: None,
         available_balance: None,
+        balance_details: crate::BankExtras::default(),
+        statements: Vec::new(),
         transactions: None,
         holdings: None,
         security_movements: None,

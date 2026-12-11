@@ -41,6 +41,7 @@ use super::{date, exact};
 use details::{About, List};
 
 mod details;
+mod statement;
 
 /// The most the payments of one batch take of a transaction's extras, and
 /// each of the lists of entries of a statement's (for information,
@@ -85,6 +86,16 @@ impl Budget {
         self.count(fits)
     }
 
+    /// Whether what is said about an account still fits into the response.
+    pub fn account(&mut self, details: &BankExtras) -> bool {
+        let size = details.size();
+        let fits = size <= self.in_response;
+        if fits {
+            self.in_response -= size;
+        }
+        self.count(fits)
+    }
+
     /// Whether the extras of one more transaction, which travel ahead of
     /// the response, still fit.
     pub(super) fn ahead(&mut self, extras: &BankExtras) -> bool {
@@ -101,11 +112,14 @@ impl Budget {
         fits
     }
 
-    /// Logs if anything didn't fit: how many transactions and statements it
+    /// Logs if anything didn't fit: how many of them it
     /// was said about, never what.
     pub fn log_left_out(&self) {
         if self.left_out > 0 {
-            log::warn!("left out what the bank says about {} bookings and statements: too much", self.left_out);
+            log::warn!(
+                "left out what the bank says about {} bookings, statements and accounts: too much",
+                self.left_out
+            );
         }
     }
 }
@@ -404,7 +418,8 @@ impl<'a> EntryRecords<'a> {
         self.unusable.add(|| entry_record(payment, None));
     }
 
-    /// What `statement` says beyond its transactions.
+    /// What `statement` says beyond its transactions, these entries
+    /// included.
     pub fn into_extras(self, statement: &Statement) -> BankExtras {
         let mut unreadable = RecordList::new(MAX_ENTRIES_SIZE);
         for content in statement.unreadable().iter().filter_map(Unreadable::content) {
@@ -418,8 +433,10 @@ impl<'a> EntryRecords<'a> {
         let information = self.information.records.len();
         nested.add(0, self.information.lists);
         nested.add(information, self.unusable.lists);
-        let left_out = self.information.left_out + self.unusable.left_out + unreadable.left_out + nested.left_out;
         let mut extras = BankExtras::builder();
+        let lists_left_out = statement::about(&mut extras, statement);
+        let left_out =
+            lists_left_out + self.information.left_out + self.unusable.left_out + unreadable.left_out + nested.left_out;
         extras
             .records(keys::INFORMATION_ENTRIES, self.information.records)
             .records(keys::UNUSABLE_ENTRIES, self.unusable.records)

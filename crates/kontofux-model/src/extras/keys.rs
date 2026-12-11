@@ -102,6 +102,10 @@ pub const TOGETHER: &[&[u16]] = &[
     &[ACCOUNT_NUMBER.number(), BANK_CODE.number()],
     &[INTEREST_TOTAL.number(), INTEREST.number(), INTEREST_RATES.number()],
     &[REMITTANCES.number(), REFERRED_DOCUMENTS.number(), REFERRED_AMOUNTS.number()],
+    &[INFORMATION_ENTRIES.number(), UNUSABLE_ENTRIES.number(), NESTED.number()],
+    &[UNREADABLE.number(), UNREADABLE_ENTRIES.number()],
+    &[BALANCES.number(), CREDIT_LINES.number()],
+    &[ENTRY_TOTALS.number(), NET_TOTAL.number()],
     &[ORDER_PAYEE_NAME.number(), ORDER_PAYEE_IBAN.number(), ORDER_PAYEE_BIC.number()],
 ];
 
@@ -200,7 +204,8 @@ keys! {
     /// interest, or the value of a position. Without one where the record
     /// says the side itself or the amount has none.
     AMOUNT = 33: Amount in [
-        BatchPart, Entry, Balance, AmountInCurrency, UncountedPosition, NamedAmount, Charge, Interest, ReferredAmount
+        BatchPart, Entry, Balance, AmountInCurrency, UncountedPosition, NamedAmount, Charge, Interest, ReferredAmount,
+        CreditLine, AccountLimit
     ];
     /// The purpose, its pieces joined by line breaks.
     PURPOSE = 34: Text(MAX_NOTE) in [BatchPart, Entry];
@@ -252,8 +257,8 @@ keys! {
     /// 4 closing of a page, 5 interim, 6 available, 7 available at a future
     /// day, 8 expected, 9 another.
     BALANCE_KIND = 58: Number in [Balance];
-    /// The day a balance is of, or a document.
-    DAY = 59: Date in [Balance, ReferredDocument];
+    /// The day a balance is of, a credit line or a document.
+    DAY = 59: Date in [Balance, CreditLine, ReferredDocument];
     /// The currency of a statement's account.
     CURRENCY = 60: Currency in [Statement];
     /// What the bank says in its own words, lines joined by line breaks; of
@@ -294,8 +299,9 @@ keys! {
     /// The day the banks settled the payment between them, where it isn't
     /// the booking or value date.
     INTERBANK_DATE = 73: Date in [Transaction, BatchPart, Entry];
-    /// The name of the counterparty's bank.
-    BANK_NAME = 74: Text in [Transaction, BatchPart, Entry];
+    /// The name of the counterparty's bank, or of the bank of a statement's
+    /// account.
+    BANK_NAME = 74: Text in [Transaction, BatchPart, Entry, Statement];
 
     // Accounts: what comes with the balance.
 
@@ -322,8 +328,9 @@ keys! {
 
     // Further values of payments.
 
-    /// The counterparty's postal address, lines joined by line breaks.
-    ADDRESS = 85: Text in [Transaction, BatchPart, Entry];
+    /// The counterparty's postal address, or that of the holder of a
+    /// statement's account, lines joined by line breaks.
+    ADDRESS = 85: Text in [Transaction, BatchPart, Entry, Statement];
     /// Who had the payment made, where that is neither side.
     INITIATING_PARTY = 86: Text in [Transaction, BatchPart, Entry];
     EXCHANGE_RATES = 87: Records(ExchangeRate) in [Transaction];
@@ -481,10 +488,11 @@ keys! {
     NAMED_AMOUNTS = 171: Records(NamedAmount) in [Transaction];
     /// The interest in the amount, with the tax on it, without a sign.
     INTEREST_TOTAL = 172: Amount in [Transaction, BatchPart, Entry];
-    /// The interest in the amount, one by one.
-    INTEREST = 173: Records(Interest) in [Transaction];
+    /// The interest in the amount, one by one; of a statement the interest
+    /// conditions of the account.
+    INTEREST = 173: Records(Interest) in [Transaction, Statement];
     /// The rates of [`INTEREST`].
-    INTEREST_RATES = 174: Records(InterestRate) in [Transaction];
+    INTEREST_RATES = 174: Records(InterestRate) in [Transaction, Statement];
     /// The number of an [`INTEREST`] record, from 1, and in a rate that of
     /// the one it belongs to.
     INTEREST_NUMBER = 175: Number in [Interest, InterestRate];
@@ -539,14 +547,15 @@ keys! {
 
     // What the records of those lists have.
 
-    /// The bank's name for an amount, a reference, a field or a fee, or a
-    /// rate that is no number.
-    LABEL = 196: Text in [NamedAmount, Charge, InterestRate, OtherReference, OtherField];
+    /// The bank's name for an amount, a reference, a field, a fee or a kind of
+    /// credit line, or a rate that is no number.
+    LABEL = 196: Text in [NamedAmount, Charge, InterestRate, OtherReference, OtherField, CreditLine];
     REFERENCE = 197: Text in [OtherReference];
     /// What the bank sent, as it sent it.
     CONTENT = 198: Text(MAX_STATUTORY_TEXT) in [OtherField, UnreadableEntry];
-    /// 1 a credit, 2 a debit; of an interest rate what balances it is for.
-    SIDE = 199: Number in [Charge, InterestRate, ReferredAmount];
+    /// 1 a credit, 2 a debit; of an interest rate what balances it is for, of
+    /// totals which entries.
+    SIDE = 199: Number in [Charge, InterestRate, ReferredAmount, EntryTotals];
     /// 1 the fee is in the amount booked, 2 it is only announced.
     INCLUDED = 200: Number in [Charge];
     /// What kind it is: an ISO code or the bank's own term.
@@ -601,4 +610,34 @@ keys! {
     /// that Kontofux 0.0.1 or 0.0.2 stored, which read some of them
     /// differently (see `sync/earlier.rs` of `kontofux-core`).
     READ_EARLIER_THROUGH = 222: Number in [];
+
+    // Further values of statements and accounts.
+
+    /// The credit lines the bank names with the [`BALANCES`].
+    CREDIT_LINES = 223: Records(CreditLine) in [Statement];
+    /// The position of a [`BALANCES`] record, from 1, that a credit line is
+    /// named with.
+    BALANCE_NUMBER = 224: Number in [CreditLine];
+    /// The balance includes the credit line.
+    IN_BALANCE = 225: Flag in [CreditLine];
+    /// The day and time a balance is of, where the bank gives the time.
+    AS_OF = 226: Moment in [Balance];
+    /// What the bank says the entries of the statement add up to: all of
+    /// them, or with a [`SIDE`] those.
+    ENTRY_TOTALS = 227: Records(EntryTotals) in [Statement];
+    COUNT = 228: Number in [EntryTotals];
+    /// Without a sign, in the currency of the statement.
+    SUM = 229: Decimal in [EntryTotals];
+    /// The credits of the statement less its debits as the bank says, in the
+    /// currency of the statement.
+    NET_TOTAL = 230: Decimal in [Statement];
+    /// The most that may leave the account, where the bank says so.
+    ACCOUNT_LIMITS = 231: Records(AccountLimit) in [Account];
+    /// What a limit is for: 1 a single order, 2 a day, 3 a week, 4 a month,
+    /// 5 [`LIMIT_DAYS`] days; 0 something else.
+    LIMIT_KIND = 232: Number in [AccountLimit];
+    LIMIT_DAYS = 233: Number in [AccountLimit];
+    /// The orders a limit is for: 1 transfers, 2 instant transfers; all of
+    /// them where it is missing.
+    LIMITED_ORDERS = 234: Number in [AccountLimit];
 }

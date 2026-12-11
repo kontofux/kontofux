@@ -83,13 +83,19 @@ pub enum Scope {
     OtherField,
     /// Record: an entry of a statement that couldn't be read.
     UnreadableEntry,
+    /// Record: a credit line named with a balance.
+    CreditLine,
+    /// Record: how many entries of a statement there are, and their sum.
+    EntryTotals,
+    /// Record: a limit for what leaves an account.
+    AccountLimit,
     /// Record: one of a list that belongs to a record
     /// ([`keys::NESTED`]); has what the records of that list have.
     Nested,
 }
 
 impl Scope {
-    pub(super) const fn bit(self) -> u32 {
+    pub(super) const fn bit(self) -> u64 {
         1 << self as u32
     }
 }
@@ -105,7 +111,7 @@ pub struct KeySpec {
     /// What the records of a list are.
     pub records: Option<Scope>,
     /// Where the helper may send it; nowhere for what only the app adds.
-    pub(super) scopes: u32,
+    pub(super) scopes: u64,
 }
 
 /// The longest text of `key`.

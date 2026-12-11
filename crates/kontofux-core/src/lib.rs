@@ -99,7 +99,8 @@ pub use reports::Category;
 pub use settings::{AutoLock, ColorPalette, DecimalSeparator, FlickerSettings, Language, Settings, SettingsError};
 pub use storage::{DatabaseFile, UnlockedDatabase};
 pub use sync::{
-    BalanceUpdate, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions, MAX_DISMISSED_PER_ACCOUNT,
+    BalanceUpdate, BankStatement, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions,
+    MAX_DISMISSED_PER_ACCOUNT, MAX_STATEMENTS_PER_ACCOUNT,
 };
 pub use transactions::Transactions;
 

@@ -150,6 +150,8 @@ fn bring(db: &mut Database, way: Way, format: ImportFormat, entries: Vec<Transac
                     fetched_on: TODAY,
                     booked_balance: None,
                     available_balance: None,
+                    balance_details: kontofux_core::BankExtras::default(),
+                    statements: Vec::new(),
                     transactions: Some(SyncedTransactions {
                         from: Date::new(2026, 1, 1).unwrap(),
                         to: TODAY,

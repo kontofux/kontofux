@@ -266,6 +266,8 @@ fn synced_depot_data_applies_safely() {
                     fetched_on,
                     booked_balance: None,
                     available_balance: None,
+                    balance_details: kontofux_core::BankExtras::default(),
+                    statements: Vec::new(),
                     transactions: None,
                     holdings: data.holdings.clone().map(sync::sync_holdings),
                     security_movements: data.depot_movements.clone().map(|m| sync::sync_movements(m, fetched_on)),

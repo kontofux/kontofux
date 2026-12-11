@@ -28,16 +28,16 @@ use kontofux_core::depot::merge::{
     MovementDirection, MovementIndicator, SyncHoldings, SyncMovement, SyncPosition, SyncSecurity, SyncedMovements,
 };
 use kontofux_core::{
-    AccountLink, AccountServices, AccountType, Availability, BankConnection, Database, Date, SyncBalance, SyncBatch,
-    SyncError, SyncSummary, SyncedTransactions, Timestamp, Transaction, TransactionProvenance,
+    AccountLink, AccountServices, AccountType, Availability, BankConnection, BankStatement, Database, Date,
+    SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions, Timestamp, Transaction, TransactionProvenance,
 };
 
 use kontofux_banking::error::{BankError, BankErrorKind};
 use kontofux_banking::protocol::Request;
 use kontofux_banking::types::{
     self as remote, AccountData, AccountFetch, AccountFetchResult, AccountRef, Balance, ConnectionRef, DateRange,
-    FetchRequest, RemoteDepotMovements, RemoteHoldings, RemoteSecurity, RemoteSecurityMovement, RemoteTransaction,
-    SupportedOperations,
+    FetchRequest, RemoteDepotMovements, RemoteHoldings, RemoteSecurity, RemoteSecurityMovement, RemoteStatement,
+    RemoteTransaction, SupportedOperations,
 };
 
 use crate::reference;
@@ -366,6 +366,8 @@ pub fn batches(
                     fetched_on,
                     booked_balance: data.booked_balance.map(sync_balance),
                     available_balance: data.available_balance.map(sync_balance),
+                    balance_details: data.balance_details,
+                    statements: data.statements.into_iter().map(sync_statement).collect(),
                     transactions: read.zip(data.transactions).map(|(range, entries)| SyncedTransactions {
                         from: range.from,
                         to: range.to.unwrap_or(fetched_on),
@@ -383,6 +385,11 @@ pub fn batches(
 
 fn sync_balance(balance: Balance) -> SyncBalance {
     SyncBalance { amount: balance.amount, date: balance.date }
+}
+
+/// What a statement says beyond its transactions, as the database takes it.
+pub(crate) fn sync_statement(statement: RemoteStatement) -> BankStatement {
+    BankStatement { day: statement.day, extras: statement.extras }
 }
 
 /// A depot's holdings as the database takes them: complete only if the

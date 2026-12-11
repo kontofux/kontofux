@@ -81,7 +81,7 @@ book in `contacts.rs`).
 | `depot_settings` | `DepotSettings { account_id, dividends, rejected_payments }` | At most one per depot (none: the defaults): dividend payments attributed to a security by automatic matching, each payment to at most one (at most 10,000), and transactions the user said pay for nothing in it (at most 10,000). The clearing account is the depot's reference account (`Account::reference_account_id`). |
 | `depot_snapshots` | `DepotSnapshot { account_id, as_of, source: Bank \| Manual, total, incomplete, positions }` | A depot's holdings on one day (`SnapshotPosition`: quantity, price, value, the bank's average purchase price and purchase date); one per day, thinned (below). |
 | `security_entries` | `SecurityEntry` | A depot's movements: `Buy`/`Sell` (`Trade`: quantity, price, settlement, fees, taxes), `TransferIn`/`TransferOut`, `Split`; from the user or the bank (`EntrySource::Bank { key, occurrence }`), `Counted`, `Excluded` or `Reversed`; the paying cash transaction (`PaymentLink`: `Open`, `Matched`, `Chosen` or `Removed`, see "Cash payments" below). |
-| `statement_records` | `StatementRecord { account_id, day, extras }` | What the banks' statements say beyond their transactions (below): balances, number, notes, entries that are no transactions. Removed with the account. Nothing writes them yet. |
+| `statement_records` | `StatementRecord { account_id, day, extras }` | What the banks' statements say beyond their transactions (below): balances, number, notes, credit lines, totals, period, interest conditions, entries that are no transactions. One per account, day and statement number, at most 20,000 per account (the oldest go); removed with the account. §9 "Sync and duplicate detection". |
 | `contacts` | `Contact { id, name, iban, bic, purpose, note }` | The address book: people and companies the user pays, one SEPA payee each (the exact holder name as sent, 1–70 characters of the German SEPA set; a SEPA IBAN; optional BIC; an optional default purpose for new transfers, a valid SEPA purpose; an optional private note, never sent, at most 100 characters without control characters). At most 1,000; no two with the same IBAN; a new or changed IBAN is none of the user's own accounts' that the picker offers (`recipients::own_recipient_ibans`; one that becomes theirs later is kept). Changed only through `contacts.rs` (`add_contact`, `update_contact`, `remove_contact`; refusals as `ContactError`, per field); ids never reused. Third parties' personal data: `Debug` of `Contact` and `ContactInput` shows none of it, errors no more than a refused character. |
 
 ### What banks say beyond the fields
@@ -1421,7 +1421,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (26). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (27). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -1471,7 +1471,7 @@ stored data has (§6).
   response). `BankExtras::check` (`kontofux-model`) admits only keys the table
   has, with their shape and where they belong: no blank text, no NUL, ≤ 1 KiB
   (notes and purposes 16 KiB, what a bank must tell with an account statement
-  128 KiB), ≤ 1 000 records per list, ≤ 128 values per set and record,
+  128 KiB), ≤ 1 000 records per list, ≤ 256 values per set and record,
   ≤ 512 KiB per set. Those of transactions and movements travel with them
   (≤ 64 MiB per response, counted by `ClientSession` as they arrive), the
   others in the response (≤ 3 MiB, so it fits its frame with the most
@@ -1952,6 +1952,22 @@ vanished meanwhile):
   bank or file booking, or any provisional entry, never moves the stored
   balance (it is the bank's booked balance); only booked, manually entered
   transactions in the account's currency do (`Database::add_transaction`).
+  What else the bank says with a balance that is taken (`balance_details`:
+  product, credit line, pending balance, limits, …) replaces what it said
+  before in the account's `extras`; the app's own notes there stay
+  (`BankExtras::updated`).
+- **Statements** (`sync/statements.rs`): what a statement says beyond its
+  transactions becomes the account's `StatementRecord` of that day (of the
+  closing balance, else the last booking, else the day it was read) and
+  statement number. The bank's identification can't tell statements apart: for
+  overlapping ranges it makes a new one each time. Read again, its values
+  replace the stored ones, and what it doesn't repeat stays; two statements of
+  one read that can't be told apart are one record, the first one's values
+  first. What the account itself says (holder, BIC, currency) isn't kept again.
+  Imported files do the same. Only the account dialog shows something of them:
+  the newest interest conditions, and the credit line where the balance came
+  without one (`bank_facts.rs`, GTK-free and tested, in the group "From the
+  Bank" with the account's `extras` but for the amount that can be seized).
 - **Progress**: `AccountLink::last_sync` and `synced_through` (only on
   success), `BankConnection::last_sync` = latest successful account sync.
 - **Depots** (`depot/merge.rs`; the batch's `holdings` and
@@ -2087,8 +2103,14 @@ their module documentation):
   of an invalid IBAN or BIC, and nothing is ever prefilled with it.
 - Entries for information only, bookings without a date or with an amount
   the app can't hold, and the number and text of unreadable ones go into a
-  `RemoteStatement`, dated by the closing balance or the last booking. The app
-  doesn't store these yet.
+  `RemoteStatement`, dated by the closing balance or the last booking, with
+  what the statement says as a whole (`mapping/extras/statement.rs`): id and
+  number, period and time it was made, balances with their credit lines, totals,
+  interest conditions, notes, and the holder, address and bank it names.
+- With the balance (`mapping/balance.rs`): product, credit line, amount used,
+  overdraft, pending balance (unless it is the booked one), due date, seizable
+  amount, when it was booked, and the account's limits from the user parameter
+  data, in general and for (instant) transfers. Zeros are left out.
 - Account: by IBAN, else bank code and number (a camt `Othr/Id` written
   `BLZ/number` is split, and is never an IBAN); closing and available
   balance.

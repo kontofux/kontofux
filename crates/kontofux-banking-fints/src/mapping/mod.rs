@@ -18,6 +18,7 @@
 //! keeps such amounts as the bank wrote them ([`exact`]).
 
 pub mod accounts;
+mod balance;
 mod extras;
 pub mod securities;
 pub mod transactions;
@@ -26,6 +27,7 @@ use kontofux_fints_banking::{Amount, Date as BankDate};
 use kontofux_model::extras::ExactAmount;
 use kontofux_model::{Currency, Date, Decimal, Money};
 
+pub use balance::balance_details;
 pub use extras::Budget;
 
 /// `amount` as the app's money; `None` if it can't be represented exactly.
