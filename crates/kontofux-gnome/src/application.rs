@@ -33,7 +33,10 @@ use crate::auto_lock::{IdleMonitor, SleepWatch};
 use crate::bank_service::BankService;
 use crate::change::{Change, Changed, Touched};
 use crate::config::{APP_ID, RESOURCE_BASE_PATH, VERSION};
-use crate::lifecycle::{lock_decision, session_end_decision, LockDecision, LockState, SessionEndAction};
+use crate::lifecycle::{
+    lock_decision, session_end_decision, InhibitorStep, LockDecision, LockState, SessionEndAction, SessionEvent,
+    SessionInhibition, SessionWait,
+};
 use crate::paths::settings_path;
 use crate::saver::{Saver, SettingsSaver, Snapshot};
 use crate::session::Session;
@@ -94,9 +97,9 @@ mod imp {
         /// database as it was before it (see `crate::undo`).
         pub(super) undo: RefCell<UndoState<Arc<Database>>>,
 
-        /// Makes the desktop session's end wait for a save (see
-        /// [`super::KontofuxApplication::session_ending`]).
-        pub(super) session_inhibitor: Cell<Option<NonZeroU32>>,
+        /// Makes the desktop session's end wait for an order being sent or
+        /// a save (see [`super::KontofuxApplication::session_event`]).
+        pub(super) session_inhibition: RefCell<SessionInhibition<NonZeroU32>>,
         /// A lock that waits for bank activity or a save to end.
         pub(super) lock_requested: Cell<Option<LockTrigger>>,
         /// The requested lock already saved unsaved changes once more.
@@ -212,6 +215,24 @@ impl Drop for UnlockHold {
             let holds = if self.brief { &app.imp().brief_holds } else { &app.imp().unlock_holds };
             holds.set(holds.get().saturating_sub(1));
             app.schedule_lock_attempt();
+        }
+    }
+}
+
+/// Makes the end of the desktop session wait while an order is on its way
+/// to the bank; from its drop on for the save of what was stored until then
+/// (see [`SessionInhibition`]).
+pub(crate) struct OrderHold {
+    app: glib::WeakRef<KontofuxApplication>,
+}
+
+impl Drop for OrderHold {
+    fn drop(&mut self) {
+        if let Some(app) = self.app.upgrade() {
+            // The outcome is saved at once, not after the delay for edits,
+            // also if no answer of the helper brought it.
+            app.saver().hurry(&app);
+            app.session_event(SessionEvent::OrderEnded);
         }
     }
 }
@@ -411,10 +432,8 @@ impl KontofuxApplication {
                 window.close_if_waiting_for_save(succeeded);
             }
         }
+        self.session_event(SessionEvent::SaveEnded);
         if idle {
-            if let Some(inhibitor) = self.imp().session_inhibitor.take() {
-                self.uninhibit(inhibitor.get());
-            }
             self.schedule_lock_attempt();
         }
     }
@@ -425,20 +444,44 @@ impl KontofuxApplication {
     /// ended (see [`Self::on_save_finished`]), successful or not.
     fn session_ending(&self) {
         match session_end_decision(self.saver().is_busy(), self.saver().has_unsaved_changes()) {
-            SessionEndAction::Allow => return,
+            SessionEndAction::Allow => {}
             SessionEndAction::Save => self.saver().hurry(self),
             SessionEndAction::SaveAgain => self.saver().retry(self),
         }
-        let inhibitor = &self.imp().session_inhibitor;
-        if inhibitor.get().is_none() && self.saver().is_busy() {
-            // Translators: why logging out or shutting down has to wait, as
-            // the desktop shows it next to the app's name.
-            let reason = gettext("Saving your latest changes");
-            let window = self.active_window();
-            let cookie = self.inhibit(window.as_ref(), gtk::ApplicationInhibitFlags::LOGOUT, Some(&reason));
-            // 0: the desktop offers no way to wait.
-            inhibitor.set(NonZeroU32::new(cookie));
+        self.session_event(SessionEvent::SessionEnding);
+    }
+
+    /// Asks the desktop session to wait before it ends, or lets it, as
+    /// `event` asks for. The user can always end it anyway.
+    fn session_event(&self, event: SessionEvent) {
+        let inhibition = &self.imp().session_inhibition;
+        let step = inhibition.borrow_mut().on(event, self.saver().is_busy());
+        match step {
+            InhibitorStep::Nothing => {}
+            InhibitorStep::Ask(wait) => {
+                let reason = match wait {
+                    // Translators: why logging out or shutting down has to
+                    // wait, as the desktop shows it next to the app's name.
+                    SessionWait::Order => gettext("An order is being sent to your bank"),
+                    // Translators: why logging out or shutting down has to
+                    // wait, as the desktop shows it next to the app's name.
+                    SessionWait::Save => gettext("Saving your latest changes"),
+                };
+                let window = self.active_window();
+                let cookie = self.inhibit(window.as_ref(), gtk::ApplicationInhibitFlags::LOGOUT, Some(&reason));
+                // 0: the desktop offers no way to wait.
+                inhibition.borrow_mut().asked(NonZeroU32::new(cookie));
+            }
+            InhibitorStep::Release(cookie) => self.uninhibit(cookie.get()),
         }
+    }
+
+    /// Makes the end of the desktop session wait for an order about to be
+    /// sent, until the returned hold is dropped, and then until everything
+    /// stored by then is on disk; see [`OrderHold`].
+    pub(crate) fn hold_session_for_order(&self) -> OrderHold {
+        self.session_event(SessionEvent::OrderBegins);
+        OrderHold { app: self.downgrade() }
     }
 
     /// Called by the settings saver when the settings could not be

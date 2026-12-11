@@ -857,11 +857,22 @@ Every format change follows this procedure:
   If the session ends anyway, `shutdown` writes the newest version on the
   main thread (`Saver::save_at_exit`), after a running save and instead of
   any that hasn't started (`SaveGate`), so no older version can land last.
-  The end of the session waits for saves only, not for a bank operation that is running (unlike
-  closing a window, which asks, and locking, which waits): the operation is
-  cut off. A payment being sent was saved as `Sending` before, so it becomes
-  `Unknown` at the next start and is never sent again by itself, but the
-  user has to check with the bank what waiting a few seconds would have told.
+  An order on its way to the bank (a transfer, standing order or scheduled
+  transfer sent, changed or deleted) inhibits the logout all along, whether
+  its end was announced or not: from just before it is stored as `Sending`
+  (`payment_dialog::send_order`), through the PIN, the payee check and the
+  wait for a TAN or an approval, until its outcome is on disk, however it
+  ended. One state machine (`lifecycle::SessionInhibition`) decides this
+  together with the saves and keeps the single inhibitor, so nothing lies
+  between the two, and it is given back when neither needs it; what sends an
+  order takes the guard (`OrderHold`) as an argument. The helper gives up on
+  a question nobody answers after 15 minutes, so a forgotten dialog doesn't
+  hold up a logout for good, and a failed save doesn't at all. Reading from
+  the bank inhibits nothing: it can be repeated. The user can log out anyway,
+  and not every desktop offers inhibitors. The order is then cut off: it
+  becomes `Unknown` at the next start and is never sent again by itself, but
+  the user has to check with the bank. Suspending isn't inhibited: it may
+  break the connection to the bank, with the same result.
   Only a crash, a kill or a power loss loses changes: at most those of the
   last 3 seconds (plus the time the save they were waiting for takes); what
   must survive one is flushed (payments, bank checkpoints) or saved at once

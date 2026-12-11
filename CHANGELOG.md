@@ -91,6 +91,11 @@ A release's section is also its release notes on GitHub.
   which spares the disk and the battery. Quitting, closing the window,
   locking, logging out and shutting down save everything first; sending a
   payment and what the bank reports are saved at once.
+- Logging out or shutting down while a transfer or another order is being
+  sent to your bank waits until its outcome is known and saved: the desktop
+  names Kontofux as the reason. If you go ahead anyway, the order is listed
+  with an unknown outcome the next time, as before, and is never sent again
+  by itself.
 - Preferences no longer has an "Online Banking" page. The banking library's
   version is now part of the troubleshooting information (About Kontofux →
   Troubleshooting), and the About dialog's legal section names the banking

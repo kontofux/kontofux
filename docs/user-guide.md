@@ -579,6 +579,11 @@ Verification of Payee reports that the name doesn't match the account, you
 decide whether to cancel or send anyway — "Send Anyway" moves the risk of a
 wrong payee to you.
 
+Log out or shut down only once the order is done: until its outcome is
+saved, also while it waits for your TAN or approval, your desktop names
+Kontofux as a reason to wait. If you go ahead anyway, the order's outcome is
+unknown the next time you start Kontofux.
+
 Sent orders are listed under **Payment Orders**, the newest first; **Show
 Older Orders** at the end of the list adds older ones. An order you should
 check is always listed, however old it is. If Kontofux can't tell whether

@@ -41,6 +41,12 @@
 // close: GTK announces it and then quits the application at once. So the
 // announcement starts the save and asks the session to wait for it; should
 // the session end anyway, the last thing the process does is that save.
+//
+// An order on its way to the bank asks the session to wait all along, from
+// before it is stored as being sent until its outcome is on disk (see
+// `SessionInhibition`): cut off in between, it ends with an unknown outcome
+// the user has to look up. Other bank operations only read, so they can be
+// repeated and make nothing wait.
 
 /// What a window is waiting for before it closes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -199,9 +205,275 @@ pub(crate) fn session_end_decision(save_busy: bool, unsaved_changes: bool) -> Se
     }
 }
 
+/// What the end of the desktop session waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionWait {
+    /// An order is on its way to the bank and its outcome not known.
+    Order,
+    /// Changes are on their way to the disk.
+    Save,
+}
+
+/// What [`SessionInhibition`] needs to hear about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionEvent {
+    /// An order is about to be stored as being sent.
+    OrderBegins,
+    /// An order's outcome is stored in the database (but maybe not saved),
+    /// however it ended.
+    OrderEnded,
+    /// The end of the session was announced and pending changes are being
+    /// saved (see [`session_end_decision`]).
+    SessionEnding,
+    /// A save ended, successful or not.
+    SaveEnded,
+}
+
+/// What to do about the inhibitor after a [`SessionEvent`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InhibitorStep<C> {
+    Nothing,
+    /// Ask the desktop for one, then tell the answer with
+    /// [`SessionInhibition::asked`].
+    Ask(SessionWait),
+    /// Give this one back.
+    Release(C),
+}
+
+/// Decides when the desktop session is asked to wait before it ends, and
+/// keeps the one inhibitor (`C`, the desktop's cookie) that does. It covers
+/// an order and the save of its outcome without a gap, and goes as soon as
+/// nothing needs it: a save that failed isn't waited for, or a full disk
+/// would keep the user from logging out (the announced end tries it once
+/// more, as for any change).
+#[derive(Debug)]
+pub(crate) struct SessionInhibition<C> {
+    /// Orders on their way to the bank (the bank service runs one at a
+    /// time; another one fails as busy).
+    orders: usize,
+    awaits_save: bool,
+    inhibitor: Option<C>,
+}
+
+impl<C> Default for SessionInhibition<C> {
+    fn default() -> Self {
+        SessionInhibition { orders: 0, awaits_save: false, inhibitor: None }
+    }
+}
+
+impl<C> SessionInhibition<C> {
+    /// Takes note of `event`; `save_busy`: a save runs or is due.
+    pub(crate) fn on(&mut self, event: SessionEvent, save_busy: bool) -> InhibitorStep<C> {
+        match event {
+            SessionEvent::OrderBegins => self.orders += 1,
+            SessionEvent::OrderEnded => {
+                debug_assert!(self.orders > 0, "an order ended that never began");
+                self.orders = self.orders.saturating_sub(1);
+                self.awaits_save = true;
+            }
+            SessionEvent::SessionEnding => self.awaits_save = true,
+            SessionEvent::SaveEnded => {}
+        }
+        self.awaits_save &= save_busy;
+        let wait =
+            if self.orders > 0 { Some(SessionWait::Order) } else { self.awaits_save.then_some(SessionWait::Save) };
+        match (wait, &self.inhibitor) {
+            (Some(wait), None) => InhibitorStep::Ask(wait),
+            (None, Some(_)) => self.inhibitor.take().map_or(InhibitorStep::Nothing, InhibitorStep::Release),
+            (Some(_), Some(_)) | (None, None) => InhibitorStep::Nothing,
+        }
+    }
+
+    /// The desktop's answer to [`InhibitorStep::Ask`]; `None`: it offers no
+    /// way to wait (it is asked again at the next event).
+    pub(crate) fn asked(&mut self, inhibitor: Option<C>) {
+        debug_assert!(self.inhibitor.is_none(), "a second inhibitor");
+        self.inhibitor = inhibitor;
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
+    use crate::saver::{Flushed, Next, SaverState};
+
+    /// [`SessionInhibition`] with a desktop that hands out inhibitors and
+    /// the real saver's state.
+    #[derive(Default)]
+    struct Desktop {
+        inhibition: SessionInhibition<u32>,
+        saver: SaverState<()>,
+        /// The desktop has no session manager.
+        offers_none: bool,
+        /// The inhibitors handed out and not given back.
+        held: Vec<u32>,
+        /// What each inhibitor handed out was for.
+        reasons: Vec<SessionWait>,
+    }
+
+    impl Desktop {
+        fn on(&mut self, event: SessionEvent) {
+            match self.inhibition.on(event, self.saver.is_busy()) {
+                InhibitorStep::Nothing => {}
+                InhibitorStep::Ask(wait) => {
+                    self.reasons.push(wait);
+                    let cookie = self.reasons.len() as u32;
+                    self.inhibition.asked((!self.offers_none).then_some(cookie));
+                    if !self.offers_none {
+                        self.held.push(cookie);
+                    }
+                }
+                InhibitorStep::Release(cookie) => {
+                    let position = self.held.iter().position(|held| *held == cookie);
+                    self.held.remove(position.expect("only an inhibitor held is given back"));
+                }
+            }
+            assert!(self.held.len() <= 1, "never two: {:?}", self.held);
+        }
+
+        /// The running save ends.
+        fn saved(&mut self, succeeded: bool) {
+            self.saver.finish(succeeded, Instant::now());
+            self.on(SessionEvent::SaveEnded);
+        }
+
+        /// An order up to where its helper runs: stored as being sent, and
+        /// that saved.
+        fn send(&mut self) {
+            self.on(SessionEvent::OrderBegins);
+            assert_eq!(self.held.len(), 1, "before anything changed");
+            self.saver.change(Instant::now());
+            assert!(matches!(self.saver.flush((), Instant::now()), Flushed::Later(Next::Save(_))));
+            self.saved(true);
+            assert_eq!(self.held.len(), 1, "the order isn't over with its first save");
+        }
+
+        /// The order's outcome is stored, its save begins.
+        fn store_outcome(&mut self) {
+            self.saver.change(Instant::now());
+            assert!(matches!(self.saver.hurry(Instant::now()), Next::Save(_)));
+        }
+    }
+
+    /// However an order ends, the session waits until that is on disk, and
+    /// with one inhibitor all along.
+    #[test]
+    fn the_session_waits_for_an_order_until_its_outcome_is_on_disk() {
+        use SessionEvent::{OrderEnded, SessionEnding};
+        type Path = (&'static str, fn(&mut Desktop));
+        let paths: &[Path] = &[
+            ("answered, refused or cancelled: saved after the helper ended", |desktop| {
+                desktop.send();
+                desktop.store_outcome();
+                desktop.on(OrderEnded);
+                assert_eq!(desktop.held.len(), 1, "handed over to the save");
+                desktop.saved(true);
+            }),
+            ("answered, refused or cancelled: saved while the helper ends", |desktop| {
+                desktop.send();
+                desktop.store_outcome();
+                desktop.saved(true);
+                assert_eq!(desktop.held.len(), 1);
+                desktop.on(OrderEnded);
+            }),
+            ("the outcome couldn't be saved: a full disk doesn't hold the session up", |desktop| {
+                desktop.send();
+                desktop.store_outcome();
+                desktop.on(OrderEnded);
+                desktop.saved(false);
+                assert!(desktop.saver.has_unsaved_changes());
+            }),
+            ("not sent: it couldn't be saved before", |desktop| {
+                desktop.on(SessionEvent::OrderBegins);
+                desktop.saver.change(Instant::now());
+                desktop.saver.flush((), Instant::now());
+                desktop.saved(false);
+                assert_eq!(desktop.held.len(), 1);
+                desktop.store_outcome();
+                desktop.on(OrderEnded);
+                desktop.saved(true);
+            }),
+            ("not sent: refused before it was stored", |desktop| {
+                desktop.on(SessionEvent::OrderBegins);
+                desktop.on(OrderEnded);
+            }),
+            ("another change is saved meanwhile", |desktop| {
+                desktop.send();
+                desktop.saver.change(Instant::now());
+                desktop.saver.hurry(Instant::now());
+                desktop.saved(true);
+                assert_eq!(desktop.held.len(), 1);
+                desktop.store_outcome();
+                desktop.on(OrderEnded);
+                desktop.saved(true);
+            }),
+            ("the user logs out meanwhile and stays after all", |desktop| {
+                desktop.send();
+                desktop.on(SessionEnding);
+                assert_eq!(desktop.held.len(), 1);
+                desktop.store_outcome();
+                desktop.on(SessionEnding);
+                desktop.on(OrderEnded);
+                desktop.on(SessionEnding);
+                assert_eq!(desktop.held.len(), 1);
+                desktop.saved(true);
+            }),
+            ("a second order is refused as busy", |desktop| {
+                desktop.send();
+                desktop.on(SessionEvent::OrderBegins);
+                desktop.store_outcome();
+                desktop.on(OrderEnded);
+                desktop.saved(true);
+                assert_eq!(desktop.held.len(), 1, "the first one still runs");
+                desktop.store_outcome();
+                desktop.on(OrderEnded);
+                desktop.saved(true);
+            }),
+        ];
+        for (path, run) in paths {
+            let mut desktop = Desktop::default();
+            run(&mut desktop);
+            assert_eq!(desktop.held, [0; 0], "{path}: given back");
+            assert_eq!(desktop.reasons, [SessionWait::Order], "{path}: one inhibitor, never let go in between");
+            // The next order is waited for again.
+            run(&mut desktop);
+            assert_eq!(desktop.held, [0; 0], "{path}, twice");
+            assert_eq!(desktop.reasons.len(), 2, "{path}, twice");
+        }
+    }
+
+    #[test]
+    fn without_an_order_the_session_waits_only_for_a_save_when_it_ends() {
+        let mut desktop = Desktop::default();
+        desktop.store_outcome();
+        desktop.saved(true);
+        desktop.on(SessionEvent::SessionEnding);
+        assert_eq!(desktop.reasons, [], "nothing to wait for");
+
+        for succeeded in [true, false] {
+            desktop.reasons.clear();
+            desktop.store_outcome();
+            desktop.on(SessionEvent::SessionEnding);
+            desktop.on(SessionEvent::SessionEnding);
+            assert_eq!((desktop.held.len(), &desktop.reasons[..]), (1, &[SessionWait::Save][..]));
+            desktop.saved(succeeded);
+            assert_eq!(desktop.held, [0; 0]);
+        }
+    }
+
+    #[test]
+    fn a_desktop_that_offers_no_inhibitor_is_asked_again_and_gets_none_back() {
+        let mut desktop = Desktop { offers_none: true, ..Desktop::default() };
+        desktop.on(SessionEvent::OrderBegins);
+        desktop.offers_none = false;
+        desktop.on(SessionEvent::SessionEnding);
+        assert_eq!(desktop.held.len(), 1, "the session manager is there now");
+        desktop.offers_none = true;
+        desktop.on(SessionEvent::OrderEnded);
+        assert_eq!(desktop.held, [0; 0]);
+    }
 
     #[test]
     fn the_end_of_the_session_waits_only_for_changes_not_on_disk() {

@@ -564,6 +564,11 @@ pub(crate) async fn send_order(
     let now = Timestamp::now();
     // Its outcome is recorded before the database may lock.
     let _unlocked = app.hold_unlocked();
+    // From the moment it is stored as being sent, the end of the session
+    // would leave it with an unknown outcome, also while it waits for a TAN
+    // or an approval: the bank has it by then. Answering or cancelling there
+    // gives it a known one.
+    let session = app.hold_session_for_order();
     let begun = app.try_mutate(Change::Hidden, |db| payments::begin_sending(db, order, prepared, now));
     let (id, request) = match begun {
         Some(Ok(begun)) => begun,
@@ -587,7 +592,7 @@ pub(crate) async fn send_order(
     // The outcome is recorded with the backend's state and report in one
     // change of the database (one save), when the helper answers.
     let recorder = OrderRecorder { order_id: id, recorded: RefCell::default() };
-    let result = bank_service::run_recording(app, request, &recorder).await;
+    let result = bank_service::run_recording(app, request, &recorder, &session).await;
     let reported = match &result {
         Ok(Response::Order(answer)) => Some(answer.outcome.clone()),
         _ => None,

@@ -377,10 +377,13 @@ Not wiped, by design or out of reach (residual):
 - Payment outcomes reported by the backend are trusted; "unknown" (the
   library's "in doubt", kept in its order record until settled) covers every
   uncertain case, but a compromised helper could misreport.
-- Logging out or shutting down while a payment is being sent doesn't wait
-  for the bank's answer, only for unsaved changes. Nothing is sent twice: the
-  order was saved as "sending" first and has an unknown outcome at the next
-  start, which the user has to check with the bank.
+- While an order is being sent, Kontofux asks the desktop to hold up logging
+  out and shutting down until its outcome is saved. That can still be cut
+  off: the user logs out anyway, the desktop doesn't support waiting, or the
+  computer suspends and the connection breaks. Nothing is sent twice even
+  then: the order was saved as "sending" first and has an unknown outcome,
+  at the latest from the next start, which the user has to check with the
+  bank.
 - A remembered PIN (user's choice): anyone who learns the database
   password, or reads the unlocked app's memory, gets the PIN too and can
   sign in to online banking with it (payments still need a TAN). Whether

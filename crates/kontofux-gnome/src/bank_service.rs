@@ -55,7 +55,8 @@
 // (docs/architecture.md, "Dev mode: the offline demo bank"): see
 // `helper_mode`.
 // Closing a window during an operation asks first (see `KontofuxWindow`),
-// except for quick queries.
+// except for quick queries; the end of the desktop session waits for an
+// order only (see `crate::lifecycle`).
 //
 // The helper is trusted no further than necessary: `ClientSession` holds its
 // messages to the protocol (one prompt at a time, only where the request may
@@ -92,7 +93,7 @@ use kontofux_core::{
 };
 use zeroize::Zeroizing;
 
-use crate::application::KontofuxApplication;
+use crate::application::{KontofuxApplication, OrderHold};
 use crate::asked_once::AskedOnce;
 use crate::bank_progress::{step_subtitle, CancelWarning, InlineProgress, ProgressDisplay, UserTurn};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
@@ -684,10 +685,14 @@ pub(crate) async fn run(app: &KontofuxApplication, request: Request) -> Result<R
 /// in the same change of the database as the backend's state and report
 /// (see [`Hooks`]). It is not called if the request ends without a
 /// response (it never started, or the helper was lost).
+///
+/// The only way to send an order: `_session` makes the end of the desktop
+/// session wait for it.
 pub(crate) async fn run_recording(
     app: &KontofuxApplication,
     request: Request,
     recorder: &dyn OutcomeRecorder,
+    _session: &OrderHold,
 ) -> Result<Response, BankFailure> {
     run_with_pin(app, request, None, Hooks { outcome: Some(recorder), ..Hooks::default() }).await.0
 }
@@ -768,6 +773,7 @@ async fn run_with_pin(
     setup: Option<(PinTarget, Option<String>)>,
     hooks: Hooks<'_>,
 ) -> (Result<Response, BankFailure>, Option<PinTarget>) {
+    debug_assert!(!request.sends_order() || hooks.outcome.is_some(), "an order is sent by run_recording");
     let (setup_pin, setup_name) = setup.map_or((None, None), |(target, name)| (Some(target), name));
     let service = app.bank_service();
     // A quick local query ends soon (at the latest when it is stopped as
