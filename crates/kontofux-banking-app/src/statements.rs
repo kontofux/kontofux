@@ -25,7 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use kontofux_core::{content_hash, BankExtras, Database, Date, NewStatement, StatementInfo};
+use kontofux_core::{content_hash, Database, Date, NewStatement, StatementInfo};
 
 use crate::sync::account_ref;
 use kontofux_banking::error::{BankError, BankErrorKind};
@@ -216,7 +216,7 @@ fn new_statement(account_id: u64, statement: Statement, received_on: Date) -> Re
         period_start: statement.period_start,
         period_end: statement.period_end,
         viewed: false,
-        extras: BankExtras::default(),
+        extras: statement.extras,
     };
     ReceivedStatement {
         statement: NewStatement {
@@ -360,9 +360,12 @@ mod tests {
             NewStatement { account_id: giro, file_name: "a.pdf".into(), media_type: "application/pdf".into(), info };
         db.add_statement(new, stored, Timestamp(1)).unwrap();
         let plan = plan(&db, StatementScope::All, statements_on()).remove(0);
+        let mut notes = kontofux_core::BankExtras::builder();
+        notes.text(kontofux_core::extras::keys::CLOSING_INFORMATION, "Einwendungen innerhalb von sechs Wochen.");
+        let notes = notes.build();
         let documents = vec![
             (0, document(b"old", None, None)),
-            (0, document(b"may", Some(2026), Some(5))),
+            (0, Statement { extras: notes.clone(), ..document(b"may", Some(2026), Some(5)) }),
             (0, document(b"may", None, None)),
             (1, document(b"savings", Some(2026), Some(4))),
         ];
@@ -374,6 +377,7 @@ mod tests {
         assert_eq!((may.statement.account_id, may.data.as_slice()), (giro, &b"may"[..]));
         assert_eq!(may.statement.file_name, "statement-2026-005.pdf");
         assert!(!may.statement.info.viewed);
+        assert_eq!(may.statement.info.extras, notes);
         assert_eq!(received.new[1].statement.account_id, savings);
         assert!(!format!("{may:?}").contains("may\""), "Debug hides the document");
     }

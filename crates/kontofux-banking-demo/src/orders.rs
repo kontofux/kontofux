@@ -25,6 +25,7 @@ use kontofux_banking::{
     PayeeCheck, PayeeVerificationPrompt, PaymentKind, PaymentOutcome, PaymentRequest, PreparedOrder, RequestProblem,
     StandingOrderRequest, TanChallenge, TanPrompt,
 };
+use kontofux_model::extras::keys;
 use kontofux_model::offline_demo::DemoAccount;
 use kontofux_model::sepa::{self, ScheduleError, MAX_SCHEDULE_DAYS};
 use kontofux_model::{BankExtras, Currency, Date, HeldPayment, HeldStandingOrder, Money, StandingOrderSchedule};
@@ -136,10 +137,30 @@ pub fn submit(
     };
     log::info!("offline demo bank: order {}; nothing was sent", outcome_name(&outcome));
     let instant = matches!(order, OrderRequest::Transfer(PaymentRequest { kind: PaymentKind::Instant, .. }));
+    let accepted = outcome == PaymentOutcome::Accepted;
     OrderResult {
-        instant_status: (instant && outcome == PaymentOutcome::Accepted).then_some(InstantStatus::Executed),
+        instant_status: (instant && accepted).then_some(InstantStatus::Executed),
+        extras: if accepted { references(order) } else { BankExtras::default() },
         ..result(outcome, verification)
     }
+}
+
+/// What a bank says about an order it accepts: a reference of a single
+/// transfer, an identification of everything else.
+fn references(order: &OrderRequest) -> BankExtras {
+    let reference = format!("DEMO-{:06}", order.order_ref());
+    let mut extras = BankExtras::builder();
+    match order {
+        OrderRequest::Transfer(PaymentRequest { kind: PaymentKind::Standard, .. }) => {
+            extras.text(keys::PROCESSING_REFERENCE, &*reference)
+        }
+        OrderRequest::Transfer(PaymentRequest { kind: PaymentKind::Instant, .. }) => {
+            // Executed.
+            extras.text(keys::ORDER_ID, &*reference).put(keys::PAYMENT_STATUS, 7)
+        }
+        _ => extras.text(keys::ORDER_ID, &*reference),
+    };
+    extras.build()
 }
 
 /// What became of the authorization.
@@ -431,7 +452,10 @@ mod tests {
         script.answer(pin());
         script.answer(tan("111111"));
         let order = transfer("Erika Mustermann", "DE53123456780000004300", 5, PaymentKind::Instant);
-        assert_eq!(send(&order, &script).0.instant_status, Some(InstantStatus::Executed));
+        let result = send(&order, &script).0;
+        assert_eq!(result.instant_status, Some(InstantStatus::Executed));
+        assert!(result.extras.text(keys::ORDER_ID).is_some(), "{:?}", result.extras);
+        assert_eq!(kontofux_banking::Validate::validate(&result), Ok(()));
     }
 
     #[test]

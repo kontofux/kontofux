@@ -41,7 +41,7 @@
 //! the user's.
 
 use kontofux_core::{
-    Database, NotSentReason, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentOrderState,
+    BankExtras, Database, NotSentReason, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentOrderState,
     PaymentOutcome as OrderOutcome, Timestamp,
 };
 
@@ -248,6 +248,7 @@ fn order_outcome(order: &PaymentOrder, delivery: Delivery) -> OrderOutcome {
         payee_verification: None,
         payee_warning_accepted: false,
         instant_status: None,
+        extras: BankExtras::default(),
     };
     match delivery {
         Delivery::Answered(Response::Order(result)) if result.order_ref == order.id() => OrderOutcome {
@@ -255,6 +256,7 @@ fn order_outcome(order: &PaymentOrder, delivery: Delivery) -> OrderOutcome {
             payee_verification: result.payee_verification,
             payee_warning_accepted: result.payee_warning_accepted,
             instant_status: result.instant_status,
+            extras: result.extras,
         },
         Delivery::NotStarted => OrderOutcome {
             state: PaymentOrderState::NotSent { reason: NotSentReason::NotStarted, bank_message: None },

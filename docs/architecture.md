@@ -2541,10 +2541,17 @@ the order.
   their text). Nothing is kept for an ordinary position: one part, all of it
   available, at a market price without a source. The messages of one statement
   (pages with the same number) are one.
+- An accepted order's identification, the bank's processing reference and the
+  exact state of an instant payment, and the bank's words about the payee check
+  (`orders/mod.rs`); of a document (`documents.rs`) its id, the day it was made,
+  the names, IBAN and BIC on it, its file name (only a text, never a path), the
+  notes on the closing of the account, on terms, and the advertisement. The
+  receipt code isn't kept: it is valid for one answer of the bank.
 - Not kept, on purpose: page numbers and whether more pages follow, the
   account a depot's statement names (the one it was asked for), what the reader
   noticed about the form; the own side's address and bank in a booking (the
-  account's).
+  account's); the bank's legal notice about a payee check (shown before
+  sending; the result is kept).
 
 ### Dev mode: the demo bank
 

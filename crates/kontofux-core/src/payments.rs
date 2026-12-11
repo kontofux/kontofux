@@ -41,7 +41,7 @@ use crate::model::{
 };
 use crate::sepa::{self, AmountError, BicError, DateError, IbanError, ScheduleError, TextError};
 use crate::Transaction;
-use kontofux_model::extras::keys;
+use kontofux_model::extras::{keys, Scope};
 use kontofux_model::money::Money;
 use kontofux_model::BankExtras;
 
@@ -679,6 +679,8 @@ pub struct PaymentOutcome {
     /// Where an instant transfer stands, if the bank said (only with
     /// `Accepted`).
     pub instant_status: Option<InstantStatus>,
+    /// What else the bank said about the order.
+    pub extras: BankExtras,
 }
 
 /// What [`Database::reconcile_payment_orders`] found.
@@ -780,6 +782,7 @@ impl Database {
         if *order.state() == PaymentOrderState::Accepted {
             order.instant_status = outcome.instant_status;
         }
+        order.extras = order.extras.updated(Scope::Order, &outcome.extras);
         Ok(())
     }
 

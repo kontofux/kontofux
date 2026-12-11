@@ -28,12 +28,12 @@ pub(super) fn status<C: Connector>(
     login: &mut LoginOperation<'_, C>,
     payment: &PaymentRequest,
     receipt: &OrderReceipt,
-) -> InstantStatus {
+) -> Option<PaymentStatus> {
     let mut status = receipt.status();
     let (Some(order_id), Ok(account)) =
         (receipt.order_id().cloned(), identity::resolve_account(login.bank.known_accounts(), &payment.account))
     else {
-        return instant_of(status);
+        return status;
     };
     let account = account.clone();
     for _ in 0..INSTANT_STATUS_QUERIES {
@@ -48,10 +48,27 @@ pub(super) fn status<C: Connector>(
             }
         }
     }
-    instant_of(status)
+    status
 }
 
-fn instant_of(status: Option<PaymentStatus>) -> InstantStatus {
+/// The number of `status` in [`keys::PAYMENT_STATUS`](kontofux_model::extras::keys::PAYMENT_STATUS).
+pub(super) fn status_number(status: PaymentStatus) -> i64 {
+    match status {
+        PaymentStatus::Scheduled => 1,
+        PaymentStatus::RejectedByFirstAgent => 2,
+        PaymentStatus::InProcess => 3,
+        PaymentStatus::ProcessedByCreditor => 4,
+        PaymentStatus::ReturnInitiated => 5,
+        PaymentStatus::Failed => 6,
+        PaymentStatus::Executed => 7,
+        PaymentStatus::RejectedByPayerBank => 8,
+        PaymentStatus::RejectedByPayeeBank => 9,
+        _ => 0,
+    }
+}
+
+/// What `status` means for the payment.
+pub(super) fn instant_of(status: Option<PaymentStatus>) -> InstantStatus {
     match status {
         Some(PaymentStatus::Executed) => InstantStatus::Executed,
         Some(status) if status.is_final() => InstantStatus::Failed,

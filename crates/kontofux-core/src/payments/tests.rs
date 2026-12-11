@@ -276,7 +276,13 @@ fn checked(draft: &PaymentDraft) -> PaymentOrder {
 }
 
 fn outcome(state: PaymentOrderState) -> PaymentOutcome {
-    PaymentOutcome { state, payee_verification: None, payee_warning_accepted: false, instant_status: None }
+    PaymentOutcome {
+        state,
+        payee_verification: None,
+        payee_warning_accepted: false,
+        instant_status: None,
+        extras: crate::BankExtras::default(),
+    }
 }
 
 #[test]
@@ -467,6 +473,7 @@ fn outcomes_are_recorded_once_with_their_details() {
         payee_verification: Some(PayeeVerification::CloseMatch { suggested_name: Some("Erika M.".into()) }),
         payee_warning_accepted: true,
         instant_status: None,
+        extras: crate::BankExtras::default(),
     };
     db.record_payment_outcome(id, accepted.clone(), Timestamp(NOW.0 + 60)).unwrap();
     let order = db.payment_order(id).unwrap();
