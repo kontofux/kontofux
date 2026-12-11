@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-11 11:37+0100\n"
+"POT-Creation-Date: 2026-12-11 12:13+0100\n"
 "PO-Revision-Date: 2026-12-07 12:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -31,8 +31,8 @@ msgstr "Abbrechen"
 
 #: crates/kontofux-gnome/resources/account-dialog.ui:21
 #: crates/kontofux-gnome/resources/transaction-dialog.ui:21
-#: crates/kontofux-gnome/src/holdings_view.rs:303
-#: crates/kontofux-gnome/src/holdings_view.rs:306
+#: crates/kontofux-gnome/src/holdings_view.rs:354
+#: crates/kontofux-gnome/src/holdings_view.rs:357
 msgid "Add"
 msgstr "Hinzufügen"
 
@@ -675,7 +675,7 @@ msgstr ""
 "mindestens zwei Zeiträumen gibt."
 
 #: crates/kontofux-gnome/resources/window.ui:659
-#: crates/kontofux-gnome/src/holdings_view.rs:340
+#: crates/kontofux-gnome/src/holdings_view.rs:394
 msgid "Holdings"
 msgstr "Bestand"
 
@@ -3558,8 +3558,8 @@ msgstr "Wertpapier"
 #: crates/kontofux-gnome/src/depot_dialogs.rs:293
 #: crates/kontofux-gnome/src/depot_dialogs.rs:294
 #: crates/kontofux-gnome/src/depot_dialogs.rs:1100
-#: crates/kontofux-gnome/src/holdings_view.rs:1425
-#: crates/kontofux-gnome/src/holdings_view.rs:1426
+#: crates/kontofux-gnome/src/holdings_view.rs:1588
+#: crates/kontofux-gnome/src/holdings_view.rs:1589
 msgid "Edit Security"
 msgstr "Wertpapier bearbeiten"
 
@@ -3710,9 +3710,9 @@ msgid ""
 msgstr "Für Anleihen: Die Menge ist ein Geldbetrag und der Kurs in Prozent."
 
 #: crates/kontofux-gnome/src/depot_dialogs.rs:1054
-#: crates/kontofux-gnome/src/holdings_view.rs:284
-#: crates/kontofux-gnome/src/holdings_view.rs:285
-#: crates/kontofux-gnome/src/holdings_view.rs:1280
+#: crates/kontofux-gnome/src/holdings_view.rs:334
+#: crates/kontofux-gnome/src/holdings_view.rs:335
+#: crates/kontofux-gnome/src/holdings_view.rs:1440
 msgid "Security Type"
 msgstr "Wertpapierart"
 
@@ -3810,7 +3810,7 @@ msgid "Split"
 msgstr "Split"
 
 #: crates/kontofux-gnome/src/depot_edit.rs:115
-#: crates/kontofux-gnome/src/holdings_view.rs:666
+#: crates/kontofux-gnome/src/holdings_view.rs:796
 msgid "Add _Purchase…"
 msgstr "_Kauf hinzufügen …"
 
@@ -4335,17 +4335,17 @@ msgid "Enter at least one price."
 msgstr "Geben Sie mindestens einen Kurs ein."
 
 #: crates/kontofux-gnome/src/depot_overview.rs:82
-#: crates/kontofux-gnome/src/holdings_view.rs:1290
+#: crates/kontofux-gnome/src/holdings_view.rs:1449
 msgid "Value"
 msgstr "Wert"
 
 #: crates/kontofux-gnome/src/depot_overview.rs:96
-#: crates/kontofux-gnome/src/holdings_view.rs:1291
+#: crates/kontofux-gnome/src/holdings_view.rs:1450
 msgid "Gain"
 msgstr "Gewinn"
 
 #: crates/kontofux-gnome/src/depot_overview.rs:98
-#: crates/kontofux-gnome/src/holdings_view.rs:246
+#: crates/kontofux-gnome/src/holdings_view.rs:296
 msgid "Unrealised"
 msgstr "Nicht realisiert"
 
@@ -4837,62 +4837,62 @@ msgstr ""
 msgid "Not Sent"
 msgstr "Nicht gesendet"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:280
+#: crates/kontofux-gnome/src/holdings_view.rs:330
 msgid "Positions"
 msgstr "Positionen"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:281
+#: crates/kontofux-gnome/src/holdings_view.rs:331
 msgid "Movements"
 msgstr "Bewegungen"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:288
+#: crates/kontofux-gnome/src/holdings_view.rs:339
 msgid "By _Value"
 msgstr "Nach _Wert"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:289
+#: crates/kontofux-gnome/src/holdings_view.rs:340
 msgid "By _Name"
 msgstr "Nach _Name"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:290
+#: crates/kontofux-gnome/src/holdings_view.rs:341
 msgid "By _Gain"
 msgstr "Nach _Gewinn"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:297
-#: crates/kontofux-gnome/src/holdings_view.rs:300
+#: crates/kontofux-gnome/src/holdings_view.rs:348
+#: crates/kontofux-gnome/src/holdings_view.rs:351
 msgid "Sort Positions"
 msgstr "Positionen sortieren"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:324
+#: crates/kontofux-gnome/src/holdings_view.rs:378
 #: crates/kontofux-gnome/src/transactions.rs:823
 msgid "Show _All"
 msgstr "_Alle anzeigen"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:669
+#: crates/kontofux-gnome/src/holdings_view.rs:799
 msgid "Add _Security…"
 msgstr "_Wertpapier hinzufügen …"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:674
+#: crates/kontofux-gnome/src/holdings_view.rs:804
 msgid "_Update Prices…"
 msgstr "Kurse _aktualisieren …"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:677
+#: crates/kontofux-gnome/src/holdings_view.rs:807
 msgid "Get _Older Movements From Bank…"
 msgstr "Ä_ltere Bewegungen von der Bank abrufen …"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:691
+#: crates/kontofux-gnome/src/holdings_view.rs:821
 msgid "All Types"
 msgstr "Alle Arten"
 
 #. Translators: the Movements list shows one security's only.
-#: crates/kontofux-gnome/src/holdings_view.rs:753
+#: crates/kontofux-gnome/src/holdings_view.rs:883
 msgid "Only “{name}”"
 msgstr "Nur „{name}“"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:781
+#: crates/kontofux-gnome/src/holdings_view.rs:911
 msgid "No Purchases or Sales"
 msgstr "Keine Käufe oder Verkäufe"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:783
+#: crates/kontofux-gnome/src/holdings_view.rs:913
 msgid ""
 "Purchases, sales and transfers of this securities account show here. Their "
 "payments stay on the account that paid them."
@@ -4900,20 +4900,20 @@ msgstr ""
 "Käufe, Verkäufe, Ein- und Auslieferungen dieses Depots erscheinen hier. Ihre "
 "Zahlungen bleiben auf dem Konto, das sie bezahlt hat."
 
-#: crates/kontofux-gnome/src/holdings_view.rs:786
+#: crates/kontofux-gnome/src/holdings_view.rs:916
 msgid "No Positions"
 msgstr "Keine Positionen"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:788
+#: crates/kontofux-gnome/src/holdings_view.rs:918
 msgid "The securities this account holds show here, with their value and gain."
 msgstr ""
 "Die Wertpapiere dieses Depots erscheinen hier, mit ihrem Wert und Gewinn."
 
-#: crates/kontofux-gnome/src/holdings_view.rs:1304
+#: crates/kontofux-gnome/src/holdings_view.rs:1463
 msgid "Value chart"
 msgstr "Wertdiagramm"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:1316
+#: crates/kontofux-gnome/src/holdings_view.rs:1475
 msgid ""
 "The value’s development shows here once there are prices from at least two "
 "weeks."
@@ -4921,21 +4921,21 @@ msgstr ""
 "Die Entwicklung des Werts erscheint hier, sobald es Kurse aus mindestens "
 "zwei Wochen gibt."
 
-#: crates/kontofux-gnome/src/holdings_view.rs:1348
+#: crates/kontofux-gnome/src/holdings_view.rs:1510
 msgid "_Review Entry"
 msgstr "Buchung _prüfen"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:1370
-#: crates/kontofux-gnome/src/holdings_view.rs:1388
+#: crates/kontofux-gnome/src/holdings_view.rs:1532
+#: crates/kontofux-gnome/src/holdings_view.rs:1550
 msgid "Purchases and Sales"
 msgstr "Käufe und Verkäufe"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:1379
-#: crates/kontofux-gnome/src/holdings_view.rs:1383
+#: crates/kontofux-gnome/src/holdings_view.rs:1541
+#: crates/kontofux-gnome/src/holdings_view.rs:1545
 msgid "Add Entry"
 msgstr "Buchung hinzufügen"
 
-#: crates/kontofux-gnome/src/holdings_view.rs:1391
+#: crates/kontofux-gnome/src/holdings_view.rs:1553
 msgid ""
 "No purchases or sales yet. Add them to have Kontofux compute the cost and "
 "gains of this position itself."
@@ -4943,7 +4943,7 @@ msgstr ""
 "Noch keine Käufe oder Verkäufe. Fügen Sie sie hinzu, damit Kontofux Einstand "
 "und Gewinne dieser Position selbst berechnet."
 
-#: crates/kontofux-gnome/src/holdings_view.rs:1408
+#: crates/kontofux-gnome/src/holdings_view.rs:1571
 #: crates/kontofux-gnome/src/overview.rs:194
 msgid "Value Development"
 msgstr "Wertentwicklung"
