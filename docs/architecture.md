@@ -1998,9 +1998,14 @@ The font is installed with the app's data and added to GTK's font map at
 startup, before the first widget (`pango_font_map_add_font_file`, Pango 1.56;
 about a millisecond): only Kontofux has it. Pango from 1.57 on forgets added
 fonts when GTK has it read the system's fonts anew (a font was installed
-while the app runs); the app then adds it again. If it can't be loaded, that
-is logged and IBANs show like other text, without gaps. How it is made and
-licensed: [development.md](development.md#the-iban-font).
+while the app runs); the app then adds it again. Pango 1.56 keeps the added
+font, but stays with the system's fonts as they were then: fonts installed
+while Kontofux runs are seen only after it is restarted. That concerns native
+builds on a GNOME 48 system only; the Flatpak's runtime has a later Pango. If
+the font can't be loaded or the file is damaged (Pango takes it, but finds no
+font in it, so the app looks for the family), that is logged and IBANs show
+like other text, without gaps. How it is made and licensed:
+[development.md](development.md#the-iban-font).
 
 IBAN fields (`connect_entry`) clean what is inserted on their text widget's
 `insert-text` (the delegate: a row doesn't pass that signal on), dropping

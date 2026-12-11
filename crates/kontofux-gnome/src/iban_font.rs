@@ -13,8 +13,8 @@
 use std::cell::Cell;
 use std::path::Path;
 
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{gio, glib};
 
 use crate::config::PKGDATADIR;
 
@@ -79,7 +79,11 @@ fn load_or_warn(file: &Path) {
 
 /// Adds the font in `file` to the fonts of this thread's widgets.
 pub(crate) fn load(file: &Path) -> Result<(), glib::Error> {
-    let result = pangocairo::FontMap::default().add_font_file(file);
+    // Pango also takes a damaged file, in which it then finds no font.
+    let result = pangocairo::FontMap::default().add_font_file(file).and_then(|()| {
+        let damaged = || glib::Error::new(gio::IOErrorEnum::InvalidData, "the file doesn't hold the font");
+        is_listed().then_some(()).ok_or_else(damaged)
+    });
     LOADED.set(result.is_ok());
     result
 }
@@ -195,6 +199,34 @@ pub(crate) mod tests {
                 assert!(!used, "{}", file.display());
             }
         });
+    }
+
+    /// A font once loaded is there for the whole process, so this needs one
+    /// of its own: the test starts itself again.
+    #[test]
+    fn a_damaged_font_is_an_error_and_is_not_used() {
+        const DAMAGED: &str = "KONTOFUX_TEST_DAMAGED_FONT";
+        if let Some(damaged) = std::env::var_os(DAMAGED) {
+            assert!(load(Path::new(&damaged)).is_err());
+            assert!(!is_loaded());
+            load(&source_file()).expect("the whole font loads");
+            assert!(is_loaded());
+            return;
+        }
+        let damaged = std::env::temp_dir().join(format!("kontofux-damaged-font-{}.ttf", std::process::id()));
+        let font = std::fs::read(source_file()).unwrap();
+        std::fs::write(&damaged, &font[..font.len() / 2]).unwrap();
+
+        let name = "iban_font::tests::a_damaged_font_is_an_error_and_is_not_used";
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(DAMAGED, &damaged)
+            .output();
+        let _ = std::fs::remove_file(&damaged);
+
+        let run = run.unwrap();
+        let output = String::from_utf8_lossy(&run.stdout).into_owned() + &String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success() && output.contains("1 passed"), "{output}");
     }
 
     /// The licence asks that every copy carries the notices.
