@@ -30,11 +30,14 @@ use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use kontofux_banking_app::orders::{self, UnrecognisedOrder};
+use kontofux_core::extras::keys;
 use kontofux_core::{
-    InstantStatus, NotSentReason, PaymentOrder, PaymentOrderKind, PaymentOrderState, Timestamp, TrackedStatus,
+    BankExtras, InstantStatus, NotSentReason, PaymentOrder, PaymentOrderKind, PaymentOrderState, Timestamp,
+    TrackedStatus,
 };
 
 use crate::application::KontofuxApplication;
+use crate::bank_details::plain_row as plain_row_of;
 use crate::bank_setup::plain_row;
 use crate::change::Change;
 use crate::dates::{format_date, format_timestamp};
@@ -537,9 +540,8 @@ impl View {
             row.add_row(&detail);
         }
         if let Some(text) = payee_result_text(order.payee_verification(), order.payee_warning_accepted()) {
-            let detail = plain_row(&gettext("Payee Check"), Some(&text));
-            detail.add_css_class("property");
-            row.add_row(&detail);
+            let said = order.extras().text(keys::PAYEE_CHECK_TEXT).map(str::to_owned);
+            row.add_row(&detail_row(&DetailTexts::new(gettext("Payee Check"), &text).with_note(said), &[]));
         }
         if let PaymentOrderState::NotSent { reason, .. } = order.state() {
             let detail = plain_row(&gettext("Not Sent"), Some(&not_sent_text(*reason)));
@@ -554,6 +556,9 @@ impl View {
         }
         if order.matched_transaction_id().is_some() {
             row.add_row(&plain_row(&gettext("Booked on the account"), None));
+        }
+        for texts in reference_rows(order.extras()) {
+            row.add_row(&detail_row(&texts, &[]));
         }
         let history: Vec<String> = order
             .history()
@@ -637,6 +642,21 @@ impl View {
         });
         dialog.present(Some(&self.dialog));
     }
+}
+
+/// What the bank asks for in a question about the order.
+fn reference_rows(extras: &BankExtras) -> Vec<DetailTexts> {
+    [
+        // Translators: the bank's number of a transfer or a standing order
+        // ("Auftragsidentifikation").
+        plain_row_of(gettext("Bank’s Order ID"), extras.text(keys::ORDER_ID)),
+        // Translators: the bank's reference of a transfer it took on
+        // ("Verarbeitungsreferenz").
+        plain_row_of(gettext("Processing Reference"), extras.text(keys::PROCESSING_REFERENCE)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 #[cfg(test)]
@@ -813,6 +833,23 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn the_banks_references_of_an_order_are_shown_and_fit() {
+        let mut extras = BankExtras::builder();
+        extras
+            .text(keys::ORDER_ID, "DE02120300000000202051")
+            .text(keys::PROCESSING_REFERENCE, "20261211-TRANSFER-0001");
+        let rows = reference_rows(&extras.build());
+        let shown: Vec<_> = rows.iter().map(|row| (&*row.title, &*row.value.text)).collect();
+        assert_eq!(
+            shown,
+            [("Bank’s Order ID", "DE02120300000000202051"), ("Processing Reference", "20261211-TRANSFER-0001")]
+        );
+        assert!(rows[0].value == crate::iban_text::IbanText::plain("DE02120300000000202051"), "no IBAN");
+        assert!(reference_rows(&BankExtras::default()).is_empty());
+        crate::display_test::assert_rows_fit(rows);
     }
 
     #[test]

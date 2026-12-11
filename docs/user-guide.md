@@ -325,6 +325,12 @@ complete, and its cost comes "from your entries".
   missing units at the bank's average purchase price, marked as an
   estimate. When an entry of yours may describe the same movement as one
   from your bank, the detail says so; **Review Entry** opens yours.
+- **From the Bank** in a position's detail shows what else your bank says
+  about it, where it says it: the accrued interest, the value in another
+  currency, where the price is from, what is blocked and until when, how it is
+  kept, and the maturity and interest rate of a bond or the terms of an option.
+  An entry from your bank has the same at the end, for example the amount in
+  a foreign currency or that the securities moved in a corporate action.
 - **Security Type** in a position's detail sets its type; **Automatic**
   goes back to the guess from its name.
 - **Add Security…** adds a security (name, optionally its ISIN, which is
@@ -547,7 +553,9 @@ New statements are marked until you open them; an account that has some
 shows a document button in the sidebar, which opens its statements.
 **Open** shows a statement in your PDF viewer (from a temporary decrypted
 copy that is removed two minutes later, or when Kontofux quits); **Save
-As…** stores a decrypted copy where you choose.
+As…** stores a decrypted copy where you choose. A statement your bank sends
+with information on the closing of the account (with the time you have to
+object to it) or on its terms can be expanded to read that.
 
 ## Importing transactions from files
 
@@ -633,7 +641,8 @@ end-to-end reference. Before you review a transfer to the same IBAN with
 the same amount as one whose outcome is open or that was sent in the last
 24 hours, Kontofux reminds you of it. Should an order Kontofux recorded as
 not executed turn up on your account after all, it warns you: check for a
-double payment.
+double payment. If you ask your bank about an order, its details have the
+order ID and the reference the bank gave it, if it did.
 
 Always check payee and amount on your TAN device or in your banking app
 before confirming: that confirmation is what the bank executes. Kontofux

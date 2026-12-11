@@ -39,8 +39,8 @@ use kontofux_core::{
     QuantityKind, SecurityPrice, Settings,
 };
 
-use crate::dates;
-use crate::i18n;
+use crate::detail_row::DetailTexts;
+use crate::{dates, depot_bank_details, i18n};
 
 /// Shown for a figure that isn't known.
 pub(crate) const UNKNOWN: &str = "—";
@@ -1025,6 +1025,8 @@ pub(crate) struct PositionDetail {
     /// Some sales count after taxes withheld.
     pub(crate) after_taxes: Option<String>,
     pub(crate) dividends: Option<String>,
+    /// What else the bank says about the position and the security.
+    pub(crate) bank: Vec<DetailTexts>,
 }
 
 /// The detail of the security `security_id` in the depot `account_id`;
@@ -1039,7 +1041,12 @@ pub(crate) fn position_detail(
     let security = database.security(security_id)?;
     let row = position_rows(database, account_id, year).into_iter().find(|row| row.security_id == security_id)?;
     let figures = database.depot_position(account_id, security_id)?.ok();
-    let statement_date = database.position_statement(account_id, security_id).map(|snapshot| snapshot.as_of);
+    let statement = database.position_statement(account_id, security_id);
+    let statement_date = statement.map(|snapshot| snapshot.as_of);
+    let listed = statement.filter(|snapshot| snapshot.source == SnapshotSource::Bank);
+    let listed = listed.and_then(|snapshot| snapshot.positions.iter().find(|p| p.security_id == security_id));
+    let bank = listed.map(|position| depot_bank_details::position_rows(security, position, settings));
+    let bank = bank.unwrap_or_default();
 
     let mut identifiers = Vec::new();
     if let Some(isin) = &security.isin {
@@ -1075,6 +1082,7 @@ pub(crate) fn position_detail(
             realised_loss: false,
             after_taxes: None,
             dividends: None,
+            bank,
         });
     };
 
@@ -1174,6 +1182,7 @@ pub(crate) fn position_detail(
         realised_loss,
         after_taxes,
         dividends,
+        bank,
     })
 }
 

@@ -53,6 +53,7 @@ use crate::depot_edit::{self, EntryChoice, HoldingsMenu, MismatchAction, ENTRY_C
 use crate::depot_rows::{
     self, EntryTexts, HoldingsItem, MovementItem, MovementRow, PositionDetail, PositionRow, PositionSort,
 };
+use crate::detail_row::{detail_row, DetailTexts};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::row_stack::RowStack;
 use crate::widgets::{self, with_item};
@@ -1407,6 +1408,9 @@ struct Detail {
     realised: gtk::Label,
     after_taxes: gtk::Label,
     dividends: gtk::Label,
+    /// What else the bank says, with its heading.
+    bank: gtk::Box,
+    bank_rows: gtk::ListBox,
     entries: gtk::ListBox,
     entries_empty: gtk::Label,
     more: gtk::Button,
@@ -1531,6 +1535,14 @@ impl Detail {
         let tax_note = wrapping_label(&["caption", "dim-label"]);
         tax_note.set_label(&depot_rows::tax_note());
 
+        let bank_heading = wrapping_label(&["heading"]);
+        bank_heading.set_label(&gettext("From the Bank"));
+        let bank_rows = widgets::boxed_list();
+        bank_rows.update_property(&[gtk::accessible::Property::Label(&gettext("From the Bank"))]);
+        let bank = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(12).build();
+        bank.append(&bank_heading);
+        bank.append(&bank_rows);
+
         let entries_heading = wrapping_label(&["heading"]);
         entries_heading.set_label(&gettext("Purchases and Sales"));
         entries_heading.set_hexpand(true);
@@ -1579,6 +1591,7 @@ impl Detail {
             after_taxes.upcast_ref(),
             dividends.upcast_ref(),
             tax_note.upcast_ref(),
+            bank.upcast_ref(),
             entries_header.upcast_ref(),
             entries.upcast_ref(),
             entries_empty.upcast_ref(),
@@ -1624,6 +1637,8 @@ impl Detail {
             realised,
             after_taxes,
             dividends,
+            bank,
+            bank_rows,
             entries,
             entries_empty,
             more,
@@ -1688,6 +1703,7 @@ impl Detail {
         style::mark_negative(&self.realised, detail.realised_loss);
         set_optional(&self.after_taxes, detail.after_taxes.clone());
         set_optional(&self.dividends, detail.dividends.clone());
+        self.show_bank_rows(&detail.bank);
         self.show_chart(data.history.clone(), settings);
 
         crate::widgets::release_focus_within(&self.entries);
@@ -1714,6 +1730,13 @@ impl Detail {
         self.more.set_label(more.as_deref().unwrap_or_default());
     }
 
+    fn show_bank_rows(&self, rows: &[DetailTexts]) {
+        widgets::release_focus_within(&self.bank_rows);
+        self.bank_rows.remove_all();
+        rows.iter().for_each(|texts| self.bank_rows.append(&detail_row(texts, &[])));
+        self.bank.set_visible(!rows.is_empty());
+    }
+
     fn show_chart(&self, history: Vec<BalancePoint>, settings: Settings) {
         let has = crate::chart::has_development(&history);
         self.chart_stack.set_visible_child_name(if has { "chart" } else { "empty" });
@@ -1731,6 +1754,7 @@ impl Detail {
 
     fn clear(&self) {
         self.entries.remove_all();
+        self.show_bank_rows(&[]);
         self.show_mismatch_actions(&[]);
         self.duplicate_entry.set(None);
         self.show_chart(Vec::new(), Settings::default());
@@ -2260,6 +2284,7 @@ mod tests {
             realised_loss: true,
             after_taxes: Some(t("Sales without known taxes count with what was paid out after taxes.")),
             dividends: Some(figure("Dividends received {amount}", &[("{amount}", "123.456,78 €")])),
+            bank: crate::depot_bank_details::tests::everything(t),
         };
         let database = depot();
         let entry = depot_rows::movement_rows(&database, DEPOT, None).remove(0);
@@ -2326,6 +2351,7 @@ mod tests {
                     realised: None,
                     after_taxes: None,
                     dividends: None,
+                    bank: Vec::new(),
                     ..data.detail
                 };
                 data = DetailData { detail: nothing, entries: vec![], history: vec![], duplicate: None, ..data };

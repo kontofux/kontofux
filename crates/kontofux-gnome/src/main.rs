@@ -46,6 +46,7 @@ mod chart_style;
 mod config;
 mod context_menu;
 mod dates;
+mod depot_bank_details;
 mod depot_dialogs;
 mod depot_edit;
 mod depot_overview;

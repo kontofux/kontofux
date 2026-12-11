@@ -1194,6 +1194,22 @@ bears and takes a fee and the tax on it, contract and time of an exchange rate,
 issuer and recipient of an invoice, the address of the other side's bank, and
 the lists that belong to the payments of a batch (`NESTED`).
 
+`depot_bank_details.rs` (GTK-free and tested) does the same for securities
+accounts: in a position's detail, the group "From the Bank" has the accrued
+interest, the value in other currencies, where the price is from, the parts of
+the position that are blocked or otherwise apart with how and where they are
+kept, and the security's terms; in an entry's dialog what the entry has no
+field for (cash in another currency, why securities moved, the time of the
+trade, the bank's note and price where the user has others). Only snapshots
+from the bank have them. Stored, but not shown: the bank's codes for the
+industry, the kind it holds the security in and the place in its depot, what a
+statement says as a whole, and the positions and movements that don't count.
+Payment Orders show the bank's identification and reference of an order and
+its words about the payee check (not the exact state of an instant payment);
+the statements dialog the bank's notes on the closing of the account and on
+its terms, in an expandable row (not its advertisement, document id and file
+name).
+
 The account sidebar is a `GtkListBox` of `AdwActionRow`s (a few dozen rows,
 no virtualization needed): "All Accounts" and the groups at depth 0, the
 accounts one fixed step deeper (`sidebar_layout.rs`, GTK-free and tested),

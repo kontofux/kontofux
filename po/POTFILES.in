@@ -27,6 +27,7 @@ crates/kontofux-gnome/src/categorise_dialog.rs
 crates/kontofux-gnome/src/category_picker.rs
 crates/kontofux-gnome/src/chart.rs
 crates/kontofux-gnome/src/dates.rs
+crates/kontofux-gnome/src/depot_bank_details.rs
 crates/kontofux-gnome/src/depot_dialogs.rs
 crates/kontofux-gnome/src/depot_edit.rs
 crates/kontofux-gnome/src/depot_overview.rs

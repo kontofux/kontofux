@@ -34,7 +34,7 @@ use crate::iban_text::{IbanText, Piece};
 const MAX_INVOICES: usize = 5;
 
 /// The decimals an exchange rate has at least.
-const RATE_PLACES: u8 = 4;
+pub(crate) const RATE_PLACES: u8 = 4;
 
 /// The row `title` for `value`, unless there is none.
 pub(crate) fn row(title: String, value: Option<&str>) -> Option<DetailTexts> {
@@ -55,18 +55,18 @@ pub(crate) fn exact_text(amount: ExactAmount, settings: Settings) -> String {
     format!("{} {}", decimal_text(amount.value, places, settings), i18n::currency_symbol(amount.currency.as_str()))
 }
 
-fn percent(value: Decimal, settings: Settings) -> String {
+pub(crate) fn percent(value: Decimal, settings: Settings) -> String {
     format!("{} %", decimal_text(value, 2, settings))
 }
 
 /// `texts` beside each other, unless there are none.
-fn joined(texts: impl IntoIterator<Item = String>) -> Option<String> {
+pub(crate) fn joined(texts: impl IntoIterator<Item = String>) -> Option<String> {
     let texts: Vec<String> = texts.into_iter().filter(|text| !text.trim().is_empty()).collect();
     (!texts.is_empty()).then(|| texts.join(" · "))
 }
 
 /// `lines` below each other, unless there are none.
-fn lines(lines: impl IntoIterator<Item = String>) -> Option<String> {
+pub(crate) fn lines(lines: impl IntoIterator<Item = String>) -> Option<String> {
     let lines: Vec<String> = lines.into_iter().filter(|line| !line.trim().is_empty()).collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
@@ -346,7 +346,7 @@ fn part_row(part: &Record, number: usize, booked_out: bool, settings: Settings) 
     let iban = part.text(keys::IBAN).map(|iban| Piece::Iban(iban.to_owned()));
     let purpose = part.text(keys::PURPOSE).map(|purpose| crate::purpose_text::purpose_lines(purpose).join("\n"));
     let pieces = amount.map(Piece::Text).into_iter().chain(iban).chain(purpose.map(Piece::Text));
-    DetailTexts { title, value: IbanText::join(pieces, "\n"), note: None }
+    DetailTexts { title, value: IbanText::join(pieces, "\n"), note: None, negative: false }
 }
 
 // ---------------------------------------------------------------------------
@@ -373,7 +373,8 @@ pub(crate) fn bank_rows(extras: &BankExtras, owner: Option<&str>, settings: Sett
         // its account at.
         row(gettext("Other Side's Bank"), text(keys::BANK_NAME)),
         // Translators: who had a payment made, e.g. a payment service.
-        row(gettext("Initiated By"), text(keys::INITIATING_PARTY)),
+        row(gettext("Initiated By"), text(keys::INITIATING_PARTY))
+            .map(|texts| texts.with_note(text(keys::INITIATING_ADDRESS).map(str::to_owned))),
         // Translators: the name a payment gives for the user's own side.
         row(gettext("Your Side According to the Bank"), text(keys::OWN_NAME).filter(|name| Some(*name) != owner)),
         // Translators: the person or company on whose behalf the user's side
@@ -558,6 +559,7 @@ pub(crate) mod tests {
             .text(keys::ADDRESS, "Musterweg 1\n12345 Musterstadt\nDE")
             .text(keys::BANK_NAME, "Sparkasse Musterstadt")
             .text(keys::INITIATING_PARTY, "Muster Zahlungsdienst")
+            .text(keys::INITIATING_ADDRESS, "12345 Musterstadt\nDE")
             .text(keys::OWN_NAME, "Erika Mustermann")
             .text(keys::OWN_ULTIMATE_PARTY, "Moritz Muster")
             .text(keys::RETURN_ORIGINATOR, "Sparkasse Musterstadt")

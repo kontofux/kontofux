@@ -25,18 +25,21 @@
 // `reports::builtin`.
 
 mod bank_details;
+mod depot_statement;
 
 use kontofux_model::offline_demo;
 
 use crate::contacts::ContactInput;
 use crate::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, SecurityKind, Trade};
+use crate::extras::keys;
 use crate::model::ReferenceChoice;
 use crate::reports::BuiltinCategory;
 use crate::BookingStatus;
 use crate::{
     Account, AccountGroup, AccountType, BackendId, BankAccount, BankExtras, Category, Currency, Database, Date,
-    Decimal, Isin, LinkDecision, Money, PaymentDraft, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentRules,
-    PriceUnit, Quantity, QuantityKind, SecurityPrice, Timestamp, Transaction,
+    Decimal, Isin, LinkDecision, Money, PayeeVerification, PaymentDraft, PaymentOrder, PaymentOrderError,
+    PaymentOrderKind, PaymentOrderState, PaymentOutcome, PaymentRules, PriceUnit, Quantity, QuantityKind,
+    SecurityPrice, Timestamp, Transaction,
 };
 
 /// An amount in euro cents, e.g. `eur(320_000)` for 3,200.00 €.
@@ -495,9 +498,9 @@ const UTILITY_UNITS: i64 = 15;
 /// bought, sold in part and paying dividends, and the utility share
 /// transferred in without a cost; automatic matching links the payments
 /// and dividends on the main account (its reference account), and every
-/// Friday (and today)
-/// has prices, so the depot has a value history. Prices are made up and
-/// deterministic.
+/// Friday has prices, so the depot has a value history; today's holdings are
+/// a statement of its bank, with a bond ([`depot_statement`]). Prices are made
+/// up and deterministic.
 pub(crate) fn seed_depot(database: &mut Database, today: Date) -> Result<(), Box<dyn std::error::Error>> {
     let Some(start) = database.transactions.iter().map(|tx| tx.booking_date).min() else { return Ok(()) };
     let security = |isin: &str, name: &str, kind| SecurityDraft {
@@ -588,6 +591,7 @@ pub(crate) fn seed_depot(database: &mut Database, today: Date) -> Result<(), Box
         ];
         database.record_manual_snapshot(DEPOT, day, &prices)?;
     }
+    depot_statement::seed(database, today)?;
     Ok(())
 }
 
@@ -711,7 +715,16 @@ pub(crate) fn seed_sent_transfer(database: &mut Database, today: Date) -> Result
         return Ok(());
     };
     let id = database.add_payment_order(order, sent_at)?;
-    database.confirm_payment_accepted(id, sent_at)?;
+    let mut extras = BankExtras::builder();
+    extras.text(keys::PROCESSING_REFERENCE, "DEMO-20261234-0042");
+    let outcome = PaymentOutcome {
+        state: PaymentOrderState::Accepted,
+        payee_verification: Some(PayeeVerification::Match),
+        payee_warning_accepted: false,
+        instant_status: None,
+        extras: extras.build(),
+    };
+    database.record_payment_outcome(id, outcome, sent_at)?;
     database.reconcile_payment_orders(MAIN_ACCOUNT, sent_at);
     Ok(())
 }
@@ -1073,6 +1086,35 @@ mod tests {
         assert_eq!((account.balance, account.balance_date), (newest.total.unwrap(), Some(DEMO_DAY)));
         assert!(account.balance.minor() > 200_000, "{:?}", account.balance);
         assert!(snapshots.iter().all(|snapshot| snapshot.total.is_some()), "every security priced every week");
+    }
+
+    /// What the details of a position and of a movement show, to try them.
+    #[test]
+    fn the_demo_depots_bank_says_something_about_its_positions() {
+        use crate::extras::Scope;
+        for today in [DEMO_DAY, Date::new(2026, 12, 11).unwrap(), Date::new(2028, 2, 29).unwrap()] {
+            let database = Database::seeded(today);
+            let snapshots = database.depot_snapshots(DEPOT);
+            let statement = snapshots.last().unwrap();
+            assert_eq!((statement.source, statement.positions.len()), (crate::depot::SnapshotSource::Bank, 4));
+            assert!(!statement.incomplete && statement.extras.check(Scope::Holdings).is_ok());
+            let with =
+                |says: &dyn Fn(&BankExtras) -> bool| statement.positions.iter().filter(|p| says(&p.extras)).count();
+            assert_eq!(with(&|extras| !extras.records(keys::ACCRUED_INTEREST).is_empty()), 1);
+            assert_eq!(with(&|extras| !extras.records(keys::SUB_BALANCES).is_empty()), 1);
+            assert_eq!(with(&|extras| !extras.records(keys::MARKET_VALUES).is_empty()), 1);
+            for position in &statement.positions {
+                assert_eq!(position.extras.check(Scope::Position), Ok(()), "as a bank could send it");
+                let security = database.security(position.security_id).unwrap();
+                assert_eq!(security.extras.check(Scope::Security), Ok(()));
+                let matched = database.depot_position(DEPOT, position.security_id).unwrap().unwrap().quantity_match;
+                assert_eq!(matched, Some(crate::depot::calc::QuantityMatch::Equal), "{}", security.name);
+            }
+            let moved = database.security_entries(DEPOT).filter(|e| e.extras.get(keys::MOVEMENT_KIND) == Some(2));
+            assert_eq!(moved.count(), 1, "the exchange");
+            let order = database.payment_orders().next().unwrap();
+            assert!(order.extras().text(keys::PROCESSING_REFERENCE).is_some());
+        }
     }
 
     #[test]

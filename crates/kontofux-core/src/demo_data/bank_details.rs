@@ -20,7 +20,7 @@ pub(super) const HOTEL: i64 = 11_889 + HOTEL_FEE;
 const HOTEL_FEE: i64 = 208;
 
 /// `value` hundredths in `currency`.
-fn amount(value: i64, currency: &str) -> Option<ExactAmount> {
+pub(super) fn amount(value: i64, currency: &str) -> Option<ExactAmount> {
     Some(ExactAmount { value: hundredths(value)?, currency: Currency::new(currency).ok()? })
 }
 
@@ -28,13 +28,13 @@ fn hundredths(value: i64) -> Option<Decimal> {
     Decimal::new(value, 2).ok()
 }
 
-fn record(set: impl FnOnce(&mut RecordBuilder)) -> Option<Record> {
+pub(super) fn record(set: impl FnOnce(&mut RecordBuilder)) -> Option<Record> {
     let mut record = Record::builder();
     set(&mut record);
     record.build()
 }
 
-fn at(date: Date, hour: u32, minute: u32) -> Moment {
+pub(super) fn at(date: Date, hour: u32, minute: u32) -> Moment {
     Moment { date, time: TimeOfDay::new((hour * 60 + minute) * 60, None).ok() }
 }
 

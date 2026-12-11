@@ -12,6 +12,7 @@
 // (`kontofux_core::BlobStore`); encryption, decryption and file I/O run on
 // worker threads. New statements are highlighted until opened or saved.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -19,13 +20,16 @@ use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use kontofux_banking::Response;
 use kontofux_banking_app::statements::{self, ReceivedStatement, StatementScope};
+use kontofux_core::extras::keys;
 use kontofux_core::{Attachment, AttachmentError, StatementInfo, Timestamp};
 
 use crate::accounts::AccountFilter;
 use crate::application::KontofuxApplication;
+use crate::bank_details::plain_row;
 use crate::bank_service::{self, BankFailure};
 use crate::change::Change;
 use crate::dates::{format_date, format_timestamp, today};
+use crate::detail_row::{detail_row, DetailTexts};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::KontofuxWindow;
 
@@ -46,10 +50,30 @@ pub(crate) fn statement_title(info: Option<&StatementInfo>, received: Timestamp)
                 .replace("{end}", &format_date(end))
         }
         _ => {
-            // Translators: a statement without number or period, by when it arrived.
-            gettext("Statement of {date}").replace("{date}", &format_timestamp(received))
+            let created = info.extras.get(keys::CREATED_ON).map(format_date);
+            // Translators: a statement without number or period, by when the
+            // bank made it or it arrived.
+            gettext("Statement of {date}").replace("{date}", &created.unwrap_or_else(|| format_timestamp(received)))
         }
     }
+}
+
+/// What the bank has to tell with a statement: about the closing of the
+/// account, which starts the time to object to it, and about its terms.
+fn notes(info: Option<&StatementInfo>) -> Vec<DetailTexts> {
+    let Some(extras) = info.map(|info| &info.extras) else { return Vec::new() };
+    [
+        // Translators: what a bank has to say about the closing of an
+        // account, with the time to object ("Informationen zum
+        // Rechnungsabschluss").
+        plain_row(gettext("Information on the Closing of the Account"), extras.text(keys::CLOSING_INFORMATION)),
+        // Translators: what a bank says about its terms and conditions
+        // ("Informationen zu Kundenbedingungen").
+        plain_row(gettext("Information on the Terms and Conditions"), extras.text(keys::TERMS)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// One account a statements dialog covers.
@@ -263,20 +287,22 @@ impl View {
         }
     }
 
-    fn row(self: &Rc<Self>, statement: Attachment) -> adw::ActionRow {
-        let row = plain_text::action_row(&statement_title(statement.statement.as_ref(), statement.created_at), "");
+    /// The row of `statement`; one the bank has something to tell with can be
+    /// expanded to read it.
+    fn row(self: &Rc<Self>, statement: Attachment) -> gtk::Widget {
+        let title = statement_title(statement.statement.as_ref(), statement.created_at);
         // Translators: "Received <date and time> · <file size>".
-        row.set_subtitle(
-            &gettext("Received {date} · {size}")
-                .replace("{date}", &format_timestamp(statement.created_at))
-                .replace("{size}", &glib::format_size(statement.size)),
-        );
+        let subtitle = gettext("Received {date} · {size}")
+            .replace("{date}", &format_timestamp(statement.created_at))
+            .replace("{size}", &glib::format_size(statement.size));
+        let notes = notes(statement.statement.as_ref());
+        let suffix = gtk::Box::builder().spacing(6).build();
         if statement.statement.as_ref().is_some_and(|info| !info.viewed) {
             let badge = gtk::Label::new(Some(&gettext("New")));
             badge.add_css_class("accent");
             badge.add_css_class("caption-heading");
             badge.set_valign(gtk::Align::Center);
-            row.add_suffix(&badge);
+            suffix.append(&badge);
         }
         let open = gtk::Button::from_icon_name("document-open-symbolic");
         open.set_tooltip_text(Some(&gettext("Open")));
@@ -287,9 +313,8 @@ impl View {
         for button in [&open, &save] {
             button.set_valign(gtk::Align::Center);
             button.add_css_class("flat");
-            row.add_suffix(button);
+            suffix.append(button);
         }
-        row.set_activatable_widget(Some(&open));
 
         let weak = Rc::downgrade(self);
         let attachment = statement.clone();
@@ -306,7 +331,22 @@ impl View {
                 glib::spawn_future_local(async move { view.save_as(attachment).await });
             }
         });
-        row
+        if notes.is_empty() {
+            let row = plain_text::action_row(&title, &subtitle);
+            row.add_suffix(&suffix);
+            row.set_activatable_widget(Some(&open));
+            return row.upcast();
+        }
+        let row = plain_text::expander_row(&title, &subtitle);
+        row.add_suffix(&suffix);
+        // They can be long: made when they are read first.
+        let pending = RefCell::new(notes);
+        row.connect_expanded_notify(move |row| {
+            if row.is_expanded() {
+                pending.take().iter().for_each(|texts| row.add_row(&detail_row(texts, &[])));
+            }
+        });
+        row.upcast()
     }
 
     fn toast(&self, message: &str) {
@@ -759,5 +799,28 @@ mod tests {
         assert_eq!(statement_title(Some(&numbered), Timestamp(0)), "Statement 5/2026");
         let received = statement_title(None, Timestamp(1_780_000_000));
         assert!(received.starts_with("Statement of "), "{received}");
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.put(keys::CREATED_ON, kontofux_core::Date::new(2026, 6, 1));
+        let created = StatementInfo { extras: extras.build(), ..StatementInfo::default() };
+        assert_eq!(statement_title(Some(&created), Timestamp(1_780_000_000)), "Statement of 2026-06-01");
+    }
+
+    #[test]
+    fn what_the_bank_has_to_tell_with_a_statement_is_shown() {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras
+            .text(keys::CLOSING_INFORMATION, "Einwendungen gegen den Rechnungsabschluss innerhalb von sechs Wochen.")
+            .text(keys::TERMS, "Neue Allgemeine Geschäftsbedingungen ab Januar.")
+            .text(keys::ADVERTISEMENT, "Jetzt sparen!");
+        let info = StatementInfo { extras: extras.build(), ..StatementInfo::default() };
+        let rows = notes(Some(&info));
+        let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Information on the Closing of the Account", "Information on the Terms and Conditions"],
+            "no advertisement"
+        );
+        assert!(notes(None).is_empty() && notes(Some(&StatementInfo::default())).is_empty());
+        crate::display_test::assert_rows_fit(rows);
     }
 }

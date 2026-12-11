@@ -54,10 +54,11 @@ use crate::depot_edit::{
     SecurityUsage, ENTRY_CHOICES,
 };
 use crate::depot_payments;
+use crate::detail_row::detail_row;
 use crate::holdings_view::HoldingsAction;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::{self, mark_invalid};
-use crate::KontofuxWindow;
+use crate::{depot_bank_details, KontofuxWindow};
 
 /// How far back "Get Older Movements From Bank" suggests to go, in days.
 const HISTORY_PRESELECTION_DAYS: i64 = 365;
@@ -358,6 +359,15 @@ impl EntryDialog {
         page.add(&what);
         page.add(&figures);
         page.add(&more);
+
+        let said = original.as_ref().map(|entry| depot_bank_details::movement_rows(entry, settings));
+        if let Some(said) = said.filter(|said| !said.is_empty()) {
+            let group = plain_text::preferences_group(&gettext("From the Bank"), "");
+            let rows = widgets::boxed_list();
+            said.iter().for_each(|texts| rows.append(&detail_row(texts, &[])));
+            group.add(&rows);
+            page.add(&group);
+        }
 
         let extra = depot_edit::entry_extra(original.as_ref());
         let extra_group = adw::PreferencesGroup::new();

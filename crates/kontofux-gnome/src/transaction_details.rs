@@ -332,7 +332,7 @@ fn own_side_rows(database: &Database, tx: &Transaction, context: DetailsContext)
         let iban = account.iban.clone().map(Piece::Iban);
         let value = IbanText::join(std::iter::once(Piece::Text(account.name.clone())).chain(iban), " · ");
         // Translators: the user's account a transaction is on.
-        DetailTexts { title: gettext("Your Account"), value, note: None }
+        DetailTexts { title: gettext("Your Account"), value, note: None, negative: false }
     });
     let sent = database.payment_order_booked_by(tx.id).map(|order| {
         let kind = crate::payment_orders_view::kind_label(order.kind());

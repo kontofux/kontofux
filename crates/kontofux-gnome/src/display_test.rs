@@ -21,6 +21,8 @@ use std::sync::{mpsc, Mutex, OnceLock};
 use gtk::glib;
 use gtk::prelude::*;
 
+use crate::detail_row::{detail_row, DetailTexts};
+
 type Job = Box<dyn FnOnce() + Send>;
 
 /// The shared thread: where its jobs go, and whether it has GTK (there is a
@@ -144,6 +146,35 @@ pub(crate) fn show_german(widget: &gtk::Widget) {
         }
     }
     std::iter::successors(widget.first_child(), gtk::Widget::next_sibling).for_each(|child| show_german(&child));
+}
+
+/// Fails if a row of a dialog for one of `rows`, with its title in English or
+/// in German, doesn't fit the least window or is broken without need, at any
+/// text size. Skipped without a display.
+pub(crate) fn assert_rows_fit(rows: Vec<DetailTexts>) {
+    with_gtk(move || {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let _scaled = text_scale(scale);
+            for texts in &rows {
+                let translated =
+                    |title: &str| german(title).unwrap_or_else(|| panic!("no translation: {title}")).into();
+                let titles = [
+                    texts.title.clone(),
+                    if texts.title.is_empty() { String::new() } else { translated(&texts.title) },
+                ];
+                for title in titles {
+                    let row = detail_row(&DetailTexts { title: title.clone(), ..texts.clone() }, &[]);
+                    // The least window's, less the margins of a dialog.
+                    for room in [360 - 2 * 12, 560, 1200] {
+                        let least = row.measure(gtk::Orientation::Horizontal, -1).0;
+                        assert!(least <= room, "{title}, {scale}, {room}: {least}");
+                        let needless = needless_breaks(&row, room);
+                        assert!(needless.is_empty(), "{title}, {scale}, {room}: {needless:?}");
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Lays `widget` out `room` wide, as a list does its rows, and lists every

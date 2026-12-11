@@ -189,7 +189,7 @@ impl SyncReport {
             Ok(summary) => {
                 self.new_transactions += summary.new_transactions;
                 self.new_security_entries += summary.new_security_entries;
-                self.completed += summary.completed;
+                self.completed += summary.completed + summary.completed_security_entries;
                 self.movements_left_out += usize::from(account.notes.movements_left_out);
                 self.updated_accounts += 1;
                 self.payments_executed_despite += summary.payments_executed_despite;

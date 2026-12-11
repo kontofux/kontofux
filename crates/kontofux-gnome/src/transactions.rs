@@ -2552,6 +2552,7 @@ mod tests {
             title: "Your Account".into(),
             value: crate::iban_text::IbanText::join(account, " · "),
             note: None,
+            negative: false,
         });
         details
     }

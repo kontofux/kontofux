@@ -21,7 +21,7 @@ use gtk::prelude::*;
 
 use crate::iban_text::{self, IbanText};
 use crate::side_by_side::side_by_side;
-use crate::widgets;
+use crate::{style, widgets};
 
 /// What a detail row says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,16 +31,22 @@ pub(crate) struct DetailTexts {
     pub(crate) value: IbanText,
     /// Something about the value, e.g. where it comes from.
     pub(crate) note: Option<String>,
+    /// The value is a negative amount.
+    pub(crate) negative: bool,
 }
 
 impl DetailTexts {
     /// `value` by the name `title`, in blocks if it is an IBAN.
     pub(crate) fn new(title: impl Into<String>, value: &str) -> Self {
-        DetailTexts { title: title.into(), value: IbanText::detect(value), note: None }
+        DetailTexts { title: title.into(), value: IbanText::detect(value), note: None, negative: false }
     }
 
     pub(crate) fn with_note(self, note: Option<String>) -> Self {
         DetailTexts { note, ..self }
+    }
+
+    pub(crate) fn marked_negative(self, negative: bool) -> Self {
+        DetailTexts { negative, ..self }
     }
 }
 
@@ -62,6 +68,7 @@ pub(crate) fn detail_row(texts: &DetailTexts, buttons: &[&gtk::Button]) -> gtk::
     iban_text::set_label(&value, &texts.value);
     value.set_selectable(true);
     value.set_visible(!texts.value.text.is_empty());
+    style::mark_negative(&value, texts.negative);
     box_of_texts.append(&title);
     box_of_texts.append(&value);
     if let Some(note) = &texts.note {
