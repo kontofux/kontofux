@@ -62,7 +62,7 @@
                 {
                     "type" : "git",
                     "url" : "https://github.com/kontofux/kontofux-fints.git",
-                    "commit" : "86dd6a427434d500031ae4c697e72879741d3e81",
+                    "commit" : "9b8daadd5cc3c73bfafde81392218425f41069e0",
                     "dest" : "kontofux-fints"
                 },
                 "cargo-sources.json",
