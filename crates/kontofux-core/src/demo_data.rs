@@ -33,7 +33,8 @@ use crate::reports::BuiltinCategory;
 use crate::BookingStatus;
 use crate::{
     Account, AccountGroup, AccountType, BackendId, BankAccount, Category, Currency, Database, Date, Decimal, Isin,
-    LinkDecision, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice, Transaction,
+    LinkDecision, Money, PaymentDraft, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentRules, PriceUnit,
+    Quantity, QuantityKind, SecurityPrice, Timestamp, Transaction,
 };
 
 /// An amount in euro cents, e.g. `eur(320_000)` for 3,200.00 €.
@@ -222,8 +223,16 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
             booking_text: Some("Dauerauftrag".to_string()),
             ..tx(MAIN_ACCOUNT, "Hausverwaltung Schmidt", "Miete Musterstr. 12, Whg. 4", eur(-95_000), day(3))
         });
+        // With all a bank sends of a direct debit.
         demo.push(direct_debit(
-            tx(MAIN_ACCOUNT, "Stadtwerke Musterstadt", "Abschlag Strom und Gas", eur(-7_800), day(15)),
+            Transaction {
+                counterparty_iban: Some("DE59500105170000000006".to_string()),
+                counterparty_bic: Some("INGDDEFFXXX".to_string()),
+                value_date: Some(day(15)),
+                end_to_end_reference: Some(format!("STW-{year}-{month:02}")),
+                transaction_code: Some("105".to_string()),
+                ..tx(MAIN_ACCOUNT, "Stadtwerke Musterstadt", "Abschlag Strom und Gas", eur(-7_800), day(15))
+            },
             "DE09ZZZ00000000001",
             "STW-4711-0815",
         ));
@@ -408,6 +417,13 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
             ));
         }
     }
+
+    // The booking of the transfer sent with Kontofux (`seed_sent_transfer`).
+    demo.push(Transaction {
+        end_to_end_reference: Some(SENT_REFERENCE.to_string()),
+        booking_text: Some("Überweisung".to_string()),
+        ..tx(MAIN_ACCOUNT, SENT_TO.name, SENT_PURPOSE, eur(-SENT_AMOUNT), today.add_days(-2))
+    });
 
     // A card payment the bank hasn't booked yet.
     demo.push(Transaction { status: BookingStatus::Pending, ..tx(VISA, "SHELL 4711", "Tanken", eur(-5_410), today) });
@@ -648,6 +664,44 @@ pub(crate) const DEMO_CONTACTS: [ContactInput<'static>; 3] = [
     },
 ];
 
+/// The transfer the demo sent with Kontofux, to a contact. Its booking has
+/// the order's reference but, as some banks' do, no IBAN.
+const SENT_TO: ContactInput<'static> = DEMO_CONTACTS[1];
+const SENT_AMOUNT: i64 = 4_500;
+const SENT_PURPOSE: &str = "Geschenk fuer Paul";
+const SENT_REFERENCE: &str = "KFX00000000000000000000DE40";
+
+/// The order of the demo's own transfer, sent three days before `today` and
+/// accepted, and matched with its booking (of `seed_transactions`), whose
+/// details so show the recipient's IBAN from it.
+pub(crate) fn seed_sent_transfer(database: &mut Database, today: Date) -> Result<(), PaymentOrderError> {
+    let sent_on = today.add_days(-3);
+    // At ten o'clock.
+    let sent_at = Timestamp(sent_on.day_number() * 86_400 + 10 * 3_600);
+    let draft = PaymentDraft {
+        account_id: MAIN_ACCOUNT,
+        kind: PaymentOrderKind::Transfer,
+        payee_name: SENT_TO.name.to_string(),
+        payee_iban: SENT_TO.iban.to_string(),
+        payee_bic: Some(offline_demo::BIC.to_string()),
+        amount: eur(SENT_AMOUNT),
+        purpose: SENT_PURPOSE.to_string(),
+        end_to_end_reference: None,
+        requested_execution_date: None,
+    };
+    let rules = PaymentRules { today: sent_on, instant_transfers: false, dated_transfers: false };
+    // Valid by construction (the demo tests check it).
+    let order = PaymentOrder::validate_draft(&draft, rules, || SENT_REFERENCE.to_string(), sent_at);
+    let Ok(order) = order else {
+        debug_assert!(false, "{order:?}");
+        return Ok(());
+    };
+    let id = database.add_payment_order(order, sent_at)?;
+    database.confirm_payment_accepted(id, sent_at)?;
+    database.reconcile_payment_orders(MAIN_ACCOUNT, sent_at);
+    Ok(())
+}
+
 /// The offline demo bank's connection "Demo Bank (offline)" (see
 /// [`offline_demo`]), linked to the checking and savings accounts, so
 /// transfers can be tried in dev mode: the app runs it in the bank helper's
@@ -857,6 +911,21 @@ mod tests {
         }
         assert_eq!(offline_demo::holder(MAIN_IBAN).map(|holder| holder.name), Some(HOLDER));
         assert_eq!(offline_demo::holder(BUILDING_SAVINGS_IBAN).map(|holder| holder.name), Some(HOLDER));
+    }
+
+    /// Only the order knows the IBAN: the details show it from there.
+    #[test]
+    fn the_demo_sent_a_transfer_whose_booking_has_no_iban() {
+        for today in [DEMO_DAY, Date::new(2026, 1, 1).unwrap(), Date::new(2028, 2, 29).unwrap()] {
+            let database = Database::seeded(today);
+            let orders: Vec<_> = database.payment_orders().collect();
+            let [order] = orders[..] else { panic!("{orders:?}") };
+            let booking = order.matched_transaction_id().and_then(|id| database.transaction(id)).unwrap();
+            assert_eq!(booking.counterparty_iban, None);
+            assert_eq!(booking.counterparty, order.payee_name());
+            assert_eq!(offline_demo::holder(order.payee_iban()).map(|holder| holder.name), Some(order.payee_name()));
+            assert!(booking.booking_date < today);
+        }
     }
 
     #[test]

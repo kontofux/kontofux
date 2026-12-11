@@ -206,6 +206,8 @@ impl Database {
         // Valid by construction (the demo tests check it).
         let seeded = demo_data::seed_depot(&mut database, today);
         debug_assert!(seeded.is_ok(), "{seeded:?}");
+        let sent = demo_data::seed_sent_transfer(&mut database, today);
+        debug_assert!(sent.is_ok(), "{sent:?}");
         // The demo entities come with fixed ids: count them as handed out,
         // or deleting the newest one would make its id available again.
         database.next_ids.account = next_free_id(0, database.accounts().map(|a| a.id));

@@ -669,5 +669,7 @@ checking and savings accounts, so you can try transfers and standing
 orders with every step a bank asks for: any PIN and any six-digit TAN are
 accepted (except `000000`, which the demo bank refuses), larger amounts
 are approved "on another device" by themselves after a few seconds, and
-the payee check warns about a name that doesn't fit. Nothing is ever sent.
+the payee check warns about a name that doesn't fit. Nothing is ever sent, so
+a transfer you try never shows up as a transaction; the demo has one that looks
+sent and booked (to Erika Mustermann, a few days back).
 Developers can also use a local demo bank (see `docs/development.md`).
