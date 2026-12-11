@@ -963,12 +963,31 @@ its rows until then; a change arriving meanwhile starts that reload anew
 from the session.
 
 Binding a row to a recycled widget while scrolling only sets texts made
-once per row: the purpose summary, the amount in the number format and the
-accessible texts are cached on the row (`TransactionRow::{summary, texts}`,
+once per row: the purpose summary, the amount in the number format, the
+category's text and the accessible texts are cached on the row (`TransactionRow::{summary, texts}`,
 made the first time it is shown) and the headings' dates per view;
 widgets are built in the factory's `setup`, details only on expansion, and
 `unbind` lets go of the row. Nothing outside the list follows the scroll
 position.
+
+The rows read as a table (`row_columns.rs`, GTK-free and tested). Each is an
+`AdwExpanderRow` with a single suffix, a box of columns that have the same
+width in every row and keep it when they are empty: the category (with a
+slot for the transfer icon), the amount with "Pending" under it, and the menu
+button, followed by the row's own arrow; payee and purpose take the rest.
+(A second suffix would go *before* the first, and one of its natural width
+would move everything on its left.) The headings' texts start where the
+payees do, and a month's chevron is in the arrows' column. Widths are given
+to the labels in characters, so they follow the font and text scaling; no
+row is measured for them and no `GtkSizeGroup` ties recycled rows together.
+The amount column fits the widest amount of the loaded accounts, which is
+the least or greatest of its currency (`AmountRange`, kept by `RowList`), so
+a reload formats two amounts per currency; it doesn't change with a search
+or while scrolling. An `AdwBreakpointBin` around the list picks the
+category's width, or in a narrow list puts it under the amount. Either
+change sets the columns of the recycled rows once (`State::set_columns`).
+The category's tooltip is made when asked for: set on every bind it cost
+several times the rest of the bind.
 
 A test runs a generated history through random edits, deletions, moves,
 filters, collapsed months and orders and checks after each step that the

@@ -62,6 +62,12 @@ A release's section is also its release notes on GitHub.
   the expanded row has a "Purpose" row with the bank's lines. The search
   finds a purpose whatever spaces separate its words. The stored text is
   unchanged.
+- The transaction list's rows line up like a table: category, amount, menu
+  button and arrow are in the same place in every row, however long a
+  category or an amount is, and the month and day headings line up with
+  them. "Pending" is now under the amount; in a narrow window the category
+  is there too. A payee too long for one line is shown in full in the
+  expanded row. Scrolling takes less work per row than before.
 - Scrolling the page up or down over a chart with a long history scrolls
   the page again instead of stopping at the chart. The Overview's and the
   Holdings tab's balance charts and the Reports tab's charts move sideways

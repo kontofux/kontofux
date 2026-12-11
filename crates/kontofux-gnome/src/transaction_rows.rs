@@ -39,10 +39,10 @@ use std::sync::Arc;
 
 use gettextrs::{gettext, pgettext};
 use kontofux_core::reports::{Analysis, AssignmentSource, TransferCounterpart, TransferFound};
-use kontofux_core::{BookingStatus, Category, Database, Date, NumberFormat, Settings, Transaction};
+use kontofux_core::{BookingStatus, Category, Database, Date, Money, NumberFormat, Settings, Transaction};
 
 use crate::purpose_text::purpose_summary;
-use crate::report_text::SeriesMembership;
+use crate::report_text::{transfer_found_text, transfer_text, SeriesMembership};
 use crate::search_text::{fold, transaction_text, SharedName};
 
 /// A fast hasher for the list's own keys: transaction ids, dates and
@@ -276,12 +276,13 @@ pub(crate) struct TransactionRow {
 }
 
 /// The texts of a transaction row's widgets besides its counterparty and
-/// category: made once per row, not each time the list view binds it to a
+/// purpose: made once per row, not each time the list view binds it to a
 /// widget while scrolling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RowTexts {
     /// "-12,34 €".
     pub(crate) amount: String,
+    pub(crate) category: Option<CategoryText>,
     /// "Pending" or "Future"; `None` for a booked one.
     pub(crate) provisional: Option<String>,
     /// The row's states for screen readers ("Unreviewed, Pending").
@@ -291,19 +292,72 @@ pub(crate) struct RowTexts {
 }
 
 impl RowTexts {
-    pub(crate) fn of(tx: &Transaction, settings: Settings) -> Self {
+    pub(crate) fn of(tx: &Transaction, labels: &RowLabels, settings: Settings) -> Self {
         RowTexts {
-            amount: format!(
-                "{} {}",
-                settings.format_money(tx.amount),
-                crate::i18n::currency_symbol(tx.amount.currency().as_str())
-            ),
+            amount: amount_text(tx.amount, settings),
+            category: CategoryText::of(labels),
             provisional: provisional_label(tx.status),
             states: row_states(tx.checkmark, tx.status),
             // Translators: the check box selecting a transaction, e.g.
             // "Select “REWE Markt”".
             select: gettext("Select “{name}”").replace("{name}", &tx.counterparty),
         }
+    }
+}
+
+/// An amount as the list shows it: "-1.234,56 €".
+pub(crate) fn amount_text(amount: Money, settings: Settings) -> String {
+    format!("{} {}", settings.format_money(amount), crate::i18n::currency_symbol(amount.currency().as_str()))
+}
+
+/// What a row's category column says: the category, or for a transfer
+/// between the user's accounts its other account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CategoryText {
+    /// "Groceries › Supermarket", or "To “Tagesgeld”".
+    pub(crate) text: String,
+    /// Why it applies; `None` for a category the user chose.
+    pub(crate) reason: Option<String>,
+    pub(crate) is_transfer: bool,
+}
+
+impl CategoryText {
+    /// `None` for a transaction without a category.
+    pub(crate) fn of(labels: &RowLabels) -> Option<Self> {
+        if let Some(transfer) = &labels.transfer {
+            return Some(CategoryText {
+                text: transfer_text(transfer.account.as_deref().map(SharedName::shown), transfer.incoming),
+                reason: Some(transfer_found_text(transfer.found)),
+                is_transfer: true,
+            });
+        }
+        let category = labels.category.as_ref()?;
+        Some(CategoryText {
+            text: category.name.shown().to_owned(),
+            reason: source_text(category.source),
+            is_transfer: false,
+        })
+    }
+
+    /// The tooltip of the text, with the whole text if the column cuts it
+    /// off (`cut`).
+    pub(crate) fn tooltip(&self, cut: bool) -> Option<String> {
+        match (&self.reason, cut) {
+            (Some(reason), true) => Some(format!("{}\n{reason}", self.text)),
+            (Some(reason), false) => Some(reason.clone()),
+            (None, true) => Some(self.text.clone()),
+            (None, false) => None,
+        }
+    }
+}
+
+/// Why a category applies, in words; `None` for the user's own choice.
+pub(crate) fn source_text(source: CategorySource) -> Option<String> {
+    match source {
+        CategorySource::Manual => None,
+        CategorySource::Automatic => Some(gettext("Categorised automatically")),
+        CategorySource::Rule => Some(gettext("Categorised by your rule")),
+        CategorySource::OwnTransfer => Some(gettext("A transfer between your accounts")),
     }
 }
 
@@ -366,7 +420,7 @@ impl TransactionRow {
                 return Rc::clone(texts);
             }
         }
-        let texts = Rc::new(RowTexts::of(&self.tx, settings));
+        let texts = Rc::new(RowTexts::of(&self.tx, &self.labels, settings));
         self.texts.replace(Some((format, Rc::clone(&texts))));
         texts
     }
@@ -1545,5 +1599,35 @@ mod tests {
             })
             .collect();
         assert_eq!(found, [false, false], "both marked as no transfer or cleared");
+    }
+
+    #[test]
+    fn the_category_column_names_the_category_or_the_transfer_and_its_tooltip_says_why() {
+        let name = |name: &str| Rc::new(SharedName::new(name));
+        let labels = |category: Option<CategorySource>, transfer: Option<Option<&str>>| RowLabels {
+            category: category.map(|source| CategoryLabel { name: name("Food › Market"), source }),
+            transfer: transfer.map(|account| TransferLabel {
+                account: account.map(name),
+                incoming: false,
+                found: TransferFound::Marked,
+            }),
+            recurring: None,
+        };
+        let marked = "A transfer between your accounts, marked by you";
+        let cases = [
+            (labels(Some(CategorySource::Manual), None), "Food › Market", None, false),
+            (labels(Some(CategorySource::Automatic), None), "Food › Market", Some("Categorised automatically"), false),
+            (labels(Some(CategorySource::Rule), None), "Food › Market", Some("Categorised by your rule"), false),
+            (labels(Some(CategorySource::Manual), Some(Some("Savings"))), "To “Savings”", Some(marked), true),
+            (labels(None, Some(None)), "To your other account", Some(marked), true),
+        ];
+        for (labels, text, reason, is_transfer) in cases {
+            let shown = CategoryText::of(&labels).unwrap();
+            assert_eq!((shown.text.as_str(), shown.is_transfer), (text, is_transfer));
+            assert_eq!(shown.tooltip(false).as_deref(), reason);
+            let whole = reason.map_or_else(|| text.to_owned(), |reason| format!("{text}\n{reason}"));
+            assert_eq!(shown.tooltip(true), Some(whole), "a text cut off is in its tooltip");
+        }
+        assert_eq!(CategoryText::of(&labels(None, None)), None);
     }
 }

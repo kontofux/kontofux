@@ -97,6 +97,25 @@ fn small() -> Database {
 }
 
 #[test]
+fn the_amount_column_has_room_for_the_amounts_loaded_or_edited_since() {
+    let settings = kontofux_core::Settings::default();
+    let mut database = small();
+    let mut list = loaded(&database, None);
+    let least = list.amounts().chars(settings);
+
+    database.transaction_mut(5).unwrap().amount = eur(-1_234_567_890);
+    list.update(&database, in_scope(None), &[5].into(), RowNames::of(&database), None).unwrap();
+    let widest = i32::try_from("-12.345.678,90 €".chars().count()).unwrap();
+    assert_eq!(list.amounts().chars(settings), widest, "edited in place");
+    let mut filter = RowFilter::default();
+    filter.set_search("rewe");
+    list.set_filter(filter);
+    assert_eq!(list.amounts().chars(settings), widest, "a search moves no column");
+    list.reload(&database.transactions_newest_first(Some(&[1])), RowNames::of(&database), None);
+    assert_eq!(list.amounts().chars(settings), least, "another account");
+}
+
+#[test]
 fn rows_are_found_by_date_in_either_order() {
     let database = small();
     let mut list = loaded(&database, None);

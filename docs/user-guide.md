@@ -27,13 +27,16 @@ Every account, group and transaction has a menu: the **⋮** button on its
 row, a right-click, a long press, or the Menu key / Shift+F10. On the
 Transactions tab, **Search** (Ctrl+F) finds transactions by counterparty,
 purpose, IBAN, comment, category or amount; the filter button narrows the
-list to unreviewed or pending entries and changes the order. A row shows
-the purpose in at most two lines; expanded, it shows it in the lines your
-bank's statement has, and the search finds a purpose however many spaces
+list to unreviewed or pending entries and changes the order. Category and
+amount are in columns, followed by the row's menu and the arrow that expands
+it; in a narrow window the category is under the amount. A category too long
+for its column is shown in full when you point at it or expand the row. A
+row shows the payee in one line and the purpose in at most two; expanded, it
+shows the whole payee, and the purpose in the lines your bank's statement has, and the search finds a purpose however many spaces
 the bank put between its words. A dot in the accent colour at the start of
 a row marks a transaction you haven't
 reviewed yet; **Reviewed** in its menu (or Ctrl+M) changes that. Pending transactions — announced by
-the bank but not booked yet — are striped and say **Pending**. Negative
+the bank but not booked yet — are striped and say **Pending** under the amount. Negative
 amounts and spending are shown in red (red text means nothing else; warnings
 are badges, see Reports). With red-green colour blindness, turn on
 Preferences → General → **Colours for Red-Green Colour Blindness**: negative

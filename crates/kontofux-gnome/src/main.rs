@@ -80,6 +80,7 @@ mod report_charts;
 mod report_text;
 mod reports;
 mod reports_view;
+mod row_columns;
 mod row_list;
 mod row_model;
 mod rule_dialog;

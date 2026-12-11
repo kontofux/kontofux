@@ -39,7 +39,7 @@ use kontofux_core::ColorPalette;
 use crate::palette::{self, Variant};
 use crate::report_text::Badge;
 
-/// - A month heading's own look and an expanded transaction's marker.
+/// - A month heading's own look (its padding is [`MONTH_HEADER_PADDING`]) and an expanded transaction's marker.
 /// - Negative amounts and spending: the theme's error colour, on a label
 ///   or on a row's subtitle (the sidebar's balances).
 /// - A group's row in the sidebar: its name in bold.
@@ -52,7 +52,9 @@ use crate::report_text::Badge;
 ///   approaching a limit, red when over it (with light text, so the two
 ///   differ in more than hue); a border in high contrast.
 const CUSTOM_CSS: &str = "
-.kontofux-month-header { background-color: alpha(currentColor, 0.05); border-radius: 6px; }
+.kontofux-month-header {
+  background-color: alpha(currentColor, 0.05); border-radius: 6px; padding-left: 14px; padding-right: 14px;
+}
 .kontofux-expanded-transaction { background-color: alpha(currentColor, 0.08); }
 label.kontofux-negative, row.kontofux-negative .subtitle { color: var(--error-color); }
 row.kontofux-sidebar-group .title { font-weight: bold; }
@@ -68,6 +70,10 @@ row.kontofux-sidebar-group .title { font-weight: bold; }
 .kontofux-badge.approaching { background-color: var(--warning-bg-color); color: var(--warning-fg-color); }
 .kontofux-badge.over { background-color: var(--error-bg-color); color: var(--error-fg-color); }
 ";
+
+/// A month heading's padding at its sides, which puts its chevron in the
+/// column of the arrows of the rows below it (see `crate::transactions`).
+pub(crate) const MONTH_HEADER_PADDING: i32 = 14;
 
 /// Added in high contrast (with the palette's CSS, which follows it).
 const HIGH_CONTRAST_CSS: &str = " .kontofux-badge { box-shadow: inset 0 0 0 1px currentColor; }";

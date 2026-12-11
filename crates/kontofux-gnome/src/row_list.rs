@@ -53,7 +53,7 @@ use kontofux_core::reports::Analysis;
 use kontofux_core::{Database, Date, Transaction};
 
 use crate::change::Touched;
-
+use crate::row_columns::AmountRange;
 use crate::transaction_rows::{
     build_rows, group, is_visible, month_of, reversed, row_for, rows_by_id, strictness, IdMap, IdSet, Matches,
     MonthKey, Row, RowFilter, RowNames, SortOrder, Strictness, TransactionRow,
@@ -113,6 +113,10 @@ pub(crate) struct RowList {
     collapsed: IdSet<MonthKey>,
     /// Indices into `rows` of the rows shown, ascending.
     visible: Vec<usize>,
+    /// The extremes of the rows' amounts (at least: one edited in place
+    /// only widens them until the rows are next rebuilt), for the amount
+    /// column's width.
+    amounts: AmountRange,
     /// Every transaction row has its search text: known since the last
     /// look, and no row replaced or text forgotten since. Saves the look
     /// (a pass over the rows) on every letter typed.
@@ -239,6 +243,11 @@ impl RowList {
         }
         self.names = names;
         self.replace_rows(rows, Kept::Nothing)
+    }
+
+    /// The least and greatest amounts in the list, filtered out or not.
+    pub(crate) fn amounts(&self) -> &AmountRange {
+        &self.amounts
     }
 
     /// The transactions of `transactions` whose rows a reload would make
@@ -463,6 +472,7 @@ impl RowList {
                 let was = matches.remove(&old);
                 visibility_changed |= was != matches.add(&new, &self.filter);
             }
+            self.amounts.include(new.tx.amount);
             self.rows[index] = Row::Transaction(Rc::clone(&new));
             self.by_id.insert(new.id, new);
             replaced.push(index);
@@ -481,6 +491,7 @@ impl RowList {
     /// for them.
     fn replace_rows(&mut self, rows: Vec<Row>, kept: Kept) -> Vec<Splice> {
         self.search_texts_complete.set(false);
+        self.amounts = AmountRange::of(rows.iter().filter_map(Row::transaction).map(|row| row.tx.amount));
         let old_rows = std::mem::replace(&mut self.rows, rows);
         let old_visible = std::mem::take(&mut self.visible);
         if kept == Kept::Nothing {
