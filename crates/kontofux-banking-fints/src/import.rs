@@ -23,6 +23,7 @@ use kontofux_fints_formats::iso20022::Message;
 use kontofux_fints_formats::{camt, detect, mt940, Format, Limits, ReadError};
 
 use crate::mapping::accounts::imported_account;
+use crate::mapping::Budget;
 
 /// Reads `file`.
 ///
@@ -48,7 +49,10 @@ pub fn read_file(file: &ImportFileRequest) -> Result<ImportedFile, BankError> {
     if read.value.len() > MAX_CHOICES {
         return Err(BankError::new(BankErrorKind::InvalidRequest, "the file holds too many statements"));
     }
-    let accounts: Vec<ImportedAccount> = read.value.iter().map(imported_account).collect();
+    let mut budget = Budget::default();
+    let accounts: Vec<ImportedAccount> =
+        read.value.iter().map(|statement| imported_account(statement, &mut budget)).collect();
+    budget.log_left_out();
     Ok(ImportedFile { format, accounts })
 }
 

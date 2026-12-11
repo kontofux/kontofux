@@ -30,6 +30,7 @@ use kontofux_banking::validate::{
 use kontofux_banking::{BankError, Operation};
 use kontofux_fints_banking::ops::ElectronicStatement;
 use kontofux_fints_banking::{Account, Documents, Error};
+use kontofux_model::BankExtras;
 
 use crate::access::Connector;
 use crate::challenge::Failure;
@@ -181,6 +182,7 @@ fn statement_of(statement: &ElectronicStatement) -> Option<Statement> {
         number: statement.number(),
         period_start: period.and_then(|(start, _)| mapping::date(start)),
         period_end: period.and_then(|(_, end)| end).and_then(mapping::date),
+        extras: BankExtras::default(),
     })
 }
 

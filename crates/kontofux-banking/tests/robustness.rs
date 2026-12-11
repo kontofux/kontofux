@@ -28,7 +28,7 @@ use kontofux_banking::sandbox::SandboxReport;
 use kontofux_banking::service::{serve, ServiceConfig};
 use kontofux_banking::types::{
     MovementDirection, MovementIndicator, RemoteDepotMovements, RemoteHoldings, RemotePosition, RemoteSecurity,
-    RemoteSecurityMovement,
+    RemoteSecurityMovement, RemoteStatement,
 };
 use kontofux_banking::{
     AccountData, AccountFetch, AccountFetchResult, AccountRef, Answer, Balance, BankBackend, BankError, BankErrorKind,
@@ -39,10 +39,11 @@ use kontofux_banking::{
     SupportedOperations, SupportedTanKinds, TanChallenge, TanPrompt, PROTOCOL_VERSION,
 };
 use kontofux_fuzz::{leb128, text, Campaign, TrackingAllocator};
+use kontofux_model::extras::{keys, ExactAmount, Key, Moment, Record, TimeOfDay, MAX_EXTRAS_RECORDS};
 use kontofux_model::BookingStatus;
 use kontofux_model::{
-    BackendId, BackendState, ConnectionKind, Currency, Date, Decimal, FinTsPinTan, Isin, Money, PayeeVerification,
-    PriceUnit, Quantity, QuantityKind, SecurityPrice, Timestamp, Wkn,
+    BackendId, BackendState, BankExtras, ConnectionKind, Currency, Date, Decimal, FinTsPinTan, Isin, Money,
+    PayeeVerification, PriceUnit, Quantity, QuantityKind, SecurityPrice, Timestamp, Wkn,
 };
 
 #[global_allocator]
@@ -109,7 +110,46 @@ fn transaction(minor: i64, bank_ref: &str) -> RemoteTransaction {
         return_reason: None,
         bank_ref: Some(bank_ref.into()),
         external_id: None,
+        extras: transaction_extras(),
     }
+}
+
+/// Bank data of one text.
+fn said(key: Key<str>, text: &str) -> BankExtras {
+    let mut extras = BankExtras::builder();
+    extras.text(key, text);
+    extras.build()
+}
+
+/// What a bank says about a transaction, with the parts of a batch.
+fn transaction_extras() -> BankExtras {
+    let amount = |mantissa, scale| ExactAmount { value: decimal(mantissa, scale), currency: Currency::EUR };
+    let mut part = Record::builder();
+    part.text(keys::NAME, "Max Mustermann").put(keys::AMOUNT, amount(-1_250, 2));
+    let part = part.build().unwrap();
+    let mut extras = BankExtras::builder();
+    extras
+        .text(keys::ISO_CODE, "PMNT/RCDT/ESCT")
+        .put(keys::ORIGINAL_AMOUNT, amount(50_005, 3))
+        .mark(keys::REVERSAL, true)
+        .put(keys::BATCH_COUNT, 12)
+        .records(keys::PARTS, vec![part.clone(), part]);
+    extras.build()
+}
+
+/// What a bank says in a statement: an entry for information with its
+/// dates, and the period.
+fn statement() -> RemoteStatement {
+    let moment = Moment { date: DAY, time: Some(TimeOfDay::new(36_000, Some(120)).unwrap()) };
+    let mut entry = Record::builder();
+    entry.text(keys::PURPOSE, "Ankündigung").put(keys::BOOKING_DATE, DAY).put(keys::ENTRY_STATUS, 4);
+    let mut extras = BankExtras::builder();
+    extras
+        .text(keys::STATEMENT_ID, "STMT-1")
+        .put(keys::CURRENCY, Currency::EUR)
+        .put(keys::PERIOD_START, moment)
+        .records(keys::INFORMATION_ENTRIES, vec![entry.build().unwrap()]);
+    RemoteStatement { day: Some(DAY), extras: extras.build() }
 }
 
 fn account_data() -> AccountData {
@@ -122,6 +162,8 @@ fn account_data() -> AccountData {
         skipped_entries: 0,
         holdings: None,
         depot_movements: None,
+        balance_details: said(keys::PRODUCT_NAME, "Girokonto"),
+        statements: vec![statement()],
     }
 }
 
@@ -131,6 +173,7 @@ fn security(isin: Option<&str>) -> RemoteSecurity {
         wkn: Some(Wkn::new("514000").unwrap()),
         name: "Beispiel AG Namensaktien".into(),
         type_code: Some("1".into()),
+        extras: said(keys::ISSUER_COUNTRY, "DE"),
     }
 }
 
@@ -150,6 +193,7 @@ fn movement(reversal: bool) -> RemoteSecurityMovement {
         settlement_date: None,
         reversal,
         narrative: "Verkauf\nAnleihe".into(),
+        extras: said(keys::PRICE_MARKET, "XETR"),
     }
 }
 
@@ -163,6 +207,11 @@ fn depot_data() -> AccountData {
         market_values: vec![eur(15_234), Money::from_minor(16_000, Currency::new("USD").unwrap())],
         cost_price: Some(SecurityPrice { value: decimal(10, 0), unit: PriceUnit::PerUnit(Currency::EUR) }),
         purchase_date: Some(DAY),
+        extras: {
+            let mut extras = said(keys::PRICE_MARKET, "XETR").edit();
+            extras.put(keys::EXCHANGE_RATE, decimal(108_315, 5));
+            extras.build()
+        },
     };
     let bond = RemotePosition {
         security: security(None),
@@ -172,6 +221,7 @@ fn depot_data() -> AccountData {
         market_values: vec![],
         cost_price: None,
         purchase_date: None,
+        extras: kontofux_model::BankExtras::default(),
     };
     AccountData {
         holdings: Some(RemoteHoldings {
@@ -181,12 +231,14 @@ fn depot_data() -> AccountData {
             positions: vec![share, bond],
             incomplete: false,
             skipped: 1,
+            extras: said(keys::STATEMENT_NUMBER, "7"),
         }),
         depot_movements: Some(RemoteDepotMovements {
             read_range: DateRange { from: DAY, to: Some(DAY) },
             entries: vec![movement(false), movement(true)],
             incomplete: true,
             skipped: 0,
+            statements: vec![statement()],
         }),
         ..AccountData::default()
     }
@@ -471,7 +523,7 @@ fn service_messages() -> Vec<ServiceMessage> {
                 bic: Some("GENODEF1ABC".into()),
                 currency: Some(Currency::EUR),
                 owner: Some("Max Mustermann".into()),
-                data: account_data(),
+                data: AccountData { balance_details: BankExtras::default(), ..account_data() },
             }],
         }))),
         response(Err(BankError::invalid_request(kontofux_banking::RequestProblem::UnknownFormat, "unknown format"))),
@@ -500,6 +552,7 @@ fn service_messages() -> Vec<ServiceMessage> {
             payee_verification: Some(PayeeVerification::CloseMatch { suggested_name: Some("Erika M.".into()) }),
             payee_warning_accepted: true,
             instant_status: Some(InstantStatus::InProcess),
+            extras: said(keys::ORDER_ID, "ORDER-1"),
         }))),
         response(Err(BankError::new(BankErrorKind::Rejected, "abgelehnt").with_bank_message("9010 Auftrag abgelehnt"))),
         response(Err(BankError::invalid_request(
@@ -529,6 +582,7 @@ fn service_messages() -> Vec<ServiceMessage> {
                 number: Some(1),
                 period_start: None,
                 period_end: None,
+                extras: said(keys::CLOSING_INFORMATION, "Einwendungen innerhalb von sechs Wochen"),
             },
         },
     ]
@@ -844,9 +898,26 @@ fn a_full_message_frame_decodes_into_bounded_memory() {
         booking_text: None,
         bank_ref: None,
         purpose: String::new(),
+        extras: BankExtras::default(),
         ..transaction(1, "x")
     };
-    let data = AccountData { transactions: Some(vec![minimal; 20_000]), ..account_data() };
+    // The bank data that decode into the most for their size: many records
+    // of one value without content.
+    let mut reversed = Record::builder();
+    reversed.mark(keys::REVERSAL, true);
+    let records = vec![reversed.build().unwrap(); MAX_EXTRAS_RECORDS];
+    let mut extras = BankExtras::builder();
+    extras.records(keys::INFORMATION_ENTRIES, records.clone()).records(keys::UNUSABLE_ENTRIES, records);
+    let full_of_records = RemoteStatement { day: None, extras: extras.build() };
+    let with =
+        |transactions, statements| AccountData { transactions: Some(transactions), statements, ..account_data() };
+    decodes_within(BUDGET, with(vec![minimal; 20_000], vec![]));
+    decodes_within(BUDGET, with(vec![], vec![full_of_records; 50]));
+}
+
+/// Checks what a full frame of `data` decodes into, measured on a smaller
+/// one.
+fn decodes_within(budget: usize, data: AccountData) {
     let response = ServiceMessage::Response {
         request: RequestId(1),
         outcome: Ok(Response::AccountData(vec![AccountFetchResult { account: account(), outcome: Ok(data) }])),
@@ -861,7 +932,7 @@ fn a_full_message_frame_decodes_into_bounded_memory() {
 
     if TrackingAllocator::is_active() {
         let full = held as f64 * (MAX_MESSAGE_LEN as f64 / payload.len() as f64);
-        assert!(full < BUDGET as f64, "a full frame would decode into {} MiB", full as usize >> 20);
+        assert!(full < budget as f64, "a full frame would decode into {} MiB", full as usize >> 20);
     }
     // A frame above the limit is refused before decoding.
     let mut oversized = payload.to_vec();

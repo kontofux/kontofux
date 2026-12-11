@@ -37,7 +37,7 @@ use crate::access::Connector;
 use crate::challenge::Failure;
 use crate::login::LoginOperation;
 use crate::mapping::securities::{self, FaceCurrencies};
-use crate::mapping::{self, bank_date, money};
+use crate::mapping::{self, bank_date, money, Budget};
 use crate::services;
 use crate::store::Checkpoints;
 
@@ -65,11 +65,13 @@ fn fetch_all<C: Connector>(
     fetch: &FetchRequest,
 ) -> Result<Vec<AccountFetchResult>, BankError> {
     let mut budget = DepotBudget { positions: MAX_POSITIONS_TOTAL, movements: MAX_DEPOT_MOVEMENTS };
+    let mut extras = Budget::default();
     let outcomes = login.per_account(
         &fetch.accounts,
         |wanted| &wanted.account,
-        |login, _, wanted, account| fetch_account(login, account, wanted, &mut budget),
+        |login, _, wanted, account| fetch_account(login, account, wanted, &mut budget, &mut extras),
     )?;
+    extras.log_left_out();
     Ok(fetch
         .accounts
         .iter()
@@ -92,6 +94,7 @@ fn fetch_account<C: Connector>(
     account: &Account,
     wanted: &AccountFetch,
     budget: &mut DepotBudget,
+    extras: &mut Budget,
 ) -> Result<AccountData, Failure> {
     let offered = services::of_account(&login.bank.capabilities(), account);
     let mut data = AccountData::default();
@@ -104,7 +107,7 @@ fn fetch_account<C: Connector>(
         }
     }
     if let Some(range) = wanted.transactions.filter(|_| offered.transactions.is_usable()) {
-        add_transactions(login, account, range, &mut data)?;
+        add_transactions(login, account, range, &mut data, extras)?;
     }
     if wanted.holdings && offered.holdings.is_usable() {
         add_holdings(login, account, &mut data, budget)?;
@@ -220,6 +223,7 @@ fn add_transactions<C: Connector>(
     account: &Account,
     range: DateRange,
     data: &mut AccountData,
+    extras: &mut Budget,
 ) -> Result<(), Failure> {
     let Some(period) = period(range) else {
         return Ok(());
@@ -237,9 +241,10 @@ fn add_transactions<C: Connector>(
             },
             Err(failure) => return Err(failure),
         };
-    let mapped = mapping::transactions::transactions(&read);
+    let mapped = mapping::transactions::transactions(&read, extras);
     data.skipped_entries = data.skipped_entries.saturating_add(mapped.skipped);
     data.transactions = Some(mapped.entries);
+    data.statements = mapped.statements;
     data.read_range = Some(read_range(&read.period(), range));
     data.incomplete = incomplete;
     Ok(())

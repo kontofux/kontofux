@@ -340,6 +340,7 @@ fn result(id: u64, outcome: PaymentOutcome) -> Delivery {
         payee_verification: Some(PayeeVerification::Match),
         payee_warning_accepted: false,
         instant_status: None,
+        extras: kontofux_core::BankExtras::default(),
     }))
 }
 
@@ -454,6 +455,7 @@ fn a_standing_order_records_the_outcome_and_the_payee_decision() {
         payee_verification: Some(PayeeVerification::NoMatch),
         payee_warning_accepted: true,
         instant_status: None,
+        extras: kontofux_core::BankExtras::default(),
     }));
     finish_sending(&mut db, id, delivery, NOW).unwrap();
     let order = db.payment_order(id).unwrap();

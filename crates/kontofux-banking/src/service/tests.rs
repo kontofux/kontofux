@@ -940,6 +940,7 @@ fn busy_account_transaction(n: usize) -> crate::types::RemoteTransaction {
         return_reason: None,
         bank_ref: Some(format!("{n:016}")),
         external_id: None,
+        extras: kontofux_model::BankExtras::default(),
     }
 }
 
@@ -961,6 +962,8 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
         skipped_entries: 0,
         holdings: None,
         depot_movements: None,
+        balance_details: kontofux_model::BankExtras::default(),
+        statements: Vec::new(),
     };
     let account = |iban: &str| AccountRef { iban: Some(iban.into()), ..AccountRef::default() };
     let results = vec![
@@ -1018,6 +1021,7 @@ fn long_movement(n: usize) -> crate::types::RemoteSecurityMovement {
             wkn: Some(kontofux_model::Wkn::new("514000").unwrap()),
             name: "N".repeat(validate::MAX_SECURITY_NAME_LEN),
             type_code: Some("1".repeat(validate::MAX_SECURITY_TYPE_CODE_LEN)),
+            extras: kontofux_model::BankExtras::default(),
         },
         direction: crate::types::MovementDirection::Delivery,
         indicator: crate::types::MovementIndicator::Settlement,
@@ -1034,6 +1038,7 @@ fn long_movement(n: usize) -> crate::types::RemoteSecurityMovement {
         settlement_date: Some(kontofux_model::Date::new(2026, 5, 6).unwrap()),
         reversal: false,
         narrative,
+        extras: kontofux_model::BankExtras::default(),
     }
 }
 
@@ -1053,6 +1058,7 @@ fn depot_movements_larger_than_one_frame_arrive_complete() {
             entries: movements,
             incomplete: false,
             skipped: 0,
+            statements: Vec::new(),
         }),
         ..AccountData::default()
     };
@@ -1119,6 +1125,7 @@ fn the_most_positions_fit_one_response() {
             unit: kontofux_model::PriceUnit::PerUnit(kontofux_model::Currency::EUR),
         }),
         purchase_date: Some(kontofux_model::Date::MAX),
+        extras: kontofux_model::BankExtras::default(),
     };
     let depot = |range: std::ops::Range<usize>| AccountData {
         holdings: Some(RemoteHoldings {
@@ -1128,6 +1135,7 @@ fn the_most_positions_fit_one_response() {
             positions: range.map(position).collect(),
             incomplete: true,
             skipped: u32::MAX,
+            extras: kontofux_model::BankExtras::default(),
         }),
         ..AccountData::default()
     };
@@ -1143,7 +1151,10 @@ fn the_most_positions_fit_one_response() {
 
     let frame = framing::encode_message(&ServiceMessage::Response { request: RequestId(1), outcome: Ok(response) });
     let len = frame.unwrap().len();
-    assert!(len < framing::MAX_MESSAGE_LEN * 3 / 4, "{len}: leaves room for the rest of the response");
+    assert!(
+        len + validate::MAX_EXTRAS_IN_RESPONSE < framing::MAX_MESSAGE_LEN,
+        "{len}: leaves room for the extras and the rest of the response"
+    );
 }
 
 #[test]
@@ -1173,6 +1184,7 @@ fn document(data: Vec<u8>) -> Statement {
         number: None,
         period_start: None,
         period_end: None,
+        extras: kontofux_model::BankExtras::default(),
     }
 }
 

@@ -528,8 +528,8 @@ fn finish_outcome(result: Result<Response, BankError>, op: &Operation, cancelled
 
 /// Encoded size up to which transactions (depot movements) are put into
 /// one [`ServiceMessage::Transactions`] ([`ServiceMessage::DepotMovements`])
-/// frame: half the limit of such a frame, so one more item (at most a few
-/// dozen KiB) always fits.
+/// frame: half the limit of such a frame, so a batch, or a single item that
+/// is larger (at most about 600 KiB, with its extras), always fits.
 const TRANSACTION_BATCH_LEN: usize = framing::MAX_MESSAGE_LEN / 2;
 
 /// The lists of a successful account data or import response that are

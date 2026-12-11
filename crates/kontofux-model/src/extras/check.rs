@@ -34,8 +34,6 @@ pub enum Scope {
     Account,
     /// One statement (or report) of an account.
     Statement,
-    /// A login at a bank.
-    Connection,
     Security,
     /// A securities account's holdings on one day.
     Holdings,

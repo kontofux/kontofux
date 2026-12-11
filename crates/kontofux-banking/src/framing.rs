@@ -409,6 +409,7 @@ mod tests {
             number: None,
             period_start: None,
             period_end: None,
+            extras: kontofux_model::BankExtras::default(),
         };
         let document = ServiceMessage::Statement { request: RequestId(1), account: 0, statement: big(MAX_MESSAGE_LEN) };
         let frame = encode_message(&document).unwrap();
@@ -460,6 +461,7 @@ mod tests {
                 number: None,
                 period_start: None,
                 period_end: None,
+                extras: kontofux_model::BankExtras::default(),
             },
         })
         .unwrap();

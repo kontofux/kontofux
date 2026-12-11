@@ -37,7 +37,7 @@ use crate::validate::{self, ensure, Validate};
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 24;
+pub const PROTOCOL_VERSION: u32 = 25;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -882,6 +882,7 @@ mod tests {
                 number: None,
                 period_start: None,
                 period_end: None,
+                extras: kontofux_model::BankExtras::default(),
             },
         };
         assert!(document(validate::MAX_DOCUMENT_LEN).validate().is_ok());
@@ -1142,6 +1143,7 @@ mod tests {
                 payee_verification: None,
                 payee_warning_accepted: false,
                 instant_status: None,
+                extras: kontofux_model::BankExtras::default(),
             })
         };
         assert!(submit.accepts(&result(5)));

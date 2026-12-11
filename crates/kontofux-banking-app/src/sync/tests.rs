@@ -269,6 +269,7 @@ fn remote(counterparty: &str, minor: i64, status: BookingStatus) -> RemoteTransa
         return_reason: None,
         bank_ref: Some("BANKREF-1".into()),
         external_id: Some("FI-1".into()),
+        extras: kontofux_core::BankExtras::default(),
     }
 }
 
@@ -282,6 +283,8 @@ fn data(transactions: Vec<RemoteTransaction>) -> AccountData {
         skipped_entries: 0,
         holdings: None,
         depot_movements: None,
+        balance_details: kontofux_core::BankExtras::default(),
+        statements: Vec::new(),
     }
 }
 
@@ -615,6 +618,7 @@ fn security() -> RemoteSecurity {
         wkn: None,
         name: "Beispiel AG".into(),
         type_code: Some("111".into()),
+        extras: kontofux_core::BankExtras::default(),
     }
 }
 
@@ -639,9 +643,11 @@ fn remote_holdings(incomplete: bool) -> RemoteHoldings {
             market_values: vec![eur(150_000)],
             cost_price: Some(price(100)),
             purchase_date: Some(day(1, 2)),
+            extras: kontofux_core::BankExtras::default(),
         }],
         incomplete,
         skipped: 0,
+        extras: kontofux_core::BankExtras::default(),
     }
 }
 
@@ -659,9 +665,11 @@ fn remote_movements(range: DateRange, incomplete: bool) -> RemoteDepotMovements 
             settlement_date: Some(day(4, 6)),
             reversal: false,
             narrative: "Kauf".into(),
+            extras: kontofux_core::BankExtras::default(),
         }],
         incomplete,
         skipped: 0,
+        statements: Vec::new(),
     }
 }
 

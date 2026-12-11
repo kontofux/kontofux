@@ -47,7 +47,7 @@ use kontofux_fints_banking::ops::{
     ModifyStandingOrder, Operation as Call, ScheduledTransfer, SuspendStandingOrder,
 };
 use kontofux_fints_banking::{Field, OrderId, OrderKind as BankKind, OrderReceipt, Request, Speed};
-use kontofux_model::TrackedStatus;
+use kontofux_model::{BankExtras, TrackedStatus};
 
 use crate::access::Connector;
 use crate::challenge::{payee, Failure};
@@ -265,7 +265,14 @@ fn send<C: Connector>(login: &mut LoginOperation<'_, C>, order: &OrderRequest, r
     let note = login.payee();
     let payee_verification =
         note.result.clone().or_else(|| receipt.as_ref().and_then(OrderReceipt::payee).and_then(payee::result_of));
-    OrderResult { order_ref, outcome, payee_verification, payee_warning_accepted: note.confirmed, instant_status }
+    OrderResult {
+        order_ref,
+        outcome,
+        payee_verification,
+        payee_warning_accepted: note.confirmed,
+        instant_status,
+        extras: BankExtras::default(),
+    }
 }
 
 fn submit_order<C: Connector, O: Request<Value = OrderReceipt> + Call>(
@@ -299,7 +306,14 @@ fn settled_outcome<C: Connector>(
 }
 
 fn result(order_ref: u64, outcome: PaymentOutcome) -> OrderResult {
-    OrderResult { order_ref, outcome, payee_verification: None, payee_warning_accepted: false, instant_status: None }
+    OrderResult {
+        order_ref,
+        outcome,
+        payee_verification: None,
+        payee_warning_accepted: false,
+        instant_status: None,
+        extras: BankExtras::default(),
+    }
 }
 
 /// A kind of order the library prepares, and what it does as the app's

@@ -313,6 +313,7 @@ mod tests {
             number,
             period_start: None,
             period_end: None,
+            extras: kontofux_core::BankExtras::default(),
         }
     }
 

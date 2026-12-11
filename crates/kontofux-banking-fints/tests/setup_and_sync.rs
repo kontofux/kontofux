@@ -19,6 +19,7 @@ use kontofux_banking::types::{
 };
 use kontofux_banking::{
     Answer, BankBackend, BankError, BankErrorKind, Event, Operation, Prompt, Secret, SetupRequest, SetupResponse,
+    Validate,
 };
 use kontofux_banking_fints::FintsBackend;
 use kontofux_fints_banking::transport::Delivery;
@@ -436,21 +437,28 @@ fn mt940_bookings_become_the_apps_transactions_too() {
 #[test]
 fn a_file_and_a_sync_of_the_same_bookings_give_the_same_transactions() {
     let camt = include_bytes!("fixtures/statement.camt.xml").to_vec();
-    let mt940 = MockStatement::mt940(fixtures::iban(fixtures::IBAN), vec![MT940.to_vec()]);
-    for (scenario, document) in
-        [(bank(), camt), (Scenario::new().not_offered(Transaction::StatementCamt).statement(mt940), MT940.to_vec())]
-    {
+    let bank_data = include_bytes!("fixtures/bank-data.camt.xml").to_vec();
+    let iban = || fixtures::iban(fixtures::IBAN);
+    let mt940 = MockStatement::mt940(iban(), vec![MT940.to_vec()]);
+    let more = MockStatement::camt(iban(), fixtures::camt_052(), vec![bank_data.clone()]);
+    for (scenario, document) in [
+        (bank(), camt),
+        (Scenario::new().statement(more), bank_data),
+        (Scenario::new().not_offered(Transaction::StatementCamt).statement(mt940), MT940.to_vec()),
+    ] {
         let mock = MockBank::new(scenario);
         let mut app = App::new(&mock);
         let (login, account) = set_up(&mut app);
         let results = app.fetch(&connection(&login), vec![transactions_of(&account.reference, day(1, 1))]);
-        let synced = results[0].as_ref().unwrap().transactions.clone().unwrap();
+        let synced = results[0].as_ref().unwrap();
+        assert_eq!(synced.validate(), Ok(()));
 
         let file = kontofux_banking::ImportFileRequest { format: None, data: document };
         let imported = kontofux_banking_fints::import::read_file(&file).unwrap().accounts.remove(0);
 
-        assert!(!synced.is_empty());
-        assert_eq!(imported.data.transactions.unwrap(), synced);
+        assert!(!synced.transactions.as_ref().unwrap().is_empty());
+        assert_eq!(imported.data.transactions, synced.transactions, "what is said beyond the fields included");
+        assert_eq!(imported.data.statements, synced.statements);
     }
 }
 

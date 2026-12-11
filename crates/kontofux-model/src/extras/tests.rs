@@ -302,11 +302,10 @@ fn sample(key: &KeySpec) -> Value {
     })
 }
 
-const HOLDERS: [Scope; 10] = [
+const HOLDERS: [Scope; 9] = [
     Scope::Transaction,
     Scope::Account,
     Scope::Statement,
-    Scope::Connection,
     Scope::Security,
     Scope::Holdings,
     Scope::Position,

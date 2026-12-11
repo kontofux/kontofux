@@ -381,6 +381,7 @@ fn a_payment_not_sent_for_a_refused_login_counts_as_a_failed_login() {
             payee_verification: None,
             payee_warning_accepted: false,
             instant_status: None,
+            extras: kontofux_core::BankExtras::default(),
         }))
     };
     let refused = PaymentOutcome::NotSent(BankError::new(BankErrorKind::AccessBlocked, "9931"));

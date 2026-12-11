@@ -27,7 +27,7 @@ use kontofux_banking::{
 };
 use kontofux_model::offline_demo::DemoAccount;
 use kontofux_model::sepa::{self, ScheduleError, MAX_SCHEDULE_DAYS};
-use kontofux_model::{Currency, Date, HeldPayment, HeldStandingOrder, Money, StandingOrderSchedule};
+use kontofux_model::{BankExtras, Currency, Date, HeldPayment, HeldStandingOrder, Money, StandingOrderSchedule};
 
 use crate::{demo_account, log_in, payee, serves, standing_orders};
 
@@ -96,6 +96,7 @@ pub fn submit(
         payee_verification,
         payee_warning_accepted: false,
         instant_status: None,
+        extras: BankExtras::default(),
     };
     match prepare(today, connection, order) {
         Ok(expected) if expected == *prepared => {}

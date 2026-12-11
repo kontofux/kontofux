@@ -48,10 +48,10 @@ use kontofux_fints_banking::securities::{
 use kontofux_fints_banking::securities::{Price, Quantity as BankQuantity, QuantityKind as BankQuantityKind};
 use kontofux_fints_banking::statement::{Diagnostic, Severity};
 use kontofux_fints_banking::{DepotActivity, Holdings};
-use kontofux_model::{Currency, Decimal, Isin, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn};
+use kontofux_model::{BankExtras, Currency, Isin, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn};
 
 use super::transactions::bounded;
-use super::{date, money};
+use super::{date, decimal, money};
 
 /// "Depotwährung" of a security quoted in pieces.
 const PIECES: &str = "STK";
@@ -99,6 +99,7 @@ pub fn holdings(read: &Holdings, max_positions: usize, incomplete: bool) -> Remo
         positions: Vec::new(),
         incomplete: incomplete || noticed_a_gap(read.diagnostics()),
         skipped: 0,
+        extras: BankExtras::default(),
     };
     for statement in read.statements() {
         mapped.skipped = add(mapped.skipped, statement.unreadable().len());
@@ -148,6 +149,7 @@ fn position(bank: &Position) -> Option<(RemotePosition, bool)> {
         market_values,
         cost_price,
         purchase_date: details.and_then(|details| details.purchase_date()).and_then(date),
+        extras: BankExtras::default(),
     };
     Some((position, values_complete))
 }
@@ -168,6 +170,7 @@ pub fn movements(
         entries: Vec::new(),
         incomplete: incomplete || noticed_a_gap(read.diagnostics()),
         skipped: 0,
+        statements: Vec::new(),
     };
     for statement in read.statements() {
         mapped.skipped = add(mapped.skipped, statement.unreadable().len());
@@ -230,6 +233,7 @@ fn movement(
         settlement_date,
         reversal: bank.is_reversal(),
         narrative: bounded(&bank.narrative().join("\n"), MAX_NARRATIVE_LEN),
+        extras: BankExtras::default(),
     })
 }
 
@@ -241,6 +245,7 @@ fn security(id: &SecurityId, type_code: Option<String>) -> Option<RemoteSecurity
         wkn: id.wkn().and_then(|wkn| Wkn::new(wkn).ok()),
         name: bounded(id.description().trim(), MAX_SECURITY_NAME_LEN),
         type_code,
+        extras: BankExtras::default(),
     };
     (security.isin.is_some() || security.wkn.is_some() || !security.name.trim().is_empty()).then_some(security)
 }
@@ -278,11 +283,6 @@ fn price(bank: &Price) -> Option<SecurityPrice> {
         }),
         _ => None,
     }
-}
-
-/// The library's decimal as the app's: the same value, scale included.
-fn decimal(value: kontofux_fints_banking::Decimal) -> Option<Decimal> {
-    Decimal::new(value.mantissa(), value.scale()).ok()
 }
 
 /// The time of `timestamp` in minutes after midnight, if it has one.

@@ -103,7 +103,14 @@ mod tests {
             return_reason: None,
             bank_ref: Some(bank_ref.into()),
             external_id: None,
+            extras: iso_code(),
         }
+    }
+
+    fn iso_code() -> kontofux_core::BankExtras {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.text(kontofux_core::extras::keys::ISO_CODE, "PMNT/RDDT/ESDD");
+        extras.build()
     }
 
     fn imported(entries: Vec<RemoteTransaction>) -> ImportedAccount {
@@ -176,6 +183,7 @@ mod tests {
         let statement =
             to_parsed_statements(file(FileFormat::Mt940, vec![remote("BREF-1", BookingStatus::Booked)])).remove(0);
         assert_eq!(db.import_transactions(&statement, account, IMPORT_DAY, kontofux_core::Timestamp(0)).imported, 1);
+        assert_eq!(db.transactions[0].extras, iso_code(), "what the bank says is stored with it");
 
         let summary = db
             .apply_sync_batch(SyncBatch {

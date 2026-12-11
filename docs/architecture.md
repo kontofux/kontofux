@@ -1398,7 +1398,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (24). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (25). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -1440,7 +1440,21 @@ stored data has (§6).
   rest: decimals with at most 18 places and never an `i64::MIN` mantissa,
   ISIN (check digit) and WKN checked when decoded, currencies, a movement's
   text ≤ 1 KiB, at least one date per movement, ranges that lie within the
-  one asked for; a violation refuses the whole response. A prompt waits up to 15 minutes, then
+  one asked for; a violation refuses the whole response.
+  What a bank says beyond the fields travels as `BankExtras` (§2) of a
+  transaction, security, position, holdings, movement, document or order
+  result, as an account's `balance_details`, and as `RemoteStatement { day,
+  extras }` of the statements read (≤ 5 000 per account, ≤ 10 000 per
+  response). `BankExtras::check` (`kontofux-model`) admits only keys the table
+  has, with their shape and where they belong: no blank text, no NUL, ≤ 1 KiB
+  (notes and purposes 16 KiB, what a bank must tell with an account statement
+  128 KiB), ≤ 1 000 records per list, ≤ 128 values per set and record,
+  ≤ 512 KiB per set. Those of transactions and movements travel with them
+  (≤ 64 MiB per response, counted by `ClientSession` as they arrive), the
+  others in the response (≤ 3 MiB, so it fits its frame with the most
+  positions). The limits are the protocol's, not the database's, and no
+  bank's data fails a sync: the adapter stays below them, leaves out what
+  is too much and says how much that was. A prompt waits up to 15 minutes, then
   `PromptClosed` and the operation fails with `TimedOut`; the backend also
   closes a prompt it no longer needs (an approval the bank has). An answer
   that doesn't fit its prompt, an answer to a prompt never sent, decreasing
@@ -1946,7 +1960,8 @@ their module documentation):
 
 - Status: `BOOK` (or no status in a camt.053) → booked, `PDNG` (and every
   MT942 entry) → pending, `FUTR` → future; `INFO`, and no status in a
-  camt.052/054, is information only: no transaction.
+  camt.052/054, is information only: no transaction, but a record of its
+  statement (below).
 - Date: the entry's booking date, else its statement's, else the value
   date; without any the entry is left out and counted.
 - Amounts exactly (`Money`), never via f64; an amount the app can't hold
@@ -1970,6 +1985,22 @@ their module documentation):
   unstructured remittance (pieces joined by line breaks), else the creditor
   reference; `Purp/Cd` is the SEPA purpose code; the creditor id is read
   where the DFÜ agreement puts it (`Cdtr/…/PrvtId/Othr` of scheme `SEPA`).
+- What a transaction has no field for goes into its `extras`
+  (`mapping/extras.rs`, §2): the original amount, the amount before fees and
+  the fees; the ultimate party, the account number and bank code without
+  IBAN; the reversal mark; the structured creditor reference, instruction id,
+  the references of the payment and of its booking where the transaction's
+  is another; the ISO code (`PMNT/RCDT/ESCT`), and the proprietary code where
+  the fields don't give it back; the batch it is or is part of (message id,
+  number of payments, total) and, where the batch stays one transaction, its
+  payments (as many as fit, the others counted). What repeats a field or says
+  nothing (an amount equal to the one booked, a fee of zero, an entry number)
+  is left out: an ordinary camt booking has only its ISO code, an MT940 one
+  nothing. Recognising duplicates doesn't read them.
+- Entries for information only, bookings without a date or with an amount
+  the app can't hold, and the number of unreadable ones go into a
+  `RemoteStatement`, dated by the closing balance or the last booking. The app
+  doesn't store these yet.
 - Account: by IBAN, else bank code and number (a camt `Othr/Id` written
   `BLZ/number` is split, and is never an IBAN); closing and available
   balance.

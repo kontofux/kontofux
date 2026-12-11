@@ -469,6 +469,7 @@ pub fn to_transaction(remote: RemoteTransaction) -> Transaction {
         primanota_number: remote.primanota_number,
         batch_reference: remote.batch_reference,
         return_reason: remote.return_reason,
+        extras: remote.extras,
         provenance: TransactionProvenance {
             bank_ref: remote.bank_ref,
             external_id: remote.external_id,

@@ -68,6 +68,15 @@ impl ExtrasBuilder {
         ExtrasBuilder { items }
     }
 
+    /// Sets every value of `values`, e.g. those a transaction shares with a
+    /// record of a payment.
+    pub fn values(&mut self, values: RecordBuilder) -> &mut Self {
+        for Item { key, value } in values.items {
+            put(&mut self.items, key, Value::Plain(value));
+        }
+        self
+    }
+
     pub fn records(&mut self, key: Key<[Record]>, records: Vec<Record>) -> &mut Self {
         if !records.is_empty() {
             put(&mut self.items, key.number, Value::Records(records.into()));
