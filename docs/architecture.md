@@ -1499,7 +1499,12 @@ stored data has (§6).
   others in the response (≤ 3 MiB, so it fits its frame with the most
   positions). The limits are the protocol's, not the database's, and no
   bank's data fails a sync: the adapter stays below them, leaves out what
-  is too much and says how much that was. A prompt waits up to 15 minutes, then
+  is too much and says how much that was. Of a statement's set the lists of
+  entries that are no bookings take a quarter each (information, unusable),
+  their unreadable texts an eighth, the other lists and what is nested in
+  entries an eighth each, leaving room for the plain values; where those
+  need more, the entries are left out and counted (`RECORDS_LEFT_OUT`), and
+  a set still beyond 512 KiB is left out (`Budget`). A prompt waits up to 15 minutes, then
   `PromptClosed` and the operation fails with `TimedOut`; the backend also
   closes a prompt it no longer needs (an approval the bank has). An answer
   that doesn't fit its prompt, an answer to a prompt never sent, decreasing

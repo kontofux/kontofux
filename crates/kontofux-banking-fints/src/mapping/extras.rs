@@ -45,12 +45,15 @@ mod details;
 mod statement;
 
 /// The most the payments of one batch take of a transaction's extras, and
-/// each of the lists of entries of a statement's (for information,
-/// unusable, unreadable).
+/// each of the lists of entries of a statement's (for information and
+/// unusable; the texts of unreadable ones take less).
 const MAX_PARTS_SIZE: usize = MAX_EXTRAS_SIZE / 2;
 const MAX_ENTRIES_SIZE: usize = MAX_EXTRAS_SIZE / 4;
+const MAX_UNREADABLE_SIZE: usize = MAX_EXTRAS_SIZE / 8;
 /// The most the other lists of a set take together, and those that belong
-/// to its records. The rest of the limit is ample for the plain values.
+/// to its records. The rest of the limit is for the plain values; where
+/// they need more, the lists of entries go ([`EntryRecords::into_extras`]),
+/// and a set still too large is left out ([`Budget`]).
 const MAX_LISTS_SIZE: usize = MAX_EXTRAS_SIZE / 8;
 
 /// How much of what a bank says besides the bookings one response may
@@ -79,7 +82,10 @@ impl Budget {
     /// of the same account.
     pub(super) fn statement(&mut self, statement: &RemoteStatement, before: usize) -> bool {
         let size = statement.extras.size();
-        let fits = before < MAX_STATEMENT_RECORDS && self.statements > 0 && size <= self.in_response;
+        let fits = before < MAX_STATEMENT_RECORDS
+            && self.statements > 0
+            && size <= MAX_EXTRAS_SIZE
+            && size <= self.in_response;
         if fits {
             self.statements -= 1;
             self.in_response -= size;
@@ -91,7 +97,7 @@ impl Budget {
     /// security and travel in the response, if they don't fit into it.
     pub fn bound(&mut self, extras: &mut BankExtras) {
         let size = extras.size();
-        let fits = size <= self.in_response;
+        let fits = size <= MAX_EXTRAS_SIZE && size <= self.in_response;
         if fits {
             self.in_response -= size;
         } else {
@@ -104,7 +110,7 @@ impl Budget {
     /// ahead of the response, still fit.
     pub(super) fn ahead(&mut self, extras: &BankExtras) -> bool {
         let size = extras.size();
-        let fits = size <= self.ahead;
+        let fits = size <= MAX_EXTRAS_SIZE && size <= self.ahead;
         if fits {
             self.ahead -= size;
         }
@@ -423,9 +429,10 @@ impl<'a> EntryRecords<'a> {
     }
 
     /// What `statement` says beyond its transactions, these entries
-    /// included.
+    /// included as far as there is room beside the rest: where it says too
+    /// much, they are left out and counted.
     pub fn into_extras(self, statement: &Statement) -> BankExtras {
-        let mut unreadable = RecordList::new(MAX_ENTRIES_SIZE);
+        let mut unreadable = RecordList::new(MAX_UNREADABLE_SIZE);
         for content in statement.unreadable().iter().filter_map(Unreadable::content) {
             unreadable.add(|| {
                 let mut record = Record::builder();
@@ -441,13 +448,20 @@ impl<'a> EntryRecords<'a> {
         let lists_left_out = statement::about(&mut extras, statement);
         let left_out =
             lists_left_out + self.information.left_out + self.unusable.left_out + unreadable.left_out + nested.left_out;
-        extras
+        extras.put(keys::UNREADABLE, some_of(statement.unreadable().len()));
+        let entries = self.information.records.len() + self.unusable.records.len() + unreadable.records.len();
+        let mut with_entries = extras.clone();
+        with_entries
             .records(keys::INFORMATION_ENTRIES, self.information.records)
             .records(keys::UNUSABLE_ENTRIES, self.unusable.records)
             .records(keys::UNREADABLE_ENTRIES, unreadable.records)
             .records(keys::NESTED, nested.records)
-            .put(keys::RECORDS_LEFT_OUT, some_of(left_out))
-            .put(keys::UNREADABLE, some_of(statement.unreadable().len()));
+            .put(keys::RECORDS_LEFT_OUT, some_of(left_out));
+        let with_entries = with_entries.build();
+        if with_entries.size() <= MAX_EXTRAS_SIZE {
+            return with_entries;
+        }
+        extras.put(keys::RECORDS_LEFT_OUT, some_of(left_out + entries));
         extras.build()
     }
 }
@@ -563,6 +577,29 @@ mod tests {
         assert!(!budget.statement(&statement, 0), "the most of a response");
         let mut full = Budget { in_response: 0, ..Budget::default() };
         assert!(!full.statement(&statement, 0));
+    }
+
+    /// A set beyond the protocol's limit would fail the whole response: it
+    /// is left out and counted instead.
+    #[test]
+    fn a_set_too_large_for_the_protocol_is_left_out() {
+        let note = |n: usize| {
+            let mut record = Record::builder();
+            record.text(keys::PURPOSE, &*format!("{n}{}", "x".repeat(16_000)));
+            record.build().unwrap()
+        };
+        let mut huge = BankExtras::builder();
+        huge.records(keys::INFORMATION_ENTRIES, (0..40).map(note).collect());
+        let huge = huge.build();
+        assert!(huge.size() > MAX_EXTRAS_SIZE);
+
+        let mut budget = Budget::default();
+        assert!(!budget.statement(&RemoteStatement { day: None, extras: huge.clone() }, 0));
+        assert!(!budget.ahead(&huge));
+        let mut bounded = huge;
+        budget.bound(&mut bounded);
+        assert!(bounded.is_empty());
+        assert_eq!(budget.left_out, 3);
     }
 
     #[test]

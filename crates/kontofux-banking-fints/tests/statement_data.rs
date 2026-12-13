@@ -124,3 +124,40 @@ fn a_statement_with_countless_balances_keeps_the_first_and_counts_the_others() {
     assert!(kept > 100 && kept <= 1_000, "{kept}");
     assert_eq!(kept as i64 + left_out, 5_001, "and the closing one behind them");
 }
+
+/// A statement that fills every list with long texts: what doesn't fit is
+/// left out and counted, and the rest of the file is read.
+#[test]
+fn a_statement_full_of_everything_is_kept_as_far_as_it_fits() {
+    let long = "x".repeat(900);
+    let entry = |status: &str, amount: &str| {
+        format!(
+            "<Ntry><Amt Ccy=\"EUR\">{amount}</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>{status}</Cd></Sts>\
+             <BookgDt><Dt>2026-01-05</Dt></BookgDt><NtryDtls><TxDtls><RmtInf><Ustrd>{long}</Ustrd>\
+             <Strd><AddtlRmtInf>{long}</AddtlRmtInf></Strd></RmtInf></TxDtls></NtryDtls></Ntry>"
+        )
+    };
+    let mut entries = String::new();
+    for _ in 0..400 {
+        entries += &entry("INFO", "1.00");
+        entries += &entry("BOOK", "1.001");
+        entries += &format!(
+            "<Ntry><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><AddtlNtryInf>{long}</AddtlNtryInf></Ntry>"
+        );
+    }
+    let interest = format!("<Intrst><Rsn>{long}</Rsn></Intrst>").repeat(400);
+    let notes = format!("<AddtlRptInf>{}</AddtlRptInf>", "y".repeat(16_000));
+    let document = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:camt.052.001.08\">\
+         <BkToCstmrAcctRpt><GrpHdr><MsgId>M</MsgId><CreDtTm>2026-01-12T10:00:00</CreDtTm></GrpHdr><Rpt><Id>R</Id>\
+         <Acct><Id><IBAN>DE89370400440532013000</IBAN></Id><Ccy>EUR</Ccy></Acct>{interest}{notes}{entries}</Rpt>\
+         </BkToCstmrAcctRpt></Document>"
+    );
+
+    let data = read(document.as_bytes());
+
+    let statement = only_statement(&data);
+    assert!(statement.extras.size() <= kontofux_model::extras::MAX_EXTRAS_SIZE);
+    assert!(!statement.extras.records(keys::INFORMATION_ENTRIES).is_empty());
+    assert!(statement.extras.get(keys::RECORDS_LEFT_OUT).is_some_and(|left_out| left_out > 0));
+}
