@@ -1045,7 +1045,8 @@ pub(crate) fn position_detail(
     let statement_date = statement.map(|snapshot| snapshot.as_of);
     let listed = statement.filter(|snapshot| snapshot.source == SnapshotSource::Bank);
     let listed = listed.and_then(|snapshot| snapshot.positions.iter().find(|p| p.security_id == security_id));
-    let bank = listed.map(|position| depot_bank_details::position_rows(security, position, settings));
+    let depot = database.account(account_id).map(kontofux_core::Account::currency);
+    let bank = listed.map(|position| depot_bank_details::position_rows(security, position, depot, settings));
     let bank = bank.unwrap_or_default();
 
     let mut identifiers = Vec::new();

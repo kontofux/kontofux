@@ -41,13 +41,19 @@ const MAX_PARTS: usize = 10;
 /// The kind of a part of a position that is simply available.
 const AVAILABLE_IN_TOTAL: i64 = 13;
 
-/// What the bank says about a `position` of `security`.
-pub(crate) fn position_rows(security: &Security, position: &SnapshotPosition, settings: Settings) -> Vec<DetailTexts> {
+/// What the bank says about a `position` of `security` in a depot account
+/// of the currency `depot`.
+pub(crate) fn position_rows(
+    security: &Security,
+    position: &SnapshotPosition,
+    depot: Option<Currency>,
+    settings: Settings,
+) -> Vec<DetailTexts> {
     let extras = &position.extras;
-    let mut rows: Vec<DetailTexts> = [interest_row(extras, settings), value_row(extras, settings), price_row(extras)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let depot = depot.or(position.value.map(|value| value.currency()));
+    let mut rows: Vec<DetailTexts> = interest_row(extras, settings).into_iter().collect();
+    rows.extend(value_rows(extras, depot, settings));
+    rows.extend(price_row(extras));
     rows.extend(part_rows(extras.records(keys::SUB_BALANCES), settings));
     rows.extend(security_rows(&security.extras, settings));
     rows
@@ -98,8 +104,9 @@ fn interest_row(extras: &BankExtras, settings: Settings) -> Option<DetailTexts> 
     Some(texts.marked_negative(amounts.iter().any(|amount| amount.value.is_negative())))
 }
 
-/// The value in other currencies, and the rate the bank uses.
-fn value_row(extras: &BankExtras, settings: Settings) -> Option<DetailTexts> {
+/// The values the bank gives: in the `depot`'s currency where its own isn't
+/// a whole number of cents, in other currencies with the rate it uses.
+fn value_rows(extras: &BankExtras, depot: Option<Currency>, settings: Settings) -> Vec<DetailTexts> {
     let rate = extras.get(keys::EXCHANGE_RATE).map(|rate| {
         let value = decimal_text(rate, RATE_PLACES, settings);
         match (extras.get(keys::EXCHANGE_FROM), extras.get(keys::EXCHANGE_TO)) {
@@ -107,13 +114,23 @@ fn value_row(extras: &BankExtras, settings: Settings) -> Option<DetailTexts> {
             _ => value,
         }
     });
-    let amounts = amounts(extras.records(keys::MARKET_VALUES));
-    let Some(value) = joined(amounts.iter().map(|amount| exact_text(*amount, settings))) else {
-        return row(gettext("Exchange Rate"), rate.as_deref());
+    let (own, foreign): (Vec<ExactAmount>, Vec<ExactAmount>) =
+        amounts(extras.records(keys::MARKET_VALUES)).into_iter().partition(|amount| Some(amount.currency) == depot);
+    let values = |title: String, amounts: &[ExactAmount]| {
+        let value = joined(amounts.iter().map(|amount| exact_text(*amount, settings)))?;
+        let texts = DetailTexts::new(title, &value);
+        Some(texts.marked_negative(amounts.iter().any(|amount| amount.value.is_negative())))
     };
-    let rate = rate.map(|rate| gettext("Exchange rate: {rate}").replace("{rate}", &rate));
-    let texts = DetailTexts::new(gettext("Value in Foreign Currency"), &value).with_note(rate);
-    Some(texts.marked_negative(amounts.iter().any(|amount| amount.value.is_negative())))
+    // Translators: the value of a position of securities as the bank says,
+    // exactly.
+    let own = values(gettext("Value According to the Bank"), &own);
+    let foreign = match values(gettext("Value in Foreign Currency"), &foreign) {
+        Some(texts) => {
+            Some(texts.with_note(rate.map(|rate| gettext("Exchange rate: {rate}").replace("{rate}", &rate))))
+        }
+        None => row(gettext("Exchange Rate"), rate.as_deref()),
+    };
+    [own, foreign].into_iter().flatten().collect()
 }
 
 fn amounts(records: &[Record]) -> Vec<ExactAmount> {
@@ -373,7 +390,7 @@ pub(crate) mod tests {
             bank_purchase_date: None,
             extras,
         };
-        position_rows(&security(security_extras), &position, Settings::default())
+        position_rows(&security(security_extras), &position, Some(Currency::EUR), Settings::default())
     }
 
     fn of_movement(extras: BankExtras) -> Vec<DetailTexts> {
@@ -426,7 +443,7 @@ pub(crate) mod tests {
             extras
                 .put(keys::ACCRUED_DAYS, 117)
                 .records(keys::ACCRUED_INTEREST, vec![money("68.12", "EUR"), money("72.2", "USD")])
-                .records(keys::MARKET_VALUES, vec![money("5372.875", "USD")])
+                .records(keys::MARKET_VALUES, vec![money("5372.875", "USD"), money("5063.875", "EUR")])
                 .put(keys::EXCHANGE_RATE, decimal("0.94248"))
                 .put(keys::EXCHANGE_FROM, Currency::new("USD").ok())
                 .put(keys::EXCHANGE_TO, Currency::EUR)
@@ -484,6 +501,7 @@ pub(crate) mod tests {
             shown(of_position(bond(), BankExtras::default())),
             [
                 "Accrued Interest: 68,12 € · 72,20 $ (For 117 days)",
+                "Value According to the Bank: 5.063,875 €",
                 "Value in Foreign Currency: 5.372,875 $ (Exchange rate: 0,94248 (USD → EUR))",
                 "Price Source: Exchange XETR · Indicative price (2026-12-11 17:30)",
                 "Available: 20,5 (Securities account abroad · LU)",

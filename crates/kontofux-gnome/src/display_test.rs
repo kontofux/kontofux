@@ -112,58 +112,166 @@ pub(crate) fn text_scale(scale: f64) -> impl Drop {
 /// its plural form); `None` if it isn't one. Translations can't be turned on
 /// in a test: they are chosen once for the whole process.
 pub(crate) fn german(text: &str) -> Option<&'static str> {
-    static CATALOG: OnceLock<HashMap<String, String>> = OnceLock::new();
     let catalog =
         CATALOG.get_or_init(|| parse_catalog(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../po/de.po"))));
     catalog.get(text).map(String::as_str)
 }
 
-/// The messages of the catalog `po` and their translations.
+/// The messages of the catalog `po` and their translations; of a plural
+/// both forms.
 fn parse_catalog(po: &str) -> HashMap<String, String> {
     let parse_entry = |entry: &str| {
         let mut fields: HashMap<&str, String> = HashMap::new();
         let mut field = "";
         for line in entry.lines().filter(|line| !line.starts_with('#')) {
             // `msgid "text"`, continued by lines of only `"text"`.
-            let (keyword, text) = line.split_once('"')?;
+            let Some((keyword, text)) = line.split_once('"') else { return Vec::new() };
             field = if keyword.is_empty() { field } else { keyword.trim_end() };
-            let text = text.strip_suffix('"')?.replace("\\n", "\n").replace("\\\"", "\"");
-            fields.entry(field).or_default().push_str(&text);
+            let Some(text) = text.strip_suffix('"') else { return Vec::new() };
+            fields.entry(field).or_default().push_str(&text.replace("\\n", "\n").replace("\\\"", "\""));
         }
+        let mut messages = Vec::new();
         // The header is the translation of the empty message.
-        let message = fields.remove("msgid_plural").or_else(|| fields.remove("msgid")).filter(|m| !m.is_empty())?;
-        Some((message, fields.remove("msgstr[1]").or_else(|| fields.remove("msgstr"))?))
+        if let Some(message) = fields.remove("msgid").filter(|message| !message.is_empty()) {
+            match fields.remove("msgid_plural") {
+                Some(plural) => {
+                    messages.extend(fields.remove("msgstr[0]").map(|singular| (message, singular)));
+                    messages.extend(fields.remove("msgstr[1]").map(|translation| (plural, translation)));
+                }
+                None => messages.extend(fields.remove("msgstr").map(|translation| (message, translation))),
+            }
+        }
+        messages
     };
-    po.split("\n\n").filter_map(parse_entry).collect()
+    po.split("\n\n").flat_map(parse_entry).collect()
 }
 
+/// A message of the source with placeholders ("{amount} credited"): its
+/// pieces of text between them, and its translation.
+struct Template {
+    /// The text before the first placeholder, then each placeholder's name
+    /// and the text after it.
+    pieces: Vec<(Option<String>, String)>,
+    translation: &'static str,
+}
+
+impl Template {
+    /// `message` with placeholders, unless it has none or so little text of
+    /// its own ("{a} · {b}") that it would fit any text.
+    fn of(message: &str, translation: &'static str) -> Option<Self> {
+        let mut pieces = Vec::new();
+        let (first, mut rest) = message.split_once('{')?;
+        pieces.push((None, first.to_owned()));
+        while !rest.is_empty() {
+            let (name, after) = rest.split_once('}')?;
+            let (text, next) = after.split_once('{').unwrap_or((after, ""));
+            pieces.push((Some(name.to_owned()), text.to_owned()));
+            rest = next;
+        }
+        let letters = pieces.iter().flat_map(|(_, text)| text.chars()).filter(|c| c.is_alphabetic()).count();
+        (letters >= 3).then_some(Template { pieces, translation })
+    }
+
+    /// The translation of `text`, if it is the message with its
+    /// placeholders filled in.
+    fn translate(&self, text: &str) -> Option<String> {
+        let (_, first) = &self.pieces[0];
+        let mut rest = text.strip_prefix(first.as_str())?;
+        let mut filled = Vec::new();
+        for (index, (name, after)) in self.pieces.iter().enumerate().skip(1) {
+            let last = index == self.pieces.len() - 1;
+            let end = match (after.is_empty(), last) {
+                (_, true) => rest.strip_suffix(after.as_str())?.len(),
+                (true, false) => return None,
+                (false, false) => rest.find(after.as_str())?,
+            };
+            filled.push((name.as_deref()?, &rest[..end]));
+            rest = &rest[end + after.len()..];
+        }
+        let mut translated = self.translation.to_owned();
+        for (name, value) in filled {
+            translated = translated.replace(&format!("{{{name}}}"), value);
+        }
+        Some(translated)
+    }
+}
+
+/// The German translation of `text` as the app would show it: a message of
+/// the source, one with its placeholders filled in, or, line by line and
+/// between " · ", made of such messages. Else `text` as it is.
+pub(crate) fn german_text(text: &str) -> String {
+    static TEMPLATES: OnceLock<Vec<Template>> = OnceLock::new();
+    let templates = TEMPLATES.get_or_init(|| {
+        let catalog =
+            CATALOG.get_or_init(|| parse_catalog(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../po/de.po"))));
+        let mut templates: Vec<Template> =
+            catalog.iter().filter_map(|(message, translation)| Template::of(message, translation)).collect();
+        // The one with the most text of its own fits best; always the same.
+        let own = |template: &Template| template.pieces.iter().map(|(_, text)| text.len()).sum::<usize>();
+        templates.sort_by(|a, b| own(b).cmp(&own(a)).then_with(|| a.translation.cmp(b.translation)));
+        templates
+    });
+    let piece = |piece: &str| {
+        german(piece)
+            .map(str::to_owned)
+            .or_else(|| templates.iter().find_map(|template| template.translate(piece)))
+            .unwrap_or_else(|| piece.to_owned())
+    };
+    if let Some(whole) = german(text) {
+        return whole.to_owned();
+    }
+    let line = |line: &str| line.split(" · ").map(piece).collect::<Vec<_>>().join(" · ");
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
+}
+
+static CATALOG: OnceLock<HashMap<String, String>> = OnceLock::new();
+
 /// Shows the labels in `widget` in German whose text is a message of the
-/// source.
+/// source, or made of such (see [`german_text`]).
 pub(crate) fn show_german(widget: &gtk::Widget) {
     if let Some(label) = widget.downcast_ref::<gtk::Label>() {
-        if let Some(text) = german(&label.label()) {
-            label.set_label(text);
+        let text = german_text(&label.label());
+        if text != label.label() {
+            label.set_label(&text);
         }
     }
     std::iter::successors(widget.first_child(), gtk::Widget::next_sibling).for_each(|child| show_german(&child));
 }
 
-/// Fails if a row of a dialog for one of `rows`, with its title in English or
-/// in German, doesn't fit the least window or is broken without need, at any
-/// text size. Skipped without a display.
+/// Fails if a row of a dialog for one of `rows`, in English or in German
+/// (its title must have a translation; note and value are translated where
+/// they are made of messages, see [`german_text`]), doesn't fit the least
+/// window or is broken without need, at any text size. Skipped without a
+/// display.
 pub(crate) fn assert_rows_fit(rows: Vec<DetailTexts>) {
+    let translated = |title: &str| german(title).unwrap_or_else(|| panic!("no translation: {title}")).into();
+    rows_fit(rows, translated);
+}
+
+/// [`assert_rows_fit`] for rows named by what the bank says (the names of
+/// the payments of a batch, the bank's names for its values): their titles
+/// are the same in German, or made of messages.
+pub(crate) fn assert_named_rows_fit(rows: Vec<DetailTexts>) {
+    rows_fit(rows, german_text);
+}
+
+fn rows_fit(rows: Vec<DetailTexts>, translated: fn(&str) -> String) {
     with_gtk(move || {
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let _scaled = text_scale(scale);
             for texts in &rows {
-                let translated =
-                    |title: &str| german(title).unwrap_or_else(|| panic!("no translation: {title}")).into();
-                let titles = [
-                    texts.title.clone(),
-                    if texts.title.is_empty() { String::new() } else { translated(&texts.title) },
-                ];
-                for title in titles {
-                    let row = detail_row(&DetailTexts { title: title.clone(), ..texts.clone() }, &[]);
+                let in_german = DetailTexts {
+                    title: if texts.title.is_empty() { String::new() } else { translated(&texts.title) },
+                    note: texts.note.as_deref().map(german_text),
+                    value: match texts.value.iban {
+                        None => crate::iban_text::IbanText::plain(german_text(&texts.value.text)),
+                        Some(_) => texts.value.clone(),
+                    },
+                    ..texts.clone()
+                };
+                for texts in [texts.clone(), in_german] {
+                    let title = texts.title.clone();
+                    let row = detail_row(&texts, &[]);
                     // The least window's, less the margins of a dialog.
                     for room in [360 - 2 * 12, 560, 1200] {
                         let least = row.measure(gtk::Orientation::Horizontal, -1).0;
@@ -285,4 +393,19 @@ pub(crate) fn shortcuts(widget: &impl IsA<gtk::Widget>) -> Vec<gtk::Shortcut> {
         .flat_map(|controller| controller.iter::<glib::Object>().flatten().collect::<Vec<_>>())
         .filter_map(|shortcut| shortcut.downcast().ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texts_made_of_messages_are_shown_in_german() {
+        assert_eq!(german_text("Booked"), german("Booked").unwrap());
+        let credited = german("{amount} credited").unwrap().replace("{amount}", "0,50 €");
+        let charged = german("{amount} charged").unwrap().replace("{amount}", "1,50 €");
+        assert_eq!(german_text("1,50 € charged\n0,50 € credited"), format!("{charged}\n{credited}"));
+        assert_eq!(german_text("Not a message"), "Not a message");
+        assert_eq!(german_text("DE02120300000000202051 · Main Account"), "DE02120300000000202051 · Main Account");
+    }
 }

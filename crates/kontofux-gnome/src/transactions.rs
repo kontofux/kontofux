@@ -2369,6 +2369,7 @@ mod tests {
         });
         let ibans = details.payment.iter().filter(|texts| texts.value.iban.is_some()).count();
         assert_eq!(ibans, 1, "shown in the wider IBAN font");
+        assert!(details.batch.rows.len() > 3, "with the payments of a batch");
         details
     }
 
@@ -2539,8 +2540,10 @@ mod tests {
         let mut details: Vec<DetailTexts> = [out, returned, pending]
             .into_iter()
             .map(details_of)
+            .inspect(|details| assert!(details.payment.len() > 5))
             .flat_map(|details| [details.payment, details.batch.rows, details.more.rows].concat())
             .collect();
+        assert!(details.iter().any(|texts| texts.amount.is_some()), "with the payments of a batch");
         details.push(
             DetailTexts::new("Recipient IBAN", "DE02120300000000202051").with_note(Some("From your transfer".into())),
         );
@@ -2548,12 +2551,7 @@ mod tests {
             crate::iban_text::Piece::Text("Main Account".into()),
             crate::iban_text::Piece::Iban("DE02120300000000202051".into()),
         ];
-        details.push(DetailTexts {
-            title: "Your Account".into(),
-            value: crate::iban_text::IbanText::join(account, " · "),
-            note: None,
-            negative: false,
-        });
+        details.push(DetailTexts::of("Your Account", crate::iban_text::IbanText::join(account, " · ")));
         details
     }
 

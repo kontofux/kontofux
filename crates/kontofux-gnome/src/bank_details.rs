@@ -25,7 +25,7 @@ use kontofux_core::{BankExtras, Currency, Decimal, Settings, Transaction};
 
 use crate::dates::{format_date, format_moment};
 use crate::depot_rows::decimal_text;
-use crate::detail_row::DetailTexts;
+use crate::detail_row::{AmountText, DetailTexts};
 use crate::i18n;
 use crate::iban_text::{IbanText, Piece};
 
@@ -84,9 +84,15 @@ pub(crate) fn amount_rows(tx: &Transaction, settings: Settings) -> Vec<DetailTex
         return Vec::new();
     }
     let text = |amount: ExactAmount| exact_text(amount, settings);
-    let original = extras.get(keys::ORIGINAL_AMOUNT);
     let rates = lines(extras.records(keys::EXCHANGE_RATES).iter().filter_map(|rate| rate_text(rate, settings)));
-    let before_fees = extras.get(keys::SETTLEMENT_AMOUNT).or(extras.get(keys::COUNTER_VALUE));
+    // The amount before the fees is the one in the account's currency; the
+    // bank may give the other as the settled one.
+    let own = |amount: &ExactAmount| amount.currency == tx.amount.currency();
+    let (before_fees, foreign) = match (extras.get(keys::SETTLEMENT_AMOUNT), extras.get(keys::COUNTER_VALUE)) {
+        (Some(settled), Some(counter)) if !own(&settled) && own(&counter) => (Some(counter), Some(settled)),
+        (settled, counter) => (settled.or(counter), None),
+    };
+    let original = extras.get(keys::ORIGINAL_AMOUNT).or(foreign);
     let (original, rate) = match original {
         Some(original) => {
             let title = if original.currency == tx.amount.currency() {
@@ -131,12 +137,38 @@ fn rate_text(rate: &Record, settings: Settings) -> Option<String> {
     })
 }
 
-/// The fees, and what they are for if the bank says.
+/// [`keys::SIDE`] of a credit; a debit is 2.
+const CREDIT: i64 = 1;
+
+/// [`keys::INCLUDED`] of a fee that is only announced.
+const ANNOUNCED: i64 = 2;
+
+/// `amount` with which way it went, where a list has amounts that went to
+/// the account: "1,50 € charged", "0,50 € credited".
+fn with_side(amount: String, credited: bool) -> String {
+    let text = if credited {
+        // Translators: a fee given back or interest received, e.g. "0,50 €
+        // credited" ("gutgeschrieben").
+        gettext("{amount} credited")
+    } else {
+        // Translators: a fee or interest taken from the account, e.g.
+        // "1,50 € charged" ("belastet").
+        gettext("{amount} charged")
+    };
+    text.replace("{amount}", &amount)
+}
+
+/// The fees, and what they are for if the bank says. Where some are given
+/// back, each says which way it went.
 fn charges_row(extras: &BankExtras, settings: Settings) -> Option<DetailTexts> {
     let records = extras.records(keys::CHARGE_RECORDS);
-    let one = |charge: &Record| charge.get(keys::AMOUNT).map(|amount| exact_text(amount, settings));
-    let total = extras.get(keys::CHARGES).map(|total| exact_text(total, settings));
+    let sides = records.iter().any(|charge| charge.get(keys::SIDE) == Some(CREDIT));
+    let one = |charge: &Record| {
+        let amount = exact_text(charge.get(keys::AMOUNT)?, settings);
+        Some(if sides { with_side(amount, charge.get(keys::SIDE) == Some(CREDIT)) } else { amount })
+    };
     // Fees in several currencies, or some given back, have no total.
+    let total = extras.get(keys::CHARGES).filter(|_| !sides).map(|total| exact_text(total, settings));
     let value = total.or_else(|| lines(records.iter().filter_map(one)))?;
     let kinds = joined(records.iter().filter_map(|charge| {
         let name = charge.text(keys::LABEL)?;
@@ -144,16 +176,29 @@ fn charges_row(extras: &BankExtras, settings: Settings) -> Option<DetailTexts> {
         let amount = one(charge).filter(|_| records.len() > 1).map(|amount| format!(" {amount}"));
         Some(format!("{name}{}{}", rate.unwrap_or_default(), amount.unwrap_or_default()))
     }));
-    let announced = records.iter().any(|charge| charge.get(keys::INCLUDED) == Some(2));
-    let announced = announced.then(|| gettext("Not all of it is in the amount booked"));
+    let announced = records.iter().filter(|charge| charge.get(keys::INCLUDED) == Some(ANNOUNCED)).count();
+    let announced = match announced {
+        0 => None,
+        // Translators: below fees the bank only announced.
+        all if all == records.len() => Some(gettext("Not in the amount booked")),
+        _ => Some(gettext("Not all of it is in the amount booked")),
+    };
     Some(DetailTexts::new(gettext("Fees"), &value).with_note(lines([kinds, announced].into_iter().flatten())))
 }
 
-/// The interest in the amount, for what time and at which rate.
+/// The interest in the amount, for what time and at which rate. Where some
+/// was received, each says which way it went.
 fn interest_row(extras: &BankExtras, settings: Settings) -> Option<DetailTexts> {
     let records = extras.records(keys::INTEREST);
-    let one = |interest: &Record| interest.get(keys::AMOUNT).map(|amount| exact_text(amount.abs(), settings));
-    let total = extras.get(keys::INTEREST_TOTAL).map(|total| exact_text(total, settings));
+    let received = |interest: &Record| {
+        interest.get(keys::AMOUNT).is_some_and(|amount| !amount.value.is_negative() && !amount.value.is_zero())
+    };
+    let sides = records.iter().any(received);
+    let one = |interest: &Record| {
+        let amount = exact_text(interest.get(keys::AMOUNT)?.abs(), settings);
+        Some(if sides { with_side(amount, received(interest)) } else { amount })
+    };
+    let total = extras.get(keys::INTEREST_TOTAL).filter(|_| !sides).map(|total| exact_text(total, settings));
     let value = total.or_else(|| lines(records.iter().filter_map(one)))?;
     let note = lines(records.iter().filter_map(|interest| {
         let number = interest.get(keys::INTEREST_NUMBER);
@@ -214,16 +259,38 @@ pub(crate) fn purpose_rows(extras: &BankExtras, settings: Settings) -> Vec<Detai
         let more = ngettext("and {n} more", "and {n} more", more).replace("{n}", &more.to_string());
         shown.note = Some(more);
     }
-    // Translators: what the bank adds to a payment in its own words.
-    [shown, row(gettext("Note From the Bank"), extras.text(keys::NOTES))].into_iter().flatten().collect()
+    let mut payers_notes: Vec<&str> = Vec::new();
+    for note in extras.records(keys::REMITTANCES).iter().filter_map(|remittance| remittance.text(keys::NOTES)) {
+        if !payers_notes.contains(&note) {
+            payers_notes.push(note);
+        }
+    }
+    let payers_notes = lines(payers_notes.into_iter().map(str::to_owned));
+    [
+        shown,
+        // Translators: what the payer wrote with the invoices a payment is
+        // for, in their words.
+        row(gettext("Note From the Payer"), payers_notes.as_deref()),
+        // Translators: what the bank adds to a payment in its own words.
+        row(gettext("Note From the Bank"), extras.text(keys::NOTES)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
+/// The ISO code of a document that is a credit note.
+const CREDIT_NOTE: &str = "CREN";
+
 /// `invoices` by number and date, and what was paid for them where they
-/// are the only ones.
+/// are the only ones. Credit notes are called so.
 fn invoices_row(extras: &BankExtras, invoices: &[Record], settings: Settings) -> Option<DetailTexts> {
+    let credit_note = |invoice: &Record| invoice.text(keys::KIND_CODE).map(str::trim) == Some(CREDIT_NOTE);
+    let all_credit_notes = invoices.iter().all(credit_note);
     let value = lines(invoices.iter().filter_map(|invoice| {
         let number = invoice.text(keys::DOCUMENT_NUMBER).map(str::to_owned);
-        joined(number.into_iter().chain(invoice.get(keys::DAY).map(format_date)))
+        let kind = (credit_note(invoice) && !all_credit_notes).then(|| gettext("Credit note"));
+        joined(number.into_iter().chain(invoice.get(keys::DAY).map(format_date)).chain(kind))
     }))?;
     let single = extras.records(keys::REMITTANCES).len() <= 1;
     let amounts = extras.records(keys::REFERRED_AMOUNTS).iter().filter(|_| single).filter_map(|amount| {
@@ -241,7 +308,14 @@ fn invoices_row(extras: &BankExtras, invoices: &[Record], settings: Settings) ->
         Some(format!("{name} {}", exact_text(amount.get(keys::AMOUNT)?, settings)))
     });
     let count = u32::try_from(invoices.len()).unwrap_or(u32::MAX);
-    Some(DetailTexts::new(ngettext("Invoice", "Invoices", count), &value).with_note(joined(amounts)))
+    let title = if all_credit_notes {
+        // Translators: documents a payment is for that give money back
+        // ("Gutschrift").
+        ngettext("Credit Note", "Credit Notes", count)
+    } else {
+        ngettext("Invoice", "Invoices", count)
+    };
+    Some(DetailTexts::new(title, &value).with_note(joined(amounts)))
 }
 
 /// When and with which card it was paid.
@@ -275,19 +349,40 @@ pub(crate) struct Section {
     pub(crate) rows: Vec<DetailTexts>,
 }
 
+/// Whether `reference` is one Kontofux gave a payment of a batch the bank
+/// booked as one: the booking's own, "#" and the payment's number.
+pub(crate) fn is_numbered_part(reference: &str) -> bool {
+    reference
+        .rsplit_once('#')
+        .is_some_and(|(_, number)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `tx` is one payment of a batch the bank booked as one: it has a
+/// reference of its own beside the booking's, or one Kontofux numbered.
+fn is_part_of_batch(tx: &Transaction) -> bool {
+    tx.extras.text(keys::BOOKING_REFERENCE).is_some() || tx.provenance.bank_ref.as_deref().is_some_and(is_numbered_part)
+}
+
 /// That the booking is several payments, or the transaction one of them;
-/// nothing where [`batch_section`] lists them.
+/// nothing where [`batch_section`] lists them. The bank's total of a batch
+/// may be another amount than the one booked, e.g. without its fee: then the
+/// transaction is only said to be one of them where it is known to be.
 pub(crate) fn batch_row(tx: &Transaction, settings: Settings) -> Option<DetailTexts> {
     let count = tx.extras.get(keys::BATCH_COUNT)?;
     if !tx.extras.records(keys::PARTS).is_empty() {
         return None;
     }
     let value = match tx.extras.get(keys::BATCH_TOTAL) {
-        // Translators: the transaction is one of the {n} payments of a
-        // batch, {amount} together.
         Some(total) => {
-            ngettext("One of {n} payment, {amount} in total", "One of {n} payments, {amount} in total", n(count))
-                .replace("{amount}", &exact_text(total.abs(), settings))
+            let text = if is_part_of_batch(tx) {
+                // Translators: the transaction is one of the {n} payments of
+                // a batch, {amount} together.
+                ngettext("One of {n} payment, {amount} in total", "One of {n} payments, {amount} in total", n(count))
+            } else {
+                // Translators: a batch of {n} payments, {amount} together.
+                ngettext("{n} payment, {amount} in total", "{n} payments, {amount} in total", n(count))
+            };
+            text.replace("{amount}", &exact_text(total.abs(), settings))
         }
         None => payments_text(count),
     };
@@ -312,8 +407,9 @@ pub(crate) fn batch_section(tx: &Transaction, settings: Settings) -> Section {
     if parts.is_empty() {
         return Section::default();
     }
+    let booked = (tx.amount.is_negative(), tx.amount.currency());
     let mut rows: Vec<DetailTexts> =
-        parts.iter().zip(1..).map(|(part, number)| part_row(part, number, tx.amount.is_negative(), settings)).collect();
+        parts.iter().zip(1..).map(|(part, number)| part_row(part, number, booked, settings)).collect();
     if let Some(left_out) = extras.get(keys::PARTS_LEFT_OUT) {
         let text = ngettext("{n} more payment isn't stored.", "{n} more payments aren't stored.", n(left_out));
         rows.push(DetailTexts::new("", &text.replace("{n}", &left_out.to_string())));
@@ -328,9 +424,12 @@ pub(crate) fn batch_section(tx: &Transaction, settings: Settings) -> Section {
     }
 }
 
-/// The payment `part`, the `number`th of its batch: who, how much, what
-/// for. Its amount has a sign only where it goes against the booking's.
-fn part_row(part: &Record, number: usize, booked_out: bool, settings: Settings) -> DetailTexts {
+/// The payment `part`, the `number`th of its batch booked as `(out,
+/// currency)`: who, how much, what for. Its amount has a sign only where it
+/// goes against the booking's, and is red if that is "-". Without the amount
+/// booked, the one the bank gives in the account's currency, else any other
+/// (without a sign, as the bank gives them).
+fn part_row(part: &Record, number: usize, (booked_out, currency): (bool, Currency), settings: Settings) -> DetailTexts {
     let name = part.text(keys::NAME).or(part.text(keys::ULTIMATE_PARTY));
     // Translators: a payment of a batch whose other side has no name.
     let title = name.map_or_else(|| gettext("Payment {n}").replace("{n}", &number.to_string()), str::to_owned);
@@ -340,13 +439,20 @@ fn part_row(part: &Record, number: usize, booked_out: bool, settings: Settings) 
             true => "-",
             false => "+",
         };
-        format!("{sign}{}", exact_text(amount.abs(), settings))
+        AmountText { text: format!("{sign}{}", exact_text(amount.abs(), settings)), negative: sign == "-" }
     });
-    let amount = amount.or_else(|| part.get(keys::ORIGINAL_AMOUNT).map(|amount| exact_text(amount, settings)));
+    let amount = amount.or_else(|| {
+        let given = [keys::ORIGINAL_AMOUNT, keys::SETTLEMENT_AMOUNT, keys::COUNTER_VALUE].map(|key| part.get(key));
+        let given = || given.iter().flatten();
+        let unsigned = given().find(|amount| amount.currency == currency).or_else(|| given().next())?;
+        Some(AmountText { text: exact_text(*unsigned, settings), negative: false })
+    });
     let iban = part.text(keys::IBAN).map(|iban| Piece::Iban(iban.to_owned()));
     let purpose = part.text(keys::PURPOSE).map(|purpose| crate::purpose_text::purpose_lines(purpose).join("\n"));
-    let pieces = amount.map(Piece::Text).into_iter().chain(iban).chain(purpose.map(Piece::Text));
-    DetailTexts { title, value: IbanText::join(pieces, "\n"), note: None, negative: false }
+    DetailTexts {
+        amount,
+        ..DetailTexts::of(title, IbanText::join(iban.into_iter().chain(purpose.map(Piece::Text)), "\n"))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -522,10 +628,15 @@ pub(crate) mod tests {
         }
     }
 
+    /// The rows as "title: value (note)", a red amount marked "(red)".
     fn shown(rows: impl IntoIterator<Item = DetailTexts>) -> Vec<String> {
         let line = |texts: DetailTexts| {
             let note = texts.note.map(|note| format!(" ({note})")).unwrap_or_default();
-            format!("{}: {}{note}", texts.title, texts.value.text)
+            let amount =
+                texts.amount.map(|amount| format!("{}{}", amount.text, if amount.negative { " (red)" } else { "" }));
+            let value: Vec<String> =
+                amount.into_iter().chain([texts.value.text]).filter(|text| !text.is_empty()).collect();
+            format!("{}: {}{note}", texts.title, value.join("\n"))
         };
         rows.into_iter().map(line).collect()
     }
@@ -600,8 +711,138 @@ pub(crate) mod tests {
                 vec![record(|r| _ = r.text(keys::DOCUMENT_NUMBER, "RE-2026-0042").put(keys::DAY, on(3).date))],
             )
             .records(keys::OTHER_REFERENCES, vec![text("Belegnummer", "4711")])
-            .records(keys::OTHER_FIELDS, vec![text("?99", "Weiterer Text")]);
+            .records(keys::OTHER_FIELDS, vec![text("?99", "Weiterer Text")])
+            .put(keys::COUNTER_VALUE, eur("1188.94"))
+            .records(
+                keys::CHARGE_RECORDS,
+                vec![
+                    record(|r| {
+                        r.text(keys::LABEL, "Auslandseinsatzentgelt")
+                            .put(keys::AMOUNT, eur("20.81"))
+                            .put(keys::CHARGE_RATE, decimal("1.75"))
+                            .put(keys::SIDE, 2);
+                    }),
+                    record(|r| _ = r.text(keys::LABEL, "Erstattung").put(keys::AMOUNT, eur("0.50")).put(keys::SIDE, 1)),
+                    record(|r| _ = r.text(keys::LABEL, "Porto").put(keys::AMOUNT, eur("0.25")).put(keys::INCLUDED, 2)),
+                ],
+            )
+            .records(
+                keys::INTEREST,
+                vec![
+                    record(|r| {
+                        r.put(keys::INTEREST_NUMBER, 1)
+                            .put(keys::AMOUNT, eur("1.20"))
+                            .put(keys::PERIOD_START, on(1))
+                            .put(keys::PERIOD_END, on(30));
+                    }),
+                    record(|r| _ = r.put(keys::INTEREST_NUMBER, 2).put(keys::AMOUNT, eur("-25"))),
+                ],
+            )
+            .records(
+                keys::INTEREST_RATES,
+                vec![record(|r| _ = r.put(keys::INTEREST_NUMBER, 2).put(keys::INTEREST_RATE, decimal("9.75")))],
+            )
+            .records(
+                keys::REFERRED_AMOUNTS,
+                vec![
+                    record(|r| _ = r.put(keys::REFERRED_AMOUNT_KIND, 2).put(keys::AMOUNT, eur("2.40"))),
+                    record(|r| _ = r.put(keys::REFERRED_AMOUNT_KIND, 6).put(keys::AMOUNT, eur("117.60"))),
+                ],
+            )
+            .records(
+                keys::REMITTANCES,
+                vec![record(|r| {
+                    r.put(keys::REMITTANCE_NUMBER, 1).text(keys::NOTES, "Danke für die schnelle Lieferung");
+                })],
+            )
+            .records(
+                keys::PARTS,
+                vec![
+                    record(|part| {
+                        part.text(keys::NAME, "Sportverein Musterstadt e.V.")
+                            .text(keys::IBAN, "DE26123456780000004301")
+                            .put(keys::AMOUNT, eur("34.50"))
+                            .text(keys::PURPOSE, "Mitgliedsbeitrag 2027\nMitgliedsnummer 4711");
+                    }),
+                    record(|part| {
+                        _ = part.text(keys::NAME, "Erika Mustermann").put(keys::SETTLEMENT_AMOUNT, eur("25"))
+                    }),
+                    record(|part| _ = part.put(keys::AMOUNT, eur("-12.50")).text(keys::PURPOSE, "Rückzahlung")),
+                ],
+            )
+            .put(keys::PARTS_LEFT_OUT, 9);
         extras.build()
+    }
+
+    /// The rows of `tx` and those of the sections.
+    fn all_rows(tx: &Transaction) -> Vec<DetailTexts> {
+        let settings = Settings::default();
+        let extras = &tx.extras;
+        [
+            amount_rows(tx, settings),
+            return_rows(tx),
+            purpose_rows(extras, settings),
+            card_rows(extras),
+            batch_row(tx, settings).into_iter().collect(),
+            batch_section(tx, settings).rows,
+            bank_rows(extras, None, settings),
+            reference_rows(extras),
+            code_rows(extras),
+        ]
+        .concat()
+    }
+
+    /// Every row, as long as banks usually make them, with their notes; and
+    /// the other forms of the batch, fees, interest and invoices.
+    #[test]
+    fn every_row_fits_the_least_window_and_wraps_only_where_needed() {
+        let money_in = |set: fn(&mut kontofux_core::extras::ExtrasBuilder)| {
+            let mut tx = tx(set);
+            tx.amount = Money::from_minor(12_345_678, Currency::EUR);
+            tx
+        };
+        let everything = Transaction { extras: everything(), ..money_in(|_| {}) };
+        let batch = everything.extras.records(keys::PARTS);
+        let rows = all_rows(&everything);
+        let listed = batch_section(&everything, Settings::default()).rows.len();
+        assert_eq!((listed, rows.len() > 30), (batch.len() + 1, true), "{}", rows.len());
+        assert!(rows.iter().any(|row| row.amount.as_ref().is_some_and(|amount| amount.negative)), "a red one");
+        let mut others: Vec<DetailTexts> = vec![
+            money_in(|e| _ = e.put(keys::BATCH_COUNT, 1_234).put(keys::BATCH_TOTAL, eur("-9876543.21"))),
+            money_in(|e| {
+                e.put(keys::BATCH_COUNT, 1_234)
+                    .put(keys::BATCH_TOTAL, eur("-9876543.21"))
+                    .text(keys::BOOKING_REFERENCE, "R");
+            }),
+            money_in(|e| {
+                let interest = |value| record(|r| _ = r.put(keys::AMOUNT, eur(value)));
+                e.records(keys::INTEREST, vec![interest("-1234.56")]);
+            }),
+            money_in(|e| {
+                let fee = |value| record(|r| _ = r.put(keys::AMOUNT, eur(value)).put(keys::INCLUDED, 2));
+                e.records(keys::CHARGE_RECORDS, vec![fee("12.34")]);
+            }),
+            money_in(|e| {
+                let document =
+                    |kind| record(|r| _ = r.text(keys::DOCUMENT_NUMBER, "GS-2026-0042").text(keys::KIND_CODE, kind));
+                e.records(keys::REFERRED_DOCUMENTS, vec![document("CREN"), document("CINV")]);
+            }),
+            money_in(|e| {
+                let document =
+                    |kind| record(|r| _ = r.text(keys::DOCUMENT_NUMBER, "GS-2026-0042").text(keys::KIND_CODE, kind));
+                e.records(keys::REFERRED_DOCUMENTS, vec![document("CREN"), document("CREN")]);
+            }),
+        ]
+        .iter()
+        .flat_map(all_rows)
+        .collect();
+        others.extend(rows);
+        let (ours, named): (Vec<DetailTexts>, Vec<DetailTexts>) = others
+            .into_iter()
+            .partition(|row| row.title.is_empty() || crate::display_test::german(&row.title).is_some());
+        assert!(named.len() < 10, "{named:?}");
+        crate::display_test::assert_rows_fit(ours);
+        crate::display_test::assert_named_rows_fit(named);
     }
 
     #[test]
@@ -672,6 +913,22 @@ pub(crate) mod tests {
             extras.records(keys::CHARGE_RECORDS, vec![fee("", "1.50", "EUR", 1), fee("", "2", "USD", 1)]);
         });
         assert_eq!(amounts(&without_total), ["Fees: 1,50 €\n2,00 $"]);
+        let only_announced =
+            tx(|extras| _ = extras.records(keys::CHARGE_RECORDS, vec![fee("Porto", "0.25", "EUR", 2)]));
+        assert_eq!(amounts(&only_announced), ["Fees: 0,25 € (Porto\nNot in the amount booked)"]);
+    }
+
+    #[test]
+    fn fees_given_back_say_so() {
+        let fee = |value: &str, side: i64| record(|fee| _ = fee.put(keys::AMOUNT, eur(value)).put(keys::SIDE, side));
+        let both = tx(|extras| {
+            extras.put(keys::CHARGES, eur("1.50")).records(keys::CHARGE_RECORDS, vec![fee("1.50", 2), fee("0.50", 1)]);
+        });
+        assert_eq!(amounts(&both), ["Fees: 1,50 € charged\n0,50 € credited"], "no total of both");
+        let back = tx(|extras| _ = extras.records(keys::CHARGE_RECORDS, vec![fee("0.50", 1)]));
+        assert_eq!(amounts(&back), ["Fees: 0,50 € credited"]);
+        let charged = tx(|extras| _ = extras.records(keys::CHARGE_RECORDS, vec![fee("1.50", 2)]));
+        assert_eq!(amounts(&charged), ["Fees: 1,50 €"], "as fees are");
     }
 
     #[test]
@@ -697,6 +954,32 @@ pub(crate) mod tests {
                 );
         });
         assert_eq!(amounts(&tx), ["Interest: 0,60 € (2026-11-01 – 2026-11-30 · 9,75 %)"]);
+    }
+
+    #[test]
+    fn interest_received_and_paid_say_which_is_which() {
+        let interest = |value| record(|interest| _ = interest.put(keys::AMOUNT, eur(value)));
+        let closing = tx(|extras| {
+            extras
+                .put(keys::INTEREST_TOTAL, eur("23.80"))
+                .records(keys::INTEREST, vec![interest("1.20"), interest("-25")]);
+        });
+        assert_eq!(amounts(&closing), ["Interest: 1,20 € credited\n25,00 € charged"]);
+        let received = tx(|extras| _ = extras.records(keys::INTEREST, vec![interest("1.20")]));
+        assert_eq!(amounts(&received), ["Interest: 1,20 € credited"]);
+        let paid = tx(|extras| _ = extras.records(keys::INTEREST, vec![interest("-25")]));
+        assert_eq!(amounts(&paid), ["Interest: 25,00 €"]);
+    }
+
+    /// The bank names the amount in the other currency as the settled one.
+    #[test]
+    fn the_amount_before_fees_is_the_one_in_the_accounts_currency() {
+        let abroad = tx(|extras| {
+            extras.put(keys::SETTLEMENT_AMOUNT, amount("129", "USD")).put(keys::COUNTER_VALUE, eur("118.89"));
+        });
+        assert_eq!(amounts(&abroad), ["Amount in Foreign Currency: 129,00 $", "Amount Before Fees: 118,89 €"]);
+        let at_home = tx(|extras| _ = extras.put(keys::SETTLEMENT_AMOUNT, eur("118.89")));
+        assert_eq!(amounts(&at_home), ["Amount Before Fees: 118,89 €"]);
     }
 
     #[test]
@@ -735,6 +1018,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn credit_notes_are_called_so() {
+        let document = |number: &str, kind: &str| {
+            record(|r| _ = r.text(keys::DOCUMENT_NUMBER, number).text(keys::KIND_CODE, kind))
+        };
+        let rows = |documents| {
+            shown(purpose_rows(
+                &tx(|extras| _ = extras.records(keys::REFERRED_DOCUMENTS, documents)).extras,
+                Settings::default(),
+            ))
+        };
+        assert_eq!(rows(vec![document("GS-1", "CREN")]), ["Credit Note: GS-1"]);
+        assert_eq!(
+            rows(vec![document("RE-1", "CINV"), document("GS-1", "CREN")]),
+            ["Invoices: RE-1\nGS-1 · Credit note"]
+        );
+    }
+
+    /// Where the payer said what they pay in fields only, the payment has no
+    /// purpose: what they wrote with it is all there is.
+    #[test]
+    fn what_the_payer_wrote_with_the_invoices_is_shown() {
+        let remittance =
+            |number: i64, note: &str| record(|r| _ = r.put(keys::REMITTANCE_NUMBER, number).text(keys::NOTES, note));
+        let tx = tx(|extras| {
+            extras.records(
+                keys::REMITTANCES,
+                vec![
+                    remittance(1, "Danke für die Lieferung"),
+                    remittance(2, "Danke für die Lieferung"),
+                    remittance(3, "Rest folgt"),
+                ],
+            );
+        });
+        let rows = shown(purpose_rows(&tx.extras, Settings::default()));
+        assert_eq!(rows, ["Note From the Payer: Danke für die Lieferung\nRest folgt"]);
+    }
+
+    #[test]
     fn a_card_number_is_shown_by_its_last_digits() {
         for (masked, expected) in [
             ("************4321", "•••• 4321"),
@@ -751,10 +1072,23 @@ pub(crate) mod tests {
     #[test]
     fn a_batch_lists_its_payments_or_says_how_many_there_are() {
         let settings = Settings::default();
-        let part_of = tx(|extras| _ = extras.put(keys::BATCH_COUNT, 12).put(keys::BATCH_TOTAL, eur("-1234")));
-        assert_eq!(shown(batch_row(&part_of, settings)), ["Batch Booking: One of 12 payments, 1.234,00 € in total"]);
         let whole = tx(|extras| _ = extras.put(keys::BATCH_COUNT, 12));
         assert_eq!(shown(batch_row(&whole, settings)), ["Batch Booking: 12 payments"]);
+        // The bank's total without the fee booked with it.
+        let with_fee = tx(|extras| _ = extras.put(keys::BATCH_COUNT, 12).put(keys::BATCH_TOTAL, eur("-98.10")));
+        assert_eq!(shown(batch_row(&with_fee, settings)), ["Batch Booking: 12 payments, 98,10 € in total"]);
+        // One payment of a batch the bank booked as one: with a reference of
+        // its own, or one Kontofux numbered.
+        let mut part_of = tx(|extras| {
+            extras.put(keys::BATCH_COUNT, 12).put(keys::BATCH_TOTAL, eur("-1234")).text(keys::BOOKING_REFERENCE, "REF");
+        });
+        let one_of = ["Batch Booking: One of 12 payments, 1.234,00 € in total"];
+        assert_eq!(shown(batch_row(&part_of, settings)), one_of);
+        part_of.extras = with_fee.extras.clone();
+        part_of.provenance.bank_ref = Some("REF-5#11".into());
+        assert_eq!(shown(batch_row(&part_of, settings)), ["Batch Booking: One of 12 payments, 98,10 € in total"]);
+        part_of.provenance.bank_ref = Some("REF#5A".into());
+        assert_eq!(shown(batch_row(&part_of, settings)), ["Batch Booking: 12 payments, 98,10 € in total"]);
 
         let part = |name: &str, value| record(|part| _ = part.text(keys::NAME, name).put(keys::AMOUNT, eur(value)));
         let listed = tx(|extras| {
@@ -769,6 +1103,43 @@ pub(crate) mod tests {
         let rows = shown(section.rows);
         // Money back in a batch of payments has its sign.
         assert_eq!(rows, ["Erika: 70,00 €", "Payment 2: +20,00 €", ": 10 more payments aren't stored."]);
+    }
+
+    /// The owner's rule: a negative amount is always red.
+    #[test]
+    fn a_payment_out_in_a_batch_of_money_in_is_red() {
+        let part = |value| record(|part| _ = part.text(keys::NAME, "Erika").put(keys::AMOUNT, eur(value)));
+        let mut money_in = tx(|extras| _ = extras.records(keys::PARTS, vec![part("70"), part("-20")]));
+        money_in.amount = Money::from_minor(5_000, Currency::EUR);
+        let rows = shown(batch_section(&money_in, Settings::default()).rows);
+        assert_eq!(rows, ["Erika: 70,00 €", "Erika: -20,00 € (red)"]);
+    }
+
+    /// A camt version 02 batch has no amount of the payment itself where its
+    /// amounts don't add up to the booking: the others the bank gives are
+    /// shown, the one in the account's currency first.
+    #[test]
+    fn a_payment_of_a_batch_without_its_amount_has_the_others_the_bank_gives() {
+        let part = |set: fn(&mut RecordBuilder)| {
+            record(|part| {
+                part.text(keys::NAME, "Erika");
+                set(part);
+            })
+        };
+        let parts = vec![
+            part(|part| _ = part.put(keys::SETTLEMENT_AMOUNT, eur("25"))),
+            part(|part| _ = part.put(keys::COUNTER_VALUE, eur("34.50"))),
+            part(|part| {
+                _ = part.put(keys::ORIGINAL_AMOUNT, amount("50", "USD")).put(keys::COUNTER_VALUE, eur("46.08"))
+            }),
+            part(|part| _ = part.put(keys::ORIGINAL_AMOUNT, amount("50", "USD"))),
+            part(|part| _ = part.text(keys::IBAN, "DE53123456780000004300")),
+        ];
+        let batch = tx(|extras| _ = extras.records(keys::PARTS, parts));
+        let rows = shown(batch_section(&batch, Settings::default()).rows);
+        let expected =
+            ["Erika: 25,00 €", "Erika: 34,50 €", "Erika: 46,08 €", "Erika: 50,00 $", "Erika: DE53123456780000004300"];
+        assert_eq!(rows, expected);
     }
 
     /// What a bank names itself is under its name.

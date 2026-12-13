@@ -327,7 +327,7 @@ fn own_side_rows(database: &Database, tx: &Transaction, context: DetailsContext)
         let iban = account.iban.clone().map(Piece::Iban);
         let value = IbanText::join(std::iter::once(Piece::Text(account.name.clone())).chain(iban), " · ");
         // Translators: the user's account a transaction is on.
-        DetailTexts { title: gettext("Your Account"), value, note: None, negative: false }
+        DetailTexts::of(gettext("Your Account"), value)
     });
     let sent = database.payment_order_booked_by(tx.id).map(|order| {
         let kind = crate::payment_orders_view::kind_label(order.kind());
@@ -356,7 +356,8 @@ fn security_row(database: &Database, tx: &Transaction, context: DetailsContext) 
 /// What identifies the payment, e.g. for a question to the bank or payee.
 fn reference_rows(tx: &Transaction) -> Vec<DetailTexts> {
     // "#" and a number: a part of a batch, numbered by Kontofux.
-    let bank_reference = tx.provenance.bank_ref.as_deref().filter(|reference| !reference.contains('#'));
+    let bank_reference =
+        tx.provenance.bank_ref.as_deref().filter(|reference| !bank_details::is_numbered_part(reference));
     [
         row(gettext("Mandate Reference"), tx.mandate_reference.as_deref()),
         row(gettext("Creditor ID"), tx.creditor_id.as_deref()),
@@ -478,7 +479,9 @@ mod tests {
     fn shown(rows: &[DetailTexts]) -> Vec<String> {
         let line = |texts: &DetailTexts| {
             let note = texts.note.as_ref().map(|note| format!(" ({note})")).unwrap_or_default();
-            format!("{}: {}{note}", texts.title, texts.value.text)
+            let amount = texts.amount.iter().map(|amount| amount.text.as_str());
+            let value: Vec<&str> = amount.chain([texts.value.text.as_str()]).filter(|text| !text.is_empty()).collect();
+            format!("{}: {}{note}", texts.title, value.join("\n"))
         };
         rows.iter().map(line).collect()
     }

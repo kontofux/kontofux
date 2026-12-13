@@ -110,18 +110,30 @@ fn interest_conditions(statement: &StatementRecord, settings: Settings) -> BankF
     BankFact { title: gettext("Interest Rates"), value, negative: false }
 }
 
-/// The balances an interest rate is for.
+/// The balances an interest rate is for: credit or debit balances, and from
+/// and up to which amount.
 fn balance_range(rate: &Record, settings: Settings) -> Option<String> {
     let limit = |key| rate.get(key).filter(|limit: &ExactAmount| !limit.value.is_zero());
     let text = |limit: ExactAmount| exact_text(limit, settings);
-    Some(match (limit(keys::FROM_BALANCE), limit(keys::TO_BALANCE)) {
-        (Some(from), Some(to)) => format!("{} – {}", text(from), text(to)),
+    let range = match (limit(keys::FROM_BALANCE), limit(keys::TO_BALANCE)) {
+        (Some(from), Some(to)) => Some(format!("{} – {}", text(from), text(to))),
         // Translators: an interest rate is for balances from {amount} on.
-        (Some(from), None) => gettext("from {amount}").replace("{amount}", &text(from)),
+        (Some(from), None) => Some(gettext("from {amount}").replace("{amount}", &text(from))),
         // Translators: an interest rate is for balances up to {amount}.
-        (None, Some(to)) => gettext("up to {amount}").replace("{amount}", &text(to)),
-        (None, None) => return None,
-    })
+        (None, Some(to)) => Some(gettext("up to {amount}").replace("{amount}", &text(to))),
+        (None, None) => None,
+    };
+    match (rate.get(keys::SIDE), range) {
+        // Translators: an interest rate is for a credit balance ("Guthaben")
+        // in the range {range}, e.g. "up to 10,000.00 €".
+        (Some(1), Some(range)) => Some(gettext("credit balance {range}").replace("{range}", &range)),
+        (Some(1), None) => Some(gettext("credit balance")),
+        // Translators: an interest rate is for a debit balance, an overdraft
+        // ("Überziehung"), in the range {range}, e.g. "up to 2,000.00 €".
+        (Some(2), Some(range)) => Some(gettext("debit balance {range}").replace("{range}", &range)),
+        (Some(2), None) => Some(gettext("debit balance")),
+        (_, range) => range,
+    }
 }
 
 fn with_day(mut lines: Vec<String>, statement: &StatementRecord) -> String {
@@ -281,14 +293,16 @@ mod tests {
                 line.put(keys::BALANCE_NUMBER, number).text(keys::LABEL, "Dispo").put(keys::AMOUNT, eur("2000"));
             })
         };
-        let rate = |percent: &str, from, to| {
+        let on = |side: Option<i64>, percent: &str, from, to| {
             record(|rate| {
                 rate.put(keys::INTEREST_NUMBER, 1)
                     .put(keys::INTEREST_RATE, percent.parse::<kontofux_core::Decimal>().ok())
                     .put(keys::FROM_BALANCE, from)
-                    .put(keys::TO_BALANCE, to);
+                    .put(keys::TO_BALANCE, to)
+                    .put(keys::SIDE, side);
             })
         };
+        let rate = |percent, from, to| on(None, percent, from, to);
         said.records(keys::CREDIT_LINES, vec![line(1), line(2)])
             .records(
                 keys::INTEREST,
@@ -296,7 +310,13 @@ mod tests {
             )
             .records(
                 keys::INTEREST_RATES,
-                vec![rate("9.75", eur("0"), eur("2000")), rate("14", eur("2000"), None), rate("1", eur("1"), eur("2"))],
+                vec![
+                    rate("9.75", eur("0"), eur("2000")),
+                    rate("14", eur("2000"), None),
+                    rate("1", eur("1"), eur("2")),
+                    on(Some(1), "0.5", None, eur("10000")),
+                    on(Some(2), "9.75", None, None),
+                ],
             );
         let statement = StatementRecord { account_id: 1, day: DAY, extras: said.build() };
         assert_eq!(
@@ -304,7 +324,8 @@ mod tests {
             Some("Dispo: 2.000,00 €\nAs of 2026-12-11")
         );
         let expected = "Dispo: 9,75 % (up to 2.000,00 €)\nDispo: 14,00 % (from 2.000,00 €)\n\
-                        Dispo: 1,00 % (1,00 € – 2,00 €)\nAs of 2026-12-11";
+                        Dispo: 1,00 % (1,00 € – 2,00 €)\nDispo: 0,50 % (credit balance up to 10.000,00 €)\n\
+                        Dispo: 9,75 % (debit balance)\nAs of 2026-12-11";
         assert_eq!(interest_conditions(&statement, Settings::default()).value, expected);
     }
 
@@ -320,7 +341,7 @@ mod tests {
                 "Pending Transactions: -145,67 €",
                 "Credit Line: 2.000,00 €",
                 "Limit for Transfers: 5.000,00 € per day",
-                "Interest Rates: Dispositionskredit: 9,75 % (up to 2.000,00 €)\nAs of 2026-12-10",
+                "Interest Rates: Dispositionskredit: 9,75 % (debit balance up to 2.000,00 €)\nAs of 2026-12-10",
             ]
         );
         assert_eq!(of(5), ["Account Product: Visa Classic", "Credit Line: 3.000,00 €", "Due Date: 2026-12-22"]);
