@@ -467,6 +467,7 @@ impl State {
                 list.reload_with_search_texts(&transactions, deferred.names, deferred.analysis.as_deref(), &texts)
             });
             state.caught_up(deferred.reformat);
+            state.refresh_details(None);
         });
     }
 
@@ -695,6 +696,25 @@ impl State {
         self.items.borrow().values().any(|widgets| widgets.in_details(widget))
     }
 
+    /// Reads the details that rows show again, of the transactions `only`
+    /// (`None`: of all), and shows them anew where they changed. A change
+    /// may alter them and leave the row as it was, so that nothing binds it
+    /// again: an order removed from the history, an account edited.
+    fn refresh_details(&self, only: Option<&HashSet<u64>>) {
+        let items: Vec<Rc<ItemWidgets>> =
+            self.items.borrow().values().filter(|widgets| widgets.shown_details.borrow().is_some()).cloned().collect();
+        for widgets in items {
+            let Some(id) = widgets.bound_transaction().filter(|id| only.is_none_or(|only| only.contains(id))) else {
+                continue;
+            };
+            let details = (self.callbacks.details)(id);
+            if widgets.shown_details.borrow().as_ref() != Some(&details) {
+                widgets.clear_details();
+                widgets.show_expansion(id, self);
+            }
+        }
+    }
+
     /// Moves the keyboard focus to transaction `id`, if it is shown.
     fn focus_transaction(self: &Rc<Self>, id: u64) {
         let Some(list_view) = self.list_view.get().and_then(glib::WeakRef::upgrade) else { return };
@@ -917,6 +937,12 @@ impl TransactionsView {
         let in_scope =
             |tx: &kontofux_core::Transaction| source.account_ids.is_none_or(|ids| ids.contains(&tx.account_id));
         let model = &self.state.model;
+        // The details of the rows a change touched, of all after a reload.
+        let refresh: Option<Option<HashSet<u64>>> = match &catch_up {
+            CatchUp::Nothing => None,
+            CatchUp::Reload => Some(None),
+            CatchUp::Update { rows, .. } => Some(Some(rows.clone())),
+        };
         let reload = match catch_up {
             CatchUp::Nothing => false,
             CatchUp::Reload => true,
@@ -956,6 +982,9 @@ impl TransactionsView {
             self.state.replace_rows(to_top, |list| list.reload(&transactions, names, source.analysis()));
         }
         self.state.caught_up(reformat);
+        if let Some(only) = refresh {
+            self.state.refresh_details(if reload { None } else { only.as_ref() });
+        }
     }
 
     /// Shows only the transactions of `selection` (`None`: all again).
@@ -1446,6 +1475,8 @@ struct ItemWidgets {
     /// each time the menu opens.
     payee_section: gio::Menu,
     details: RefCell<Vec<gtk::ListBoxRow>>,
+    /// What `details` show of the database (`None`: none shown).
+    shown_details: RefCell<Option<TransactionDetails>>,
     /// The row currently shown.
     bound: RefCell<Option<Row>>,
 }
@@ -1586,6 +1617,7 @@ impl ItemWidgets {
             record_kind: Cell::new(None),
             payee_section,
             details: RefCell::default(),
+            shown_details: RefCell::default(),
             bound: RefCell::default(),
         });
         widgets.set_columns(state.columns.get());
@@ -1983,7 +2015,9 @@ impl ItemWidgets {
             _ => (None, None, None),
         };
         let recurring = recurring.map(crate::report_text::series_membership);
-        let TransactionDetails { payment, batch, more } = (state.callbacks.details)(id);
+        let shown = (state.callbacks.details)(id);
+        let TransactionDetails { payment, batch, more } = shown.clone();
+        self.shown_details.replace(Some(shown));
         let mut details: Vec<gtk::ListBoxRow> = payment.iter().map(|texts| detail(texts, None)).collect();
         details.extend(section(batch));
         details.extend([
@@ -2020,6 +2054,7 @@ impl ItemWidgets {
     }
 
     fn clear_details(&self) {
+        self.shown_details.replace(None);
         for detail in self.details.take() {
             self.transaction.remove(&detail);
         }
@@ -2088,9 +2123,13 @@ fn recurring_detail(series: Option<&str>) -> gtk::ListBoxRow {
     detail(&DetailTexts::new(gettext("Recurring Payment"), &value), Some(&button))
 }
 
-/// How many rows a section of the details shows before "Show All": a batch
+/// How many rows a section of the details shows before "Show More": a batch
 /// may have a thousand payments.
 const SECTION_ROWS: usize = 20;
+
+/// How many rows each "Show More" of a section adds: rows are made and
+/// measured on the main thread (980 took about 400 ms), again at each width.
+const MORE_ROWS: usize = 100;
 
 /// `section` as a row that opens to its rows, which are made then; `None`
 /// if it has none.
@@ -2100,6 +2139,7 @@ fn section(section: Section) -> Option<gtk::ListBoxRow> {
         return None;
     }
     let expander = plain_text::expander_row(&title, &subtitle);
+    keep_in_view(&expander);
     let rows = RefCell::new(rows);
     expander.connect_expanded_notify(move |expander| {
         let mut rows = rows.take();
@@ -2114,20 +2154,61 @@ fn section(section: Section) -> Option<gtk::ListBoxRow> {
     Some(expander.upcast())
 }
 
-/// The last row of the section `expander`, which replaces itself by `later`.
+/// The last row of the section `expander`, which adds the rows of `later`
+/// before itself, [`MORE_ROWS`] at a time, and goes with the last of them.
 fn show_all_row(expander: &adw::ExpanderRow, later: Vec<DetailTexts>) -> adw::ButtonRow {
-    let count = u32::try_from(later.len()).unwrap_or(u32::MAX);
-    // Translators: shows the {n} rows of a list that are left out so far.
-    let row = plain_text::button_row(
-        &ngettext("Show {n} More", "Show {n} More", count).replace("{n}", &later.len().to_string()),
-    );
+    let row = plain_text::button_row(&show_more_text(later.len()));
+    keep_in_view(&row);
     let (expander, later) = (expander.downgrade(), RefCell::new(later));
     row.connect_activated(move |row| {
         let Some(expander) = expander.upgrade() else { return };
-        later.take().iter().for_each(|texts| expander.add_row(&detail(texts, None)));
+        let mut rest = later.take();
+        let next: Vec<DetailTexts> = rest.drain(..rest.len().min(MORE_ROWS)).collect();
+        // Rows are added at the end: the button goes and, if more are
+        // left, comes back after them.
         expander.remove(row);
+        let added: Vec<gtk::ListBoxRow> = next.iter().map(|texts| detail(texts, None)).collect();
+        added.iter().for_each(|added| expander.add_row(added));
+        if !rest.is_empty() {
+            row.set_title(&show_more_text(rest.len()));
+            expander.add_row(row);
+            later.replace(rest);
+        }
+        // The focus was on the button: the first row added gets it.
+        if let Some(first) = added.first() {
+            first.grab_focus();
+        }
     });
     row
+}
+
+/// "Show 100 More": what the next "Show More" of `left` rows adds.
+fn show_more_text(left: usize) -> String {
+    let count = left.min(MORE_ROWS);
+    // Translators: shows the next {n} rows of a list.
+    ngettext("Show {n} More", "Show {n} More", to_u32(count)).replace("{n}", &count.to_string())
+}
+
+/// Scrolls the list to `widget` when the keyboard focus goes into it. The
+/// list view scrolls to its items only, and the item of an expanded
+/// transaction can be much higher than the window: its rows and those of
+/// its opened sections would go out of sight.
+fn keep_in_view(widget: &impl IsA<gtk::Widget>) {
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_enter(|controller| {
+        let Some(widget) = controller.widget() else { return };
+        let Some(list) = widget.ancestor(gtk::ListView::static_type()).and_downcast::<gtk::ListView>() else {
+            return;
+        };
+        let Some(adjustment) = list.vadjustment() else { return };
+        // Within a row higher than the list, the widget with the focus.
+        let focused = widget.root().and_then(|root| root.focus()).filter(|focus| focus.is_ancestor(&widget));
+        let shown = focused.as_ref().unwrap_or(&widget);
+        let Some(bounds) = shown.compute_bounds(&list) else { return };
+        let top = adjustment.value() + f64::from(bounds.y());
+        adjustment.clamp_page(top, top + f64::from(bounds.height()));
+    });
+    widget.add_controller(focus);
 }
 
 /// A row of a transaction's expanded details, with `button` if it offers to
@@ -2139,6 +2220,7 @@ fn show_all_row(expander: &adw::ExpanderRow, later: Vec<DetailTexts>) -> adw::Bu
 fn detail(texts: &DetailTexts, button: Option<&gtk::Button>) -> gtk::ListBoxRow {
     let row = detail_row(texts, &Vec::from_iter(button));
     row.add_css_class("property");
+    keep_in_view(&row);
     row
 }
 
@@ -2619,9 +2701,18 @@ mod tests {
             assert_eq!(shown(&batch), 0);
             batch.set_expanded(true);
             assert_eq!(shown(&batch), SECTION_ROWS);
-            let more = find(batch.upcast_ref(), "button").and_downcast::<adw::ButtonRow>().expect("Show More");
-            assert_eq!(more.title(), "Show 980 More");
-            more.emit_by_name::<()>("activated", &[]);
+            // A hundred at a time, the last ones fewer.
+            for (before, title) in [(SECTION_ROWS, "Show 100 More"), (920, "Show 80 More")] {
+                let more = find(batch.upcast_ref(), "button").and_downcast::<adw::ButtonRow>().expect("Show More");
+                assert_eq!((shown(&batch), more.title().as_str()), (before, title));
+                while find(batch.upcast_ref(), "button").is_some() && shown(&batch) < 920 {
+                    more.emit_by_name::<()>("activated", &[]);
+                }
+            }
+            find(batch.upcast_ref(), "button")
+                .and_downcast::<adw::ButtonRow>()
+                .unwrap()
+                .emit_by_name::<()>("activated", &[]);
             assert_eq!(shown(&batch), 1_000);
             assert!(find(batch.upcast_ref(), "button").is_none());
             // Closed and opened again.
@@ -3201,6 +3292,151 @@ mod tests {
                     assert!(!transaction.stack.child_focus(direction), "{case}: the row keeps the focus");
                 }
             }
+            window.destroy();
+        });
+    }
+
+    /// The item widgets of `view` bound to a transaction, first by position.
+    fn first_transaction(view: &TransactionsView) -> Rc<ItemWidgets> {
+        let items = view.state.items.borrow();
+        let mut transactions: Vec<(u32, Rc<ItemWidgets>)> = items
+            .iter()
+            .filter(|(_, widgets)| widgets.bound_transaction().is_some())
+            .map(|(item, widgets)| (item.position(), Rc::clone(widgets)))
+            .collect();
+        transactions.sort_unstable_by_key(|(position, _)| *position);
+        transactions.into_iter().next().expect("a transaction is shown").1
+    }
+
+    /// The list view scrolls to its items only: the rows of an expanded
+    /// one far below the window's edge stayed out of sight with the focus.
+    #[test]
+    fn the_list_follows_the_keyboard_focus_into_an_expanded_row() {
+        crate::display_test::with_gtk(|| {
+            let database = big_database(BigDatabase { accounts: 1, years: 1, per_month: 2 });
+            let (view, pages, window) = unopened_view_with_details(long_details);
+            let source =
+                Source { database: &database, account_ids: None, analysis: None, settings: Settings::default() };
+            pages.set_visible_child_name("transactions");
+            view.catch_up(CatchUp::Reload, &source, false);
+            view.state.build_waiting(None);
+            lay_out_pages(&pages);
+            let widgets = first_transaction(&view);
+            widgets.transaction.set_expanded(true);
+            lay_out_pages(&pages);
+            let list_view = view.state.list_view.get().and_then(glib::WeakRef::upgrade).unwrap();
+            let last = widgets.details.borrow().last().cloned().expect("details");
+            let below = last.compute_bounds(&list_view).unwrap();
+            let page = position_of(&view).page_size();
+            assert!(f64::from(below.y()) > page, "far below the window: {} of {page}", below.y());
+
+            assert!(last.grab_focus());
+            lay_out_pages(&pages);
+
+            assert!(position_of(&view).value() > 0.0);
+            let shown = last.compute_bounds(&list_view).unwrap();
+            assert!(shown.y() >= 0.0 && f64::from(shown.y() + shown.height()) <= page, "{shown:?} in {page}");
+            window.destroy();
+        });
+    }
+
+    /// The details a row shows now: read when it was expanded, and again
+    /// after a change that touched it.
+    static CHANGED_DETAILS: AtomicBool = AtomicBool::new(false);
+
+    fn changing_details() -> TransactionDetails {
+        let sent = CHANGED_DETAILS.load(Ordering::SeqCst).then(|| DetailTexts::new("Sent With Kontofux", "Transfer"));
+        TransactionDetails {
+            payment: std::iter::once(DetailTexts::new("Purpose", "Rent")).chain(sent).collect(),
+            ..TransactionDetails::default()
+        }
+    }
+
+    /// Removing a sent order changes no transaction the bank named the payee
+    /// of, so its row isn't bound again: its open details still said "Sent
+    /// With Kontofux".
+    #[test]
+    fn open_details_follow_a_change_that_leaves_the_row() {
+        crate::display_test::with_gtk(|| {
+            let database = big_database(BigDatabase { accounts: 1, years: 1, per_month: 2 });
+            let (view, _, window) = unopened_view_with_details(changing_details);
+            let source =
+                Source { database: &database, account_ids: None, analysis: None, settings: Settings::default() };
+            let details = |widgets: &ItemWidgets| widgets.details.borrow().len();
+            CHANGED_DETAILS.store(true, Ordering::SeqCst);
+            view.catch_up(CatchUp::Reload, &source, false);
+            view.state.build_waiting(None);
+            let widgets = first_transaction(&view);
+            let id = widgets.bound_transaction().unwrap();
+            widgets.transaction.set_expanded(true);
+            let with_order = details(&widgets);
+
+            CHANGED_DETAILS.store(false, Ordering::SeqCst);
+            let other = CatchUp::Update { relabel: false, rows: HashSet::from([id + 1_000_000]) };
+            view.catch_up(other, &source, false);
+            assert_eq!(details(&widgets), with_order, "another transaction changed");
+            view.catch_up(CatchUp::Update { relabel: false, rows: HashSet::from([id]) }, &source, false);
+            assert_eq!(details(&widgets), with_order - 1);
+
+            CHANGED_DETAILS.store(true, Ordering::SeqCst);
+            view.catch_up(CatchUp::Reload, &source, false);
+            assert_eq!(details(&widgets), with_order, "an account edited, say");
+            window.destroy();
+        });
+    }
+
+    /// The button the focus was on goes: the first row it added gets the
+    /// focus. A thousand rows at once took long on the main thread.
+    #[test]
+    fn show_more_adds_a_hundred_rows_and_gives_the_first_the_focus() {
+        crate::display_test::with_gtk(|| {
+            let rows = (1..=250).map(|n| DetailTexts::new(format!("Payment {n}"), "1,00 €")).collect();
+            let opened = section(Section { title: "Payments in This Batch".into(), subtitle: String::new(), rows })
+                .and_downcast::<adw::ExpanderRow>()
+                .unwrap();
+            let list = gtk::ListBox::new();
+            list.append(&opened);
+            let window = adw::Window::builder().content(&list).build();
+            opened.set_expanded(true);
+            // In a window, which isn't shown: what is shown in it.
+            fn texts(widget: &gtk::Widget) -> Vec<String> {
+                if !widget.get_visible() {
+                    return Vec::new();
+                }
+                if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                    return vec![label.text().to_string()];
+                }
+                std::iter::successors(widget.first_child(), gtk::Widget::next_sibling).flat_map(|c| texts(&c)).collect()
+            }
+            let titles = || -> Vec<String> {
+                let texts = texts(opened.upcast_ref());
+                texts.into_iter().filter(|text| text.starts_with("Payment ") || text.starts_with("Show ")).collect()
+            };
+            fn button_in(widget: &gtk::Widget) -> Option<adw::ButtonRow> {
+                if let Some(button) = widget.downcast_ref::<adw::ButtonRow>() {
+                    return Some(button.clone());
+                }
+                std::iter::successors(widget.first_child(), gtk::Widget::next_sibling).find_map(|c| button_in(&c))
+            }
+            let button = || button_in(opened.upcast_ref());
+            assert_eq!(titles().len(), SECTION_ROWS + 1);
+            assert_eq!(titles().last().map(String::as_str), Some("Show 100 More"));
+
+            button().expect("more to show").emit_by_name::<()>("activated", &[]);
+            let shown = titles();
+            assert_eq!(
+                (shown.len(), shown.last().map(String::as_str)),
+                (SECTION_ROWS + MORE_ROWS + 1, Some("Show 100 More"))
+            );
+            let focus = gtk::prelude::RootExt::focus(&window).expect("the focus stays in the list");
+            let first_added = focus.ancestor(gtk::ListBoxRow::static_type()).unwrap_or(focus);
+            assert!(texts(&first_added).iter().any(|text| text == "Payment 21"), "{:?}", texts(&first_added));
+
+            button().unwrap().emit_by_name::<()>("activated", &[]);
+            assert_eq!(titles().last().map(String::as_str), Some("Show 30 More"));
+            button().unwrap().emit_by_name::<()>("activated", &[]);
+            assert_eq!(titles().len(), 250);
+            assert!(button().is_none());
             window.destroy();
         });
     }
