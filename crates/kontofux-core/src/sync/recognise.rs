@@ -104,17 +104,25 @@ pub(super) fn recognise(
 ) -> Vec<Entry> {
     let known = KnownKeys::of(bookings);
     let mut cross_source = CrossSource::new(bookings, incoming);
+    let mut by_reference = vec![false; incoming.len()];
     let mut found: Vec<Option<Found>> = incoming
         .iter()
-        .map(|tx| {
+        .zip(&mut by_reference)
+        .map(|(tx, by_reference)| {
             let known = known.find(tx).and_then(|(found, by)| match (by, earlier) {
                 (By::Fingerprint, Some(earlier)) => earlier.confirmed(bookings, found, tx),
-                _ => Some(found),
+                (by, _) => {
+                    *by_reference = by == By::Reference;
+                    Some(found)
+                }
             });
             known.or_else(|| cross_source.claim(tx).map(Found::One))
         })
         .collect();
     let mut text_lost = vec![false; incoming.len()];
+    // Bookings that an entry has by its texts, which another entry may be
+    // as an earlier version read it: whose they are isn't clear.
+    let mut unclear: HashSet<Slot> = HashSet::new();
     if let Some(earlier) = earlier {
         // A booking with a reference is recognised whatever its text.
         for ((found, entry), text_lost) in found.iter().zip(incoming).zip(&mut text_lost) {
@@ -125,7 +133,7 @@ pub(super) fn recognise(
         }
         if found.iter().any(Option::is_none) {
             let taken: HashSet<Slot> = found.iter().flatten().flat_map(Found::slots).copied().collect();
-            earlier.recognise(bookings, incoming, &taken, &mut found, &mut text_lost);
+            unclear = earlier.recognise(bookings, incoming, &taken, &mut found, &mut text_lost);
         }
     }
     let mut entries: HashMap<Slot, usize> = HashMap::new();
@@ -135,9 +143,12 @@ pub(super) fn recognise(
     found
         .into_iter()
         .zip(text_lost)
-        .map(|(found, text_lost)| match found {
+        .zip(by_reference)
+        .map(|((found, text_lost), by_reference)| match found {
             None => Entry::New,
-            Some(Found::One(slot @ Slot::Stored(index))) if entries.get(&slot) == Some(&1) => {
+            Some(Found::One(slot @ Slot::Stored(index)))
+                if entries.get(&slot) == Some(&1) && (by_reference || !unclear.contains(&slot)) =>
+            {
                 Entry::Is { index, text_lost }
             }
             Some(_) => Entry::Known,

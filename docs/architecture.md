@@ -1972,10 +1972,15 @@ vanished meanwhile):
   be what the other one's was then. Each booking is taken for one entry at
   most, by the strongest evidence first (the values both have and that are
   equal, then the reading that assumes least), among equals for the entry with
-  the fewest choices. With many entries (a file or "Fetch Older" of years) the
-  readings are searched on all cores. Only transactions up to the id noted on
-  the account by the migration (`READ_EARLIER_THROUGH`) count, and the deleted
-  ones of such an account. The stored texts stay; a purpose of which a part
+  the fewest choices. Where an entry may be a booking that another entry has
+  by its exact fingerprint, neither learns from it. The own side's IBAN of an
+  account without one (a file's) is whatever a camt named as the only side and
+  no longer does. With many entries (a file or "Fetch Older" of years) only
+  those of a day and amount such a booking has are tried, if that is known of
+  each (none was edited or deleted), and the readings are searched on all
+  cores (on the calling thread where the system refuses one). Only
+  transactions up to the id noted on the account by the migration
+  (`READ_EARLIER_THROUGH`) count, and the deleted ones of such an account. The stored texts stay; a purpose of which a part
   was lost is kept beside them (`LEARNED_PURPOSE`) where it is clear whose it
   is. Known limits: two bookings of a day, amount, party and references that
   only the lost text told apart (if only one was stored, one of them is taken

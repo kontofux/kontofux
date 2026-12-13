@@ -71,6 +71,8 @@ fn old_mt940() -> Vec<Transaction> {
             ..entry(-999, "Streaming", "Invoice 9")
         },
         Transaction { counterparty_iban: some("DE02120300000000202051"), ..entry(260_000, "Muster Employer", "") },
+        entry(-2_500, "Chess Club", ""),
+        Transaction { counterparty_bic: some("BYLADEM1001"), ..entry(-2_500, "Chess Club", "Dues") },
     ]
 }
 
@@ -271,6 +273,14 @@ fn a_lost_text_and_iban_are_learned_beside_the_stored_ones() {
     let club = of_amount(&db, -2_000);
     assert_eq!(club.len(), 2);
     assert!(club.iter().all(|tx| tx.extras.is_empty() && tx.counterparty_bic.is_none()));
+
+    // One has the other's text as it was read then, which the other one
+    // may still be: neither learns the other's IBAN or purpose.
+    let chess = of_amount(&db, -2_500);
+    let stored: Vec<(&str, Option<&str>)> =
+        chess.iter().map(|tx| (&*tx.purpose, tx.counterparty_iban.as_deref())).collect();
+    assert_eq!(stored, [("", None), ("Dues", None)]);
+    assert!(chess.iter().all(|tx| tx.extras.is_empty()));
 }
 
 #[test]

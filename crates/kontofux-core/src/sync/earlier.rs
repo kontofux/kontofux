@@ -47,6 +47,9 @@
 //!   the strongest evidence decides first: the values both have and that are
 //!   equal (IBAN, references, purpose code), then how little the reading
 //!   assumes; among equals the entry with the fewest choices.
+//! - An entry learns from a booking only where no other entry may be it: also
+//!   not where one has its fingerprint exactly and another one's earlier
+//!   reading leads to it.
 //!
 //! What can still go wrong: a booking comes in twice if, besides being read
 //! differently, it lacks a reference and the user's account has no name or
@@ -57,12 +60,13 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::recognise::{cross_key_texts, Bookings, Found, Slot};
 use crate::extras::keys;
 use crate::fingerprint::{normalize_text, FingerprintKey};
 use crate::sepa::normalize_iban;
-use crate::{Account, Database, DismissedBooking, ImportFormat, Transaction, TransactionSource};
+use crate::{Account, Database, Date, DismissedBooking, ImportFormat, Money, Transaction, TransactionSource};
 
 /// The most pieces of a purpose that may have been lost or glued: one
 /// behind each of `IBAN+`, `BIC+` and `PURP+`.
@@ -78,6 +82,7 @@ pub(super) struct EarlierReading<'a> {
     holder: Option<&'a str>,
     /// Without spaces, upper case.
     iban: Option<String>,
+    threads: Threads,
 }
 
 /// Whether an earlier version lost a part of a booking's purpose.
@@ -163,27 +168,84 @@ type Evidence = (usize, Reverse<usize>);
 /// reading that agrees lost a part of the purpose.
 type Candidate = (Slot, Evidence, bool);
 
+/// The bookings an entry may be: those not taken by another entry yet,
+/// and those taken.
+struct Candidates {
+    /// The entry's index.
+    index: usize,
+    free: Vec<Candidate>,
+    taken: Vec<Slot>,
+}
+
 /// The fewest entries whose candidates are searched on more than one
 /// thread: each may take hundreds of fingerprints.
 const PARALLEL_FROM: usize = 512;
 
+/// How many threads a search of many entries may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Threads {
+    /// As many as the machine has.
+    Available,
+    /// This many, also for fewer entries than [`PARALLEL_FROM`].
+    #[cfg(test)]
+    Exactly(usize),
+    /// This many, of which the OS refuses all but `granted`.
+    #[cfg(test)]
+    Refused { asked: usize, granted: usize },
+}
+
+impl Threads {
+    /// How many to use for `entries`; 1: none besides the calling one.
+    fn for_entries(self, entries: usize) -> usize {
+        match self {
+            Threads::Available if entries < PARALLEL_FROM => 1,
+            Threads::Available => std::thread::available_parallelism().map_or(1, usize::from),
+            #[cfg(test)]
+            Threads::Exactly(asked) | Threads::Refused { asked, .. } => asked,
+        }
+    }
+
+    /// Starts the thread for the `part`th part of a search.
+    fn spawn<'scope, T: Send + 'scope>(
+        self,
+        scope: &'scope std::thread::Scope<'scope, '_>,
+        #[cfg_attr(not(test), allow(unused_variables))] part: usize,
+        search: impl FnOnce() -> T + Send + 'scope,
+    ) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>> {
+        #[cfg(test)]
+        if let Threads::Refused { granted, .. } = self {
+            if part >= granted {
+                return Err(std::io::Error::other("refused for the test"));
+            }
+        }
+        std::thread::Builder::new().spawn_scoped(scope, search)
+    }
+}
+
 /// What `search` finds for each of `entries`, in their order; on all cores
 /// if they are many (a file or "Fetch Older" of years), as the window waits.
-fn in_parallel<T: Send>(entries: &[usize], search: impl Fn(usize) -> Option<T> + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    if entries.len() < PARALLEL_FROM || threads < 2 {
-        return entries.iter().filter_map(|index| search(*index)).collect();
+fn in_parallel<T: Send>(entries: &[usize], threads: Threads, search: impl Fn(usize) -> Option<T> + Sync) -> Vec<T> {
+    let search_part = |part: &[usize]| part.iter().filter_map(|index| search(*index)).collect::<Vec<T>>();
+    let count = threads.for_entries(entries.len());
+    if count < 2 || entries.is_empty() {
+        return search_part(entries);
     }
-    let search = &search;
+    let search_part = &search_part;
     std::thread::scope(|scope| {
         let parts: Vec<_> = entries
-            .chunks(entries.len().div_ceil(threads))
-            .map(|part| scope.spawn(move || part.iter().filter_map(|index| search(*index)).collect::<Vec<T>>()))
+            .chunks(entries.len().div_ceil(count))
+            .enumerate()
+            .map(|(number, part)| threads.spawn(scope, number, move || search_part(part)).map_err(|_| part))
             .collect();
-        // A search panics only on a bug: as it would on one thread.
         parts
             .into_iter()
-            .flat_map(|part| part.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .flat_map(|part| match part {
+                // A search panics only on a bug: as it would on one thread.
+                Ok(thread) => thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                // The OS refused a thread (too many, no memory): this one
+                // searches its part.
+                Err(part) => search_part(part),
+            })
             .collect()
     })
 }
@@ -205,7 +267,14 @@ impl<'a> EarlierReading<'a> {
             through: u64::try_from(through).ok()?,
             holder: account.owner.as_deref().map(str::trim).filter(|owner| !owner.is_empty()),
             iban: account.iban.as_deref().map(normalize_iban).filter(|iban| !iban.is_empty()),
+            threads: Threads::Available,
         })
+    }
+
+    /// Searches many entries on `threads`.
+    #[cfg(test)]
+    pub fn on(self, threads: Threads) -> Self {
+        EarlierReading { threads, ..self }
     }
 
     /// Whether an earlier version stored `tx`.
@@ -253,7 +322,9 @@ impl<'a> EarlierReading<'a> {
 
     /// Finds the entries of `incoming` that nothing else `found` among the
     /// `bookings` not `taken` yet; `text_lost` becomes true for those of
-    /// whose purpose a part was lost.
+    /// whose purpose a part was lost. Returns the `taken` bookings that such
+    /// an entry may be as well: it isn't clear either that the entry that
+    /// took one is that booking.
     pub fn recognise(
         &self,
         bookings: &Bookings<'_>,
@@ -261,19 +332,21 @@ impl<'a> EarlierReading<'a> {
         taken: &HashSet<Slot>,
         found: &mut [Option<Found>],
         text_lost: &mut [bool],
-    ) {
+    ) -> HashSet<Slot> {
+        // Taken ones too: an entry that may be one of them makes it unclear
+        // whose it is.
         let mut by_key: HashMap<FingerprintKey, Vec<Slot>> = HashMap::new();
         let stored = bookings.stored.iter().filter(|(_, tx)| self.stored(tx));
         let stored = stored.map(|(index, tx)| (Slot::Stored(*index), tx.provenance.fingerprint));
         let dismissed = bookings.dismissed.iter().enumerate();
         let dismissed = dismissed.map(|(index, booking)| (Slot::Dismissed(index), booking.fingerprint));
-        for (slot, fingerprint) in stored.chain(dismissed).filter(|(slot, _)| !taken.contains(slot)) {
+        for (slot, fingerprint) in stored.chain(dismissed) {
             if let Some(fingerprint) = fingerprint {
                 by_key.entry(fingerprint.key).or_default().push(slot);
             }
         }
         if by_key.is_empty() {
-            return;
+            return HashSet::new();
         }
         let known = |slot: &Slot| match slot {
             Slot::Stored(index) => bookings.transaction(*index).map(Stored::transaction),
@@ -286,29 +359,38 @@ impl<'a> EarlierReading<'a> {
         let candidates_of = |index: usize| {
             let entry = &incoming[index];
             let texts = cross_key_texts(entry);
-            let mut slots: Vec<Candidate> = Vec::new();
+            let mut candidates = Candidates { index, free: Vec::new(), taken: Vec::new() };
             self.readings(entry, |reading| {
                 let Some(same_key) = by_key.get(&reading.key) else { return true };
                 for slot in same_key {
                     let Some(stored) = known(slot) else { continue };
                     let Some(equal) = self.agrees(&stored, entry, &texts, reading) else { continue };
+                    if taken.contains(slot) {
+                        if !candidates.taken.contains(slot) {
+                            candidates.taken.push(*slot);
+                        }
+                        continue;
+                    }
                     let evidence = (equal, Reverse(reading.assumed));
                     // Two readings may be the same (of a text with two
                     // equal pieces, say): the strongest counts.
-                    match slots.iter_mut().find(|(known, ..)| known == slot) {
+                    match candidates.free.iter_mut().find(|(known, ..)| known == slot) {
                         Some(known) if known.1 >= evidence => {}
                         Some(known) => *known = (*slot, evidence, reading.lost > 0),
-                        None => slots.push((*slot, evidence, reading.lost > 0)),
+                        None => candidates.free.push((*slot, evidence, reading.lost > 0)),
                     }
                 }
                 true
             });
-            (!slots.is_empty()).then_some((index, slots))
+            (!candidates.free.is_empty() || !candidates.taken.is_empty()).then_some(candidates)
         };
-        let unfound: Vec<usize> = (0..incoming.len()).filter(|&index| found[index].is_none()).collect();
-        let candidates: Vec<(usize, Vec<Candidate>)> = in_parallel(&unfound, candidates_of);
+        let mut unfound: Vec<usize> = (0..incoming.len()).filter(|&index| found[index].is_none()).collect();
+        if let Some(days) = self.days(bookings, unfound.len()) {
+            unfound.retain(|&index| days.contains(&(incoming[index].booking_date, incoming[index].amount)));
+        }
+        let candidates: Vec<Candidates> = in_parallel(&unfound, self.threads, candidates_of);
         let mut wanted: HashMap<Slot, usize> = HashMap::new();
-        for (slot, ..) in candidates.iter().flat_map(|(_, slots)| slots) {
+        for (slot, ..) in candidates.iter().flat_map(|candidates| &candidates.free) {
             *wanted.entry(*slot).or_default() += 1;
         }
 
@@ -316,30 +398,56 @@ impl<'a> EarlierReading<'a> {
         // equals the entry with the fewest choices, so that one with two
         // doesn't take the only one of another.
         let mut pairs: Vec<(Evidence, usize, usize, usize)> = Vec::new();
-        for (place, (_, slots)) in candidates.iter().enumerate() {
-            for (choice, (_, evidence, _)) in slots.iter().enumerate() {
-                pairs.push((*evidence, slots.len(), place, choice));
+        for (place, candidates) in candidates.iter().enumerate() {
+            for (choice, (_, evidence, _)) in candidates.free.iter().enumerate() {
+                pairs.push((*evidence, candidates.free.len(), place, choice));
             }
         }
         pairs.sort_by_key(|(evidence, choices, place, choice)| (Reverse(*evidence), *choices, *place, *choice));
         let mut used: HashSet<Slot> = HashSet::new();
         let mut done = vec![false; candidates.len()];
         for (_, _, place, choice) in pairs {
-            let (index, slots) = &candidates[place];
-            let (slot, _, lost) = slots[choice];
+            let Candidates { index, free, taken } = &candidates[place];
+            let (slot, _, lost) = free[choice];
             if done[place] || used.contains(&slot) {
                 continue;
             }
             done[place] = true;
             used.insert(slot);
-            let clear = slots.len() == 1 && wanted.get(&slot) == Some(&1);
+            let clear = free.len() == 1 && wanted.get(&slot) == Some(&1) && taken.is_empty();
             // Not clear which one it is: known, but not to learn from.
             found[*index] = Some(match clear {
                 true => Found::One(slot),
-                false => Found::Several(slots.iter().map(|(slot, ..)| *slot).collect()),
+                false => Found::Several(free.iter().map(|(slot, ..)| *slot).collect()),
             });
             text_lost[*index] = lost;
         }
+        candidates.into_iter().flat_map(|candidates| candidates.taken).collect()
+    }
+
+    /// The days and amounts of the bookings an earlier version stored, as
+    /// their fingerprints have them: an entry of another day or amount is
+    /// none of them, however it was read. Worth knowing for many entries
+    /// only, as each booking's fingerprint is computed again. `None` if it
+    /// isn't known of each: the user changed one since (its day or amount,
+    /// maybe), or deleted one (that keeps the day and amount it had then).
+    pub(super) fn days(&self, bookings: &Bookings<'_>, entries: usize) -> Option<HashSet<(Date, Money)>> {
+        if entries < PARALLEL_FROM || bookings.dismissed.iter().any(|booking| booking.fingerprint.is_some()) {
+            return None;
+        }
+        let stored: Vec<usize> = (0..bookings.stored.len()).collect();
+        let changed = AtomicBool::new(false);
+        let day_of = |at: usize| {
+            let (_, tx) = bookings.stored[at];
+            let fingerprint = tx.provenance.fingerprint.filter(|_| self.stored(tx))?;
+            // One is enough to know nothing.
+            if changed.load(Ordering::Relaxed) || fingerprint.key != tx.fingerprint_key() {
+                changed.store(true, Ordering::Relaxed);
+                return Some(None);
+            }
+            Some(Some((tx.booking_date, tx.amount)))
+        };
+        in_parallel(&stored, self.threads, day_of).into_iter().collect()
     }
 
     /// Shows `visit` what an earlier version may have read of `entry`
@@ -400,9 +508,13 @@ impl<'a> EarlierReading<'a> {
             _ => true,
         };
         // An IBAN was lost, or read as it is now; that of the own side is
-        // the account's.
+        // the account's. Of an account without one (a file's), it is
+        // whatever a camt named as the only side and no longer does.
         let iban = text_of(&stored.texts, "iban:");
-        let own = || iban == self.iban.as_deref();
+        let own = || match self.iban.as_deref() {
+            Some(own) => iban == Some(own),
+            None => is_camt(entry) == Some(true) && text_of(texts, "iban:").is_none(),
+        };
         let other = || iban == text_of(texts, "iban:");
         let iban_agrees = iban.is_none()
             || match reading.side {
