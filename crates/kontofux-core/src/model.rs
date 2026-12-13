@@ -366,6 +366,33 @@ impl Transaction {
         let unchanged = || self.provenance.fingerprint.is_some_and(|stored| stored.key == self.fingerprint_key());
         self.extras.text(keys::LEARNED_PURPOSE).filter(|_| unchanged()).unwrap_or(&self.purpose)
     }
+
+    /// Whether the booking takes back or returns another payment: then it
+    /// names the parties of that payment ("In the case of R-transactions,
+    /// these statements always refer to the original transaction", DFÜ
+    /// agreement, appendix 3, 8.2.4), and the other side may be the one the
+    /// money first went to. Known by the bank's reversal mark, a return
+    /// reason, text or originator, or a code: the German business
+    /// transaction codes of returns and recalls (8.2.7.1) or an ISO
+    /// sub-family "Reversal due to …" or "Unpaid cheque" (7.1.8.5), of the
+    /// payment or of the whole booking. The same rule as the banking
+    /// library's.
+    pub fn is_return_or_reversal(&self) -> bool {
+        const RETURN_CODES: [&str; 9] = ["108", "109", "110", "111", "159", "160", "181", "183", "184"];
+        const RETURN_SUB_FAMILIES: [&str; 7] = ["RRTN", "RPCR", "RCDD", "UPDD", "PRDD", "URCQ", "UPCQ"];
+        let says = |text: Option<&str>| text.is_some_and(|text| !text.trim().is_empty());
+        let return_code = |code: Option<&str>| {
+            code.and_then(|code| code.split('/').nth(2)).is_some_and(|sub| RETURN_SUB_FAMILIES.contains(&sub.trim()))
+        };
+        let extras = &self.extras;
+        extras.has(keys::REVERSAL)
+            || says(self.return_reason.as_deref())
+            || says(extras.text(keys::RETURN_TEXT))
+            || says(extras.text(keys::RETURN_ORIGINATOR))
+            || self.transaction_code.as_deref().is_some_and(|code| RETURN_CODES.contains(&code.trim()))
+            || return_code(extras.text(keys::ISO_CODE))
+            || return_code(extras.text(keys::BOOKING_ISO_CODE))
+    }
 }
 
 impl Default for Transaction {

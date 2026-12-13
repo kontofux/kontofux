@@ -221,21 +221,16 @@ enum Role {
     Unclear,
 }
 
-/// The German business transaction codes of returned and recalled payments
-/// (DFÜ agreement, appendix 3, 8.2.7.1).
-const RETURN_CODES: [&str; 9] = ["108", "109", "110", "111", "159", "160", "181", "183", "184"];
-
-/// Who the other side of `tx` is. A return's statement names the parties of
-/// the original payment, so the money may come back from its recipient; and
-/// money in by a direct debit is either one the user collected or one given
-/// back. Those name neither.
+/// Who the other side of `tx` is. A return's or a reversal's statement names
+/// the parties of the original payment, so the money may come back from its
+/// recipient (see `Transaction::is_return_or_reversal`); and money in by a
+/// direct debit is either one the user collected or one given back. Those
+/// name neither.
 fn role(tx: &Transaction) -> Role {
     let says = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.trim().is_empty());
-    let returned =
-        says(&tx.return_reason) || tx.transaction_code.as_deref().is_some_and(|code| RETURN_CODES.contains(&code));
     let by_debit = says(&tx.mandate_reference) || says(&tx.creditor_id);
     match tx.amount {
-        _ if returned => Role::Unclear,
+        _ if tx.is_return_or_reversal() => Role::Unclear,
         amount if amount.is_negative() => Role::Recipient,
         amount if amount.is_zero() || by_debit => Role::Unclear,
         _ => Role::Payer,
@@ -825,6 +820,11 @@ mod tests {
     fn the_other_side_is_named_by_where_the_money_went() {
         let tx = |minor| Transaction { amount: eur(minor), ..Transaction::default() };
         let code = |minor, code: &str| Transaction { transaction_code: text(code), ..tx(minor) };
+        let with = |minor, set: fn(&mut kontofux_core::extras::ExtrasBuilder)| {
+            let mut extras = kontofux_core::BankExtras::builder();
+            set(&mut extras);
+            Transaction { extras: extras.build(), ..tx(minor) }
+        };
         for (tx, expected) in [
             (tx(-1), Role::Recipient),
             (tx(1), Role::Payer),
@@ -840,9 +840,42 @@ mod tests {
             (code(-1, "109"), Role::Unclear),
             (code(1, "166"), Role::Payer),
             (code(-1, "116"), Role::Recipient),
+            // What the bank says beyond the fields: a reversal, a return in
+            // its words or by whom, an ISO code of a return (of the payment
+            // or of the whole booking).
+            (with(1, |extras| _ = extras.mark(keys::REVERSAL, true)), Role::Unclear),
+            (with(-1, |extras| _ = extras.mark(keys::REVERSAL, true)), Role::Unclear),
+            (with(1, |extras| _ = extras.text(keys::RETURN_TEXT, "Konto erloschen")), Role::Unclear),
+            (with(-1, |extras| _ = extras.text(keys::RETURN_ORIGINATOR, "Bank")), Role::Unclear),
+            (with(1, |extras| _ = extras.text(keys::ISO_CODE, "PMNT/RCDT/RRTN")), Role::Unclear),
+            (with(-1, |extras| _ = extras.text(keys::BOOKING_ISO_CODE, "PMNT/RDDT/UPDD")), Role::Unclear),
+            (with(1, |extras| _ = extras.text(keys::ISO_CODE, "PMNT/RCDT/ESCT")), Role::Payer),
+            (with(-1, |extras| _ = extras.text(keys::ISO_CODE, "PMNT/RDDT/ESDD")), Role::Recipient),
         ] {
             assert_eq!(role(&tx), expected, "{tx:?}");
         }
+    }
+
+    /// The adapter's fixture `bank-data.camt.xml`, entry REF-3: a direct
+    /// debit to PayPal for a shop, reversed. PayPal was paid, not the payer
+    /// of the money that comes back.
+    #[test]
+    fn a_reversal_names_the_parties_of_what_it_takes_back_neither_way() {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras
+            .mark(keys::REVERSAL, true)
+            .text(keys::ULTIMATE_PARTY, "Bookshop Example")
+            .text(keys::ISO_CODE, "PMNT/RDDT/ESDD")
+            .text(keys::BOOKING_ISO_CODE, "PMNT/RDDT/UPDD");
+        let tx = Transaction {
+            amount: eur(1_999),
+            counterparty: "PayPal Europe".into(),
+            transaction_code: text("105"),
+            extras: extras.build(),
+            ..Transaction::default()
+        };
+        let expected = ["Counterparty: PayPal Europe", "Ultimate Counterparty: Bookshop Example"];
+        assert_eq!(other_side(&database(), &tx, None), expected);
     }
 
     /// The payee of a sent transfer doesn't go with the order's record.

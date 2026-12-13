@@ -102,6 +102,20 @@ fn the_ultimate_party_references_and_codes_are_kept() {
     assert_eq!(transaction.bank_ref.as_deref(), Some("REF-3"), "recognised by the same reference as before");
 }
 
+/// A reversal names the parties of the payment it takes back (PayPal was
+/// paid, not the payer of the +19.99): the app must not call them by the
+/// direction of the money.
+#[test]
+fn only_the_reversal_is_known_as_one_that_names_the_original_parties() {
+    let account = read(BANK_DATA);
+    let returned: Vec<&str> = transactions(&account)
+        .iter()
+        .filter(|remote| kontofux_banking_app::sync::to_transaction((*remote).clone()).is_return_or_reversal())
+        .filter_map(|remote| remote.bank_ref.as_deref())
+        .collect();
+    assert_eq!(returned, ["REF-3"]);
+}
+
 #[test]
 fn the_payments_of_a_batch_that_stays_whole_are_listed() {
     let account = read(BANK_DATA);
