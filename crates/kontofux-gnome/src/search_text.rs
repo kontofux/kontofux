@@ -73,8 +73,10 @@ fn same_words(a: &str, b: &str) -> bool {
 /// category and transfer account (see [`SharedName`]): the row's title, the
 /// counterparty (also on
 /// whose behalf it paid or was paid, and those of a batch's payments),
-/// purpose (also as the row shows it, where a word cut between two of the
-/// bank's pieces is whole), the counterparty's IBAN without spaces, the
+/// purpose as the details show it (`Transaction::whole_purpose`; also as the
+/// row shows it, where a word cut between two of the bank's pieces is
+/// whole), the counterparty's IBAN without spaces (also one learned later
+/// and the payee's of the transfer it booked, as the details show them), the
 /// comment and the amount as typed with either decimal separator and no
 /// grouping ("1234,50", "1234.50"). Depends on nothing but `tx`, so a row
 /// keeps it while only its labels change, and it can be built on any
@@ -86,18 +88,24 @@ pub(crate) fn transaction_text(tx: &Transaction) -> Arc<str> {
     for payment in tx.extras.records(keys::PARTS) {
         push_field(&mut text, payment.text(keys::NAME).unwrap_or_default());
     }
-    push_field(&mut text, &tx.purpose);
+    let purpose = tx.whole_purpose();
+    push_field(&mut text, purpose);
     // The summary differs only where it glues a word cut between two
     // pieces; mostly it is the purpose again.
-    if tx.purpose.contains('\n') {
-        let summary = purpose_summary(&tx.purpose);
-        if !same_words(&summary, &tx.purpose) {
+    if purpose.contains('\n') {
+        let summary = purpose_summary(purpose);
+        if !same_words(&summary, purpose) {
             push_field(&mut text, &summary);
         }
     }
-    if let Some(iban) = &tx.counterparty_iban {
+    let learned = [keys::LEARNED_IBAN, keys::ORDER_PAYEE_IBAN].map(|key| tx.extras.text(key));
+    let mut ibans: Vec<String> = Vec::new();
+    for iban in std::iter::once(tx.counterparty_iban.as_deref()).chain(learned).flatten() {
         let compact: String = iban.split_whitespace().collect();
-        push_field(&mut text, &compact);
+        if !ibans.contains(&compact) {
+            push_field(&mut text, &compact);
+            ibans.push(compact);
+        }
     }
     if let Some(comment) = &tx.comment {
         push_field(&mut text, comment);
@@ -210,6 +218,28 @@ mod tests {
             .records(keys::PARTS, [part("Erika"), part("Max")].into_iter().flatten().collect());
         let tx = Transaction { extras: extras.build(), ..transaction("PayPal", "Order 1", 0) };
         assert_eq!(&*transaction_text(&tx), "paypal\ncorner shop\nerika\nmax\norder 1\n0,00\n0.00");
+    }
+
+    /// After the one-time reading of the last 90 days, the details show the
+    /// purpose an earlier version lost a part of, and an IBAN another source
+    /// gave; the transfer sent with Kontofux keeps its payee's.
+    #[test]
+    fn what_the_details_show_of_purpose_and_iban_is_found() {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras
+            .text(keys::LEARNED_PURPOSE, "Rent\nFlat 7")
+            .text(keys::LEARNED_IBAN, "DE89370400440532013000")
+            .text(keys::ORDER_PAYEE_IBAN, "DE02 1203 0000 0000 2020 51");
+        let mut tx = Transaction { extras: extras.build(), ..transaction("Landlord", "Rent", -100_000) };
+        tx.provenance.fingerprint =
+            Some(kontofux_core::TransactionFingerprint { key: tx.fingerprint_key(), occurrence: 0 });
+        assert_eq!(
+            &*transaction_text(&tx),
+            "landlord\nrent flat 7\nde89370400440532013000\nde02120300000000202051\n1000,00\n1000.00"
+        );
+        // The same IBAN twice is there once.
+        tx.counterparty_iban = Some("DE89370400440532013000".into());
+        assert_eq!(transaction_text(&tx).matches("de8937").count(), 1);
     }
 
     #[test]

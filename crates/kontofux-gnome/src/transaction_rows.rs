@@ -417,9 +417,10 @@ impl TransactionRow {
     }
 
     /// The purpose as the row shows it: at most two lines' worth of the
-    /// bank's lines as one paragraph (see `purpose_text`).
+    /// bank's lines as one paragraph (see `purpose_text`), of the purpose
+    /// the details show (`Transaction::whole_purpose`).
     pub(crate) fn summary(&self) -> &str {
-        self.summary.get_or_init(|| purpose_summary(&self.tx.purpose))
+        self.summary.get_or_init(|| purpose_summary(self.tx.whole_purpose()))
     }
 
     /// The texts of the row's widgets in `settings`' number format, made
@@ -1093,6 +1094,25 @@ mod tests {
         }
         assert!(!search("hausverwaltung miete"), "a search doesn't span two fields");
         assert_eq!(row.tx.purpose, rent.purpose);
+    }
+
+    /// The row shows the purpose as the details do, also where an earlier
+    /// version lost a part of it.
+    #[test]
+    fn the_row_and_the_search_have_the_purpose_learned_later() {
+        let mut rent = tx(1, (2026, 1, 2), "Hausverwaltung");
+        rent.purpose = "Rent".into();
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.text(kontofux_core::extras::keys::LEARNED_PURPOSE, "Rent\nFlat 7");
+        rent.extras = extras.build();
+        rent.provenance.fingerprint =
+            Some(kontofux_core::TransactionFingerprint { key: rent.fingerprint_key(), occurrence: 0 });
+        let rows = rows_of(std::slice::from_ref(&rent), SortOrder::NewestFirst);
+        let Row::Transaction(row) = &rows[2] else { panic!() };
+        assert_eq!(row.summary(), "Rent Flat 7");
+        let mut filter = RowFilter::default();
+        filter.set_search("flat 7");
+        assert!(filter.matches(row));
     }
 
     #[test]
