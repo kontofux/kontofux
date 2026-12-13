@@ -660,6 +660,18 @@ impl crate::framing::Message for ClientMessage {
 impl crate::framing::Message for ServiceMessage {
     /// [`ServiceMessage::Statement`] and [`ServiceMessage::State`].
     const LARGE_VARIANTS: &'static [u32] = &[4, 6];
+
+    /// A [`ServiceMessage::Statement`] holds what the bank says about the
+    /// document besides it: the document's length is read from the fields
+    /// in front of it.
+    fn byte_string_len(variant: u32, payload: &[u8]) -> Option<usize> {
+        /// The fields of a document's message up to its data.
+        type Head<'a> = (u32, RequestId, u32, Option<&'a str>, &'a str, &'a [u8]);
+        match variant {
+            4 => postcard::take_from_bytes::<Head<'_>>(payload).ok().map(|((.., data), _)| data.len()),
+            _ => Some(payload.len()),
+        }
+    }
 }
 
 impl Validate for SetupRequest {
