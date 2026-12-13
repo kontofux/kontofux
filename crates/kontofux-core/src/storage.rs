@@ -984,7 +984,7 @@ mod tests {
     /// The format guard: fails as soon as the envelope or the encoding of
     /// `crate::model` changes. See `tests/fixtures/README.md` for what to
     /// do then: the fixtures of released versions, the current one
-    /// included, stand for users' files (0.0.1's, 0.0.2's, 0.0.3's), so
+    /// included, stand for users' files (0.0.1's, 0.0.2's, 0.0.4's), so
     /// bump the version and migrate instead of editing them.
     #[test]
     fn current_format_fixture_decodes_to_the_sample() {
