@@ -1168,10 +1168,23 @@ recurring); then references, and technical codes last. Each
 part is a function returning its rows, so a further value has its place. It
 is read when a row is expanded, never on a bind. The payments of a batch and the
 references and codes are `Section`s: an expander row each, whose rows are made
-when it is opened (of a long batch the first 20, the others on request). The other side is "Recipient"
-for money out and "Payer" for money in, but "Counterparty" for a returned
-payment, whose statement names the parties of the original one, and for money
-in by a direct debit. Name, IBAN and BIC are the bank's (the IBAN also if another
+when it is opened (of a long batch the first 20, then 100 more each time
+"Show More" is pressed, which gives the focus to the first one added). The list
+view scrolls to its items only, so every row of the details and the sections
+scrolls the list to itself when the keyboard focus goes into it
+(`keep_in_view`). The details of a row on screen are read again after a change
+that touched its transaction (and after a reload), and shown anew where they
+differ: removing an order or editing an account may change them without
+changing the row. A value longer than 4 KiB shows its first 4 KiB, cut at a
+line or a space, and "Show More" adds 16 KiB at a time (`detail_row.rs`): a
+label lays out its whole text on the main thread at each width. A row's
+accessible description is its value, amount and note; a row without a title
+is labelled by its value. The other side is "Recipient"
+for money out and "Payer" for money in, but "Counterparty" for a returned or
+reversed payment, whose statement names the parties of the original one
+(`Transaction::is_return_or_reversal`: the reversal mark, a return reason, text
+or originator, a German return code or an ISO return sub-family, the banking
+library's rule), and for money in by a direct debit. Name, IBAN and BIC are the bank's (the IBAN also if another
 source told it later, `LEARNED_IBAN`); what it left out comes
 from the payment order the transaction booked (`payment_order_booked_by`, the
 match made by `reconcile_payment_orders`, or what the transaction kept of it),
@@ -1181,7 +1194,21 @@ a note saying so. Neither counts if the bank names another IBAN. The same
 
 What the bank says beyond the fields (`extras`, §2) is in `bank_details.rs`
 (GTK-free and tested). Amounts there have no sign and no colour, as they are no
-movements of the account; a time with an offset from UTC is shown in local time;
+movements of the account, except a payment of a batch that goes the other way
+than the booking: it has its sign, and is red if that is "-". Where a list of
+fees or interest has amounts that went to the account, each says "credited" or
+"charged"; a rate of an account's interest conditions says whether it is for
+a credit or a debit balance. A batch's total is "One of 12 payments" only where
+the transaction is known to be one of them (`BOOKING_REFERENCE`, or a bank
+reference Kontofux numbered with `#`): a booking as a whole may differ from it by a
+fee. A payment of a batch without its amount shows the one the bank gives in
+the account's currency (`SETTLEMENT_AMOUNT`, `COUNTER_VALUE`), else the
+other; so does the transaction, whose settled amount in another currency is
+the "Amount in Foreign Currency". Documents of kind `CREN` are credit notes,
+and what the payer wrote with them (`NOTES` of `REMITTANCES`) is the "Note From
+the Payer". The search and the collapsed row use the purpose the details show
+(`Transaction::whole_purpose`), and the search also the IBANs they show
+(`LEARNED_IBAN`, `ORDER_PAYEE_IBAN`). A time with an offset from UTC is shown in local time;
 an account number or bank code is shown only where no IBAN is known, as plain
 text, and fills in nothing. Stored, but not shown, as it repeats something or
 only means something to the bank: the entry's own references and codes where the
@@ -1191,12 +1218,15 @@ payment's bank reference, payment information id and raw proprietary code, the
 code of a returned payment, clearing reference, originator id, card sequence
 number, the times of the booking, the settlement between banks and a trade, who
 bears and takes a fee and the tax on it, contract and time of an exchange rate,
-issuer and recipient of an invoice, the address of the other side's bank, and
-the lists that belong to the payments of a batch (`NESTED`).
+issuer and recipient of an invoice, the address of the other side's bank, of
+a payment of a batch its own references, return reason, BIC and the rest of
+what it has beyond name, IBAN, amounts and purpose, and the lists that belong
+to the payments of a batch (`NESTED`).
 
 `depot_bank_details.rs` (GTK-free and tested) does the same for securities
 accounts: in a position's detail, the group "From the Bank" has the accrued
-interest, the value in other currencies, where the price is from, the parts of
+interest, the value as the bank gives it (in the depot's currency where it
+isn't a whole number of cents) and in other currencies, where the price is from, the parts of
 the position that are blocked or otherwise apart with how and where they are
 kept, and the security's terms; in an entry's dialog what the entry has no
 field for (cash in another currency, why securities moved, the time of the

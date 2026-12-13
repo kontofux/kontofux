@@ -40,16 +40,21 @@ accounts, which of yours it is on; then its category and what else you can
 change. **More From the Bank** at the end opens to references (such as the
 mandate of a direct debit) and your bank's codes. A transaction your bank gives
 no name for is called what the bank calls the booking. The search finds a
-purpose however many spaces the bank put between its words.
+purpose however many spaces the bank put between its words, and the purpose and
+IBAN as the details show them.
 
 Where your bank says more, the details have it: for a payment in another
 currency the **Amount in Foreign Currency** with the exchange rate and the bank's
 **Fees**; when and with which card it was paid; on whose behalf somebody was paid,
 e.g. the shop behind a payment service (**Ultimate Recipient**; the search finds
-it); why a payment was returned, in the bank's words; invoice numbers. If your
-bank booked several payments as one, **Payments in This Batch** opens to each of
-them (the search finds their names, too). Old transfers may have an account
-number and bank code instead of an IBAN.
+it); why a payment was returned, in the bank's words; invoice numbers and what
+the payer wrote with them. Fees given back and interest received say
+"credited". If your bank booked several payments as one, **Payments in This
+Batch** opens to each of them (the search finds their names, too; a long batch
+shows 100 more at a time). Old transfers may have an account number and bank
+code instead of an IBAN. For a returned or reversed payment the other side is
+the **Counterparty**: your bank names the parties of the original payment. A
+very long text from your bank shows its beginning and **Show More**.
 
 Not every bank sends the other side's IBAN, and for card payments there is
 none. If you sent the transfer with Kontofux and your bank's booking has its
