@@ -807,7 +807,7 @@ pub(crate) mod tests {
         let listed = batch_section(&everything, Settings::default()).rows.len();
         assert_eq!((listed, rows.len() > 30), (batch.len() + 1, true), "{}", rows.len());
         assert!(rows.iter().any(|row| row.amount.as_ref().is_some_and(|amount| amount.negative)), "a red one");
-        let mut others: Vec<DetailTexts> = vec![
+        let mut others: Vec<DetailTexts> = [
             money_in(|e| _ = e.put(keys::BATCH_COUNT, 1_234).put(keys::BATCH_TOTAL, eur("-9876543.21"))),
             money_in(|e| {
                 e.put(keys::BATCH_COUNT, 1_234)
