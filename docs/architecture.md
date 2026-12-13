@@ -1919,21 +1919,30 @@ vanished meanwhile):
   0.0.1 and 0.0.2 read some texts differently, so a booking without a usable
   reference would come in twice. MT940: text behind `IBAN+` and `BIC+` was
   lost with the IBAN or BIC, text behind `PURP+` was a part of the purpose code;
-  camt: the own side as the counterparty, or none where there is one now. For
-  an entry nothing else recognises, the fingerprint of what those versions
-  would have read is looked up: the purpose without up to three of its pieces,
-  as many as there is something to lose them behind, or the counterparty empty
-  or the account's own. The fingerprint keeps the content as it was read, also
-  of edited and deleted bookings. Status, end-to-end reference, mandate, IBAN
-  (unless it was missing), purpose code and bank reference must agree, and each
-  booking is taken for one entry at most. Only transactions up to the id noted
-  on the account by the migration (`READ_EARLIER_THROUGH`) count, and the
-  deleted ones of such an account. The stored texts stay; a purpose of which a
-  part was lost is kept beside them (`LEARNED_PURPOSE`) where it is clear whose
-  it is. Known limits: two bookings of a day, amount, party and references that
-  only the lost text told apart (if only one was stored, the first one listed
-  is taken for it), and a side turned by an IBAN in `Othr/Id` where the account
-  has no holder's name: that comes in twice.
+  a purpose code written right behind an `IBAN+` or `BIC+` value
+  (`BIC+BYLADEM1001PURP+SALA`) was lost with it; camt: the own side as the
+  counterparty, or none where there is one now. For an entry nothing else
+  recognises, the fingerprint of what those versions would have read is looked
+  up: the entry as it is read now (whatever its number among equal ones), the
+  purpose without up to three of its pieces, as many as there is something to
+  lose them behind, or the counterparty empty or the account's own. The
+  fingerprint keeps the content as it was read, also of edited and deleted
+  bookings. Status, end-to-end reference, mandate, IBAN (unless it was missing),
+  purpose code (unless it was lost behind an IBAN or BIC) and bank reference
+  must agree. The same holds where an entry has such a booking's fingerprint
+  exactly: the text of one of two bookings of a day, amount and party may now
+  be what the other one's was then. Each booking is taken for one entry at
+  most, by the strongest evidence first (the values both have and that are
+  equal, then the reading that assumes least), among equals for the entry with
+  the fewest choices. With many entries (a file or "Fetch Older" of years) the
+  readings are searched on all cores. Only transactions up to the id noted on
+  the account by the migration (`READ_EARLIER_THROUGH`) count, and the deleted
+  ones of such an account. The stored texts stay; a purpose of which a part
+  was lost is kept beside them (`LEARNED_PURPOSE`) where it is clear whose it
+  is. Known limits: two bookings of a day, amount, party and references that
+  only the lost text told apart (if only one was stored, one of them is taken
+  for it), and a side turned by an IBAN in `Othr/Id` where the account has no
+  holder's name: that comes in twice.
 - **Deleted bookings**: `Database::remove_transaction` remembers a deleted
   bank or file booking (`dismissed_bookings`); it is recognised like a
   stored one (reference + same booking, or fingerprint and occurrence), but

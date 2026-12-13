@@ -70,6 +70,7 @@ fn old_mt940() -> Vec<Transaction> {
             end_to_end_reference: some("E2E-9"),
             ..entry(-999, "Streaming", "Invoice 9")
         },
+        Transaction { counterparty_iban: some("DE02120300000000202051"), ..entry(260_000, "Muster Employer", "") },
     ]
 }
 
@@ -256,6 +257,9 @@ fn a_lost_text_and_iban_are_learned_beside_the_stored_ones() {
     let [wages] = of_amount(&db, 200_000)[..] else { panic!() };
     assert_eq!(wages.purpose_code.as_deref(), Some("SALAWages January"), "rules and the salary detection read it");
     assert_eq!(wages.extras.text(keys::LEARNED_PURPOSE), Some("Wages January"));
+    let [bonus] = of_amount(&db, 260_000)[..] else { panic!() };
+    assert_eq!(bonus.purpose_code, None, "lost with the BIC it was glued to");
+    assert_eq!(bonus.extras.text(keys::LEARNED_PURPOSE), Some("Bonus March"));
     let [garage] = of_amount(&db, -4_500)[..] else { panic!() };
     assert_eq!(garage.extras.text(keys::LEARNED_PURPOSE), None, "nothing of it was lost");
     assert_eq!(garage.extras.text(keys::ACCOUNT_NUMBER), Some("0000000077"));

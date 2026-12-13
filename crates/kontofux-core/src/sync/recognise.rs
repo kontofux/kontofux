@@ -46,7 +46,7 @@ impl Found {
         }
     }
 
-    fn of(slots: impl Iterator<Item = Slot>) -> Option<Found> {
+    pub(super) fn of(slots: impl Iterator<Item = Slot>) -> Option<Found> {
         let mut found: Option<Found> = None;
         for slot in slots {
             match &mut found {
@@ -57,7 +57,7 @@ impl Found {
         found
     }
 
-    fn slots(&self) -> &[Slot] {
+    pub(super) fn slots(&self) -> &[Slot] {
         match self {
             Found::One(slot) => std::slice::from_ref(slot),
             Found::Several(slots) => slots,
@@ -104,8 +104,16 @@ pub(super) fn recognise(
 ) -> Vec<Entry> {
     let known = KnownKeys::of(bookings);
     let mut cross_source = CrossSource::new(bookings, incoming);
-    let mut found: Vec<Option<Found>> =
-        incoming.iter().map(|tx| known.find(tx).or_else(|| cross_source.claim(tx).map(Found::One))).collect();
+    let mut found: Vec<Option<Found>> = incoming
+        .iter()
+        .map(|tx| {
+            let known = known.find(tx).and_then(|(found, by)| match (by, earlier) {
+                (By::Fingerprint, Some(earlier)) => earlier.confirmed(bookings, found, tx),
+                _ => Some(found),
+            });
+            known.or_else(|| cross_source.claim(tx).map(Found::One))
+        })
+        .collect();
     let mut text_lost = vec![false; incoming.len()];
     if let Some(earlier) = earlier {
         // A booking with a reference is recognised whatever its text.
@@ -163,10 +171,17 @@ impl<'a> KnownKeys<'a> {
     }
 
     /// What `tx` is: stored already, or a deleted entry of its status.
-    fn find(&self, tx: &Transaction) -> Option<Found> {
+    fn find(&self, tx: &Transaction) -> Option<(Found, By)> {
         let dismissed = if tx.status.is_booked() { &self.dismissed_booked } else { &self.dismissed_pending };
         self.stored.find(tx).or_else(|| dismissed.find(tx))
     }
+}
+
+/// What an entry was recognised by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    Reference,
+    Fingerprint,
 }
 
 /// The keys of a set of bookings.
@@ -205,15 +220,17 @@ impl<'a> Keys<'a> {
     /// among all bookings if it has no reference, among those without one
     /// if its reference is unknown or refers to another booking (the same
     /// booking from a source that had no reference for it).
-    fn find(&self, tx: &Transaction) -> Option<Found> {
+    fn find(&self, tx: &Transaction) -> Option<(Found, By)> {
         let fingerprint = tx.provenance.fingerprint;
+        let by_fingerprint = |found: Option<&Found>| found.cloned().map(|found| (found, By::Fingerprint));
         match &tx.provenance.bank_ref {
             Some(bank_ref) => {
                 let referred = self.bank_refs.get(bank_ref.as_str()).into_iter().flatten();
                 let same = referred.filter(|(_, booking)| booking.is(tx)).map(|(slot, _)| *slot);
-                Found::of(same).or_else(|| self.unreferenced.get(&fingerprint?).cloned())
+                let by_reference = Found::of(same).map(|found| (found, By::Reference));
+                by_reference.or_else(|| by_fingerprint(self.unreferenced.get(&fingerprint?)))
             }
-            None => self.fingerprints.get(&fingerprint?).cloned(),
+            None => by_fingerprint(self.fingerprints.get(&fingerprint?)),
         }
     }
 }
