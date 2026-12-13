@@ -426,3 +426,30 @@ fn the_most_values_one_set_may_have_exceed_its_keys() {
         assert!(keys * 2 <= MAX_EXTRAS_ITEMS, "{keys} keys in one scope");
     }
 }
+
+/// Entries of a statement joined with those of another read of it: each
+/// keeps what is nested in it, numbered on as the lists are.
+#[test]
+fn entries_joined_keep_what_is_nested_in_them() {
+    let rate = |owner: i64, from: &str| {
+        let mut record = Record::builder();
+        record.put(LIST, i64::from(EXCHANGE_RATES.number())).put(OWNER_NUMBER, owner);
+        record.put(EXCHANGE_FROM, Currency::new(from).unwrap());
+        record.build().unwrap()
+    };
+    let set = |information: Vec<Record>, unusable: Vec<Record>, nested: Vec<Record>| {
+        let mut extras = BankExtras::builder();
+        extras.records(INFORMATION_ENTRIES, information).records(UNUSABLE_ENTRIES, unusable).records(NESTED, nested);
+        extras.build()
+    };
+    let lists = [INFORMATION_ENTRIES, UNUSABLE_ENTRIES];
+    let latest = set(vec![], vec![record("b")], vec![rate(1, "USD")]);
+    let stored = set(vec![record("a")], vec![record("b")], vec![rate(1, "CHF"), rate(2, "USD")]);
+
+    let joined = latest.with_entries_of(&stored, &lists, Scope::Statement).unwrap();
+
+    assert_eq!(joined, set(vec![record("a")], vec![record("b")], vec![rate(1, "CHF"), rate(2, "USD")]));
+    assert_eq!(stored.with_entries_of(&latest, &lists, Scope::Statement), Some(stored.clone()), "nothing more");
+    let full = set(vec![], (0..MAX_EXTRAS_RECORDS).map(|n| record(&n.to_string())).collect(), vec![]);
+    assert_eq!(full.with_entries_of(&stored, &lists, Scope::Statement), None, "no room");
+}

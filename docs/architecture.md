@@ -2020,7 +2020,10 @@ vanished meanwhile):
   closing balance, else the last booking, else the day it was read) and
   statement number. The bank's identification can't tell statements apart: for
   overlapping ranges it makes a new one each time. Read again, its values
-  replace the stored ones, and what it doesn't repeat stays; two statements of
+  replace the stored ones, and what it doesn't repeat stays: also the entries
+  that are no bookings which a read of fewer days doesn't list (joined with
+  what is nested in them, as far as the set's limits allow), and the count of
+  unreadable entries of the read that counted more; two statements of
   one read that can't be told apart are one record, the first one's values
   first. What the account itself says (holder, IBAN, BIC, currency, …) isn't
   kept again. Imported files do the same, and so do a depot's statements of

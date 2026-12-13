@@ -13,11 +13,12 @@
 //! identification of a statement can't tell them apart: for an overlapping
 //! range it makes a new one each time. What is read later is the bank's last
 //! word and replaces what it says again; what it doesn't repeat (a sync
-//! reads fewer days of the same statement than the last one) stays.
+//! reads fewer days of the same statement than the last one) stays, also
+//! the entries that are no bookings which it doesn't list.
 
 use std::collections::HashMap;
 
-use crate::extras::keys;
+use crate::extras::{keys, Key, Record, Scope};
 use crate::{Account, BankExtras, Database, Date, StatementRecord};
 
 /// The most statements kept per account: decades of daily ones. Beyond
@@ -78,9 +79,7 @@ impl Database {
         for stored in self.statement_records.iter_mut().filter(|record| record.account_id == account_id) {
             count += 1;
             if let Some(place) = places.remove(&identity(stored.day, &stored.extras)) {
-                let mut latest = read[place].extras.clone();
-                latest.fill_from(&stored.extras);
-                stored.extras = latest;
+                stored.extras = merged(&read[place].extras, &stored.extras);
             }
         }
         let mut new: Vec<usize> = places.into_values().collect();
@@ -113,6 +112,27 @@ impl Database {
         let of_account = self.statement_records.iter().filter(|record| record.account_id == account_id);
         of_account.filter(|record| says(&record.extras)).max_by_key(|record| record.day)
     }
+}
+
+/// The lists of a statement's entries that are no bookings, in the order
+/// `keys::NESTED` numbers them.
+const ENTRY_LISTS: [Key<[Record]>; 3] = [keys::INFORMATION_ENTRIES, keys::UNUSABLE_ENTRIES, keys::UNCOUNTED_MOVEMENTS];
+
+/// What a statement read again says (`latest`) with what was `stored` of
+/// it. The latest values win, but a read of fewer days lists fewer entries:
+/// the stored ones it doesn't list stay (unless there is no room for them),
+/// and of the entries that couldn't be read, the read that counted more is
+/// kept.
+fn merged(latest: &BankExtras, stored: &BankExtras) -> BankExtras {
+    let mut merged = latest.with_entries_of(stored, &ENTRY_LISTS, Scope::Statement).unwrap_or_else(|| latest.clone());
+    let unreadable = |extras: &BankExtras| extras.get(keys::UNREADABLE).unwrap_or(0);
+    if unreadable(stored) > unreadable(&merged) {
+        let mut without = merged.edit();
+        [keys::UNREADABLE.number(), keys::UNREADABLE_ENTRIES.number()].into_iter().for_each(|key| without.remove(key));
+        merged = without.build();
+    }
+    merged.fill_from(stored);
+    merged
 }
 
 /// `extras` without what the account has fields for, as the bank says it
@@ -188,6 +208,41 @@ mod tests {
         let before = database.clone();
         database.record_statements(id, vec![again], TODAY);
         assert_eq!(database, before);
+    }
+
+    /// The first sync of a day reads 90 days, the second one 10: the
+    /// entries that are no bookings of the first stay beside the second's.
+    #[test]
+    fn a_shorter_read_of_a_statement_keeps_the_entries_it_doesnt_list() {
+        let entry = |purpose: &str| {
+            let mut record = Record::builder();
+            record.text(keys::PURPOSE, purpose);
+            record.build().unwrap()
+        };
+        let rate = |owner: i64| {
+            let mut record = Record::builder();
+            record.put(keys::LIST, i64::from(keys::EXCHANGE_RATES.number())).put(keys::OWNER_NUMBER, owner);
+            record.put(keys::EXCHANGE_FROM, Currency::new("USD").unwrap());
+            record.build().unwrap()
+        };
+        let read = |info: &[&str], unusable: &[&str], nested: Vec<Record>| {
+            let mut extras = statement(Some(day(10)), "7", "").extras.edit();
+            extras.records(keys::INFORMATION_ENTRIES, info.iter().map(|text| entry(text)).collect());
+            extras.records(keys::UNUSABLE_ENTRIES, unusable.iter().map(|text| entry(text)).collect());
+            extras.records(keys::NESTED, nested);
+            BankStatement { day: Some(day(10)), extras: extras.build() }
+        };
+        let (mut database, id) = database();
+        database.record_statements(id, vec![read(&[], &["60 days ago", "1.005 EUR"], vec![rate(2)])], TODAY);
+
+        database.record_statements(id, vec![read(&["Announcement"], &["1.005 EUR"], vec![rate(2)])], TODAY);
+
+        let extras = &database.statement_records[0].extras;
+        let texts = |key| extras.records(key).iter().map(|record| record.text(keys::PURPOSE)).collect::<Vec<_>>();
+        assert_eq!(texts(keys::INFORMATION_ENTRIES), [Some("Announcement")]);
+        assert_eq!(texts(keys::UNUSABLE_ENTRIES), [Some("1.005 EUR"), Some("60 days ago")]);
+        let owners: Vec<_> = extras.records(keys::NESTED).iter().map(|record| record.get(keys::OWNER_NUMBER)).collect();
+        assert_eq!(owners, [Some(2)], "the rate of the entry it was of");
     }
 
     #[test]

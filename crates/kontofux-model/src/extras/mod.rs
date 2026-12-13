@@ -229,6 +229,47 @@ impl BankExtras {
         lists.flat_map(|(list, records)| records.iter().map(move |record| record.nested_in(list, owner))).collect()
     }
 
+    /// This set with the records of `lists` that only `other` has added
+    /// after its own, with what is nested in them; `None` if that would make
+    /// a set beyond the limits of `scope` ([`BankExtras::check`]). For the
+    /// entries of a statement: all its [`keys::NESTED`] records are theirs,
+    /// numbered on over `lists` in this order.
+    pub fn with_entries_of(&self, other: &BankExtras, lists: &[Key<[Record]>], scope: Scope) -> Option<BankExtras> {
+        let own = self.entries(lists);
+        let more: Vec<Entry<'_>> = other.entries(lists).into_iter().filter(|entry| !own.contains(entry)).collect();
+        if more.is_empty() {
+            return Some(self.clone());
+        }
+        let mut all: Vec<Entry<'_>> = own.into_iter().chain(more).collect();
+        all.sort_by_key(|entry| lists.iter().position(|list| list.number == entry.list));
+        let mut joined = self.edit();
+        for list in lists {
+            let records = all.iter().filter(|entry| entry.list == list.number).map(|entry| entry.record.clone());
+            joined.remove(list.number);
+            joined.records(*list, records.collect());
+        }
+        let nested = (1i64..).zip(&all).flat_map(|(position, entry)| {
+            entry.nested.iter().map(move |record| record.nested_in(nested_list(record), position))
+        });
+        joined.remove(keys::NESTED.number());
+        joined.records(keys::NESTED, nested.collect());
+        let joined = joined.build();
+        joined.check(scope).is_ok().then_some(joined)
+    }
+
+    /// The records of `lists`, numbered on, with what is nested in each.
+    fn entries(&self, lists: &[Key<[Record]>]) -> Vec<Entry<'_>> {
+        let records = lists.iter().flat_map(|list| self.records(*list).iter().map(|record| (list.number, record)));
+        (1i64..)
+            .zip(records)
+            .map(|(position, (list, record))| {
+                let nested = self.records(keys::NESTED).iter();
+                let of_it = nested.filter(|nested| nested.get(keys::OWNER_NUMBER) == Some(position));
+                Entry { list, record, nested: of_it.map(|nested| nested.nested_in(nested_list(nested), 0)).collect() }
+            })
+            .collect()
+    }
+
     pub fn builder() -> ExtrasBuilder {
         ExtrasBuilder::default()
     }
@@ -294,6 +335,20 @@ impl Record {
         }
         Record(items.into())
     }
+}
+
+/// A record of one of the lists of a statement's entries, with what is
+/// nested in it (numbered 0, to compare it with another set's).
+#[derive(PartialEq)]
+struct Entry<'a> {
+    list: u16,
+    record: &'a Record,
+    nested: Vec<Record>,
+}
+
+/// The list a [`keys::NESTED`] record is like.
+fn nested_list(record: &Record) -> u16 {
+    record.get(keys::LIST).and_then(|list| u16::try_from(list).ok()).unwrap_or_default()
 }
 
 /// The keys and shapes of `items`.
