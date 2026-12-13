@@ -11,9 +11,16 @@
 //! can do. Reported to the app with every request on an existing login
 //! ([`report`]).
 //!
-//! Whether a depot's holdings (`HKWPD`) and movements (`HKWDU`) need a TAN is
-//! the bank's, not the account's: it holds also where the bank leaves open
-//! whether the account may ask for them.
+//! Whether a depot's holdings (`HKWPD`) and movements (`HKWDU`) need a TAN
+//! is known only from the bank's parameters, not whether the bank then asks
+//! for one (it may waive it). "Synchronize All" leaves out what would ask for
+//! a TAN each time, and no more than that:
+//!
+//! - the holdings where the bank requires a TAN for them and the user's
+//!   parameters permit them for the account. Where those leave it to the
+//!   bank, they are read, as Kontofux 0.0.2 did: the bank may not ask.
+//! - the movements where the bank requires a TAN for them, as the helper
+//!   decides with the parameters it has at that moment ([`movements_need_tan`]).
 
 use kontofux_banking::types::{AccountServicesReport, LoginReport};
 use kontofux_fints_banking::{
@@ -39,7 +46,8 @@ pub fn report(capabilities: &Capabilities<'_>, accounts: &[Account]) -> LoginRep
 pub fn of_account(capabilities: &Capabilities<'_>, account: &Account) -> AccountServices {
     let service = |service| availability(capabilities.service(service, Some(account)));
     let standing_orders = service(Service::StandingOrders);
-    let holdings = service(Service::Securities);
+    let securities = capabilities.service(Service::Securities, Some(account));
+    let holdings = availability(securities);
     let changes = capabilities.standing_order_changes().filter(|_| standing_orders.is_usable());
     let standing_order_changes = if changes.is_some() { standing_orders } else { Availability::NotOffered };
     AccountServices {
@@ -64,22 +72,18 @@ pub fn of_account(capabilities: &Capabilities<'_>, account: &Account) -> Account
             .map(|deletion| LeadDays { min: deletion.min_lead_days, max: deletion.max_lead_days }),
         retention_days: retention_days(capabilities),
         holdings,
-        holdings_tan_required: holdings.is_usable() && needs_tan(capabilities, DEPOT_STATEMENT),
+        holdings_tan_required: matches!(securities, Offer::Offered { tan: TanNeed::Required }),
         depot_movements: service(Service::SecuritiesTransactions),
     }
 }
 
-/// The request segments of a depot's holdings and of its movements.
-const DEPOT_STATEMENT: SegmentId = SegmentId::from_static("HKWPD");
+/// The request segment of a depot's movements.
 const DEPOT_TRANSACTIONS: SegmentId = SegmentId::from_static("HKWDU");
 
-/// Whether the bank asks for a TAN each time it sends a depot's movements.
+/// Whether the bank's parameters require a TAN each time it sends a
+/// depot's movements.
 pub fn movements_need_tan(capabilities: &Capabilities<'_>) -> bool {
-    needs_tan(capabilities, DEPOT_TRANSACTIONS)
-}
-
-fn needs_tan(capabilities: &Capabilities<'_>, segment: SegmentId) -> bool {
-    capabilities.segment_tan_need(segment) == TanNeed::Required
+    capabilities.segment_tan_need(DEPOT_TRANSACTIONS) == TanNeed::Required
 }
 
 /// What the bank's parameters let a change of a standing order touch.

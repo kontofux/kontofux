@@ -519,7 +519,11 @@ TAN every time it sends the holdings, **Synchronize** leaves that account
 out, so that a TAN isn't needed for every synchronization, and its summary
 and the account's **Holdings** say so: synchronize it from its context menu
 or with its connection. If it asks for one only for the purchases, sales and
-transfers, only those are left out, and the holdings stay up to date. An account linked earlier
+transfers, only those are left out, and the holdings stay up to date.
+Kontofux goes by what your bank's parameters say: if they want a TAN for
+the purchases, sales and transfers, **Synchronize** leaves them out even
+where your bank wouldn't ask for one then (earlier versions read them);
+synchronizing the account on its own gets them. An account linked earlier
 that has no transactions and that your bank reports as a securities
 account becomes one with its next synchronization, and Kontofux tells you
 so; an account with transactions is never changed.

@@ -1848,10 +1848,13 @@ older movements), where the bank may ask for a TAN. Without one the range
 never starts before the first sync's, even after a long pause or reads that
 never completed, so a sync doesn't grow into one the bank asks a TAN for
 every time. A depot whose holdings need a TAN every time
-(`holdings_tan_required`, from the bank's parameters) is left out of "sync
-all" and synced only on its own or with its connection. Where only the
-movements need one, "sync all" reads the holdings and leaves the movements
-out: it asks for them with `FetchRequest::movements_without_tan`, and the
+(`holdings_tan_required`: the bank's parameters require one and the user's
+permit the holdings for the account) is left out of "sync all" and synced
+only on its own or with its connection. Where the user's parameters leave
+the holdings to the bank, they are read as in 0.0.2: what the bank will do is
+not known beforehand, it may waive the TAN. Where only the movements need
+one (the bank's parameters, whatever the bank then does), "sync all" reads
+the holdings and leaves the movements out: it asks for them with `FetchRequest::movements_without_tan`, and the
 adapter, which has the bank's current parameters, decides and answers
 `AccountData::movements_need_tan`. So no TAN is asked for them even in the
 first sync after an update, when the app doesn't know yet. The summary says

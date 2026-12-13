@@ -13,7 +13,7 @@
 mod support;
 
 use kontofux_banking::types::{AccountRef, MovementDirection, MovementIndicator, RemoteHoldings, RemotePosition};
-use kontofux_fints_testkit::bank::{MockDepot, Sca, Scenario, Transaction};
+use kontofux_fints_testkit::bank::{MockAccount, MockDepot, Sca, Scenario, Transaction};
 use kontofux_fints_testkit::fixtures;
 use kontofux_model::{
     AccountType, Availability, Currency, Date, Decimal, Isin, Money, PriceUnit, QuantityKind, SecurityPrice, Wkn,
@@ -102,6 +102,29 @@ fn a_depot_is_listed_as_one_with_its_services() {
     let checking_services = services(&checking.reference);
     assert_eq!(checking_services.holdings, Availability::NotOffered);
     assert_eq!(checking_services.depot_movements, Availability::NotOffered);
+}
+
+/// Where the user parameter data leave the holdings to the bank, it may not
+/// ask for the TAN its parameters require: "Synchronize All" reads them, as
+/// Kontofux 0.0.2 did.
+#[test]
+fn holdings_left_to_the_bank_are_not_reported_as_needing_a_tan() {
+    let account = MockAccount::new(fixtures::iban(DEPOT_IBAN), fixtures::HOLDER)
+        .not_sepa()
+        .product_name("Depot")
+        .forbid(Transaction::DepotStatement);
+    let scenario = Scenario::new()
+        .accounts(vec![account])
+        .depot(depot(holdings_pages(false)))
+        .upd_lists_all(false)
+        .sca(Transaction::DepotStatement, Sca::Required);
+    let mut app = App::new(scenario);
+    let depot = depot_account(&mut app);
+
+    let services = app.report.clone().unwrap().accounts.into_iter().find(|e| e.account == depot.reference).unwrap();
+
+    assert_eq!(services.services.holdings, Availability::BankDecides);
+    assert!(!services.services.holdings_tan_required);
 }
 
 #[test]
