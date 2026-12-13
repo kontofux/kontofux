@@ -70,7 +70,7 @@ use crate::database::next_free_id;
 use crate::extras::{keys, ExactAmount, Moment, Record};
 use crate::reports::normalize_text;
 use crate::{
-    AccountType, BalanceUpdate, BankExtras, BankStatement, Currency, Database, Date, Isin, Money, Quantity,
+    AccountType, BalanceUpdate, BankExtras, BankStatement, Currency, Database, Date, Isin, Money, PriceUnit, Quantity,
     QuantityKind, SecurityPrice, Wkn,
 };
 
@@ -948,19 +948,37 @@ fn with_bank_note(extras: &BankExtras, note: &Option<String>, bank: &Option<Stri
 
 /// The extras of `stored` with what it lacks and `again`, the same movement,
 /// has; `None` if that is nothing. What the user can change stays as it is:
-/// another note or price of the bank is kept beside it.
+/// another note of the bank is kept beside it. Not another price: a
+/// statement gives the security's price of its own day, which moves from
+/// one read to the next (the bank's price beside the user's is kept when
+/// the user changes it, [`with_bank_price`]).
 fn completed(stored: &SecurityEntry, again: &SecurityEntry) -> Option<BankExtras> {
-    let mut more = with_bank_note(&again.extras, &stored.note, &again.note);
-    let price = |entry| trade_of(entry).and_then(|trade| trade.price);
-    if price(&stored.kind) != price(&again.kind) {
-        let mut values = Record::builder();
-        values.price((keys::PRICE, keys::PRICE_PERCENT), price(&again.kind));
-        let mut edited = more.edit();
-        edited.values(values);
-        more = edited.build();
-    }
+    let more = with_bank_note(&again.extras, &stored.note, &again.note);
     let mut extras = stored.extras.clone();
     extras.fill_from(&more).then_some(extras)
+}
+
+/// The extras of the bank entry `entry` once its type and figures become
+/// `kind`: with the price the bank gave beside the entry's where that is
+/// another one now, else without.
+pub(super) fn with_bank_price(entry: &SecurityEntry, kind: &EntryKind) -> BankExtras {
+    let price = |kind| trade_of(kind).and_then(|trade| trade.price);
+    let extras = &entry.extras;
+    let kept = extras
+        .get(keys::PRICE)
+        .map(|price| SecurityPrice { value: price.value, unit: PriceUnit::PerUnit(price.currency) });
+    let kept = kept.or_else(|| {
+        extras.get(keys::PRICE_PERCENT).map(|value| SecurityPrice { value, unit: PriceUnit::PercentOfFace })
+    });
+    let banks = kept.or(price(&entry.kind));
+    let mut edited = extras.edit();
+    [keys::PRICE.number(), keys::PRICE_PERCENT.number()].into_iter().for_each(|key| edited.remove(key));
+    if banks != price(kind) {
+        let mut values = Record::builder();
+        values.price((keys::PRICE, keys::PRICE_PERCENT), banks);
+        edited.values(values);
+    }
+    edited.build()
 }
 
 fn with_user_fields(bank: Trade, user: &Trade) -> Trade {

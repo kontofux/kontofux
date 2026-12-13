@@ -671,6 +671,10 @@ impl Database {
         };
         let note = self.checked_entry(account_id, &draft, Some(id))?;
         let payment = self.kept_payment(draft.payment, Some(current));
+        let extras = match current.source {
+            EntrySource::Bank { .. } => merge::with_bank_price(current, &draft.kind),
+            EntrySource::Manual => current.extras.clone(),
+        };
         let updated = SecurityEntry {
             security_id: draft.security_id,
             date: draft.date,
@@ -679,6 +683,7 @@ impl Database {
             payment,
             note,
             state,
+            extras,
             ..current.clone()
         };
         self.check_holdings(account_id, Some(&updated), Some(id))?;

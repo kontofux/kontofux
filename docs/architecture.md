@@ -2007,9 +2007,11 @@ vanished meanwhile):
   reason (`MOVEMENT_KIND`), cash in another currency or of no purchase or sale
   (`SETTLEMENT`), the price of a transfer. Cost, gains and the matching of
   payments don't read any of it. An entry read again learns what it lacks and
-  keeps what it has; the bank's note and price stand beside the user's where
-  they differ (`NOTES`, `PRICE`), also where the bank's entry takes the place
-  of the user's. Positions and movements that don't count (not above zero,
+  keeps what it has; the bank's note stands beside the user's where they
+  differ (`NOTES`), also where the bank's entry takes the place of the user's.
+  The bank's price (`PRICE`) is kept beside the entry's when the user changes
+  it, as long as they differ; not when an entry is read again, as a statement
+  gives the security's price of its own day. Positions and movements that don't count (not above zero,
   another kind of quantity, beyond a limit, what the adapter couldn't
   represent, a reversal of a stored entry, a merge that was undone) are records
   of the snapshot (`UNCOUNTED_POSITIONS`) or of the statement

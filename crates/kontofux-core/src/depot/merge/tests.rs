@@ -1124,6 +1124,48 @@ fn an_entry_keeps_what_it_has_no_field_for() {
     assert_eq!(corporate.extras.get(keys::SETTLED_AT).map(|at| at.date), Some(day(2)));
 }
 
+/// A statement gives the price of its own day: read again, a movement nobody
+/// edited has no price of the bank beside its own.
+#[test]
+fn a_price_that_moved_since_is_not_the_banks_beside_the_entrys() {
+    let (mut db, depot) = setup();
+    let bought = |price: &str| SyncMovement { price: Some(per_unit(price)), ..receipt("10", 100_500, 4) };
+    db.apply_sync_batch(with_movements(depot, vec![bought("100")])).unwrap();
+    db.security_entries[0].extras = BankExtras::default();
+
+    db.apply_sync_batch(with_movements(depot, vec![bought("117.5")])).unwrap();
+
+    let [entry] = entries(&db, depot)[..] else { panic!() };
+    assert_eq!((entry.extras.get(keys::PRICE), entry.extras.get(keys::PRICE_PERCENT)), (None, None));
+}
+
+/// The price the user gives a bank entry stands beside the bank's, as long
+/// as it is another one.
+#[test]
+fn the_banks_price_is_kept_beside_the_users() {
+    let (mut db, depot) = setup();
+    let bought = SyncMovement { price: Some(per_unit("100")), ..receipt("10", 100_500, 4) };
+    db.apply_sync_batch(with_movements(depot, vec![bought])).unwrap();
+    let edit = |db: &mut Database, price: &str| {
+        let entry = db.security_entries[0].clone();
+        let EntryKind::Buy(trade) = entry.kind.clone() else { panic!() };
+        let draft = EntryDraft {
+            security_id: entry.security_id,
+            date: entry.date,
+            settlement_date: entry.settlement_date,
+            kind: EntryKind::Buy(Trade { price: Some(per_unit(price)), ..trade }),
+            payment: entry.payment,
+            note: entry.note.clone(),
+        };
+        db.update_security_entry(entry.id, draft).unwrap();
+        db.security_entries[0].extras.get(keys::PRICE)
+    };
+
+    assert_eq!(edit(&mut db, "99"), ExactAmount::of(eur(10_000)));
+    assert_eq!(edit(&mut db, "98"), ExactAmount::of(eur(10_000)), "still the bank's");
+    assert_eq!(edit(&mut db, "100"), None, "the same again");
+}
+
 /// What 0.0.2 stored lacks all of it; the next sync reads the last 90 days
 /// again. What the user changed stays, and so do the figures.
 #[test]
@@ -1159,10 +1201,15 @@ fn an_entry_read_again_learns_what_it_lacks() {
     assert_eq!((summary.new_security_entries, summary.completed_security_entries), (0, 2));
     let [edited, excluded] = entries(&db, depot)[..] else { panic!() };
     let without_extras = |entry: &SecurityEntry| SecurityEntry { extras: BankExtras::default(), ..entry.clone() };
-    assert_eq!([without_extras(edited), without_extras(excluded)][..], before.security_entries[..]);
+    let stored_before: Vec<SecurityEntry> = before.security_entries.iter().map(without_extras).collect();
+    assert_eq!([without_extras(edited), without_extras(excluded)][..], stored_before[..]);
     assert_eq!(edited.extras.get(keys::ACCRUED_DAYS), Some(3));
     assert_eq!(edited.extras.text(keys::NOTES), Some("Kauf"), "the bank's note beside the user's");
-    assert_eq!(edited.extras.get(keys::PRICE), ExactAmount::of(eur(10_000)), "its price beside the user's");
+    assert_eq!(
+        edited.extras.get(keys::PRICE),
+        ExactAmount::of(eur(10_000)),
+        "its price beside the user's, from the edit"
+    );
     assert_eq!(excluded.extras.get(keys::MOVEMENT_KIND), Some(1));
     let figures = |db: &Database| db.depot_position(depot, edited.security_id).unwrap().unwrap();
     assert_eq!(figures(&db), figures(&before));
