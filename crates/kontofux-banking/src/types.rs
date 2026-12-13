@@ -524,6 +524,14 @@ pub struct Statement {
     pub extras: BankExtras,
 }
 
+impl Statement {
+    /// How much of what the app stores at a checkpoint it is: the document
+    /// and what the bank says about it, which is stored in the database.
+    pub fn stored_len(&self) -> usize {
+        self.data.len().saturating_add(self.extras.size())
+    }
+}
+
 impl fmt::Debug for Statement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Statement")

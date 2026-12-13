@@ -193,8 +193,8 @@ impl Documents {
         if account as usize >= self.accounts {
             return Err(ClientError::Protocol("a statement document for no account"));
         }
-        let bytes = self.bytes.saturating_add(statement.data.len());
-        let total = self.total.saturating_add(statement.data.len());
+        let bytes = self.bytes.saturating_add(statement.stored_len());
+        let total = self.total.saturating_add(statement.stored_len());
         if bytes > validate::MAX_STATEMENT_BYTES_PER_CHECKPOINT
             || total > validate::MAX_STATEMENT_BYTES_PER_REQUEST
             || self.received.len() >= validate::MAX_STATEMENTS_PER_CHECKPOINT
@@ -1361,6 +1361,27 @@ mod tests {
         let big = Statement { data: vec![0; validate::MAX_DOCUMENT_LEN], ..statement(0) };
         let fits = validate::MAX_STATEMENT_BYTES_PER_CHECKPOINT / validate::MAX_DOCUMENT_LEN;
         let message = || ServiceMessage::Statement { request: id, account: 0, statement: big.clone() };
+        for _ in 0..fits {
+            assert_eq!(session.receive(message()), Ok(ClientEvent::Received));
+        }
+        assert!(matches!(session.receive(message()), Err(ClientError::Protocol(_))));
+    }
+
+    /// A document's size counts what the bank says about it, which the app
+    /// stores in its database: tiny documents with long texts fill a
+    /// checkpoint too.
+    #[test]
+    fn what_is_said_about_documents_counts_toward_their_bound() {
+        use kontofux_model::extras::keys;
+        let (mut session, id) = fetching_statements();
+        let mut said = kontofux_model::BankExtras::builder();
+        for key in [keys::CLOSING_INFORMATION, keys::TERMS, keys::ADVERTISEMENT] {
+            said.text(key, &*"x".repeat(128 << 10));
+        }
+        let wordy = Statement { extras: said.build(), ..statement(0) };
+        let fits = validate::MAX_STATEMENT_BYTES_PER_CHECKPOINT / wordy.stored_len();
+        assert!(fits < validate::MAX_STATEMENTS_PER_CHECKPOINT);
+        let message = || ServiceMessage::Statement { request: id, account: 0, statement: wordy.clone() };
         for _ in 0..fits {
             assert_eq!(session.receive(message()), Ok(ClientEvent::Received));
         }

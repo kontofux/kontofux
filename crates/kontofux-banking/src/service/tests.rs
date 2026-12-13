@@ -1243,4 +1243,15 @@ fn only_statement_requests_hand_over_documents() {
     let fits = validate::MAX_STATEMENT_BYTES_PER_CHECKPOINT / validate::MAX_DOCUMENT_LEN;
     assert!(admit_statements(&vec![(0, big.clone()); fits], accounts).is_ok());
     assert!(admit_statements(&vec![(0, big); fits + 1], accounts).is_err(), "too large in total");
+
+    // What the bank says about them counts too.
+    use kontofux_model::extras::keys;
+    let mut said = kontofux_model::BankExtras::builder();
+    for key in [keys::CLOSING_INFORMATION, keys::TERMS, keys::ADVERTISEMENT] {
+        said.text(key, &*"x".repeat(128 << 10));
+    }
+    let wordy = Statement { extras: said.build(), ..document(vec![1]) };
+    let fits = validate::MAX_STATEMENT_BYTES_PER_CHECKPOINT / wordy.stored_len();
+    assert!(admit_statements(&vec![(0, wordy.clone()); fits], accounts).is_ok());
+    assert!(admit_statements(&vec![(0, wordy); fits + 1], accounts).is_err());
 }

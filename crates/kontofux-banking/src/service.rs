@@ -873,7 +873,7 @@ impl<W: Write> Interaction for ChannelInteraction<W> {
             log::error!("the backend's statement documents are not stored: {problem}");
             return Ok(false);
         }
-        let bytes: usize = statements.iter().map(|(_, statement)| statement.data.len()).sum();
+        let bytes: usize = statements.iter().map(|(_, statement)| statement.stored_len()).sum();
         let total = session.statement_bytes.get().saturating_add(bytes);
         if total > validate::MAX_STATEMENT_BYTES_PER_REQUEST {
             log::error!("the backend's statement documents are not stored: too many for one request");
@@ -916,7 +916,7 @@ impl<W: Write> Interaction for ChannelInteraction<W> {
 /// of them, within the limits of a checkpoint.
 fn admit_statements(statements: &[(u32, Statement)], accounts: usize) -> Result<(), String> {
     ensure_admitted(statements.len() <= validate::MAX_STATEMENTS_PER_CHECKPOINT, "too many documents")?;
-    let bytes: usize = statements.iter().map(|(_, statement)| statement.data.len()).sum();
+    let bytes: usize = statements.iter().map(|(_, statement)| statement.stored_len()).sum();
     ensure_admitted(bytes <= validate::MAX_STATEMENT_BYTES_PER_CHECKPOINT, "too large in total")?;
     for (account, statement) in statements {
         ensure_admitted((*account as usize) < accounts, "a document of no account the request names")?;

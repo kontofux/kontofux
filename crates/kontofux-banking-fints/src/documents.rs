@@ -152,7 +152,7 @@ impl HandOver {
                 handed.left.push(index);
                 continue;
             };
-            let len = document.data.len();
+            let len = document.stored_len();
             if part.len() >= MAX_STATEMENTS_PER_CHECKPOINT || bytes + len > MAX_STATEMENT_BYTES_PER_CHECKPOINT {
                 handed.parts.push(std::mem::take(&mut part));
                 bytes = 0;

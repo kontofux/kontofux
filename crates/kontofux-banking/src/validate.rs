@@ -34,14 +34,15 @@ pub const MAX_STATE_LEN: usize = 32 << 20;
 pub const MAX_IMAGE_LEN: usize = 8 << 20;
 /// Largest document (e.g. an e-statement PDF), in bytes.
 pub const MAX_DOCUMENT_LEN: usize = 16 << 20;
-/// Largest total size of the documents the app stores at one checkpoint.
-/// They travel in frames of their own ahead of it
-/// ([`crate::protocol::ServiceMessage::Statement`]), so this bounds memory,
-/// not a frame.
+/// Largest total size of the documents the app stores at one checkpoint,
+/// with what the bank says about each
+/// ([`crate::types::Statement::stored_len`]). They travel in frames of their
+/// own ahead of it ([`crate::protocol::ServiceMessage::Statement`]), so this
+/// bounds memory, not a frame.
 pub const MAX_STATEMENT_BYTES_PER_CHECKPOINT: usize = 256 << 20;
 /// Largest total size of the documents of one request, over all its
-/// checkpoints: years of statements of several accounts fit many times, a
-/// helper taken over can't fill the disk.
+/// checkpoints, counted the same way: years of statements of several
+/// accounts fit many times, a helper taken over can't fill the disk.
 pub const MAX_STATEMENT_BYTES_PER_REQUEST: usize = 1 << 30;
 /// Most statements the app stores at one checkpoint.
 pub const MAX_STATEMENTS_PER_CHECKPOINT: usize = 4096;
