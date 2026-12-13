@@ -1962,7 +1962,9 @@ vanished meanwhile):
   within 14 days, or a unique same-counterparty entry within 14 days (tips).
   The successor also inherits what only the provisional entry said about the
   payment (its original amount, say), if the amount is the same: else it may be
-  another payment.
+  another payment. Not what the provisional entry learned of what an earlier
+  version lost (`LEARNED_PURPOSE`, and `LEARNED_IBAN` where the booking names
+  an IBAN): the booking's own text and IBAN are the bank's.
   An edited provisional entry without a successor is kept, never deleted
   silently. Other provisional entries of the account (outside the range,
   e.g. from a camt.052 or MT942 file) are replaced only by a *booking* of

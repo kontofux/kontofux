@@ -179,6 +179,35 @@ fn a_booking_inherits_what_only_its_pending_entry_said() {
     assert_eq!(hotel.extras.text(keys::ENTRY_REFERENCE), None, "that of another entry");
 }
 
+/// A pending entry of 0.0.2 that learned what that version lost of it: the
+/// booking reads its own text, and names its own IBAN.
+#[test]
+fn a_booking_keeps_its_own_purpose_and_iban_over_what_its_pending_entry_learned() {
+    let (mut db, account) = setup();
+    db.apply_sync_batch(batch(account, vec![pending_abroad(-1_150)])).unwrap();
+    let id = find(&db, "Hotel")[0].id;
+    let waiting = db.transaction_mut(id).unwrap();
+    let mut extras = waiting.extras.edit();
+    extras.text(keys::LEARNED_PURPOSE, "Room 7\nOld text").text(keys::LEARNED_IBAN, "DE02120300000000202051");
+    waiting.extras = extras.build();
+    let booking = |iban: Option<&str>| Transaction {
+        purpose: "Room 7\nInvoice 12".into(),
+        counterparty_iban: iban.map(Into::into),
+        ..booked("Hotel", -1_150, day(15), Some("R1"))
+    };
+    let mut without_iban = db.clone();
+
+    db.apply_sync_batch(batch(account, vec![booking(Some("DE89370400440532013000"))])).unwrap();
+    without_iban.apply_sync_batch(batch(account, vec![booking(None)])).unwrap();
+
+    let [hotel] = find(&db, "Hotel")[..] else { panic!() };
+    assert_eq!(hotel.whole_purpose(), "Room 7\nInvoice 12");
+    assert_eq!(hotel.extras.text(keys::LEARNED_IBAN), None);
+    assert!(hotel.extras.get(keys::ORIGINAL_AMOUNT).is_some(), "what the bank said is inherited");
+    let [hotel] = find(&without_iban, "Hotel")[..] else { panic!() };
+    assert_eq!(hotel.extras.text(keys::LEARNED_IBAN), Some("DE02120300000000202051"));
+}
+
 /// With a tip, or another payment to the same hotel.
 #[test]
 fn a_booking_of_another_amount_inherits_nothing() {

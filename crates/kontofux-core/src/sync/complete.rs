@@ -87,11 +87,19 @@ const OF_THE_ENTRY: [u16; 8] = [
 /// Adds to the booking `successor` what only the pending entry `pending`
 /// said about the payment. Nothing if the amount is another one: it may be
 /// another payment, and what was said about the amount is no longer true.
+///
+/// What `pending` learned of what an earlier version lost isn't the
+/// booking's: its own purpose is read whole, and its own IBAN is the bank's.
+/// Only where it has no IBAN does the one learned stand for the bank's.
 pub(super) fn inherit(successor: &mut Transaction, pending: &Transaction) {
     if successor.amount != pending.amount {
         return;
     }
     let mut extras = pending.extras.edit();
     OF_THE_ENTRY.iter().for_each(|key| extras.remove(*key));
+    extras.remove(keys::LEARNED_PURPOSE.number());
+    if successor.counterparty_iban.is_some() {
+        extras.remove(keys::LEARNED_IBAN.number());
+    }
     successor.extras.fill_from(&extras.build());
 }
