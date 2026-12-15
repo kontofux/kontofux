@@ -1740,7 +1740,7 @@ impl Detail {
     }
 
     fn show_chart(&self, history: Vec<BalancePoint>, settings: Settings) {
-        let has = crate::chart::has_development(&history);
+        let has = kontofux_app::chart::has_development(&history);
         self.chart_stack.set_visible_child_name(if has { "chart" } else { "empty" });
         crate::chart::draw_balance_chart(
             &self.axis,

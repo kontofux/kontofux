@@ -62,8 +62,9 @@ use kontofux_core::{Date, Money, MoneyError, Settings};
 use crate::chart_style::{self, ChartStyle};
 use crate::forecast_chart::ForecastChart;
 use crate::plain_text;
-use crate::report_charts::{Bar, BarValues, Decor, PeriodChart};
+use crate::report_charts::PeriodChart;
 use crate::style;
+use kontofux_app::report_charts::{Bar, BarValues, Decor};
 use kontofux_app::report_text::{self, money_text, Badge};
 
 /// How many periods the chart's description and footer look at.
@@ -1034,7 +1035,7 @@ impl KontofuxReportsView {
         let series = forecast
             .projection
             .as_ref()
-            .and_then(|_| crate::forecast_chart::forecast_series(forecast, today, settings));
+            .and_then(|_| kontofux_app::forecast_chart::forecast_series(forecast, today, settings));
         imp.forecast_chart_box.set_visible(series.is_some());
         if let (Some(chart), Some(series)) = (imp.forecast_chart.get(), series) {
             let description = report_text::forecast_summary(forecast, today, settings);

@@ -40,7 +40,7 @@ apps/gnome/src/categorise_dialog.rs
 crates/kontofux-app/src/categorise_dialog.rs
 apps/gnome/src/category_picker.rs
 crates/kontofux-app/src/category_picker.rs
-apps/gnome/src/chart.rs
+crates/kontofux-app/src/chart.rs
 crates/kontofux-app/src/dates.rs
 crates/kontofux-app/src/depot_bank_details.rs
 apps/gnome/src/depot_dialogs.rs
@@ -51,7 +51,7 @@ crates/kontofux-app/src/depot_rows.rs
 apps/gnome/src/detail_row.rs
 apps/gnome/src/edit_group_dialog.rs
 apps/gnome/src/flicker.rs
-apps/gnome/src/forecast_chart.rs
+crates/kontofux-app/src/forecast_chart.rs
 apps/gnome/src/held_orders.rs
 apps/gnome/src/holdings_view.rs
 apps/gnome/src/i18n.rs
