@@ -24,36 +24,27 @@
 // file is damaged.
 //
 // Unlocking and creating run the deliberately slow password key
-// derivation, so they run on a worker thread. Passwords are copied out of
-// their entries exactly once, into zeroize-on-drop memory, and the entries
-// are cleared right away; only the unlocked data key is kept. The
-// messages and password checks are `kontofux_app::unlock_page`.
-
-use std::sync::Arc;
+// derivation on a worker thread (`App::unlock`, `App::create`). Passwords
+// are copied out of their entries exactly once, into zeroize-on-drop
+// memory, and the entries are cleared right away; only the unlocked data
+// key is kept. The messages and password checks are
+// `kontofux_app::unlock_page`.
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
-use kontofux_core::DatabaseError;
 
-use crate::paths::database_path;
 use crate::window::KontofuxWindow;
-use kontofux_app::change::Change;
-use kontofux_app::session::Session;
+use kontofux_app::application::Unlocked;
 use kontofux_app::unlock_page::{
-    password_strength, strength_text, unlock_error_message, validate_new_password, NewPasswordError, PasswordStrength,
-    MIN_PASSWORD_LEN,
+    password_strength, strength_text, validate_new_password, NewPasswordError, PasswordStrength, MIN_PASSWORD_LEN,
 };
 
 impl KontofuxWindow {
     /// Wires the password and setup pages once.
     pub(crate) fn setup_unlock_pages(&self) {
         let imp = self.imp();
-        // First start (no database file yet) asks the user to choose a
-        // password; every subsequent start asks them to unlock instead.
-        let initial_page = if database_path().exists() { "login" } else { "setup" };
-        imp.stack.set_visible_child_name(initial_page);
 
         let win = self.downgrade();
         imp.login_button.connect_clicked(move |_| {
@@ -114,6 +105,14 @@ impl KontofuxWindow {
         });
     }
 
+    /// Shows the first page: the first start (no database file yet) asks
+    /// the user to choose a password; every subsequent start asks them to
+    /// unlock instead. Called once the window belongs to the application.
+    pub(crate) fn show_first_page(&self) {
+        let initial_page = if self.app().core().dirs().database_path().exists() { "login" } else { "setup" };
+        self.imp().stack.set_visible_child_name(initial_page);
+    }
+
     /// Unlocks the database with the typed password on a worker thread.
     fn perform_login(&self) {
         let imp = self.imp();
@@ -124,37 +123,24 @@ impl KontofuxWindow {
         imp.show_database_button.set_visible(false);
         self.set_login_busy(true);
 
-        let path = database_path();
+        let unlocking = self.app().core().unlock(password);
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || kontofux_core::open_database(&path, &password)).await;
+            let result = unlocking.await;
 
             let Some(win) = weak_win.upgrade() else {
                 return;
             };
             win.set_login_busy(false);
             match result {
-                Ok(Ok(unlocked)) => win.start_session(unlocked),
-                Ok(Err(e)) => {
-                    log::warn!("Failed to unlock database: {e}");
-                    let damaged = matches!(e, DatabaseError::NotADatabase | DatabaseError::Corrupted(_));
-                    if damaged {
+                Ok(unlocked) => win.session_started(unlocked),
+                Err(error) => {
+                    win.show_login_error(&error.message().body);
+                    if error.is_damaged() {
                         // Where the file is, to save or report it.
-                        let message = format!(
-                            "{}\n{}",
-                            unlock_error_message(&e),
-                            gettext("The file is “{path}”.").replace("{path}", &database_path().display().to_string())
-                        );
-                        win.show_login_error(&message);
                         win.imp().show_database_button.set_visible(true);
                         win.offer_backup();
-                    } else {
-                        win.show_login_error(&unlock_error_message(&e));
                     }
-                }
-                Err(_) => {
-                    log::error!("Failed to unlock database: the worker thread panicked");
-                    win.show_login_error(&gettext("The database could not be opened."));
                 }
             }
         });
@@ -167,43 +153,16 @@ impl KontofuxWindow {
         imp.login_error_label.set_visible(true);
     }
 
-    /// Makes the just-opened database the session.
-    fn start_session(&self, unlocked: kontofux_core::UnlockedDatabase) {
-        let referenced = unlocked.database.referenced_blobs();
-        let app = self.app();
-        app.set_session(Session {
-            database: Arc::new(unlocked.database),
-            key: Arc::new(unlocked.key),
-            file: Arc::new(unlocked.file),
-        });
-        // Payments the app stopped sending last time: their outcome is
-        // unknown, never resent.
-        let interrupted = app.try_mutate(Change::Hidden, |db| {
-            let recovered = db.recover_interrupted_payments(kontofux_core::Timestamp::now());
-            if recovered.is_empty() {
-                Err(())
-            } else {
-                Ok(recovered.len())
-            }
-        });
-        // Logins a bank setup left behind when the app stopped before it
-        // finished: nothing refers to them any more.
-        let unused = app.try_mutate(Change::Hidden, |db| match kontofux_banking_app::login_states::remove_unused(db) {
-            0 => Err(()),
-            removed => Ok(removed),
-        });
-        if let Some(Ok(removed)) = unused {
-            log::info!("Removed {removed} bank login(s) no connection uses");
-        }
-        collect_attachment_garbage(referenced);
-        if let Some(Ok(count)) = interrupted {
-            self.report_interrupted_payments(count);
+    /// Tells what the just-started session found left from the last run.
+    fn session_started(&self, unlocked: Unlocked) {
+        if unlocked.interrupted_payments > 0 {
+            self.report_interrupted_payments(unlocked.interrupted_payments);
         }
     }
 
     /// Shows the "Restore Backup…" button if there is a backup to restore.
     fn offer_backup(&self) {
-        let path = database_path();
+        let path = self.app().core().dirs().database_path();
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
             let exists = gio::spawn_blocking(move || kontofux_core::database_backup_exists(&path)).await;
@@ -216,7 +175,7 @@ impl KontofuxWindow {
     /// Opens the folder of the database file in the file manager, with the
     /// file selected.
     fn show_database_file(&self) {
-        let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(database_path())));
+        let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(self.app().core().dirs().database_path())));
         launcher.open_containing_folder(Some(self), gio::Cancellable::NONE, |result| {
             if let Err(e) = result {
                 log::warn!("Could not show the database file: {e}");
@@ -250,7 +209,7 @@ impl KontofuxWindow {
         imp.restore_backup_button.set_visible(false);
         imp.show_database_button.set_visible(false);
         imp.login_error_label.set_visible(false);
-        let path = database_path();
+        let path = self.app().core().dirs().database_path();
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || kontofux_core::restore_database_backup(&path)).await;
@@ -348,13 +307,10 @@ impl KontofuxWindow {
         });
         self.set_setup_busy(true);
 
-        let path = database_path();
-        // Demo data (dev mode only) ends today.
-        let demo_data_until = kontofux_app::dev_mode::is_dev_mode().then(kontofux_app::dates::today);
+        let creating = self.app().core().create(password);
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
-            let result =
-                gio::spawn_blocking(move || kontofux_core::create_database(&path, &password, demo_data_until)).await;
+            let result = creating.await;
 
             let Some(win) = weak_win.upgrade() else {
                 return;
@@ -362,18 +318,8 @@ impl KontofuxWindow {
             win.set_setup_busy(false);
 
             match result {
-                Ok(Ok(unlocked)) => win.start_session(unlocked),
-                Ok(Err(DatabaseError::Locked)) => {
-                    win.show_setup_error(&unlock_error_message(&DatabaseError::Locked));
-                }
-                Ok(Err(e)) => {
-                    log::error!("Failed to create database: {e}");
-                    win.show_setup_error(&gettext("Could not create the database. Please try again."));
-                }
-                Err(_) => {
-                    log::error!("Failed to create database: the worker thread panicked");
-                    win.show_setup_error(&gettext("Could not create the database. Please try again."));
-                }
+                Ok(unlocked) => win.session_started(unlocked),
+                Err(error) => win.show_setup_error(&error.message().body),
             }
         });
     }
@@ -481,31 +427,6 @@ impl KontofuxWindow {
         });
         dialog.present(Some(self));
     }
-}
-
-/// Removes attachment blobs the just unlocked database doesn't refer to
-/// (left by a crash before a save, or by removed statements), on a worker
-/// thread. Only old ones: a statement stored while this runs is not in
-/// `referenced`; see `kontofux_core::BlobStore::collect_garbage`.
-fn collect_attachment_garbage(referenced: std::collections::HashSet<kontofux_core::BlobId>) {
-    glib::spawn_future_local(async move {
-        let report = gio::spawn_blocking(move || {
-            crate::paths::attachment_store().collect_garbage(&referenced, std::time::SystemTime::now())
-        })
-        .await;
-        match report {
-            Ok(Ok(report)) => {
-                if report.removed > 0 {
-                    log::info!("Removed {} unused attachment files", report.removed);
-                }
-                if !report.missing.is_empty() {
-                    log::warn!("{} attachment files are missing", report.missing.len());
-                }
-            }
-            Ok(Err(e)) => log::warn!("Could not clean up attachment files: {e}"),
-            Err(_) => log::warn!("Could not clean up attachment files: worker thread panicked"),
-        }
-    });
 }
 
 /// Sets up a level bar for [`show_strength`]: one block per strength.

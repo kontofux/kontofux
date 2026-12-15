@@ -336,7 +336,7 @@ Kontofux logs through GLib, so messages end up in the systemd journal (or on
 stderr when started from a terminal). Errors and warnings are always shown;
 info and debug messages only for the domains listed in `G_MESSAGES_DEBUG`
 (e.g. `G_MESSAGES_DEBUG=all`). Domains are the Rust log targets, e.g.
-`kontofux::saver` or `kontofux_banking::service`.
+`kontofux_app::saver` or `kontofux_banking::service`.
 
 Which messages are passed to GLib at all is set with `KONTOFUX_LOG`, a
 comma-separated list of `level` or `target=level` (levels: `off`, `error`,

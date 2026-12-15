@@ -389,7 +389,7 @@ async fn ask_tan(
     let response = dialog.choose_future(parent).await;
     let tan = crate::secure_text::take_text(&entry);
     if let (Some(app), Some(view)) = (app, flicker) {
-        app.set_flicker_settings(view.settings());
+        app.core().set_flicker_settings(view.settings());
     }
     if response == CONTINUE {
         Answer::Secret(Secret::from(tan))

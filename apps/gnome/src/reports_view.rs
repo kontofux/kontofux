@@ -19,7 +19,7 @@
  */
 
 // The Reports tab's content (template `reports-view.ui`): one period at a
-// time, from the published analysis (`crate::analysis`) in the sidebar's
+// time, from the published analysis (`kontofux_app::analysis`) in the sidebar's
 // scope. Top to bottom: the period bar, a salary hint when one applies,
 // what needs attention (current period: the most urgent warnings, each
 // leading to its row), the summary (with "since your salary you spent…"

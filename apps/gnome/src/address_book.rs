@@ -440,7 +440,7 @@ impl Editor {
         let [name, iban, bic, purpose, note] = &texts;
         let input = ContactInput { name, iban, bic, purpose, note };
         let id = self.id;
-        let result = window.app().mutate_with_undo(Change::Hidden, |db| match id {
+        let result = window.app().core().mutate_with_undo(Change::Hidden, |db| match id {
             Some(id) => db.update_contact(id, &input).map(|()| id),
             None => db.add_contact(&input),
         });
@@ -465,6 +465,7 @@ impl Editor {
         let (Some(window), Some(id)) = (self.window.upgrade(), self.id) else { return };
         let result = window
             .app()
+            .core()
             .mutate_with_undo(Change::Hidden, |db| db.remove_contact(id).ok_or(ContactError::UnknownContact));
         match result {
             Some(Ok((removed, token))) => {

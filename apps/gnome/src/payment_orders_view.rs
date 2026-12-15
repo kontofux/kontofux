@@ -330,7 +330,7 @@ impl View {
 
     fn dismiss(self: &Rc<Self>, connection: u64, entry: &str) {
         let Some(app) = self.app.upgrade() else { return };
-        app.mutate(Change::Hidden, |db| orders::dismiss(db, connection, entry));
+        app.core().mutate(Change::Hidden, |db| orders::dismiss(db, connection, entry));
         self.refresh();
     }
 
@@ -473,7 +473,7 @@ impl View {
 
     fn resolve(self: &Rc<Self>, id: u64, executed: bool) {
         let Some(app) = self.app.upgrade() else { return };
-        let resolved = app.try_mutate(Change::Hidden, |db| {
+        let resolved = app.core().try_mutate(Change::Hidden, |db| {
             let now = Timestamp::now();
             db.resolve_unknown_payment(id, executed, now)?;
             // The bank's record may forget it now.
@@ -503,7 +503,9 @@ impl View {
             // Its transaction may take over who it went to.
             let booking = app.with_database(|db| db.payment_order(id)?.matched_transaction_id()).flatten();
             let change = booking.map_or(Change::Hidden.into(), |booking| Change::TransactionMarks.on([booking]));
-            if response == "remove" && matches!(app.try_mutate(change, |db| db.remove_payment_order(id)), Some(Ok(_))) {
+            if response == "remove"
+                && matches!(app.core().try_mutate(change, |db| db.remove_payment_order(id)), Some(Ok(_)))
+            {
                 view.refresh();
             }
         });

@@ -99,23 +99,6 @@ impl CreateError {
     }
 }
 
-/// The login page's message for a failed unlock.
-pub fn unlock_error_message(error: &DatabaseError) -> String {
-    match error {
-        DatabaseError::WrongPassword => gettext("Incorrect password. Please try again."),
-        DatabaseError::EmptyPassword => gettext("Please enter a password."),
-        DatabaseError::UnsupportedVersion(_) => {
-            gettext("This database was saved by a newer version of Kontofux. Please update Kontofux to open it.")
-        }
-        DatabaseError::NotADatabase | DatabaseError::Corrupted(_) => {
-            gettext("The database file is damaged and can’t be opened.")
-        }
-        DatabaseError::Io { .. } => gettext("The database file could not be read."),
-        DatabaseError::Locked => gettext("The database is already open in another Kontofux window or session."),
-        _ => gettext("The database could not be opened."),
-    }
-}
-
 /// How hard a password is to guess, roughly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PasswordStrength {
@@ -201,19 +184,27 @@ mod tests {
     fn unlock_errors_get_distinct_messages() {
         use kontofux_core::{Corruption, FormatVersion, IoAction};
 
-        let wrong = unlock_error_message(&DatabaseError::WrongPassword);
-        let damaged = unlock_error_message(&DatabaseError::Corrupted(Corruption::Payload));
-        let newer = unlock_error_message(&DatabaseError::UnsupportedVersion(FormatVersion::Schema(99)));
-        let unreadable = unlock_error_message(&DatabaseError::Io {
+        let file = Path::new("database.kfxdb");
+        let message = |error: &DatabaseError| UnlockError::of(error, file).message().body;
+        let wrong = message(&DatabaseError::WrongPassword);
+        let damaged = message(&DatabaseError::Corrupted(Corruption::Payload));
+        let newer = message(&DatabaseError::UnsupportedVersion(FormatVersion::Schema(99)));
+        let unreadable = message(&DatabaseError::Io {
             action: IoAction::Read,
             source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
         });
 
-        let locked = unlock_error_message(&DatabaseError::Locked);
+        let locked = message(&DatabaseError::Locked);
 
         assert_eq!(wrong, "Incorrect password. Please try again.");
-        assert_eq!(unlock_error_message(&DatabaseError::NotADatabase), damaged);
-        assert_eq!(unlock_error_message(&DatabaseError::Corrupted(Corruption::Header)), damaged, "not wrong password");
+        assert_eq!(message(&DatabaseError::NotADatabase), damaged);
+        assert_eq!(
+            UnlockError::of(&DatabaseError::Corrupted(Corruption::Header), file),
+            UnlockError::Damaged { file: file.into() },
+            "not wrong password"
+        );
+        assert_eq!(damaged, "The database file is damaged and can’t be opened.\nThe file is “database.kfxdb”.");
+        assert_eq!(CreateError::AlreadyOpen.message().body, locked);
         let all = [&wrong, &damaged, &newer, &unreadable, &locked];
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {

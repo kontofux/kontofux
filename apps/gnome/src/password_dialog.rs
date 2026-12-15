@@ -19,12 +19,10 @@
 // once the key is derived.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use gtk::{gio, glib};
-use kontofux_core::DatabaseError;
+use gtk::glib;
 use zeroize::Zeroizing;
 
 use crate::application::KontofuxApplication;
@@ -206,57 +204,28 @@ impl PasswordDialog {
     async fn change_password(self: Rc<Self>, current: Zeroizing<String>, new: Zeroizing<String>) {
         let window = self.window.upgrade();
         let app = window.as_ref().and_then(|window| window.application().and_downcast::<KontofuxApplication>());
-        let key = app.as_ref().and_then(|app| app.session().as_ref().map(|session| Arc::clone(&session.key)));
-        let (Some(window), Some(app), Some(key)) = (window, app, key) else {
+        let (Some(window), Some(app)) = (window, app) else {
             self.set_busy(false);
             return;
         };
-        // A lock meanwhile would drop the new key with the session; it
-        // waits the second or so this takes.
-        let _unlocked = app.hold_unlocked_briefly();
-        let result = gio::spawn_blocking(move || kontofux_core::change_password(&key, &current, &new)).await;
-        let new_key = match result {
-            Ok(Ok(new_key)) => new_key,
-            Err(_) => {
-                log::error!("Could not change the password: the key derivation worker panicked");
-                self.set_busy(false);
-                self.show_error(&gettext("The password could not be changed."), &self.current);
-                return;
-            }
-            Ok(Err(e)) => {
-                self.set_busy(false);
-                match e {
-                    DatabaseError::WrongPassword => {
-                        self.show_error(&gettext("The current password is not correct."), &self.current);
-                    }
-                    e => {
-                        log::error!("Could not change the password: {e}");
-                        self.show_error(&gettext("The password could not be changed."), &self.current);
-                    }
-                }
-                return;
-            }
-        };
-
-        let replaced = app.replace_session_key(Arc::new(new_key));
-        if !replaced {
-            self.set_busy(false);
-            self.dialog.close();
-            return;
-        }
-        let saved = app.saver().flush(&app).await;
+        let changed = app.core().change_password(current, new).await;
         self.set_busy(false);
-        self.dialog.close();
-        if saved {
-            window.show_toast(&gettext("Password changed"));
-        } else {
-            crate::widgets::alert(
-                &window,
-                &gettext("New Password Not Saved Yet"),
-                &gettext(
-                    "Your database could not be saved, so it still opens with your old password. Kontofux saves it with the new password as soon as saving works again.",
-                ),
-            );
+        match changed {
+            Ok(changed) => {
+                self.dialog.close();
+                let message = changed.message();
+                match message.heading {
+                    Some(heading) => crate::widgets::alert(&window, &heading, &message.body),
+                    None => window.show_toast(&message.body),
+                }
+            }
+            Err(error) => match error.message() {
+                Some(message) => self.show_error(&message.body, &self.current),
+                // Locked meanwhile, which closes dialogs.
+                None => {
+                    self.dialog.close();
+                }
+            },
         }
     }
 }

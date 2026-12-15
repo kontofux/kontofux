@@ -196,7 +196,7 @@ impl Categorise {
         // Without others, the rule files exactly the group (the row's count
         // is the scope's).
         let count = group.count;
-        let result = window.app().mutate_with_undo(Change::Categorisation, |db| db.add_rule(rule.clone()));
+        let result = window.app().core().mutate_with_undo(Change::Categorisation, |db| db.add_rule(rule.clone()));
         let (_, token) = match result {
             Some(Ok(saved)) => saved,
             Some(Err(error)) => {

@@ -199,6 +199,7 @@ fn show(window: &KontofuxWindow, proposal: RecurringProposal) {
         let previous = proposal.existing.as_ref().map(|existing| existing.key.clone());
         let result = window
             .app()
+            .core()
             .mutate_with_undo(Change::ReportSettings, |db| db.set_manual_recurring(previous.as_ref(), manual));
         match result {
             Some(Ok(((), token))) => {
@@ -223,7 +224,7 @@ fn show(window: &KontofuxWindow, proposal: RecurringProposal) {
 /// Removes the recurring payment the user marked with `key`, with a toast
 /// to undo it; detection treats its payments as before.
 pub(crate) fn remove(window: &KontofuxWindow, key: &SeriesKey, name: &str) {
-    let result = window.app().mutate_with_undo(Change::ReportSettings, |db| {
+    let result = window.app().core().mutate_with_undo(Change::ReportSettings, |db| {
         if db.remove_manual_recurring(key) {
             Ok(())
         } else {

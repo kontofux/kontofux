@@ -21,9 +21,9 @@
 // Whether this run is a `--dev` one — see the GNOME app's `main()`, which
 // parses the flag and calls `init` with it before anything else happens.
 // Kept as a small global rather than threaded through every call site that
-// needs it (its `paths::app_data_dir`, the window title, which `Database` constructor
-// `perform_setup` uses, ...) since those live in otherwise-unrelated
-// modules with no natural shared owner to carry a `bool` through.
+// needs it (`paths::AppDirs`, the window title, whether `App::create` seeds
+// demo data, ...) since those live in otherwise-unrelated modules with no
+// natural shared owner to carry a `bool` through.
 //
 // Development mode exists so a developer can run or test the app without
 // ever touching a real user's app-data directory — see `is_dev_mode`'s doc
@@ -42,10 +42,9 @@ pub fn init(dev: bool) {
 }
 
 /// Whether this run should treat itself as a development run: use a
-/// `kontofux_dev` app-data directory instead of `kontofux` (see the GNOME
-/// app's `paths`),
-/// seed a freshly created database with demo data, and show a "DEMO"
-/// prefix in the window title.
+/// `kontofux_dev` app-data directory instead of `kontofux` (see
+/// `paths::AppDirs`), seed a freshly created database with demo data, and
+/// show a "DEMO" prefix in the window title.
 ///
 /// Always `true` when compiled as a test (`cfg!(test)`, true for any
 /// `cargo test` run, regardless of `init()` ever having been called) —
@@ -54,7 +53,9 @@ pub fn init(dev: bool) {
 /// nothing can accidentally bypass. `cfg!(test)` holds only for this
 /// crate's own tests, so the crates that use this one enable the
 /// `test-support` feature in their `[dev-dependencies]`, which does the
-/// same for their tests (the GNOME app checks it in `paths`). Outside of
+/// same for their tests (`paths` checks it here, the GNOME app with the
+/// directories it really passes, and this crate's tests in `tests/`
+/// enable it the same way). Outside of
 /// tests, this reflects whichever value `init()` was called with — see
 /// `--dev` in `main()`.
 pub fn is_dev_mode() -> bool {

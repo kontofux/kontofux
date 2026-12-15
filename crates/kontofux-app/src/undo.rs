@@ -18,9 +18,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// The bookkeeping of "Undo" (the GNOME app's
-// `KontofuxApplication::mutate_with_undo` and `undo`), independent of GTK so
-// it can be unit tested.
+// The bookkeeping of "Undo" (`App::mutate_with_undo` and `undo`), free of
+// the application's state so it can be unit tested.
 //
 // Only the newest undoable change can be undone, and only while nothing
 // else changed since: undoing restores the database as it was before, which

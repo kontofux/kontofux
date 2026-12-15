@@ -96,7 +96,7 @@ pub(crate) fn handle(window: &KontofuxWindow, action: HoldingsAction) {
             glib::spawn_future_local(async move { fetch_older_movements(&window, account).await });
         }
         HoldingsAction::SetKind { security, kind } => {
-            let result = window.app().try_mutate(Change::Ledger, |db| db.set_security_kind(security, kind));
+            let result = window.app().core().try_mutate(Change::Ledger, |db| db.set_security_kind(security, kind));
             if let Some(Err(error)) = result {
                 window.show_toast(&depot_edit::depot_error_text(error));
             }
@@ -650,7 +650,7 @@ impl EntryDialog {
             .session()
             .as_ref()
             .and_then(|session| session.database.security(security).map(|security| security.name.clone()));
-        let removed = window.app().try_mutate(Change::Ledger, |db| db.remove_security(security));
+        let removed = window.app().core().try_mutate(Change::Ledger, |db| db.remove_security(security));
         if let (Some(Ok(())), Some(name)) = (removed, name) {
             // Translators: {name} is a security's name.
             window.show_toast(
@@ -835,7 +835,7 @@ impl EntryDialog {
         let original = self.original.as_ref().map(|entry| entry.id);
         let counted =
             depot_edit::counted_change(self.extra, self.count.as_ref().is_some_and(adw::SwitchRow::is_active));
-        let result = window.app().try_mutate(Change::Ledger, move |db| match (original, counted) {
+        let result = window.app().core().try_mutate(Change::Ledger, move |db| match (original, counted) {
             (Some(id), Some(counted)) => db.update_security_entry_counted(id, draft, counted),
             (Some(id), None) => db.update_security_entry(id, draft),
             (None, _) => db.add_security_entry(account_id, draft).map(|_| ()),
@@ -879,7 +879,7 @@ impl EntryDialog {
     fn delete(&self) {
         let (Some(window), Some(entry)) = (self.window.upgrade(), self.original.as_ref()) else { return };
         let id = entry.id;
-        match window.app().mutate_with_undo(Change::Ledger, |db| db.remove_security_entry(id)) {
+        match window.app().core().mutate_with_undo(Change::Ledger, |db| db.remove_security_entry(id)) {
             Some(Ok(((), token))) => {
                 self.dialog.close();
                 window.show_undo_toast(&gettext("Entry deleted"), token);
@@ -1182,6 +1182,7 @@ fn present_security_dialog(
         let result = match own_id {
             Some(id) => window
                 .app()
+                .core()
                 .try_mutate(Change::Ledger, |db| {
                     db.update_security(id, draft)?;
                     match kind_choice {
@@ -1190,7 +1191,11 @@ fn present_security_dialog(
                     }
                 })
                 .map(|result| result.map(|()| None)),
-            None => window.app().try_mutate(Change::Ledger, |db| db.add_security(draft)).map(|result| result.map(Some)),
+            None => window
+                .app()
+                .core()
+                .try_mutate(Change::Ledger, |db| db.add_security(draft))
+                .map(|result| result.map(Some)),
         };
         match result {
             Some(Ok(added)) => {
@@ -1250,7 +1255,7 @@ fn confirm_remove_security(
     let (weak_dialog, weak_window) = (dialog.downgrade(), window.downgrade());
     alert.connect_response(Some("remove"), move |_, _| {
         let (Some(dialog), Some(window)) = (weak_dialog.upgrade(), weak_window.upgrade()) else { return };
-        match window.app().mutate_with_undo(Change::Ledger, |db| db.remove_security(id)) {
+        match window.app().core().mutate_with_undo(Change::Ledger, |db| db.remove_security(id)) {
             Some(Ok(((), token))) => {
                 dialog.close();
                 if let Some(on_changed) = &on_changed {
@@ -1354,7 +1359,8 @@ fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
                 return;
             }
         };
-        match window.app().try_mutate(Change::Ledger, |db| db.record_manual_snapshot(account_id, as_of, &prices)) {
+        match window.app().core().try_mutate(Change::Ledger, |db| db.record_manual_snapshot(account_id, as_of, &prices))
+        {
             Some(Err(problem)) => show_error(&error, &depot_edit::depot_error_text(problem)),
             Some(Ok(())) | None => {
                 dialog.close();

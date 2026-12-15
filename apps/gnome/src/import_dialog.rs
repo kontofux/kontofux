@@ -442,7 +442,7 @@ impl Import {
         let targets = self.targets();
         let statements = self.statements.borrow();
         let today = dates::today();
-        let imported = app.mutate_with_undo(Change::Ledger, |db| {
+        let imported = app.core().mutate_with_undo(Change::Ledger, |db| {
             Ok::<_, std::convert::Infallible>(apply_import(
                 db,
                 &statements,
@@ -456,7 +456,7 @@ impl Import {
         };
         if changed_nothing(&total) {
             // Nothing worth undoing: don't keep the copy for it.
-            app.forget_undo(token);
+            app.core().forget_undo(token);
             window.show_toast(&result_text(&total));
         } else {
             window.show_undo_toast(&result_text(&total), token);

@@ -65,6 +65,7 @@ use kontofux_core::{Database, DatabaseError, DatabaseFile, DatabaseKey, Settings
 
 use crate::application::{App, Notice};
 use crate::host::{KeepAlive, TimerId};
+use crate::message::UserMessage;
 use crate::worker;
 
 use crate::i18n::gettext;
@@ -314,7 +315,7 @@ pub enum SaveFailure {
 }
 
 impl SaveFailure {
-    pub fn of(error: &DatabaseError) -> Self {
+    pub(crate) fn of(error: &DatabaseError) -> Self {
         match error {
             DatabaseError::ChangedOnDisk => SaveFailure::ChangedOnDisk,
             DatabaseError::Io { source, .. } => match source.kind() {
@@ -329,13 +330,13 @@ impl SaveFailure {
 
     /// Whether saving again later may succeed without the user doing
     /// anything about the file.
-    pub fn is_retryable(self) -> bool {
+    pub(crate) fn is_retryable(self) -> bool {
         self != SaveFailure::ChangedOnDisk
     }
 
     /// One line for the banner that tells the user.
-    pub fn message(self) -> String {
-        match self {
+    pub fn message(self) -> UserMessage {
+        UserMessage::text(match self {
             SaveFailure::ChangedOnDisk => gettext("Changes not saved: the database file was replaced outside Kontofux"),
             SaveFailure::DiskFull => gettext("Changes not saved: the disk is full"),
             SaveFailure::PermissionDenied => {
@@ -343,13 +344,13 @@ impl SaveFailure {
             }
             SaveFailure::ReadOnly => gettext("Changes not saved: the disk is read-only"),
             SaveFailure::Other => gettext("Your latest changes could not be saved"),
-        }
+        })
     }
 }
 
 /// How long to wait before retrying after the `attempt`-th failed save in a
 /// row (counting from 0): 5 seconds, doubling up to 5 minutes.
-pub fn retry_delay(attempt: u32) -> Duration {
+pub(crate) fn retry_delay(attempt: u32) -> Duration {
     const FIRST: u64 = 5;
     const MAX: u64 = 5 * 60;
     Duration::from_secs(FIRST.saturating_mul(1u64.checked_shl(attempt).unwrap_or(u64::MAX)).min(MAX))
@@ -359,20 +360,20 @@ pub fn retry_delay(attempt: u32) -> Duration {
 /// one after the other, and once the last one ran, a save that didn't start
 /// yet is dropped instead of replacing the newest version with an older one.
 #[derive(Debug, Default, Clone)]
-pub struct SaveGate {
+struct SaveGate {
     /// Whether the last save ran.
     closed: Arc<Mutex<bool>>,
 }
 
 impl SaveGate {
     /// Runs `save` unless the last save ran already.
-    pub fn save<R>(&self, save: impl FnOnce() -> R) -> Option<R> {
+    fn save<R>(&self, save: impl FnOnce() -> R) -> Option<R> {
         let closed = self.lock();
         (!*closed).then(save)
     }
 
     /// Runs `save` once a running one has ended, and none after it.
-    pub fn last_save<R>(&self, save: impl FnOnce() -> R) -> R {
+    fn last_save<R>(&self, save: impl FnOnce() -> R) -> R {
         let mut closed = self.lock();
         *closed = true;
         save()
@@ -997,7 +998,7 @@ mod tests {
             SaveFailure::ReadOnly,
             SaveFailure::Other,
         ]
-        .map(SaveFailure::message);
+        .map(|failure| failure.message().body);
         for (i, a) in messages.iter().enumerate() {
             assert!(messages[i + 1..].iter().all(|b| a != b), "{a}");
         }

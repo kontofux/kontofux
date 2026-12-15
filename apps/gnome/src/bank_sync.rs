@@ -62,7 +62,7 @@ pub(crate) async fn synchronize(window: &KontofuxWindow, scope: SyncScope, histo
     };
     // The results of every connection are stored before the database may
     // lock.
-    let _unlocked = app.hold_unlocked();
+    let _unlocked = app.core().hold_unlocked();
     let progress = bank_service::ProgressScope::dialog(&app);
     let capabilities = match bank_service::capabilities(&app).await {
         Ok(capabilities) => capabilities,
@@ -102,7 +102,7 @@ pub(crate) async fn synchronize(window: &KontofuxWindow, scope: SyncScope, histo
         match outcomes {
             Ok(outcomes) => {
                 let reports =
-                    app.mutate(Change::Ledger, |database| sync::apply(database, outcomes)).unwrap_or_default();
+                    app.core().mutate(Change::Ledger, |database| sync::apply(database, outcomes)).unwrap_or_default();
                 for account in &reports {
                     let name = account_name(&app, account.account_id);
                     report.add_account(name, account);

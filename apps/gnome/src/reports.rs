@@ -24,7 +24,7 @@
 // showing a figure's transactions on the Transactions tab, and changing a
 // transaction's category from the list ("Always…" rules).
 //
-// The tab shows the application's published analysis (`crate::analysis`)
+// The tab shows the application's published analysis (`kontofux_app::analysis`)
 // in the sidebar's scope. Like the Transactions tab it catches up only
 // while visible; a new analysis or scope marks it out of date.
 // What the tab decides without widgets is `kontofux_app::reports`.
@@ -265,7 +265,7 @@ impl KontofuxWindow {
         let app = self.app();
         // Also when nothing changed: the app may have stayed open past
         // midnight, and "today" moves the current period.
-        app.analysis_service().refresh_if_outdated(&app, kontofux_app::dates::today());
+        app.core().refresh_analysis_if_outdated(kontofux_app::dates::today());
         if !imp.reports_dirty.get() {
             return;
         }
@@ -378,7 +378,7 @@ impl KontofuxWindow {
     }
 
     fn change_period_mode(&self, change: impl FnOnce(&mut Database) -> Result<(), ReportDataError>) {
-        let result = self.app().try_mutate(Change::ReportSettings, change);
+        let result = self.app().core().try_mutate(Change::ReportSettings, change);
         if let Some(Err(error)) = result {
             self.show_toast(&report_error_message(error));
         }
@@ -432,8 +432,10 @@ impl KontofuxWindow {
         let Some(key) = self.app().analysis().and_then(|a| a.salary().anchor_candidate().map(|c| c.key.clone())) else {
             return;
         };
-        let result =
-            self.app().try_mutate(Change::ReportSettings, |db| db.set_salary_choice(SalaryChoice::Confirmed(key)));
+        let result = self
+            .app()
+            .core()
+            .try_mutate(Change::ReportSettings, |db| db.set_salary_choice(SalaryChoice::Confirmed(key)));
         match result {
             Some(Ok(())) => self.show_toast(&gettext("Salary confirmed")),
             Some(Err(error)) => self.show_toast(&report_error_message(error)),
@@ -455,7 +457,7 @@ impl KontofuxWindow {
                 .and_then(|budget| database.category(budget.category_id))
                 .map(kontofux_app::categories::display_name)
         };
-        let result = app.mutate_with_undo(Change::ReportSettings, |db| {
+        let result = app.core().mutate_with_undo(Change::ReportSettings, |db| {
             if db.remove_budget(id) {
                 Ok(())
             } else {
@@ -480,7 +482,8 @@ impl KontofuxWindow {
     /// to undo it.
     fn decide_recurring(&self, choice: RecurringChoice) {
         let RecurringChoice { key, decision, name } = choice;
-        let result = self.app().mutate_with_undo(Change::ReportSettings, |db| db.set_recurring_override(key, decision));
+        let result =
+            self.app().core().mutate_with_undo(Change::ReportSettings, |db| db.set_recurring_override(key, decision));
         match result {
             Some(Ok(((), token))) => {
                 let message = match decision {
@@ -508,7 +511,8 @@ impl KontofuxWindow {
             let Some(tx) = session.database.transaction(id).cloned() else { return };
             (automatic_category(app.analysis().as_deref(), id), tx)
         };
-        let result = app.try_mutate(Change::Categorisation.on([id]), |db| db.set_transaction_category(id, category));
+        let result =
+            app.core().try_mutate(Change::Categorisation.on([id]), |db| db.set_transaction_category(id, category));
         match result {
             Some(Ok(())) => {}
             Some(Err(error)) => {
@@ -551,7 +555,7 @@ impl KontofuxWindow {
     pub(crate) fn set_transactions_category(&self, ids: &std::collections::HashSet<u64>, category: Option<u64>) {
         let app = self.app();
         let change = Change::Categorisation.on(ids.iter().copied());
-        let result = app.mutate_with_undo(change, |db| db.set_transactions_category(ids, category));
+        let result = app.core().mutate_with_undo(change, |db| db.set_transactions_category(ids, category));
         let (changed, token) = match result {
             Some(Ok(done)) => done,
             Some(Err(error)) => {
@@ -636,7 +640,7 @@ impl KontofuxWindow {
             // The toast offers "Always…" instead of "Undo" (the menu takes
             // the mark back): no undo point to keep.
             Some((name, iban)) => {
-                let Some(Ok(changed)) = app.try_mutate(change, mark_them) else { return };
+                let Some(Ok(changed)) = app.core().try_mutate(change, mark_them) else { return };
                 let toast = plain_text::toast_builder()
                     .title(message(changed))
                     .button_label(gettext("_Always…"))
@@ -652,7 +656,7 @@ impl KontofuxWindow {
                 self.add_toast(toast);
             }
             None => {
-                let Some(Ok((changed, token))) = app.mutate_with_undo(change, mark_them) else { return };
+                let Some(Ok((changed, token))) = app.core().mutate_with_undo(change, mark_them) else { return };
                 self.show_undo_toast(&message(changed), token);
             }
         }

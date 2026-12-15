@@ -22,7 +22,6 @@ mod account_dialog;
 mod accounts;
 mod address_book;
 mod amount_entry;
-mod analysis;
 mod application;
 mod auto_lock;
 mod bank_connections;
@@ -76,7 +75,6 @@ mod row_model;
 mod row_stack;
 mod rule_dialog;
 mod salary_dialog;
-mod saver;
 mod scheduled_transfers_view;
 mod secure_text;
 mod settings_dialog;
@@ -130,14 +128,17 @@ fn main() -> glib::ExitCode {
     kontofux_app::dev_mode::init(dev);
     let args: Vec<String> = args.into_iter().filter(|arg| arg != "--dev").collect();
 
+    // Where the files are; after `dev_mode::init`, which picks the
+    // directory's name.
+    let dirs = paths::app_dirs();
     // Preferences are plain, small XML, read once here: the language must be
     // known before gettext is set up, and the application caches the rest.
-    let (settings, settings_writable) = load_settings(&paths::settings_path());
+    let settings = kontofux_app::application::StartSettings::load(&dirs.settings_path());
 
     // SAFETY: still single-threaded: nothing so far starts a thread (the
     // Rust runtime doesn't, and GTK/GLib aren't initialised yet), and
     // nothing else reads the environment concurrently.
-    unsafe { i18n::init(settings.language) };
+    unsafe { i18n::init(settings.settings.language) };
 
     // Load resources
     let resources =
@@ -155,7 +156,7 @@ fn main() -> glib::ExitCode {
     // dev one — silently defeating the whole point of `--dev`. `.Devel` is
     // the same suffix GNOME's own tooling uses for this.
     let app_id = if dev { config::DEVEL_APP_ID } else { config::APP_ID };
-    let app = KontofuxApplication::new(app_id, &gio::ApplicationFlags::empty(), settings, settings_writable);
+    let app = KontofuxApplication::new(app_id, &gio::ApplicationFlags::empty(), dirs, settings);
 
     // Run the application. This function will block until the application
     // exits. Upon return, we have our exit code to return to the shell. (This
@@ -165,34 +166,4 @@ fn main() -> glib::ExitCode {
     // `run_with_args` (rather than plain `run`, which would just re-read
     // `std::env::args()` including the `--dev` we already stripped above).
     app.run_with_args(&args)
-}
-
-/// The preferences to start with, and whether changes may be written. An
-/// unreadable file is moved aside (`settings.xml.broken`) before defaults
-/// are used, so that saving them later destroys nothing; a file that could
-/// not be read at all (a possibly passing I/O error) is never overwritten
-/// in this run.
-fn load_settings(path: &std::path::Path) -> (kontofux_core::Settings, bool) {
-    use kontofux_core::SettingsError;
-
-    let defaults = kontofux_core::Settings::default();
-    match kontofux_core::load_or_create_settings(path) {
-        Ok(settings) => (settings, true),
-        Err(e @ (SettingsError::Parse(_) | SettingsError::TooLarge)) => {
-            match kontofux_core::set_aside_broken_settings(path) {
-                Ok(broken) => {
-                    log::warn!("Settings unreadable ({e}), kept as {} and using defaults", broken.display());
-                    (defaults, true)
-                }
-                Err(set_aside) => {
-                    log::warn!("Settings unreadable ({e}) and could not be kept ({set_aside}); using defaults");
-                    (defaults, false)
-                }
-            }
-        }
-        Err(e) => {
-            log::warn!("Failed to read settings ({e}); using defaults and not saving changes this run");
-            (defaults, false)
-        }
-    }
 }

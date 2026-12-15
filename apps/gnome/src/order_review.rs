@@ -50,7 +50,7 @@ pub(crate) async fn prepare(
     order: &mut PaymentOrder,
     heading: &str,
 ) -> Option<PreparedOrder> {
-    let request = app.try_mutate(Change::Hidden, |db| payments::prepare_request(db, order));
+    let request = app.core().try_mutate(Change::Hidden, |db| payments::prepare_request(db, order));
     let Some(Ok(request)) = request else {
         alert(parent, heading, &gettext("This account is no longer linked to a bank connection."));
         return None;

@@ -18,18 +18,16 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// The application's single unlocked-database session. Owned by
-// the GNOME app's `KontofuxApplication` (there is one session per running
-// app, not per
-// window) and populated once the user has unlocked or just created the
-// database.
+// The application's single unlocked-database session. Owned by `App`
+// (there is one session per running app, not per window) and populated
+// once the user has unlocked or just created the database.
 
 use std::sync::Arc;
 
 pub struct Session {
-    /// Shared with a save in flight (see the GNOME app's `saver`); changed only
-    /// through `KontofuxApplication::mutate`, which copies it first if a
-    /// save still reads it.
+    /// Shared with a save in flight (see `saver`); changed only through
+    /// `App::mutate` and its variants, which copy it first if a save still
+    /// reads it.
     pub database: Arc<kontofux_core::Database>,
     /// The unlocked data key, so changes can be saved without keeping the
     /// password around (it is dropped right after unlocking). Shared with

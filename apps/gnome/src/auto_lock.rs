@@ -18,80 +18,27 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Locking the database without the user asking (see
-// `KontofuxApplication::request_lock`):
+// What tells the application to lock the database without the user asking
+// (`kontofux_app::application::App::request_lock`; it decides, and checks
+// for inactivity itself, `kontofux_app::auto_lock`):
 //
-//   - after the inactivity the user configured (`Settings::auto_lock`):
-//     any input event in a Kontofux window counts as activity, and a
-//     timer checks a few times a minute whether the time is up;
-//   - when the screen locks: GTK reports it as
+//   - activity: any input event in a Kontofux window counts
+//     (`App::note_activity`);
+//   - the screen locks: GTK reports it as
 //     `GtkApplication:screensaver-active` (through the session manager, or
 //     the desktop portal in a sandbox);
-//   - when the computer is about to suspend: logind's `PrepareForSleep`
+//   - the computer is about to suspend: logind's `PrepareForSleep`
 //     signal on the system bus. Kontofux takes no delay inhibitor, so the
 //     lock usually, but not certainly, happens before the system sleeps;
 //     desktops that lock the screen on suspend also trigger the screen
 //     lock case. In a sandbox without access to logind this signal never
 //     arrives.
-//
-// A lock never interrupts bank activity or drops unsaved changes; it waits
-// or is skipped instead (see `kontofux_app::lifecycle`).
-
-use std::cell::{Cell, RefCell};
-use std::time::Instant;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
 
 use crate::application::{KontofuxApplication, LockTrigger};
-use kontofux_app::auto_lock::idle_expired;
-
-/// How often the inactivity timer looks at the clock.
-const CHECK_INTERVAL_SECONDS: u32 = 15;
-
-/// Tracks the user's last activity while the database is unlocked.
-pub(crate) struct IdleMonitor {
-    last_activity: Cell<Instant>,
-    timer: RefCell<Option<glib::SourceId>>,
-}
-
-impl Default for IdleMonitor {
-    fn default() -> Self {
-        IdleMonitor { last_activity: Cell::new(Instant::now()), timer: RefCell::default() }
-    }
-}
-
-impl IdleMonitor {
-    pub(crate) fn note_activity(&self) {
-        self.last_activity.set(Instant::now());
-    }
-
-    /// Starts watching for inactivity (the database was just unlocked).
-    pub(crate) fn start(&self, app: &KontofuxApplication) {
-        self.stop();
-        self.note_activity();
-        let app = app.downgrade();
-        let timer = glib::timeout_add_seconds_local(CHECK_INTERVAL_SECONDS, move || {
-            let Some(app) = app.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let timeout = app.settings().auto_lock.timeout();
-            if idle_expired(app.imp().idle.last_activity.get(), Instant::now(), timeout) {
-                app.request_lock(LockTrigger::Inactivity);
-            }
-            glib::ControlFlow::Continue
-        });
-        self.timer.replace(Some(timer));
-    }
-
-    /// Stops watching (the database locked, or the app quits).
-    pub(crate) fn stop(&self) {
-        if let Some(timer) = self.timer.take() {
-            timer.remove();
-        }
-    }
-}
 
 /// Counts every input event that reaches `window` as activity.
 pub(crate) fn watch_activity(window: &impl IsA<gtk::Widget>, app: &KontofuxApplication) {
@@ -100,7 +47,7 @@ pub(crate) fn watch_activity(window: &impl IsA<gtk::Widget>, app: &KontofuxAppli
     let app = app.downgrade();
     controller.connect_event(move |_, _| {
         if let Some(app) = app.upgrade() {
-            app.note_activity();
+            app.core().note_activity();
         }
         glib::Propagation::Proceed
     });
@@ -127,7 +74,7 @@ impl Drop for SleepWatch {
 pub(crate) fn watch_session(app: &KontofuxApplication) {
     app.connect_screensaver_active_notify(|app| {
         if app.is_screensaver_active() {
-            app.request_lock(LockTrigger::ScreenLocked);
+            app.core().request_lock(LockTrigger::ScreenLocked);
         }
     });
 
@@ -154,7 +101,7 @@ pub(crate) fn watch_session(app: &KontofuxApplication) {
             move |_, _, _, _, _, parameters| {
                 let going_to_sleep = parameters.get::<(bool,)>().is_some_and(|(start,)| start);
                 if let (true, Some(app)) = (going_to_sleep, target.upgrade()) {
-                    app.request_lock(LockTrigger::Suspend);
+                    app.core().request_lock(LockTrigger::Suspend);
                 }
             },
         );

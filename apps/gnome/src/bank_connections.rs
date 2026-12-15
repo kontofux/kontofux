@@ -333,7 +333,7 @@ impl Connections {
             let Some(app) = weak.upgrade().and_then(|connections| connections.app()) else { return };
             let change = if row.is_active() { PinChange::Remember } else { PinChange::Forget };
             // Saved only if it changed something.
-            let outcome = app.try_mutate(Change::Hidden, |database| {
+            let outcome = app.core().try_mutate(Change::Hidden, |database| {
                 let changed = database.change_pin_storage(id, change) == Some(true);
                 let text = database.bank_connection(id).map(|connection| pin_status_text((&connection.pin).into()));
                 if changed {
@@ -505,7 +505,7 @@ impl Connections {
         let ConnectionKind::FinTsPinTan(chosen) = &login.kind;
         let (method, medium) = (chosen.tan_method.clone(), chosen.tan_medium.clone());
         if let Some(app) = self.app() {
-            app.mutate(Change::Hidden, |database| database.set_connection_tan_method(id, method, medium));
+            app.core().mutate(Change::Hidden, |database| database.set_connection_tan_method(id, method, medium));
         }
         self.rebuild(Some(id));
     }
@@ -557,7 +557,7 @@ impl Connections {
                 kontofux_banking_app::reference::preset_all(database, id);
                 Ok::<_, kontofux_core::LinkError>(linked)
             };
-            match app.try_mutate(Change::Ledger, link) {
+            match app.core().try_mutate(Change::Ledger, link) {
                 Some(Ok(_)) => {
                     connections.rebuild(Some(id));
                 }
@@ -593,7 +593,7 @@ impl Connections {
         // The login's backend state goes with the connection: online
         // banking keeps nothing elsewhere.
         if let Some(app) = self.app() {
-            app.mutate(Change::Ledger, |database| database.remove_bank_connection(id));
+            app.core().mutate(Change::Ledger, |database| database.remove_bank_connection(id));
         }
         self.rebuild(None);
     }

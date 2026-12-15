@@ -25,8 +25,9 @@
 // wires them together: actions, the dialogs that change accounts, groups
 // and transactions, how a change is shown, and closing.
 //
-// Every change goes through `KontofuxApplication::mutate` (or its
-// variants), which saves it and calls `database_changed` on every window;
+// Every change goes through `kontofux_app::application::App::mutate` (or
+// its variants), which saves it and tells the application's observer, which
+// calls `database_changed` on every window;
 // a window then refreshes only the views the change touched (see
 // `kontofux_app::change`).
 // How its account and transaction commands change the data, and their
@@ -352,7 +353,7 @@ mod imp {
                 } else {
                     win.set_session_actions_enabled(false);
                 }
-                win.set_save_failure(app.saver().failure());
+                win.set_save_failure(app.core().save_failure());
             });
 
             self.lock_refused_banner.connect_button_clicked(|banner| banner.set_revealed(false));
@@ -360,7 +361,7 @@ mod imp {
             self.save_error_banner.connect_button_clicked(move |_| {
                 if let Some(win) = win.upgrade() {
                     let app = win.app();
-                    app.saver().retry(&app);
+                    app.core().retry_save();
                 }
             });
 
@@ -410,7 +411,11 @@ glib::wrapper! {
 
 impl KontofuxWindow {
     pub fn new<P: IsA<gtk::Application>>(application: &P) -> Self {
-        glib::Object::builder().property("application", application).build()
+        let window: Self = glib::Object::builder().property("application", application).build();
+        // Needs the application, which isn't set yet while the window is
+        // constructed.
+        window.show_first_page();
+        window
     }
 
     /// The `KontofuxApplication` that owns this window, which is also where
@@ -479,7 +484,7 @@ impl KontofuxWindow {
             .activate(move |win: &Self, _, _| crate::password_dialog::present(win))
             .build();
         let lock_action = gio::ActionEntry::builder("lock")
-            .activate(move |win: &Self, _, _| win.app().request_lock(LockTrigger::User))
+            .activate(move |win: &Self, _, _| win.app().core().request_lock(LockTrigger::User))
             .build();
         let add_account_action = gio::ActionEntry::builder("add-account")
             .activate(move |win: &Self, _, _| win.open_add_account_dialog())
@@ -573,7 +578,7 @@ impl KontofuxWindow {
         let weak = self.downgrade();
         let on_reviewed_changed = Box::new(move |id, reviewed| {
             if let Some(win) = weak.upgrade() {
-                win.app().mutate(Change::TransactionMarks.on([id]), |db| {
+                win.app().core().mutate(Change::TransactionMarks.on([id]), |db| {
                     if let Some(tx) = db.transaction_mut(id) {
                         tx.checkmark = reviewed;
                     }
@@ -1043,7 +1048,7 @@ impl KontofuxWindow {
         let weak_win = self.downgrade();
         dialog.connect_submit(move |draft| {
             if let Some(win) = weak_win.upgrade() {
-                win.app().mutate(Change::Ledger, |db| {
+                win.app().core().mutate(Change::Ledger, |db| {
                     let id = db.add_account(&draft.group, draft.name.clone(), draft.account_type, draft.balance);
                     apply_account_draft_extras(db, id, &draft, false);
                     apply_reference_account(db, id, &draft);
@@ -1131,7 +1136,7 @@ impl KontofuxWindow {
 
     /// Applies the edited account `draft` to the account `id`.
     fn apply_account_edit(&self, id: u64, draft: &AccountDraft) {
-        let refused = self.app().mutate(Change::Ledger, |db| {
+        let refused = self.app().core().mutate(Change::Ledger, |db| {
             db.move_account_to_group(id, &draft.group);
             let refused = db.set_account_type(id, draft.account_type).err();
             // A valued securities account's balance is its holdings'
@@ -1179,7 +1184,7 @@ impl KontofuxWindow {
         let weak_win = self.downgrade();
         dialog.connect_submit(move |draft| {
             if let Some(win) = weak_win.upgrade() {
-                let result = win.app().try_mutate(Change::Ledger, |db| {
+                let result = win.app().core().try_mutate(Change::Ledger, |db| {
                     db.add_transaction(
                         draft.account_id,
                         apply_transaction_draft(kontofux_core::Transaction::default(), &draft),
@@ -1222,7 +1227,7 @@ impl KontofuxWindow {
                 // Applied on top of the stored transaction, so everything
                 // the dialog doesn't show (bank/SEPA references, provenance
                 // used for duplicate detection) is kept.
-                let result = win.app().try_mutate(Change::Ledger.on([id]), |db| {
+                let result = win.app().core().try_mutate(Change::Ledger.on([id]), |db| {
                     let Some(existing) = db.transaction(id).cloned() else {
                         return Ok(false);
                     };
@@ -1244,7 +1249,7 @@ impl KontofuxWindow {
             };
             transaction.counterparty.clone()
         };
-        let result = app.mutate_with_undo(Change::Ledger.on([id]), |db| db.remove_transaction(id));
+        let result = app.core().mutate_with_undo(Change::Ledger.on([id]), |db| db.remove_transaction(id));
         match result {
             Some(Ok((_, token))) => {
                 let message = if label.is_empty() {
@@ -1276,9 +1281,10 @@ impl KontofuxWindow {
                     });
                     return;
                 }
-                let result = self.app().mutate_with_undo(Change::TransactionMarks.on(ids.iter().copied()), |db| {
-                    Ok::<_, std::convert::Infallible>(db.set_transactions_reviewed(&ids, reviewed))
-                });
+                let result =
+                    self.app().core().mutate_with_undo(Change::TransactionMarks.on(ids.iter().copied()), |db| {
+                        Ok::<_, std::convert::Infallible>(db.set_transactions_reviewed(&ids, reviewed))
+                    });
                 if let Some(Ok((changed, token))) = result {
                     let n = u32::try_from(changed).unwrap_or(u32::MAX);
                     let message = if reviewed {
@@ -1321,7 +1327,7 @@ impl KontofuxWindow {
         dialog.connect_response(Some("delete"), move |_, _| {
             let Some(win) = weak.upgrade() else { return };
             let change = Change::Ledger.on(ids.iter().copied());
-            match win.app().mutate_with_undo(change, |db| db.remove_transactions(&ids)) {
+            match win.app().core().mutate_with_undo(change, |db| db.remove_transactions(&ids)) {
                 Some(Ok((removed, token))) => {
                     let n = u32::try_from(removed).unwrap_or(u32::MAX);
                     let message = ngettext("{n} transaction deleted", "{n} transactions deleted", n)
@@ -1369,7 +1375,7 @@ impl KontofuxWindow {
     }
 
     /// Says until dismissed that an automatic lock was refused (the user
-    /// may have been away); see `KontofuxApplication::request_lock`.
+    /// may have been away); see `App::request_lock`.
     pub(crate) fn show_lock_refused(&self) {
         self.imp().lock_refused_banner.set_revealed(true);
     }
@@ -1389,7 +1395,7 @@ impl KontofuxWindow {
             let Some(win) = weak.upgrade() else {
                 return;
             };
-            match win.app().undo(token) {
+            match win.app().core().undo(token) {
                 UndoOutcome::Restored | UndoOutcome::Gone => {}
                 UndoOutcome::Outdated => {
                     win.show_toast(&gettext("Can't undo: other changes were made since"));
@@ -1399,7 +1405,7 @@ impl KontofuxWindow {
         let weak = self.downgrade();
         toast.connect_dismissed(move |_| {
             if let Some(win) = weak.upgrade() {
-                win.app().forget_undo(token);
+                win.app().core().forget_undo(token);
             }
         });
         toast
@@ -1420,7 +1426,7 @@ impl KontofuxWindow {
     /// Renames the group; the error message for the dialog if the name is
     /// refused.
     fn rename_group(&self, id: u64, new_name: &str) -> Result<(), String> {
-        match self.app().try_mutate(Change::Ledger, |db| db.rename_group(id, new_name)) {
+        match self.app().core().try_mutate(Change::Ledger, |db| db.rename_group(id, new_name)) {
             Some(Ok(())) => Ok(()),
             Some(Err(GroupNameError::Taken)) => Err(gettext("A group with this name already exists.")),
             Some(Err(GroupNameError::Empty)) => Err(gettext("Please enter a group name.")),
@@ -1454,7 +1460,9 @@ impl KontofuxWindow {
                 return;
             };
             let deleted =
-                win.app().mutate_with_undo(Change::Ledger, |db| if db.remove_account(id) { Ok(()) } else { Err(()) });
+                win.app()
+                    .core()
+                    .mutate_with_undo(Change::Ledger, |db| if db.remove_account(id) { Ok(()) } else { Err(()) });
             if let Some(Ok(((), token))) = deleted {
                 win.show_undo_toast(&gettext("“{name}” deleted").replace("{name}", &name), token);
             }
@@ -1490,7 +1498,7 @@ impl KontofuxWindow {
         let weak_win = self.downgrade();
         dialog.connect_response(Some("allow"), move |_, _| {
             if let Some(win) = weak_win.upgrade() {
-                win.app().mutate(Change::Sidebar, |db| db.forget_dismissed_bookings(id));
+                win.app().core().mutate(Change::Sidebar, |db| db.forget_dismissed_bookings(id));
             }
         });
         dialog.present(Some(self));
@@ -1501,7 +1509,7 @@ impl KontofuxWindow {
     pub(crate) fn set_save_failure(&self, failure: Option<SaveFailure>) {
         let banner = &self.imp().save_error_banner;
         if let Some(failure) = failure {
-            banner.set_title(&failure.message());
+            banner.set_title(&failure.message().body);
         } else {
             // Saved after all: nothing keeps the database from locking.
             self.imp().lock_refused_banner.set_revealed(false);
@@ -1518,7 +1526,7 @@ impl KontofuxWindow {
         };
         // Changes waiting for their save are saved now, not after a delay;
         // the close then waits for that save like for any running one.
-        app.saver().hurry(&app);
+        app.core().hurry_save();
         let service = app.bank_service();
         let state = CloseState {
             pending: imp.pending_close.get(),
@@ -1526,8 +1534,8 @@ impl KontofuxWindow {
             bank_question_open: imp.bank_close_question_open.get(),
             bank_busy: service.is_busy(),
             bank_stops_silently: service.can_stop_silently(),
-            save_busy: app.saver().is_busy(),
-            unsaved_changes: app.saver().has_unsaved_changes(),
+            save_busy: app.core().save_busy(),
+            unsaved_changes: app.core().has_unsaved_changes(),
             dialog_visible: self.visible_dialog().is_some(),
         };
         match close_decision(state) {
@@ -1609,7 +1617,7 @@ impl KontofuxWindow {
     }
 
     fn confirm_close_with_unsaved_changes(&self) {
-        let cause = self.app().saver().failure().unwrap_or(SaveFailure::Other).message();
+        let cause = self.app().core().save_failure().unwrap_or(SaveFailure::Other).message().body;
         let body =
             gettext("{cause}. If you close Kontofux now, your latest changes will be lost.").replace("{cause}", &cause);
         let dialog = adw::AlertDialog::new(Some(&gettext("Unsaved Changes")), Some(&body));
@@ -1630,7 +1638,7 @@ impl KontofuxWindow {
                 "retry" => {
                     win.imp().pending_close.set(PendingClose::Save);
                     let app = win.app();
-                    app.saver().retry(&app);
+                    app.core().retry_save();
                 }
                 "discard" => {
                     win.imp().discard_unsaved.set(true);

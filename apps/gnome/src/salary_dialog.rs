@@ -119,7 +119,7 @@ pub(crate) fn present(window: &KontofuxWindow) {
         };
         let (choice, mode) = choice_for(&pick, &current, detected.as_ref());
         let scope = window.selected_report_scope();
-        let result = window.app().try_mutate(Change::ReportSettings, |db| {
+        let result = window.app().core().try_mutate(Change::ReportSettings, |db| {
             db.set_salary_choice(choice)?;
             kontofux_app::reports::follow_period_mode(db, scope, mode)
         });
