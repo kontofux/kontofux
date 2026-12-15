@@ -7,8 +7,8 @@
 
 //! What the Kontofux app needs from the operating system beyond Rust's
 //! standard library, written once for every system: the local date and
-//! time ([`time`]; `std` knows no time zones) and private copies of opened
-//! documents ([`documents`]).
+//! time ([`time`]; `std` knows no time zones), private copies of opened
+//! documents ([`documents`]) and starting the bank helper ([`helper`]).
 //!
 //! Each function has one implementation per system, chosen at compile time;
 //! a system without one gets an answer that says so (`None`, an
@@ -16,8 +16,8 @@
 //! (docs/architecture.md, "Crates" and "Portability").
 
 // System calls the standard library doesn't offer are the only `unsafe`
-// code: allowed on the functions that make them (time.rs, documents.rs),
-// each with its safety argument.
+// code: allowed on the functions that make them (time.rs, documents.rs,
+// helper/unix.rs, and tests), each with its safety argument.
 #![deny(unsafe_code)]
 
 pub mod documents;

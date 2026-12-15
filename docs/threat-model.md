@@ -154,21 +154,26 @@ user's TAN device.
 Applied in `kontofux-bank-helper` (`src/sandbox.rs`, whose module
 documentation lists what the helper legitimately needs once restricted) with
 `kontofux-sandbox`, before the first request is read and before any thread
-starts. The helper derives nothing itself: the app starts it with
+starts. The helper derives nothing itself: the app starts it
+(`kontofux_platform::helper`, one process per operation) with
 `--protocol`, either `--offline` (the request never talks to the bank) or
 the bank server's explicit port (`--connect-port`), in dev mode the demo
 bank's certificate (`--demo-bank`, read before the sandbox applies) or,
 for the demo database's offline demo connection, `--demo-offline` alone
 (see "Dev mode's offline demo backend" below), an
 allow-listed environment (locale, time zone, `KONTOFUX_LOG`,
-`KONTOFUX_BANK_HELPER_SANDBOX`) and `/` as working directory, so no tokens,
-bus, agent or p11-kit addresses, paths, `SSLKEYLOGFILE` or `LD_*` switches
-reach it. Whether a request talks to the bank is decided in one place
+`KONTOFUX_BANK_HELPER_SANDBOX`), `/` as working directory and its three
+pipes as descriptors 0 to 2, so no tokens, bus, agent or p11-kit addresses,
+paths, `SSLKEYLOGFILE` or `LD_*` switches reach it. In the child, before the
+exec, the launcher marks every other descriptor (from 3 up) close-on-exec,
+so the exec closes whatever the app had open, also a descriptor a library
+opened without that flag; the helper closes inherited descriptors again
+itself as its first action (below), which doesn't depend on the app. Whether a request talks to the bank is decided in one place
 (`Request::contacts_bank` in `kontofux-banking`).
 
 | Measure | Effect | Without kernel support |
 |---|---|---|
-| Close inherited descriptors | only the three protocol/log channels | — (always) |
+| Close inherited descriptors | only the three protocol/log channels (the app's launcher already lets no other through the exec) | — (always) |
 | `setsid` | own session and process group: no controlling terminal | — (always) |
 | `PR_SET_NO_NEW_PRIVS` | exec can't gain privileges; required for the rest | — (always) |
 | `PR_SET_DUMPABLE` = 0 | no core dumps, no `ptrace`/`/proc/<pid>/mem` by other processes of the user | — (always) |

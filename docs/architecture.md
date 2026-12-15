@@ -54,8 +54,8 @@ kontofux-gnome                              composition root: serve(adapter)
 | `kontofux-model` | The value types both processes share: exact money and currencies, dates, a bank connection's identity and settings (`BackendId`, `ConnectionKind`, `BackendState`, …), standing order schedules, what banks say beyond the fields (`extras`, §2), the SEPA and FinTS input rules, shared limits, and what the demo database and the offline demo backend share (`offline_demo`). No cryptography, no file access, no database. |
 | `kontofux-core` | Domain model, the encrypted database file (format, encryption, versioning), the merge of synced and imported statements, payment orders, settings; builds on `kontofux-model` and re-exports it. No UI, no C dependencies, no banking-backend names or types; everything is unit-testable. |
 | `kontofux-app` | The application without a toolkit, shared by every app: the application itself (`application::App`, see "Application layer" below: settings, the session, the savers, undo, the report analysis, locking, the end of the desktop session, unlocking, creating and the password change; `host::Host`, what a shell provides; `paths::AppDirs`, the file names), the user-visible texts and their translation facade (`i18n`: gettext's functions, answered by the translator the app installs; the language list), date formatting, category names, purpose lines, texts that show an IBAN (`IbanText`), what a change touched (`change`), the transaction list's rows, columns and search texts and the list model (`row_list::RowList`, built for 150,000 transactions), the texts of a transaction's details and of what banks say beyond the fields (`transaction_details`, `bank_details`, `bank_facts`), the securities accounts' rows, details, entry forms and payments (`depot_rows`, `depot_bank_details`, `depot_edit`, `depot_payments`), reading typed amounts (`amount_entry`), the Reports tab's words (`report_text`), the colour palette, undo, the saver and its scheduling rules (`SaverState`), the analysis service, the close and lock decisions (`lifecycle`), dev mode, `VERSION`. The rules and texts of the dialogs and views, in modules named like the GNOME app's that show them: bank operations (`bank_service`: `BankFailure` and its texts, the sandbox verdict, the helper's environment allow list, mode and arguments; `bank_prompts`: what the PIN, TAN, approval and payee questions say, `OrderContext`, `PinContext`; `bank_progress`: `ProgressGate`; `bank_sync`: `SyncReport`; `bank_setup`, `bank_connections`), payments (`payment_form::validate_input`, `recipient_picker`, `iban_rows`, `address_book`, `payment_dialog`, `payment_orders_view`, `order_review`), the other forms (`account_dialog`, `import_dialog`, `rule_dialog`, `budget_dialog`, `salary_dialog`, `recurring_dialog`, `settings_dialog`, `unlock_page`), views (`accounts`, `statements_view`, `reports`, `category_picker`, `categorise_dialog`, `categories_dialog`, `window`), the charts' data and pan arithmetic (`chart`, `report_charts`, `forecast_chart`, `chart_pan`), the IBAN fields' rules (`iban_text`) and the TAN graphics' geometry (`flicker`, `tan_image`). Depends on `kontofux-core`, `kontofux-banking`, `kontofux-banking-app` (never a backend), `kontofux-platform`, `futures-channel`, `log`, `zeroize`. No `unsafe`, no GUI toolkit, no gettext library; tested without a display, on Linux, macOS and Windows. Feature `test-support` (only for other crates' tests): dev mode always on, sample data. |
-| `kontofux-platform` | What the app needs from the operating system beyond `std`, one implementation per system chosen at compile time: the local date and time (`time`: `localtime_r` on Unix, `localtime_s` on Windows). Depends only on `kontofux-model` and `libc`; derives no paths, keeps no state. |
-| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary, in `apps/gnome`): a shell over `App` (`KontofuxApplication` implements its `Host` with GLib and forwards its announcements to the windows), windows, dialogs, gettext set-up, the base directories (GLib, the environment), the private directory for opened documents, and the client side of online banking (starts and drives the bank helper, prompt and progress dialogs); what it shows, checks and decides without widgets comes from `kontofux-app`. Depends on `kontofux-app`, `kontofux-banking` and `kontofux-banking-app` — never on an adapter. |
+| `kontofux-platform` | What the app needs from the operating system beyond `std`, one implementation per system chosen at compile time: the local date and time (`time`: `localtime_r` on Unix, `localtime_s` on Windows), the private copies of opened documents (`documents`: Unix; unavailable elsewhere) and starting the bank helper (`helper`: exact environment, working directory, three pipes, threads that keep its I/O off the UI thread, kill and wait; see §9 "Bank helper process"). Depends only on `kontofux-model`, `libc`, `futures-channel`, `getrandom`, `log` and `zeroize`; derives no paths, keeps no state. |
+| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary, in `apps/gnome`): a shell over `App` (`KontofuxApplication` implements its `Host` with GLib and forwards its announcements to the windows), windows, dialogs, gettext set-up, the base directories (GLib, the environment), and the client side of online banking (drives the bank helper, which `kontofux-platform` starts; prompt and progress dialogs); what it shows, checks and decides without widgets comes from `kontofux-app`. Depends on `kontofux-app`, `kontofux-banking` and `kontofux-banking-app` — never on an adapter. |
 | `kontofux-banking` | Backend-neutral online banking (§9, §10): the `BankBackend` trait and neutral data types, Kontofux's prompt/event model (the `Operation` records what the user answered), the protocol and its framing, the service loop (helper side), the client session logic (app side), the capability model, log forwarding, image decoding for the helper (feature `decode`), and the rules every backend shares: what was reviewed is what is sent (`PreparedOrder::check_describes`), flicker codes (`hhd`). Depends on `kontofux-model`, not on `kontofux-core`. |
 | `kontofux-banking-app` | The app's side of online banking, on the database: planning and applying sync, payments and their orders, the backend's tracked orders, electronic statements, imported statement files, login states, account services, remembered PINs. App only. |
 | `kontofux-banking-fints` | Implements `BankBackend` with the kontofux-fints library: the library's state per login as `BackendState`, challenges as prompts, prepared and submitted orders, the order record, statement mapping (sync and file import), the HTTPS connector (dev mode: the demo bank only). |
@@ -100,8 +100,9 @@ are kept working there now, so that such an app can be built on them later:
   format's guarantees; its `renameat2` call is core's only `unsafe` code,
   under `#![deny(unsafe_code)]`), `kontofux-platform`, whose functions are
   the per-system implementations of what `std` lacks (`time.rs`: the C
-  library's local time, its only `unsafe` code, under
-  `#![deny(unsafe_code)]`), a few Unix-only tests (permissions, symlinks,
+  library's local time; `documents.rs`: the private directory's checks;
+  `helper/`: starting the bank helper; all its `unsafe` code is in these
+  system calls, under `#![deny(unsafe_code)]`), a few Unix-only tests (permissions, symlinks,
   time zones) and `kontofux-fuzz`'s allocation-tracking allocator (test
   only). `kontofux-model`, `kontofux-app`, `kontofux-banking`,
   `kontofux-banking-app` and `kontofux-banking-demo`
@@ -136,6 +137,18 @@ Known gaps, port work for a Windows or macOS app (not needed by Linux):
   `MoveFileExW` without replacing on Windows would avoid the second name.
 - macOS: `File::sync_all` is `fcntl(F_FULLFSYNC)`, also for the directory
   fsync; CI's macOS job runs the storage tests against it.
+- Windows: the bank helper launcher (`kontofux_platform::helper`) only
+  starts the process (with `SystemRoot`, in the system directory): no
+  AppContainer, job object or process mitigations yet, and `std` lets the
+  child inherit every inheritable handle of the app (an explicit handle
+  list would be needed); the end of the process is polled every 100 ms.
+  No Windows helper exists, so only the launcher's own tests run this.
+- macOS and Windows: there is no private, memory-backed runtime directory,
+  so writing a copy of an opened document fails as unsupported
+  (`kontofux_platform::documents`); a port chooses the directory and says
+  what it protects in its section of the threat model. On macOS the
+  launcher marks descriptors close-on-exec one by one, up to the limit of
+  open files (at most 65,536), as there is no `close_range`.
 
 ### Application layer
 
@@ -293,10 +306,11 @@ holds the `App`, implements `Host` (`GtkHost`) and one observer that
 forwards to its windows (and the palette, and the documents' removal at
 lock), and keeps the GTK actions, About, Preferences, windows, the input
 event controller that counts activity, the screen-lock notification and
-the logind watch for suspend (each calls `request_lock`), and the private
-directory for opened documents. Bank operations still run in the GNOME
-app's `BankService`, which reaches the session, the saver and the holds
-through `App`.
+the logind watch for suspend (each calls `request_lock`). The copies of
+opened documents are written and removed by `kontofux_platform::documents`.
+Bank operations still run in the GNOME app's `BankService`, which reaches
+the session, the saver and the holds through `App` and starts the helper
+with `kontofux_platform::helper`.
 
 ## 2. Data model (schema 3)
 
@@ -1628,8 +1642,9 @@ kontofux-model (BackendId, ConnectionKind, BackendState, AccountServices, Tracke
   arguments (`bank_service.rs`), what the questions say (`bank_prompts.rs`),
   the progress texts and `ProgressGate` (`bank_progress.rs`), the
   synchronization's report (`bank_sync.rs`).
-- **kontofux-gnome**: process management and the client loop
-  (`bank_service.rs`), prompt dialogs (`bank_prompts.rs`: PIN with
+- **kontofux-platform**: starting the helper (`helper`): the process, its
+  pipes and the threads that read and write them.
+- **kontofux-gnome**: the client loop (`bank_service.rs`), prompt dialogs (`bank_prompts.rs`: PIN with
   `AdwAlertDialog` + `GtkPasswordEntry`, worded by Kontofux and naming the
   connection from the app's data, the backend's text below; TAN dialogs per
   challenge kind with the flicker renderer (`flicker.rs`) and the TAN image
@@ -1656,8 +1671,8 @@ protocol and that a challenge can't outlive its operation (see
 "Challenges").
 
 - **One helper per operation.** `bank_service::run` starts the helper with
-  `gio::Subprocess` (stdin/stdout/stderr pipes) for each request and ends it
-  afterwards, so no library state survives between operations and a hung
+  `kontofux_platform::helper::start` (stdin/stdout/stderr pipes) for each
+  request and ends it afterwards, so no library state survives between operations and a hung
   helper only affects its own operation. Arguments (strict):
   `--protocol <version>`, then `--offline` for a request that never talks
   to the bank (`Request::contacts_bank`: capabilities, setup steps without
@@ -1667,8 +1682,14 @@ protocol and that a challenge can't outlive its operation (see
   mode: the offline demo bank"). The helper derives no paths and writes no
   files: the backend's state travels in the protocol and lives in the
   database.
-- **Descriptors.** Before anything else the helper moves its stdin, stdout
-  and stderr to new close-on-exec descriptors (protocol in, protocol out,
+- **Descriptors.** The app's launcher gives the helper exactly three
+  descriptors: its pipes become 0, 1 and 2, and in the child, before the
+  exec, every descriptor from 3 up is marked close-on-exec
+  (`close_range(CLOSE_RANGE_CLOEXEC)`, else `fcntl` one by one), so nothing
+  the app opened reaches the helper even without that flag (GLib's spawn
+  did the same). The helper itself closes every inherited descriptor from
+  3 up as its first action, which stays the guarantee. Then the helper
+  moves its stdin, stdout and stderr to new close-on-exec descriptors (protocol in, protocol out,
   log) and points 0, 1 and 2 at `/dev/null`, so nothing the library prints
   can corrupt the protocol stream. The helper refuses to run on a terminal.
 - **Helper threads.** The main thread owns the backend and runs one
@@ -1679,8 +1700,14 @@ protocol and that a challenge can't outlive its operation (see
   request arriving during an operation with `Busy`, and forwards answers to
   the waiting prompt.
 - **App side.** Everything runs on the GTK main loop
-  (`glib::spawn_future_local`, async reads on the pipes, a serialising frame
-  writer); no blocking calls. The app is held while the helper runs.
+  (`glib::spawn_future_local`); no blocking calls. The launcher's threads do
+  the blocking work: a writer thread writes the queued frames in order (and
+  closes the pipe after them), a reader thread per output pipe hands chunks
+  of up to 64 KiB to the main loop through a bounded channel (a helper that
+  writes faster than the app reads waits on its pipe), and a waiter thread
+  notices the helper's end and reaps it only while no kill can run, so a
+  kill never reaches a process that got its id. Frames and chunks are wiped
+  when dropped. The app is held while the helper runs.
   Prompts open `AdwAlertDialog`s; a prompt that expires or outlives its
   operation is closed. Progress appears in a dialog after a short delay (not
   for quick queries), but never on top of what the user has to deal with:
@@ -1693,8 +1720,10 @@ protocol and that a challenge can't outlive its operation (see
   ("Cancel the Bank Operation?"), except for quick queries (capabilities),
   which are just stopped.
 - **Sandbox.** The app starts the helper with an allow-listed environment
-  (no `HOME`, `XDG_RUNTIME_DIR` or `P11_KIT_SERVER_ADDRESS`) and `/` as
-  working directory. Before reading its first request the helper closes
+  (no `HOME`, `XDG_RUNTIME_DIR` or `P11_KIT_SERVER_ADDRESS`), `/` as
+  working directory and the signals the app may have ignored (`SIGHUP`,
+  `SIGINT`, `SIGTERM`, `SIGCHLD`) at their default action; the signal mask
+  is empty. Before reading its first request the helper closes
   inherited descriptors, starts its own session, becomes non-dumpable with
   no new privileges, no core dumps and resource limits, exits when a
   trust-store override (`SSL_CERT_FILE`, `SSL_CERT_DIR`) is set, restricts
