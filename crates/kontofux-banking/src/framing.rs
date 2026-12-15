@@ -16,7 +16,9 @@
 //! A frame above [`MAX_MESSAGE_LEN`] is decoded only if it holds one of the
 //! few messages whose size is a byte string ([`Message::LARGE_VARIANTS`]:
 //! backend state, a document, a file to import), which decode into no more
-//! memory than the frame. Everything else is made of many small parts that
+//! memory than the frame, and if what it holds beside the byte string fits
+//! into [`MAX_MESSAGE_LEN`] ([`Message::byte_string_len`]: what a bank says
+//! about a document). Everything else is made of many small parts that
 //! decode into several times their encoded size (a transaction of a few
 //! dozen bytes becomes a struct of hundreds), so a large frame of those is
 //! refused before decoding.
@@ -48,14 +50,28 @@ pub trait Message: Serialize + DeserializeOwned + Validate {
     /// that may be larger than [`MAX_MESSAGE_LEN`]: those whose size is a
     /// byte string.
     const LARGE_VARIANTS: &'static [u32];
+
+    /// How much of `payload`, a message of the large `variant`, is its byte
+    /// string; `None` if that can't be read. The rest may be made of small
+    /// parts too, which must fit into [`MAX_MESSAGE_LEN`]. All of it by
+    /// default: a message of nothing else besides.
+    fn byte_string_len(variant: u32, payload: &[u8]) -> Option<usize> {
+        let _ = variant;
+        Some(payload.len())
+    }
 }
 
 /// Whether `payload` may be decoded as a `T`, given its size: small
 /// payloads always, large ones only for [`Message::LARGE_VARIANTS`] (read
-/// from the payload's first field, the variant index).
+/// from the payload's first field, the variant index), and only if what
+/// they hold beside their byte string is small.
 fn size_fits<T: Message>(payload: &[u8]) -> bool {
-    payload.len() <= MAX_MESSAGE_LEN
-        || postcard::take_from_bytes::<u32>(payload).is_ok_and(|(variant, _)| T::LARGE_VARIANTS.contains(&variant))
+    if payload.len() <= MAX_MESSAGE_LEN {
+        return true;
+    }
+    let Ok((variant, _)) = postcard::take_from_bytes::<u32>(payload) else { return false };
+    T::LARGE_VARIANTS.contains(&variant)
+        && T::byte_string_len(variant, payload).is_some_and(|len| payload.len().saturating_sub(len) <= MAX_MESSAGE_LEN)
 }
 
 /// Size of the length prefix.
@@ -409,6 +425,7 @@ mod tests {
             number: None,
             period_start: None,
             period_end: None,
+            extras: kontofux_model::BankExtras::default(),
         };
         let document = ServiceMessage::Statement { request: RequestId(1), account: 0, statement: big(MAX_MESSAGE_LEN) };
         let frame = encode_message(&document).unwrap();
@@ -437,6 +454,49 @@ mod tests {
         assert!(encode_message(&response).unwrap().len() < MAX_MESSAGE_LEN, "small ones still go");
     }
 
+    /// Regression: what a bank says about a document is made of small parts
+    /// too; beside a document of a few bytes it filled a frame that decoded
+    /// into more than a gigabyte.
+    #[test]
+    fn what_a_large_message_holds_beside_its_byte_string_stays_within_the_message_limit() {
+        use crate::protocol::ServiceMessage;
+        use kontofux_model::extras::{keys, Record};
+        let note = |n: usize| {
+            let mut record = Record::builder();
+            record.text(keys::PURPOSE, &*format!("{n}{}", "x".repeat(16_000)));
+            record.build().unwrap()
+        };
+        let mut extras = kontofux_model::BankExtras::builder();
+        extras.records(keys::INFORMATION_ENTRIES, (0..600).map(note).collect());
+        let document = |data: Vec<u8>, extras: kontofux_model::BankExtras| ServiceMessage::Statement {
+            request: RequestId(1),
+            account: 0,
+            statement: crate::types::Statement {
+                backend_ref: Some("doc".into()),
+                media_type: "application/pdf".into(),
+                data,
+                year: Some(2026),
+                number: None,
+                period_start: None,
+                period_end: None,
+                extras,
+            },
+        };
+        // Not valid (validating would refuse it), so encoded by hand.
+        let payload = postcard::to_stdvec(&document(vec![7], extras.build())).unwrap();
+        assert!(payload.len() > MAX_MESSAGE_LEN);
+        assert!(
+            matches!(decode_message::<ServiceMessage>(&payload), Err(FrameError::Decode)),
+            "refused before decoding"
+        );
+
+        let mut said = kontofux_model::BankExtras::builder();
+        said.text(keys::CLOSING_INFORMATION, "Statement 12");
+        let large = document(vec![7; MAX_MESSAGE_LEN + 1], said.build());
+        let frame = encode_message(&large).unwrap();
+        assert_eq!(read_message::<ServiceMessage>(&mut &frame[..]).unwrap(), large, "a large document still goes");
+    }
+
     #[test]
     fn the_large_variants_are_the_byte_string_messages() {
         use crate::protocol::ServiceMessage;
@@ -460,6 +520,7 @@ mod tests {
                 number: None,
                 period_start: None,
                 period_end: None,
+                extras: kontofux_model::BankExtras::default(),
             },
         })
         .unwrap();

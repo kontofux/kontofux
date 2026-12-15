@@ -14,7 +14,9 @@ forget. It can be changed later under main menu → **Change Password…**.
 
 Accounts can be added by hand (**Add Account** on the overview), sorted into
 groups, and filled with transactions manually, from statement files or by
-bank synchronization. Transactions can be given a category and a comment
+bank synchronization. The sidebar lists **All Accounts**, then each group
+with its accounts indented below it; selecting a row shows that account,
+group or all accounts. Transactions can be given a category and a comment
 (see [Reports](#reports)). A new database comes with a list of common
 categories (salary, rent, groceries, mobility, …); subcategories are shown
 with their category, as in "Groceries › Supermarket". The overview shows the total balance, income and spending of the current
@@ -25,10 +27,46 @@ Every account, group and transaction has a menu: the **⋮** button on its
 row, a right-click, a long press, or the Menu key / Shift+F10. On the
 Transactions tab, **Search** (Ctrl+F) finds transactions by counterparty,
 purpose, IBAN, comment, category or amount; the filter button narrows the
-list to unreviewed or pending entries and changes the order. A dot in the
-accent colour at the start of a row marks a transaction you haven't
+list to unreviewed or pending entries and changes the order. Category and
+amount are in columns, followed by the row's menu and the arrow that expands
+it; in a narrow window the category is under the amount (with large text the
+menu, too). A category too long
+for its column is shown in full when you point at it or expand the row. A
+row shows the payee in one line and the purpose in at most two. Expanded, it
+shows everything known about the transaction, and every value can be selected
+and copied: first who the money went to or came from (name, IBAN, BIC), the
+purpose in the lines your bank's statement has, dates and, in a list of several
+accounts, which of yours it is on; then its category and what else you can
+change. **More From the Bank** at the end opens to references (such as the
+mandate of a direct debit) and your bank's codes. A transaction your bank gives
+no name for is called what the bank calls the booking. The search finds a
+purpose however many spaces the bank put between its words, and the purpose and
+IBAN as the details show them.
+
+Where your bank says more, the details have it: for a payment in another
+currency the **Amount in Foreign Currency** with the exchange rate and the bank's
+**Fees**; when and with which card it was paid; on whose behalf somebody was paid,
+e.g. the shop behind a payment service (**Ultimate Recipient**; the search finds
+it); why a payment was returned, in the bank's words; invoice numbers and what
+the payer wrote with them. Fees given back and interest received say
+"credited". If your bank booked several payments as one, **Payments in This
+Batch** opens to each of them (the search finds their names, too; a long batch
+shows 100 more at a time). Old transfers may have an account number and bank
+code instead of an IBAN. For a returned or reversed payment the other side is
+the **Counterparty**: your bank names the parties of the original payment. A
+very long text from your bank shows its beginning and **Show More**.
+
+Not every bank sends the other side's IBAN, and for card payments there is
+none. If you sent the transfer with Kontofux and your bank's booking has its
+reference, the details show the recipient's IBAN and BIC "From your transfer"
+(also after the order is removed from **Payment Orders**), and for a transfer between
+your accounts those of your other account. What your bank sent is never
+replaced.
+
+A dot in the accent colour at the start of
+a row marks a transaction you haven't
 reviewed yet; **Reviewed** in its menu (or Ctrl+M) changes that. Pending transactions — announced by
-the bank but not booked yet — are striped and say **Pending**. Negative
+the bank but not booked yet — are striped and say **Pending** under the amount. Negative
 amounts and spending are shown in red (red text means nothing else; warnings
 are badges, see Reports). With red-green colour blindness, turn on
 Preferences → General → **Colours for Red-Green Colour Blindness**: negative
@@ -179,7 +217,10 @@ the average of earlier periods; select one to see its transactions on the
 Transactions tab (**Show All** there shows every transaction again). A category's menu also shows its trend over all periods
 and sets a budget. The **Income and Spending** chart shows every period;
 select a bar to view that period. **Category Trend** shows one category over
-all periods with its average and, if it has one, its budget.
+all periods with its average and, if it has one, its budget. A chart wider
+than the window moves sideways with horizontal scrolling (on a touchpad, or
+Shift and the mouse wheel) or the scrollbar below it; scrolling up or down
+over it scrolls the page.
 
 **Fixed Costs and Subscriptions.** Payments that repeat (rent, insurance,
 subscriptions, phone bills) are found in the last two years, yearly and
@@ -289,6 +330,12 @@ complete, and its cost comes "from your entries".
   missing units at the bank's average purchase price, marked as an
   estimate. When an entry of yours may describe the same movement as one
   from your bank, the detail says so; **Review Entry** opens yours.
+- **From the Bank** in a position's detail shows what else your bank says
+  about it, where it says it: the accrued interest, the value in another
+  currency, where the price is from, what is blocked and until when, how it is
+  kept, and the maturity and interest rate of a bond or the terms of an option.
+  An entry from your bank has the same at the end, for example the amount in
+  a foreign currency or that the securities moved in a corporate action.
 - **Security Type** in a position's detail sets its type; **Automatic**
   goes back to the guess from its name.
 - **Add Security…** adds a security (name, optionally its ISIN, which is
@@ -371,7 +418,8 @@ can become another type again, for example after your bank's account was
 taken for a securities account: its recorded holdings and prices are
 deleted with the change, and Kontofux asks before. Its
 balance is the value of its holdings once they have prices and can't be
-typed then. **Reference Account** (also for savings accounts) is the
+typed then. **Reference Account** (also for savings accounts: the one account their
+**Transfer To** offers, see "Transfers and standing orders") is the
 account its money moves to and from: any other account that isn't a
 securities account, of any bank or none. Changing it looks for the
 payments of the securities account there anew; links you made stay. If
@@ -406,9 +454,12 @@ to add it, link it to an existing account, or leave it out. A securities
 account (depot) your bank lists is added as a securities account, in the
 group **Investments**; it can be linked only to a securities account or to
 an account without transactions, which then becomes one. If the
-connection has exactly one checking account, it becomes the securities
-account's reference account (the account purchases are paid from), which
-you can change in the account's settings at any time. Connections are
+connection has exactly one checking account, it becomes the reference
+account of its securities accounts (the account purchases are paid from)
+and savings accounts (the account they transfer to), unless you chose
+one or set it to none; savings accounts added before get it at their
+next synchronization. You can change it in the account's settings at any
+time. Connections are
 managed (TAN method, account list, removal) under **Bank Connections**.
 Removing a connection keeps your accounts and transactions.
 
@@ -434,6 +485,13 @@ works as usual, including importing statement files.
 
 ## Synchronizing accounts
 
+What else your bank says about an account is in **Edit Account** under **From the
+Bank**, with the day it is of: the kind of account, transactions announced but
+not booked yet, the credit line and how much of it is used, limits for transfers,
+interest rates, and when a credit card is charged. Kontofux only shows these; some
+banks give the whole balance under **Pending Transactions**, so it is never added
+to yours.
+
 To fetch balances and transactions, press the **Synchronize** button in the
 header bar (Ctrl+R): all linked accounts are updated, the first time with the
 last 90 days. Single accounts can be synchronized from their context menu,
@@ -441,7 +499,11 @@ and **Bank Connections** → a connection → **Fetch Older Transactions…** ge
 older history (most banks ask for a TAN for that; a bank keeps only a
 limited history, and Kontofux tells you when it sent less). Transactions
 already in Kontofux are recognised and not added twice; your categories and
-comments stay. Transactions your bank hasn't booked yet are marked
+comments stay. If the bank says more about one of them than Kontofux has, such
+as the original amount of a payment abroad, it is added to the details: the
+summary says how many were “completed with more details”. After an update from
+Kontofux 0.0.1 or 0.0.2, the first synchronization of each account reads the
+last 90 days again once for that. Transactions your bank hasn't booked yet are marked
 **Pending**, or **Future** when the bank has them on its books for a later
 date; they are replaced by the booking once it arrives and don't count
 towards the balance. If the bank didn't send everything, Kontofux adds the
@@ -461,7 +523,12 @@ for older history (most banks want a TAN for that). If your bank asks for a
 TAN every time it sends the holdings, **Synchronize** leaves that account
 out, so that a TAN isn't needed for every synchronization, and its summary
 and the account's **Holdings** say so: synchronize it from its context menu
-or with its connection. An account linked earlier
+or with its connection. If it asks for one only for the purchases, sales and
+transfers, only those are left out, and the holdings stay up to date.
+Kontofux goes by what your bank's parameters say: if they want a TAN for
+the purchases, sales and transfers, **Synchronize** leaves them out even
+where your bank wouldn't ask for one then (earlier versions read them);
+synchronizing the account on its own gets them. An account linked earlier
 that has no transactions and that your bank reports as a securities
 account becomes one with its next synchronization, and Kontofux tells you
 so; an account with transactions is never changed.
@@ -480,19 +547,28 @@ chipTAN USB (a TAN generator connected by cable) is not supported.
 
 ## Electronic statements
 
-**Fetch Electronic Statements** in the main menu, or an account's context
-menu → **Statements** → **Fetch New**, downloads the PDF statements your bank
+**Fetch Electronic Statements** in the main menu, or **Fetch New** in the
+statements of an account or group, downloads the PDF statements your bank
 offers. They are stored encrypted next to the database, and only once they
 are stored are they acknowledged to a bank that requires that; a statement
-Kontofux can't keep stays waiting in your online banking. New ones are
-marked until you open them.
+Kontofux can't keep stays waiting in your online banking. When new ones
+arrived, **Show** on the message lists them.
+
+Main menu → **Statements** lists the stored statements of what is selected
+in the sidebar: one account, a group, or all accounts (one list per
+account, with its group's name). An account's context menu → **Statements**
+lists that account's.
+New statements are marked until you open them; an account that has some
+shows a document button in the sidebar, which opens its statements.
 **Open** shows a statement in your PDF viewer (from a temporary decrypted
 copy that is removed two minutes later, or when Kontofux quits); **Save
-As…** stores a decrypted copy where you choose.
+As…** stores a decrypted copy where you choose. A statement your bank sends
+with information on the closing of the account (with the time you have to
+object to it) or on its terms can be expanded to read that.
 
-## Importing statement files
+## Importing transactions from files
 
-Main menu → **Import Bank Statements…** reads CAMT (XML: camt.052 account
+Main menu → **Import Transactions from File…** (Ctrl+I) reads CAMT (XML: camt.052 account
 reports, camt.053 statements and camt.054 notifications, such as the
 itemisation of a direct debit collection), MT940 and MT942 files. Kontofux
 recognises the format (asking only when it can't) and the account (asking when that
@@ -509,6 +585,43 @@ offers them, a transfer can be an instant transfer or be executed on a
 chosen date; standing orders can be created, changed (also from a later
 execution on), suspended for a number of executions or until a date, and
 deleted; transfers scheduled for a later date can be changed or deleted.
+
+To send money to one of your own accounts or to a contact of your address
+book, press **Choose…** next to **Recipient** and pick it: the list holds
+your accounts in Kontofux (in euro, with an IBAN; not securities accounts)
+and your accounts outside Kontofux (**Your Other Accounts** under
+**Transfers Between Your Accounts…**) under **Your Accounts**, then your
+contacts under **Address Book** (see "Address book"), and you can search it
+by name, note or IBAN. Choosing one fills in the account holder's name, the
+IBAN and the BIC, and a contact's default purpose unless you typed a
+purpose; you can still change everything before the review. Choosing
+another recipient replaces what Kontofux filled in, and changing the IBAN
+removes it (a purpose and a BIC you typed stay). **Edit Address
+Book…** at the bottom of the list opens the address book. If you type the
+IBAN of one of your accounts or contacts, Kontofux names it below
+**Recipient** and fills in the holder's name unless you typed one. The
+account the money leaves from is never offered, and a transfer to it is
+refused.
+
+Quicker: **Transfer To** in a linked account's context menu lists your
+accounts and opens a new transfer from that account to the one you pick,
+filled in as with **Choose…**, ready for the amount. While the
+transactions of one linked account are shown, the **+** button above them
+has a menu with **New Transfer…** and **Transfer To** as well; the button
+itself still adds a transaction. Savings accounts can usually send money
+only to their reference account: a savings account that has one (**Edit
+Account** → **Reference Account**) offers only that account here (nothing
+if it has no IBAN, or the savings account's own); without one, and for
+every other account, all your accounts are offered. Securities accounts have no **Transfer To**, and it
+never lists contacts. Only this shortcut is restricted: **New Transfer…**
+and **Choose…** always offer all your accounts, since banks differ.
+
+Kontofux shows IBANs in blocks of four characters. The gaps between the blocks
+are only drawn, there are no spaces in the IBAN: selecting or copying one
+anywhere in Kontofux gives letters and digits only, and an IBAN typed or
+pasted with spaces, dashes or dots (or in lower case) is taken without them,
+in upper case.
+
 Kontofux checks the details (IBAN, characters SEPA allows, your bank's
 limits and lead times) and has the order written exactly as your bank will
 get it before showing everything for review: if a character had to be
@@ -519,9 +632,16 @@ Verification of Payee reports that the name doesn't match the account, you
 decide whether to cancel or send anyway — "Send Anyway" moves the risk of a
 wrong payee to you.
 
-Sent orders are listed under **Payment Orders**. If Kontofux can't tell
-whether the bank received a transfer (e.g. the connection dropped), it says
-so and never sends it again by itself: check with your bank, then mark the
+Log out or shut down only once the order is done: until its outcome is
+saved, also while it waits for your TAN or approval, your desktop names
+Kontofux as a reason to wait. If you go ahead anyway, the order's outcome is
+unknown the next time you start Kontofux.
+
+Sent orders are listed under **Payment Orders**, the newest first; **Show
+Older Orders** at the end of the list adds older ones. An order you should
+check is always listed, however old it is. If Kontofux can't tell whether
+the bank received a transfer (e.g. the connection dropped), it says so and
+never sends it again by itself: check with your bank, then mark the
 order there. Kontofux keeps track of such orders until you have checked them,
 and learns by itself when the bank turns out to have accepted one; an order
 it can't match to one of its own is listed with **Dismiss**. The next
@@ -530,12 +650,37 @@ end-to-end reference. Before you review a transfer to the same IBAN with
 the same amount as one whose outcome is open or that was sent in the last
 24 hours, Kontofux reminds you of it. Should an order Kontofux recorded as
 not executed turn up on your account after all, it warns you: check for a
-double payment.
+double payment. If you ask your bank about an order, its details have the
+order ID and the reference the bank gave it, if it did.
 
 Always check payee and amount on your TAN device or in your banking app
 before confirming: that confirmation is what the bank executes. Kontofux
 shows the payment you are authorising in its TAN and approval dialogs for
 comparison.
+
+## Address book
+
+Main menu → **Address Book** lists the people and companies you pay, or
+are paid by, regularly, sorted by name; type to search by name, note or
+IBAN. **+** (or **Add Contact**) adds one, choosing a contact edits it, and
+**Remove Contact** in the editor removes it. Every change can be undone
+from the message that confirms it.
+
+A contact is one account: the account holder's name exactly as the bank
+knows it (your bank's Verification of Payee compares it), the IBAN, and
+optionally the BIC (filled in from the bank directory for German IBANs), a
+default purpose that a new transfer to the contact starts with, and a note
+that is only for you (e.g. "Landlord"; it is never sent). Someone with two
+accounts gets two contacts. Kontofux refuses an IBAN that another contact
+has already, and one of your own accounts that **Choose…** offers as yours
+already (accounts in another currency and securities accounts aren't
+offered there, so their IBANs can be contacts).
+
+After a transfer your bank accepted, **Save to Address Book…** on the
+result page adds its payee, filled in for you to check; a transaction's
+menu offers **Add Payee to Address Book…** when the other side's IBAN is known,
+from your bank or from the transfer you sent. Neither appears for an IBAN that is yours or already in the address
+book. Contacts are kept only in your encrypted database.
 
 ## Where your data is
 
@@ -544,9 +689,10 @@ comparison.
 
 `database.kfxdb` (the encrypted database), `database.kfxdb.bak` (the
 version from before your last session, as protection against damage),
-`database.kfxdb.v1.bak` (if you used Kontofux 0.0.1: your database as that
-version left it, kept when a newer version first saved it, until you change
-your password or the remembered PINs), `attachments/` (encrypted statements) and `settings.xml` (preferences, not
+`database.kfxdb.v1.bak` and `database.kfxdb.v2.bak` (if you used Kontofux
+0.0.1 or 0.0.2: your database as that version left it, kept when a newer
+version first saved it, until you change your password or the remembered
+PINs), `attachments/` (encrypted statements) and `settings.xml` (preferences, not
 secret). Back up the directory to back up Kontofux; the backup is as safe as
 your password. If `database.kfxdb` is ever damaged, the password page
 offers **Restore Backup…**: it puts the backup in its place and keeps the
@@ -558,5 +704,13 @@ written are not in it.
 Start Kontofux with `--dev` (Flatpak: `flatpak run io.github.kontofux.Kontofux
 --dev`) to get a separate database filled with demo accounts and
 transactions. It never touches your real data, and its window title starts
-with "DEMO". Online banking in this mode talks to no real bank, only to a
-demo bank on the same computer (for developers, see `docs/development.md`).
+with "DEMO". Online banking in this mode talks to no real bank. The demo
+database comes with a bank connection "Demo Bank (offline)" for its
+checking and savings accounts, so you can try transfers and standing
+orders with every step a bank asks for: any PIN and any six-digit TAN are
+accepted (except `000000`, which the demo bank refuses), larger amounts
+are approved "on another device" by themselves after a few seconds, and
+the payee check warns about a name that doesn't fit. Nothing is ever sent, so
+a transfer you try never shows up as a transaction; the demo has one that looks
+sent and booked (to Erika Mustermann, a few days back).
+Developers can also use a local demo bank (see `docs/development.md`).

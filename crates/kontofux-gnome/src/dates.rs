@@ -27,6 +27,7 @@
 
 use gettextrs::gettext;
 use gtk::glib;
+use kontofux_core::extras::Moment;
 use kontofux_core::{Date, DateInputError, Timestamp};
 
 use crate::i18n;
@@ -101,8 +102,26 @@ pub(crate) fn format_timestamp(timestamp: Timestamp) -> String {
         return String::new();
     };
     let clock = time.format("%H:%M").map(|text| text.to_string()).unwrap_or_default();
+    with_time(date, &clock)
+}
+
+fn with_time(date: Date, clock: &str) -> String {
     // Translators: a date (formatted as above) and a time of day.
-    gettext("{date} {time}").replace("{date}", &format_date(date)).replace("{time}", &clock)
+    gettext("{date} {time}").replace("{date}", &format_date(date)).replace("{time}", clock)
+}
+
+/// A day the bank gives, with its time where it has one: in the local time
+/// zone if the bank says which one it means, else as it is.
+pub(crate) fn format_moment(moment: Moment) -> String {
+    let Some(time) = moment.time else { return format_date(moment.date) };
+    let seconds = i64::from(time.seconds());
+    match time.offset_minutes() {
+        Some(offset) => {
+            let utc = moment.date.day_number() * 24 * 60 * 60 + seconds - i64::from(offset) * 60;
+            format_timestamp(Timestamp(utc))
+        }
+        None => with_time(moment.date, &format!("{:02}:{:02}", seconds / 3600, seconds / 60 % 60)),
+    }
 }
 
 /// `pattern` with `{year}`, `{month}` and `{day}` filled in as numbers.

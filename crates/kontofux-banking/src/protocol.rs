@@ -37,7 +37,7 @@ use crate::validate::{self, ensure, Validate};
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 24;
+pub const PROTOCOL_VERSION: u32 = 28;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -660,6 +660,18 @@ impl crate::framing::Message for ClientMessage {
 impl crate::framing::Message for ServiceMessage {
     /// [`ServiceMessage::Statement`] and [`ServiceMessage::State`].
     const LARGE_VARIANTS: &'static [u32] = &[4, 6];
+
+    /// A [`ServiceMessage::Statement`] holds what the bank says about the
+    /// document besides it: the document's length is read from the fields
+    /// in front of it.
+    fn byte_string_len(variant: u32, payload: &[u8]) -> Option<usize> {
+        /// The fields of a document's message up to its data.
+        type Head<'a> = (u32, RequestId, u32, Option<&'a str>, &'a str, &'a [u8]);
+        match variant {
+            4 => postcard::take_from_bytes::<Head<'_>>(payload).ok().map(|((.., data), _)| data.len()),
+            _ => Some(payload.len()),
+        }
+    }
 }
 
 impl Validate for SetupRequest {
@@ -882,6 +894,7 @@ mod tests {
                 number: None,
                 period_start: None,
                 period_end: None,
+                extras: kontofux_model::BankExtras::default(),
             },
         };
         assert!(document(validate::MAX_DOCUMENT_LEN).validate().is_ok());
@@ -1061,7 +1074,7 @@ mod tests {
             Request::Setup(SetupRequest::RefreshAccounts { connection: connection() }),
             Request::FetchAccountData {
                 connection: connection(),
-                fetch: crate::types::FetchRequest { accounts: vec![] },
+                fetch: crate::types::FetchRequest { accounts: vec![], movements_without_tan: false },
             },
             Request::FetchStatements {
                 connection: connection(),
@@ -1142,6 +1155,7 @@ mod tests {
                 payee_verification: None,
                 payee_warning_accepted: false,
                 instant_status: None,
+                extras: kontofux_model::BankExtras::default(),
             })
         };
         assert!(submit.accepts(&result(5)));

@@ -13,6 +13,7 @@ use kontofux_core::{
 
 use super::*;
 use kontofux_banking::{BankError, BankErrorKind, InstantStatus, OrderKind, OrderResult, OrderSummary, Validate};
+use kontofux_core::extras::keys;
 
 const NOW: Timestamp = Timestamp(1_794_830_400);
 const TODAY: Date = Date::new(2026, 11, 16).unwrap();
@@ -340,6 +341,7 @@ fn result(id: u64, outcome: PaymentOutcome) -> Delivery {
         payee_verification: Some(PayeeVerification::Match),
         payee_warning_accepted: false,
         instant_status: None,
+        extras: kontofux_core::BankExtras::default(),
     }))
 }
 
@@ -448,17 +450,21 @@ fn a_standing_order_records_the_outcome_and_the_payee_decision() {
     let Request::PrepareOrder { order: request, .. } = prepare_request(&mut db, &mut order).unwrap() else { panic!() };
     let prepared = prepared_for(&request, &order);
     let (id, _) = begin_sending(&mut db, order, prepared, NOW).unwrap();
+    let mut said = BankExtras::builder();
+    said.text(keys::ORDER_ID, "4711");
     let delivery = Delivery::Answered(Response::Order(OrderResult {
         order_ref: id,
         outcome: PaymentOutcome::Accepted,
         payee_verification: Some(PayeeVerification::NoMatch),
         payee_warning_accepted: true,
         instant_status: None,
+        extras: said.build(),
     }));
     finish_sending(&mut db, id, delivery, NOW).unwrap();
     let order = db.payment_order(id).unwrap();
     assert_eq!(*order.state(), PaymentOrderState::Accepted);
     assert!(order.payee_warning_accepted());
+    assert_eq!(order.extras().text(keys::ORDER_ID), Some("4711"));
 }
 
 #[test]

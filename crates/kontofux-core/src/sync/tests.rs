@@ -72,9 +72,12 @@ fn batch(account_id: u64, entries: Vec<Transaction>) -> SyncBatch {
         fetched_on: day(20),
         booked_balance: Some(SyncBalance { amount: eur(50_000), date: Some(day(20)) }),
         available_balance: Some(SyncBalance { amount: eur(45_000), date: Some(day(20)) }),
+        balance_details: crate::BankExtras::default(),
+        statements: Vec::new(),
         transactions: Some(SyncedTransactions { from: day(10), to: day(20), entries, complete: true }),
         holdings: None,
         security_movements: None,
+        movements_need_tan: None,
     }
 }
 
@@ -638,6 +641,62 @@ fn the_banks_balances_become_the_accounts() {
     assert_eq!(stored.available_balance, Some(eur(45_000)));
 }
 
+fn said(set: impl FnOnce(&mut crate::extras::ExtrasBuilder)) -> BankExtras {
+    let mut extras = BankExtras::builder();
+    set(&mut extras);
+    extras.build()
+}
+
+/// The app's note on the account (which bookings an earlier version read)
+/// is no word of the bank's.
+#[test]
+fn what_the_bank_says_with_a_balance_replaces_what_it_said_before() {
+    use crate::extras::keys;
+    let (mut db, account) = setup();
+    db.account_mut(account).unwrap().extras = said(|extras| {
+        _ = extras.put(keys::READ_EARLIER_THROUGH, 7).text(keys::PRODUCT_NAME, "Giro").put(keys::DUE_DATE, day(1))
+    });
+    let balance_details = said(|extras| _ = extras.text(keys::PRODUCT_NAME, "Giro Plus"));
+
+    db.apply_sync_batch(SyncBatch { balance_details, ..batch(account, Vec::new()) }).unwrap();
+
+    let expected = said(|extras| _ = extras.put(keys::READ_EARLIER_THROUGH, 7).text(keys::PRODUCT_NAME, "Giro Plus"));
+    assert_eq!(db.account(account).unwrap().extras, expected);
+}
+
+#[test]
+fn what_comes_with_a_balance_that_isnt_taken_isnt_either() {
+    use crate::extras::keys;
+    let older = SyncBalance { amount: eur(1), date: Some(day(1)) };
+    let other_currency = SyncBalance { amount: usd(1), date: Some(day(20)) };
+    for booked_balance in [None, Some(older), Some(other_currency)] {
+        let (mut db, account) = setup();
+        let before = said(|extras| _ = extras.text(keys::PRODUCT_NAME, "Giro"));
+        let stored = db.account_mut(account).unwrap();
+        (stored.extras, stored.balance_date) = (before.clone(), Some(day(19)));
+        let balance_details = said(|extras| _ = extras.text(keys::PRODUCT_NAME, "Old"));
+        db.apply_sync_batch(SyncBatch { booked_balance, balance_details, ..batch(account, Vec::new()) }).unwrap();
+        assert_eq!(db.account(account).unwrap().extras, before, "{booked_balance:?}");
+    }
+}
+
+/// Syncs overlap: the same statement again is the same record.
+#[test]
+fn overlapping_syncs_keep_one_record_per_statement() {
+    use crate::extras::keys;
+    let (mut db, account) = setup();
+    let statement = |date, id: &str| BankStatement {
+        day: Some(date),
+        extras: said(|extras| _ = extras.text(keys::STATEMENT_ID, id)),
+    };
+    for (read, days) in [("A", [18, 19]), ("B", [19, 20])] {
+        let statements = days.map(|d| statement(day(d), read)).into();
+        db.apply_sync_batch(SyncBatch { statements, ..batch(account, Vec::new()) }).unwrap();
+    }
+    let kept: Vec<_> = db.statement_records.iter().map(|r| (r.day, r.extras.text(keys::STATEMENT_ID))).collect();
+    assert_eq!(kept, [(day(18), Some("A")), (day(19), Some("B")), (day(20), Some("B"))]);
+}
+
 #[test]
 fn a_balance_without_date_is_dated_on_the_fetch_day() {
     let (mut db, account) = setup();
@@ -938,7 +997,7 @@ fn a_transaction_moved_to_another_account_is_still_recognised_on_its_own() {
     let rent = with_text(booked("Landlord", -90_000, day(1), Some("BREF-1")), "Miete Mai Wohnung 3 links", None);
     db.apply_sync_batch(batch(account, vec![rent.clone()])).unwrap();
     let id = of_account(&db, account)[0].id;
-    db.transactions.iter_mut().find(|tx| tx.id == id).unwrap().account_id = other;
+    db.transactions.by_id_mut(id).unwrap().account_id = other;
 
     let summary = db.apply_sync_batch(batch(account, vec![rent])).unwrap();
 
@@ -955,7 +1014,7 @@ fn a_transaction_moved_in_from_another_account_does_not_hide_this_accounts_booki
     let booking = booked("Shop", -1_000, day(12), Some("BREF-1"));
     db.apply_sync_batch(batch(account, vec![booking.clone()])).unwrap();
     let id = of_account(&db, account)[0].id;
-    db.transactions.iter_mut().find(|tx| tx.id == id).unwrap().account_id = savings;
+    db.transactions.by_id_mut(id).unwrap().account_id = savings;
 
     // The savings account's own booking with the same reference.
     let summary = db.apply_sync_batch(batch(savings, vec![booking])).unwrap();
@@ -1234,3 +1293,6 @@ fn an_earlier_identical_purchase_in_a_file_does_not_replace_a_pending_entry() {
     assert_eq!(pending_entry.category_id, Some(4));
     assert!(!pending_entry.status.is_booked());
 }
+
+mod completing;
+mod earlier;

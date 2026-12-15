@@ -74,12 +74,36 @@
 //   by the same conservative rules as a stored one. Only the most recent
 //   `MAX_DISMISSED_PER_ACCOUNT` per account are kept.
 
+//
+// - A stored transaction that exactly one entry of the batch is learns what
+//   it lacks from it (`complete`): what the bank says beyond the fields
+//   (`Transaction::extras`), and fields that are only shown. What it has
+//   stays, and what the user can edit, a rule reads or a booking is
+//   recognised by isn't filled.
+// - Kontofux up to 0.0.2 read some texts differently; `earlier` recognises
+//   the bookings those versions stored.
+
+mod complete;
+mod earlier;
+mod recognise;
+mod statements;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
+
+use complete::{completed, inherit};
+pub(crate) use earlier::mark as mark_read_earlier;
+use earlier::EarlierReading;
+use recognise::{cross_key_texts, recognise, Bookings, Entry};
+pub use statements::{BankStatement, MAX_STATEMENTS_PER_ACCOUNT};
 
 use crate::depot::merge::{HoldingsUpdate, SyncHoldings, SyncedMovements};
-use crate::fingerprint::{FingerprintKey, OccurrenceCounter, TransactionFingerprint};
-use crate::{AccountType, Database, Date, DismissedBooking, Money, Timestamp, Transaction, TransactionSource};
+use crate::extras::{keys, Scope};
+use crate::fingerprint::{OccurrenceCounter, TransactionFingerprint};
+use crate::{
+    AccountType, BankExtras, Database, Date, DismissedBooking, Money, Timestamp, Transaction, TransactionSource,
+};
 
 /// References banks put in place of a missing one; never used to recognise
 /// a booking.
@@ -139,12 +163,21 @@ pub struct SyncBatch {
     pub booked_balance: Option<SyncBalance>,
     /// The balance including pending entries, if the bank reported one.
     pub available_balance: Option<SyncBalance>,
+    /// What else the bank said with the booked balance: the account's
+    /// `extras`, as far as they are the bank's.
+    pub balance_details: BankExtras,
+    /// What the statements the transactions come from say beyond them, in
+    /// the bank's order.
+    pub statements: Vec<BankStatement>,
     /// The transactions, if they were fetched (ignored for a depot).
     pub transactions: Option<SyncedTransactions>,
     /// A depot's statement of holdings, if fetched.
     pub holdings: Option<SyncHoldings>,
     /// A depot's movements, if fetched.
     pub security_movements: Option<SyncedMovements>,
+    /// Whether the bank asks for a TAN each time it sends a depot's
+    /// movements; `None` if none were wanted.
+    pub movements_need_tan: Option<bool>,
 }
 
 /// What happened to the account's balance in [`Database::apply_sync_batch`].
@@ -174,6 +207,9 @@ pub struct SyncSummary {
     /// Entries already stored (or deleted by the user) and therefore
     /// skipped.
     pub duplicates: usize,
+    /// Of the stored transactions among them, those that learned something
+    /// the bank says about them.
+    pub completed: usize,
     /// Earlier pending entries the bank no longer reports, removed.
     pub removed_pending: usize,
     /// Earlier pending entries the bank no longer reports, kept because
@@ -194,6 +230,9 @@ pub struct SyncSummary {
     pub reversed_security_entries: usize,
     /// Of the depot's movements, those that couldn't be used.
     pub skipped_security_movements: usize,
+    /// Of the depot's entries, those that learned something the bank says
+    /// about them.
+    pub completed_security_entries: usize,
     pub holdings: HoldingsUpdate,
     /// The account had no transactions and the bank reported depot data
     /// for it: it is a securities account now.
@@ -231,6 +270,7 @@ pub(crate) struct MergeOutcome {
     pub(crate) inserted: usize,
     pub(crate) successors: usize,
     pub(crate) duplicates: usize,
+    pub(crate) completed: usize,
     pub(crate) removed_pending: usize,
     pub(crate) kept_pending: usize,
 }
@@ -243,7 +283,9 @@ impl Database {
     /// The bank's booked balance becomes the account's balance (with its
     /// date) unless it is in another currency or older than the balance
     /// the account already has; the available balance is stored along with
-    /// it. The link's and connection's last sync time is updated: only call
+    /// it, and what else the bank said with it replaces what it said before.
+    /// What the statements say beyond their transactions is kept
+    /// (`sync/statements.rs`). The link's and connection's last sync time is updated: only call
     /// this for data that was fetched successfully.
     ///
     /// For a securities account, the holdings become its snapshot and its
@@ -268,9 +310,12 @@ impl Database {
             fetched_on,
             booked_balance,
             available_balance,
+            balance_details,
+            statements,
             transactions,
             holdings,
             security_movements,
+            movements_need_tan,
         } = batch;
         let currency = self.account(account_id).ok_or(SyncError::UnknownAccount(account_id))?.currency();
         if !self.account_links.iter().any(|l| l.account_id == account_id && l.connection_id == connection_id) {
@@ -297,13 +342,24 @@ impl Database {
             if let Some(holdings) = holdings {
                 (summary.holdings, summary.balance) = self.record_bank_holdings(account_id, holdings, fetched_on);
             }
-            if let Some(SyncedMovements { to, entries, complete, .. }) = security_movements {
-                let outcome = self.merge_security_movements(account_id, entries);
+            if let Some(SyncedMovements { to, entries, complete, mut statements, .. }) = security_movements {
+                let (outcome, uncounted) = self.merge_security_movements(account_id, &entries);
                 summary.new_security_entries = outcome.inserted;
                 summary.absorbed_security_entries = outcome.absorbed;
                 summary.reversed_security_entries = outcome.reversed;
                 summary.skipped_security_movements = outcome.skipped;
+                summary.completed_security_entries = outcome.completed;
                 depot_synced_to = complete.then_some(to);
+                if !uncounted.is_empty() {
+                    // With one read they are the pages of one statement.
+                    let mut last = statements.pop().unwrap_or_default();
+                    last.extras = uncounted.added_to(&last.extras, keys::UNCOUNTED_MOVEMENTS);
+                    statements.push(last);
+                }
+                self.record_statements(account_id, statements, fetched_on);
+            }
+            if let Some(needed) = movements_need_tan {
+                self.note_movements_need_tan(account_id, needed);
             }
         }
 
@@ -323,6 +379,7 @@ impl Database {
             summary.new_transactions = outcome.inserted - outcome.successors;
             summary.updated_pending = outcome.successors;
             summary.duplicates = outcome.duplicates;
+            summary.completed = outcome.completed;
             summary.removed_pending = outcome.removed_pending;
             summary.kept_pending = outcome.kept_pending;
             synced_to = complete.then_some(to);
@@ -346,6 +403,7 @@ impl Database {
                     account.balance = balance.amount;
                     account.balance_date = Some(date);
                     account.available_balance = None;
+                    account.extras = account.extras.updated(Scope::Account, &balance_details);
                     BalanceUpdate::Updated
                 }
             }
@@ -357,12 +415,15 @@ impl Database {
             }
         }
 
+        self.record_statements(account_id, statements, fetched_on);
+
         if let Some(link) =
             self.account_links.iter_mut().find(|l| l.account_id == account_id && l.connection_id == connection_id)
         {
             link.last_sync = link.last_sync.max(Some(fetched_at));
             link.synced_through = link.synced_through.max(synced_to);
             link.depot_synced_through = link.depot_synced_through.max(depot_synced_to);
+            link.backfill_due &= synced_to.or(depot_synced_to).is_none();
         }
         if let Some(connection) = self.bank_connection_mut(connection_id) {
             connection.last_sync = connection.last_sync.max(Some(fetched_at));
@@ -372,6 +433,20 @@ impl Database {
         summary.payments_executed_despite = reconciled.executed_despite.len();
         self.match_depot_payments();
         Ok(summary)
+    }
+
+    /// Keeps whether the bank of the depot asks for a TAN for its movements.
+    fn note_movements_need_tan(&mut self, account_id: u64, needed: bool) {
+        let account = self.account_mut(account_id);
+        let Some(account) = account.filter(|account| account.extras.has(keys::MOVEMENTS_NEED_TAN) != needed) else {
+            return;
+        };
+        let mut extras = account.extras.edit();
+        match needed {
+            true => _ = extras.mark(keys::MOVEMENTS_NEED_TAN, true),
+            false => extras.remove(keys::MOVEMENTS_NEED_TAN.number()),
+        }
+        account.extras = extras.build();
     }
 
     /// The booking date of the oldest pending entry a bank sync stored for
@@ -413,23 +488,33 @@ impl Database {
                 && (pending_window.is_some_and(|from| tx.booking_date >= from)
                     || (superseding.supersedes(tx) && !is_listed(tx)))
         };
-        let (stale, kept): (Vec<Transaction>, Vec<Transaction>) =
-            std::mem::take(&mut self.transactions).into_iter().partition(is_stale);
-        self.transactions = kept;
+        let stale = self.transactions.extract(is_stale);
 
         // What this account's data brought in before, wherever the user has
         // moved it since (and nothing other accounts' data brought in).
-        let of_account = |tx: &&Transaction| match tx.provenance.origin_account_id {
+        let of_account = |tx: &Transaction| match tx.provenance.origin_account_id {
             Some(origin) => origin == account_id,
             None => tx.account_id == account_id,
         };
-        let dismissed = || self.dismissed_bookings.iter().filter(|d| d.account_id == account_id);
-        let known = KnownKeys::of(self.transactions.iter().filter(of_account), dismissed());
-        let mut cross_source = CrossSource::new(self.transactions.iter().filter(of_account), dismissed(), &incoming);
+        let account = self.account(account_id).cloned();
+        let earlier = account.as_ref().and_then(EarlierReading::of);
+        let bookings = Bookings {
+            stored: self.transactions.iter().enumerate().filter(|(_, tx)| of_account(tx)).collect(),
+            dismissed: self.dismissed_bookings.iter().filter(|d| d.account_id == account_id).collect(),
+        };
+        let entries = recognise(&bookings, &incoming, earlier.as_ref());
+        let own_iban = account.as_ref().and_then(|account| account.iban.as_deref());
         let first_inserted = self.transactions.len();
-        for mut tx in incoming {
-            if known.contains(&tx) || cross_source.claim(&tx) {
+        for (mut tx, entry) in incoming.into_iter().zip(entries) {
+            if entry != Entry::New {
                 outcome.duplicates += 1;
+                if let Entry::Is { index, text_lost } = entry {
+                    let completed = completed(&self.transactions[index], &tx, own_iban, text_lost);
+                    outcome.completed += usize::from(completed.is_some());
+                    if let Some(completed) = completed {
+                        self.transactions.replace(index, completed);
+                    }
+                }
                 continue;
             }
             tx.id = next_id;
@@ -443,8 +528,13 @@ impl Database {
         // other pending entries of the account, which only a booking that
         // clearly succeeds them replaces.
         let mut taken = vec![false; self.transactions.len() - first_inserted];
-        let successors = find_successors(&stale, &self.transactions[first_inserted..], &mut taken, Replacement::Due);
-        let remaining_pending: Vec<Transaction> = self.transactions[..first_inserted]
+        let same_content = |old: &Transaction, new: &Transaction| {
+            old.provenance.fingerprint.is_some_and(|f| Some(f.key) == new.provenance.fingerprint.map(|f| f.key))
+                || earlier.as_ref().is_some_and(|earlier| earlier.read_as(old, new).is_some())
+        };
+        let inserted = &self.transactions[first_inserted..];
+        let successors = find_successors(&stale, inserted, &mut taken, Replacement::Due, &same_content);
+        let remaining_pending: Vec<Arc<Transaction>> = self.transactions[..first_inserted]
             .iter()
             .filter(|tx| tx.account_id == account_id && is_synced_pending(tx) && !is_listed(tx))
             .cloned()
@@ -454,6 +544,7 @@ impl Database {
             &self.transactions[first_inserted..],
             &mut taken,
             Replacement::IfSucceeded,
+            &same_content,
         );
 
         let mut replaced_ids = HashSet::new();
@@ -471,7 +562,7 @@ impl Database {
                     outcome.successors += 1;
                 }
                 None if self.has_user_data(&old) => {
-                    self.transactions.push(old);
+                    self.transactions.push(Arc::unwrap_or_clone(old));
                     outcome.kept_pending += 1;
                 }
                 None => outcome.removed_pending += 1,
@@ -483,11 +574,14 @@ impl Database {
         outcome
     }
 
-    /// Moves what the user added to the replaced pending entry `old` onto
-    /// the transaction at `index` that succeeds it.
+    /// Moves what the user added to the replaced pending entry `old`, and
+    /// what only it said about the payment, onto the transaction at `index`
+    /// that succeeds it.
     fn hand_over(&mut self, old: &Transaction, index: usize) {
         let new_id = self.transactions[index].id;
-        take_over_user_data(&mut self.transactions[index], old);
+        let successor = self.transactions.make_mut(index);
+        take_over_user_data(successor, old);
+        inherit(successor, old);
         for attachment in &mut self.attachments {
             if attachment.transaction_id == Some(old.id) {
                 attachment.transaction_id = Some(new_id);
@@ -541,236 +635,6 @@ fn is_synced_pending(tx: &Transaction) -> bool {
         && matches!(tx.provenance.source, TransactionSource::BankSync { .. } | TransactionSource::FileImport(_))
 }
 
-/// Where a transaction's bank reference comes from: references are only
-/// comparable within one source.
-fn reference_space(source: TransactionSource) -> Option<TransactionSource> {
-    match source {
-        TransactionSource::Manual => None,
-        other => Some(other),
-    }
-}
-
-/// A key under which a booking from one source may be recognised in
-/// another: its date, its amount and something that identifies it further.
-type CrossKey = (Date, Money, String);
-
-/// How much a [`CrossKey`] says on its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyStrength {
-    /// Identifies the booking (end-to-end reference, long purpose) when no
-    /// other booking on either side has the same key.
-    Identifying,
-    /// Names the counterparty only (IBAN, direct debit mandate): the same
-    /// counterparty may be paid the same amount twice a day, so the key
-    /// counts only where the booking is the only one of its date and
-    /// amount on both sides.
-    Supporting,
-}
-
-/// The keys under which a booking from one source may be recognised in
-/// another (see the module documentation).
-fn cross_source_keys(tx: &Transaction) -> Vec<(CrossKey, KeyStrength)> {
-    keyed(tx.booking_date, tx.amount, cross_key_texts(tx))
-}
-
-/// The parts of a booking's [`CrossKey`]s after its date and amount, each
-/// starting with its kind (`e2e:`, `txt:`, `iban:`, `mandate:`; see
-/// [`key_strength`]). Kept with a [`DismissedBooking`].
-fn cross_key_texts(tx: &Transaction) -> Vec<String> {
-    let mut texts = Vec::with_capacity(4);
-    let reference = tx
-        .end_to_end_reference
-        .as_deref()
-        .map(str::trim)
-        .filter(|r| !r.is_empty() && !PLACEHOLDER_REFERENCES.iter().any(|p| r.eq_ignore_ascii_case(p)));
-    if let Some(reference) = reference {
-        texts.push(format!("e2e:{reference}"));
-    }
-    let text: String = tx.purpose.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
-    // Too short a text (e.g. "Miete") says too little to merge on.
-    if text.chars().count() >= 12 {
-        texts.push(format!("txt:{text}"));
-    }
-    let compact = |value: Option<&str>| -> Option<String> {
-        let compact: String = value?.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_uppercase).collect();
-        (!compact.is_empty()).then_some(compact)
-    };
-    if let Some(iban) = compact(tx.counterparty_iban.as_deref()) {
-        texts.push(format!("iban:{iban}"));
-    }
-    if let (Some(creditor), Some(mandate)) =
-        (compact(tx.creditor_id.as_deref()), compact(tx.mandate_reference.as_deref()))
-    {
-        texts.push(format!("mandate:{creditor}/{mandate}"));
-    }
-    texts
-}
-
-/// How much a key text (see [`cross_key_texts`]) says: references and
-/// texts identify, counterparty details only support.
-fn key_strength(text: &str) -> KeyStrength {
-    if text.starts_with("iban:") || text.starts_with("mandate:") {
-        KeyStrength::Supporting
-    } else {
-        KeyStrength::Identifying
-    }
-}
-
-fn keyed(booking_date: Date, amount: Money, texts: Vec<String>) -> Vec<(CrossKey, KeyStrength)> {
-    texts
-        .into_iter()
-        .map(|text| {
-            let strength = key_strength(&text);
-            ((booking_date, amount, text), strength)
-        })
-        .collect()
-}
-
-/// A booking that a booked entry from another source may turn out to be:
-/// a stored one, or one the user deleted.
-struct CrossCandidate<'a> {
-    referenced: ReferencedBooking,
-    fingerprint: Option<TransactionFingerprint>,
-    bank_ref: Option<&'a str>,
-    space: Option<TransactionSource>,
-    keys: Vec<(CrossKey, KeyStrength)>,
-}
-
-impl<'a> CrossCandidate<'a> {
-    fn stored(tx: &'a Transaction) -> Self {
-        Self {
-            referenced: ReferencedBooking::of(tx),
-            fingerprint: tx.provenance.fingerprint,
-            bank_ref: tx.provenance.bank_ref.as_deref(),
-            space: reference_space(tx.provenance.source),
-            keys: cross_source_keys(tx),
-        }
-    }
-
-    fn dismissed(booking: &'a DismissedBooking) -> Self {
-        Self {
-            referenced: ReferencedBooking::of_dismissed(booking),
-            fingerprint: booking.fingerprint,
-            bank_ref: booking.bank_ref.as_deref(),
-            space: reference_space(booking.source),
-            keys: keyed(booking.booking_date, booking.amount, booking.cross_keys.clone()),
-        }
-    }
-}
-
-/// Recognises booked entries from another source, see the module
-/// documentation. Conservative: a key only counts when both sides have it
-/// exactly once.
-struct CrossSource {
-    /// Key → indices into `stored` of booked transactions with that key.
-    stored_keys: HashMap<CrossKey, Vec<usize>>,
-    /// Source of each stored candidate, and whether it was claimed.
-    stored: Vec<(Option<TransactionSource>, bool)>,
-    /// How often each key occurs among the batch's booked entries.
-    incoming_keys: HashMap<CrossKey, usize>,
-    /// How many stored bookings (of any source) have each date and amount.
-    stored_bookings: HashMap<(Date, Money), usize>,
-    /// How many of the batch's booked entries have each date and amount.
-    incoming_bookings: HashMap<(Date, Money), usize>,
-}
-
-impl CrossSource {
-    /// `stored` and `dismissed` are this account's stored transactions and
-    /// the bookings deleted from it; only booked ones count.
-    fn new<'a>(
-        stored: impl Iterator<Item = &'a Transaction>,
-        dismissed: impl Iterator<Item = &'a DismissedBooking>,
-        incoming: &[Transaction],
-    ) -> Self {
-        // Stored bookings an entry of the batch recognises by its own keys
-        // (as `KnownKeys` does) are taken: they still count when judging
-        // whether a key is unique, but can't absorb another entry.
-        let mut incoming_refs: HashMap<&str, Vec<&Transaction>> = HashMap::new();
-        for tx in incoming {
-            if let Some(bank_ref) = tx.provenance.bank_ref.as_deref() {
-                incoming_refs.entry(bank_ref).or_default().push(tx);
-            }
-        }
-        let fingerprints = |unreferenced_only: bool| -> HashSet<TransactionFingerprint> {
-            incoming
-                .iter()
-                .filter(|tx| !unreferenced_only || tx.provenance.bank_ref.is_none())
-                .filter_map(|tx| tx.provenance.fingerprint)
-                .collect()
-        };
-        let (all_fingerprints, unreferenced_fingerprints) = (fingerprints(false), fingerprints(true));
-        let mut cross = Self {
-            stored_keys: HashMap::new(),
-            stored: Vec::new(),
-            incoming_keys: HashMap::new(),
-            stored_bookings: HashMap::new(),
-            incoming_bookings: HashMap::new(),
-        };
-        let candidates = stored
-            .filter(|tx| tx.status.is_booked())
-            .map(CrossCandidate::stored)
-            .chain(dismissed.filter(|booking| booking.booked).map(CrossCandidate::dismissed));
-        for candidate in candidates {
-            let referenced = &candidate.referenced;
-            *cross.stored_bookings.entry((referenced.booking_date, referenced.amount)).or_default() += 1;
-            let Some(fingerprint) = candidate.fingerprint else {
-                continue;
-            };
-            let Some(space) = candidate.space else {
-                continue;
-            };
-            let taken = match candidate.bank_ref {
-                // A reused reference alone doesn't take it (see `KnownKeys`).
-                Some(bank_ref) => {
-                    incoming_refs.get(bank_ref).is_some_and(|txs| txs.iter().any(|t| referenced.is(t)))
-                        || unreferenced_fingerprints.contains(&fingerprint)
-                }
-                None => all_fingerprints.contains(&fingerprint),
-            };
-            let index = cross.stored.len();
-            cross.stored.push((Some(space), taken));
-            for (key, _) in candidate.keys {
-                cross.stored_keys.entry(key).or_default().push(index);
-            }
-        }
-        for tx in incoming.iter().filter(|tx| tx.status.is_booked()) {
-            *cross.incoming_bookings.entry((tx.booking_date, tx.amount)).or_default() += 1;
-            for (key, _) in cross_source_keys(tx) {
-                *cross.incoming_keys.entry(key).or_default() += 1;
-            }
-        }
-        cross
-    }
-
-    /// Whether `tx` is a stored booking from another source; claims it.
-    fn claim(&mut self, tx: &Transaction) -> bool {
-        if !tx.status.is_booked() {
-            return false;
-        }
-        let space = reference_space(tx.provenance.source);
-        let day_and_amount = (tx.booking_date, tx.amount);
-        let only_booking_of_its_kind = self.stored_bookings.get(&day_and_amount) == Some(&1)
-            && self.incoming_bookings.get(&day_and_amount) == Some(&1);
-        for (key, strength) in cross_source_keys(tx) {
-            if strength == KeyStrength::Supporting && !only_booking_of_its_kind {
-                continue;
-            }
-            if self.incoming_keys.get(&key) != Some(&1) {
-                continue;
-            }
-            let Some([index]) = self.stored_keys.get(&key).map(Vec::as_slice) else {
-                continue;
-            };
-            let (stored_space, claimed) = &mut self.stored[*index];
-            if !*claimed && *stored_space != space {
-                *claimed = true;
-                return true;
-            }
-        }
-        false
-    }
-}
-
 /// Readies a batch for merging: assigns it to the account, drops bank
 /// references that can't identify a booking (placeholders, and references
 /// the batch uses more than once), and numbers the fingerprints — booked
@@ -802,113 +666,6 @@ fn prepare(batch: &mut [Transaction], account_id: u64) {
             }
             tx.provenance.fingerprint = Some(counter.next(tx.fingerprint_key()));
         }
-    }
-}
-
-/// Duplicate-detection keys of the stored transactions of one account, and
-/// of the bookings the user deleted from it.
-struct KnownKeys {
-    stored: Keys,
-    dismissed_booked: Keys,
-    dismissed_pending: Keys,
-}
-
-impl KnownKeys {
-    fn of<'a>(
-        stored: impl Iterator<Item = &'a Transaction>,
-        dismissed: impl Iterator<Item = &'a DismissedBooking>,
-    ) -> Self {
-        let mut keys =
-            Self { stored: Keys::default(), dismissed_booked: Keys::default(), dismissed_pending: Keys::default() };
-        for tx in stored {
-            keys.stored.add(tx.provenance.bank_ref.as_deref(), ReferencedBooking::of(tx), tx.provenance.fingerprint);
-        }
-        for booking in dismissed {
-            let referenced = ReferencedBooking::of_dismissed(booking);
-            let keys = if booking.booked { &mut keys.dismissed_booked } else { &mut keys.dismissed_pending };
-            keys.add(booking.bank_ref.as_deref(), referenced, booking.fingerprint);
-        }
-        keys
-    }
-
-    /// Whether `tx` is stored already, or a deleted entry of its status.
-    fn contains(&self, tx: &Transaction) -> bool {
-        let dismissed = if tx.status.is_booked() { &self.dismissed_booked } else { &self.dismissed_pending };
-        self.stored.contains(tx) || dismissed.contains(tx)
-    }
-}
-
-/// The keys of a set of bookings.
-#[derive(Default)]
-struct Keys {
-    /// What each bank reference referred to.
-    bank_refs: HashMap<String, Vec<ReferencedBooking>>,
-    /// Fingerprints of every booking.
-    fingerprints: HashSet<TransactionFingerprint>,
-    /// Fingerprints of bookings without a bank reference.
-    unreferenced: HashSet<TransactionFingerprint>,
-}
-
-impl Keys {
-    fn add(
-        &mut self,
-        bank_ref: Option<&str>,
-        referenced: ReferencedBooking,
-        fingerprint: Option<TransactionFingerprint>,
-    ) {
-        match bank_ref {
-            Some(bank_ref) => self.bank_refs.entry(bank_ref.to_owned()).or_default().push(referenced),
-            None => self.unreferenced.extend(fingerprint),
-        }
-        self.fingerprints.extend(fingerprint);
-    }
-
-    /// Whether `tx` is one of these bookings: by its bank reference if a
-    /// booking with it is the same booking, or else by its fingerprint —
-    /// among all bookings if it has no reference, among those without one
-    /// if its reference is unknown or refers to another booking (the same
-    /// booking from a source that had no reference for it).
-    fn contains(&self, tx: &Transaction) -> bool {
-        let fingerprint = tx.provenance.fingerprint;
-        match &tx.provenance.bank_ref {
-            Some(bank_ref) => {
-                self.bank_refs.get(bank_ref.as_str()).is_some_and(|stored| stored.iter().any(|b| b.is(tx)))
-                    || fingerprint.is_some_and(|f| self.unreferenced.contains(&f))
-            }
-            None => fingerprint.is_some_and(|f| self.fingerprints.contains(&f)),
-        }
-    }
-}
-
-/// What a stored transaction's bank reference referred to.
-struct ReferencedBooking {
-    booking_date: Date,
-    amount: Money,
-    /// The content the transaction arrived with (see `fingerprint`), even
-    /// if the user has edited it since.
-    original: Option<FingerprintKey>,
-}
-
-impl ReferencedBooking {
-    fn of(tx: &Transaction) -> Self {
-        Self { booking_date: tx.booking_date, amount: tx.amount, original: tx.provenance.fingerprint.map(|f| f.key) }
-    }
-
-    fn of_dismissed(booking: &DismissedBooking) -> Self {
-        Self {
-            booking_date: booking.booking_date,
-            amount: booking.amount,
-            original: booking.fingerprint.map(|f| f.key),
-        }
-    }
-
-    /// Whether `incoming`, which has the same reference, is this booking:
-    /// it has the same date and amount (the bank may correct the text), or
-    /// the content this booking originally had (the user may have edited
-    /// its date or amount).
-    fn is(&self, incoming: &Transaction) -> bool {
-        (self.booking_date == incoming.booking_date && self.amount == incoming.amount)
-            || self.original.is_some_and(|key| incoming.provenance.fingerprint.is_some_and(|f| f.key == key))
     }
 }
 
@@ -954,6 +711,9 @@ enum Replacement {
     IfSucceeded,
 }
 
+/// Whether the second transaction succeeds the first.
+type Criterion<'a> = &'a dyn Fn(&Transaction, &Transaction) -> bool;
+
 /// For each pending entry, the index (into `inserted`) of the new entry that
 /// succeeds it, if one is recognisable; `taken` marks the new entries that
 /// already succeed one, and each succeeds at most one. Tried from the most
@@ -966,42 +726,40 @@ enum Replacement {
 /// that time if it is the only candidate (card payments are often booked with a different
 /// amount, e.g. a tip).
 fn find_successors(
-    stale: &[Transaction],
-    inserted: &[Transaction],
+    stale: &[Arc<Transaction>],
+    inserted: &[Arc<Transaction>],
     taken: &mut [bool],
     replacement: Replacement,
+    same_content: Criterion<'_>,
 ) -> Vec<Option<usize>> {
-    type Criterion = fn(&Transaction, &Transaction) -> bool;
-    let same_ref: Criterion = |old, new| {
+    let same_ref: Criterion = &|old, new| {
         old.provenance.bank_ref.is_some()
             && old.provenance.bank_ref == new.provenance.bank_ref
             && old.booking_date.days_until(new.booking_date).abs() <= MAX_PENDING_SHIFT_DAYS
     };
-    let same_end_to_end: Criterion = |old, new| {
+    let same_end_to_end: Criterion = &|old, new| {
         old.amount == new.amount
             && old.end_to_end_reference.as_deref().is_some_and(|r| {
                 !PLACEHOLDER_REFERENCES.iter().any(|p| r.eq_ignore_ascii_case(p))
                     && new.end_to_end_reference.as_deref() == Some(r)
             })
     };
-    let same_content: Criterion = |old, new| {
-        old.provenance.fingerprint.map(|f| f.key) == new.provenance.fingerprint.map(|f| f.key)
-            && old.provenance.fingerprint.is_some()
-    };
-    let same_amount_and_party: Criterion = |old, new| old.amount == new.amount && same_party_nearby(old, new);
+    let same_amount_and_party: Criterion = &|old, new| old.amount == new.amount && same_party_nearby(old, new);
+    let same_party: Criterion =
+        &|old, new| old.amount.currency() == new.amount.currency() && same_party_nearby(old, new);
     let criteria: [(Criterion, bool); 5] = [
         (same_ref, false),
         (same_end_to_end, false),
         (same_content, false),
         (same_amount_and_party, false),
-        (|old, new| old.amount.currency() == new.amount.currency() && same_party_nearby(old, new), true),
+        (same_party, true),
     ];
 
     // A pending entry that stays unless succeeded may still be pending: a
     // booking of the same amount and counterparty dated before it is an
     // earlier purchase (the same coffee twice a week), not its booking.
     let booked_later_same_amount_and_party: Criterion =
-        |old, new| new.booking_date >= old.booking_date && old.amount == new.amount && same_party_nearby(old, new);
+        &|old, new| new.booking_date >= old.booking_date && old.amount == new.amount && same_party_nearby(old, new);
     let usable = match replacement {
         Replacement::Due => criteria.to_vec(),
         Replacement::IfSucceeded => {

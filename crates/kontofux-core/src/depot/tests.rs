@@ -133,6 +133,7 @@ fn push_bank_entry(database: &mut Database, security_id: u64, kind: EntryKind) -
         source: EntrySource::Bank { key: [7; 16], occurrence: 1 },
         state: EntryState::Counted,
         note: None,
+        extras: BankExtras::default(),
     });
     id
 }
@@ -146,6 +147,7 @@ fn bank_snapshot(day: u32, total: Option<Money>, positions: Vec<SnapshotPosition
         total,
         incomplete: false,
         positions,
+        extras: BankExtras::default(),
     }
 }
 
@@ -420,6 +422,33 @@ fn a_used_security_keeps_its_currency() {
     assert_eq!(database.security(share).unwrap().currency, Some(Currency::EUR));
 }
 
+/// What the bank said beyond the fields isn't part of a draft: an edit
+/// keeps it.
+#[test]
+fn editing_a_security_or_a_bank_entry_keeps_what_the_bank_said() {
+    use crate::extras::keys;
+    let (mut database, share, _) = database();
+    let EntryDraft { kind, .. } = buy(share, 3, "10", 100_000);
+    let entry = push_bank_entry(&mut database, share, kind);
+    let extras = {
+        let mut extras = BankExtras::builder();
+        extras.text(keys::PRICE_MARKET, "XETR");
+        extras.build()
+    };
+    database.securities.iter_mut().find(|security| security.id == share).unwrap().extras = extras.clone();
+    database.security_entries[0].extras = extras.clone();
+
+    let renamed = SecurityDraft { name: "Renamed".into(), ..share_draft("DE0005140008", "Example Share") };
+    database.update_security(share, renamed).unwrap();
+    database.set_security_entry_counted(entry, false).unwrap();
+
+    assert_eq!(
+        database.security(share).map(|security| (&*security.name, &security.extras)),
+        Some(("Renamed", &extras))
+    );
+    assert_eq!(database.security_entry(entry).unwrap().extras, extras);
+}
+
 #[test]
 fn the_identifiers_a_bank_reported_security_has_stay() {
     let (mut database, share, bond) = database();
@@ -659,6 +688,7 @@ fn bank_snapshots_are_checked() {
         value: None,
         bank_cost_price: None,
         bank_purchase_date: None,
+        extras: BankExtras::default(),
     };
     let duplicate = bank_snapshot(1, None, vec![position.clone(), position.clone()]);
     assert_eq!(database.add_depot_snapshot(duplicate), Err(DepotError::DuplicatePosition));
@@ -892,6 +922,7 @@ fn a_bank_depot_s_position_compares_the_entries_with_the_statement() {
         value: Some(eur(125_000)),
         bank_cost_price: Some(per_unit("48.20")),
         bank_purchase_date: None,
+        extras: BankExtras::default(),
     };
     database.add_depot_snapshot(bank_snapshot(20, Some(eur(125_000)), vec![listed])).unwrap();
 
@@ -925,6 +956,7 @@ fn listed(security_id: u64, value: Option<Money>) -> SnapshotPosition {
         value,
         bank_cost_price: None,
         bank_purchase_date: None,
+        extras: BankExtras::default(),
     }
 }
 
@@ -1062,6 +1094,7 @@ fn statement_position(security_id: u64, quantity: &str, cost_price: Option<&str>
         value: None,
         bank_cost_price: cost_price.map(per_unit),
         bank_purchase_date: None,
+        extras: BankExtras::default(),
     }
 }
 
@@ -1122,6 +1155,7 @@ fn priced(security_id: u64, quantity: &str, value: i64) -> SnapshotPosition {
         value: Some(eur(value)),
         bank_cost_price: None,
         bank_purchase_date: None,
+        extras: BankExtras::default(),
     }
 }
 

@@ -14,7 +14,8 @@
 
 use std::fmt;
 
-use kontofux_model::{BackendState, Currency, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice};
+use kontofux_model::extras::Scope;
+use kontofux_model::{BackendState, BankExtras, Currency, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice};
 
 use crate::display;
 
@@ -33,14 +34,15 @@ pub const MAX_STATE_LEN: usize = 32 << 20;
 pub const MAX_IMAGE_LEN: usize = 8 << 20;
 /// Largest document (e.g. an e-statement PDF), in bytes.
 pub const MAX_DOCUMENT_LEN: usize = 16 << 20;
-/// Largest total size of the documents the app stores at one checkpoint.
-/// They travel in frames of their own ahead of it
-/// ([`crate::protocol::ServiceMessage::Statement`]), so this bounds memory,
-/// not a frame.
+/// Largest total size of the documents the app stores at one checkpoint,
+/// with what the bank says about each
+/// ([`crate::types::Statement::stored_len`]). They travel in frames of their
+/// own ahead of it ([`crate::protocol::ServiceMessage::Statement`]), so this
+/// bounds memory, not a frame.
 pub const MAX_STATEMENT_BYTES_PER_CHECKPOINT: usize = 256 << 20;
 /// Largest total size of the documents of one request, over all its
-/// checkpoints: years of statements of several accounts fit many times, a
-/// helper taken over can't fill the disk.
+/// checkpoints, counted the same way: years of statements of several
+/// accounts fit many times, a helper taken over can't fill the disk.
 pub const MAX_STATEMENT_BYTES_PER_REQUEST: usize = 1 << 30;
 /// Most statements the app stores at one checkpoint.
 pub const MAX_STATEMENTS_PER_CHECKPOINT: usize = 4096;
@@ -83,6 +85,21 @@ pub const MAX_NARRATIVE_LEN: usize = 1024;
 /// Most market values of one position (one per currency the bank values
 /// it in).
 pub const MAX_MARKET_VALUES: usize = 4;
+/// Most statements of one account whose content beyond the transactions
+/// travels ([`crate::types::RemoteStatement`]): more than ten years of one
+/// per booking day.
+pub const MAX_STATEMENT_RECORDS: usize = 5_000;
+/// Most of them in one response, over all its accounts.
+pub const MAX_STATEMENT_RECORDS_TOTAL: usize = 10_000;
+/// Largest total size ([`BankExtras::size`]) of the extras that travel in
+/// an account data or import response itself (of statements, balances and
+/// positions): it stays within its frame with the most positions it may
+/// have. A backend leaves out what is beyond.
+pub const MAX_EXTRAS_IN_RESPONSE: usize = 3 << 20;
+/// Largest total size of the extras of the transactions and movements of
+/// one response, which travel ahead of it: this bounds memory, not a frame.
+/// A backend leaves out what is beyond.
+pub const MAX_EXTRAS_TOTAL: usize = 64 << 20;
 /// Most entries of a short list (the accounts of a request, TAN media,
 /// conversions).
 pub const MAX_CHOICES: usize = 256;
@@ -234,6 +251,13 @@ pub(crate) fn price(field: &'static str, value: &SecurityPrice) -> Result {
 
 pub(crate) fn opt_price(field: &'static str, value: &Option<SecurityPrice>) -> Result {
     value.as_ref().map_or(Ok(()), |value| price(field, value))
+}
+
+/// What a bank said about a `scope` beyond its fields: only known keys
+/// that belong there, within their limits
+/// ([`BankExtras::check`]).
+pub(crate) fn extras(field: &'static str, value: &BankExtras, scope: Scope) -> Result {
+    value.check(scope).or_else(|problem| fail(field, problem))
 }
 
 pub(crate) fn state(field: &'static str, value: &BackendState) -> Result {

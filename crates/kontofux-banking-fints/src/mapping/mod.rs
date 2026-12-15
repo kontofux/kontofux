@@ -7,21 +7,28 @@
 
 //! The library's data as the app's (docs/architecture.md, "File import"): amounts
 //! and dates here, statements in [`transactions`], a statement file's
-//! accounts in [`accounts`], a depot's holdings and movements in
-//! [`securities`]. Used for everything the bank reports and every
-//! file read, so that the same booking always maps the same way (its
-//! fingerprint included).
+//! accounts in [`accounts`], what a bank says beyond a transaction's fields
+//! in `extras`, a depot's holdings and movements in [`securities`]. Used
+//! for everything the bank reports and every file read, so that the same
+//! booking always maps the same way (its fingerprint included).
 //!
 //! What can't be represented exactly is left out, never rounded or
 //! guessed: an amount with more decimals than its currency has, one beyond
-//! 64 bits, a currency code that is none.
+//! 64 bits, a currency code that is none. What is said beyond the fields
+//! keeps such amounts as the bank wrote them ([`exact`]).
 
 pub mod accounts;
+mod balance;
+mod extras;
 pub mod securities;
 pub mod transactions;
 
 use kontofux_fints_banking::{Amount, Date as BankDate};
-use kontofux_model::{Currency, Date, Money};
+use kontofux_model::extras::ExactAmount;
+use kontofux_model::{Currency, Date, Decimal, Money};
+
+pub use balance::balance_details;
+pub use extras::Budget;
 
 /// `amount` as the app's money; `None` if it can't be represented exactly.
 pub fn money(amount: Amount) -> Option<Money> {
@@ -29,6 +36,16 @@ pub fn money(amount: Amount) -> Option<Money> {
     let scale = u8::try_from(currency.exponent()).ok()?;
     let minor = amount.value.to_minor_units(scale)?;
     Some(Money::from_minor(minor, currency))
+}
+
+/// `amount` as the bank wrote it, also where [`money`] can't hold it.
+pub fn exact(amount: Amount) -> Option<ExactAmount> {
+    Some(ExactAmount { value: decimal(amount.value)?, currency: Currency::new(amount.currency.as_str()).ok()? })
+}
+
+/// The library's decimal as the app's: the same value, scale included.
+pub fn decimal(value: kontofux_fints_banking::Decimal) -> Option<Decimal> {
+    Decimal::new(value.mantissa(), value.scale()).ok()
 }
 
 /// `date` as the app's date.

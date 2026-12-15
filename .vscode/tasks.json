@@ -2,9 +2,11 @@
   "version": "2.0.0",
   "tasks": [
     {
+      // Ends with removing old build output (docs/development.md, "Disk
+      // space"), unless something else is building.
       "label": "build",
       "type": "shell",
-      "command": "(meson setup --reconfigure _build --prefix=${workspaceFolder}/_install || meson setup --wipe _build --prefix=${workspaceFolder}/_install) && meson compile -C _build && meson install -C _build",
+      "command": "(meson setup --reconfigure _build --prefix=${workspaceFolder}/_install || meson setup --wipe _build --prefix=${workspaceFolder}/_install) && meson compile -C _build && meson install -C _build && { python3 build-aux/trim-build-dirs.py || true; }",
       "options": {
         "cwd": "${workspaceFolder}",
         "shell": {

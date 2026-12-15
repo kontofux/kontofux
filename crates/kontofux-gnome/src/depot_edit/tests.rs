@@ -82,6 +82,7 @@ fn bank_entry(kind: EntryKind, state: EntryState) -> SecurityEntry {
         source: EntrySource::Bank { key: [1; 16], occurrence: 0 },
         state,
         note: None,
+        extras: kontofux_core::BankExtras::default(),
     }
 }
 

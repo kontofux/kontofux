@@ -368,6 +368,7 @@ fn transfers_between_own_accounts_are_recognised_however_the_iban_is_written() {
         synced_through: None,
         services: None,
         depot_synced_through: None,
+        backfill_due: false,
     });
     let own_accounts = key(&database, BuiltinCategory::OwnAccounts);
     // Booked on the other account each time.

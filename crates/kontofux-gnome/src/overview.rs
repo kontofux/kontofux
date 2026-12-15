@@ -22,18 +22,18 @@
 // total balance and the balance chart, all scoped to the sidebar's
 // selection.
 //
-// The chart scrolls horizontally and opens at the newest data: whenever
-// the series or the period changes it shows the end, and it keeps
-// following the end as long as the user hasn't scrolled away from it.
+// The chart pans horizontally (`crate::chart_pan`) and opens at the newest
+// data: whenever the series or the period changes it shows the end, and it
+// keeps following the end as long as the user hasn't panned away from it.
 
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
-use gtk::glib;
 use gtk::prelude::*;
 use kontofux_core::Money;
 
 use crate::accounts::AccountFilter;
 use crate::chart;
+use crate::chart_pan::ChartPan;
 use crate::depot_rows::{self, Pages, ScopeContent};
 use crate::window::KontofuxWindow;
 
@@ -42,90 +42,65 @@ use crate::window::KontofuxWindow;
 const UNAVAILABLE: &str = "—";
 
 impl KontofuxWindow {
-    /// Wires the chart's scrolling once: redraw on scroll (the visible
-    /// slice decides the scale), and keep the newest data in view while
-    /// the chart follows the end.
+    /// Wires the chart's panning once: redraw on panning (the visible
+    /// slice decides the scale) and on style changes.
     pub(crate) fn setup_chart_scrolling(&self) {
         let imp = self.imp();
         chart::redraw_on_style_changes(&[&imp.balance_chart, &imp.balance_chart_axis]);
-        let adjustment = imp.balance_chart_scroller.hadjustment();
-        let weak_axis = imp.balance_chart_axis.downgrade();
-        let weak_plot = imp.balance_chart.downgrade();
-        let weak_win = self.downgrade();
-        adjustment.connect_value_changed(move |adjustment| {
-            if let Some(axis) = weak_axis.upgrade() {
-                axis.queue_draw();
-            }
-            if let Some(plot) = weak_plot.upgrade() {
-                plot.queue_draw();
-            }
-            if let Some(win) = weak_win.upgrade() {
-                let imp = win.imp();
-                if !imp.chart_scrolling.get() {
-                    imp.chart_follows_end.set(chart::is_at_end(
-                        adjustment.value(),
-                        adjustment.upper(),
-                        adjustment.page_size(),
-                    ));
-                }
-            }
-        });
-        // The viewport width (a resized window) and, where `draw_chart`
-        // couldn't foresee it, the content width change during layout;
-        // follow them to the end. These notifications arrive while the
-        // scrolled window allocates the plot, too late to move it in this
-        // layout (see `chart::scroll_to_end_of`), so the scroll waits for
-        // the layout to finish.
-        for property in ["upper", "page-size"] {
-            let weak_win = self.downgrade();
-            adjustment.connect_notify_local(Some(property), move |_, _| {
-                let Some(win) = weak_win.upgrade() else { return };
-                let imp = win.imp();
-                if !imp.chart_follows_end.get() || imp.chart_scroll_pending.replace(true) {
-                    return;
-                }
-                let weak_win = win.downgrade();
-                glib::idle_add_local_once(move || {
-                    let Some(win) = weak_win.upgrade() else { return };
-                    let imp = win.imp();
-                    imp.chart_scroll_pending.set(false);
-                    if imp.chart_follows_end.get() {
-                        let adjustment = imp.balance_chart_scroller.hadjustment();
-                        win.scroll_chart(|| adjustment.set_value(adjustment.upper() - adjustment.page_size()));
-                    }
-                });
-            });
+        let pan = ChartPan::new(&imp.balance_chart, &imp.balance_chart_axis, &imp.balance_chart_scrollbar);
+        if imp.balance_chart_pan.set(pan).is_err() {
+            log::warn!("The balance chart's panning was set up twice");
         }
     }
 
-    /// Runs `scroll`, which moves the chart without the user.
-    fn scroll_chart(&self, scroll: impl FnOnce()) {
-        let imp = self.imp();
-        imp.chart_scrolling.set(true);
-        scroll();
-        imp.chart_scrolling.set(false);
+    /// The balance chart's pan (set up with the window).
+    fn chart_pan(&self) -> Option<&ChartPan> {
+        self.imp().balance_chart_pan.get()
     }
 
-    /// Recomputes the summary labels and the chart from the session,
-    /// scoped to the sidebar's selection.
+    /// Shows the pages the sidebar's selection has, and recomputes the
+    /// Overview's figures for it, now if the Overview is shown, else once
+    /// it is (see [`Self::update_overview_if_needed`]).
     pub(crate) fn refresh_overview(&self) {
+        let app = self.app();
+        {
+            let session = app.session();
+            let Some(session) = session.as_ref() else {
+                return;
+            };
+            self.update_pages(&session.database);
+        }
+        self.imp().overview_dirty.set(true);
+        self.update_overview_if_needed();
+    }
+
+    /// Recomputes the summary labels, the cards and the chart from the
+    /// session, scoped to the sidebar's selection, if they are stale and
+    /// the Overview is shown.
+    pub(crate) fn update_overview_if_needed(&self) {
         let imp = self.imp();
+        if !imp.overview_dirty.get()
+            || imp.view_stack.visible_child_name().as_deref() != Some(depot_rows::OVERVIEW_PAGE)
+        {
+            return;
+        }
         let app = self.app();
         let settings = app.settings();
         let session = app.session();
         let Some(session) = session.as_ref() else {
             return;
         };
+        imp.overview_dirty.set(false);
         let database = &session.database;
         let account_ids = self.selected_account_ids(database);
         let account_ids = account_ids.as_deref();
-        let content = self.update_pages(database);
-        self.show_depot_cards(database, content, settings);
+        self.show_depot_cards(database, imp.scope_content.get(), settings);
 
         // Amounts in different currencies are never added together (see
-        // `Database::financial_summary`/`total_balances`); each currency
-        // present is rendered side by side in the same label.
-        match database.financial_summary(account_ids, crate::dates::today()) {
+        // `Database::overview_figures`); each currency present is rendered
+        // side by side in the same label.
+        let figures = database.overview_figures(account_ids, imp.selected_period.get(), crate::dates::today());
+        match figures.summary {
             Ok(summary) => {
                 let period_label =
                     summary.period.map(|(year, month)| crate::dates::format_month(year, month)).unwrap_or_default();
@@ -146,7 +121,7 @@ impl KontofuxWindow {
                 crate::style::mark_negative(&*imp.spending_label, false);
             }
         }
-        let totals = match database.total_balances(account_ids) {
+        let totals = match figures.totals {
             Ok(totals) => amount_lines(totals, settings),
             Err(e) => {
                 log::error!("Failed to compute the total balance: {e}");
@@ -154,13 +129,13 @@ impl KontofuxWindow {
             }
         };
         self.show_total(&totals);
-        self.draw_chart(database, account_ids, settings);
+        self.show_chart(figures.history, settings);
     }
 
     /// Shows the pages the selection has (see [`Pages`]), switching to the
-    /// Overview if the page shown disappears. Returns what the selection
-    /// holds.
-    fn update_pages(&self, database: &kontofux_core::Database) -> ScopeContent {
+    /// Overview if the page shown disappears, and keeps what the selection
+    /// holds in `scope_content`.
+    fn update_pages(&self, database: &kontofux_core::Database) {
         let imp = self.imp();
         let filter = imp.selected_filter.get();
         let accounts: Vec<(u64, kontofux_core::AccountType)> = database
@@ -189,7 +164,6 @@ impl KontofuxWindow {
             stack.page(child).set_visible(pages.shows(name));
         }
         self.transactions_view().set_only_depots(content == ScopeContent::OnlyDepots);
-        content
     }
 
     /// Shows the Overview's cards for what the selection holds: of one
@@ -245,23 +219,23 @@ impl KontofuxWindow {
         }
         crate::style::mark_negative(&*imp.spending_label, false);
         self.show_total(&[(UNAVAILABLE.to_string(), false)]);
-        let _ = chart::draw_balance_chart(
-            &imp.balance_chart_axis,
-            &imp.balance_chart,
-            &imp.balance_chart_scroller.hadjustment(),
-            Vec::new(),
-            imp.selected_period.get(),
-            kontofux_core::Settings::default(),
-        );
+        if let Some(pan) = self.chart_pan() {
+            chart::draw_balance_chart(
+                &imp.balance_chart_axis,
+                &imp.balance_chart,
+                pan,
+                Vec::new(),
+                imp.selected_period.get(),
+                kontofux_core::Settings::default(),
+            );
+        }
     }
 
     /// Shows the total balance, one line per currency (`amount_lines`),
     /// negative ones red.
     fn show_total(&self, lines: &[(String, bool)]) {
         let container = &self.imp().total_balance_box;
-        while let Some(child) = container.first_child() {
-            container.remove(&child);
-        }
+        crate::widgets::remove_children(container);
         for (text, negative) in lines {
             let label = gtk::Label::builder().label(text).halign(gtk::Align::Center).build();
             label.add_css_class("title-1");
@@ -281,9 +255,20 @@ impl KontofuxWindow {
         account_ids: Option<&[u64]>,
         settings: kontofux_core::Settings,
     ) {
+        let history = database.balance_history(account_ids, self.imp().selected_period.get());
+        self.show_chart(history, settings);
+    }
+
+    /// Draws `balance_history` (of the selected period) in the chart; see
+    /// [`Self::draw_chart`].
+    fn show_chart(
+        &self,
+        balance_history: Result<Vec<kontofux_core::BalancePoint>, kontofux_core::MoneyError>,
+        settings: kontofux_core::Settings,
+    ) {
         let imp = self.imp();
         let period = imp.selected_period.get();
-        let balance_history = database.balance_history(account_ids, period).unwrap_or_else(|e| {
+        let balance_history = balance_history.unwrap_or_else(|e| {
             log::error!("Failed to compute the balance history: {e}");
             Vec::new()
         });
@@ -295,17 +280,9 @@ impl KontofuxWindow {
         let chart_series: Vec<_> =
             balance_history.into_iter().filter(|b| b.balance.currency() == chart_currency).collect();
         imp.chart_stack.set_visible_child_name(if chart::has_development(&chart_series) { "chart" } else { "empty" });
-        let adjustment = imp.balance_chart_scroller.hadjustment();
-        let content_width = chart::draw_balance_chart(
-            &imp.balance_chart_axis,
-            &imp.balance_chart,
-            &adjustment,
-            chart_series,
-            period,
-            settings,
-        );
-        imp.chart_follows_end.set(true);
-        self.scroll_chart(|| chart::scroll_to_end_of(&adjustment, content_width));
+        let Some(pan) = self.chart_pan() else { return };
+        chart::draw_balance_chart(&imp.balance_chart_axis, &imp.balance_chart, pan, chart_series, period, settings);
+        pan.follow_end();
     }
 }
 

@@ -32,8 +32,9 @@ use kontofux_banking::{
 use kontofux_banking_app::sync::{self, AccountFailure, ConnectionPlan, SyncOptions, SyncScope};
 use kontofux_core::depot::merge::HoldingsUpdate;
 use kontofux_core::{
-    AccountType, BackendId, BankAccount, BookingStatus, ConnectionKind, Currency, Database, Date, Decimal, FinTsPinTan,
-    FinTsTanMethod, Isin, LinkDecision, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice, Timestamp,
+    AccountType, BackendId, BankAccount, BankExtras, BookingStatus, ConnectionKind, Currency, Database, Date, Decimal,
+    FinTsPinTan, FinTsTanMethod, Isin, LinkDecision, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice,
+    Timestamp,
 };
 
 const PIN: &str = "12345";
@@ -64,6 +65,13 @@ fn eur(minor: i64) -> Money {
 
 fn day(day: u32) -> Date {
     Date::new(2026, 5, day).unwrap()
+}
+
+/// What the bank says about the transaction with `name` beyond its fields.
+fn said_about(name: &str) -> BankExtras {
+    let mut extras = BankExtras::builder();
+    extras.text(kontofux_core::extras::keys::ULTIMATE_PARTY, name);
+    extras.build()
 }
 
 /// A FinTS-like bank: account "11" works, "12" is refused by the bank, and
@@ -123,6 +131,7 @@ impl FakeBackend {
             return_reason: None,
             bank_ref: bank_ref.map(Into::into),
             external_id: None,
+            extras: said_about(name),
         };
         vec![
             entry("Employer", 300_000, BookingStatus::Booked, Some("B1"), day(15)),
@@ -138,6 +147,7 @@ impl FakeBackend {
             wkn: None,
             name: "Beispiel AG".into(),
             type_code: None,
+            extras: kontofux_core::BankExtras::default(),
         };
         let quantity = |units| Quantity { kind: QuantityKind::Units, value: Decimal::new(units, 0).unwrap() };
         let price = SecurityPrice { value: Decimal::new(10, 0).unwrap(), unit: PriceUnit::PerUnit(Currency::EUR) };
@@ -153,6 +163,7 @@ impl FakeBackend {
             settlement_date: None,
             reversal: false,
             narrative: format!("Sparplan {n:05} {}", "x".repeat(1_000)),
+            extras: kontofux_core::BankExtras::default(),
         };
         AccountData {
             holdings: holdings.then(|| RemoteHoldings {
@@ -167,15 +178,18 @@ impl FakeBackend {
                     market_values: vec![eur(count * 1_000)],
                     cost_price: None,
                     purchase_date: None,
+                    extras: kontofux_core::BankExtras::default(),
                 }],
                 incomplete: false,
                 skipped: 0,
+                extras: kontofux_core::BankExtras::default(),
             }),
             depot_movements: movements.map(|read_range| RemoteDepotMovements {
                 read_range,
                 entries: (0..DEPOT_MOVEMENTS).map(purchase).collect(),
                 incomplete: false,
                 skipped: 0,
+                statements: Vec::new(),
             }),
             ..AccountData::default()
         }
@@ -238,6 +252,9 @@ impl BankBackend for FakeBackend {
                         skipped_entries: 0,
                         holdings: None,
                         depot_movements: None,
+                        balance_details: kontofux_core::BankExtras::default(),
+                        statements: Vec::new(),
+                        movements_need_tan: false,
                     }),
                 }
             };
@@ -375,6 +392,9 @@ fn a_sync_updates_the_working_accounts_and_reports_the_failed_one() {
 
     let summary = reports[0].result.as_ref().unwrap();
     assert_eq!(summary.new_transactions, 3);
+    for transaction in db.transactions.iter() {
+        assert_eq!(transaction.extras, said_about(&transaction.counterparty), "what the bank says is stored with it");
+    }
     assert_eq!(db.account(ids[0]).unwrap().balance, eur(210_000));
     assert_eq!(db.account(ids[0]).unwrap().available_balance, Some(eur(209_580)));
     let Err(AccountFailure::Bank(error)) = &reports[1].result else {

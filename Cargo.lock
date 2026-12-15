@@ -856,10 +856,11 @@ dependencies = [
 
 [[package]]
 name = "kontofux-bank-helper"
-version = "0.0.2"
+version = "0.0.4"
 dependencies = [
  "getrandom 0.4.3",
  "kontofux-banking",
+ "kontofux-banking-demo",
  "kontofux-banking-fints",
  "kontofux-model",
  "kontofux-sandbox",
@@ -869,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "kontofux-banking"
-version = "0.0.2"
+version = "0.0.4"
 dependencies = [
  "kontofux-core",
  "kontofux-fuzz",
@@ -884,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "kontofux-banking-app"
-version = "0.0.2"
+version = "0.0.4"
 dependencies = [
  "kontofux-banking",
  "kontofux-core",
@@ -892,11 +893,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "kontofux-banking-demo"
+version = "0.0.4"
+dependencies = [
+ "kontofux-banking",
+ "kontofux-model",
+ "log",
+ "postcard",
+]
+
+[[package]]
 name = "kontofux-banking-fints"
-version = "0.0.2"
+version = "0.0.4"
 dependencies = [
  "base64ct",
  "kontofux-banking",
+ "kontofux-banking-app",
+ "kontofux-core",
  "kontofux-fints-banking",
  "kontofux-fints-formats",
  "kontofux-fints-http",
@@ -910,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "kontofux-core"
-version = "0.0.2"
+version = "0.0.4"
 dependencies = [
  "aho-corasick",
  "argon2",
@@ -983,11 +996,11 @@ version = "0.0.0"
 
 [[package]]
 name = "kontofux-fuzz"
-version = "0.0.2"
+version = "0.0.4"
 
 [[package]]
 name = "kontofux-gnome"
-version = "0.0.2"
+version = "0.0.4"
 dependencies = [
  "futures-channel",
  "getrandom 0.4.3",
@@ -1001,12 +1014,14 @@ dependencies = [
  "libadwaita",
  "libc",
  "log",
+ "pango",
+ "pangocairo",
  "zeroize",
 ]
 
 [[package]]
 name = "kontofux-model"
-version = "0.0.2"
+version = "0.0.4"
 dependencies = [
  "postcard",
  "serde",
@@ -1014,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "kontofux-sandbox"
-version = "0.0.2"
+version = "0.0.4"
 dependencies = [
  "libc",
  "log",
@@ -1188,6 +1203,32 @@ dependencies = [
  "glib-sys",
  "gobject-sys",
  "libc",
+ "system-deps",
+]
+
+[[package]]
+name = "pangocairo"
+version = "0.20.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "58890dc451db9964ac2d8874f903a4370a4b3932aa5281ff0c8d9810937ad84f"
+dependencies = [
+ "cairo-rs",
+ "glib",
+ "libc",
+ "pango",
+ "pangocairo-sys",
+]
+
+[[package]]
+name = "pangocairo-sys"
+version = "0.20.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9952903f88aa93e2927e7bca2d1ebae64fc26545a9280b4ce6bddeda26b5c42"
+dependencies = [
+ "cairo-sys-rs",
+ "glib-sys",
+ "libc",
+ "pango-sys",
  "system-deps",
 ]
 

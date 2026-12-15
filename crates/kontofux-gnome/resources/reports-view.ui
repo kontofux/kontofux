@@ -683,31 +683,42 @@
                                           </object>
                                         </child>
                                         <child>
-                                          <object class="GtkBox">
+                                          <!-- The axis stays beside the plot; the scrollbar below the
+                                               plot shows how far it is panned (`chart_pan.rs`). -->
+                                          <object class="GtkGrid">
                                             <property name="height-request">200</property>
                                             <child>
                                               <object class="GtkDrawingArea" id="chart_axis">
                                                 <!-- The plot describes the chart. -->
                                                 <property name="accessible-role">presentation</property>
                                                 <property name="vexpand">True</property>
+                                                <layout>
+                                                  <property name="column">0</property>
+                                                  <property name="row">0</property>
+                                                </layout>
                                               </object>
                                             </child>
                                             <child>
-                                              <object class="GtkScrolledWindow" id="chart_scroller">
-                                                <property name="hscrollbar-policy">automatic</property>
-                                                <property name="vscrollbar-policy">never</property>
+                                              <object class="GtkDrawingArea" id="chart_plot">
+                                                <property name="accessible-role">img</property>
                                                 <property name="hexpand">True</property>
                                                 <property name="vexpand">True</property>
-                                                <property name="child">
-                                                  <object class="GtkDrawingArea" id="chart_plot">
-                                                    <property name="accessible-role">img</property>
-                                                    <property name="hexpand">True</property>
-                                                    <property name="vexpand">True</property>
-                                                    <accessibility>
-                                                      <property name="label" translatable="yes">Income and spending chart</property>
-                                                    </accessibility>
-                                                  </object>
-                                                </property>
+                                                <accessibility>
+                                                  <property name="label" translatable="yes">Income and spending chart</property>
+                                                </accessibility>
+                                                <layout>
+                                                  <property name="column">1</property>
+                                                  <property name="row">0</property>
+                                                </layout>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="GtkScrollbar" id="chart_scrollbar">
+                                                <property name="orientation">horizontal</property>
+                                                <layout>
+                                                  <property name="column">1</property>
+                                                  <property name="row">1</property>
+                                                </layout>
                                               </object>
                                             </child>
                                           </object>
@@ -805,31 +816,42 @@
                                           </object>
                                         </child>
                                         <child>
-                                          <object class="GtkBox">
+                                          <!-- The axis stays beside the plot; the scrollbar below the
+                                               plot shows how far it is panned (`chart_pan.rs`). -->
+                                          <object class="GtkGrid">
                                             <property name="height-request">180</property>
                                             <child>
                                               <object class="GtkDrawingArea" id="trend_axis">
                                                 <!-- The plot describes the chart. -->
                                                 <property name="accessible-role">presentation</property>
                                                 <property name="vexpand">True</property>
+                                                <layout>
+                                                  <property name="column">0</property>
+                                                  <property name="row">0</property>
+                                                </layout>
                                               </object>
                                             </child>
                                             <child>
-                                              <object class="GtkScrolledWindow" id="trend_scroller">
-                                                <property name="hscrollbar-policy">automatic</property>
-                                                <property name="vscrollbar-policy">never</property>
+                                              <object class="GtkDrawingArea" id="trend_plot">
+                                                <property name="accessible-role">img</property>
                                                 <property name="hexpand">True</property>
                                                 <property name="vexpand">True</property>
-                                                <property name="child">
-                                                  <object class="GtkDrawingArea" id="trend_plot">
-                                                    <property name="accessible-role">img</property>
-                                                    <property name="hexpand">True</property>
-                                                    <property name="vexpand">True</property>
-                                                    <accessibility>
-                                                      <property name="label" translatable="yes">Category trend chart</property>
-                                                    </accessibility>
-                                                  </object>
-                                                </property>
+                                                <accessibility>
+                                                  <property name="label" translatable="yes">Category trend chart</property>
+                                                </accessibility>
+                                                <layout>
+                                                  <property name="column">1</property>
+                                                  <property name="row">0</property>
+                                                </layout>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="GtkScrollbar" id="trend_scrollbar">
+                                                <property name="orientation">horizontal</property>
+                                                <layout>
+                                                  <property name="column">1</property>
+                                                  <property name="row">1</property>
+                                                </layout>
                                               </object>
                                             </child>
                                           </object>

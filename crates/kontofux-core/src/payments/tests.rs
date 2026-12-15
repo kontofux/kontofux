@@ -276,7 +276,13 @@ fn checked(draft: &PaymentDraft) -> PaymentOrder {
 }
 
 fn outcome(state: PaymentOrderState) -> PaymentOutcome {
-    PaymentOutcome { state, payee_verification: None, payee_warning_accepted: false, instant_status: None }
+    PaymentOutcome {
+        state,
+        payee_verification: None,
+        payee_warning_accepted: false,
+        instant_status: None,
+        extras: crate::BankExtras::default(),
+    }
 }
 
 #[test]
@@ -467,6 +473,7 @@ fn outcomes_are_recorded_once_with_their_details() {
         payee_verification: Some(PayeeVerification::CloseMatch { suggested_name: Some("Erika M.".into()) }),
         payee_warning_accepted: true,
         instant_status: None,
+        extras: crate::BankExtras::default(),
     };
     db.record_payment_outcome(id, accepted.clone(), Timestamp(NOW.0 + 60)).unwrap();
     let order = db.payment_order(id).unwrap();
@@ -585,6 +592,8 @@ fn accepted_orders_get_their_booking_too() {
     assert_eq!(db.reconcile_payment_orders(1, NOW), matched(&[id]));
     assert_eq!(db.payment_order(id).unwrap().matched_transaction_id(), Some(tx));
     assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Accepted);
+    assert_eq!(db.payment_order_booked_by(tx).map(PaymentOrder::id), Some(id));
+    assert!(db.payment_order_booked_by(tx + 1).is_none());
 }
 
 #[test]
@@ -775,6 +784,64 @@ fn a_failed_instant_transfer_is_kept_as_such_and_never_counts_as_paid() {
     let new = checked(&draft());
     let similar: Vec<u64> = db.similar_orders(&new, NOW).into_iter().map(PaymentOrder::id).collect();
     assert_eq!(similar, [in_process], "a failed one moved no money");
+}
+
+/// What `tx` keeps of the order it was matched with.
+fn kept_payee(db: &Database, tx: u64) -> [Option<&str>; 3] {
+    let extras = &db.transaction(tx).unwrap().extras;
+    [keys::ORDER_PAYEE_NAME, keys::ORDER_PAYEE_IBAN, keys::ORDER_PAYEE_BIC].map(|key| extras.text(key))
+}
+
+#[test]
+fn a_matched_booking_keeps_who_the_bank_doesnt_name() {
+    let (mut db, id, reference) = sent(PaymentOrderState::Accepted);
+    let order = db.payment_order(id).unwrap().clone();
+    let payee = [Some(order.payee_name()), Some(order.payee_iban()), order.payee_bic()];
+    let tx = db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 16), BookingStatus::Booked)).unwrap();
+
+    db.reconcile_payment_orders(1, NOW);
+
+    assert_eq!(kept_payee(&db, tx), payee);
+    db.remove_payment_order(id).unwrap();
+    assert_eq!(kept_payee(&db, tx), payee);
+    assert!(db.transaction(tx).unwrap().counterparty_iban.is_none(), "not taken for the bank's");
+}
+
+/// Matched before this was kept: at the latest when the order goes.
+#[test]
+fn an_order_that_goes_leaves_its_payee() {
+    for with_account in [false, true] {
+        let (mut db, id, reference) = sent(PaymentOrderState::Accepted);
+        let wallet = db.add_account("Cash", "Wallet".into(), crate::AccountType::Cash, eur(0));
+        let tx = booking(Some(&reference), -12_345, d(2026, 11, 16), BookingStatus::Booked);
+        let tx = db.add_transaction(1, tx).unwrap();
+        db.reconcile_payment_orders(1, NOW);
+        db.transaction_mut(tx).unwrap().extras = BankExtras::default();
+        if with_account {
+            let moved = db.transaction(tx).unwrap().clone();
+            db.update_transaction(tx, wallet, moved).unwrap();
+            assert!(db.remove_account(1));
+        } else {
+            db.remove_payment_order(id).unwrap();
+        }
+        assert!(kept_payee(&db, tx)[1].is_some(), "{with_account}");
+    }
+}
+
+#[test]
+fn a_payee_the_bank_names_isnt_kept_again() {
+    let (mut db, id, reference) = sent(PaymentOrderState::Accepted);
+    let order = db.payment_order(id).unwrap().clone();
+    let tx = Transaction {
+        counterparty: "Erika".into(),
+        counterparty_iban: Some(order.payee_iban().to_owned()),
+        counterparty_bic: Some("BYLADEM1001".into()),
+        ..booking(Some(&reference), -12_345, d(2026, 11, 16), BookingStatus::Booked)
+    };
+    let tx = db.add_transaction(1, tx).unwrap();
+    db.reconcile_payment_orders(1, NOW);
+    db.remove_payment_order(id).unwrap();
+    assert_eq!(kept_payee(&db, tx), [None; 3]);
 }
 
 #[test]

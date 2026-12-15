@@ -45,12 +45,13 @@ pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
             PaymentFeature::StandingOrders,
             |services| services.standing_orders.is_usable(),
             &gettext("Your bank doesn't offer standing orders for this account."),
+            texts(),
         )
         .await
         else {
             return;
         };
-        let base = HeldOrdersView::new(&window, opened, account_id, texts());
+        let base = HeldOrdersView::new(&window, opened, account_id);
         let view = Rc::new(View { base: Rc::clone(&base), orders: RefCell::default() });
         let new = view.may_change().then(|| {
             row_button("list-add-symbolic", &gettext("New Standing Order"), Rc::downgrade(&view), (), |view, ()| {
@@ -196,7 +197,7 @@ impl View {
                 reference: order.payment.end_to_end_reference.clone(),
             })
             .unwrap_or_default();
-        let fields = PayeeFields::new(&app, values);
+        let fields = PayeeFields::new(&app, values, Some(self.base.account_id));
         let schedule = ScheduleFields::new(existing.as_ref().map(|order| &order.schedule));
         if existing.is_some() {
             if let Some(rules) = self.base.services.as_ref().and_then(|services| services.standing_order_change_rules) {

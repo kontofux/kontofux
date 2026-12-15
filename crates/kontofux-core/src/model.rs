@@ -46,9 +46,10 @@ pub use kontofux_model::{
 };
 
 use crate::crypto::BlobKey;
+use crate::extras::keys;
 use crate::fingerprint::{FingerprintKey, TransactionFingerprint};
 use crate::login_pin::PinStorage;
-use crate::{BookingStatus, Currency, Money};
+use crate::{BankExtras, BookingStatus, Currency, Money};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
@@ -90,6 +91,11 @@ pub struct Account {
     /// read through [`crate::Database::reference_account`], which ignores
     /// one a file may hold that is no longer valid.
     pub(crate) reference: ReferenceChoice,
+    /// What else the bank said with the latest balance (credit line,
+    /// pending balance, …), and what the app notes on the account
+    /// (`keys::READ_EARLIER_THROUGH`): a later balance replaces only what the
+    /// bank said.
+    pub extras: BankExtras,
 }
 
 /// An account's reference account as stored (see
@@ -167,6 +173,8 @@ pub struct BankConnection {
     /// sent with the next request on the login, so the backend settles
     /// them, until a report no longer lists them.
     pub settled_orders: Vec<String>,
+    /// What the bank said about the login beyond the fields above.
+    pub extras: BankExtras,
 }
 
 /// Links a Kontofux [`Account`] to an account reachable through a
@@ -194,6 +202,10 @@ pub struct AccountLink {
     /// For a depot: the last day covered by the most recent complete fetch
     /// of its movements; the next one continues from shortly before it.
     pub depot_synced_through: Option<Date>,
+    /// Its stored transactions (a depot's movements) come from a version
+    /// that kept less of what the bank says: the next sync reads the first
+    /// sync's range again to complete them.
+    pub backfill_due: bool,
 }
 
 /// File formats a transaction can have been imported from.
@@ -332,6 +344,12 @@ pub struct Transaction {
     /// Reason a direct debit or transfer was returned/reversed, if any.
     pub return_reason: Option<String>,
 
+    /// What else the bank said about it (original amount, fees, the parts
+    /// of a batch, …): shown, never used to recognise or categorise it.
+    /// Also what the app learned since and keeps apart from the fields
+    /// (`keys::LEARNED_IBAN`, `ORDER_PAYEE_IBAN`, …).
+    pub extras: BankExtras,
+
     pub provenance: TransactionProvenance,
 }
 
@@ -339,6 +357,41 @@ impl Transaction {
     /// The current fingerprint scheme's key for this transaction's content.
     pub fn fingerprint_key(&self) -> FingerprintKey {
         FingerprintKey::compute(self.booking_date, self.amount, &self.counterparty, &self.purpose)
+    }
+
+    /// The purpose to show: in full where an earlier version of Kontofux
+    /// lost a part of it, unless the transaction was edited since (then the
+    /// text may be the user's own).
+    pub fn whole_purpose(&self) -> &str {
+        let unchanged = || self.provenance.fingerprint.is_some_and(|stored| stored.key == self.fingerprint_key());
+        self.extras.text(keys::LEARNED_PURPOSE).filter(|_| unchanged()).unwrap_or(&self.purpose)
+    }
+
+    /// Whether the booking takes back or returns another payment: then it
+    /// names the parties of that payment ("In the case of R-transactions,
+    /// these statements always refer to the original transaction", DFÜ
+    /// agreement, appendix 3, 8.2.4), and the other side may be the one the
+    /// money first went to. Known by the bank's reversal mark, a return
+    /// reason, text or originator, or a code: the German business
+    /// transaction codes of returns and recalls (8.2.7.1) or an ISO
+    /// sub-family "Reversal due to …" or "Unpaid cheque" (7.1.8.5), of the
+    /// payment or of the whole booking. The same rule as the banking
+    /// library's.
+    pub fn is_return_or_reversal(&self) -> bool {
+        const RETURN_CODES: [&str; 9] = ["108", "109", "110", "111", "159", "160", "181", "183", "184"];
+        const RETURN_SUB_FAMILIES: [&str; 7] = ["RRTN", "RPCR", "RCDD", "UPDD", "PRDD", "URCQ", "UPCQ"];
+        let says = |text: Option<&str>| text.is_some_and(|text| !text.trim().is_empty());
+        let return_code = |code: Option<&str>| {
+            code.and_then(|code| code.split('/').nth(2)).is_some_and(|sub| RETURN_SUB_FAMILIES.contains(&sub.trim()))
+        };
+        let extras = &self.extras;
+        extras.has(keys::REVERSAL)
+            || says(self.return_reason.as_deref())
+            || says(extras.text(keys::RETURN_TEXT))
+            || says(extras.text(keys::RETURN_ORIGINATOR))
+            || self.transaction_code.as_deref().is_some_and(|code| RETURN_CODES.contains(&code.trim()))
+            || return_code(extras.text(keys::ISO_CODE))
+            || return_code(extras.text(keys::BOOKING_ISO_CODE))
     }
 }
 
@@ -375,6 +428,7 @@ impl Default for Transaction {
             primanota_number: None,
             batch_reference: None,
             return_reason: None,
+            extras: BankExtras::default(),
             provenance: TransactionProvenance::default(),
         }
     }
@@ -529,6 +583,21 @@ pub struct StatementInfo {
     /// Whether the user has opened or exported it (new statements are
     /// highlighted until then).
     pub viewed: bool,
+    /// What else the bank said about the document (its notes on the closing
+    /// of the account, …).
+    pub extras: BankExtras,
+}
+
+/// What the bank said in one statement (or report) of an account beyond its
+/// transactions: its balances, number, notes, and entries that are no
+/// transactions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatementRecord {
+    pub account_id: u64,
+    /// The day of the closing balance, else of the last booking, else the
+    /// day the statement was read.
+    pub day: Date,
+    pub extras: BankExtras,
 }
 
 /// A document attached to an account or transaction. The content lives in

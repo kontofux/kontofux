@@ -242,7 +242,7 @@ fn details(
         group.add(&detail(&gettext("Account Holder"), &prepared.summary.ordering_name));
     }
     group.add(&detail(&gettext("Recipient"), order.payee_name()));
-    group.add(&detail(&gettext("IBAN"), &kontofux_core::sepa::format_iban(order.payee_iban())));
+    group.add(&detail(&gettext("IBAN"), &kontofux_core::sepa::normalize_iban(order.payee_iban())));
     // The BIC and the end-to-end reference as the prepared order sends
     // them (the backend checked they are the order's).
     if let Some(bic) = &prepared.summary.payee_bic {

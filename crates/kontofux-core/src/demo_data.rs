@@ -24,18 +24,23 @@
 // layer the UI reads directly. The default categories are in
 // `reports::builtin`.
 
+mod bank_details;
+mod depot_statement;
+
+use kontofux_model::offline_demo;
+
+use crate::contacts::ContactInput;
 use crate::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, SecurityKind, Trade};
+use crate::extras::keys;
 use crate::model::ReferenceChoice;
 use crate::reports::BuiltinCategory;
 use crate::BookingStatus;
 use crate::{
-    Account, AccountGroup, AccountType, Category, Currency, Database, Date, Decimal, Isin, Money, PriceUnit, Quantity,
-    QuantityKind, SecurityPrice, Transaction,
+    Account, AccountGroup, AccountType, BackendId, BankAccount, BankExtras, Category, Currency, Database, Date,
+    Decimal, Isin, LinkDecision, Money, PayeeVerification, PaymentDraft, PaymentOrder, PaymentOrderError,
+    PaymentOrderKind, PaymentOrderState, PaymentOutcome, PaymentRules, PriceUnit, Quantity, QuantityKind,
+    SecurityPrice, Timestamp, Transaction,
 };
-
-/// The fake-but-plausible bank behind every seeded account, so IBAN/BIC
-/// fields have something to show without pointing at a real institution.
-const DEMO_BIC: &str = "DEMODEFFXXX";
 
 /// An amount in euro cents, e.g. `eur(320_000)` for 3,200.00 €.
 fn eur(minor: i64) -> Money {
@@ -52,23 +57,9 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 // booked balance, demonstrating the two aren't always equal.
                 Account {
                     owner: Some(HOLDER.to_string()),
-                    ..account(
-                        1,
-                        "Main Account",
-                        AccountType::Checking,
-                        eur(234_567),
-                        Some(eur(220_000)),
-                        "DE00100000000012340001",
-                    )
+                    ..account(1, "Main Account", AccountType::Checking, eur(234_567), Some(eur(220_000)), MAIN_IBAN)
                 },
-                account(
-                    2,
-                    "Joint Account",
-                    AccountType::Checking,
-                    eur(123_000),
-                    Some(eur(123_000)),
-                    "DE00100000000012340002",
-                ),
+                account(2, "Joint Account", AccountType::Checking, eur(123_000), Some(eur(123_000)), JOINT_IBAN),
             ],
         },
         AccountGroup {
@@ -78,8 +69,8 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 // Banks don't typically report a separate available balance
                 // for savings accounts, so it's left unknown rather than
                 // guessed at.
-                account(3, "Emergency Fund", AccountType::Savings, eur(800_000), None, "DE00100000000012340003"),
-                account(4, "Holiday Savings", AccountType::Savings, eur(120_000), None, "DE00100000000012340004"),
+                account(3, "Emergency Fund", AccountType::Savings, eur(800_000), None, EMERGENCY_FUND_IBAN),
+                account(4, "Holiday Savings", AccountType::Savings, eur(120_000), None, HOLIDAY_SAVINGS_IBAN),
             ],
         },
         AccountGroup {
@@ -103,6 +94,7 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 comment: None,
                 balance_date: None,
                 reference: ReferenceChoice::Unset,
+                extras: BankExtras::default(),
             }],
         },
         AccountGroup {
@@ -124,15 +116,16 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 balance_date: None,
                 // Paid from and to the main account.
                 reference: ReferenceChoice::Account(MAIN_ACCOUNT),
+                extras: BankExtras::default(),
             }],
         },
     ]
 }
 
-/// A seeded checking/savings account with a fake IBAN at [`DEMO_BIC`] and no
-/// other identifying details yet (as if the user typed name/balance in by
-/// hand and hasn't imported a statement for it) — and no bank connection,
-/// since a manually entered account has no live FinTS/HBCI login behind it.
+/// A seeded checking/savings account with its IBAN at the offline demo bank
+/// ([`offline_demo::BIC`]) and no other identifying details yet (as if the
+/// user typed name/balance in by hand). [`seed_offline_demo_connection`]
+/// links it to the demo bank's connection.
 fn account(
     id: u64,
     name: &str,
@@ -149,18 +142,22 @@ fn account(
         available_balance,
         owner: None,
         iban: Some(iban.to_string()),
-        bic: Some(DEMO_BIC.to_string()),
+        bic: Some(offline_demo::BIC.to_string()),
         account_number: None,
         bank_code: None,
         comment: None,
         balance_date: None,
         reference: ReferenceChoice::Unset,
+        extras: BankExtras::default(),
     }
 }
 
-/// The demo accounts' IBANs, for transfers between them.
-const MAIN_IBAN: &str = "DE00100000000012340001";
-const EMERGENCY_FUND_IBAN: &str = "DE00100000000012340003";
+/// The demo accounts' IBANs: the offline demo bank's accounts (valid IBANs
+/// at a made-up bank code), so transfers between them can be tried.
+const MAIN_IBAN: &str = offline_demo::ACCOUNTS[0].iban;
+const JOINT_IBAN: &str = offline_demo::ACCOUNTS[1].iban;
+const EMERGENCY_FUND_IBAN: &str = offline_demo::ACCOUNTS[2].iban;
+const HOLIDAY_SAVINGS_IBAN: &str = offline_demo::ACCOUNTS[3].iban;
 const MAIN_ACCOUNT: u64 = 1;
 const JOINT_ACCOUNT: u64 = 2;
 const EMERGENCY_FUND: u64 = 3;
@@ -185,7 +182,8 @@ const DEMO_MONTHS: u32 = 14;
 /// About 14 months of everyday banking up to `today`: salary on the last
 /// banking day (with a raise and a Christmas bonus), rent, utilities,
 /// subscriptions, weekly groceries, card spending settled monthly from the
-/// main account, savings transfers between the user's own accounts, a few
+/// main account, savings transfers between the user's own accounts, one of
+/// each kind a bank says more about (`bank_details`), a few
 /// transactions the user categorised by hand, a few no rule knows and a
 /// pending card payment. Categories come from the built-in rules unless
 /// noted (`categories` resolves the keys of the hand-picked ones).
@@ -207,6 +205,7 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
             transaction_code: Some("153".to_string()),
             purpose_code: Some("SALA".to_string()),
             booking_text: Some("Lohn, Gehalt, Rente".to_string()),
+            extras: bank_details::salary(),
             ..tx(
                 MAIN_ACCOUNT,
                 "ACME Software GmbH",
@@ -234,8 +233,16 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
             booking_text: Some("Dauerauftrag".to_string()),
             ..tx(MAIN_ACCOUNT, "Hausverwaltung Schmidt", "Miete Musterstr. 12, Whg. 4", eur(-95_000), day(3))
         });
+        // With all a bank sends of a direct debit.
         demo.push(direct_debit(
-            tx(MAIN_ACCOUNT, "Stadtwerke Musterstadt", "Abschlag Strom und Gas", eur(-7_800), day(15)),
+            Transaction {
+                counterparty_iban: Some("DE59500105170000000006".to_string()),
+                counterparty_bic: Some("INGDDEFFXXX".to_string()),
+                value_date: Some(day(15)),
+                end_to_end_reference: Some(format!("STW-{year}-{month:02}")),
+                transaction_code: Some("105".to_string()),
+                ..tx(MAIN_ACCOUNT, "Stadtwerke Musterstadt", "Abschlag Strom und Gas", eur(-7_800), day(15))
+            },
             "DE09ZZZ00000000001",
             "STW-4711-0815",
         ));
@@ -385,6 +392,13 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
             card(&mut demo, "Booking.com", "Hotel Ostsee", 42_000, day(11));
             card(&mut demo, "Lufthansa", "Flug MUC-HAM", 31_000, day(11));
         }
+        // In the last complete month, one of each kind a bank says more about.
+        if index == month_index(today) - 1 {
+            if demo.push(bank_details::card_payment_abroad(day(12))) {
+                card_spending += bank_details::HOTEL;
+            }
+            bank_details::of_a_month(day).into_iter().for_each(|tx| _ = demo.push(tx));
+        }
 
         // The card bill of last month, from the main account; the card
         // account sees it as a transfer from the main account.
@@ -394,11 +408,11 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
                 "Demo Bank Kreditkarten",
                 "Kreditkartenabrechnung",
                 eur(-card_spending_last_month),
-                day(22),
+                day(CARD_BILL_DAY),
             ));
             demo.push(Transaction {
                 counterparty_iban: Some(MAIN_IBAN.to_string()),
-                ..tx(VISA, "Main Account", "Ausgleich Kreditkarte", eur(card_spending_last_month), day(22))
+                ..tx(VISA, "Main Account", "Ausgleich Kreditkarte", eur(card_spending_last_month), day(CARD_BILL_DAY))
             });
         }
         card_spending_last_month = card_spending;
@@ -420,6 +434,13 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
             ));
         }
     }
+
+    // The booking of the transfer sent with Kontofux (`seed_sent_transfer`).
+    demo.push(Transaction {
+        end_to_end_reference: Some(SENT_REFERENCE.to_string()),
+        booking_text: Some("Überweisung".to_string()),
+        ..tx(MAIN_ACCOUNT, SENT_TO.name, SENT_PURPOSE, eur(-SENT_AMOUNT), today.add_days(-2))
+    });
 
     // A card payment the bank hasn't booked yet.
     demo.push(Transaction { status: BookingStatus::Pending, ..tx(VISA, "SHELL 4711", "Tanken", eur(-5_410), today) });
@@ -477,9 +498,9 @@ const UTILITY_UNITS: i64 = 15;
 /// bought, sold in part and paying dividends, and the utility share
 /// transferred in without a cost; automatic matching links the payments
 /// and dividends on the main account (its reference account), and every
-/// Friday (and today)
-/// has prices, so the depot has a value history. Prices are made up and
-/// deterministic.
+/// Friday has prices, so the depot has a value history; today's holdings are
+/// a statement of its bank, with a bond ([`depot_statement`]). Prices are made
+/// up and deterministic.
 pub(crate) fn seed_depot(database: &mut Database, today: Date) -> Result<(), Box<dyn std::error::Error>> {
     let Some(start) = database.transactions.iter().map(|tx| tx.booking_date).min() else { return Ok(()) };
     let security = |isin: &str, name: &str, kind| SecurityDraft {
@@ -570,6 +591,7 @@ pub(crate) fn seed_depot(database: &mut Database, today: Date) -> Result<(), Box
         ];
         database.record_manual_snapshot(DEPOT, day, &prices)?;
     }
+    depot_statement::seed(database, today)?;
     Ok(())
 }
 
@@ -636,6 +658,140 @@ pub(crate) fn seed_budgets(database: &mut Database) {
             // Valid by construction: spending categories, positive amounts.
             let _ = database.set_budget(id, eur(minor), from, rollover);
         }
+    }
+}
+
+/// The demo address book: made-up payees, one of them the landlord the
+/// demo pays rent to (with the IBAN of its transactions). The other IBANs
+/// are valid but at a made-up bank code, so they belong to nobody.
+pub(crate) const DEMO_CONTACTS: [ContactInput<'static>; 3] = [
+    ContactInput {
+        name: "Hausverwaltung Schmidt",
+        iban: "DE70500105170000000002",
+        bic: "",
+        purpose: "Miete Musterstr. 12, Whg. 4",
+        note: "Vermieter",
+    },
+    ContactInput { name: "Erika Mustermann", iban: "DE53123456780000004300", bic: "", purpose: "", note: "Nachbarin" },
+    ContactInput {
+        name: "Sportverein Musterstadt e.V.",
+        iban: "DE26123456780000004301",
+        bic: "",
+        purpose: "Mitgliedsbeitrag",
+        note: "",
+    },
+];
+
+/// The transfer the demo sent with Kontofux, to a contact. Its booking has
+/// the order's reference but, as some banks' do, no IBAN.
+const SENT_TO: ContactInput<'static> = DEMO_CONTACTS[1];
+const SENT_AMOUNT: i64 = 4_500;
+const SENT_PURPOSE: &str = "Geschenk fuer Paul";
+const SENT_REFERENCE: &str = "KFX00000000000000000000DE40";
+
+/// The order of the demo's own transfer, sent three days before `today` and
+/// accepted, and matched with its booking (of `seed_transactions`), whose
+/// details so show the recipient's IBAN from it.
+pub(crate) fn seed_sent_transfer(database: &mut Database, today: Date) -> Result<(), PaymentOrderError> {
+    let sent_on = today.add_days(-3);
+    // At ten o'clock.
+    let sent_at = Timestamp(sent_on.day_number() * 86_400 + 10 * 3_600);
+    let draft = PaymentDraft {
+        account_id: MAIN_ACCOUNT,
+        kind: PaymentOrderKind::Transfer,
+        payee_name: SENT_TO.name.to_string(),
+        payee_iban: SENT_TO.iban.to_string(),
+        payee_bic: Some(offline_demo::BIC.to_string()),
+        amount: eur(SENT_AMOUNT),
+        purpose: SENT_PURPOSE.to_string(),
+        end_to_end_reference: None,
+        requested_execution_date: None,
+    };
+    let rules = PaymentRules { today: sent_on, instant_transfers: false, dated_transfers: false };
+    // Valid by construction (the demo tests check it).
+    let order = PaymentOrder::validate_draft(&draft, rules, || SENT_REFERENCE.to_string(), sent_at);
+    let Ok(order) = order else {
+        debug_assert!(false, "{order:?}");
+        return Ok(());
+    };
+    let id = database.add_payment_order(order, sent_at)?;
+    let mut extras = BankExtras::builder();
+    extras.text(keys::PROCESSING_REFERENCE, "DEMO-20261234-0042");
+    let outcome = PaymentOutcome {
+        state: PaymentOrderState::Accepted,
+        payee_verification: Some(PayeeVerification::Match),
+        payee_warning_accepted: false,
+        instant_status: None,
+        extras: extras.build(),
+    };
+    database.record_payment_outcome(id, outcome, sent_at)?;
+    database.reconcile_payment_orders(MAIN_ACCOUNT, sent_at);
+    Ok(())
+}
+
+/// The offline demo bank's connection "Demo Bank (offline)" (see
+/// [`offline_demo`]), linked to the checking and savings accounts, so
+/// transfers can be tried in dev mode: the app runs it in the bank helper's
+/// offline demo backend, which sends nothing. No backend state: the demo
+/// backend keeps none.
+pub(crate) fn seed_offline_demo_connection(database: &mut Database) {
+    let Ok(backend) = BackendId::new(offline_demo::BACKEND_ID) else {
+        debug_assert!(false, "the demo backend's id is valid (tested in kontofux-model)");
+        return;
+    };
+    let connection = database.add_bank_connection(
+        offline_demo::CONNECTION_NAME.to_string(),
+        offline_demo::connection_kind(),
+        backend,
+        Some(offline_demo::LOGIN.to_string()),
+    );
+    let decisions: Vec<(BankAccount, LinkDecision)> = offline_demo::ACCOUNTS
+        .iter()
+        .filter_map(|demo| {
+            let account = database.account_by_iban(demo.iban)?;
+            let bank_account = BankAccount {
+                iban: Some(demo.iban.to_string()),
+                bic: Some(offline_demo::BIC.to_string()),
+                bank_code: Some(offline_demo::BANK_CODE.to_string()),
+                name: Some(demo.product.to_string()),
+                currency: Some(Currency::EUR),
+                account_type: Some(demo.account_type),
+                ..BankAccount::default()
+            };
+            Some((bank_account, LinkDecision::Link(account.id)))
+        })
+        .collect();
+    // Valid by construction (the demo tests check it).
+    let linked = database.link_bank_accounts(connection, &decisions);
+    debug_assert!(linked.is_ok(), "{linked:?}");
+}
+
+/// What the bank says about the main and the card account, as of `today`.
+pub(crate) fn seed_account_data(database: &mut Database, today: Date) {
+    let due = [today, today.add_days(31)]
+        .into_iter()
+        .find_map(|day| Date::new(day.year(), day.month(), CARD_BILL_DAY).filter(|due| *due > today));
+    let said = [
+        (MAIN_ACCOUNT, bank_details::of_main_account(today)),
+        (VISA, bank_details::of_card(today, due.unwrap_or(today))),
+    ];
+    for (id, extras) in said {
+        if let Some(account) = database.account_mut(id) {
+            account.extras = extras;
+        }
+    }
+    database.record_statements(MAIN_ACCOUNT, vec![bank_details::statement(today.add_days(-1))], today);
+}
+
+/// The day of the month the card account is settled.
+const CARD_BILL_DAY: u32 = 22;
+
+/// The demo address book ([`DEMO_CONTACTS`]).
+pub(crate) fn seed_contacts(database: &mut Database) {
+    for contact in &DEMO_CONTACTS {
+        // Valid by construction (the demo tests check it).
+        let added = database.add_contact(contact);
+        debug_assert!(added.is_ok(), "{added:?}");
     }
 }
 
@@ -761,6 +917,89 @@ mod tests {
     }
 
     #[test]
+    fn the_demo_has_an_address_book() {
+        let database = Database::seeded(DEMO_DAY);
+        assert_eq!(database.contacts().len(), DEMO_CONTACTS.len());
+        let rent = database.contact_by_iban("DE70500105170000000002").expect("the landlord");
+        assert!(database.transactions.iter().any(|tx| tx.counterparty_iban.as_deref() == Some(rent.iban.as_str())));
+    }
+
+    /// The offline demo bank serves the checking and savings accounts, so
+    /// transfers (also "Transfer To" between them) can be tried in dev mode.
+    #[test]
+    fn the_demo_links_its_checking_and_savings_accounts_to_the_offline_demo_bank() {
+        let database = Database::seeded(DEMO_DAY);
+
+        let [connection] = &database.bank_connections[..] else { panic!("{:?}", database.bank_connections) };
+        assert_eq!(connection.name, offline_demo::CONNECTION_NAME);
+        assert_eq!(connection.backend.as_str(), offline_demo::BACKEND_ID);
+        assert_eq!(connection.backend_ref.as_deref(), Some(offline_demo::LOGIN));
+        assert!(offline_demo::is_demo_connection(&connection.kind));
+        let links: Vec<_> = database.account_links_of(connection.id).collect();
+        let linked: Vec<u64> = links.iter().map(|link| link.account_id).collect();
+        assert_eq!(linked, [MAIN_ACCOUNT, JOINT_ACCOUNT, EMERGENCY_FUND, 4]);
+        for link in links {
+            let account = database.account(link.account_id).unwrap();
+            assert_eq!(link.iban, account.iban, "{}", account.name);
+            assert!(crate::sepa::validate_iban(link.iban.as_deref().unwrap()).is_ok());
+        }
+        assert!(database.backend_states.is_empty(), "the demo backend keeps no state");
+        assert!(crate::recipients::sends_transfers(&database, MAIN_ACCOUNT));
+        let targets = crate::recipients::transfer_targets(&database, MAIN_ACCOUNT);
+        assert!(targets.iter().any(|target| target.iban == EMERGENCY_FUND_IBAN), "Transfer To");
+    }
+
+    /// Verification of Payee at the offline demo bank says "match" for the
+    /// demo's contacts and the holder of the main account.
+    #[test]
+    fn the_offline_demo_bank_knows_the_demo_payees() {
+        for contact in &DEMO_CONTACTS {
+            assert_eq!(offline_demo::holder(contact.iban).map(|holder| holder.name), Some(contact.name));
+        }
+        assert_eq!(offline_demo::holder(MAIN_IBAN).map(|holder| holder.name), Some(HOLDER));
+        assert_eq!(offline_demo::holder(BUILDING_SAVINGS_IBAN).map(|holder| holder.name), Some(HOLDER));
+    }
+
+    /// Only the order knows the IBAN: the details show it from there.
+    #[test]
+    fn the_demo_sent_a_transfer_whose_booking_has_no_iban() {
+        for today in [DEMO_DAY, Date::new(2026, 1, 1).unwrap(), Date::new(2028, 2, 29).unwrap()] {
+            let database = Database::seeded(today);
+            let orders: Vec<_> = database.payment_orders().collect();
+            let [order] = orders[..] else { panic!("{orders:?}") };
+            let booking = order.matched_transaction_id().and_then(|id| database.transaction(id)).unwrap();
+            assert_eq!(booking.counterparty_iban, None);
+            assert_eq!(booking.counterparty, order.payee_name());
+            assert_eq!(offline_demo::holder(order.payee_iban()).map(|holder| holder.name), Some(order.payee_name()));
+            assert!(booking.booking_date < today);
+        }
+    }
+
+    /// One of each kind of transaction whose details show more than its
+    /// fields.
+    #[test]
+    fn the_demo_has_transactions_a_bank_says_more_about() {
+        use crate::extras::{keys, Scope};
+        for today in [DEMO_DAY, Date::new(2026, 1, 1).unwrap(), Date::new(2028, 3, 31).unwrap()] {
+            let database = Database::seeded(today);
+            let with = |holds: fn(&Transaction) -> bool| database.transactions.iter().filter(|tx| holds(tx)).count();
+            assert_eq!(with(|tx| tx.extras.get(keys::ORIGINAL_AMOUNT).is_some()), 1, "paid in another currency");
+            assert_eq!(with(|tx| tx.extras.text(keys::ULTIMATE_PARTY).is_some()), 1);
+            assert_eq!(with(|tx| tx.extras.text(keys::RETURN_TEXT).is_some() && tx.return_reason.is_some()), 1);
+            assert_eq!(with(|tx| tx.extras.text(keys::ACCOUNT_NUMBER).is_some() && tx.counterparty_iban.is_none()), 1);
+            assert_eq!(with(|tx| tx.extras.records(keys::PARTS).len() == 3), 1);
+            for tx in seed_transactions(&default_categories(), today) {
+                assert_eq!(tx.extras.check(Scope::Transaction), Ok(()), "as a bank could send it: {tx:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_real_database_starts_without_a_connection() {
+        assert!(Database::empty().bank_connections.is_empty());
+    }
+
+    #[test]
     fn the_demo_has_budgets() {
         let database = Database::seeded(DEMO_DAY);
         assert_eq!(database.budgets().len(), 2);
@@ -847,6 +1086,35 @@ mod tests {
         assert_eq!((account.balance, account.balance_date), (newest.total.unwrap(), Some(DEMO_DAY)));
         assert!(account.balance.minor() > 200_000, "{:?}", account.balance);
         assert!(snapshots.iter().all(|snapshot| snapshot.total.is_some()), "every security priced every week");
+    }
+
+    /// What the details of a position and of a movement show, to try them.
+    #[test]
+    fn the_demo_depots_bank_says_something_about_its_positions() {
+        use crate::extras::Scope;
+        for today in [DEMO_DAY, Date::new(2026, 12, 11).unwrap(), Date::new(2028, 2, 29).unwrap()] {
+            let database = Database::seeded(today);
+            let snapshots = database.depot_snapshots(DEPOT);
+            let statement = snapshots.last().unwrap();
+            assert_eq!((statement.source, statement.positions.len()), (crate::depot::SnapshotSource::Bank, 4));
+            assert!(!statement.incomplete && statement.extras.check(Scope::Holdings).is_ok());
+            let with =
+                |says: &dyn Fn(&BankExtras) -> bool| statement.positions.iter().filter(|p| says(&p.extras)).count();
+            assert_eq!(with(&|extras| !extras.records(keys::ACCRUED_INTEREST).is_empty()), 1);
+            assert_eq!(with(&|extras| !extras.records(keys::SUB_BALANCES).is_empty()), 1);
+            assert_eq!(with(&|extras| !extras.records(keys::MARKET_VALUES).is_empty()), 1);
+            for position in &statement.positions {
+                assert_eq!(position.extras.check(Scope::Position), Ok(()), "as a bank could send it");
+                let security = database.security(position.security_id).unwrap();
+                assert_eq!(security.extras.check(Scope::Security), Ok(()));
+                let matched = database.depot_position(DEPOT, position.security_id).unwrap().unwrap().quantity_match;
+                assert_eq!(matched, Some(crate::depot::calc::QuantityMatch::Equal), "{}", security.name);
+            }
+            let moved = database.security_entries(DEPOT).filter(|e| e.extras.get(keys::MOVEMENT_KIND) == Some(2));
+            assert_eq!(moved.count(), 1, "the exchange");
+            let order = database.payment_orders().next().unwrap();
+            assert!(order.extras().text(keys::PROCESSING_REFERENCE).is_some());
+        }
     }
 
     #[test]

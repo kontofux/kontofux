@@ -35,7 +35,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Currency, Date, Isin, Money, Quantity, QuantityKind, SecurityPrice, Wkn};
+use crate::{BankExtras, Currency, Date, Isin, Money, Quantity, QuantityKind, SecurityPrice, Wkn};
 
 /// A security (share, fund, bond) held in any of the user's depots. Shared
 /// by every depot; unique per database by ISIN, by WKN, and (for those with
@@ -61,6 +61,9 @@ pub struct Security {
     /// statement of holdings, the "Wertpapierart" of the WM data service),
     /// kept as reported; it isn't mapped to `kind`.
     pub bank_type_code: Option<String>,
+    /// What else the bank said about it (maturity, interest rate, the terms
+    /// of a contract, …).
+    pub extras: BankExtras,
 }
 
 /// What kind of security a [`Security`] is.
@@ -150,6 +153,9 @@ pub struct DepotSnapshot {
     /// The bank's statement didn't arrive complete.
     pub incomplete: bool,
     pub positions: Vec<SnapshotPosition>,
+    /// What else the bank said in the statement of holdings (positions not
+    /// counted, its number, …).
+    pub extras: BankExtras,
 }
 
 /// One security in a [`DepotSnapshot`].
@@ -168,6 +174,9 @@ pub struct SnapshotPosition {
     /// The day the bank says the position was bought, if it reported one
     /// (for an estimated entry of what the entries don't explain).
     pub bank_purchase_date: Option<Date>,
+    /// What else the bank said about it (accrued interest, what is blocked,
+    /// where the price is from, …).
+    pub extras: BankExtras,
 }
 
 /// A movement of a security in a depot: a purchase, sale, transfer or
@@ -188,6 +197,9 @@ pub struct SecurityEntry {
     pub state: EntryState,
     /// The user's note, or for a bank movement the bank's narrative.
     pub note: Option<String>,
+    /// What else the bank said about it (accrued interest, the settlement in
+    /// another currency, …).
+    pub extras: BankExtras,
 }
 
 /// How a [`SecurityEntry`] is linked to the cash transaction that paid for

@@ -316,10 +316,8 @@ impl Database {
             self.category(target).ok_or(ReportDataError::UnknownCategory)?;
         }
         let target = reassign_to.or(self.category(id).and_then(|category| category.parent_id));
-        for tx in &mut self.transactions {
-            if tx.category_id.is_some_and(|c| deleted.contains(&c)) {
-                tx.category_id = target;
-            }
+        for tx in self.transactions.filter_mut(|tx| tx.category_id.is_some_and(|c| deleted.contains(&c))) {
+            tx.category_id = target;
         }
         self.category_rules.retain(|rule| !deleted.contains(&rule.category_id));
         self.budgets.retain(|budget| !deleted.contains(&budget.category_id));
@@ -350,7 +348,7 @@ impl Database {
             self.category(category_id).ok_or(ReportDataError::UnknownCategory)?;
         }
         let mut changed = 0;
-        for tx in self.transactions.iter_mut().filter(|tx| ids.contains(&tx.id) && tx.category_id != category_id) {
+        for tx in self.transactions.filter_mut(|tx| ids.contains(&tx.id) && tx.category_id != category_id) {
             tx.category_id = category_id;
             changed += 1;
         }
@@ -665,7 +663,7 @@ impl Database {
     /// how many changed. Unknown ids are skipped.
     pub fn set_transfer_marks(&mut self, ids: &HashSet<u64>, mark: Option<TransferMark>) -> usize {
         let mut changed = 0;
-        for tx in self.transactions.iter_mut().filter(|tx| ids.contains(&tx.id) && tx.transfer != mark) {
+        for tx in self.transactions.filter_mut(|tx| ids.contains(&tx.id) && tx.transfer != mark) {
             tx.transfer = mark;
             changed += 1;
         }

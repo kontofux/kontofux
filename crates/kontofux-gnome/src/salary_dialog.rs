@@ -116,11 +116,7 @@ pub(crate) fn present(window: &KontofuxWindow) {
         window.show_toast(&gettext("Kontofux is still analysing your transactions"));
         return;
     };
-    let current = {
-        let session = app.session();
-        let Some(session) = session.as_ref() else { return };
-        session.database.report_settings().salary.clone()
-    };
+    let Some(current) = app.with_database(|database| database.report_settings().salary.clone()) else { return };
     let salary = analysis.salary();
     let settings = app.settings();
     let offered = offered(salary);

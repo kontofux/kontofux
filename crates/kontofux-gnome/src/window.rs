@@ -46,7 +46,8 @@ use crate::account_dialog::{
 };
 use crate::accounts;
 use crate::application::{KontofuxApplication, LockTrigger, UndoOutcome, UndoToken};
-use crate::change::{Change, Views};
+use crate::bank_facts::bank_facts;
+use crate::change::{Change, Changed, Touched, Views};
 use crate::depot_edit;
 use crate::depot_overview::DepotOverview;
 use crate::depot_rows::{self, ScopeContent};
@@ -55,9 +56,13 @@ use crate::holdings_view::{DetailData, HoldingsView};
 use crate::lifecycle::{close_after_save, close_decision, CloseAction, CloseState, PendingClose};
 use crate::plain_text;
 use crate::reports_view::{DrillDown, KontofuxReportsView};
+use crate::row_list::Pending;
 use crate::saver::SaveFailure;
+use crate::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use crate::transaction_dialog::{AccountChoice, KontofuxTransactionDialog, TransactionDraft};
+use crate::transaction_rows::transfer_of;
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
+use crate::transfer_shortcut;
 
 /// Window actions that need the unlocked database.
 const SESSION_ACTIONS: &[&str] = &[
@@ -65,9 +70,11 @@ const SESSION_ACTIONS: &[&str] = &[
     "bank-connections",
     "add-bank-connection",
     "synchronize",
+    "statements",
     "fetch-statements",
     "new-transfer",
     "payment-orders",
+    "address-book",
     "change-password",
     "lock",
     "find",
@@ -157,7 +164,7 @@ mod imp {
         #[template_child]
         pub balance_chart_axis: TemplateChild<gtk::DrawingArea>,
         #[template_child]
-        pub balance_chart_scroller: TemplateChild<gtk::ScrolledWindow>,
+        pub balance_chart_scrollbar: TemplateChild<gtk::Scrollbar>,
         #[template_child]
         pub balance_chart: TemplateChild<gtk::DrawingArea>,
         #[template_child]
@@ -171,7 +178,10 @@ mod imp {
         /// the Overview summary/chart and the Transactions tab.
         pub(crate) selected_filter: Cell<accounts::AccountFilter>,
 
-        /// True while `refresh_sidebar` rebuilds the account sidebar, so
+        /// The account sidebar's rows, updated in place where they can be.
+        pub(crate) sidebar_rows: RefCell<accounts::SidebarRows>,
+
+        /// True while `refresh_sidebar` updates the account sidebar, so
         /// the selections that removing and restoring rows emit don't each
         /// refresh the view.
         pub(crate) rebuilding_sidebar: Cell<bool>,
@@ -179,19 +189,17 @@ mod imp {
         /// Which granularity the balance chart is grouped at.
         pub(crate) selected_period: Cell<kontofux_core::BalancePeriod>,
 
-        /// The balance chart shows (and keeps showing) its newest data;
-        /// cleared when the user scrolls away from the end.
-        pub(crate) chart_follows_end: Cell<bool>,
-        /// Set while the window itself moves the chart's scroll position.
-        pub(crate) chart_scrolling: Cell<bool>,
-        /// A scroll to the chart's end waits for the layout to finish.
-        pub(crate) chart_scroll_pending: Cell<bool>,
+        /// The balance chart's horizontal panning.
+        pub(crate) balance_chart_pan: OnceCell<crate::chart_pan::ChartPan>,
 
         /// The Transactions tab's content, built once.
         pub(crate) transactions_view: OnceCell<Rc<TransactionsView>>,
-        /// Whether the Transactions tab must catch up with the data before
-        /// it is next shown (it is updated only while visible).
-        pub(crate) transactions_dirty: Cell<bool>,
+        /// What the Transactions tab must catch up with before it is next
+        /// shown (it is updated only while visible).
+        pub(crate) transactions_pending: RefCell<Pending>,
+        /// Whether the Overview's figures must catch up before it is next
+        /// shown.
+        pub(crate) overview_dirty: Cell<bool>,
         /// Whether that update should scroll to the top (a different
         /// account selection).
         pub(crate) transactions_scroll_to_top: Cell<bool>,
@@ -215,6 +223,9 @@ mod imp {
         /// The open "Transfers Between Your Accounts" dialog, refreshed
         /// with each new analysis.
         pub(crate) transfers: RefCell<std::rc::Weak<crate::transfers_dialog::Transfers>>,
+        /// The open "Address Book" dialog, listed anew after every change
+        /// to the database.
+        pub(crate) address_book: RefCell<std::rc::Weak<crate::address_book::AddressBook>>,
 
         /// What a close request waits for (see `crate::lifecycle`).
         pub(crate) pending_close: Cell<PendingClose>,
@@ -265,7 +276,7 @@ mod imp {
                     win.update_adaptive_chrome();
                 }
             });
-            self.transactions_dirty.set(true);
+            self.overview_dirty.set(true);
             let view = obj.build_transactions_view();
             self.transactions_box.append(view.widget());
             let _ = self.transactions_view.set(view);
@@ -294,10 +305,11 @@ mod imp {
                 }
             });
 
-            // The Transactions tab catches up once it is shown.
+            // A tab catches up once it is shown.
             let win = obj.downgrade();
             self.view_stack.connect_visible_child_name_notify(move |_| {
                 if let Some(win) = win.upgrade() {
+                    win.update_overview_if_needed();
                     win.update_transactions_if_needed();
                     win.update_holdings_if_needed();
                     win.update_reports_if_needed();
@@ -417,22 +429,46 @@ impl KontofuxWindow {
         let synchronize_action = gio::ActionEntry::builder("synchronize")
             .activate(move |win: &Self, _, _| win.synchronize(SyncScope::All))
             .build();
+        let statements_action = gio::ActionEntry::builder("statements")
+            .activate(move |win: &Self, _, _| crate::statements_view::present(win, win.imp().selected_filter.get()))
+            .build();
         let fetch_statements_action = gio::ActionEntry::builder("fetch-statements")
             .activate(move |win: &Self, _, _| {
                 let window = win.clone();
                 glib::spawn_future_local(async move {
                     let scope = kontofux_banking_app::statements::StatementScope::All;
-                    if let Some(message) = crate::statements_view::fetch_new_statements(&window, scope).await {
-                        window.show_toast(&message);
+                    if let Some(fetched) = crate::statements_view::fetch_new_statements(&window, scope).await {
+                        window.show_fetched_statements(&fetched);
                     }
                 });
             })
             .build();
         let new_transfer_action = gio::ActionEntry::builder("new-transfer")
-            .activate(move |win: &Self, _, _| crate::payment_dialog::present_transfer(win, None))
+            .activate(move |win: &Self, _, _| crate::payment_dialog::present_transfer(win, None, None))
+            .build();
+        let new_transfer_from_action = gio::ActionEntry::builder(transfer_shortcut::NEW_TRANSFER_FROM_ACTION)
+            .parameter_type(Some(&u64::static_variant_type()))
+            .activate(move |win: &Self, _, target| {
+                if let Some(from) = target.and_then(u64::from_variant) {
+                    crate::payment_dialog::present_transfer(win, Some(from), None);
+                }
+            })
+            .build();
+        let transfer_to_action = gio::ActionEntry::builder(transfer_shortcut::TRANSFER_TO_ACTION)
+            .parameter_type(Some(&transfer_shortcut::target_type()))
+            .activate(move |win: &Self, _, target| {
+                if let Some((from, to)) = target.and_then(transfer_shortcut::parse_target) {
+                    crate::payment_dialog::present_transfer(win, Some(from), Some(to));
+                }
+            })
             .build();
         let payment_orders_action = gio::ActionEntry::builder("payment-orders")
             .activate(move |win: &Self, _, _| crate::payment_orders_view::present(win))
+            .build();
+        let address_book_action = gio::ActionEntry::builder("address-book")
+            .activate(move |win: &Self, _, _| {
+                crate::address_book::present(win, win);
+            })
             .build();
         let change_password_action = gio::ActionEntry::builder("change-password")
             .activate(move |win: &Self, _, _| crate::password_dialog::present(win))
@@ -461,9 +497,13 @@ impl KontofuxWindow {
             bank_connections_action,
             add_bank_connection_action,
             synchronize_action,
+            statements_action,
             fetch_statements_action,
             new_transfer_action,
+            new_transfer_from_action,
+            transfer_to_action,
             payment_orders_action,
+            address_book_action,
             change_password_action,
             lock_action,
             find_action,
@@ -528,7 +568,7 @@ impl KontofuxWindow {
         let weak = self.downgrade();
         let on_reviewed_changed = Box::new(move |id, reviewed| {
             if let Some(win) = weak.upgrade() {
-                win.app().mutate(Change::TransactionMarks, |db| {
+                win.app().mutate(Change::TransactionMarks.on([id]), |db| {
                     if let Some(tx) = db.transaction_mut(id) {
                         tx.checkmark = reviewed;
                     }
@@ -566,25 +606,25 @@ impl KontofuxWindow {
             }
         });
         let weak = self.downgrade();
+        let offers_payee = Box::new(move |id| weak.upgrade().is_some_and(|win| win.payee_of(id).is_some()));
+        let weak = self.downgrade();
+        let on_save_payee_requested = Box::new(move |id| {
+            if let Some(win) = weak.upgrade() {
+                win.save_payee(id);
+            }
+        });
+        let weak = self.downgrade();
         let on_selection_cleared = Box::new(move || {
             if let Some(win) = weak.upgrade() {
                 win.imp().drill_down.take();
             }
         });
         let weak = self.downgrade();
-        let details = Box::new(move |id| {
-            let Some(win) = weak.upgrade() else {
-                return Vec::new();
-            };
-            let app = win.app();
-            let session = app.session();
-            session
-                .as_ref()
-                .and_then(|session| session.database.transaction(id).map(transactions::transaction_details))
-                .unwrap_or_default()
-        });
+        let details =
+            Box::new(move |id| weak.upgrade().and_then(|win| win.transaction_details(id)).unwrap_or_default());
         TransactionsView::new(TransactionsCallbacks {
             on_create_requested,
+            transfer_targets: self.transfer_targets(),
             on_edit_requested,
             on_delete_requested,
             on_reviewed_changed,
@@ -593,15 +633,65 @@ impl KontofuxWindow {
             on_recurring_requested,
             on_transfer_changed,
             on_depot_record_requested,
+            offers_payee,
+            on_save_payee_requested,
             on_selection_cleared,
             details,
         })
     }
 
+    /// What the transaction `id` shows when its row is expanded.
+    fn transaction_details(&self, id: u64) -> Option<TransactionDetails> {
+        let app = self.app();
+        let session = app.session();
+        let database = &session.as_ref()?.database;
+        let transaction = database.transaction(id)?;
+        let context = DetailsContext {
+            transfer: transfer_of(transaction, app.analysis().as_deref()),
+            several_accounts: match self.selected_account_ids(database) {
+                Some(ids) => ids.len() > 1,
+                None => database.account_groups.iter().flat_map(|group| &group.accounts).nth(1).is_some(),
+            },
+            settings: app.settings(),
+        };
+        Some(transaction_details(database, transaction, context))
+    }
+
+    /// The payee of the transaction `id` as a new contact, if it could be
+    /// added to the address book (see `recipients::is_new_payee`): as the
+    /// bank names it, completed by the transfer sent with Kontofux.
+    fn payee_of(&self, id: u64) -> Option<crate::address_book::ContactDraft> {
+        let app = self.app();
+        let session = app.session();
+        let database = &session.as_ref()?.database;
+        let payee = OtherSide::of(database, database.transaction(id)?, None);
+        let iban = payee.iban?.text;
+        kontofux_core::recipients::is_new_payee(database, &iban).then(|| {
+            let name = payee.name.map(|name| name.text).unwrap_or_default();
+            crate::address_book::ContactDraft::payee(&name, &iban, payee.bic.as_ref().map(|bic| bic.text.as_str()))
+        })
+    }
+
+    /// "Add Payee to Address Book…": the contact editor, filled in with the
+    /// payee of the transaction `id`.
+    fn save_payee(&self, id: u64) {
+        let Some(draft) = self.payee_of(id) else { return };
+        let weak = self.downgrade();
+        let editing = crate::address_book::Editing::New(draft);
+        crate::address_book::present_editor(self, self, editing, move |message, token| {
+            if let Some(win) = weak.upgrade() {
+                win.show_undo_toast(&message, token);
+            }
+        });
+    }
+
     /// Shows what `change` touched (called by the application after every
     /// change to the database).
-    pub(crate) fn database_changed(&self, change: Change) {
-        self.refresh(change.views());
+    pub(crate) fn database_changed(&self, change: &Changed) {
+        self.refresh_changed(change.kind.views(), &change.transactions);
+        if change.may_touch_contacts() {
+            crate::address_book::database_changed(self);
+        }
     }
 
     /// Re-renders everything so it picks up a just-changed setting (e.g.
@@ -612,6 +702,11 @@ impl KontofuxWindow {
 
     /// Refreshes `views` from the session. A no-op while locked.
     pub(crate) fn refresh(&self, views: Views) {
+        self.refresh_changed(views, &Touched::Any);
+    }
+
+    /// Refreshes `views` after a change that touched `touched`.
+    fn refresh_changed(&self, views: Views, touched: &Touched) {
         if self.app().session().is_none() {
             return;
         }
@@ -624,7 +719,7 @@ impl KontofuxWindow {
             self.refresh_overview();
         }
         if views.transactions {
-            self.imp().transactions_dirty.set(true);
+            self.imp().transactions_pending.borrow_mut().changed(touched);
             self.update_transactions_if_needed();
         }
         if views.holdings {
@@ -641,8 +736,9 @@ impl KontofuxWindow {
     /// show the new scope, the list from its top.
     fn refresh_selection(&self) {
         let imp = self.imp();
+        self.update_transfer_sender();
         self.refresh_overview();
-        imp.transactions_dirty.set(true);
+        imp.transactions_pending.replace(Pending::reload());
         imp.transactions_scroll_to_top.set(true);
         self.apply_drill_down();
         self.update_transactions_if_needed();
@@ -652,7 +748,7 @@ impl KontofuxWindow {
         self.update_reports_if_needed();
     }
 
-    /// Rebuilds the account sidebar. Returns whether the selection had to
+    /// Updates the account sidebar. Returns whether the selection had to
     /// change (the selected account or group is gone).
     fn refresh_sidebar(&self) -> bool {
         let imp = self.imp();
@@ -663,11 +759,6 @@ impl KontofuxWindow {
         };
         let database = &session.database;
 
-        // Removing and restoring rows emits `row-selected`; ignored here.
-        imp.rebuilding_sidebar.set(true);
-        while let Some(child) = imp.account_list.first_child() {
-            imp.account_list.remove(&child);
-        }
         let marks = accounts::AccountMarks {
             last_syncs: database.account_links.iter().map(|link| (link.account_id, link.last_sync)).collect(),
             statement_counts: database.statement_counts(),
@@ -688,17 +779,15 @@ impl KontofuxWindow {
         let has_accounts = database.account_groups.iter().any(|group| !group.accounts.is_empty());
         imp.content_stack.set_visible_child_name(if has_accounts { "views" } else { "no-accounts" });
         let previous = imp.selected_filter.get();
-        let resolved = accounts::populate(
-            &imp.account_list,
-            &database.account_groups,
-            app.settings(),
-            previous,
-            &marks,
-            self.sidebar_callbacks(),
-        );
+        let data = accounts::SidebarData { groups: &database.account_groups, settings: app.settings(), marks: &marks };
+        // Removing and restoring rows emits `row-selected`; ignored here.
+        imp.rebuilding_sidebar.set(true);
+        let resolved =
+            imp.sidebar_rows.borrow_mut().update(&imp.account_list, &data, previous, || self.sidebar_callbacks());
         imp.rebuilding_sidebar.set(false);
         imp.selected_filter.set(resolved);
         drop(session_ref);
+        self.update_transfer_sender();
         self.update_adaptive_chrome();
         resolved != previous
     }
@@ -720,12 +809,43 @@ impl KontofuxWindow {
             on_edit_requested: on(self, |win, id| win.open_edit_account_dialog(id)),
             on_edit_group_requested: Box::new(move |id, name| on_edit_group((id, name))),
             on_sync_requested: on(self, |win, id| win.synchronize(SyncScope::Account(id))),
-            on_statements_requested: on(self, crate::statements_view::present),
-            on_transfer_requested: on(self, |win, id| crate::payment_dialog::present_transfer(win, Some(id))),
+            on_statements_requested: on(self, |win, id| {
+                crate::statements_view::present(win, accounts::AccountFilter::Account(id));
+            }),
+            on_transfer_requested: on(self, |win, id| crate::payment_dialog::present_transfer(win, Some(id), None)),
+            transfer_targets: self.transfer_targets(),
             on_standing_orders_requested: on(self, crate::standing_orders_view::present),
             on_scheduled_transfers_requested: on(self, crate::scheduled_transfers_view::present),
             on_forget_dismissed_requested: Box::new(move |id, name| on_forget((id, name))),
         }
+    }
+
+    /// What "Transfer To" offers from an account, read from the session
+    /// when asked (nothing while locked).
+    fn transfer_targets(&self) -> transfer_shortcut::TargetsSource {
+        let weak = self.downgrade();
+        Rc::new(move |from| {
+            let Some(win) = weak.upgrade() else { return Vec::new() };
+            let app = win.app();
+            let session = app.session();
+            session
+                .as_ref()
+                .map(|session| kontofux_core::recipients::transfer_targets(&session.database, from))
+                .unwrap_or_default()
+        })
+    }
+
+    /// Offers transfers from the selected account on the transactions' "+"
+    /// button, if it sends any (see `transfer_shortcut::sender_of`).
+    fn update_transfer_sender(&self) {
+        let app = self.app();
+        let session = app.session();
+        let sender = session.as_ref().and_then(|session| {
+            transfer_shortcut::sender_of(self.imp().selected_filter.get(), |id| {
+                kontofux_core::recipients::sends_transfers(&session.database, id)
+            })
+        });
+        self.transactions_view().set_transfer_sender(sender);
     }
 
     /// Which account ids `imp.selected_filter`'s current scope covers, for
@@ -762,7 +882,9 @@ impl KontofuxWindow {
     /// stale and actually visible.
     pub(crate) fn update_transactions_if_needed(&self) {
         let imp = self.imp();
-        if !imp.transactions_dirty.get() || imp.view_stack.visible_child_name().as_deref() != Some("transactions") {
+        if imp.transactions_pending.borrow().is_none()
+            || imp.view_stack.visible_child_name().as_deref() != Some(depot_rows::TRANSACTIONS_PAGE)
+        {
             return;
         }
         let app = self.app();
@@ -772,16 +894,15 @@ impl KontofuxWindow {
         };
         let database = &session.database;
         let account_ids = self.selected_account_ids(database);
-        let transactions = database.transactions_newest_first(account_ids.as_deref());
         let analysis = app.analysis();
-        self.transactions_view().update(
-            &transactions,
-            &crate::transaction_rows::RowNames::of(database),
-            analysis.as_deref(),
-            app.settings(),
-            imp.transactions_scroll_to_top.replace(false),
-        );
-        imp.transactions_dirty.set(false);
+        let source = transactions::Source {
+            database,
+            account_ids: account_ids.as_deref(),
+            analysis: analysis.as_ref(),
+            settings: app.settings(),
+        };
+        let catch_up = imp.transactions_pending.borrow_mut().take();
+        self.transactions_view().catch_up(catch_up, &source, imp.transactions_scroll_to_top.replace(false));
     }
 
     fn holdings_view(&self) -> &Rc<HoldingsView> {
@@ -878,13 +999,12 @@ impl KontofuxWindow {
         }
         imp.toast_overlay.dismiss_all();
         imp.rebuilding_sidebar.set(true);
-        while let Some(child) = imp.account_list.first_child() {
-            imp.account_list.remove(&child);
-        }
+        imp.sidebar_rows.borrow_mut().clear(&imp.account_list);
         imp.rebuilding_sidebar.set(false);
         imp.selected_filter.set(accounts::AccountFilter::All);
         self.transactions_view().clear();
-        imp.transactions_dirty.set(true);
+        imp.transactions_pending.replace(Pending::reload());
+        imp.overview_dirty.set(true);
         self.holdings_view().clear();
         imp.holdings_dirty.set(true);
         self.depot_overview().clear();
@@ -956,6 +1076,7 @@ impl KontofuxWindow {
             &existing_groups,
             facts,
             &reference_candidates(database),
+            &bank_facts(database, account, app.settings()),
             app.settings().number_format(),
         );
         drop(session_ref);
@@ -1075,7 +1196,7 @@ impl KontofuxWindow {
         };
         let accounts = account_options(database);
         let automatic = crate::reports::automatic_category(app.analysis().as_deref(), id)
-            .and_then(|category| crate::categories::full_names(database.categories()).remove(&category));
+            .and_then(|category| crate::categories::full_name(database.categories(), category));
 
         let dialog = KontofuxTransactionDialog::new_for_edit(
             transaction,
@@ -1092,7 +1213,7 @@ impl KontofuxWindow {
                 // Applied on top of the stored transaction, so everything
                 // the dialog doesn't show (bank/SEPA references, provenance
                 // used for duplicate detection) is kept.
-                let result = win.app().try_mutate(Change::Ledger, |db| {
+                let result = win.app().try_mutate(Change::Ledger.on([id]), |db| {
                     let Some(existing) = db.transaction(id).cloned() else {
                         return Ok(false);
                     };
@@ -1114,7 +1235,7 @@ impl KontofuxWindow {
             };
             transaction.counterparty.clone()
         };
-        let result = app.mutate_with_undo(Change::Ledger, |db| db.remove_transaction(id));
+        let result = app.mutate_with_undo(Change::Ledger.on([id]), |db| db.remove_transaction(id));
         match result {
             Some(Ok((_, token))) => {
                 let message = if label.is_empty() {
@@ -1146,7 +1267,7 @@ impl KontofuxWindow {
                     });
                     return;
                 }
-                let result = self.app().mutate_with_undo(Change::TransactionMarks, |db| {
+                let result = self.app().mutate_with_undo(Change::TransactionMarks.on(ids.iter().copied()), |db| {
                     Ok::<_, std::convert::Infallible>(db.set_transactions_reviewed(&ids, reviewed))
                 });
                 if let Some(Ok((changed, token))) = result {
@@ -1190,7 +1311,8 @@ impl KontofuxWindow {
         let weak = self.downgrade();
         dialog.connect_response(Some("delete"), move |_, _| {
             let Some(win) = weak.upgrade() else { return };
-            match win.app().mutate_with_undo(Change::Ledger, |db| db.remove_transactions(&ids)) {
+            let change = Change::Ledger.on(ids.iter().copied());
+            match win.app().mutate_with_undo(change, |db| db.remove_transactions(&ids)) {
                 Some(Ok((removed, token))) => {
                     let n = u32::try_from(removed).unwrap_or(u32::MAX);
                     let message = ngettext("{n} transaction deleted", "{n} transactions deleted", n)
@@ -1209,6 +1331,23 @@ impl KontofuxWindow {
         if let Some(Err(error)) = result {
             self.show_toast(&money_error_message(error));
         }
+    }
+
+    /// Tells what fetching statements of all accounts brought, with a
+    /// button to show them if there are new ones.
+    fn show_fetched_statements(&self, fetched: &crate::statements_view::Fetched) {
+        if fetched.stored == 0 {
+            self.show_toast(&fetched.message);
+            return;
+        }
+        let toast = plain_text::toast_builder().title(fetched.message.as_str()).button_label(gettext("_Show")).build();
+        let weak = self.downgrade();
+        toast.connect_button_clicked(move |_| {
+            if let Some(win) = weak.upgrade() {
+                crate::statements_view::present(&win, accounts::AccountFilter::All);
+            }
+        });
+        self.add_toast(toast);
     }
 
     pub(crate) fn show_toast(&self, message: &str) {
@@ -1368,6 +1507,9 @@ impl KontofuxWindow {
         let Some(app) = self.application().and_downcast::<KontofuxApplication>() else {
             return true;
         };
+        // Changes waiting for their save are saved now, not after a delay;
+        // the close then waits for that save like for any running one.
+        app.saver().hurry(&app);
         let service = app.bank_service();
         let state = CloseState {
             pending: imp.pending_close.get(),
@@ -1665,8 +1807,12 @@ mod tests {
 
     #[test]
     fn apply_transaction_draft_keeps_fields_the_dialog_does_not_edit() {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.text(kontofux_core::extras::keys::ULTIMATE_PARTY, "Shop");
+        let extras = extras.build();
         let existing = kontofux_core::Transaction {
             id: 7,
+            extras: extras.clone(),
             mandate_reference: Some("MNDT".to_string()),
             provenance: kontofux_core::TransactionProvenance {
                 bank_ref: Some("ASR-1".to_string()),
@@ -1692,6 +1838,7 @@ mod tests {
         assert_eq!(edited.counterparty, "New");
         assert_eq!(edited.amount, draft.amount);
         assert_eq!(edited.mandate_reference.as_deref(), Some("MNDT"));
+        assert_eq!(edited.extras, extras);
         assert_eq!(edited.provenance.bank_ref.as_deref(), Some("ASR-1"));
     }
 

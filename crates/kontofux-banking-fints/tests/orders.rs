@@ -23,7 +23,7 @@ use kontofux_banking::testing::ScriptedInteraction;
 use kontofux_banking::types::AccountRef;
 use kontofux_banking::{
     Answer, BankErrorKind, Event, InstantStatus, OrderField, OrderRequest, PaymentKind, PaymentOutcome, PaymentRequest,
-    PreparedOrder, Prompt, RequestProblem,
+    PreparedOrder, Prompt, RequestProblem, Validate,
 };
 use kontofux_banking_fints::store::Checkpoints;
 use kontofux_fints_banking::transport::Delivery;
@@ -32,6 +32,7 @@ use kontofux_fints_testkit::bank::{
     At, Fault, InstantOutcome, MockBank, MockTanMethod, PayeeOutcome, Reshape, Sca, Scenario, Target, Transaction,
 };
 use kontofux_fints_testkit::fixtures;
+use kontofux_model::extras::keys;
 use kontofux_model::{Currency, DoubtReason, Money, PayeeVerification, TrackedStatus};
 
 use crate::support::app::{answers, not_sent_kind, statuses, today, tracked, App};
@@ -474,6 +475,35 @@ fn a_matching_payee_is_recorded_with_the_order() {
     assert_eq!(result.outcome, PaymentOutcome::Accepted);
     assert_eq!(result.payee_verification, Some(PayeeVerification::Match));
     assert!(!result.payee_warning_accepted);
+}
+
+/// What the bank needs to find the order when asked about it, and why it
+/// couldn't check the payee.
+#[test]
+fn what_the_bank_says_about_an_order_comes_with_it() {
+    let reason = "Empfängerbank nicht erreichbar";
+    let check = PayeeOutcome::NotApplicable { reason: Some(reason.into()) };
+    let mut app = App::new(Scenario::new().payee_check(check));
+    let order = standard(1);
+    let prepared = app.prepare(&order).unwrap();
+
+    let result = app.submit(&order, &prepared, |script| {
+        answers(script, &[fixtures::PIN]);
+        script.answer(Answer::Approved);
+        answers(script, &[fixtures::TAN]);
+    });
+
+    assert_eq!(result.payee_verification, Some(PayeeVerification::NotPossible));
+    assert_eq!(result.extras.text(keys::PAYEE_CHECK_TEXT), Some(reason));
+    assert_eq!(result.extras.text(keys::ORDER_ID), None, "a bank gives a single transfer none");
+    assert_eq!(result.validate(), Ok(()));
+
+    let mut app = App::new(exempt());
+    let result = app.send(&standard(2));
+    assert!(result.extras.text(keys::PROCESSING_REFERENCE).is_some(), "{:?}", result.extras);
+    let result = app.send(&transfer(3, PaymentKind::Instant, "Pizza"));
+    assert!(result.extras.text(keys::ORDER_ID).is_some(), "{:?}", result.extras);
+    assert_eq!(result.extras.get(keys::PAYMENT_STATUS), Some(7), "executed");
 }
 
 #[test]

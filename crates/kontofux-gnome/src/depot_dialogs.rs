@@ -38,6 +38,7 @@
 // `crate::depot_payments`.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -45,18 +46,19 @@ use gettextrs::gettext;
 use gtk::glib;
 use kontofux_banking_app::sync::SyncScope;
 use kontofux_core::depot::{PaymentLink, SecurityEntry};
-use kontofux_core::{Currency, Date, PriceUnit, QuantityKind, Settings};
+use kontofux_core::{Currency, Date, PriceUnit, QuantityKind, Settings, Transaction};
 
 use crate::change::Change;
 use crate::depot_edit::{
-    self, EntryChoice, EntryContext, EntryExtra, EntryField, EntryForm, EntryPrefill, PriceRow, SecurityField,
-    SecurityForm, SecurityUsage, ENTRY_CHOICES,
+    self, EntryChoice, EntryContext, EntryExtra, EntryField, EntryForm, EntryPrefill, SecurityField, SecurityForm,
+    SecurityUsage, ENTRY_CHOICES,
 };
 use crate::depot_payments;
+use crate::detail_row::detail_row;
 use crate::holdings_view::HoldingsAction;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::{self, mark_invalid};
-use crate::KontofuxWindow;
+use crate::{depot_bank_details, KontofuxWindow};
 
 /// How far back "Get Older Movements From Bank" suggests to go, in days.
 const HISTORY_PRESELECTION_DAYS: i64 = 365;
@@ -70,12 +72,9 @@ pub(crate) fn handle(window: &KontofuxWindow, action: HoldingsAction) {
             EntryDialog::present(window, account, Start::New { choice, security, prefill, added_security: false })
         }
         HoldingsAction::Mismatch { account, security, action } => {
-            let start = {
-                let app = window.app();
-                let session = app.session();
-                let Some(session) = session.as_ref() else { return };
-                depot_edit::mismatch_entry(&session.database, account, security, action)
-            };
+            let start =
+                window.app().with_database(|database| depot_edit::mismatch_entry(database, account, security, action));
+            let Some(start) = start else { return };
             match start {
                 Some((choice, prefill)) => {
                     let start = Start::New { choice, security: Some(security), prefill, added_security: false };
@@ -360,6 +359,15 @@ impl EntryDialog {
         page.add(&what);
         page.add(&figures);
         page.add(&more);
+
+        let said = original.as_ref().map(|entry| depot_bank_details::movement_rows(entry, settings));
+        if let Some(said) = said.filter(|said| !said.is_empty()) {
+            let group = plain_text::preferences_group(&gettext("From the Bank"), "");
+            let rows = widgets::boxed_list();
+            said.iter().for_each(|texts| rows.append(&detail_row(texts, &[])));
+            group.add(&rows);
+            page.add(&group);
+        }
 
         let extra = depot_edit::entry_extra(original.as_ref());
         let extra_group = adw::PreferencesGroup::new();
@@ -664,12 +672,14 @@ impl EntryDialog {
             let Some(session) = session.as_ref() else { return };
             let database = &session.database;
             let entry = self.original.as_ref().map(|entry| entry.id);
-            database
-                .payment_candidates(self.account_id, entry, day, direction)
-                .into_iter()
+            let ids = database.payment_candidates(self.account_id, entry, day, direction);
+            let wanted: HashSet<u64> = ids.iter().copied().collect();
+            let found: HashMap<u64, &Transaction> =
+                database.transactions_with_ids(&wanted).map(|transaction| (transaction.id, transaction)).collect();
+            ids.into_iter()
                 .filter_map(|id| {
-                    let transaction = database.transaction(id)?;
-                    let text = depot_payments::transaction_text(database, id, self.settings)?;
+                    let transaction = found.get(&id)?;
+                    let text = depot_payments::transaction_line(database, transaction, self.settings);
                     Some((id, depot_payments::transaction_title(transaction), text))
                 })
                 .collect()
@@ -1263,10 +1273,8 @@ fn confirm_remove_security(
 fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
     let app = window.app();
     let settings = app.settings();
-    let rows: Vec<PriceRow> = {
-        let session = app.session();
-        let Some(session) = session.as_ref() else { return };
-        depot_edit::price_rows(&session.database, account_id, settings)
+    let Some(rows) = app.with_database(|database| depot_edit::price_rows(database, account_id, settings)) else {
+        return;
     };
     if rows.is_empty() {
         window.show_toast(&gettext("This securities account holds nothing to price."));

@@ -266,7 +266,7 @@ mod tests {
                 }),
                 backend_ref: Some("1".into()),
             },
-            fetch: FetchRequest { accounts: vec![account("a"), account("b")] },
+            fetch: FetchRequest { accounts: vec![account("a"), account("b")], movements_without_tan: false },
         }
     }
 

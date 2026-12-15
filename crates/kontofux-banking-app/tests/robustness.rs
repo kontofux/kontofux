@@ -21,9 +21,11 @@ use kontofux_banking::{
     RemoteTransaction, Response,
 };
 use kontofux_banking_app::{import, sync};
+use kontofux_core::extras::{keys, ExactAmount, Record};
 use kontofux_core::{
-    AccountType, BackendId, BankAccount, BookingStatus, ConnectionKind, Currency, Database, Date, Decimal, FinTsPinTan,
-    Isin, LinkDecision, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice, SyncBatch, Timestamp, Wkn,
+    AccountType, BackendId, BankAccount, BankExtras, BookingStatus, ConnectionKind, Currency, Database, Date, Decimal,
+    FinTsPinTan, Isin, LinkDecision, Money, PriceUnit, Quantity, QuantityKind, SecurityPrice, SyncBatch, Timestamp,
+    Wkn,
 };
 use kontofux_fuzz::{Campaign, TrackingAllocator};
 
@@ -67,7 +69,23 @@ fn transaction(minor: i64, bank_ref: &str) -> RemoteTransaction {
         return_reason: None,
         bank_ref: Some(bank_ref.into()),
         external_id: None,
+        extras: said_about_a_transaction(),
     }
+}
+
+/// Bank data with every shape a transaction has.
+fn said_about_a_transaction() -> BankExtras {
+    let amount = ExactAmount { value: "50.005".parse().unwrap(), currency: Currency::EUR };
+    let mut part = Record::builder();
+    part.text(keys::NAME, "Max Mustermann").put(keys::AMOUNT, amount);
+    let mut extras = BankExtras::builder();
+    extras
+        .text(keys::ISO_CODE, "PMNT/RCDT/ESCT")
+        .put(keys::ORIGINAL_AMOUNT, amount)
+        .mark(keys::REVERSAL, true)
+        .put(keys::BATCH_COUNT, 12)
+        .records(keys::PARTS, vec![part.build().unwrap()]);
+    extras.build()
 }
 
 fn imported_response() -> ServiceMessage {
@@ -91,6 +109,9 @@ fn imported_response() -> ServiceMessage {
             skipped_entries: 0,
             holdings: None,
             depot_movements: None,
+            balance_details: kontofux_core::BankExtras::default(),
+            statements: Vec::new(),
+            movements_need_tan: false,
         },
     }];
     let file = ImportedFile { format: FileFormat::Camt, accounts };
@@ -127,6 +148,7 @@ fn security(isin: Option<&str>, name: &str) -> RemoteSecurity {
         wkn: Some(Wkn::new("514000").unwrap()),
         name: name.into(),
         type_code: Some("111".into()),
+        extras: kontofux_core::BankExtras::default(),
     }
 }
 
@@ -150,6 +172,7 @@ fn movement(direction: MovementDirection, reversal: bool) -> RemoteSecurityMovem
         settlement_date: None,
         reversal,
         narrative: "Kauf\nXETRA".into(),
+        extras: kontofux_core::BankExtras::default(),
     }
 }
 
@@ -164,6 +187,7 @@ fn depot_response() -> ServiceMessage {
         market_values: vec![eur(191_348)],
         cost_price: Some(per_unit(120, 0)),
         purchase_date: Some(DAY),
+        extras: kontofux_core::BankExtras::default(),
     };
     let bond = RemotePosition {
         security: security(None, "Beispiel Finance 4,25% 2024(2031)"),
@@ -173,6 +197,7 @@ fn depot_response() -> ServiceMessage {
         market_values: vec![eur(506_875)],
         cost_price: None,
         purchase_date: None,
+        extras: kontofux_core::BankExtras::default(),
     };
     let data = AccountData {
         holdings: Some(RemoteHoldings {
@@ -182,6 +207,7 @@ fn depot_response() -> ServiceMessage {
             positions: vec![share, bond],
             incomplete: false,
             skipped: 0,
+            extras: kontofux_core::BankExtras::default(),
         }),
         depot_movements: Some(RemoteDepotMovements {
             read_range: DateRange { from: Date::new(2026, 2, 1).unwrap(), to: Some(DAY) },
@@ -192,6 +218,7 @@ fn depot_response() -> ServiceMessage {
             ],
             incomplete: false,
             skipped: 0,
+            statements: Vec::new(),
         }),
         ..AccountData::default()
     };
@@ -240,9 +267,12 @@ fn synced_depot_data_applies_safely() {
                     fetched_on,
                     booked_balance: None,
                     available_balance: None,
+                    balance_details: kontofux_core::BankExtras::default(),
+                    statements: Vec::new(),
                     transactions: None,
                     holdings: data.holdings.clone().map(sync::sync_holdings),
                     security_movements: data.depot_movements.clone().map(|m| sync::sync_movements(m, fetched_on)),
+                    movements_need_tan: None,
                 };
                 let _ = db.apply_sync_batch(batch);
             }

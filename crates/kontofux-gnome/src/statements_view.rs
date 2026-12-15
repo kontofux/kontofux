@@ -5,8 +5,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Electronic statements: the "Statements" dialog of an account (list,
-// open in the default viewer, save a copy) and "Fetch New Statements"
+// Electronic statements: the "Statements" dialog of an account, a group or
+// all accounts (one list per account, open in the default viewer, save a
+// copy) and "Fetch New Statements"
 // (see `kontofux_banking_app::statements`). Documents are stored encrypted
 // (`kontofux_core::BlobStore`); encryption, decryption and file I/O run on
 // worker threads. New statements are highlighted until opened or saved.
@@ -19,12 +20,16 @@ use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use kontofux_banking::Response;
 use kontofux_banking_app::statements::{self, ReceivedStatement, StatementScope};
+use kontofux_core::extras::keys;
 use kontofux_core::{Attachment, AttachmentError, StatementInfo, Timestamp};
 
+use crate::accounts::AccountFilter;
 use crate::application::KontofuxApplication;
+use crate::bank_details::plain_row;
 use crate::bank_service::{self, BankFailure};
 use crate::change::Change;
 use crate::dates::{format_date, format_timestamp, today};
+use crate::detail_row::{detail_row, DetailTexts};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::KontofuxWindow;
 
@@ -45,43 +50,154 @@ pub(crate) fn statement_title(info: Option<&StatementInfo>, received: Timestamp)
                 .replace("{end}", &format_date(end))
         }
         _ => {
-            // Translators: a statement without number or period, by when it arrived.
-            gettext("Statement of {date}").replace("{date}", &format_timestamp(received))
+            let created = info.extras.get(keys::CREATED_ON).map(format_date);
+            // Translators: a statement without number or period, by when the
+            // bank made it or it arrived.
+            gettext("Statement of {date}").replace("{date}", &created.unwrap_or_else(|| format_timestamp(received)))
         }
     }
 }
 
-/// Opens the "Statements" dialog of `account_id`.
-pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
+/// What the bank has to tell with a statement: about the closing of the
+/// account, which starts the time to object to it, and about its terms.
+fn notes(info: Option<&StatementInfo>) -> Vec<DetailTexts> {
+    let Some(extras) = info.map(|info| &info.extras) else { return Vec::new() };
+    [
+        // Translators: what a bank has to say about the closing of an
+        // account, with the time to object ("Informationen zum
+        // Rechnungsabschluss").
+        plain_row(gettext("Information on the Closing of the Account"), extras.text(keys::CLOSING_INFORMATION)),
+        // Translators: what a bank says about its terms and conditions
+        // ("Informationen zu Kundenbedingungen").
+        plain_row(gettext("Information on the Terms and Conditions"), extras.text(keys::TERMS)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// One account a statements dialog covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ScopeAccount {
+    id: u64,
+    name: String,
+    /// The account's group in the sidebar, where the dialog covers all
+    /// groups: accounts of different banks often have the same name.
+    group: Option<String>,
+    /// Linked to a bank: its statements can be fetched.
+    linked: bool,
+}
+
+/// What a statements dialog shows: the statements of one account, of a
+/// group's accounts or of all accounts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Scope {
+    filter: AccountFilter,
+    title: String,
+    /// The accounts covered, in the sidebar's order.
+    accounts: Vec<ScopeAccount>,
+}
+
+impl Scope {
+    /// The scope of `filter` in `database`; `None` if its group or account
+    /// is gone.
+    fn of(database: &kontofux_core::Database, filter: AccountFilter) -> Option<Self> {
+        let scoped = |account: &kontofux_core::Account, group: Option<&str>| ScopeAccount {
+            id: account.id,
+            name: account.name.clone(),
+            group: group.map(str::to_owned),
+            linked: database.account_link(account.id).is_some(),
+        };
+        let groups = &database.account_groups;
+        let (name, accounts) = match filter {
+            AccountFilter::All => {
+                let accounts = groups.iter().flat_map(|group| group.accounts.iter().map(move |a| (a, &group.name)));
+                (None, accounts.map(|(account, group)| scoped(account, Some(group))).collect())
+            }
+            AccountFilter::Group(id) => {
+                let group = groups.iter().find(|group| group.id == id)?;
+                (Some(group.name.as_str()), group.accounts.iter().map(|account| scoped(account, None)).collect())
+            }
+            AccountFilter::Account(id) => {
+                let found = database.account(id)?;
+                (Some(found.name.as_str()), vec![scoped(found, None)])
+            }
+        };
+        let title = match name {
+            // Translators: dialog title, e.g. "Statements – Girokonto" (an account's or a group's name).
+            Some(name) => gettext("Statements – {account}").replace("{account}", name),
+            None => gettext("Statements"),
+        };
+        Some(Scope { filter, title, accounts })
+    }
+
+    /// One account: its statements are listed without a heading, and an
+    /// empty list speaks of "this account".
+    fn is_single_account(&self) -> bool {
+        matches!(self.filter, AccountFilter::Account(_))
+    }
+
+    /// Whether "Fetch New" is offered: some account in scope is linked.
+    fn offers_fetch(&self) -> bool {
+        self.accounts.iter().any(|account| account.linked)
+    }
+
+    /// What "Fetch New" fetches.
+    fn statement_scope(&self) -> StatementScope {
+        statement_scope(self.filter)
+    }
+
+    /// What the dialog says while there are no statements.
+    fn empty_description(&self) -> String {
+        if self.offers_fetch() {
+            gettext("Electronic statements from your bank appear here once they have been fetched.")
+        } else if self.is_single_account() {
+            gettext("Link this account to a bank connection to fetch its electronic statements.")
+        } else {
+            gettext("Link an account to a bank connection to fetch its electronic statements.")
+        }
+    }
+
+    /// The heading of an account's statements, and the line below it: its
+    /// name and, among all accounts, its group; nothing if the dialog is
+    /// about that account alone.
+    fn heading<'a>(&self, account: &'a ScopeAccount) -> (&'a str, &'a str) {
+        if self.is_single_account() {
+            ("", "")
+        } else {
+            (&account.name, account.group.as_deref().unwrap_or_default())
+        }
+    }
+}
+
+/// Which accounts fetching statements for the sidebar's `filter` covers.
+pub(crate) fn statement_scope(filter: AccountFilter) -> StatementScope {
+    match filter {
+        AccountFilter::All => StatementScope::All,
+        AccountFilter::Group(id) => StatementScope::Group(id),
+        AccountFilter::Account(id) => StatementScope::Account(id),
+    }
+}
+
+/// Opens the "Statements" dialog of `filter`: one account, a group's
+/// accounts or all accounts.
+pub(crate) fn present(window: &KontofuxWindow, filter: AccountFilter) {
     let Some(app) = window.application().and_downcast::<KontofuxApplication>() else {
         return;
     };
-    let (name, linked) = {
-        let session = app.session();
-        let Some(session) = session.as_ref() else {
-            return;
-        };
-        let Some(account) = session.database.account(account_id) else {
-            return;
-        };
-        (account.name.clone(), session.database.account_link(account_id).is_some())
+    let Some(scope) = app.session().as_ref().and_then(|session| Scope::of(&session.database, filter)) else {
+        return;
     };
 
-    let list = gtk::ListBox::new();
-    list.add_css_class("boxed-list");
-    list.set_selection_mode(gtk::SelectionMode::None);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 24);
     let empty = adw::StatusPage::builder()
         .icon_name("x-office-document-symbolic")
         .title(gettext("No Statements"))
         .vexpand(true)
         .build();
-    empty.set_plain_description(&if linked {
-        gettext("Electronic statements from your bank appear here once they have been fetched.")
-    } else {
-        gettext("Link this account to a bank connection to fetch its electronic statements.")
-    });
+    empty.set_plain_description(&scope.empty_description());
     let clamp =
-        adw::Clamp::builder().child(&list).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build();
+        adw::Clamp::builder().child(&content).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build();
     let scrolled = gtk::ScrolledWindow::builder().child(&clamp).vexpand(true).build();
     let stack = gtk::Stack::new();
     stack.add_named(&empty, Some("empty"));
@@ -90,7 +206,7 @@ pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
     let header = adw::HeaderBar::new();
     let fetch_button = gtk::Button::with_mnemonic(&gettext("_Fetch New"));
     fetch_button.set_tooltip_text(Some(&gettext("Fetch new statements from the bank")));
-    fetch_button.set_visible(linked);
+    fetch_button.set_visible(scope.offers_fetch());
     header.pack_start(&fetch_button);
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
@@ -99,14 +215,13 @@ pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
     toasts.set_child(Some(&toolbar));
 
     let dialog = adw::Dialog::builder()
-        // Translators: dialog title, e.g. "Statements – Girokonto".
-        .title(gettext("Statements – {account}").replace("{account}", &name))
+        .title(scope.title.as_str())
         .content_width(520)
         .content_height(560)
         .child(&toasts)
         .build();
 
-    let view = Rc::new(View { app: app.downgrade(), window: window.downgrade(), account_id, list, stack, toasts });
+    let view = Rc::new(View { app: app.downgrade(), window: window.downgrade(), scope, content, stack, toasts });
     view.refresh();
 
     let weak = Rc::downgrade(&view);
@@ -120,63 +235,74 @@ pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
         button.set_sensitive(false);
         let button = button.clone();
         glib::spawn_future_local(async move {
-            if let Some(message) = fetch_new_statements(&window, StatementScope::Account(view.account_id)).await {
-                view.toasts.add_toast(plain_text::toast(&message));
+            if let Some(fetched) = fetch_new_statements(&window, view.scope.statement_scope()).await {
+                view.toasts.add_toast(plain_text::toast(&fetched.message));
             }
             view.refresh();
             button.set_sensitive(true);
         });
     });
     // The view lives as long as the dialog.
-    let keep = RefCell::new(Some(view));
-    dialog.connect_closed(move |_| {
-        keep.take();
-    });
+    crate::widgets::keep_until_closed(&dialog, view);
     dialog.present(Some(window));
 }
 
 struct View {
     app: glib::WeakRef<KontofuxApplication>,
     window: glib::WeakRef<KontofuxWindow>,
-    account_id: u64,
-    list: gtk::ListBox,
+    scope: Scope,
+    /// One group of rows per account with statements.
+    content: gtk::Box,
     stack: gtk::Stack,
     toasts: adw::ToastOverlay,
 }
 
 impl View {
     fn refresh(self: &Rc<Self>) {
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
-        }
+        crate::widgets::remove_children(&self.content);
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let statements: Vec<Attachment> = app
-            .session()
-            .as_ref()
-            .map(|s| s.database.statements_of(self.account_id).into_iter().cloned().collect())
-            .unwrap_or_default();
-        self.stack.set_visible_child_name(if statements.is_empty() { "empty" } else { "list" });
-        for statement in statements {
-            self.list.append(&self.row(statement));
+        let by_account: Vec<(&ScopeAccount, Vec<Attachment>)> = match app.session().as_ref() {
+            Some(session) => self
+                .scope
+                .accounts
+                .iter()
+                .filter_map(|account| {
+                    let statements: Vec<Attachment> =
+                        session.database.statements_of(account.id).into_iter().cloned().collect();
+                    (!statements.is_empty()).then_some((account, statements))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        self.stack.set_visible_child_name(if by_account.is_empty() { "empty" } else { "list" });
+        for (account, statements) in by_account {
+            let (title, description) = self.scope.heading(account);
+            let group = plain_text::preferences_group(title, description);
+            for statement in statements {
+                group.add(&self.row(statement));
+            }
+            self.content.append(&group);
         }
     }
 
-    fn row(self: &Rc<Self>, statement: Attachment) -> adw::ActionRow {
-        let row = plain_text::action_row(&statement_title(statement.statement.as_ref(), statement.created_at), "");
+    /// The row of `statement`; one the bank has something to tell with can be
+    /// expanded to read it.
+    fn row(self: &Rc<Self>, statement: Attachment) -> gtk::Widget {
+        let title = statement_title(statement.statement.as_ref(), statement.created_at);
         // Translators: "Received <date and time> · <file size>".
-        row.set_subtitle(
-            &gettext("Received {date} · {size}")
-                .replace("{date}", &format_timestamp(statement.created_at))
-                .replace("{size}", &glib::format_size(statement.size)),
-        );
+        let subtitle = gettext("Received {date} · {size}")
+            .replace("{date}", &format_timestamp(statement.created_at))
+            .replace("{size}", &glib::format_size(statement.size));
+        let notes = notes(statement.statement.as_ref());
+        let suffix = gtk::Box::builder().spacing(6).build();
         if statement.statement.as_ref().is_some_and(|info| !info.viewed) {
             let badge = gtk::Label::new(Some(&gettext("New")));
             badge.add_css_class("accent");
             badge.add_css_class("caption-heading");
             badge.set_valign(gtk::Align::Center);
-            row.add_suffix(&badge);
+            suffix.append(&badge);
         }
         let open = gtk::Button::from_icon_name("document-open-symbolic");
         open.set_tooltip_text(Some(&gettext("Open")));
@@ -187,9 +313,8 @@ impl View {
         for button in [&open, &save] {
             button.set_valign(gtk::Align::Center);
             button.add_css_class("flat");
-            row.add_suffix(button);
+            suffix.append(button);
         }
-        row.set_activatable_widget(Some(&open));
 
         let weak = Rc::downgrade(self);
         let attachment = statement.clone();
@@ -206,7 +331,22 @@ impl View {
                 glib::spawn_future_local(async move { view.save_as(attachment).await });
             }
         });
-        row
+        if notes.is_empty() {
+            let row = plain_text::action_row(&title, &subtitle);
+            row.add_suffix(&suffix);
+            row.set_activatable_widget(Some(&open));
+            return row.upcast();
+        }
+        let row = plain_text::expander_row(&title, &subtitle);
+        row.add_suffix(&suffix);
+        // They can be long: made when they are read first.
+        let pending = RefCell::new(notes);
+        row.connect_expanded_notify(move |row| {
+            if row.is_expanded() {
+                pending.take().iter().for_each(|texts| row.add_row(&detail_row(texts, &[])));
+            }
+        });
+        row.upcast()
     }
 
     fn toast(&self, message: &str) {
@@ -306,10 +446,28 @@ impl View {
     }
 }
 
+/// What fetching statements brought.
+pub(crate) struct Fetched {
+    /// A summary for a toast.
+    pub(crate) message: String,
+    /// How many new statements were stored.
+    pub(crate) stored: usize,
+}
+
+/// What a fetch for `scope` says when the bank offers no statements there.
+fn none_offered_text(scope: StatementScope) -> String {
+    match scope {
+        StatementScope::Account(_) => gettext("Your bank offers no electronic statements for this account."),
+        StatementScope::All | StatementScope::Group(_) => {
+            gettext("No bank offers electronic statements for these accounts.")
+        }
+    }
+}
+
 /// Fetches new statements for `scope`; each batch is stored encrypted and
 /// saved before the bank may count it as delivered ([`Receiver`]).
 /// Returns a summary for a toast; failures are shown in a dialog.
-pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: StatementScope) -> Option<String> {
+pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: StatementScope) -> Option<Fetched> {
     let app = window.application().and_downcast::<KontofuxApplication>()?;
     // What the bank sends is stored before the database may lock.
     let _unlocked = app.hold_unlocked();
@@ -322,7 +480,7 @@ pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: Stateme
     };
     let plans = app.session().as_ref().map(|s| statements::plan(&s.database, scope, capabilities.operations))?;
     if plans.is_empty() {
-        return Some(gettext("Your bank offers no electronic statements for this account."));
+        return Some(Fetched { message: none_offered_text(scope), stored: 0 });
     }
     let mut stored = 0usize;
     // Documents the bank offers that Kontofux can't take: they stay new
@@ -372,12 +530,13 @@ pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: Stateme
     if left_at_bank > 0 {
         show_left_at_bank(window, left_at_bank);
     }
-    Some(if stored == 0 {
+    let message = if stored == 0 {
         gettext("No new statements")
     } else {
         ngettext("{n} new statement", "{n} new statements", u32::try_from(stored).unwrap_or(u32::MAX))
             .replace("{n}", &stored.to_string())
-    })
+    };
+    Some(Fetched { message, stored })
 }
 
 /// Stores the statements of one plan's request as they arrive, at its
@@ -519,11 +678,149 @@ mod tests {
         assert_eq!(recorded(Some(Ok(1))), Recorded::Stored);
     }
 
+    /// A database with a linked "Giro" and an unlinked "Savings" in "Bank",
+    /// and "Cash" in "Wallet".
+    fn database() -> (kontofux_core::Database, u64, u64, u64) {
+        use kontofux_core::{
+            AccountType, BackendId, BankAccount, ConnectionKind, Currency, FinTsPinTan, LinkDecision, Money,
+        };
+        let mut db = kontofux_core::Database::default();
+        let kind = ConnectionKind::FinTsPinTan(FinTsPinTan {
+            bank_code: "12030000".into(),
+            bic: None,
+            server_url: "https://fints.example.com/".into(),
+            user_id: "login".into(),
+            customer_id: None,
+            tan_method: None,
+            tan_medium: None,
+        });
+        let connection = db.add_bank_connection("Bank".into(), kind, BackendId::new("fake").unwrap(), None);
+        let giro = db.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        let savings = db.add_account("Bank", "Savings".into(), AccountType::Savings, Money::zero(Currency::EUR));
+        let cash = db.add_account("Wallet", "Cash".into(), AccountType::Cash, Money::zero(Currency::EUR));
+        let remote =
+            BankAccount { backend_ref: Some("10".into()), currency: Some(Currency::EUR), ..Default::default() };
+        db.link_bank_accounts(connection, &[(remote, LinkDecision::Link(giro))]).unwrap();
+        (db, giro, savings, cash)
+    }
+
+    fn ids(scope: &Scope) -> Vec<u64> {
+        scope.accounts.iter().map(|account| account.id).collect()
+    }
+
+    #[test]
+    fn a_scope_covers_the_accounts_of_the_sidebar_selection() {
+        let (db, giro, savings, cash) = database();
+        let (bank, wallet) = (db.account_groups[0].id, db.account_groups[1].id);
+
+        let all = Scope::of(&db, AccountFilter::All).unwrap();
+        assert_eq!((all.title.as_str(), ids(&all)), ("Statements", vec![giro, savings, cash]));
+        let group = Scope::of(&db, AccountFilter::Group(bank)).unwrap();
+        assert_eq!((group.title.as_str(), ids(&group)), ("Statements – Bank", vec![giro, savings]));
+        let account = Scope::of(&db, AccountFilter::Account(cash)).unwrap();
+        assert_eq!((account.title.as_str(), ids(&account)), ("Statements – Cash", vec![cash]));
+        assert_eq!(ids(&Scope::of(&db, AccountFilter::Group(wallet)).unwrap()), [cash]);
+    }
+
+    #[test]
+    fn a_scope_of_a_deleted_group_or_account_is_none() {
+        let (db, ..) = database();
+        assert!(Scope::of(&db, AccountFilter::Account(999)).is_none());
+        assert!(Scope::of(&db, AccountFilter::Group(999)).is_none());
+    }
+
+    #[test]
+    fn fetching_is_offered_where_an_account_in_scope_is_linked() {
+        let (db, giro, savings, _) = database();
+        let wallet = db.account_groups[1].id;
+        let offers = |filter| Scope::of(&db, filter).unwrap().offers_fetch();
+        assert!(offers(AccountFilter::All));
+        assert!(offers(AccountFilter::Account(giro)));
+        assert!(!offers(AccountFilter::Account(savings)));
+        assert!(!offers(AccountFilter::Group(wallet)));
+    }
+
+    #[test]
+    fn an_empty_dialog_tells_how_statements_get_there() {
+        let (db, giro, savings, _) = database();
+        let wallet = db.account_groups[1].id;
+        let text = |filter| Scope::of(&db, filter).unwrap().empty_description();
+        let fetched = "Electronic statements from your bank appear here once they have been fetched.";
+        assert_eq!(text(AccountFilter::Account(giro)), fetched);
+        assert_eq!(text(AccountFilter::All), fetched);
+        assert_eq!(
+            text(AccountFilter::Account(savings)),
+            "Link this account to a bank connection to fetch its electronic statements."
+        );
+        assert_eq!(
+            text(AccountFilter::Group(wallet)),
+            "Link an account to a bank connection to fetch its electronic statements."
+        );
+    }
+
+    #[test]
+    fn statements_are_headed_by_their_account_unless_the_dialog_is_about_one() {
+        let (db, giro, ..) = database();
+        let all = Scope::of(&db, AccountFilter::All).unwrap();
+        assert_eq!(all.heading(&all.accounts[0]), ("Giro", "Bank"));
+        let group = Scope::of(&db, AccountFilter::Group(db.account_groups[0].id)).unwrap();
+        assert_eq!(group.heading(&group.accounts[0]), ("Giro", ""), "the title names the group");
+        let single = Scope::of(&db, AccountFilter::Account(giro)).unwrap();
+        assert_eq!(single.heading(&single.accounts[0]), ("", ""));
+    }
+
+    #[test]
+    fn accounts_of_the_same_name_at_two_banks_are_told_apart() {
+        use kontofux_core::{AccountType, Currency, Money};
+        let (mut db, ..) = database();
+        db.add_account("Other Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+
+        let all = Scope::of(&db, AccountFilter::All).unwrap();
+
+        let giros: Vec<_> = all.accounts.iter().map(|a| all.heading(a)).filter(|(name, _)| *name == "Giro").collect();
+        assert_eq!(giros, [("Giro", "Bank"), ("Giro", "Other Bank")]);
+    }
+
+    #[test]
+    fn the_fetch_scope_follows_the_selection() {
+        assert_eq!(statement_scope(AccountFilter::All), StatementScope::All);
+        assert_eq!(statement_scope(AccountFilter::Group(3)), StatementScope::Group(3));
+        assert_eq!(statement_scope(AccountFilter::Account(4)), StatementScope::Account(4));
+        assert_eq!(
+            none_offered_text(StatementScope::Account(4)),
+            "Your bank offers no electronic statements for this account."
+        );
+        assert_eq!(none_offered_text(StatementScope::All), none_offered_text(StatementScope::Group(3)));
+    }
+
     #[test]
     fn statements_are_titled_by_what_is_known() {
         let numbered = StatementInfo { year: Some(2026), number: Some(5), ..StatementInfo::default() };
         assert_eq!(statement_title(Some(&numbered), Timestamp(0)), "Statement 5/2026");
         let received = statement_title(None, Timestamp(1_780_000_000));
         assert!(received.starts_with("Statement of "), "{received}");
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.put(keys::CREATED_ON, kontofux_core::Date::new(2026, 6, 1));
+        let created = StatementInfo { extras: extras.build(), ..StatementInfo::default() };
+        assert_eq!(statement_title(Some(&created), Timestamp(1_780_000_000)), "Statement of 2026-06-01");
+    }
+
+    #[test]
+    fn what_the_bank_has_to_tell_with_a_statement_is_shown() {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras
+            .text(keys::CLOSING_INFORMATION, "Einwendungen gegen den Rechnungsabschluss innerhalb von sechs Wochen.")
+            .text(keys::TERMS, "Neue Allgemeine Geschäftsbedingungen ab Januar.")
+            .text(keys::ADVERTISEMENT, "Jetzt sparen!");
+        let info = StatementInfo { extras: extras.build(), ..StatementInfo::default() };
+        let rows = notes(Some(&info));
+        let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Information on the Closing of the Account", "Information on the Terms and Conditions"],
+            "no advertisement"
+        );
+        assert!(notes(None).is_empty() && notes(Some(&StatementInfo::default())).is_empty());
+        crate::display_test::assert_rows_fit(rows);
     }
 }

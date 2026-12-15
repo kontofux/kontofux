@@ -12,6 +12,7 @@ use kontofux_core::{
 
 use super::*;
 use kontofux_banking::types::AccountData;
+use kontofux_core::extras::keys;
 use kontofux_core::BookingStatus;
 
 fn day(month: u32, day: u32) -> Date {
@@ -203,6 +204,7 @@ fn link(synced_through: Option<Date>) -> AccountLink {
         synced_through,
         services: None,
         depot_synced_through: None,
+        backfill_due: false,
     }
 }
 
@@ -226,6 +228,26 @@ fn the_range_reaches_back_to_stored_pending_entries_but_not_beyond_the_first_syn
     assert_eq!(transaction_range(&synced, Some(day(4, 30)), options()).from, day(4, 30));
     assert_eq!(transaction_range(&synced, Some(day(5, 12)), options()).from, day(5, 5));
     assert_eq!(transaction_range(&synced, Some(day(1, 2)), options()).from, day(5, 5));
+}
+
+/// After an update that keeps more of what banks say: once as far back as
+/// a first sync, which needs no TAN where that needed none, then as ever.
+#[test]
+fn an_update_reads_the_first_sync_range_once_more() {
+    let due = |link: AccountLink| AccountLink { backfill_due: true, ..link };
+    let synced = due(link(Some(day(5, 15))));
+    assert_eq!(transaction_range(&synced, None, options()).from, day(2, 20));
+    assert_eq!(transaction_range(&synced, Some(day(4, 30)), options()).from, day(2, 20));
+    let long_ago = due(link(Some(day(1, 15))));
+    assert_eq!(transaction_range(&long_ago, None, options()).from, day(1, 5), "further back if that is due");
+    let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };
+    assert_eq!(transaction_range(&synced, None, older).from, day(1, 1));
+
+    let depot = due(AccountLink { depot_synced_through: Some(day(5, 15)), ..link(None) });
+    assert_eq!(depot_movement_range(&depot, options()).from, day(2, 20));
+    let long_ago = due(AccountLink { depot_synced_through: Some(day(1, 15)), ..link(None) });
+    assert_eq!(depot_movement_range(&long_ago, options()).from, day(2, 20), "never further without being asked");
+    assert_eq!(depot_movement_range(&depot, older).from, day(1, 1));
 }
 
 #[test]
@@ -268,6 +290,7 @@ fn remote(counterparty: &str, minor: i64, status: BookingStatus) -> RemoteTransa
         return_reason: None,
         bank_ref: Some("BANKREF-1".into()),
         external_id: Some("FI-1".into()),
+        extras: kontofux_core::BankExtras::default(),
     }
 }
 
@@ -281,6 +304,9 @@ fn data(transactions: Vec<RemoteTransaction>) -> AccountData {
         skipped_entries: 0,
         holdings: None,
         depot_movements: None,
+        balance_details: kontofux_core::BankExtras::default(),
+        statements: Vec::new(),
+        movements_need_tan: false,
     }
 }
 
@@ -322,6 +348,35 @@ fn bank_bookings_become_transactions_field_by_field() {
         to_transaction(RemoteTransaction { counterparty_name: None, ..remote("x", -1, BookingStatus::Pending) });
     assert_eq!(anonymous.counterparty, "");
     assert!(!anonymous.status.is_booked());
+}
+
+/// What the bank says beyond balances and transactions goes through as it
+/// is.
+#[test]
+fn what_is_said_about_the_account_and_in_statements_reaches_the_batch() {
+    let said = |key, text: &str| {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.text(key, text);
+        extras.build()
+    };
+    let f = fixture();
+    let plans = plan(&f.db, SyncScope::Connection(f.first), options(), everything());
+    let details = said(keys::PRODUCT_NAME, "Giro");
+    let notes = said(keys::NOTES, "Rechnungsabschluss");
+    let first = AccountData {
+        balance_details: details.clone(),
+        statements: vec![RemoteStatement { day: Some(day(5, 18)), extras: notes.clone() }],
+        ..data(Vec::new())
+    };
+    let results =
+        vec![result_for(&plans[0].accounts[0], Ok(first)), result_for(&plans[0].accounts[1], Ok(data(Vec::new())))];
+
+    let outcomes = batches(&plans[0], results, Timestamp(77), TODAY).unwrap();
+
+    let batch = outcomes[0].result.as_ref().unwrap();
+    assert_eq!(batch.balance_details, details);
+    assert_eq!(batch.statements, [BankStatement { day: Some(day(5, 18)), extras: notes }]);
+    assert!(outcomes[1].result.as_ref().unwrap().statements.is_empty());
 }
 
 #[test]
@@ -614,6 +669,7 @@ fn security() -> RemoteSecurity {
         wkn: None,
         name: "Beispiel AG".into(),
         type_code: Some("111".into()),
+        extras: kontofux_core::BankExtras::default(),
     }
 }
 
@@ -638,9 +694,11 @@ fn remote_holdings(incomplete: bool) -> RemoteHoldings {
             market_values: vec![eur(150_000)],
             cost_price: Some(price(100)),
             purchase_date: Some(day(1, 2)),
+            extras: kontofux_core::BankExtras::default(),
         }],
         incomplete,
         skipped: 0,
+        extras: kontofux_core::BankExtras::default(),
     }
 }
 
@@ -658,9 +716,11 @@ fn remote_movements(range: DateRange, incomplete: bool) -> RemoteDepotMovements 
             settlement_date: Some(day(4, 6)),
             reversal: false,
             narrative: "Kauf".into(),
+            extras: kontofux_core::BankExtras::default(),
         }],
         incomplete,
         skipped: 0,
+        statements: Vec::new(),
     }
 }
 
@@ -792,6 +852,22 @@ fn an_account_synced_as_a_depot_becomes_one_with_its_logins_checking_account_as_
 }
 
 #[test]
+fn a_synced_savings_account_without_a_reference_gets_its_logins_checking_account() {
+    let mut f = fixture();
+    f.db.account_mut(f.savings).unwrap().account_type = AccountType::Savings;
+    let mut plans = plan(&f.db, SyncScope::Connection(f.first), options(), everything());
+    let plan = plans.remove(0);
+    let results = plan.accounts.iter().map(|account| result_for(account, Ok(data(Vec::new())))).collect();
+    let outcomes = batches(&plan, results, Timestamp(9), TODAY).unwrap();
+
+    let reports = apply(&mut f.db, outcomes);
+
+    assert!(reports.iter().all(|report| report.result.is_ok()));
+    assert_eq!(f.db.account(f.savings).unwrap().reference_account_id(), Some(f.giro));
+    assert_eq!(f.db.account(f.giro).unwrap().reference_account_id(), None, "a checking account has none");
+}
+
+#[test]
 fn sync_all_names_the_depots_it_leaves_out_for_a_tan() {
     let (mut f, depot) = with_depot();
     assert!(left_out_for_tan(&f.db, SyncScope::All).is_empty(), "no TAN needed");
@@ -801,4 +877,67 @@ fn sync_all_names_the_depots_it_leaves_out_for_a_tan() {
     assert_eq!(left_out_for_tan(&f.db, SyncScope::All), [depot]);
     assert!(left_out_for_tan(&f.db, SyncScope::Connection(f.first)).is_empty(), "synced on purpose");
     assert!(left_out_for_tan(&f.db, SyncScope::Account(depot)).is_empty());
+}
+
+/// Where only the movements need a TAN, the holdings are synced without:
+/// the depot isn't left out, and says what is missing.
+#[test]
+fn sync_all_leaves_out_only_the_movements_where_only_they_need_a_tan() {
+    let (mut f, depot) = with_depot();
+    let plans = plan(&f.db, SyncScope::All, options(), everything());
+    let plan = plans.iter().find(|plan| plan.accounts.iter().any(|planned| planned.account_id == depot)).unwrap();
+    let Request::FetchAccountData { fetch, .. } = plan.request() else { panic!("a fetch") };
+    assert!(fetch.movements_without_tan);
+    let Request::FetchAccountData { fetch, .. } = depot_plan(&f.db, depot).request() else { panic!("a fetch") };
+    assert!(!fetch.movements_without_tan, "on its own it is synced with a TAN");
+
+    let results = plan.accounts.iter().map(|planned| {
+        let mut result = match planned.account_id == depot {
+            true => depot_result(planned, false),
+            false => result_for(planned, Ok(data(Vec::new()))),
+        };
+        if let Some(data) = result.outcome.as_mut().ok().filter(|_| planned.account_id == depot) {
+            (data.depot_movements, data.movements_need_tan) = (None, true);
+        }
+        result
+    });
+    let outcomes = batches(plan, results.collect(), Timestamp(9), TODAY).unwrap();
+    let reports = apply(&mut f.db, outcomes);
+
+    let report = reports.iter().find(|report| report.account_id == depot).unwrap();
+    assert_eq!(report.notes, SyncNotes { movements_left_out: true, ..SyncNotes::default() });
+    assert_eq!(report.result.as_ref().unwrap().holdings, HoldingsUpdate::Recorded);
+    assert!(f.db.account(depot).unwrap().extras.has(keys::MOVEMENTS_NEED_TAN));
+    assert_eq!(f.db.account_link(depot).unwrap().depot_synced_through, None, "they are still to be read");
+}
+
+#[test]
+fn what_the_bank_says_about_a_depot_reaches_the_database() {
+    let (mut f, depot) = with_depot();
+    let said = |key, text: &str| {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.text(key, text);
+        extras.build()
+    };
+    let plan = depot_plan(&f.db, depot);
+    let mut result = depot_result(&plan.accounts[0], false);
+    let data = result.outcome.as_mut().unwrap();
+    let holdings = data.holdings.as_mut().unwrap();
+    holdings.extras = said(keys::STATEMENT_NUMBER, "1");
+    holdings.positions[0].extras = said(keys::PRICE_MARKET, "XETR");
+    holdings.positions[0].security.extras = said(keys::ISSUER_COUNTRY, "DE");
+    let movements = data.depot_movements.as_mut().unwrap();
+    movements.entries[0].extras = said(keys::PRICE_MARKET, "XFRA");
+    movements.statements = vec![RemoteStatement { day: Some(TODAY), extras: said(keys::STATEMENT_NUMBER, "2") }];
+
+    apply(&mut f.db, batches(&plan, vec![result], Timestamp(9), TODAY).unwrap());
+
+    let snapshot = f.db.depot_snapshots(depot)[0];
+    assert_eq!(snapshot.extras.text(keys::STATEMENT_NUMBER), Some("1"));
+    assert_eq!(snapshot.positions[0].extras.text(keys::PRICE_MARKET), Some("XETR"));
+    assert_eq!(f.db.securities()[0].extras.text(keys::ISSUER_COUNTRY), Some("DE"));
+    let entry = f.db.security_entries(depot).next().unwrap();
+    assert_eq!(entry.extras.text(keys::PRICE_MARKET), Some("XFRA"));
+    let statement = f.db.newest_statement(depot, |_| true).unwrap();
+    assert_eq!(statement.extras.text(keys::STATEMENT_NUMBER), Some("2"));
 }

@@ -44,6 +44,21 @@ Checks out the kontofux-fints library next to this repository
 CI, which starts from a clean checkout. Never replaces an existing
 `../kontofux-fints`.
 
+## `trim-build-dirs.py`
+
+Removes build output that no build has used for three days from `target/` and
+`_build/`, never `target/ci-tools`; refuses while cargo or the compiler runs.
+VS Code's "build" task ends with it. See
+[docs/development.md](../docs/development.md#disk-space).
+
+## `iban-font/build.py`
+
+Makes the font IBANs are shown in (`crates/kontofux-gnome/resources/fonts/`)
+from a pinned adwaita-fonts release, with the fontTools version in
+`iban-font/requirements.txt`; `--check` compares the committed font with what
+the script makes. Not part of the build. See
+[docs/development.md](../docs/development.md#the-iban-font).
+
 ## `release.py`
 
 The release version: `check [--tag vX.Y.Z]` checks that `Cargo.toml`,

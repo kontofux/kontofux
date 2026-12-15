@@ -18,7 +18,7 @@ mod statement;
 
 use crate::bank_link::normalize_account_number;
 use crate::sepa::normalize_iban;
-use crate::{Account, AccountGroup, Database};
+use crate::{Account, AccountGroup, Database, Transactions};
 
 pub use kontofux_model::MAX_IMPORT_FILE_LEN;
 pub use statement::{ImportSummary, ParsedStatement};
@@ -103,9 +103,9 @@ impl Database {
     /// (`origin_account_id`), so the preview must see them too.
     pub fn account_snapshot(&self, account_id: u64) -> Option<Database> {
         let account = self.account(account_id)?.clone();
-        let transactions: Vec<_> = self
+        let transactions: Transactions = self
             .transactions
-            .iter()
+            .iter_shared()
             .filter(|tx| tx.account_id == account_id || tx.provenance.origin_account_id == Some(account_id))
             .cloned()
             .collect();
@@ -285,7 +285,7 @@ mod tests {
         let parsed = ParsedStatement { transactions: vec![rent], ..ParsedStatement::default() };
         db.import_transactions(&parsed, 1, IMPORT_DAY, crate::Timestamp(0));
         let id = db.transactions[0].id;
-        let moved = db.transactions[0].clone();
+        let moved = Transaction::clone(&db.transactions[0]);
         db.update_transaction(id, 2, moved).unwrap();
 
         let preview = db.account_snapshot(1).unwrap().import_transactions(&parsed, 1, IMPORT_DAY, crate::Timestamp(0));

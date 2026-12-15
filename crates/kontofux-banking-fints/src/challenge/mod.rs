@@ -81,6 +81,8 @@ impl From<BankError> for Failure {
 pub struct PayeeNote {
     /// The latest result of the Verification of Payee.
     pub result: Option<PayeeVerification>,
+    /// What the bank says about that result.
+    pub text: String,
     /// The user confirmed the bank's payee warning.
     pub confirmed: bool,
 }
@@ -150,8 +152,9 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
 
     /// Takes note of the bank's result of a payee check.
     fn note_payee(&mut self, check: &kontofux_fints_banking::PayeeCheck) {
-        if let Some(result) = payee::result_of(check) {
+        if let Some((result, text)) = payee::result_of(check) {
             self.payee.result = Some(result);
+            self.payee.text = text;
         }
     }
 

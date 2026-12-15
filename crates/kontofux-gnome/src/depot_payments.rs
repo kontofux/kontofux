@@ -37,6 +37,7 @@ use kontofux_core::{Currency, Database, Date, Money, Settings, Transaction};
 use crate::dates;
 use crate::depot_edit::{EntryChoice, EntryForm, EntryPrefill};
 use crate::depot_rows::money_text;
+use crate::purpose_text;
 use crate::transaction_rows::TransferLabel;
 
 // ---------------------------------------------------------------------------
@@ -118,21 +119,30 @@ pub(crate) fn payment_day(form: &EntryForm, today: Date) -> Date {
 }
 
 /// A transaction as the picker and the suggestions name it: its
-/// counterparty, else its purpose.
+/// counterparty, else its purpose (as one paragraph).
 pub(crate) fn transaction_title(transaction: &Transaction) -> String {
-    [&transaction.counterparty, &transaction.purpose]
-        .into_iter()
-        .map(|text| text.trim())
-        .find(|text| !text.is_empty())
-        .map_or_else(|| gettext("Transaction"), str::to_owned)
+    let counterparty = transaction.counterparty.trim();
+    if !counterparty.is_empty() {
+        return counterparty.to_owned();
+    }
+    let purpose = purpose_text::purpose_summary(&transaction.purpose);
+    if purpose.is_empty() {
+        gettext("Transaction")
+    } else {
+        purpose
+    }
 }
 
-/// The transaction with `id` in a line: "Main Account · 04.12.2026 ·
-/// −151,50 €"; `None` if it is gone.
+/// The transaction with `id` in a line (see [`transaction_line`]); `None`
+/// if it is gone.
 pub(crate) fn transaction_text(database: &Database, id: u64, settings: Settings) -> Option<String> {
-    let transaction = database.transaction(id)?;
+    Some(transaction_line(database, database.transaction(id)?, settings))
+}
+
+/// `transaction` in a line: "Main Account · 04.12.2026 · −151,50 €".
+pub(crate) fn transaction_line(database: &Database, transaction: &Transaction, settings: Settings) -> String {
     let account = database.account(transaction.account_id).map(|account| account.name.clone()).unwrap_or_default();
-    Some([account, dates::format_date(transaction.booking_date), money_text(transaction.amount, settings)].join(" · "))
+    [account, dates::format_date(transaction.booking_date), money_text(transaction.amount, settings)].join(" · ")
 }
 
 /// The picker's empty list.
@@ -230,14 +240,16 @@ pub(crate) struct SuggestionTexts {
     pub(crate) no: String,
 }
 
-/// The texts of `suggestion`; `None` if its transaction or securities
-/// account is gone.
+/// The texts of `suggestion`, whose transaction is `transaction` (the
+/// caller finds the transactions of many suggestions in one pass, see
+/// `Database::transactions_with_ids`); `None` if its securities account is
+/// gone.
 pub(crate) fn suggestion_texts(
     database: &Database,
+    transaction: &Transaction,
     suggestion: &DepotPaymentSuggestion,
     settings: Settings,
 ) -> Option<SuggestionTexts> {
-    let transaction = database.transaction(suggestion.transaction)?;
     let depot = database.account(suggestion.depot)?.name.clone();
     let entry = suggestion.entry.and_then(|id| database.security_entry(id));
     let security = entry.and_then(|entry| database.security(entry.security_id)).map(|s| s.name.clone());
@@ -255,7 +267,7 @@ pub(crate) fn suggestion_texts(
         }
         _ => gettext("A securities sale from “{account}”?").replace("{account}", &depot),
     };
-    let line = transaction_text(database, transaction.id, settings)?;
+    let line = transaction_line(database, transaction, settings);
     let title = transaction_title(transaction);
     Some(SuggestionTexts {
         subtitle: format!("{line}\n{question}"),

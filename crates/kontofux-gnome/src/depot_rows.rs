@@ -39,8 +39,8 @@ use kontofux_core::{
     QuantityKind, SecurityPrice, Settings,
 };
 
-use crate::dates;
-use crate::i18n;
+use crate::detail_row::DetailTexts;
+use crate::{dates, depot_bank_details, i18n};
 
 /// Shown for a figure that isn't known.
 pub(crate) const UNKNOWN: &str = "—";
@@ -767,20 +767,30 @@ pub(crate) fn realised_heading(year: i32) -> String {
 }
 
 /// Why a linked depot can't show what it should, if it can't: its bank
-/// doesn't send statements of holdings, or asks for a TAN for them so
-/// "Synchronize All" leaves it out.
-pub(crate) fn bank_note(linked: bool, services: Option<&AccountServices>) -> Option<String> {
+/// doesn't send statements of holdings, or asks for a TAN for them or for the
+/// movements, so "Synchronize All" leaves them out.
+pub(crate) fn bank_note(linked: bool, services: Option<&AccountServices>, movements_need_tan: bool) -> Option<String> {
     let services = services.filter(|_| linked)?;
     if services.holdings == Availability::NotOffered && services.depot_movements == Availability::NotOffered {
         return Some(gettext("Your bank doesn’t provide statements of this securities account to Kontofux."));
     }
-    services.holdings_tan_required.then(tan_note)
+    if services.holdings_tan_required {
+        return Some(tan_note());
+    }
+    (movements_need_tan && services.depot_movements.is_usable()).then(movements_tan_note)
 }
 
 /// Says that "Synchronize All" leaves a securities account out.
 pub(crate) fn tan_note() -> String {
     gettext(
         "Your bank asks for a TAN each time for this account’s holdings, so Synchronize All Accounts leaves it out. Synchronize it on its own from its menu.",
+    )
+}
+
+/// Says that "Synchronize All" leaves a securities account's movements out.
+pub(crate) fn movements_tan_note() -> String {
+    gettext(
+        "Your bank asks for a TAN each time for this account’s movements, so Synchronize All Accounts leaves them out. Synchronize it on its own from its menu.",
     )
 }
 
@@ -916,7 +926,7 @@ pub(crate) struct EntryTexts {
 }
 
 /// "Buy 1,2345 × 121,50 €", "Transfer In 10 · cost unknown", "Split 1:4".
-fn action_text(kind: &EntryKind, settings: Settings) -> String {
+pub(crate) fn action_text(kind: &EntryKind, settings: Settings) -> String {
     let trade_text =
         |trade: &kontofux_core::depot::Trade| holding_text(&trade.quantity, trade.price.as_ref(), settings);
     match kind {
@@ -1015,6 +1025,8 @@ pub(crate) struct PositionDetail {
     /// Some sales count after taxes withheld.
     pub(crate) after_taxes: Option<String>,
     pub(crate) dividends: Option<String>,
+    /// What else the bank says about the position and the security.
+    pub(crate) bank: Vec<DetailTexts>,
 }
 
 /// The detail of the security `security_id` in the depot `account_id`;
@@ -1029,7 +1041,13 @@ pub(crate) fn position_detail(
     let security = database.security(security_id)?;
     let row = position_rows(database, account_id, year).into_iter().find(|row| row.security_id == security_id)?;
     let figures = database.depot_position(account_id, security_id)?.ok();
-    let statement_date = database.position_statement(account_id, security_id).map(|snapshot| snapshot.as_of);
+    let statement = database.position_statement(account_id, security_id);
+    let statement_date = statement.map(|snapshot| snapshot.as_of);
+    let listed = statement.filter(|snapshot| snapshot.source == SnapshotSource::Bank);
+    let listed = listed.and_then(|snapshot| snapshot.positions.iter().find(|p| p.security_id == security_id));
+    let depot = database.account(account_id).map(kontofux_core::Account::currency);
+    let bank = listed.map(|position| depot_bank_details::position_rows(security, position, depot, settings));
+    let bank = bank.unwrap_or_default();
 
     let mut identifiers = Vec::new();
     if let Some(isin) = &security.isin {
@@ -1065,6 +1083,7 @@ pub(crate) fn position_detail(
             realised_loss: false,
             after_taxes: None,
             dividends: None,
+            bank,
         });
     };
 
@@ -1164,6 +1183,7 @@ pub(crate) fn position_detail(
         realised_loss,
         after_taxes,
         dividends,
+        bank,
     })
 }
 

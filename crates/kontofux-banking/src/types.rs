@@ -15,12 +15,13 @@
 
 use std::fmt;
 
+use kontofux_model::extras::Scope;
 use kontofux_model::fints;
 use kontofux_model::sepa;
 use kontofux_model::{
-    AccountServices, AccountType, BackendId, BankAccount, BookingStatus, ConnectionKind, Currency, Date, FinTsPinTan,
-    Isin, Money, PayeeVerification, Quantity, SecurityPrice, StandingOrderPeriod, StandingOrderSchedule, TrackedOrder,
-    Wkn,
+    AccountServices, AccountType, BackendId, BankAccount, BankExtras, BookingStatus, ConnectionKind, Currency, Date,
+    FinTsPinTan, Isin, Money, PayeeVerification, Quantity, SecurityPrice, StandingOrderPeriod, StandingOrderSchedule,
+    TrackedOrder, Wkn,
 };
 use serde::{Deserialize, Serialize};
 
@@ -287,6 +288,8 @@ pub struct RemoteTransaction {
     pub bank_ref: Option<String>,
     /// Another id assigned by the bank or backend.
     pub external_id: Option<String>,
+    /// What else the bank said about it ([`Scope::Transaction`]).
+    pub extras: BankExtras,
 }
 
 /// What to fetch for one account.
@@ -308,6 +311,20 @@ pub struct AccountFetch {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchRequest {
     pub accounts: Vec<AccountFetch>,
+    /// Leave out the movements of depots whose bank asks for a TAN for them
+    /// ([`AccountData::movements_need_tan`]).
+    pub movements_without_tan: bool,
+}
+
+/// What the bank said in one statement (or report) beyond its transactions
+/// or movements.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteStatement {
+    /// The day of its closing balance, else of its last booking; `None` if
+    /// it names neither.
+    pub day: Option<Date>,
+    /// Never empty ([`Scope::Statement`]).
+    pub extras: BankExtras,
 }
 
 /// Balances and transactions of one account.
@@ -317,6 +334,9 @@ pub struct AccountData {
     /// The balance including pending entries (FinTS "noted" balance), if
     /// the bank reports one.
     pub available_balance: Option<Balance>,
+    /// What else the bank said with the balances ([`Scope::Account`]); empty
+    /// if none were requested.
+    pub balance_details: BankExtras,
     /// Booked and pending entries, if transactions were requested and the
     /// bank provides them for this account; `None` otherwise.
     pub transactions: Option<Vec<RemoteTransaction>>,
@@ -324,6 +344,9 @@ pub struct AccountData {
     /// part of it where the bank keeps transactions for a limited time only
     /// (a later start) or reports no end.
     pub read_range: Option<DateRange>,
+    /// What the statements the transactions come from say beyond them, at
+    /// most [`validate::MAX_STATEMENT_RECORDS`]; empty if none were requested.
+    pub statements: Vec<RemoteStatement>,
     /// The transactions are not all the bank holds for the range: entries
     /// it sent couldn't be read, or it cut its answer short. The app then
     /// takes the booked entries only and syncs the range again next time.
@@ -338,6 +361,10 @@ pub struct AccountData {
     /// A depot's movements, if they were requested and the bank provides
     /// them for this account; `None` otherwise.
     pub depot_movements: Option<RemoteDepotMovements>,
+    /// The depot's movements were requested, and the bank asks for a TAN
+    /// each time it sends them: they are only there if the request wants
+    /// them all the same ([`FetchRequest::movements_without_tan`]).
+    pub movements_need_tan: bool,
 }
 
 /// A security as the bank names it. At least one of ISIN, WKN and name is
@@ -352,6 +379,8 @@ pub struct RemoteSecurity {
     /// The bank's code for the type of security as it sent it (FinTS: the
     /// WM "Wertpapierart"); never interpreted by the protocol.
     pub type_code: Option<String>,
+    /// What else the bank said about it ([`Scope::Security`]).
+    pub extras: BankExtras,
 }
 
 /// A depot's statement of holdings.
@@ -372,6 +401,8 @@ pub struct RemoteHoldings {
     /// Positions the backend received but couldn't represent (or read),
     /// and therefore left out.
     pub skipped: u32,
+    /// What else the bank said in the statement ([`Scope::Holdings`]).
+    pub extras: BankExtras,
 }
 
 /// One position of [`RemoteHoldings`].
@@ -390,6 +421,8 @@ pub struct RemotePosition {
     /// The bank's (average) purchase price.
     pub cost_price: Option<SecurityPrice>,
     pub purchase_date: Option<Date>,
+    /// What else the bank said about it ([`Scope::Position`]).
+    pub extras: BankExtras,
 }
 
 /// A depot's movements of securities in a date range.
@@ -405,6 +438,9 @@ pub struct RemoteDepotMovements {
     /// Movements the backend received but couldn't represent (or read),
     /// and therefore left out.
     pub skipped: u32,
+    /// What the statements the movements come from say beyond them, at most
+    /// [`validate::MAX_STATEMENT_RECORDS`].
+    pub statements: Vec<RemoteStatement>,
 }
 
 /// Whether securities came into a depot or left it.
@@ -446,6 +482,8 @@ pub struct RemoteSecurityMovement {
     /// The bank's text about it, lines joined by line breaks (at most
     /// [`validate::MAX_NARRATIVE_LEN`] bytes).
     pub narrative: String,
+    /// What else the bank said about it ([`Scope::Movement`]).
+    pub extras: BankExtras,
 }
 
 /// The outcome for one account of a [`FetchRequest`]: one account may
@@ -482,6 +520,16 @@ pub struct Statement {
     pub number: Option<u32>,
     pub period_start: Option<Date>,
     pub period_end: Option<Date>,
+    /// What else the bank said about the document ([`Scope::Document`]).
+    pub extras: BankExtras,
+}
+
+impl Statement {
+    /// How much of what the app stores at a checkpoint it is: the document
+    /// and what the bank says about it, which is stored in the database.
+    pub fn stored_len(&self) -> usize {
+        self.data.len().saturating_add(self.extras.size())
+    }
 }
 
 impl fmt::Debug for Statement {
@@ -805,7 +853,14 @@ impl Validate for RemoteTransaction {
         ] {
             validate::opt_short(field, value)?;
         }
-        Ok(())
+        validate::extras("transaction.extras", &self.extras, Scope::Transaction)
+    }
+}
+
+impl Validate for RemoteStatement {
+    fn validate(&self) -> validate::Result {
+        ensure(!self.extras.is_empty(), "statement_record", "says nothing")?;
+        validate::extras("statement_record.extras", &self.extras, Scope::Statement)
     }
 }
 
@@ -834,6 +889,8 @@ impl Validate for AccountData {
         self.booked_balance.as_ref().map_or(Ok(()), Validate::validate)?;
         self.available_balance.as_ref().map_or(Ok(()), Validate::validate)?;
         self.read_range.as_ref().map_or(Ok(()), Validate::validate)?;
+        validate::extras("account_data.balance_details", &self.balance_details, Scope::Account)?;
+        validate::items("account_data.statements", &self.statements, validate::MAX_STATEMENT_RECORDS)?;
         self.transactions
             .as_ref()
             .map_or(Ok(()), |t| validate::items("account_data.transactions", t, validate::MAX_ITEMS))?;
@@ -853,7 +910,8 @@ impl Validate for RemoteSecurity {
             self.isin.is_some() || self.wkn.is_some() || !self.name.trim().is_empty(),
             "security",
             "neither identified nor named",
-        )
+        )?;
+        validate::extras("security.extras", &self.extras, Scope::Security)
     }
 }
 
@@ -864,7 +922,8 @@ impl Validate for RemotePosition {
         validate::opt_price("position.price", &self.price)?;
         validate::opt_price("position.cost_price", &self.cost_price)?;
         ensure(self.market_values.len() <= validate::MAX_MARKET_VALUES, "position.market_values", "too many entries")?;
-        self.market_values.iter().try_for_each(|value| validate::money("position.market_values", value))
+        self.market_values.iter().try_for_each(|value| validate::money("position.market_values", value))?;
+        validate::extras("position.extras", &self.extras, Scope::Position)
     }
 }
 
@@ -872,6 +931,7 @@ impl Validate for RemoteHoldings {
     fn validate(&self) -> validate::Result {
         ensure(self.as_of_minutes.is_none_or(|minutes| minutes < 24 * 60), "holdings.as_of_minutes", "not a time")?;
         self.total_value.as_ref().map_or(Ok(()), |total| validate::money("holdings.total_value", total))?;
+        validate::extras("holdings.extras", &self.extras, Scope::Holdings)?;
         validate::items("holdings.positions", &self.positions, validate::MAX_DEPOT_POSITIONS)
     }
 }
@@ -883,13 +943,15 @@ impl Validate for RemoteSecurityMovement {
         self.settlement.as_ref().map_or(Ok(()), |amount| validate::money("movement.settlement", amount))?;
         validate::opt_price("movement.price", &self.price)?;
         ensure(self.trade_date.is_some() || self.settlement_date.is_some(), "movement", "no date")?;
-        validate::text("movement.narrative", &self.narrative, validate::MAX_NARRATIVE_LEN)
+        validate::text("movement.narrative", &self.narrative, validate::MAX_NARRATIVE_LEN)?;
+        validate::extras("movement.extras", &self.extras, Scope::Movement)
     }
 }
 
 impl Validate for RemoteDepotMovements {
     fn validate(&self) -> validate::Result {
         self.read_range.validate()?;
+        validate::items("depot_movements.statements", &self.statements, validate::MAX_STATEMENT_RECORDS)?;
         validate::items("depot_movements.entries", &self.entries, validate::MAX_DEPOT_MOVEMENTS)
     }
 }
@@ -901,7 +963,56 @@ pub(crate) fn validate_account_data_totals(results: &[AccountFetchResult]) -> va
     let positions: usize = data().filter_map(|data| data.holdings.as_ref()).map(|h| h.positions.len()).sum();
     ensure(positions <= validate::MAX_POSITIONS_TOTAL, "account_data.holdings", "too many positions")?;
     let movements: usize = data().filter_map(|data| data.depot_movements.as_ref()).map(|m| m.entries.len()).sum();
-    ensure(movements <= validate::MAX_DEPOT_MOVEMENTS, "account_data.depot_movements", "too many movements")
+    ensure(movements <= validate::MAX_DEPOT_MOVEMENTS, "account_data.depot_movements", "too many movements")?;
+    validate_extras_totals(data())
+}
+
+/// The limits over the extras of a whole response with the accounts of
+/// `data`.
+fn validate_extras_totals<'a>(data: impl Iterator<Item = &'a AccountData> + Clone) -> validate::Result {
+    let statements: usize = data.clone().flat_map(AccountData::all_statements).count();
+    ensure(statements <= validate::MAX_STATEMENT_RECORDS_TOTAL, "account_data.statements", "too many entries")?;
+    let in_response: usize = data.clone().map(AccountData::extras_in_response).sum();
+    ensure(in_response <= validate::MAX_EXTRAS_IN_RESPONSE, "account_data", "extras too large for the response")?;
+    let ahead: usize = data.map(AccountData::extras_ahead).sum();
+    ensure(ahead <= validate::MAX_EXTRAS_TOTAL, "account_data", "extras too large")
+}
+
+impl AccountData {
+    fn all_statements(&self) -> impl Iterator<Item = &RemoteStatement> {
+        self.statements.iter().chain(self.depot_movements.iter().flat_map(|movements| &movements.statements))
+    }
+
+    /// The size of the extras that travel in the response itself.
+    fn extras_in_response(&self) -> usize {
+        let statements: usize = self.all_statements().map(|statement| statement.extras.size()).sum();
+        let holdings = self.holdings.as_ref().map_or(0, |holdings| {
+            let positions = holdings.positions.iter();
+            let positions: usize = positions.map(|p| p.extras.size() + p.security.extras.size()).sum();
+            holdings.extras.size() + positions
+        });
+        self.balance_details.size() + statements + holdings
+    }
+
+    /// The size of the extras that travel ahead of the response, with the
+    /// transactions and movements.
+    fn extras_ahead(&self) -> usize {
+        let transactions = self.transactions.iter().flatten().map(RemoteTransaction::extras_size);
+        let movements = self.depot_movements.iter().flat_map(|movements| &movements.entries);
+        transactions.chain(movements.map(RemoteSecurityMovement::extras_size)).sum()
+    }
+}
+
+impl RemoteTransaction {
+    pub(crate) fn extras_size(&self) -> usize {
+        self.extras.size()
+    }
+}
+
+impl RemoteSecurityMovement {
+    pub(crate) fn extras_size(&self) -> usize {
+        self.extras.size() + self.security.extras.size()
+    }
 }
 
 impl Validate for AccountFetchResult {
@@ -921,7 +1032,11 @@ impl AccountFetchResult {
     pub fn answers(&self, fetch: &AccountFetch) -> bool {
         self.account == fetch.account
             && self.outcome.as_ref().map_or(true, |data| {
-                (fetch.balances || (data.booked_balance.is_none() && data.available_balance.is_none()))
+                (fetch.balances
+                    || (data.booked_balance.is_none()
+                        && data.available_balance.is_none()
+                        && data.balance_details.is_empty()))
+                    && (fetch.transactions.is_some() || data.statements.is_empty())
                     && match (&fetch.transactions, &data.transactions, &data.read_range) {
                         (Some(asked), Some(_), Some(read)) => read.lies_within(asked),
                         (_, None, None) => !data.incomplete,
@@ -933,6 +1048,7 @@ impl AccountFetchResult {
                         (_, None) => true,
                         (None, Some(_)) => false,
                     }
+                    && (fetch.depot_movements.is_some() || !data.movements_need_tan)
             })
     }
 }
@@ -942,7 +1058,8 @@ impl Validate for Statement {
         validate::opt_short("statement.backend_ref", &self.backend_ref)?;
         validate::short("statement.media_type", &self.media_type)?;
         ensure(!self.data.is_empty(), "statement.data", "empty")?;
-        ensure(self.data.len() <= validate::MAX_DOCUMENT_LEN, "statement.data", "document too large")
+        ensure(self.data.len() <= validate::MAX_DOCUMENT_LEN, "statement.data", "document too large")?;
+        validate::extras("statement.extras", &self.extras, Scope::Document)
     }
 }
 
@@ -977,7 +1094,8 @@ impl Validate for ImportFileRequest {
 
 impl Validate for ImportedFile {
     fn validate(&self) -> validate::Result {
-        validate::items("imported", &self.accounts, validate::MAX_CHOICES)
+        validate::items("imported", &self.accounts, validate::MAX_CHOICES)?;
+        validate_extras_totals(self.accounts.iter().map(|account| &account.data))
     }
 }
 
@@ -992,6 +1110,7 @@ impl Validate for ImportedAccount {
             "imported.data",
             "statement files hold no depot data",
         )?;
+        ensure(self.data.balance_details.is_empty(), "imported.data", "statement files hold no balance details")?;
         self.data.validate()
     }
 }
@@ -1094,6 +1213,7 @@ mod tests {
             wkn: Some(Wkn::new("514000").unwrap()),
             name: "Deutsche Bank AG".into(),
             type_code: Some("STAMM".into()),
+            extras: kontofux_model::BankExtras::default(),
         }
     }
 
@@ -1112,6 +1232,7 @@ mod tests {
                 unit: kontofux_model::PriceUnit::PerUnit(Currency::EUR),
             }),
             purchase_date: Some(d(2025, 1, 2)),
+            extras: kontofux_model::BankExtras::default(),
         }
     }
 
@@ -1123,6 +1244,7 @@ mod tests {
             positions,
             incomplete: false,
             skipped: 0,
+            extras: kontofux_model::BankExtras::default(),
         }
     }
 
@@ -1141,11 +1263,18 @@ mod tests {
             settlement_date: Some(d(2026, 5, 4)),
             reversal: false,
             narrative: "Kauf\nXETRA".into(),
+            extras: kontofux_model::BankExtras::default(),
         }
     }
 
     fn movements(entries: Vec<RemoteSecurityMovement>) -> RemoteDepotMovements {
-        RemoteDepotMovements { read_range: range(1, Some(20)), entries, incomplete: false, skipped: 0 }
+        RemoteDepotMovements {
+            read_range: range(1, Some(20)),
+            entries,
+            incomplete: false,
+            skipped: 0,
+            statements: Vec::new(),
+        }
     }
 
     #[test]
@@ -1198,6 +1327,96 @@ mod tests {
         assert!(movements(vec![movement(); validate::MAX_DEPOT_MOVEMENTS + 1]).validate().is_err());
         let backwards = RemoteDepotMovements { read_range: range(20, Some(1)), ..movements(vec![]) };
         assert!(backwards.validate().is_err());
+    }
+
+    fn text(key: kontofux_model::extras::Key<str>, text: &str) -> BankExtras {
+        let mut extras = BankExtras::builder();
+        extras.text(key, text);
+        extras.build()
+    }
+
+    /// Every set of extras is checked for what it belongs to: a key of
+    /// another place is refused wherever it is.
+    #[test]
+    fn extras_belong_where_they_are() {
+        use kontofux_model::extras::keys;
+        let of_account = text(keys::PRODUCT_NAME, "Giro");
+        let of_security = text(keys::ISSUER_COUNTRY, "DE");
+        let wrong = |extras: &BankExtras| extras.clone();
+        let data = |data: AccountData| data.validate().is_ok();
+
+        let balance = |extras| data(AccountData { balance_details: extras, ..AccountData::default() });
+        assert!(balance(of_account.clone()) && !balance(wrong(&of_security)));
+        let statement = |extras| {
+            let statements = vec![RemoteStatement { day: None, extras }];
+            data(AccountData { statements, ..AccountData::default() })
+        };
+        assert!(statement(text(keys::STATEMENT_ID, "1")) && !statement(wrong(&of_account)));
+        assert!(!statement(BankExtras::default()), "a statement that says nothing");
+        let security = |extras| RemoteSecurity { extras, ..security() }.validate().is_ok();
+        assert!(security(of_security.clone()) && !security(wrong(&of_account)));
+        let position = |extras| RemotePosition { extras, ..position() }.validate().is_ok();
+        assert!(position(text(keys::PRICE_MARKET, "XETR")) && !position(wrong(&of_security)));
+        let holdings = |extras| RemoteHoldings { extras, ..holdings(vec![]) }.validate().is_ok();
+        assert!(holdings(text(keys::STATEMENT_NUMBER, "1")) && !holdings(wrong(&of_security)));
+        let movement = |extras| RemoteSecurityMovement { extras, ..movement() }.validate().is_ok();
+        assert!(movement(text(keys::PRICE_MARKET, "XETR")) && !movement(wrong(&of_security)));
+        let of_movements = |extras| {
+            let statements = vec![RemoteStatement { day: None, extras }];
+            RemoteDepotMovements { statements, ..movements(vec![]) }.validate().is_ok()
+        };
+        assert!(of_movements(text(keys::STATEMENT_NUMBER, "1")) && !of_movements(wrong(&of_security)));
+        let document = |extras| {
+            let (media_type, data) = ("application/pdf".into(), vec![1]);
+            let (year, number, period_start, period_end) = (None, None, None, None);
+            let backend_ref = None;
+            Statement { backend_ref, media_type, data, year, number, period_start, period_end, extras }
+                .validate()
+                .is_ok()
+        };
+        assert!(document(text(keys::DOCUMENT_ID, "1")) && !document(wrong(&of_account)));
+    }
+
+    #[test]
+    fn extras_are_bounded_over_a_whole_response() {
+        use kontofux_model::extras::{keys, MAX_NOTE};
+        let note = RemoteStatement { day: None, extras: text(keys::NOTES, &"x".repeat(MAX_NOTE)) };
+        let result = |statements: usize| AccountFetchResult {
+            account: AccountRef::default(),
+            outcome: Ok(AccountData { statements: vec![note.clone(); statements], ..AccountData::default() }),
+        };
+        let fitting = validate::MAX_EXTRAS_IN_RESPONSE / note.extras.size();
+        let half = fitting / 2;
+        assert!(validate_account_data_totals(&[result(half), result(half)]).is_ok());
+        assert!(validate_account_data_totals(&[result(fitting), result(1)]).is_err());
+
+        let short = RemoteStatement { day: None, extras: text(keys::STATEMENT_ID, "1") };
+        let result = |statements: usize| AccountFetchResult {
+            account: AccountRef::default(),
+            outcome: Ok(AccountData { statements: vec![short.clone(); statements], ..AccountData::default() }),
+        };
+        let most = validate::MAX_STATEMENT_RECORDS;
+        assert!(result(most).validate().is_ok() && result(most + 1).validate().is_err());
+        assert!(validate_account_data_totals(&[result(most), result(most)]).is_ok());
+        assert!(validate_account_data_totals(&[result(most), result(most), result(1)]).is_err());
+    }
+
+    #[test]
+    fn what_is_said_beyond_balances_and_transactions_comes_only_if_those_were_asked_for() {
+        use kontofux_model::extras::keys;
+        let fetch = AccountFetch {
+            account: AccountRef::default(),
+            balances: false,
+            transactions: None,
+            holdings: true,
+            depot_movements: None,
+        };
+        let answers = |data| AccountFetchResult { account: AccountRef::default(), outcome: Ok(data) }.answers(&fetch);
+        assert!(answers(AccountData::default()));
+        let balance_details = text(keys::PRODUCT_NAME, "Giro");
+        assert!(!answers(AccountData { balance_details, ..AccountData::default() }));
+        let statements = vec![RemoteStatement { day: None, extras: text(keys::STATEMENT_ID, "1") }];
+        assert!(!answers(AccountData { statements, ..AccountData::default() }));
     }
 
     #[test]
@@ -1257,6 +1476,9 @@ mod tests {
 
         let holdings_only = AccountFetch { depot_movements: None, ..fetch.clone() };
         assert!(!result(None, Some(range(1, Some(20)))).answers(&holdings_only), "movements not asked for");
+        let mut needs_tan = result(None, None);
+        needs_tan.outcome.as_mut().unwrap().movements_need_tan = true;
+        assert!(needs_tan.answers(&fetch) && !needs_tan.answers(&holdings_only));
         let movements_only = AccountFetch { holdings: false, ..fetch };
         assert!(!result(Some(holdings(vec![])), None).answers(&movements_only), "holdings not asked for");
     }
@@ -1470,6 +1692,7 @@ mod tests {
             number: Some(3),
             period_start: None,
             period_end: None,
+            extras: kontofux_model::BankExtras::default(),
         };
         let debug = format!("{statement:?}");
         assert!(!debug.contains("secret") && debug.contains("len: 11"), "{debug}");

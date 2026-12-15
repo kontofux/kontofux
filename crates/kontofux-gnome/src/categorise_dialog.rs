@@ -210,12 +210,10 @@ impl Categorise {
     /// Asks for `group`'s category and saves the rule.
     fn choose(self: &Rc<Self>, row: &adw::ActionRow, group: Rc<UncategorisedGroup>) {
         let Some(window) = self.window.upgrade() else { return };
-        let entries = {
-            let app = window.app();
-            let session = app.session();
-            let Some(session) = session.as_ref() else { return };
-            crate::category_picker::category_entries(session.database.categories(), None)
-        };
+        let entries = window
+            .app()
+            .with_database(|database| crate::category_picker::category_entries(database.categories(), None));
+        let Some(entries) = entries else { return };
         let weak = Rc::downgrade(self);
         let row = row.downgrade();
         crate::category_picker::present_entries(&self.dialog, &gettext("Choose Category"), entries, move |entry| {
@@ -341,10 +339,7 @@ pub(crate) fn present(window: &KontofuxWindow) {
     });
     categorise.load();
     window.imp().categorise.replace(Rc::downgrade(&categorise));
-    let keep = RefCell::new(Some(categorise));
-    dialog.connect_closed(move |_| {
-        keep.take();
-    });
+    crate::widgets::keep_until_closed(&dialog, categorise);
     dialog.present(Some(window));
 }
 

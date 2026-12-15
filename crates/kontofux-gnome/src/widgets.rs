@@ -5,11 +5,17 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Small widget helpers shared by the forms and dialogs: error marks on rows
-// and plain alerts with a "Close" button.
+// Small widget helpers shared by the forms, dialogs and lists: error marks
+// on rows, plain alerts with a "Close" button, boxed lists, list item
+// factories, and keeping a dialog's state alive while it is open.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
+use gtk::glib;
 
 /// Marks a row as invalid (or not), visibly and for assistive technology.
 pub(crate) fn mark_invalid(row: &impl IsA<gtk::Widget>, invalid: bool) {
@@ -64,4 +70,93 @@ pub(crate) fn release_focus_within(widget: &impl IsA<gtk::Widget>) {
 /// The text of a `GtkStringList` item, for searching a combo row.
 pub(crate) fn string_expression() -> gtk::PropertyExpression {
     gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<&gtk::Expression>, "string")
+}
+
+/// Gives `widget`, which is in no window yet, the tooltip `text`; for
+/// widgets made many at a time (a list's rows). For a visible widget GTK
+/// looks up at once what is under the pointer, which asks the X server
+/// each time and takes longer than making the widget.
+pub(crate) fn set_tooltip_of_new(widget: &impl IsA<gtk::Widget>, text: &str) {
+    let widget = widget.as_ref();
+    let visible = widget.get_visible();
+    widget.set_visible(false);
+    widget.set_tooltip_text(Some(text));
+    widget.set_visible(visible);
+}
+
+/// Lets the text of `button` (one with a label) wrap between its words
+/// where there is no room for it in one line (`wraps`), or keeps it in one.
+pub(crate) fn set_button_wraps(button: &gtk::Button, wraps: bool) {
+    if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+        label.set_wrap(wraps);
+        label.set_justify(gtk::Justification::Center);
+    }
+}
+
+/// A `GtkListBox` styled as a boxed list, without selection.
+pub(crate) fn boxed_list() -> gtk::ListBox {
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list
+}
+
+/// Removes every child of `container` (a `gtk::Box`; a `GtkListBox` has
+/// `remove_all`).
+pub(crate) fn remove_children(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+/// Keeps `state` (a dialog's view, holding its widgets and handlers)
+/// alive until `dialog` closes, then drops it. The dialog holds it only
+/// through this handler, so nothing keeps the two alive in a cycle.
+pub(crate) fn keep_until_closed<T: 'static>(dialog: &impl IsA<adw::Dialog>, state: T) {
+    let keep = RefCell::new(Some(state));
+    dialog.as_ref().connect_closed(move |_| {
+        keep.take();
+    });
+}
+
+/// A list item factory that builds `W` (the item's widgets) once per list
+/// item, with `build`, and binds it to each item the list shows, with
+/// `bind`: scrolling recycles the widgets instead of building new ones.
+pub(crate) fn list_item_factory<W: 'static>(
+    build: impl Fn(&gtk::ListItem) -> (W, gtk::Widget) + 'static,
+    bind: impl Fn(&W, &gtk::ListItem) + 'static,
+) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    let widgets: Rc<RefCell<HashMap<gtk::ListItem, Rc<W>>>> = Rc::default();
+    let map = Rc::clone(&widgets);
+    factory.connect_setup(move |_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let (built, child) = build(item);
+        item.set_child(Some(&child));
+        map.borrow_mut().insert(item.clone(), Rc::new(built));
+    });
+    let map = Rc::clone(&widgets);
+    factory.connect_bind(move |_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let built = map.borrow().get(item).cloned();
+        if let Some(built) = built {
+            bind(&built, item);
+        }
+    });
+    factory.connect_teardown(move |_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            widgets.borrow_mut().remove(item);
+        }
+    });
+    factory
+}
+
+/// Calls `f` with the item a list item shows, if it is a
+/// `glib::BoxedAnyObject` of `T`.
+pub(crate) fn with_item<T: 'static>(item: &gtk::ListItem, f: impl FnOnce(&T)) {
+    if let Some(boxed) = item.item().and_downcast::<glib::BoxedAnyObject>() {
+        if let Ok(bound) = boxed.try_borrow::<T>() {
+            f(&bound);
+        }
+    }
 }

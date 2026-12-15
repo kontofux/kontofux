@@ -61,6 +61,7 @@ use crate::application::KontofuxApplication;
 use crate::flicker::{self, FlickerView};
 use crate::plain_text;
 use crate::tan_image::TanImageView;
+use crate::widgets::boxed_list;
 
 /// Response id of declining; also the close response of most dialogs.
 const CANCEL: &str = "cancel";
@@ -192,7 +193,7 @@ pub(crate) fn order_rows(
     vec![
         (gettext("Order"), action),
         (entered_name_title.map_or_else(|| gettext("Recipient"), str::to_owned), order.payee_name.clone()),
-        (gettext("IBAN"), kontofux_core::sepa::format_iban(&order.payee_iban)),
+        (gettext("IBAN"), kontofux_core::sepa::normalize_iban(&order.payee_iban)),
         (gettext("Amount"), amount.to_owned()),
         execution,
     ]
@@ -215,7 +216,8 @@ pub(crate) fn suspension_text(suspension: StandingOrderSuspension) -> String {
 fn detail_list(rows: &[(String, String)]) -> gtk::ListBox {
     let list = boxed_list();
     for (title, value) in rows {
-        let row = plain_text::action_row(title, value);
+        let row = plain_text::action_row(title, "");
+        crate::iban_text::set_subtitle(&row, &crate::iban_text::IbanText::detect(value));
         row.add_css_class("property");
         row.set_subtitle_selectable(true);
         list.append(&row);
@@ -499,13 +501,6 @@ fn manual_entry_rows(code: &FlickerCode) -> Vec<adw::ActionRow> {
             row
         })
         .collect()
-}
-
-fn boxed_list() -> gtk::ListBox {
-    let list = gtk::ListBox::new();
-    list.set_selection_mode(gtk::SelectionMode::None);
-    list.add_css_class("boxed-list");
-    list
 }
 
 /// The bank's text under a small heading, selectable.
@@ -894,7 +889,7 @@ mod tests {
         let values: Vec<&str> = rows.iter().map(|(_, value)| value.as_str()).collect();
         assert_eq!(
             values,
-            ["Transfer", "Erika Mustermann", "DE02 1203 0000 0000 2020 51", "123,45 €", "As soon as possible"]
+            ["Transfer", "Erika Mustermann", "DE02120300000000202051", "123,45 €", "As soon as possible"]
         );
         let dated = OrderContext::of(&payment_request(Some(Date::new(2026, 12, 1).unwrap()))).unwrap();
         assert_eq!(dated.execution, Execution::On(Date::new(2026, 12, 1).unwrap()));

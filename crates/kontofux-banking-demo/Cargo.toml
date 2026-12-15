@@ -1,0 +1,24 @@
+[package]
+name = "kontofux-banking-demo"
+description = "Kontofux's offline demo backend for dev mode: answers like a bank, sends nothing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Dev mode's offline demo bank (docs/architecture.md, "Dev mode: the
+# offline demo bank"). The bank helper runs it only when started with
+# `--demo-offline`, which the app passes only in dev mode, for the demo
+# connection, with no network at all. It must never depend on a banking
+# library, a TLS or network stack or the app's storage (the helper's
+# tests/dependencies.rs checks it).
+[dependencies]
+kontofux-banking = { path = "../kontofux-banking" }
+kontofux-model = { path = "../kontofux-model" }
+log.workspace = true
+# The prepared order's recipe: the order itself, encoded.
+postcard.workspace = true
+
+[dev-dependencies]
+kontofux-banking = { path = "../kontofux-banking", features = ["testing"] }

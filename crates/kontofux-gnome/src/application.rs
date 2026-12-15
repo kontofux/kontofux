@@ -19,6 +19,7 @@
  */
 
 use std::cell::{Cell, Ref, RefCell};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use adw::prelude::*;
@@ -30,13 +31,18 @@ use kontofux_core::Database;
 use crate::analysis::AnalysisService;
 use crate::auto_lock::{IdleMonitor, SleepWatch};
 use crate::bank_service::BankService;
-use crate::change::Change;
+use crate::change::{Change, Changed, Touched};
 use crate::config::{APP_ID, RESOURCE_BASE_PATH, VERSION};
-use crate::lifecycle::{lock_decision, LockDecision, LockState};
+use crate::lifecycle::{
+    lock_decision, session_end_decision, InhibitorStep, LockDecision, LockState, SessionEndAction, SessionEvent,
+    SessionInhibition, SessionWait,
+};
 use crate::paths::settings_path;
 use crate::saver::{Saver, SettingsSaver, Snapshot};
 use crate::session::Session;
 use crate::settings_dialog::KontofuxSettingsDialog;
+use crate::undo::UndoState;
+pub(crate) use crate::undo::{UndoOutcome, UndoToken};
 use crate::KontofuxWindow;
 
 /// What asked for the database to lock.
@@ -50,30 +56,6 @@ pub(crate) enum LockTrigger {
     ScreenLocked,
     /// The computer is about to suspend.
     Suspend,
-}
-
-/// The database as it was before an undoable change (see
-/// [`KontofuxApplication::mutate_with_undo`]).
-struct UndoPoint {
-    token: u64,
-    /// The saver's generation right after the change: undoing is only
-    /// right while nothing else changed since.
-    generation: u64,
-    before: Arc<Database>,
-}
-
-/// Names one undoable change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct UndoToken(u64);
-
-/// What [`KontofuxApplication::undo`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UndoOutcome {
-    Restored,
-    /// Something else changed since; undoing would lose that.
-    Outdated,
-    /// Nothing to undo any more (superseded, expired or locked).
-    Gone,
 }
 
 mod imp {
@@ -111,10 +93,13 @@ mod imp {
         /// Keeps the report analysis up to date; see `crate::analysis`.
         pub(crate) analysis: AnalysisService,
 
-        /// The most recent undoable change, while its toast shows.
-        pub(super) undo: RefCell<Option<UndoPoint>>,
-        pub(super) undo_tokens: Cell<u64>,
+        /// The most recent undoable change, while its toast shows; the
+        /// database as it was before it (see `crate::undo`).
+        pub(super) undo: RefCell<UndoState<Arc<Database>>>,
 
+        /// Makes the desktop session's end wait for an order being sent or
+        /// a save (see [`super::KontofuxApplication::session_event`]).
+        pub(super) session_inhibition: RefCell<SessionInhibition<NonZeroU32>>,
         /// A lock that waits for bank activity or a save to end.
         pub(super) lock_requested: Cell<Option<LockTrigger>>,
         /// The requested lock already saved unsaved changes once more.
@@ -148,15 +133,18 @@ mod imp {
             for (action, accelerators) in crate::shortcuts::ACCELERATORS {
                 obj.set_accels_for_action(action, accelerators);
             }
-            // Lets GTK tell when the screen locks (`screensaver-active`),
+            // Lets GTK tell when the screen locks (`screensaver-active`)
+            // and when the desktop session is about to end (`query-end`),
             // through the session manager or, in a sandbox, the portal.
             obj.set_register_session(true);
+            obj.connect_query_end(|app| app.session_ending());
         }
     }
 
     impl ApplicationImpl for KontofuxApplication {
         fn startup(&self) {
             self.parent_startup();
+            crate::iban_font::load_installed();
             // Copies left by a crash (see `crate::documents`).
             if let Some(dir) = crate::paths::opened_documents_dir() {
                 crate::documents::remove_copies(&dir);
@@ -167,6 +155,14 @@ mod imp {
         }
 
         fn shutdown(&self) {
+            // Closing the windows waits for saves, so one is still running
+            // or due only if the desktop session ended without waiting (see
+            // `session_ending`); it may not leave much time, so this comes
+            // first. Changes that could not be saved are left alone: the
+            // user was told and may have chosen to drop them.
+            if self.saver.is_busy() {
+                self.saver.save_at_exit(&self.obj());
+            }
             self.sleep_watch.take();
             self.idle.stop();
             // Decrypted copies of documents the user viewed.
@@ -223,6 +219,24 @@ impl Drop for UnlockHold {
     }
 }
 
+/// Makes the end of the desktop session wait while an order is on its way
+/// to the bank; from its drop on for the save of what was stored until then
+/// (see [`SessionInhibition`]).
+pub(crate) struct OrderHold {
+    app: glib::WeakRef<KontofuxApplication>,
+}
+
+impl Drop for OrderHold {
+    fn drop(&mut self) {
+        if let Some(app) = self.app.upgrade() {
+            // The outcome is saved at once, not after the delay for edits,
+            // also if no answer of the helper brought it.
+            app.saver().hurry(&app);
+            app.session_event(SessionEvent::OrderEnded);
+        }
+    }
+}
+
 impl KontofuxApplication {
     /// `settings` are the preferences as loaded at startup; changes are
     /// written back only if `settings_writable`.
@@ -257,6 +271,14 @@ impl KontofuxApplication {
         self.imp().session.borrow()
     }
 
+    /// What `read` reads from the session's database; `None` while the
+    /// database is locked. The session stays borrowed only while `read`
+    /// runs, so nothing done with its result can meet the borrow (a
+    /// `mutate` during a borrow of the session would panic).
+    pub(crate) fn with_database<R>(&self, read: impl FnOnce(&Database) -> R) -> Option<R> {
+        self.session().as_ref().map(|session| read(&session.database))
+    }
+
     /// Records the just-unlocked (or just-created) database as the current
     /// session and shows it in every window.
     pub(crate) fn set_session(&self, session: Session) {
@@ -289,9 +311,12 @@ impl KontofuxApplication {
     /// result in the background and refreshes what `change` touched in
     /// every window. `None` (and `f` is not called) if the database is
     /// locked. `f` must not touch the session itself.
-    pub(crate) fn mutate<R>(&self, change: Change, f: impl FnOnce(&mut Database) -> R) -> Option<R> {
+    ///
+    /// A `change` that names the transactions it touched
+    /// ([`Change::on`]) must name every one `f` may add, edit or remove.
+    pub(crate) fn mutate<R>(&self, change: impl Into<Changed>, f: impl FnOnce(&mut Database) -> R) -> Option<R> {
         let result = self.apply(f)?;
-        self.database_changed(change);
+        self.database_changed(&change.into());
         Some(result)
     }
 
@@ -300,12 +325,12 @@ impl KontofuxApplication {
     /// unchanged when it fails).
     pub(crate) fn try_mutate<T, E>(
         &self,
-        change: Change,
+        change: impl Into<Changed>,
         f: impl FnOnce(&mut Database) -> Result<T, E>,
     ) -> Option<Result<T, E>> {
         let result = self.apply(f)?;
         if result.is_ok() {
-            self.database_changed(change);
+            self.database_changed(&change.into());
         }
         Some(result)
     }
@@ -314,36 +339,28 @@ impl KontofuxApplication {
     /// (see [`Self::undo`]); only the newest such change can be undone.
     pub(crate) fn mutate_with_undo<T, E>(
         &self,
-        change: Change,
+        change: impl Into<Changed>,
         f: impl FnOnce(&mut Database) -> Result<T, E>,
     ) -> Option<Result<(T, UndoToken), E>> {
+        // Shares everything with the session's version, and keeps it from
+        // being changed in place: the change copies the database first
+        // (cheaply, see `kontofux_core::Transactions`).
         let before = self.session().as_ref().map(|session| Arc::clone(&session.database))?;
         let result = self.try_mutate(change, f)?;
-        Some(result.map(|value| {
-            let token = self.imp().undo_tokens.get() + 1;
-            self.imp().undo_tokens.set(token);
-            self.imp().undo.replace(Some(UndoPoint { token, generation: self.saver().generation(), before }));
-            (value, UndoToken(token))
-        }))
+        Some(result.map(|value| (value, self.imp().undo.borrow_mut().record(self.saver().generation(), before))))
     }
 
     /// Puts the database back to how it was before the change `token`
     /// names, if nothing changed since (and saves that).
     pub(crate) fn undo(&self, token: UndoToken) -> UndoOutcome {
-        let point = self.imp().undo.take();
-        let Some(point) = point else {
-            return UndoOutcome::Gone;
+        let before = self.imp().undo.borrow_mut().undo(token, self.saver().generation());
+        let before = match before {
+            Ok(before) => before,
+            Err(outcome) => return outcome,
         };
-        if point.token != token.0 {
-            self.imp().undo.replace(Some(point));
-            return UndoOutcome::Gone;
-        }
-        if point.generation != self.saver().generation() {
-            return UndoOutcome::Outdated;
-        }
         let restored = match self.imp().session.borrow_mut().as_mut() {
             Some(session) => {
-                session.database = point.before;
+                session.database = before;
                 true
             }
             None => false,
@@ -351,17 +368,14 @@ impl KontofuxApplication {
         if !restored {
             return UndoOutcome::Gone;
         }
-        self.database_changed(Change::Ledger);
+        self.database_changed(&Change::Ledger.into());
         UndoOutcome::Restored
     }
 
-    /// Drops the undo point of `token` (its toast went away), freeing the
-    /// copy of the database it keeps.
+    /// Drops the undo point of `token` (its toast went away, or the caller
+    /// offers none), freeing the version of the database it keeps.
     pub(crate) fn forget_undo(&self, token: UndoToken) {
-        let current = self.imp().undo.borrow().as_ref().map(|point| point.token);
-        if current == Some(token.0) {
-            self.imp().undo.take();
-        }
+        self.imp().undo.borrow_mut().forget(token);
     }
 
     fn apply<R>(&self, f: impl FnOnce(&mut Database) -> R) -> Option<R> {
@@ -370,9 +384,11 @@ impl KontofuxApplication {
         Some(f(Arc::make_mut(&mut session.database)))
     }
 
-    fn database_changed(&self, change: Change) {
+    fn database_changed(&self, change: &Changed) {
         self.imp().saver.changed(self);
-        if change.views().reports {
+        // An older undo point can't be restored any more.
+        self.imp().undo.borrow_mut().changed(self.saver().generation());
+        if change.kind.views().reports {
             self.imp().analysis.request(self);
         }
         for window in self.kontofux_windows() {
@@ -416,9 +432,56 @@ impl KontofuxApplication {
                 window.close_if_waiting_for_save(succeeded);
             }
         }
+        self.session_event(SessionEvent::SaveEnded);
         if idle {
             self.schedule_lock_attempt();
         }
+    }
+
+    /// The desktop session is about to end (the user logs out or shuts
+    /// down), which would quit the application without closing its windows:
+    /// saves pending changes now and makes the session wait until that
+    /// ended (see [`Self::on_save_finished`]), successful or not.
+    fn session_ending(&self) {
+        match session_end_decision(self.saver().is_busy(), self.saver().has_unsaved_changes()) {
+            SessionEndAction::Allow => {}
+            SessionEndAction::Save => self.saver().hurry(self),
+            SessionEndAction::SaveAgain => self.saver().retry(self),
+        }
+        self.session_event(SessionEvent::SessionEnding);
+    }
+
+    /// Asks the desktop session to wait before it ends, or lets it, as
+    /// `event` asks for. The user can always end it anyway.
+    fn session_event(&self, event: SessionEvent) {
+        let inhibition = &self.imp().session_inhibition;
+        let step = inhibition.borrow_mut().on(event, self.saver().is_busy());
+        match step {
+            InhibitorStep::Nothing => {}
+            InhibitorStep::Ask(wait) => {
+                let reason = match wait {
+                    // Translators: why logging out or shutting down has to
+                    // wait, as the desktop shows it next to the app's name.
+                    SessionWait::Order => gettext("An order is being sent to your bank"),
+                    // Translators: why logging out or shutting down has to
+                    // wait, as the desktop shows it next to the app's name.
+                    SessionWait::Save => gettext("Saving your latest changes"),
+                };
+                let window = self.active_window();
+                let cookie = self.inhibit(window.as_ref(), gtk::ApplicationInhibitFlags::LOGOUT, Some(&reason));
+                // 0: the desktop offers no way to wait.
+                inhibition.borrow_mut().asked(NonZeroU32::new(cookie));
+            }
+            InhibitorStep::Release(cookie) => self.uninhibit(cookie.get()),
+        }
+    }
+
+    /// Makes the end of the desktop session wait for an order about to be
+    /// sent, until the returned hold is dropped, and then until everything
+    /// stored by then is on disk; see [`OrderHold`].
+    pub(crate) fn hold_session_for_order(&self) -> OrderHold {
+        self.session_event(SessionEvent::OrderBegins);
+        OrderHold { app: self.downgrade() }
     }
 
     /// Called by the settings saver when the settings could not be
@@ -449,10 +512,11 @@ impl KontofuxApplication {
     }
 
     /// Called by the analysis service when a new analysis is ready: every
-    /// window shows it.
-    pub(crate) fn analysis_published(&self) {
+    /// window shows it. `touched` are the transactions whose categories,
+    /// transfers or recurring payments may differ from the previous one.
+    pub(crate) fn analysis_published(&self, touched: &Touched) {
         for window in self.kontofux_windows() {
-            window.analysis_changed();
+            window.analysis_changed(touched);
         }
     }
 
@@ -551,6 +615,8 @@ impl KontofuxApplication {
             self.imp().lock_requested.set(None);
             return;
         }
+        // Changes waiting for their save are saved now, not after a delay.
+        self.saver().hurry(self);
         match lock_decision(self.lock_state()) {
             LockDecision::Now => {
                 self.imp().lock_requested.set(None);
@@ -595,9 +661,9 @@ impl KontofuxApplication {
 
     fn lock_now(&self, trigger: LockTrigger) {
         self.imp().lock_save_retried.set(false);
-        self.imp().undo.take();
+        self.imp().undo.borrow_mut().clear();
         self.imp().idle.stop();
-        self.imp().saver.cancel_retry();
+        self.imp().saver.cancel_timers();
         // No figure derived from the data outlives the session.
         self.imp().analysis.end_session();
         for window in self.kontofux_windows() {
@@ -709,9 +775,29 @@ impl KontofuxApplication {
             .license_type(gtk::License::Gpl30)
             .website("https://github.com/kontofux/kontofux")
             .issue_url("https://github.com/kontofux/kontofux/issues")
-            .debug_info(self.bank_service().sandbox_summary())
+            .debug_info(self.bank_service().debug_info())
             .debug_info_filename("kontofux-debug-info.txt")
             .build();
+        // The banking library is under the app's licence; the bank
+        // directory's data is not (it stays with its source), nor is the font.
+        about.add_legal_section(
+            "kontofux-fints",
+            Some("© 2025-2026 The Kontofux contributors"),
+            gtk::License::Gpl30,
+            None,
+        );
+        about.add_legal_section(
+            &gettext("Bank Directory"),
+            Some("© Die Deutsche Kreditwirtschaft"),
+            gtk::License::Custom,
+            Some(&gettext("Bank names and FinTS addresses are derived from the FinTS institute list of Die Deutsche Kreditwirtschaft. This data is not covered by Kontofux’s licence.")),
+        );
+        about.add_legal_section(
+            crate::iban_font::FAMILY,
+            Some(crate::iban_font::COPYRIGHT),
+            gtk::License::Custom,
+            Some(&gettext("The font IBANs are shown in is derived from Adwaita Mono and covered by the <a href=\"https://openfontlicense.org\">SIL Open Font License, version 1.1</a>.")),
+        );
 
         about.present(self.active_window().as_ref());
     }

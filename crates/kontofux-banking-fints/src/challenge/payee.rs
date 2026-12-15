@@ -57,9 +57,10 @@ pub(super) fn confirm<T: Transport, S: Store, O: Request + Call>(
     }
 }
 
-/// The result of `check`, if it has one.
-pub(crate) fn result_of(check: &kontofux_fints_banking::PayeeCheck) -> Option<PayeeVerification> {
-    neutral_check(check).result
+/// The result of `check` and the bank's text about it, if it has one.
+pub(crate) fn result_of(check: &kontofux_fints_banking::PayeeCheck) -> Option<(PayeeVerification, String)> {
+    let PayeeCheck { result, detail } = neutral_check(check);
+    Some((result?, detail))
 }
 
 /// The check shown beside a TAN or an approval: its result, and the

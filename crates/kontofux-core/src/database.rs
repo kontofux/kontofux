@@ -19,9 +19,12 @@
  */
 
 use std::collections::{BTreeMap, HashSet};
+use std::hash::BuildHasher;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::contacts::Contact;
 use crate::demo_data;
 use crate::depot::{DepotSettings, DepotSnapshot, Security, SecurityEntry};
 use crate::model::ReferenceChoice;
@@ -30,8 +33,8 @@ use crate::sepa::normalize_iban;
 use crate::MAX_BALANCE_POINTS;
 use crate::{
     Account, AccountGroup, AccountLink, AccountType, Attachment, BackendId, BackendState, BalancePeriod, BalancePoint,
-    BankConnection, Category, Currency, CurrencyFlow, Date, DismissedBooking, FinancialSummary, Money, MoneyError,
-    PaymentOrder, Transaction, TransactionSource,
+    BankConnection, BankExtras, Category, Currency, CurrencyFlow, Date, DismissedBooking, FinancialSummary, Money,
+    MoneyError, PaymentOrder, StatementRecord, Transaction, TransactionSource, Transactions,
 };
 use kontofux_model::money::CurrencyTotals;
 
@@ -58,7 +61,8 @@ pub struct AccountDeletion {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Database {
     pub account_groups: Vec<AccountGroup>,
-    pub transactions: Vec<Transaction>,
+    /// Shared between copies of the database (see [`Transactions`]).
+    pub transactions: Transactions,
     /// Changed only through the methods of `crate::reports` (like the three
     /// fields after it).
     pub(crate) categories: Vec<Category>,
@@ -87,6 +91,11 @@ pub struct Database {
     /// Sorted by account and day, one per day and account.
     pub(crate) depot_snapshots: Vec<DepotSnapshot>,
     pub(crate) security_entries: Vec<SecurityEntry>,
+    /// The address book. Changed only through the methods of
+    /// `crate::contacts`.
+    pub(crate) contacts: Vec<Contact>,
+    /// What the banks' statements say beyond their transactions.
+    pub(crate) statement_records: Vec<StatementRecord>,
 }
 
 /// For each kind of entity, one above the highest id ever handed out.
@@ -107,6 +116,7 @@ pub struct IdCounters {
     pub(crate) other_account: u64,
     pub(crate) security: u64,
     pub(crate) security_entry: u64,
+    pub(crate) contact: u64,
 }
 
 /// The id to hand out next: above every id in `in_use` (also covers
@@ -185,8 +195,11 @@ impl Database {
     pub(crate) fn seeded(today: Date) -> Self {
         let mut database = Database::empty();
         database.account_groups = demo_data::seed_account_groups();
-        database.transactions = demo_data::seed_transactions(&database.categories, today);
+        database.transactions = demo_data::seed_transactions(&database.categories, today).into();
         demo_data::seed_budgets(&mut database);
+        demo_data::seed_contacts(&mut database);
+        demo_data::seed_offline_demo_connection(&mut database);
+        demo_data::seed_account_data(&mut database, today);
         // Valid by construction: a valid IBAN no account in Kontofux has.
         let _ = database.add_other_account(
             "Building Savings",
@@ -196,6 +209,8 @@ impl Database {
         // Valid by construction (the demo tests check it).
         let seeded = demo_data::seed_depot(&mut database, today);
         debug_assert!(seeded.is_ok(), "{seeded:?}");
+        let sent = demo_data::seed_sent_transfer(&mut database, today);
+        debug_assert!(sent.is_ok(), "{sent:?}");
         // The demo entities come with fixed ids: count them as handed out,
         // or deleting the newest one would make its id available again.
         database.next_ids.account = next_free_id(0, database.accounts().map(|a| a.id));
@@ -279,6 +294,7 @@ impl Database {
             comment: None,
             balance_date: None,
             reference: ReferenceChoice::Unset,
+            extras: BankExtras::default(),
         };
 
         self.put_into_group(group_name, account);
@@ -432,10 +448,8 @@ impl Database {
         self.transactions.retain(|tx| tx.account_id != id);
         // Ids are not reused (`IdCounters`), but nothing may keep pointing
         // at an account that no longer exists.
-        for tx in &mut self.transactions {
-            if tx.provenance.origin_account_id == Some(id) {
-                tx.provenance.origin_account_id = None;
-            }
+        for tx in self.transactions.filter_mut(|tx| tx.provenance.origin_account_id == Some(id)) {
+            tx.provenance.origin_account_id = None;
         }
         // Their blobs become garbage, removed after the next unlock.
         self.attachments.retain(|attachment| {
@@ -443,6 +457,7 @@ impl Database {
         });
         self.remove_payment_orders_of(id);
         self.dismissed_bookings.retain(|dismissed| dismissed.account_id != id);
+        self.statement_records.retain(|record| record.account_id != id);
         self.remove_depot_data_of(id, &removed);
         for account in self.account_groups.iter_mut().flat_map(|group| &mut group.accounts) {
             if account.reference_account_id() == Some(id) {
@@ -508,33 +523,33 @@ impl Database {
     /// filtering to an account whose latest activity was two months ago
     /// shows that month, not whatever the globally-latest one happens to be.
     pub fn financial_summary(&self, account_ids: Option<&[u64]>, today: Date) -> Result<FinancialSummary, MoneyError> {
-        let Some((year, month)) = self.latest_transaction_month(account_ids, today) else {
-            return Ok(FinancialSummary { period: None, by_currency: vec![] });
-        };
-
-        // (income, spending) per currency, both as positive i128 sums.
-        let mut flows: BTreeMap<Currency, (i128, i128)> = BTreeMap::new();
-        for tx in self.transactions.iter().filter(|tx| {
-            tx.booking_date.year() == year
-                && tx.booking_date.month() == month
-                && matches_filter(tx.account_id, account_ids)
-        }) {
-            let (income, spending) = flows.entry(tx.amount.currency()).or_insert((0, 0));
-            let minor = i128::from(tx.amount.minor());
-            let total = if minor < 0 { spending } else { income };
-            *total = total.checked_add(minor.abs()).ok_or(MoneyError::Overflow)?;
+        let mut flows = LatestMonthFlows::new(today);
+        for tx in self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)) {
+            flows.add(tx);
         }
+        flows.summary()
+    }
 
-        let by_currency = flows
-            .into_iter()
-            .map(|(currency, (income, spending))| {
-                Ok(CurrencyFlow {
-                    income: Money::from_minor_i128(income, currency)?,
-                    spending: Money::from_minor_i128(spending, currency)?,
-                })
-            })
-            .collect::<Result<_, MoneyError>>()?;
-        Ok(FinancialSummary { period: Some((year, month)), by_currency })
+    /// What the Overview shows of the given accounts: the
+    /// [`Self::financial_summary`] up to `today`, the
+    /// [`Self::total_balances`] and the [`Self::balance_history`] by
+    /// `period`, from one pass over the transactions instead of one per
+    /// figure. Each figure fails on its own, as the separate functions do.
+    pub fn overview_figures(&self, account_ids: Option<&[u64]>, period: BalancePeriod, today: Date) -> OverviewFigures {
+        let scope = BalanceScope::of(self, account_ids);
+        let mut flows = LatestMonthFlows::new(today);
+        let mut sums = PeriodSums::new(period);
+        for tx in self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)) {
+            flows.add(tx);
+            if !scope.depots.contains(&tx.account_id) {
+                sums.add(tx);
+            }
+        }
+        OverviewFigures {
+            summary: flows.summary(),
+            totals: self.total_balances(account_ids),
+            history: sums.finish().and_then(|sums| self.history_from(&scope, &sums, period)),
+        }
     }
 
     /// One data point per (currency, period) pair for *every* period
@@ -565,32 +580,33 @@ impl Database {
         account_ids: Option<&[u64]>,
         period: BalancePeriod,
     ) -> Result<Vec<BalancePoint>, MoneyError> {
-        let accounts: Vec<&Account> =
-            self.accounts().filter(|account| matches_filter(account.id, account_ids)).collect();
-        let is_depot = |account: &Account| account.account_type == AccountType::Depot;
-        let depots: HashSet<u64> =
-            accounts.iter().filter(|account| is_depot(account)).map(|account| account.id).collect();
-
-        let mut cash_totals = CurrencyTotals::default();
-        for account in accounts.iter().filter(|account| !is_depot(account)) {
-            cash_totals.add(account.balance)?;
-        }
-        let mut sums_by_currency: BTreeMap<Currency, BTreeMap<i64, i128>> = BTreeMap::new();
+        let scope = BalanceScope::of(self, account_ids);
+        let mut sums = PeriodSums::new(period);
         for tx in self
             .transactions
             .iter()
-            .filter(|tx| matches_filter(tx.account_id, account_ids) && !depots.contains(&tx.account_id))
+            .filter(|tx| matches_filter(tx.account_id, account_ids) && !scope.depots.contains(&tx.account_id))
         {
-            let sum = sums_by_currency
-                .entry(tx.amount.currency())
-                .or_default()
-                .entry(period_key(tx.booking_date, period))
-                .or_insert(0);
-            *sum = sum.checked_add(i128::from(tx.amount.minor())).ok_or(MoneyError::Overflow)?;
+            sums.add(tx);
+        }
+        self.history_from(&scope, &sums.finish()?, period)
+    }
+
+    /// [`Self::balance_history`] of `scope`, given the sums of its cash
+    /// accounts' transactions per currency and period.
+    fn history_from(
+        &self,
+        scope: &BalanceScope<'_>,
+        sums_by_currency: &BTreeMap<Currency, BTreeMap<i64, i128>>,
+        period: BalancePeriod,
+    ) -> Result<Vec<BalancePoint>, MoneyError> {
+        let mut cash_totals = CurrencyTotals::default();
+        for account in scope.accounts.iter().filter(|account| !scope.depots.contains(&account.id)) {
+            cash_totals.add(account.balance)?;
         }
         // Per currency, each depot's (period, total) in date order.
         let mut depot_series: BTreeMap<Currency, Vec<Vec<(i64, i128)>>> = BTreeMap::new();
-        for &depot in &depots {
+        for &depot in &scope.depots {
             let mut by_currency: BTreeMap<Currency, Vec<(i64, i128)>> = BTreeMap::new();
             for snapshot in self.depot_snapshots(depot) {
                 if let Some(total) = snapshot.total {
@@ -650,23 +666,13 @@ impl Database {
         Ok(result)
     }
 
-    fn latest_transaction_month(&self, account_ids: Option<&[u64]>, today: Date) -> Option<(i32, u32)> {
-        let this_month = (today.year(), today.month());
-        self.transactions
-            .iter()
-            .filter(|tx| matches_filter(tx.account_id, account_ids))
-            .map(|tx| (tx.booking_date.year(), tx.booking_date.month()))
-            .filter(|month| *month <= this_month)
-            .max()
-    }
-
     /// The transactions of the given accounts (`None`: all), newest booking
-    /// date first; entries of the same day keep their stored order. Borrows
+    /// date first; entries of the same day keep their stored order. Shares
     /// instead of cloning, so building a view of a long history costs no
     /// copies of the transactions.
-    pub fn transactions_newest_first(&self, account_ids: Option<&[u64]>) -> Vec<&Transaction> {
-        let mut transactions: Vec<&Transaction> =
-            self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)).collect();
+    pub fn transactions_newest_first(&self, account_ids: Option<&[u64]>) -> Vec<&Arc<Transaction>> {
+        let mut transactions: Vec<&Arc<Transaction>> =
+            self.transactions.iter_shared().filter(|tx| matches_filter(tx.account_id, account_ids)).collect();
         transactions.sort_by_key(|tx| std::cmp::Reverse(tx.booking_date));
         transactions
     }
@@ -676,10 +682,22 @@ impl Database {
         self.transactions.iter().find(|tx| tx.id == id)
     }
 
+    /// The transactions whose ids are in `ids`, in stored order; unknown ids
+    /// are skipped. One pass over the transactions (ending once all are
+    /// found), where looking each id up with [`Self::transaction`] would
+    /// pass over them once per id.
+    pub fn transactions_with_ids<'a, S: BuildHasher>(
+        &'a self,
+        ids: &'a HashSet<u64, S>,
+    ) -> impl Iterator<Item = &'a Transaction> + 'a {
+        // Ids are unique: once `ids.len()` are found, no other can match.
+        self.transactions.iter().filter(move |tx| ids.contains(&tx.id)).take(ids.len())
+    }
+
     /// Finds the transaction with the given id, for in-place editing (e.g.
     /// from an "Edit Transaction" dialog).
     pub fn transaction_mut(&mut self, id: u64) -> Option<&mut Transaction> {
-        self.transactions.iter_mut().find(|tx| tx.id == id)
+        self.transactions.by_id_mut(id)
     }
 
     /// Adds a manually-entered `transaction` to `account_id`, assigning it
@@ -747,7 +765,7 @@ impl Database {
 
         transaction.id = id;
         transaction.account_id = account_id;
-        self.transactions[index] = transaction;
+        self.transactions.replace(index, transaction);
         self.commit_balances(staged);
         self.match_depot_payments();
         Ok(true)
@@ -786,7 +804,7 @@ impl Database {
     /// transactions changed.
     pub fn set_transactions_reviewed(&mut self, ids: &HashSet<u64>, reviewed: bool) -> usize {
         let mut changed = 0;
-        for tx in self.transactions.iter_mut().filter(|tx| ids.contains(&tx.id) && tx.checkmark != reviewed) {
+        for tx in self.transactions.filter_mut(|tx| ids.contains(&tx.id) && tx.checkmark != reviewed) {
             tx.checkmark = reviewed;
             changed += 1;
         }
@@ -811,9 +829,7 @@ impl Database {
         for tx in self.transactions.iter().filter(|tx| ids.contains(&tx.id) && moves_balance(tx)) {
             self.stage_balance_change(&mut staged, tx.account_id, tx.amount, BalanceEffect::Remove)?;
         }
-        let (removed, kept): (Vec<Transaction>, Vec<Transaction>) =
-            std::mem::take(&mut self.transactions).into_iter().partition(|tx| ids.contains(&tx.id));
-        self.transactions = kept;
+        let removed = self.transactions.extract(|tx| ids.contains(&tx.id));
         for tx in &removed {
             self.dismiss(tx);
         }
@@ -904,6 +920,121 @@ impl Database {
 /// [`Database::add_transaction`].
 fn moves_balance(tx: &Transaction) -> bool {
     tx.status.is_booked() && tx.provenance.source == TransactionSource::Manual
+}
+
+/// What the Overview shows of some accounts; see
+/// [`Database::overview_figures`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverviewFigures {
+    /// See [`Database::financial_summary`].
+    pub summary: Result<FinancialSummary, MoneyError>,
+    /// See [`Database::total_balances`].
+    pub totals: Result<Vec<Money>, MoneyError>,
+    /// See [`Database::balance_history`].
+    pub history: Result<Vec<BalancePoint>, MoneyError>,
+}
+
+/// The accounts a balance history covers, and which of them are depots
+/// (valued by their snapshots, not their transactions).
+struct BalanceScope<'a> {
+    accounts: Vec<&'a Account>,
+    depots: HashSet<u64>,
+}
+
+impl<'a> BalanceScope<'a> {
+    fn of(database: &'a Database, account_ids: Option<&[u64]>) -> Self {
+        let accounts: Vec<&Account> =
+            database.accounts().filter(|account| matches_filter(account.id, account_ids)).collect();
+        let depots = accounts
+            .iter()
+            .filter(|account| account.account_type == AccountType::Depot)
+            .map(|account| account.id)
+            .collect();
+        BalanceScope { accounts, depots }
+    }
+}
+
+/// Income and spending per currency of the latest month with a
+/// transaction, not after today's month, collected in one pass in any
+/// order (see [`Database::financial_summary`]).
+struct LatestMonthFlows {
+    this_month: (i32, u32),
+    month: Option<(i32, u32)>,
+    /// (income, spending) per currency of `month`, both as positive sums;
+    /// `None` once one overflowed.
+    flows: Option<BTreeMap<Currency, (i128, i128)>>,
+}
+
+impl LatestMonthFlows {
+    fn new(today: Date) -> Self {
+        LatestMonthFlows { this_month: (today.year(), today.month()), month: None, flows: Some(BTreeMap::new()) }
+    }
+
+    fn add(&mut self, tx: &Transaction) {
+        let month = (tx.booking_date.year(), tx.booking_date.month());
+        if month > self.this_month || self.month.is_some_and(|latest| month < latest) {
+            return;
+        }
+        if self.month != Some(month) {
+            // A later month: what the earlier one had doesn't count.
+            self.month = Some(month);
+            self.flows = Some(BTreeMap::new());
+        }
+        let Some(flows) = &mut self.flows else { return };
+        let (income, spending) = flows.entry(tx.amount.currency()).or_insert((0, 0));
+        let minor = i128::from(tx.amount.minor());
+        let total = if minor < 0 { spending } else { income };
+        match total.checked_add(minor.abs()) {
+            Some(sum) => *total = sum,
+            None => self.flows = None,
+        }
+    }
+
+    fn summary(self) -> Result<FinancialSummary, MoneyError> {
+        let Some(period) = self.month else {
+            return Ok(FinancialSummary { period: None, by_currency: vec![] });
+        };
+        let by_currency = self
+            .flows
+            .ok_or(MoneyError::Overflow)?
+            .into_iter()
+            .map(|(currency, (income, spending))| {
+                Ok(CurrencyFlow {
+                    income: Money::from_minor_i128(income, currency)?,
+                    spending: Money::from_minor_i128(spending, currency)?,
+                })
+            })
+            .collect::<Result<_, MoneyError>>()?;
+        Ok(FinancialSummary { period: Some(period), by_currency })
+    }
+}
+
+/// The sums of transactions per currency and `period` bucket (see
+/// [`period_key`]), for a balance history.
+struct PeriodSums {
+    period: BalancePeriod,
+    /// `None` once a sum overflowed.
+    sums: Option<BTreeMap<Currency, BTreeMap<i64, i128>>>,
+}
+
+impl PeriodSums {
+    fn new(period: BalancePeriod) -> Self {
+        PeriodSums { period, sums: Some(BTreeMap::new()) }
+    }
+
+    fn add(&mut self, tx: &Transaction) {
+        let Some(sums) = &mut self.sums else { return };
+        let sum =
+            sums.entry(tx.amount.currency()).or_default().entry(period_key(tx.booking_date, self.period)).or_insert(0);
+        match sum.checked_add(i128::from(tx.amount.minor())) {
+            Some(new) => *sum = new,
+            None => self.sums = None,
+        }
+    }
+
+    fn finish(self) -> Result<BTreeMap<Currency, BTreeMap<i64, i128>>, MoneyError> {
+        self.sums.ok_or(MoneyError::Overflow)
+    }
 }
 
 /// Whether `account_id` passes an optional account-id filter: every id
@@ -1081,13 +1212,13 @@ mod tests {
     #[test]
     fn account_by_iban_finds_the_matching_account() {
         let database = Database::seeded(DEMO_DAY);
-        assert_eq!(database.account_by_iban("DE00100000000012340001").unwrap().id, 1);
+        assert_eq!(database.account_by_iban("DE79123456780012340001").unwrap().id, 1);
     }
 
     #[test]
     fn account_by_iban_ignores_spacing_and_case() {
         let database = Database::seeded(DEMO_DAY);
-        assert_eq!(database.account_by_iban(" de00 1000 0000 0012 3400 01 ").unwrap().id, 1);
+        assert_eq!(database.account_by_iban(" de79 1234 5678 0012 3400 01 ").unwrap().id, 1);
     }
 
     #[test]
@@ -1100,9 +1231,9 @@ mod tests {
     fn account_by_iban_mut_allows_updating_the_matched_account() {
         let mut database = Database::seeded(DEMO_DAY);
 
-        database.account_by_iban_mut("DE00100000000012340001").unwrap().balance = eur(100);
+        database.account_by_iban_mut("DE79123456780012340001").unwrap().balance = eur(100);
 
-        assert_eq!(database.account_by_iban("DE00100000000012340001").unwrap().balance, eur(100));
+        assert_eq!(database.account_by_iban("DE79123456780012340001").unwrap().balance, eur(100));
     }
 
     #[test]
@@ -1193,12 +1324,23 @@ mod tests {
         let mut database = Database::seeded(DEMO_DAY);
         assert!(database.transactions.iter().any(|tx| tx.account_id == 1));
         let moved = database.transactions.iter().position(|tx| tx.account_id == 2).unwrap();
-        database.transactions[moved].provenance.origin_account_id = Some(1);
+        database.transactions.make_mut(moved).provenance.origin_account_id = Some(1);
 
         database.remove_account(1);
 
         assert!(database.transactions.iter().all(|tx| tx.account_id != 1));
         assert_eq!(database.transactions[moved].provenance.origin_account_id, None, "moved away before: stays");
+    }
+
+    #[test]
+    fn remove_account_removes_what_its_statements_said() {
+        let mut database = Database::seeded(DEMO_DAY);
+        let record = |account_id| StatementRecord { account_id, day: DEMO_DAY, extras: BankExtras::default() };
+        database.statement_records = vec![record(1), record(2), record(1)];
+
+        database.remove_account(1);
+
+        assert_eq!(database.statement_records, [record(2)]);
     }
 
     #[test]
@@ -1400,6 +1542,47 @@ mod tests {
     }
 
     #[test]
+    fn the_overviews_figures_from_one_pass_equal_the_separate_ones() {
+        let generated = crate::test_support::big_database(crate::test_support::BigDatabase {
+            accounts: 3,
+            years: 2,
+            per_month: 10,
+        });
+        for database in [Database::seeded(DEMO_DAY), generated, Database::default()] {
+            for scope in [None, Some(&[1][..]), Some(&[2, 3][..])] {
+                for period in [BalancePeriod::Day, BalancePeriod::Month, BalancePeriod::Year] {
+                    for today in [DEMO_DAY, SUMMARY_DAY, Date::new(2025, 6, 15).unwrap()] {
+                        let figures = database.overview_figures(scope, period, today);
+
+                        assert_eq!(figures.summary, database.financial_summary(scope, today));
+                        assert_eq!(figures.totals, database.total_balances(scope));
+                        assert_eq!(figures.history, database.balance_history(scope, period));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_overflow_in_an_earlier_month_doesnt_spoil_the_summary() {
+        let huge =
+            |date| Transaction { amount: Money::from_minor(i64::MAX, Currency::EUR), ..named_tx("big", eur(0), date) };
+        let database = Database {
+            transactions: vec![huge((2026, 3, 1)), huge((2026, 3, 2)), named_tx("late", eur(-500), (2026, 4, 1))]
+                .into(),
+            ..Database::default()
+        };
+        let mut overflowing = database.clone();
+        overflowing.transactions.push(huge((2026, 4, 2)));
+        overflowing.transactions.push(huge((2026, 4, 3)));
+
+        let summary = database.financial_summary(None, SUMMARY_DAY).unwrap();
+
+        assert_eq!(summary.period, Some((2026, 4)));
+        assert_eq!(overflowing.financial_summary(None, SUMMARY_DAY), Err(MoneyError::Overflow));
+    }
+
+    #[test]
     fn financial_summary_is_empty_when_there_are_no_transactions() {
         let summary = Database::default().financial_summary(None, SUMMARY_DAY).unwrap();
 
@@ -1414,7 +1597,8 @@ mod tests {
                 named_tx("Old Employer", eur(100_000), (2026, 4, 1)),
                 named_tx("Employer", eur(200_000), (2026, 5, 1)),
                 named_tx("Landlord", eur(-50_000), (2026, 5, 2)),
-            ],
+            ]
+            .into(),
             ..Database::default()
         };
 
@@ -1430,7 +1614,8 @@ mod tests {
             transactions: vec![
                 Transaction { account_id: 1, ..tx(eur(100_000), (2026, 5, 1)) },
                 Transaction { account_id: 2, ..tx(eur(200_000), (2026, 6, 1)) },
-            ],
+            ]
+            .into(),
             ..Database::default()
         };
 
@@ -1445,7 +1630,7 @@ mod tests {
     #[test]
     fn financial_summary_never_merges_different_currencies_in_the_same_month() {
         let database = Database {
-            transactions: vec![tx(eur(100_000), (2026, 5, 1)), tx(usd(20_000), (2026, 5, 2))],
+            transactions: vec![tx(eur(100_000), (2026, 5, 1)), tx(usd(20_000), (2026, 5, 2))].into(),
             ..Database::default()
         };
 
@@ -1476,7 +1661,8 @@ mod tests {
                 tx(eur(10_000), (2026, 3, 1)),
                 tx(eur(-5_000), (2026, 4, 1)),
                 tx(eur(2_500), (2026, 4, 15)),
-            ],
+            ]
+            .into(),
             ..Database::default()
         };
 
@@ -1495,7 +1681,7 @@ mod tests {
     fn balance_history_fills_a_gap_period_with_a_flat_carried_over_balance() {
         let database = Database {
             // February has no transactions at all.
-            transactions: vec![tx(eur(1_000), (2026, 1, 15)), tx(eur(3_000), (2026, 3, 15))],
+            transactions: vec![tx(eur(1_000), (2026, 1, 15)), tx(eur(3_000), (2026, 3, 15))].into(),
             ..Database::default()
         };
 
@@ -1515,7 +1701,8 @@ mod tests {
                 tx(eur(1_000), (2026, 1, 5)),
                 tx(eur(2_000), (2026, 2, 10)),
                 tx(eur(3_000), (2027, 1, 1)),
-            ],
+            ]
+            .into(),
             ..Database::default()
         };
 
@@ -1536,7 +1723,7 @@ mod tests {
 
     #[test]
     fn balance_history_daily_and_weekly_grouping_agree_on_a_single_transaction() {
-        let database = Database { transactions: vec![tx(eur(4_200), (2026, 5, 6))], ..Database::default() };
+        let database = Database { transactions: vec![tx(eur(4_200), (2026, 5, 6))].into(), ..Database::default() };
 
         let daily = database.balance_history(None, BalancePeriod::Day).unwrap();
         assert_eq!(daily.len(), 1);
@@ -1603,7 +1790,8 @@ mod tests {
                 named_tx("B", eur(-5_000), (2026, 4, 15)),
                 named_tx("C", eur(2_500), (2026, 4, 15)),
                 named_tx("D", eur(2_500), (2026, 4, 1)),
-            ],
+            ]
+            .into(),
             ..Database::default()
         };
 
@@ -1619,7 +1807,8 @@ mod tests {
             transactions: vec![
                 named_tx("Employer", eur(200_000), (2026, 5, 1)),
                 named_tx("Scheduled", eur(-50_000), (2027, 1, 2)),
-            ],
+            ]
+            .into(),
             ..Database::default()
         };
 
@@ -1781,6 +1970,23 @@ mod tests {
     #[test]
     fn remove_transaction_returns_false_for_an_unknown_id() {
         assert_eq!(Database::default().remove_transaction(999_999), Ok(false));
+    }
+
+    #[test]
+    fn transactions_with_ids_finds_exactly_the_stored_ones_in_stored_order() {
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(0));
+        let ids: Vec<u64> =
+            (1..=4).map(|day| database.add_transaction(account_id, tx(eur(100), (2026, 5, day))).unwrap()).collect();
+        let found = |wanted: &[u64]| -> Vec<u64> {
+            let wanted: HashSet<u64> = wanted.iter().copied().collect();
+            database.transactions_with_ids(&wanted).map(|tx| tx.id).collect()
+        };
+
+        assert_eq!(found(&[ids[3], 999_999, ids[1]]), [ids[1], ids[3]], "unknown ids skipped");
+        assert_eq!(found(&ids), ids);
+        assert_eq!(found(&[]), Vec::<u64>::new());
+        assert_eq!(found(&[999_999]), Vec::<u64>::new());
     }
 
     #[test]

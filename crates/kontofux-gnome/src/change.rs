@@ -20,7 +20,12 @@
 
 // What a change to the session database touched, so that each window
 // refreshes only the views that show it (see
-// `KontofuxApplication::mutate`).
+// `KontofuxApplication::mutate`), and, where the change knows them, which
+// transactions: the Transactions tab then updates only their rows (see
+// `crate::row_list`).
+
+use std::collections::HashSet;
+use std::rc::Rc;
 
 /// The kind of a change to the session database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,14 +39,54 @@ pub(crate) enum Change {
     /// How reports are laid out: the period mode and the salary choice.
     ReportSettings,
     /// Only marks on transactions that the transaction list shows (the
-    /// "Reviewed" mark): no balance or total changes.
+    /// "Reviewed" mark), or their details: no balance or total changes.
     TransactionMarks,
     /// Only what the account sidebar shows besides balances: stored
     /// statements, bank links, remembered deletions.
     Sidebar,
     /// Nothing the main window shows: payment orders, connection settings,
-    /// banking backend state.
+    /// banking backend state, the address book's contacts (changed only
+    /// as `Hidden`, see [`Changed::may_touch_contacts`]).
     Hidden,
+}
+
+/// Which transactions a change touched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Touched {
+    /// Not known: any transaction, and what rows show besides them
+    /// (category and account names), may differ.
+    Any,
+    /// Only these transactions were added, edited or removed; nothing
+    /// else a transaction row shows changed.
+    Only(Rc<HashSet<u64>>),
+}
+
+/// A change to the session database: its kind and the transactions it
+/// touched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Changed {
+    pub(crate) kind: Change,
+    pub(crate) transactions: Touched,
+}
+
+impl From<Change> for Changed {
+    fn from(kind: Change) -> Self {
+        Changed { kind, transactions: Touched::Any }
+    }
+}
+
+impl Changed {
+    /// Whether the address book's contacts may differ after this change:
+    /// they are changed only as [`Change::Hidden`], and a change of the
+    /// whole ledger (an undo restores everything) may bring them back.
+    /// An open address book lists them anew only then.
+    pub(crate) fn may_touch_contacts(&self) -> bool {
+        match self.kind {
+            Change::Hidden => true,
+            Change::Ledger => self.transactions == Touched::Any,
+            Change::Categorisation | Change::ReportSettings | Change::TransactionMarks | Change::Sidebar => false,
+        }
+    }
 }
 
 /// Which parts of the main window need refreshing.
@@ -74,6 +119,12 @@ impl Change {
         } else {
             Change::Categorisation
         }
+    }
+
+    /// This change, made to the transactions `ids` only (see
+    /// [`Touched::Only`]).
+    pub(crate) fn on(self, ids: impl IntoIterator<Item = u64>) -> Changed {
+        Changed { kind: self, transactions: Touched::Only(Rc::new(ids.into_iter().collect())) }
     }
 
     /// The views that show what this change touched.
@@ -111,6 +162,32 @@ mod tests {
         assert_eq!(Change::TransactionMarks.views(), views(false, false, true, false));
         assert_eq!(Change::Sidebar.views(), views(true, false, false, false));
         assert_eq!(Change::Hidden.views(), Views::default());
+    }
+
+    #[test]
+    fn a_change_names_the_transactions_it_touched_only_when_asked_to() {
+        assert_eq!(Changed::from(Change::Ledger), Changed { kind: Change::Ledger, transactions: Touched::Any });
+        assert_eq!(
+            Change::TransactionMarks.on([3, 1, 3]),
+            Changed { kind: Change::TransactionMarks, transactions: Touched::Only(Rc::new([1, 3].into())) }
+        );
+    }
+
+    #[test]
+    fn only_hidden_changes_and_changes_of_everything_may_touch_contacts() {
+        let touching = [
+            (Changed::from(Change::Hidden), true),
+            (Changed::from(Change::Ledger), true),
+            (Change::Ledger.on([1]), false),
+            (Changed::from(Change::Categorisation), false),
+            (Change::TransactionMarks.on([1]), false),
+            (Changed::from(Change::TransactionMarks), false),
+            (Changed::from(Change::ReportSettings), false),
+            (Changed::from(Change::Sidebar), false),
+        ];
+        for (change, may) in touching {
+            assert_eq!(change.may_touch_contacts(), may, "{change:?}");
+        }
     }
 
     #[test]

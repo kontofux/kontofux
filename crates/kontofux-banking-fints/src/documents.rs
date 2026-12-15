@@ -30,6 +30,8 @@ use kontofux_banking::validate::{
 use kontofux_banking::{BankError, Operation};
 use kontofux_fints_banking::ops::ElectronicStatement;
 use kontofux_fints_banking::{Account, Documents, Error};
+use kontofux_model::extras::keys;
+use kontofux_model::BankExtras;
 
 use crate::access::Connector;
 use crate::challenge::Failure;
@@ -150,7 +152,7 @@ impl HandOver {
                 handed.left.push(index);
                 continue;
             };
-            let len = document.data.len();
+            let len = document.stored_len();
             if part.len() >= MAX_STATEMENTS_PER_CHECKPOINT || bytes + len > MAX_STATEMENT_BYTES_PER_CHECKPOINT {
                 handed.parts.push(std::mem::take(&mut part));
                 bytes = 0;
@@ -181,7 +183,24 @@ fn statement_of(statement: &ElectronicStatement) -> Option<Statement> {
         number: statement.number(),
         period_start: period.and_then(|(start, _)| mapping::date(start)),
         period_end: period.and_then(|(_, end)| end).and_then(mapping::date),
+        extras: about(statement),
     })
+}
+
+/// What the bank says about the document `statement`.
+fn about(statement: &ElectronicStatement) -> BankExtras {
+    let mut extras = BankExtras::builder();
+    extras
+        .put(keys::CREATED_ON, statement.created().and_then(mapping::date))
+        .text(keys::DOCUMENT_ID, statement.document_id().map(|id| id.as_str()))
+        .text(keys::NAME, &*statement.names().join("\n"))
+        .text(keys::IBAN, statement.iban().map(|iban| iban.as_str()))
+        .text(keys::BIC, statement.bic().map(|bic| bic.as_str()))
+        .text(keys::FILE_NAME, statement.file_name())
+        .text(keys::CLOSING_INFORMATION, statement.closing_info())
+        .text(keys::TERMS, statement.terms())
+        .text(keys::ADVERTISEMENT, statement.advertisement());
+    extras.build()
 }
 
 /// Whether `data` is a PDF document: its header within the first KiB.

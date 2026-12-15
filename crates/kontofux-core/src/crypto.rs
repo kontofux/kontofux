@@ -64,6 +64,7 @@
 //     re-encryption when the data key changes.
 
 use std::fmt;
+use std::mem::MaybeUninit;
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use blake2::{Blake2s256, Digest};
@@ -266,10 +267,8 @@ impl DatabaseKey {
         // Our own parameters, not a file's: out of range is a bug here.
         let argon2_params = params.to_argon2().ok_or(DatabaseError::KeyDerivation)?;
 
-        let mut salt = [0u8; SALT_LEN];
-        let mut wrap_nonce = [0u8; NONCE_LEN];
-        fill_random(&mut salt)?;
-        fill_random(&mut wrap_nonce)?;
+        let salt: [u8; SALT_LEN] = random_array().map_err(|_| DatabaseError::Randomness)?;
+        let wrap_nonce: [u8; NONCE_LEN] = random_array().map_err(|_| DatabaseError::Randomness)?;
 
         let mut header = Vec::with_capacity(KEY_BLOCK_END);
         header.extend_from_slice(MAGIC);
@@ -340,8 +339,7 @@ pub(crate) struct Opened {
 /// Encrypts `plaintext` (encoded with schema `schema_version`) under `key`
 /// with a fresh nonce, returning the complete file contents.
 pub(crate) fn seal(key: &DatabaseKey, schema_version: u32, plaintext: &[u8]) -> Result<Vec<u8>, DatabaseError> {
-    let mut nonce = [0u8; NONCE_LEN];
-    fill_random(&mut nonce)?;
+    let nonce: [u8; NONCE_LEN] = random_array().map_err(|_| DatabaseError::Randomness)?;
 
     let mut sealed = Vec::with_capacity(HEADER_LEN + plaintext.len() + TAG_LEN);
     sealed.extend_from_slice(MAGIC);
@@ -519,8 +517,7 @@ pub(crate) enum BlobCryptoError {
 /// authenticated together with the header and the blob's id (so a blob
 /// renamed to another id doesn't open).
 pub(crate) fn seal_blob(key: &BlobKey, id: &[u8; 16], plaintext: &[u8]) -> Result<Vec<u8>, BlobCryptoError> {
-    let mut nonce = [0u8; NONCE_LEN];
-    getrandom::fill(&mut nonce).map_err(|_| BlobCryptoError::Randomness)?;
+    let nonce: [u8; NONCE_LEN] = random_array().map_err(|_| BlobCryptoError::Randomness)?;
     let mut sealed = Vec::with_capacity(BLOB_OVERHEAD + plaintext.len());
     sealed.extend_from_slice(BLOB_MAGIC);
     sealed.push(BLOB_VERSION);
@@ -556,8 +553,15 @@ fn blob_aad(header: &[u8], id: &[u8; 16]) -> Vec<u8> {
     aad
 }
 
-fn fill_random(buffer: &mut [u8]) -> Result<(), DatabaseError> {
-    getrandom::fill(buffer).map_err(|_| DatabaseError::Randomness)
+/// `N` fresh bytes from the operating system's CSPRNG, for salts and
+/// nonces. The buffer starts uninitialised rather than zeroed, so no
+/// constant value can ever reach a salt or nonce: either every byte comes
+/// from the CSPRNG or the caller gets an error.
+fn random_array<const N: usize>() -> Result<[u8; N], getrandom::Error> {
+    let mut buffer = [const { MaybeUninit::<u8>::uninit() }; N];
+    let filled = getrandom::fill_uninit(&mut buffer)?;
+    // `fill_uninit` returns the whole buffer, so this cannot fail.
+    <[u8; N]>::try_from(&*filled).map_err(|_| getrandom::Error::UNEXPECTED)
 }
 
 /// Borrows `nonce_bytes` as a fixed-size AEAD nonce reference. Every call
@@ -706,6 +710,33 @@ mod tests {
         let a = seal(&key, SCHEMA, b"same").unwrap();
         let b = seal(&key, SCHEMA, b"same").unwrap();
         assert_ne!(payload_nonce(&a), payload_nonce(&b));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn two_wraps_use_different_salts_and_wrap_nonces() {
+        let a = DatabaseKey::create("same password", TEST_KDF).unwrap();
+        let b = DatabaseKey::create("same password", TEST_KDF).unwrap();
+        let salt = |key: &DatabaseKey| key.key_block[SALT_AT - PREFIX_LEN..WRAP_AAD_END - PREFIX_LEN].to_vec();
+        let wrap_nonce = |key: &DatabaseKey| {
+            key.key_block[WRAP_AAD_END - PREFIX_LEN..WRAP_AAD_END - PREFIX_LEN + NONCE_LEN].to_vec()
+        };
+        assert_ne!(salt(&a), salt(&b));
+        assert_ne!(wrap_nonce(&a), wrap_nonce(&b));
+    }
+
+    #[test]
+    fn every_blob_seal_uses_a_fresh_nonce() {
+        let key = BlobKey::from_bytes(&[3; KEY_LEN]);
+        let a = seal_blob(&key, &[1; 16], b"same").unwrap();
+        let b = seal_blob(&key, &[1; 16], b"same").unwrap();
+        assert_ne!(a[BLOB_MAGIC.len() + 1..BLOB_HEADER_LEN], b[BLOB_MAGIC.len() + 1..BLOB_HEADER_LEN]);
+    }
+
+    #[test]
+    fn random_arrays_are_not_constant() {
+        let a: [u8; NONCE_LEN] = random_array().unwrap();
+        let b: [u8; NONCE_LEN] = random_array().unwrap();
         assert_ne!(a, b);
     }
 

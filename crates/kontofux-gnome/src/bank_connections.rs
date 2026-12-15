@@ -33,6 +33,7 @@ use crate::bank_setup::{
     TanMediumForm, TanMethodForm,
 };
 use crate::change::Change;
+use crate::iban_text::{self, IbanText, Piece};
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::alert;
 use crate::KontofuxWindow;
@@ -293,11 +294,15 @@ impl Connections {
             for link in database.account_links_of(id) {
                 if let Some(account) = database.account(link.account_id) {
                     let sync = crate::bank_sync::last_sync_text(link.last_sync);
-                    let detail = match link.iban.as_deref().or(link.account_number.as_deref()) {
-                        Some(number) => format!("{number}\n{sync}"),
-                        None => sync,
+                    let number = match (&link.iban, &link.account_number) {
+                        (Some(iban), _) => Some(Piece::Iban(iban.clone())),
+                        (None, number) => number.clone().map(Piece::Text),
                     };
-                    accounts_group.add(&plain_row(&account.name, Some(&detail)));
+                    let detail = IbanText::join(number.into_iter().chain([Piece::Text(sync)]), "\n");
+                    let row = plain_row(&account.name, None);
+                    iban_text::set_subtitle(&row, &detail);
+                    row.set_subtitle_selectable(true);
+                    accounts_group.add(&row);
                     any_linked = true;
                 }
             }
@@ -581,12 +586,9 @@ impl Connections {
         let Some(app) = self.app() else {
             return;
         };
-        let form = {
-            let session = app.session();
-            let Some(session) = session.as_ref() else {
-                return;
-            };
-            Rc::new(AccountLinkForm::new(&session.database, Some(id), &accounts))
+        let Some(form) = app.with_database(|database| Rc::new(AccountLinkForm::new(database, Some(id), &accounts)))
+        else {
+            return;
         };
         let apply = action_button(&gettext("_Apply"));
         let group = connection.name.clone();
@@ -712,6 +714,7 @@ mod tests {
             pin: PinStorage::Off,
             tracked_orders: vec![tracked("1"), tracked("2")],
             settled_orders: vec!["2".into()],
+            extras: kontofux_core::BankExtras::default(),
         };
         assert_eq!(unsettled_orders(&connection), 1, "a settled one is gone with the next request anyway");
         assert!(removal_text(1).contains("Payment Orders"));
@@ -750,6 +753,7 @@ mod tests {
             pin: PinStorage::Off,
             tracked_orders: vec![],
             settled_orders: vec![],
+            extras: kontofux_core::BankExtras::default(),
         };
         let info = ConnectionInfo::from(&connection);
         assert_eq!(connection_subtitle(&info), "12030000 · erika");

@@ -28,7 +28,7 @@ between that sees your data.
 
 ## Status
 
-Kontofux is in early development; **0.0.2** is its current release. Everything below
+Kontofux is in early development; **0.0.4** is its current release. Everything below
 works against the library's mock bank and a local demo bank, but **online
 banking has never talked to a real bank**: the first runs against real banks
 are still ahead, and bank-specific behaviour, TAN devices and error handling
@@ -187,6 +187,12 @@ Kontofux is free software: you can redistribute it and/or modify it under
 the terms of the [GNU General Public License](COPYING), version 3 or (at
 your option) any later version. Licensing information for every file is in
 [`REUSE.toml`](REUSE.toml) and [`LICENSES/`](LICENSES/).
+
+The font IBANs are shown in, "Kontofux IBAN", is derived from Adwaita Mono
+([adwaita-fonts](https://gitlab.gnome.org/GNOME/adwaita-fonts), itself based
+on [Iosevka](https://typeof.net/Iosevka/)) and is under the
+[SIL Open Font License 1.1](crates/kontofux-gnome/resources/fonts/KontofuxIBAN-LICENSE.txt)
+like it.
 
 ## Acknowledgements
 

@@ -414,6 +414,7 @@ fn only_an_accepted_order_has_an_instant_status() {
         payee_verification: None,
         payee_warning_accepted: false,
         instant_status: Some(InstantStatus::InProcess),
+        extras: kontofux_model::BankExtras::default(),
     };
     assert!(result(PaymentOutcome::Accepted).validate().is_ok());
     assert!(result(PaymentOutcome::Unknown).validate().is_err());

@@ -26,7 +26,7 @@
         </child>
         <child>
           <object class="AdwShortcutsItem">
-            <property name="title" translatable="yes" context="shortcut window">Import Bank Statements</property>
+            <property name="title" translatable="yes" context="shortcut window">Import Transactions from File</property>
             <property name="action-name">win.import-statements</property>
           </object>
         </child>

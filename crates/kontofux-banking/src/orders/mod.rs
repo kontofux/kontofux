@@ -31,7 +31,8 @@ mod describe;
 mod validation;
 
 use kontofux_model::{
-    Date, HeldStandingOrder, HeldTransfer, Money, PayeeVerification, StandingOrderSchedule, StandingOrderSuspension,
+    BankExtras, Date, HeldStandingOrder, HeldTransfer, Money, PayeeVerification, StandingOrderSchedule,
+    StandingOrderSuspension,
 };
 use serde::{Deserialize, Serialize};
 
@@ -336,6 +337,9 @@ pub struct OrderResult {
     /// For an accepted instant transfer: where it stood when the backend
     /// last asked.
     pub instant_status: Option<InstantStatus>,
+    /// What else the bank said about the order
+    /// ([`Scope::Order`](kontofux_model::extras::Scope::Order)).
+    pub extras: BankExtras,
 }
 
 #[cfg(test)]

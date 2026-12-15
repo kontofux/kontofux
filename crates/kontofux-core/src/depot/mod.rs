@@ -51,6 +51,7 @@ mod model;
 mod retention;
 #[cfg(test)]
 mod tests;
+mod uncounted;
 mod views;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -71,8 +72,8 @@ pub use retention::{DAILY_DAYS, MAX_SNAPSHOTS_PER_ACCOUNT};
 use crate::database::allocate_id;
 use crate::reports::normalize_text;
 use crate::{
-    Account, AccountType, Currency, Database, Date, Decimal, DecimalError, Isin, Money, Quantity, QuantityKind,
-    SecurityPrice, Wkn,
+    Account, AccountType, BankExtras, Currency, Database, Date, Decimal, DecimalError, Isin, Money, Quantity,
+    QuantityKind, SecurityPrice, Wkn,
 };
 
 /// Most securities a database may hold.
@@ -372,6 +373,7 @@ impl Database {
             kind,
             kind_source,
             bank_type_code: None,
+            extras: BankExtras::default(),
         });
         Ok(id)
     }
@@ -408,6 +410,7 @@ impl Database {
             kind,
             kind_source,
             bank_type_code: security.bank_type_code.take(),
+            extras: std::mem::take(&mut security.extras),
         };
         Ok(())
     }
@@ -625,6 +628,7 @@ impl Database {
             source: EntrySource::Manual,
             state: EntryState::Counted,
             note,
+            extras: BankExtras::default(),
         };
         self.check_holdings(account_id, Some(&entry), None)?;
         self.release_payment(payment, id);
@@ -667,6 +671,10 @@ impl Database {
         };
         let note = self.checked_entry(account_id, &draft, Some(id))?;
         let payment = self.kept_payment(draft.payment, Some(current));
+        let extras = match current.source {
+            EntrySource::Bank { .. } => merge::with_bank_price(current, &draft.kind),
+            EntrySource::Manual => current.extras.clone(),
+        };
         let updated = SecurityEntry {
             security_id: draft.security_id,
             date: draft.date,
@@ -675,6 +683,7 @@ impl Database {
             payment,
             note,
             state,
+            extras,
             ..current.clone()
         };
         self.check_holdings(account_id, Some(&updated), Some(id))?;
@@ -1011,6 +1020,7 @@ impl Database {
                     value: None,
                     bank_cost_price: None,
                     bank_purchase_date: None,
+                    extras: BankExtras::default(),
                 })
             })
             .collect();
@@ -1022,6 +1032,7 @@ impl Database {
             total: None,
             incomplete: false,
             positions,
+            extras: BankExtras::default(),
         })
     }
 
@@ -1376,6 +1387,7 @@ fn manual_positions(
             value,
             bank_cost_price: None,
             bank_purchase_date: None,
+            extras: BankExtras::default(),
         });
     }
     (positions, total)

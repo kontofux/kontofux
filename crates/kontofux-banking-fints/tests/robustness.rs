@@ -66,7 +66,8 @@ fn held_order_references_read_safely() {
     });
 }
 
-const CAMT_FIXTURES: [&[u8]; 3] = [
+const CAMT_FIXTURES: [&[u8]; 4] = [
+    include_bytes!("fixtures/bank-data.camt.xml"),
     include_bytes!("fixtures/statement.camt.xml"),
     include_bytes!("fixtures/batch-and-duplicates.camt.xml"),
     include_bytes!("fixtures/batch-v02.camt.xml"),
@@ -75,7 +76,9 @@ const CAMT_FIXTURES: [&[u8]; 3] = [
 const MT940: &[u8] = b":20:STARTUMSE\r\n:25:37040044/0532013000\r\n:28C:1/1\r\n:60F:C260101EUR100,00\r\n\
 :61:2601020102D12,50NDDTKREF1//BANKREF-9\r\n\
 :86:105?00SEPA-LASTSCHRIFT?109310?20EREF+E2E-9?21SVWZ+Rechnung 9?30BYLADEM1001\r\n\
-?31DE12500105170648489890?32Stadtwerke?34997\r\n:62F:C260102EUR87,50\r\n-";
+?31DE12500105170648489890?32Stadtwerke?34997\r\n\
+:61:2601020102RC5,00NTRFNONREF//REF-1\r\n/OCMT/USD14,00//CHGS/EUR0,50/\r\n\
+:86:166?20SVWZ+Storno?21ABWA+Holding?3037040044?310532013001\r\n:62F:C260102EUR87,50\r\n-";
 
 /// MT940/MT942 fields, so mutations reach the field readers.
 const SWIFT_TOKENS: &[&str] = &[
@@ -322,7 +325,7 @@ fn sync_depot_safely(login: &DepotLogin, holdings: Vec<u8>, movements: Vec<u8>) 
         holdings: true,
         depot_movements: Some(november),
     };
-    let request = FetchRequest { accounts: vec![fetch] };
+    let request = FetchRequest { accounts: vec![fetch], movements_without_tan: false };
     let results = app.run(
         |script| answers(script, &[fixtures::PIN, fixtures::TAN, fixtures::TAN]),
         |backend, op| backend.fetch_account_data(op, &connection(), &request),

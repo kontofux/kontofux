@@ -55,31 +55,49 @@ fn is_banking_library(name: &str) -> bool {
 #[test]
 fn the_helper_links_no_storage_or_cryptography() {
     let storage = ["kontofux-core", "kontofux-banking-app", "argon2", "blake2", "chacha20poly1305"];
-    for package in ["kontofux-bank-helper", "kontofux-banking-fints", "kontofux-banking", "kontofux-model"] {
+    for package in [
+        "kontofux-bank-helper",
+        "kontofux-banking-fints",
+        "kontofux-banking-demo",
+        "kontofux-banking",
+        "kontofux-model",
+    ] {
         assert_not_linked(package, |name| storage.contains(&name));
     }
 }
 
-/// The banking library, its TLS stack, the backend and the decoders of TAN
-/// images are linked only into the helper: the app and the neutral crates
-/// stay backend-neutral, and the app decodes no image from a bank.
+/// The backends, the helper, the TLS stack and the decoders of TAN images.
+const BANKING: [&str; 11] = [
+    "kontofux-banking-fints",
+    "kontofux-banking-demo",
+    "kontofux-bank-helper",
+    "rustls",
+    "rustls-platform-verifier",
+    "rustls-native-certs",
+    "rustls-webpki",
+    "aws-lc-rs",
+    "aws-lc-sys",
+    "png",
+    "zune-jpeg",
+];
+
+/// The banking library, its TLS stack, the backends and the decoders of
+/// TAN images are linked only into the helper: the app and the neutral
+/// crates stay backend-neutral, and the app decodes no image from a bank.
 #[test]
 fn the_app_links_no_banking_library() {
-    let banking = [
-        "kontofux-banking-fints",
-        "kontofux-bank-helper",
-        "rustls",
-        "rustls-platform-verifier",
-        "rustls-native-certs",
-        "rustls-webpki",
-        "aws-lc-rs",
-        "aws-lc-sys",
-        "png",
-        "zune-jpeg",
-    ];
     for package in ["kontofux-gnome", "kontofux-core", "kontofux-banking", "kontofux-banking-app", "kontofux-model"] {
-        assert_not_linked(package, |name| is_banking_library(name) || banking.contains(&name));
+        assert_not_linked(package, |name| is_banking_library(name) || BANKING.contains(&name));
     }
+}
+
+/// Dev mode's offline demo backend links no banking library, other backend
+/// or TLS stack: it can't reach a bank, whatever it is asked.
+#[test]
+fn the_offline_demo_links_nothing_that_reaches_a_bank() {
+    assert_not_linked("kontofux-banking-demo", |name| {
+        is_banking_library(name) || (BANKING.contains(&name) && name != "kontofux-banking-demo")
+    });
 }
 
 /// The check itself sees through crate boundaries: the app links the

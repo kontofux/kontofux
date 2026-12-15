@@ -14,8 +14,9 @@ means in practice. Everyone taking part follows the
   with one of the forms (bug report, feature request, bank compatibility
   report). Describe what you did, what you expected and what happened, and
   include your Kontofux version (About dialog), how you installed it
-  (Flatpak or native, distribution) and what Preferences → Online Banking
-  shows about the banking backend.
+  (Flatpak or native, distribution) and the troubleshooting information
+  (About Kontofux → Troubleshooting → Debugging Information; it names the
+  banking library's version once Kontofux has talked to the bank helper).
 - **Never post PINs, TANs, passwords, account numbers, IBANs, bank logins or
   unredacted logs.** Debug logs of the banking library can contain account
   data (see [development](docs/development.md#logging)); remove anything

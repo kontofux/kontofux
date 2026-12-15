@@ -37,7 +37,7 @@ use crate::access::Connector;
 use crate::challenge::Failure;
 use crate::login::LoginOperation;
 use crate::mapping::securities::{self, FaceCurrencies};
-use crate::mapping::{self, bank_date, money};
+use crate::mapping::{self, bank_date, money, Budget};
 use crate::services;
 use crate::store::Checkpoints;
 
@@ -65,11 +65,15 @@ fn fetch_all<C: Connector>(
     fetch: &FetchRequest,
 ) -> Result<Vec<AccountFetchResult>, BankError> {
     let mut budget = DepotBudget { positions: MAX_POSITIONS_TOTAL, movements: MAX_DEPOT_MOVEMENTS };
+    let mut extras = Budget::default();
     let outcomes = login.per_account(
         &fetch.accounts,
         |wanted| &wanted.account,
-        |login, _, wanted, account| fetch_account(login, account, wanted, &mut budget),
+        |login, _, wanted, account| {
+            fetch_account(login, account, wanted, fetch.movements_without_tan, &mut budget, &mut extras)
+        },
     )?;
+    extras.log_left_out();
     Ok(fetch
         .accounts
         .iter()
@@ -86,31 +90,39 @@ struct DepotBudget {
 }
 
 /// The balances, transactions, holdings and movements of `account` that
-/// `wanted` asks for and the bank offers.
+/// `wanted` asks for and the bank offers; movements that need a TAN not if
+/// only those `movements_without_tan` are wanted.
 fn fetch_account<C: Connector>(
     login: &mut LoginOperation<'_, C>,
     account: &Account,
     wanted: &AccountFetch,
+    movements_without_tan: bool,
     budget: &mut DepotBudget,
+    extras: &mut Budget,
 ) -> Result<AccountData, Failure> {
     let offered = services::of_account(&login.bank.capabilities(), account);
     let mut data = AccountData::default();
     if wanted.balances && offered.balance.is_usable() {
         let balances = login.session().run(|bank, credentials| bank.balance(credentials, account));
         match balances {
-            Ok(reply) => add_balances(&mut data, reply.value()),
+            Ok(reply) => add_balances(&mut data, reply.value(), account, extras),
             Err(Failure::Bank(Error::NotOffered(_))) => {}
             Err(failure) => return Err(failure),
         }
     }
     if let Some(range) = wanted.transactions.filter(|_| offered.transactions.is_usable()) {
-        add_transactions(login, account, range, &mut data)?;
+        add_transactions(login, account, range, &mut data, extras)?;
     }
     if wanted.holdings && offered.holdings.is_usable() {
-        add_holdings(login, account, &mut data, budget)?;
+        add_holdings(login, account, &mut data, budget, extras)?;
     }
     if let Some(range) = wanted.depot_movements.filter(|_| offered.depot_movements.is_usable()) {
-        add_depot_movements(login, account, range, &mut data, budget)?;
+        data.movements_need_tan = services::movements_need_tan(&login.bank.capabilities());
+        if data.movements_need_tan && movements_without_tan {
+            log::info!("left out a depot's movements: the bank asks for a TAN for them");
+        } else {
+            add_depot_movements(login, account, range, &mut data, budget, extras)?;
+        }
     }
     Ok(data)
 }
@@ -123,13 +135,14 @@ fn add_holdings<C: Connector>(
     account: &Account,
     data: &mut AccountData,
     budget: &mut DepotBudget,
+    extras: &mut Budget,
 ) -> Result<(), Failure> {
     let Some((read, incomplete)) =
         partial(login.session().run(|bank, credentials| bank.holdings(credentials, account)))?
     else {
         return Ok(());
     };
-    let holdings = securities::holdings(&read, budget.positions.min(MAX_DEPOT_POSITIONS), incomplete);
+    let holdings = securities::holdings(&read, budget.positions.min(MAX_DEPOT_POSITIONS), incomplete, extras);
     budget.positions -= holdings.positions.len();
     log::info!(
         "read {} positions of a depot ({} left out{})",
@@ -151,6 +164,7 @@ fn add_depot_movements<C: Connector>(
     range: DateRange,
     data: &mut AccountData,
     budget: &mut DepotBudget,
+    extras: &mut Budget,
 ) -> Result<(), Failure> {
     let Some(period) = period(range) else {
         return Ok(());
@@ -161,7 +175,7 @@ fn add_depot_movements<C: Connector>(
         return Ok(());
     };
     let faces = data.holdings.as_ref().map(FaceCurrencies::of).unwrap_or_default();
-    let movements = securities::movements(&read, range, &faces, budget.movements, incomplete);
+    let movements = securities::movements(&read, range, &faces, budget.movements, incomplete, extras);
     budget.movements -= movements.entries.len();
     log::info!(
         "read {} movements of a depot from {} ({} left out{})",
@@ -195,8 +209,10 @@ fn partial<V: 'static>(
 }
 
 /// The booked balance and the amount available, as of the booked
-/// balance's date.
-fn add_balances(data: &mut AccountData, balances: &Balances) {
+/// balance's date, and what else the bank says about the `account`.
+fn add_balances(data: &mut AccountData, balances: &Balances, account: &Account, extras: &mut Budget) {
+    data.balance_details = mapping::balance_details(balances, account);
+    extras.bound(&mut data.balance_details);
     let booked = balances.booked();
     let date = mapping::date(booked.date());
     let mut balance = |amount| match money(amount) {
@@ -220,6 +236,7 @@ fn add_transactions<C: Connector>(
     account: &Account,
     range: DateRange,
     data: &mut AccountData,
+    extras: &mut Budget,
 ) -> Result<(), Failure> {
     let Some(period) = period(range) else {
         return Ok(());
@@ -237,9 +254,10 @@ fn add_transactions<C: Connector>(
             },
             Err(failure) => return Err(failure),
         };
-    let mapped = mapping::transactions::transactions(&read);
+    let mapped = mapping::transactions::transactions(&read, extras);
     data.skipped_entries = data.skipped_entries.saturating_add(mapped.skipped);
     data.transactions = Some(mapped.entries);
+    data.statements = mapped.statements;
     data.read_range = Some(read_range(&read.period(), range));
     data.incomplete = incomplete;
     Ok(())

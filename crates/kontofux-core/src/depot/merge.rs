@@ -41,10 +41,17 @@
 //!   entry, takes its place (and id): the user's fees, taxes, note,
 //!   payment, and a price or settlement the bank didn't report move over.
 //!   Ambiguous matches keep both ([`possible_duplicates`]).
+//! - **What the bank says beyond the fields** (`extras`) is kept with the
+//!   snapshot, the position, the security or the entry it is about; what an
+//!   entry has no field for (cash in another currency, the reason of a
+//!   transfer) joins it. An entry the bank sends again learns what it lacks,
+//!   its own values stay.
+//! - **What doesn't count** is kept as records of its statement
+//!   (`depot/uncounted.rs`), and so is the movement that reverses an entry.
 //!
 //! Bank data is untrusted: what doesn't fit (no positive quantity, a
 //! quantity kind that differs from the security's, no date, no usable
-//! name, beyond the limits) is skipped and counted, texts are cleaned and
+//! name, beyond the limits) doesn't count, texts are cleaned and
 //! capped. Merging runs on the main thread, so it never scans all stored
 //! securities or entries per item the bank sent (`SecurityIndex`), and a
 //! merge that would make the holdings uncomputable is undone completely.
@@ -53,15 +60,18 @@ use std::collections::{HashMap, HashSet};
 
 use blake2::{Blake2s256, Digest};
 
+use super::uncounted::{kind_number, with_market_values, Uncounted};
 use super::{
     calc, guess_kind, ledger, DepotSnapshot, EntryKind, EntrySource, EntryState, KindSource, PaymentLink, Security,
     SecurityEntry, SnapshotPosition, SnapshotSource, Trade, MAX_ENTRY_NOTE_CHARS, MAX_SECURITIES, MAX_SECURITY_ENTRIES,
     MAX_SECURITY_NAME_CHARS, MAX_SNAPSHOT_POSITIONS,
 };
 use crate::database::next_free_id;
+use crate::extras::{keys, ExactAmount, Moment, Record};
 use crate::reports::normalize_text;
 use crate::{
-    AccountType, BalanceUpdate, Currency, Database, Date, Isin, Money, Quantity, QuantityKind, SecurityPrice, Wkn,
+    AccountType, BalanceUpdate, BankExtras, BankStatement, Currency, Database, Date, Isin, Money, PriceUnit, Quantity,
+    QuantityKind, SecurityPrice, Wkn,
 };
 
 /// Longest bank code for a type of security kept, in characters.
@@ -78,6 +88,8 @@ pub struct SyncSecurity {
     pub name: String,
     /// The bank's own code for the type of security, if it gave one.
     pub type_code: Option<String>,
+    /// What else the bank says about it.
+    pub extras: BankExtras,
 }
 
 /// A statement of a depot's holdings.
@@ -92,6 +104,8 @@ pub struct SyncHoldings {
     pub positions: Vec<SyncPosition>,
     /// Whether the bank reported all of it.
     pub complete: bool,
+    /// What else the bank says in the statement.
+    pub extras: BankExtras,
 }
 
 /// One position of [`SyncHoldings`].
@@ -107,6 +121,8 @@ pub struct SyncPosition {
     /// The bank's average purchase price.
     pub cost_price: Option<SecurityPrice>,
     pub purchase_date: Option<Date>,
+    /// What else the bank says about it.
+    pub extras: BankExtras,
 }
 
 /// The movements of a depot the bank reported for a date range.
@@ -119,6 +135,8 @@ pub struct SyncedMovements {
     /// Whether the bank reported everything for the range; only then does
     /// the next sync start after it.
     pub complete: bool,
+    /// What the statements they come from say beyond them.
+    pub statements: Vec<BankStatement>,
 }
 
 /// Whether securities came into the depot or left it.
@@ -156,6 +174,8 @@ pub struct SyncMovement {
     pub reversal: bool,
     /// The bank's text about it.
     pub narrative: String,
+    /// What else the bank says about it.
+    pub extras: BankExtras,
 }
 
 /// What happened to a statement of holdings in
@@ -183,6 +203,9 @@ pub(crate) struct MovementOutcome {
     pub(crate) reversed: usize,
     pub(crate) duplicates: usize,
     pub(crate) skipped: usize,
+    /// Of the duplicates, entries that learned something the bank says about
+    /// them.
+    pub(crate) completed: usize,
 }
 
 /// Domain separation tag of [`movement_key`]'s scheme.
@@ -340,6 +363,7 @@ impl Database {
                 quantity_kind,
                 kind_source: KindSource::Guessed,
                 bank_type_code: type_code,
+                extras: bank.extras.clone(),
             };
             let id = security.id;
             index.insert(&security, self.securities.len());
@@ -367,6 +391,13 @@ impl Database {
         if type_code.is_some() {
             security.bank_type_code = type_code;
         }
+        if !bank.extras.is_empty() {
+            // The bank's last word; what it doesn't say (a movement, another
+            // depot's bank) stays.
+            let mut latest = bank.extras.clone();
+            latest.fill_from(&security.extras);
+            security.extras = latest;
+        }
         if security.kind_source == KindSource::Guessed && security.kind == super::SecurityKind::Unknown {
             security.kind = guess_kind(&name);
         }
@@ -388,27 +419,27 @@ impl Database {
         let as_of = holdings.as_of.filter(|date| *date <= fetched_on).unwrap_or(fetched_on);
         let mut positions: Vec<SnapshotPosition> = Vec::new();
         let mut index: HashMap<u64, usize> = HashMap::new();
-        let mut skipped = 0usize;
+        let mut uncounted = Uncounted::default();
         let mut securities = SecurityIndex::new(self);
-        for position in holdings.positions {
-            match self.bank_position(&mut securities, position, as_of, fetched_on, currency) {
+        for position in &holdings.positions {
+            let counted = match self.bank_position(&mut securities, position, as_of, fetched_on, currency) {
                 Some(new) => match index.get(&new.security_id) {
                     // Listed twice (e.g. in two places of custody): added up.
-                    Some(&at) => {
-                        if merge_position(&mut positions[at], &new).is_none() {
-                            skipped += 1;
-                        }
-                    }
-                    None if positions.len() >= MAX_SNAPSHOT_POSITIONS => skipped += 1,
+                    Some(&at) => merge_position(&mut positions[at], &new).is_some(),
+                    None if positions.len() >= MAX_SNAPSHOT_POSITIONS => false,
                     None => {
                         index.insert(new.security_id, positions.len());
                         positions.push(new);
+                        true
                     }
                 },
-                None => skipped += 1,
+                None => false,
+            };
+            if !counted {
+                uncounted.position(position);
             }
         }
-        let complete = holdings.complete && skipped == 0;
+        let complete = holdings.complete && uncounted.is_empty();
         let total = holdings.total_value.or_else(|| {
             let mut total = Money::zero(currency);
             for position in &positions {
@@ -424,6 +455,7 @@ impl Database {
             total,
             incomplete: !complete,
             positions,
+            extras: uncounted.added_to(&holdings.extras, keys::UNCOUNTED_POSITIONS),
         };
         if self.add_depot_snapshot(snapshot).is_err() {
             return (HoldingsUpdate::NotADepot, BalanceUpdate::NotReported);
@@ -445,7 +477,7 @@ impl Database {
     fn bank_position(
         &mut self,
         securities: &mut SecurityIndex,
-        position: SyncPosition,
+        position: &SyncPosition,
         as_of: Date,
         fetched_on: Date,
         currency: Currency,
@@ -459,6 +491,8 @@ impl Database {
         };
         let price = fitting(position.price);
         let value = calc::position_value(&position.market_values, &position.quantity, price.as_ref(), currency);
+        let in_field = position.market_values.iter().position(|value| value.currency() == currency);
+        let others = position.market_values.iter().enumerate().filter(|(index, _)| Some(*index) != in_field);
         Some(SnapshotPosition {
             security_id,
             quantity: position.quantity,
@@ -467,6 +501,7 @@ impl Database {
             value,
             bank_cost_price: fitting(position.cost_price),
             bank_purchase_date: position.purchase_date.filter(|date| *date <= fetched_on),
+            extras: with_market_values(&position.extras, others.map(|(_, value)| *value)),
         })
     }
 
@@ -474,30 +509,40 @@ impl Database {
     /// `account_id` (see the module documentation). If the result would
     /// make the holdings uncomputable, nothing of it stays: every entry
     /// changed is restored and everything the bank sent counts as skipped.
+    /// Returns what it did, and the movements that are no entries.
     pub(crate) fn merge_security_movements(
         &mut self,
         account_id: u64,
-        movements: Vec<SyncMovement>,
-    ) -> MovementOutcome {
+        movements: &[SyncMovement],
+    ) -> (MovementOutcome, Uncounted) {
         let mut outcome = MovementOutcome::default();
+        let mut uncounted = Uncounted::default();
         let Some(currency) = self.account(account_id).map(|account| account.currency()) else {
-            return outcome;
+            return (outcome, uncounted);
         };
         let securities_before = self.securities.len();
         let next_security_id = self.next_ids.security;
         let mut securities = SecurityIndex::new(self);
         let mut originals = Vec::new();
         let mut reversals = Vec::new();
+        // What each original came from, by its entry's key.
+        let mut sent: HashMap<([u8; 16], u32), &SyncMovement> = HashMap::new();
         let mut occurrences: HashMap<([u8; 16], bool), u32> = HashMap::new();
         for movement in movements {
-            let key = movement_key(&movement);
+            let key = movement_key(movement);
             let count = occurrences.entry((key, movement.reversal)).or_insert(0);
             let occurrence = *count;
             *count = count.saturating_add(1);
-            match self.bank_entry(&mut securities, account_id, &movement, currency, key, occurrence) {
-                Some(entry) if movement.reversal => reversals.push(entry),
-                Some(entry) => originals.push(entry),
-                None => outcome.skipped += 1,
+            match self.bank_entry(&mut securities, account_id, movement, currency, key, occurrence) {
+                Some(entry) if movement.reversal => reversals.push((entry, movement)),
+                Some(entry) => {
+                    sent.insert((key, occurrence), movement);
+                    originals.push(entry);
+                }
+                None => {
+                    outcome.skipped += 1;
+                    uncounted.movement(movement);
+                }
             }
         }
 
@@ -529,6 +574,9 @@ impl Database {
         for entry in absorbed.remaining {
             if self.security_entries.len() >= MAX_SECURITY_ENTRIES {
                 outcome.skipped += 1;
+                if let Some(movement) = sent.get(&bank_key(&entry)) {
+                    uncounted.movement(movement);
+                }
                 continue;
             }
             stored.entry(bank_key(&entry)).or_insert(self.security_entries.len());
@@ -537,8 +585,12 @@ impl Database {
         }
         outcome.absorbed = undo.replaced.len();
 
-        for reversal in reversals {
-            match stored.get(&bank_key(&reversal)).copied() {
+        for (reversal, movement) in reversals {
+            let reversed = stored.get(&bank_key(&reversal)).copied();
+            if reversed.is_some() || self.security_entries.len() >= MAX_SECURITY_ENTRIES {
+                uncounted.movement(movement);
+            }
+            match reversed {
                 Some(index) if self.security_entries[index].state == EntryState::Reversed => outcome.duplicates += 1,
                 Some(index) => {
                     undo.reversed.push((index, self.security_entries[index].state));
@@ -561,11 +613,20 @@ impl Database {
             self.undo_merge(undo, securities_before);
             outcome.skipped += outcome.inserted + outcome.absorbed + outcome.reversed;
             (outcome.inserted, outcome.absorbed, outcome.reversed) = (0, 0, 0);
+            uncounted = Uncounted::default();
+            movements.iter().for_each(|movement| uncounted.movement(movement));
+        }
+        for entry in &known {
+            let Some(index) = stored.get(&bank_key(entry)) else { continue };
+            if let Some(extras) = completed(&self.security_entries[*index], entry) {
+                self.security_entries[*index].extras = extras;
+                outcome.completed += 1;
+            }
         }
         if outcome != MovementOutcome::default() {
             self.revalue_manual_snapshots(account_id);
         }
-        outcome
+        (outcome, uncounted)
     }
 
     /// Restores the entries as `undo` recorded them before a merge, and
@@ -642,17 +703,20 @@ impl Database {
             EntryKind::TransferOut { quantity }
         };
         let note = clean_text(&movement.narrative, MAX_ENTRY_NOTE_CHARS, true);
+        let settlement_date = movement.settlement_date.filter(|settled| *settled >= date);
+        let extras = entry_extras(movement, &kind, settlement_date);
         Some(SecurityEntry {
             id: 0,
             account_id,
             security_id,
             date,
-            settlement_date: movement.settlement_date.filter(|settled| *settled >= date),
+            settlement_date,
             kind,
             payment: PaymentLink::Open,
             source: EntrySource::Bank { key, occurrence },
             state: EntryState::Counted,
             note: (!note.is_empty()).then_some(note),
+            extras,
         })
     }
 
@@ -839,7 +903,82 @@ fn absorbed(manual: &SecurityEntry, bank: SecurityEntry) -> SecurityEntry {
         }
         (_, kind) => kind,
     };
-    SecurityEntry { id: manual.id, kind, payment: manual.payment, note: manual.note.clone().or(bank.note), ..bank }
+    let note = manual.note.clone().or_else(|| bank.note.clone());
+    let extras = with_bank_note(&bank.extras, &note, &bank.note);
+    SecurityEntry { id: manual.id, kind, payment: manual.payment, note, extras, ..bank }
+}
+
+/// What the bank says about a movement that becomes an entry of `kind`,
+/// settled on `settlement_date`: with what those have no field for.
+fn entry_extras(movement: &SyncMovement, kind: &EntryKind, settlement_date: Option<Date>) -> BankExtras {
+    let trade = trade_of(kind);
+    let settlement = movement.settlement.filter(|amount| !amount.is_zero());
+    let mut values = Record::builder();
+    values
+        .put(keys::MOVEMENT_KIND, kind_number(movement.indicator))
+        .put(
+            keys::SETTLEMENT,
+            settlement.filter(|_| trade.is_none_or(|t| t.settlement.is_none())).and_then(ExactAmount::of),
+        )
+        .price((keys::PRICE, keys::PRICE_PERCENT), movement.price.filter(|_| trade.is_none_or(|t| t.price.is_none())));
+    if settlement_date.is_none() && movement.extras.get(keys::SETTLED_AT).is_none() {
+        values.put(keys::SETTLED_AT, movement.settlement_date.map(|date| Moment { date, time: None }));
+    }
+    let mut extras = movement.extras.edit();
+    extras.values(values);
+    extras.build()
+}
+
+fn trade_of(kind: &EntryKind) -> Option<&Trade> {
+    match kind {
+        EntryKind::Buy(trade) | EntryKind::Sell(trade) => Some(trade),
+        _ => None,
+    }
+}
+
+/// `extras` with the bank's note, where the entry's `note` is another one.
+fn with_bank_note(extras: &BankExtras, note: &Option<String>, bank: &Option<String>) -> BankExtras {
+    if bank.is_none() || note == bank {
+        return extras.clone();
+    }
+    let mut extras = extras.edit();
+    extras.text(keys::NOTES, bank.as_deref());
+    extras.build()
+}
+
+/// The extras of `stored` with what it lacks and `again`, the same movement,
+/// has; `None` if that is nothing. What the user can change stays as it is:
+/// another note of the bank is kept beside it. Not another price: a
+/// statement gives the security's price of its own day, which moves from
+/// one read to the next (the bank's price beside the user's is kept when
+/// the user changes it, [`with_bank_price`]).
+fn completed(stored: &SecurityEntry, again: &SecurityEntry) -> Option<BankExtras> {
+    let more = with_bank_note(&again.extras, &stored.note, &again.note);
+    let mut extras = stored.extras.clone();
+    extras.fill_from(&more).then_some(extras)
+}
+
+/// The extras of the bank entry `entry` once its type and figures become
+/// `kind`: with the price the bank gave beside the entry's where that is
+/// another one now, else without.
+pub(super) fn with_bank_price(entry: &SecurityEntry, kind: &EntryKind) -> BankExtras {
+    let price = |kind| trade_of(kind).and_then(|trade| trade.price);
+    let extras = &entry.extras;
+    let kept = extras
+        .get(keys::PRICE)
+        .map(|price| SecurityPrice { value: price.value, unit: PriceUnit::PerUnit(price.currency) });
+    let kept = kept.or_else(|| {
+        extras.get(keys::PRICE_PERCENT).map(|value| SecurityPrice { value, unit: PriceUnit::PercentOfFace })
+    });
+    let banks = kept.or(price(&entry.kind));
+    let mut edited = extras.edit();
+    [keys::PRICE.number(), keys::PRICE_PERCENT.number()].into_iter().for_each(|key| edited.remove(key));
+    if banks != price(kind) {
+        let mut values = Record::builder();
+        values.price((keys::PRICE, keys::PRICE_PERCENT), banks);
+        edited.values(values);
+    }
+    edited.build()
 }
 
 fn with_user_fields(bank: Trade, user: &Trade) -> Trade {
@@ -856,6 +995,7 @@ fn with_user_fields(bank: Trade, user: &Trade) -> Trade {
 /// (unchanged) if the quantities can't be added.
 fn merge_position(existing: &mut SnapshotPosition, more: &SnapshotPosition) -> Option<()> {
     let quantity = existing.quantity.value.checked_add(more.quantity.value).ok()?;
+    let existing_quantity = existing.quantity;
     existing.quantity.value = quantity;
     existing.value = match (existing.value, more.value) {
         (Some(a), Some(b)) => a.checked_add(b).ok(),
@@ -864,8 +1004,63 @@ fn merge_position(existing: &mut SnapshotPosition, more: &SnapshotPosition) -> O
     existing.price = existing.price.or(more.price);
     existing.bank_cost_price = existing.bank_cost_price.or(more.bank_cost_price);
     existing.bank_purchase_date = existing.bank_purchase_date.or(more.bank_purchase_date);
+    existing.extras = merged_extras(existing, existing_quantity, more);
     Some(())
 }
+
+/// What is said about a position listed twice: the interest and the values
+/// in other currencies added up, the parts of both, else what either says.
+fn merged_extras(first: &SnapshotPosition, first_quantity: Quantity, second: &SnapshotPosition) -> BankExtras {
+    if first.extras.is_empty() && second.extras.is_empty() {
+        return BankExtras::default();
+    }
+    let lists = [&first.extras, &second.extras];
+    let mut merged = first.extras.edit();
+    for key in [keys::ACCRUED_INTEREST, keys::MARKET_VALUES] {
+        merged.records(key, added_up(lists.iter().flat_map(|extras| extras.records(key))));
+    }
+    if lists.iter().any(|extras| !extras.records(keys::SUB_BALANCES).is_empty()) {
+        let first = parts(&first.extras, &first_quantity);
+        merged.records(keys::SUB_BALANCES, first.into_iter().chain(parts(&second.extras, &second.quantity)).collect());
+    }
+    let mut merged = merged.build();
+    merged.fill_from(&second.extras);
+    merged
+}
+
+/// The amounts of `records`, one per currency.
+fn added_up<'a>(records: impl Iterator<Item = &'a Record>) -> Vec<Record> {
+    let mut amounts: Vec<ExactAmount> = Vec::new();
+    for amount in records.filter_map(|record| record.get(keys::AMOUNT)) {
+        match amounts.iter_mut().find(|sum| sum.currency == amount.currency) {
+            Some(sum) => match sum.value.checked_add(amount.value) {
+                Ok(value) => sum.value = value,
+                Err(_) => amounts.push(amount),
+            },
+            None => amounts.push(amount),
+        }
+    }
+    let record = |amount| {
+        let mut record = Record::builder();
+        record.put(keys::AMOUNT, amount);
+        record.build()
+    };
+    amounts.into_iter().filter_map(record).collect()
+}
+
+/// The parts of a position of `quantity`: without any it is all available.
+fn parts(extras: &BankExtras, quantity: &Quantity) -> Vec<Record> {
+    let parts = extras.records(keys::SUB_BALANCES);
+    if !parts.is_empty() {
+        return parts.to_vec();
+    }
+    let mut whole = Record::builder();
+    whole.put(keys::SUB_BALANCE_KIND, AVAILABLE_IN_TOTAL).mark(keys::AVAILABLE, true).quantity(quantity);
+    whole.build().into_iter().collect()
+}
+
+/// The [`keys::SUB_BALANCE_KIND`] of what can be disposed of.
+const AVAILABLE_IN_TOTAL: i64 = 13;
 
 /// `text` without control characters (line breaks and tabs kept if
 /// `multiline`, else spaces), trimmed, and cut to `max_chars` characters.

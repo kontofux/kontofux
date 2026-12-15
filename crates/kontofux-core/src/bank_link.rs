@@ -25,8 +25,8 @@ use std::fmt;
 
 use crate::sepa::normalize_iban;
 use crate::{
-    Account, AccountLink, AccountServices, AccountType, BackendId, BankAccount, BankConnection, ConnectionKind,
-    Currency, Database, FinTsPinTan, FinTsTanMethod, Money, PinStorage,
+    Account, AccountLink, AccountServices, AccountType, BackendId, BankAccount, BankConnection, BankExtras,
+    ConnectionKind, Currency, Database, FinTsPinTan, FinTsTanMethod, Money, PinStorage,
 };
 
 /// What [`Database::propose_account_links`] suggests for one bank account.
@@ -229,6 +229,7 @@ impl Database {
             pin: PinStorage::Off,
             tracked_orders: Vec::new(),
             settled_orders: Vec::new(),
+            extras: BankExtras::default(),
         });
         id
     }
@@ -338,17 +339,11 @@ impl Database {
         for (account, decision) in decisions {
             // Any earlier link of this bank account is replaced; its sync
             // progress carries over if it stays linked to the same account.
-            let mut replaced = Vec::new();
+            let mut replaced: Vec<AccountLink> = Vec::new();
             self.account_links.retain(|link| {
                 let refers = link.connection_id == connection_id && link_refers_to(link, account);
                 if refers {
-                    replaced.push((
-                        link.account_id,
-                        link.last_sync,
-                        link.synced_through,
-                        link.services,
-                        link.depot_synced_through,
-                    ));
+                    replaced.push(link.clone());
                 }
                 !refers
             });
@@ -377,12 +372,7 @@ impl Database {
                 }
             };
             if let Some(account_id) = target {
-                let (last_sync, synced_through, services, depot_synced_through) = replaced
-                    .iter()
-                    .find(|(id, ..)| *id == account_id)
-                    .map_or((None, None, None, None), |&(_, last_sync, synced_through, services, depot)| {
-                        (last_sync, synced_through, services, depot)
-                    });
+                let previous = replaced.iter().find(|link| link.account_id == account_id);
                 self.account_links.push(AccountLink {
                     account_id,
                     connection_id,
@@ -390,10 +380,11 @@ impl Database {
                     iban: non_empty(&account.iban).map(str::to_owned),
                     account_number: non_empty(&account.account_number).map(str::to_owned),
                     sub_account_id: non_empty(&account.sub_account_id).map(str::to_owned),
-                    last_sync,
-                    synced_through,
-                    services,
-                    depot_synced_through,
+                    last_sync: previous.and_then(|link| link.last_sync),
+                    synced_through: previous.and_then(|link| link.synced_through),
+                    services: previous.and_then(|link| link.services),
+                    depot_synced_through: previous.and_then(|link| link.depot_synced_through),
+                    backfill_due: previous.is_some_and(|link| link.backfill_due),
                 });
             }
             result.push(target);
@@ -652,6 +643,7 @@ mod tests {
             synced_through: None,
             services: None,
             depot_synced_through: None,
+            backfill_due: false,
         };
         assert!(link_refers_to(&link, &remote("7", None, None)));
         assert!(link_refers_to(&link, &remote("8", Some(IBAN), None)), "the IBAN outranks a renumbered reference");
@@ -814,14 +806,17 @@ mod tests {
         let synced = (Some(crate::Timestamp(1_000)), Some(crate::Date::new(2026, 5, 3).unwrap()));
         let link = db.account_links.iter_mut().find(|l| l.account_id == a).unwrap();
         (link.last_sync, link.synced_through) = synced;
+        link.backfill_due = true;
 
         db.link_bank_accounts(connection, &[(bank_account.clone(), LinkDecision::Link(a))]).unwrap();
         let link = db.account_link(a).unwrap();
         assert_eq!((link.last_sync, link.synced_through), synced);
+        assert!(link.backfill_due);
 
         db.link_bank_accounts(connection, &[(bank_account, LinkDecision::Link(b))]).unwrap();
         let link = db.account_link(b).unwrap();
         assert_eq!((link.last_sync, link.synced_through), (None, None));
+        assert!(!link.backfill_due, "a first sync reads as much anyway");
     }
 
     #[test]

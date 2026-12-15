@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::depot::{EntrySource, EntryState, PaymentLink, Trade};
+use crate::BankExtras;
 
 const SHARE: u64 = 1;
 
@@ -55,6 +56,7 @@ fn entry(id: u64, date: Date, kind: EntryKind) -> SecurityEntry {
         source: EntrySource::Manual,
         state: EntryState::Counted,
         note: None,
+        extras: BankExtras::default(),
     }
 }
 

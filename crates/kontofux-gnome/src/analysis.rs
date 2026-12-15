@@ -33,6 +33,9 @@
 //     result is published only if the session it was made for is still
 //     open and nothing newer was published; the application then tells every
 //     window (`KontofuxApplication::analysis_published`).
+//   - The build also finds which transactions' categories, transfers or
+//     recurring payments differ from the published analysis, so the
+//     Transactions tab updates only their rows.
 //   - Locking ends the session: the published analysis is dropped and a
 //     build still running is ignored when it ends (its worker drops the
 //     database it holds right then).
@@ -41,6 +44,8 @@
 // GTK and is unit tested; `AnalysisService` only runs the jobs it asks for.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -49,6 +54,7 @@ use gtk::{gio, glib};
 use kontofux_core::reports::Analysis;
 
 use crate::application::KontofuxApplication;
+use crate::change::Touched;
 
 /// How long a change waits for more before the analysis is rebuilt.
 pub(crate) const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -154,6 +160,14 @@ impl AnalysisState {
     }
 }
 
+/// The result of a build: the analysis and, if one was published before,
+/// that one and the transactions whose rows may show differently now (see
+/// `crate::transaction_rows::analysis_changes`).
+struct Built {
+    analysis: Arc<Analysis>,
+    changes: Option<(Arc<Analysis>, HashSet<u64>)>,
+}
+
 /// Owned by [`KontofuxApplication`]; see the module documentation.
 #[derive(Default)]
 pub(crate) struct AnalysisService {
@@ -224,27 +238,46 @@ impl AnalysisService {
             return;
         };
         let today = crate::dates::today();
+        let previous = self.current();
         // A strong reference is fine: the application object lives until
         // the process exits.
         let app = app.clone();
         glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || Analysis::build(&database, today)).await;
-            let analysis = match result {
-                Ok(analysis) => Some(Arc::new(analysis)),
+            let result = gio::spawn_blocking(move || {
+                let analysis = Arc::new(Analysis::build(&database, today));
+                // What the new analysis changes for the transaction list,
+                // found here rather than on the main thread.
+                let changes = previous.map(|previous| {
+                    let changes = crate::transaction_rows::analysis_changes(&database, &previous, &analysis);
+                    (previous, changes)
+                });
+                Built { analysis, changes }
+            })
+            .await;
+            let built = match result {
+                Ok(built) => Some(built),
                 Err(_) => {
                     log::error!("Analysing the transactions failed: the worker thread panicked");
                     None
                 }
             };
-            app.analysis_service().finished(&app, job, analysis);
+            app.analysis_service().finished(&app, job, built);
         });
     }
 
-    fn finished(&self, app: &KontofuxApplication, job: Job, analysis: Option<Arc<Analysis>>) {
+    fn finished(&self, app: &KontofuxApplication, job: Job, built: Option<Built>) {
         let Finished { publish, next } = self.state.borrow_mut().finished(job);
-        if let Some(analysis) = analysis.filter(|_| publish) {
+        if let Some(Built { analysis, changes }) = built.filter(|_| publish) {
+            // The changes count only against the analysis the windows
+            // show now.
+            let touched = match changes {
+                Some((previous, ids)) if self.current.borrow().as_ref().is_some_and(|c| Arc::ptr_eq(c, &previous)) => {
+                    Touched::Only(Rc::new(ids))
+                }
+                _ => Touched::Any,
+            };
             self.current.replace(Some(analysis));
-            app.analysis_published();
+            app.analysis_published(&touched);
         }
         if let Some(next) = next {
             self.start(app, next);

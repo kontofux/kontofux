@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic camt.052.001.08 of the testkit's first account: what banks say beyond the fields of a transaction (see tests/bank_data.rs). -->
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.052.001.08">
+  <BkToCstmrAcctRpt>
+    <GrpHdr><MsgId>KONTOFUX-CAMT-2</MsgId><CreDtTm>2026-01-12T10:00:00+01:00</CreDtTm></GrpHdr>
+    <Rpt>
+      <Id>KONTOFUX-RPT-2</Id>
+      <Acct><Id><IBAN>DE89370400440532013000</IBAN></Id><Ccy>EUR</Ccy></Acct>
+
+      <!-- An ordinary transfer: amounts equal to the one booked, no fee, an entry number. -->
+      <Ntry>
+        <NtryRef>1</NtryRef>
+        <Amt Ccy="EUR">25.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-01-02</Dt></BookgDt><ValDt><Dt>2026-01-02</Dt></ValDt>
+        <AcctSvcrRef>REF-1</AcctSvcrRef>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>RCDT</Cd><SubFmlyCd>ESCT</SubFmlyCd></Fmly></Domn><Prtry><Cd>NTRF+166+9310+997</Cd><Issr>DK</Issr></Prtry></BkTxCd>
+        <NtryDtls>
+          <Btch><NbOfTxs>1</NbOfTxs></Btch>
+          <TxDtls>
+            <Refs><AcctSvcrRef>REF-1</AcctSvcrRef><InstrId>NOTPROVIDED</InstrId><EndToEndId>E2E-1</EndToEndId></Refs>
+            <Amt Ccy="EUR">25.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+            <AmtDtls><InstdAmt><Amt Ccy="EUR">25.0</Amt></InstdAmt><TxAmt><Amt Ccy="EUR">25.00</Amt></TxAmt></AmtDtls>
+            <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>RCDT</Cd><SubFmlyCd>ESCT</SubFmlyCd></Fmly></Domn><Prtry><Cd>NTRF+166+9310+997</Cd><Issr>DK</Issr></Prtry></BkTxCd>
+            <Chrgs><TtlChrgsAndTaxAmt Ccy="EUR">0.00</TtlChrgsAndTaxAmt></Chrgs>
+            <RltdPties><Dbtr><Pty><Nm>Anna Beispiel</Nm></Pty></Dbtr><DbtrAcct><Id><IBAN>DE84000000009876543210</IBAN></Id></DbtrAcct><UltmtDbtr><Pty><Nm>Anna Beispiel</Nm></Pty></UltmtDbtr></RltdPties>
+            <RmtInf><Ustrd>Ordinary</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+
+      <!-- A card payment in US dollars with a fee. -->
+      <Ntry>
+        <NtryRef>2</NtryRef>
+        <Amt Ccy="EUR">47.50</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-01-03</Dt></BookgDt><ValDt><Dt>2026-01-03</Dt></ValDt>
+        <AcctSvcrRef>REF-2</AcctSvcrRef>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>CCRD</Cd><SubFmlyCd>POSD</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+          <TxDtls>
+            <Refs><InstrId>INSTR-2</InstrId></Refs>
+            <Amt Ccy="EUR">47.50</Amt><CdtDbtInd>DBIT</CdtDbtInd>
+            <AmtDtls><InstdAmt><Amt Ccy="USD">50.005</Amt></InstdAmt><TxAmt><Amt Ccy="EUR">46.25</Amt></TxAmt></AmtDtls>
+            <Chrgs><TtlChrgsAndTaxAmt Ccy="EUR">1.25</TtlChrgsAndTaxAmt></Chrgs>
+            <RltdPties><Cdtr><Pty><Nm>Hotel Example</Nm></Pty></Cdtr></RltdPties>
+            <RmtInf><Ustrd>Card abroad</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+
+      <!-- A direct debit by a payment service for someone else, reversed, with a structured reference. -->
+      <Ntry>
+        <NtryRef>ENTRY-2026-3</NtryRef>
+        <Amt Ccy="EUR">19.99</Amt><CdtDbtInd>CRDT</CdtDbtInd><RvslInd>true</RvslInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-01-04</Dt></BookgDt><ValDt><Dt>2026-01-04</Dt></ValDt>
+        <AcctSvcrRef>REF-3</AcctSvcrRef>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>RDDT</Cd><SubFmlyCd>UPDD</SubFmlyCd></Fmly></Domn><Prtry><Cd>Rueckbelastung</Cd><Issr>X</Issr></Prtry></BkTxCd>
+        <NtryDtls>
+          <TxDtls>
+            <Refs><AcctSvcrRef>OWN-3</AcctSvcrRef><PmtInfId>PMTINF-3</PmtInfId></Refs>
+            <Amt Ccy="EUR">19.99</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+            <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>RDDT</Cd><SubFmlyCd>ESDD</SubFmlyCd></Fmly></Domn><Prtry><Cd>NDDT+105+9310+997+X</Cd><Issr>DK</Issr></Prtry></BkTxCd>
+            <RltdPties><Cdtr><Pty><Nm>PayPal Europe</Nm></Pty></Cdtr><CdtrAcct><Id><Othr><Id>0532013000</Id></Othr></Id></CdtrAcct><UltmtCdtr><Pty><Nm>Bookshop Example</Nm></Pty></UltmtCdtr></RltdPties>
+            <RmtInf><Ustrd>Reversed</Ustrd><Strd><CdtrRefInf><Ref>RF18539007547034</Ref></CdtrRefInf></Strd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+
+      <!-- A salary run whose payments have no amounts: stays one transaction. -->
+      <Ntry>
+        <Amt Ccy="EUR">1234.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-01-05</Dt></BookgDt><ValDt><Dt>2026-01-05</Dt></ValDt>
+        <AcctSvcrRef>REF-4</AcctSvcrRef>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>ICDT</Cd><SubFmlyCd>ESCT</SubFmlyCd></Fmly></Domn><Prtry><Cd>NTRF+191</Cd><Issr>DK</Issr></Prtry></BkTxCd>
+        <NtryDtls>
+          <Btch><MsgId>MSG-4</MsgId><PmtInfId>PMTINF-4</PmtInfId><NbOfTxs>12</NbOfTxs></Btch>
+          <TxDtls>
+            <Refs><PmtInfId>PMTINF-4</PmtInfId><EndToEndId>RUN-1</EndToEndId></Refs>
+            <AmtDtls><InstdAmt><Amt Ccy="EUR">700.00</Amt></InstdAmt></AmtDtls>
+            <RltdPties><Cdtr><Pty><Nm>Payee One</Nm></Pty></Cdtr><CdtrAcct><Id><IBAN>DE84000000009876543210</IBAN></Id></CdtrAcct></RltdPties>
+            <Purp><Cd>SALA</Cd></Purp>
+            <RmtInf><Ustrd>Salary</Ustrd><Ustrd>January</Ustrd></RmtInf>
+          </TxDtls>
+          <TxDtls>
+            <Refs><EndToEndId>RUN-2</EndToEndId></Refs>
+            <RltdPties><Cdtr><Pty><Nm>Payee Two</Nm></Pty></Cdtr></RltdPties>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+
+      <!-- A batch that is split: one payment with a reference of its own, one without. -->
+      <Ntry>
+        <Amt Ccy="EUR">30.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-01-06</Dt></BookgDt><ValDt><Dt>2026-01-06</Dt></ValDt>
+        <AcctSvcrRef>REF-5</AcctSvcrRef>
+        <NtryDtls>
+          <TxDtls>
+            <Refs><AcctSvcrRef>OWN-5</AcctSvcrRef></Refs>
+            <Amt Ccy="EUR">10.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+            <RmtInf><Ustrd>Part A</Ustrd></RmtInf>
+          </TxDtls>
+          <TxDtls>
+            <Amt Ccy="EUR">20.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+            <RmtInf><Ustrd>Part B</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+
+      <!-- For information only: no transaction. -->
+      <Ntry>
+        <Amt Ccy="EUR">40.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>INFO</Cd></Sts>
+        <ValDt><Dt>2026-01-07</Dt></ValDt>
+        <AcctSvcrRef>REF-6</AcctSvcrRef>
+        <NtryDtls>
+          <TxDtls>
+            <RltdPties><Dbtr><Pty><Nm>Announcer</Nm></Pty></Dbtr></RltdPties>
+            <RmtInf><Ustrd>Announced</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+
+      <!-- A tenth of a cent: can't be a transaction. -->
+      <Ntry>
+        <Amt Ccy="EUR">0.001</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-01-08</Dt></BookgDt>
+        <AcctSvcrRef>REF-7</AcctSvcrRef>
+      </Ntry>
+    </Rpt>
+  </BkToCstmrAcctRpt>
+</Document>

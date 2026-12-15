@@ -528,8 +528,8 @@ fn finish_outcome(result: Result<Response, BankError>, op: &Operation, cancelled
 
 /// Encoded size up to which transactions (depot movements) are put into
 /// one [`ServiceMessage::Transactions`] ([`ServiceMessage::DepotMovements`])
-/// frame: half the limit of such a frame, so one more item (at most a few
-/// dozen KiB) always fits.
+/// frame: half the limit of such a frame, so a batch, or a single item that
+/// is larger (at most about 600 KiB, with its extras), always fits.
 const TRANSACTION_BATCH_LEN: usize = framing::MAX_MESSAGE_LEN / 2;
 
 /// The lists of a successful account data or import response that are
@@ -873,7 +873,7 @@ impl<W: Write> Interaction for ChannelInteraction<W> {
             log::error!("the backend's statement documents are not stored: {problem}");
             return Ok(false);
         }
-        let bytes: usize = statements.iter().map(|(_, statement)| statement.data.len()).sum();
+        let bytes: usize = statements.iter().map(|(_, statement)| statement.stored_len()).sum();
         let total = session.statement_bytes.get().saturating_add(bytes);
         if total > validate::MAX_STATEMENT_BYTES_PER_REQUEST {
             log::error!("the backend's statement documents are not stored: too many for one request");
@@ -916,7 +916,7 @@ impl<W: Write> Interaction for ChannelInteraction<W> {
 /// of them, within the limits of a checkpoint.
 fn admit_statements(statements: &[(u32, Statement)], accounts: usize) -> Result<(), String> {
     ensure_admitted(statements.len() <= validate::MAX_STATEMENTS_PER_CHECKPOINT, "too many documents")?;
-    let bytes: usize = statements.iter().map(|(_, statement)| statement.data.len()).sum();
+    let bytes: usize = statements.iter().map(|(_, statement)| statement.stored_len()).sum();
     ensure_admitted(bytes <= validate::MAX_STATEMENT_BYTES_PER_CHECKPOINT, "too large in total")?;
     for (account, statement) in statements {
         ensure_admitted((*account as usize) < accounts, "a document of no account the request names")?;

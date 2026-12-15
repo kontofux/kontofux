@@ -26,7 +26,7 @@ user's TAN device.
 | Remembered PIN (only if the user turns on "Remember PIN" for a connection; off by default) | inside the encrypted database on the connection; in the app's memory while unlocked; sent to the helper only as the answer to that connection's PIN prompt | access to the accounts without the user typing anything |
 | TANs, decoupled approvals | typed / confirmed in the app, sent to the helper | authorise payments |
 | Database password and data key | typed into the app; key in memory while unlocked (locking drops it with the decrypted data: on demand, after the configured inactivity, when the screen locks and before a suspend, but never during bank activity or with unsaved changes) | decrypt everything below |
-| Financial data (accounts, transactions, payment orders, e-statements) | encrypted database and attachment blobs on disk; decrypted in the app's memory | privacy |
+| Financial data (accounts, transactions with all the bank says about them, e.g. the names and payments of a batch, for whom a payment is, where and when a card was used (its number only masked), addresses, invoices, and the text of entries that couldn't be read; with all it says about an account: credit line, overdraft, limits, the amount that can be seized (stored, never shown), the holder's address, interest conditions; with all it says about securities, e.g. what is blocked or pledged and why, and where it is kept; payment orders with the bank's references, e-statements with the names on them and the bank's notes) and the address book (names, IBANs and notes of the user's payees: third parties' personal data) | encrypted database and attachment blobs on disk; decrypted in the app's memory | privacy |
 | Library state per login (access state: FinTS system id, bank and user parameters, TAN method, account list; a pending challenge; the order record: orders about to be sent and accepted ones) | one record per login inside the encrypted database; sent to the helper with a request on that login and held there in memory only, returned as bytes (durably at checkpoints before an order leaves) | needed to talk to the bank; reveals bank relationships; the order record keeps a payment from being sent twice |
 | Payment integrity | payment orders in the database; requests to the helper | a wrong payee, amount or a payment sent twice costs money |
 | The user's other files | home directory | a compromised helper must not reach them |
@@ -89,7 +89,7 @@ user's TAN device.
 | Threat | Mitigation |
 |---|---|
 | A bug in the FinTS parsing (Rust) or memory corruption in aws-lc (C/assembly) triggered by a crafted response | Parsed only in the helper process, one per operation, sandboxed (§6): it can read only system libraries, resolver configuration and trust stores, write nothing, connect only to the bank's server and DNS, start no programs, trace or signal no other process, and use no risky kernel interfaces. It only sees the state of the login in use. |
-| Crafted data crossing to the app (huge or malformed messages) | Frames: `u32` length ≤ 64 MiB, refused before reading; the payload buffer grows with the data actually received; only messages whose size is a byte string (backend state, a statement document) may exceed 8 MiB, anything else larger is refused before decoding, so a frame of tiny transactions can't decode into gigabytes (≤ about 250 MiB, tested); postcard decoding allocates only for lengths the payload can back, trailing bytes refused; every message validated (lengths, counts, ranges, shown text plain). Mutation-tested (§7). |
+| Crafted data crossing to the app (huge or malformed messages) | Frames: `u32` length ≤ 64 MiB, refused before reading; the payload buffer grows with the data actually received; only messages whose size is a byte string (backend state, a statement document) may exceed 8 MiB, and only by that string (what a bank says about a document must fit into 8 MiB beside it, read from the fields in front of the document); anything else larger is refused before decoding, so a frame of tiny transactions, or of tiny parts beside a document, can't decode into gigabytes (≤ about 250 MiB, tested); postcard decoding allocates only for lengths the payload can back, trailing bytes refused; every message validated (lengths, counts, ranges, shown text plain). What a bank says beyond the fields (`BankExtras`) has only known keys with their type, limited in number, length and total, and no nested lists, so decoding never recurses. An account number or bank code among them may be the text of an invalid IBAN or BIC: it is only shown, never used for a payment. Mutation-tested (§7). |
 | A taken-over helper asking the user for secrets | The protocol has no prompt for any secret but a login's PIN, and no free-text, question or choice prompt a helper could word itself: it can't ask for "your Kontofux password" in a dialog of Kontofux's. Every dialog (PIN, TAN, approval, payee check) has Kontofux's own heading and instructions; the backend's text only appears below them as its message. The app accepts prompts only during requests that may ask the user (never during a file import, a capabilities query, a bank lookup or other offline steps), one at a time, a payee warning only while an order is sent, and a PIN prompt (and the bank's verdict on a PIN) only for the login of the request's own connection; anything else ends the session. The PIN dialog names the connection from the app's own data. What the backend reports during an operation (lists it left part of, an answer that didn't reach the bank) are typed events the app words itself; only the bank's own text is shown as given. |
 | A taken-over helper persisting a backend state of its choosing | The app accepts a returned state only from a request it sent the state with (`Request::uses_backend_state`); one from a file import or a capabilities query ends the session as a protocol violation. |
 | A taken-over helper reaching the app's files | It can't read or write anything outside its read allow list (§6): not the database, the decrypted documents, the user's files or temporary directories. |
@@ -98,8 +98,8 @@ user's TAN device.
 | Bank text used for spoofing (markup, fake dialogs) | Bank text is always shown as plain text (`use_markup` off), never as markup or a link, and never as a dialog's heading or button: those are Kontofux's own. Names (a TAN medium, the account holder of a payee check, a message's subject) are single lines of ≤ 256 bytes, messages ≤ 8 KiB and 64 lines; neither may contain control characters or invisible formatting (bidirectional overrides, zero-width characters, line separators): the helper's operation makes text so, the app refuses anything else. |
 | Bank text in the journal | The bank's words (which can name accounts, payees or amounts) reach the user only: an error's log detail names the failure and the bank's return codes, never its text (`kontofux-banking-fints/src/errors.rs`); the bank dialogue is logged only as the library's redacted trace, and only when named (`bank_trace`). |
 | Forged or flooding log lines from the helper | Error details are single lines; forwarded records can't use the app's own targets (`kontofux::…`), have control and invisible formatting characters replaced, and are limited to 200 lines a second. |
-| Crafted depot statements (MT 535 holdings, MT 536 movements) | Read like every other bank answer: over the TLS connection of the sync, by the library's formats crate, in the sandboxed helper, so no new arguments, files or network and no change to the sandbox; the app only ever gets validated neutral values (exact decimals of at most 18 places, ISIN with its check digit and WKN checked when decoded, names ≤ 256 bytes, texts ≤ 1 KiB, ≤ 5 000 positions per depot and 10 000 per response, ≤ 20 000 movements per response, in frames of their own), and the database checks them once more (positive quantities, known securities' quantity kinds, its own caps on securities, entries and snapshot positions). What can't be represented is left out and counted, never rounded; an incomplete answer never advances the sync (movements left out as unusable don't hold it back: they would be left out again every time), and an automatic sync never asks for movements from further back than a first sync. ISINs, quantities and amounts are not logged. Mutation-tested (§7): the statements a mock bank sends in a sync, mutated, read by the library and mapped by the adapter (`kontofux-banking-fints/tests/robustness.rs`). |
-| Huge or numerous e-statements | ≤ 16 MiB each (one frame each), ≤ 256 MiB and ≤ 4096 per checkpoint, ≤ 1 GiB per request, ≤ 256 checkpoints per request, checked by the helper and again by the app while collecting them; blobs encrypted on arrival; what is left out is reported to the user. |
+| Crafted depot statements (MT 535 holdings, MT 536 movements) | Read like every other bank answer: over the TLS connection of the sync, by the library's formats crate, in the sandboxed helper, so no new arguments, files or network and no change to the sandbox; the app only ever gets validated neutral values (exact decimals of at most 18 places, ISIN with its check digit and WKN checked when decoded, names ≤ 256 bytes, texts ≤ 1 KiB, ≤ 5 000 positions per depot and 10 000 per response, ≤ 20 000 movements per response, in frames of their own), and the database checks them once more (positive quantities, known securities' quantity kinds, its own caps on securities, entries and snapshot positions). What else the bank says travels as bounded `BankExtras` like a booking's, and is only shown, as plain text: no figure is computed from it. What can't be represented is counted and kept as a record, never rounded; an incomplete answer never advances the sync (movements left out as unusable don't hold it back: they would be left out again every time), and an automatic sync never asks for movements from further back than a first sync, nor for movements the bank wants a TAN for. ISINs, quantities and amounts are not logged. Mutation-tested (§7): the statements a mock bank sends in a sync, mutated, read by the library and mapped by the adapter (`kontofux-banking-fints/tests/robustness.rs`). |
+| Huge or numerous e-statements | ≤ 16 MiB each (one frame each), ≤ 256 MiB and ≤ 4096 per checkpoint, ≤ 1 GiB per request (sizes with what the bank says about each, which goes into the database), ≤ 256 checkpoints per request, checked by the helper and again by the app while collecting them; blobs encrypted on arrival; what is left out is reported to the user. |
 | TLS downgrade or certificate problems | rustls (TLS 1.2 and 1.3 only) with the platform verifier and the system's trusted certificates, read from the system's PEM files; a trust-store override (`SSL_CERT_FILE`, `SSL_CERT_DIR`) makes the helper refuse to run, and the app never passes one. Kontofux never offers "accept anyway". Dev mode trusts only the local demo bank's certificate authority and only loopback servers. |
 
 ### Statement files (attacker 2)
@@ -114,7 +114,8 @@ user's TAN device.
 | Threat | Mitigation |
 |---|---|
 | Reading the database | Argon2id (64 MiB, t=3, p=4) wraps a random data key; XChaCha20-Poly1305 with the header as associated data. |
-| Getting a remembered PIN from the database file | Stored only inside the encrypted database (never in `settings.xml`, a keyring or a separate file), so it is exactly as safe as the database password: a weak password guessed offline reveals the PIN too. That is the risk the user accepts by turning "Remember PIN" on (off by default, per connection); the switch says so, and the user is responsible for a strong password. Changing the password creates a new data key, so remembered PINs stay protected by the new password, and the old password together with an old copy of the file opens nothing written afterwards. The backup file next to the database is replaced on a password change and when a PIN is forgotten; the copy of a database's original kept when it was converted to a newer format (`database.kfxdb.v1.bak`) is deleted then, and not made at all when the converted database's first save already changes these secrets (a key derivation strengthened when opening, a password or PIN change as the first action). |
+| Getting a remembered PIN from the database file | Stored only inside the encrypted database (never in `settings.xml`, a keyring or a separate file), so it is exactly as safe as the database password: a weak password guessed offline reveals the PIN too. That is the risk the user accepts by turning "Remember PIN" on (off by default, per connection); the switch says so, and the user is responsible for a strong password. Changing the password creates a new data key, so remembered PINs stay protected by the new password, and the old password together with an old copy of the file opens nothing written afterwards. The backup file next to the database is replaced on a password change and when a PIN is forgotten; the copy of a database's original kept when it was converted to a newer format (`database.kfxdb.v1.bak`, `database.kfxdb.v2.bak`) is deleted then, and not made at all when the converted database's first save already changes these secrets (a key derivation strengthened when opening, a password or PIN change as the first action). |
+| The address book outside the database (journal, crash reports, other files) | Contacts are kept only inside the encrypted database, never in `settings.xml` or a file of their own. `Contact`'s and `RecipientSearch`'s (what is typed into a search) `Debug` and the errors of the address book carry no name, IBAN, purpose or note, so no log line or panic message can show them; nothing logs them. The bank helper never receives the address book, only the payee of an order the user sends. |
 | Tampering with the database or blobs | Authenticated encryption; blobs bound to their id; content hash checked on read. |
 | A crafted database header causing huge allocations | KDF parameters bounded (≤ 1 GiB, t ≤ 10, p ≤ 16) before use. |
 | Crafted `settings.xml` | Read only up to 64 KiB, parsed with `quick-xml`, values clamped; nothing secret in it. Mutation-tested. |
@@ -143,7 +144,7 @@ user's TAN device.
 
 | Threat | Mitigation |
 |---|---|
-| Wrong payee or IBAN | IBAN checksum, SEPA rules, bank check before sending, Verification of Payee: a mismatch is shown as a warning with the bank's message, sending anyway is an explicit, destructive choice without a default. |
+| Wrong payee or IBAN | IBAN checksum, SEPA rules, bank check before sending, Verification of Payee: a mismatch is shown as a warning with the bank's message, sending anyway is an explicit, destructive choice without a default. Choosing one of the user's own accounts or a contact as recipient only fills the form, which is reviewed like typed input; a stale contact is caught by Verification of Payee or the bank; a name is filled in only for an exact IBAN match, never an IBAN for a name; what the app filled in for one recipient (name, BIC, a contact's default purpose) is replaced by the next choice and removed when the IBAN changes, so it never stays with another payee, while what the user typed stays; a transfer to the sending account is refused. A payee is added to the address book only by the user's explicit choice, never automatically. |
 | A payment sent twice | Stored as "sending" and saved *before* it is sent; an outcome that isn't certain is "unknown" and never retried automatically; reconciled with booked transactions. |
 | A login blocked by a remembered PIN that is no longer right (changed at the bank) | A typed PIN is stored only after the bank accepted it (the backend reports the bank's verdict after the first answer that used it, or the operation succeeds). The backend asks for the PIN once per operation and never retries one the bank refused; the stored PIN is sent at most once per operation and only to a prompt that names exactly its connection's login (a repeated prompt is never answered automatically). If the bank rejects it (wrong PIN, access blocked, or the prompt coming again) it is deleted at once, the user is told and asked; it is never sent again. TANs are never stored. |
 | A remembered PIN going to the wrong connection | Matched by backend, backend reference and login (bank code, login name, customer id); a prompt for any other login, or one the backend can't attribute, is asked interactively. Removing a connection removes its PIN. |
@@ -156,7 +157,9 @@ documentation lists what the helper legitimately needs once restricted) with
 starts. The helper derives nothing itself: the app starts it with
 `--protocol`, either `--offline` (the request never talks to the bank) or
 the bank server's explicit port (`--connect-port`), in dev mode the demo
-bank's certificate (`--demo-bank`, read before the sandbox applies), an
+bank's certificate (`--demo-bank`, read before the sandbox applies) or,
+for the demo database's offline demo connection, `--demo-offline` alone
+(see "Dev mode's offline demo backend" below), an
 allow-listed environment (locale, time zone, `KONTOFUX_LOG`,
 `KONTOFUX_BANK_HELPER_SANDBOX`) and `/` as working directory, so no tokens,
 bus, agent or p11-kit addresses, paths, `SSLKEYLOGFILE` or `LD_*` switches
@@ -184,6 +187,27 @@ stays out of reach. The helper's tests apply the real policy and check that
 process could load it, nothing outside the list can be read and nothing
 written, and offline no socket can be created. Why seccomp is mostly a deny
 list: the exact system calls of glibc and aws-lc vary between versions.
+
+**Dev mode's offline demo backend.** `--demo-offline` makes the helper
+run the offline demo backend (`kontofux-banking-demo`) instead of
+kontofux-fints: it answers like a bank (PIN, Verification of Payee from a
+built-in table, TAN or approval) and sends nothing. It excludes every other
+option and gets the sandbox of `--offline`: no TCP port, no socket at all.
+The danger it could pose is not a connection (it has none and links no
+banking library or TLS stack, `crates/kontofux-bank-helper/tests/dependencies.rs`)
+but a real order reported "accepted" that never left. Three independent
+checks keep it to the demo: the app passes the flag only in dev mode and
+only for a connection of the demo backend (`kontofux-demo`), and refuses
+such a connection outside dev mode before starting any helper
+(`BankFailure::DemoOnly`); the app sends a request only to a helper
+running the backend its mode is for and its connection belongs to
+(`runs_expected_backend`, `admit`), so a real connection never reaches the
+demo backend and the demo connection never reaches kontofux-fints; and
+the demo backend serves only the demo
+connection (server `https://demo.invalid/`, a reserved name that never
+resolves, and its own login) and refuses anything else before asking
+anything. The helper itself can't tell dev mode (it never gets `--dev`);
+the app's checks are the gate, the helper's the backstop.
 
 **Unix sockets.** Neither Landlock (up to ABI 6) nor seccomp can tell one
 socket path from another, and a pathname Unix socket reaches the session
@@ -353,6 +377,13 @@ Not wiped, by design or out of reach (residual):
 - Payment outcomes reported by the backend are trusted; "unknown" (the
   library's "in doubt", kept in its order record until settled) covers every
   uncertain case, but a compromised helper could misreport.
+- While an order is being sent, Kontofux asks the desktop to hold up logging
+  out and shutting down until its outcome is saved. That can still be cut
+  off: the user logs out anyway, the desktop doesn't support waiting, or the
+  computer suspends and the connection breaks. Nothing is sent twice even
+  then: the order was saved as "sending" first and has an unknown outcome,
+  at the latest from the next start, which the user has to check with the
+  bank.
 - A remembered PIN (user's choice): anyone who learns the database
   password, or reads the unlocked app's memory, gets the PIN too and can
   sign in to online banking with it (payments still need a TAN). Whether

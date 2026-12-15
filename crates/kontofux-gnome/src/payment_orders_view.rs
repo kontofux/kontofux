@@ -14,25 +14,38 @@
 // user may have paid twice. Orders the banking backend keeps track of that
 // Kontofux has no order for ("bank orders Kontofux doesn't know") are
 // listed first, until the user dismisses them. Nothing here sends anything.
+//
+// The history has no limit, so the dialog shows the newest orders first
+// and older ones a page at a time ("Show Older Orders"), and an order's
+// detail rows are built when it is first expanded: years of transfers
+// don't delay the dialog or keep thousands of rows alive. An order that
+// needs the user's attention is listed however old it is: alerts send the
+// user here to check it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use kontofux_banking_app::orders::{self, UnrecognisedOrder};
+use kontofux_core::extras::keys;
 use kontofux_core::{
-    InstantStatus, NotSentReason, PaymentOrder, PaymentOrderKind, PaymentOrderState, Timestamp, TrackedStatus,
+    BankExtras, InstantStatus, NotSentReason, PaymentOrder, PaymentOrderKind, PaymentOrderState, Timestamp,
+    TrackedStatus,
 };
 
 use crate::application::KontofuxApplication;
+use crate::bank_details::plain_row as plain_row_of;
 use crate::bank_setup::plain_row;
 use crate::change::Change;
 use crate::dates::{format_date, format_timestamp};
+use crate::detail_row::{detail_row, DetailTexts};
 use crate::payment_dialog::payee_result_text;
 use crate::payment_form::{format_amount, schedule_text};
 use crate::plain_text::{self, PlainDescriptionExt};
+use crate::widgets;
 use crate::KontofuxWindow;
 
 /// A state's label.
@@ -121,9 +134,7 @@ pub(crate) fn present(window: &KontofuxWindow) {
     if app.session().is_none() {
         return;
     }
-    let list = gtk::ListBox::new();
-    list.add_css_class("boxed-list");
-    list.set_selection_mode(gtk::SelectionMode::None);
+    let list = widgets::boxed_list();
     let empty = adw::StatusPage::builder()
         .icon_name("mail-send-symbolic")
         .title(gettext("No Payment Orders"))
@@ -142,12 +153,18 @@ pub(crate) fn present(window: &KontofuxWindow) {
         .content_height(640)
         .child(&toolbar)
         .build();
-    let view = Rc::new(View { app: app.downgrade(), dialog: dialog.clone(), list, stack });
-    view.refresh();
-    let keep = RefCell::new(Some(view));
-    dialog.connect_closed(move |_| {
-        keep.take();
+    let view = Rc::new(View {
+        app: app.downgrade(),
+        dialog: dialog.clone(),
+        list,
+        stack,
+        limit: Cell::new(PAGE_SIZE),
+        unrecognised: Cell::new(0),
+        listed: RefCell::default(),
+        older: RefCell::new(None),
     });
+    view.refresh();
+    crate::widgets::keep_until_closed(&dialog, view);
     dialog.present(Some(window));
 }
 
@@ -217,18 +234,18 @@ pub(crate) fn present_unsettled(window: &KontofuxWindow, parent: &impl IsA<gtk::
 
 /// The orders the user has to check, one line each.
 fn unsettled_lines(app: &KontofuxApplication) -> Vec<String> {
-    let session = app.session();
-    let Some(session) = session.as_ref() else { return Vec::new() };
-    let database = &session.database;
-    let unknown = database
-        .payment_orders()
-        .filter(|order| *order.state() == PaymentOrderState::Unknown)
-        .map(|order| crate::payment_dialog::similar_order_line(&format_amount(app, order.amount()), order));
-    let unrecognised = orders::unrecognised(database)
-        .into_iter()
-        .filter(|found| !found.dismissed)
-        .map(|found| unrecognised_title(&found));
-    unknown.chain(unrecognised).collect()
+    app.with_database(|database| {
+        let unknown = database
+            .payment_orders()
+            .filter(|order| *order.state() == PaymentOrderState::Unknown)
+            .map(|order| crate::payment_dialog::similar_order_line(&format_amount(app, order.amount()), order));
+        let unrecognised = orders::unrecognised(database)
+            .into_iter()
+            .filter(|found| !found.dismissed)
+            .map(|found| unrecognised_title(&found));
+        unknown.chain(unrecognised).collect()
+    })
+    .unwrap_or_default()
 }
 
 /// "Bank order of (date): outcome unknown", for an order the bank keeps
@@ -249,43 +266,165 @@ fn count_u32(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
+/// How many orders the history shows at first (besides those that need
+/// attention), and how many more each "Show Older Orders" adds.
+const PAGE_SIZE: usize = 50;
+
+/// The orders of the history that are listed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Listed {
+    /// Their ids, newest first.
+    ids: Vec<u64>,
+    /// Older ones are left for "Show Older Orders".
+    has_older: bool,
+}
+
+impl Listed {
+    /// Of `history` (newest first: each order's id and whether it needs
+    /// the user's attention), every order that needs attention and the
+    /// `limit` newest others.
+    fn of(history: impl IntoIterator<Item = (u64, bool)>, limit: usize) -> Self {
+        let mut listed = Listed::default();
+        let mut others = 0;
+        for (id, needs_attention) in history {
+            if !needs_attention {
+                if others == limit {
+                    listed.has_older = true;
+                    continue;
+                }
+                others += 1;
+            }
+            listed.ids.push(id);
+        }
+        listed
+    }
+
+    /// Where the orders are that this list has and `shown` doesn't, as
+    /// (position, id) in this list, so that inserting them in this order
+    /// turns `shown` into it; `None` if that isn't possible (an order
+    /// shown is gone from the list).
+    fn added_to(&self, shown: &[u64]) -> Option<Vec<(usize, u64)>> {
+        let mut shown = shown.iter().peekable();
+        let added = self.ids.iter().copied().enumerate().filter(|(_, id)| shown.next_if_eq(&id).is_none()).collect();
+        shown.next().is_none().then_some(added)
+    }
+}
+
+/// Whether an order needs the user's attention: it is always listed, and
+/// its row opens expanded.
+fn needs_attention(order: &PaymentOrder) -> bool {
+    *order.state() == PaymentOrderState::Unknown
+        || order.executed_despite().is_some()
+        || order.instant_status() == Some(InstantStatus::Failed)
+}
+
+/// The history's orders to list, with `limit` that need no attention.
+fn listed_orders(app: &KontofuxApplication, limit: usize) -> Listed {
+    app.with_database(|database| {
+        Listed::of(database.payment_orders().map(|order| (order.id(), needs_attention(order))), limit)
+    })
+    .unwrap_or_default()
+}
+
+/// The orders `ids` with the names of their accounts, by id.
+fn orders_of(app: &KontofuxApplication, ids: impl Iterator<Item = u64>) -> HashMap<u64, (PaymentOrder, String)> {
+    let ids: HashSet<u64> = ids.collect();
+    app.with_database(|database| {
+        let wanted = database.payment_orders().filter(|order| ids.contains(&order.id()));
+        wanted
+            .map(|order| {
+                let account = database.account(order.account_id()).map(|a| a.name.clone()).unwrap_or_default();
+                (order.id(), (order.clone(), account))
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 struct View {
     app: glib::WeakRef<KontofuxApplication>,
     dialog: adw::Dialog,
     list: gtk::ListBox,
     stack: gtk::Stack,
+    /// How many orders that need no attention are listed at most.
+    limit: Cell<usize>,
+    /// The rows above the orders: bank orders Kontofux doesn't know.
+    unrecognised: Cell<usize>,
+    /// The orders listed, below those.
+    listed: RefCell<Vec<u64>>,
+    /// "Show Older Orders", while there are older ones.
+    older: RefCell<Option<adw::ButtonRow>>,
 }
 
 impl View {
+    /// Lists the history anew, as many pages as before.
     fn refresh(self: &Rc<Self>) {
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
-        }
+        self.list.remove_all();
+        self.older.take();
+        self.listed.take();
         let Some(app) = self.app.upgrade() else { return };
-        let orders: Vec<(PaymentOrder, String)> = app
-            .session()
-            .as_ref()
-            .map(|session| {
-                session
-                    .database
-                    .payment_orders()
-                    .map(|order| {
-                        let account =
-                            session.database.account(order.account_id()).map(|a| a.name.clone()).unwrap_or_default();
-                        (order.clone(), account)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let unrecognised: Vec<UnrecognisedOrder> =
-            app.session().as_ref().map(|session| orders::unrecognised(&session.database)).unwrap_or_default();
-        let empty = orders.is_empty() && unrecognised.is_empty();
-        self.stack.set_visible_child_name(if empty { "empty" } else { "list" });
+        let unrecognised = app.with_database(orders::unrecognised).unwrap_or_default();
+        self.unrecognised.set(unrecognised.len());
         for found in unrecognised {
             self.list.append(&self.unrecognised_row(&found));
         }
-        for (order, account) in orders {
-            self.list.append(&self.row(&app, &order, &account));
+        let listed = listed_orders(&app, self.limit.get());
+        let added = listed.ids.iter().copied().enumerate().collect();
+        self.insert_orders(&app, listed, added);
+        let empty = self.list.first_child().is_none();
+        self.stack.set_visible_child_name(if empty { "empty" } else { "list" });
+    }
+
+    /// Inserts the rows of the orders `added` (position and id in
+    /// `listed`, see [`Listed::added_to`]), which makes the list show
+    /// `listed`, and offers "Show Older Orders" if older ones are left.
+    fn insert_orders(self: &Rc<Self>, app: &KontofuxApplication, listed: Listed, added: Vec<(usize, u64)>) {
+        if let Some(older) = self.older.take() {
+            self.list.remove(&older);
+        }
+        let mut orders = orders_of(app, added.iter().map(|(_, id)| *id));
+        for (position, id) in added {
+            if let Some((order, account)) = orders.remove(&id) {
+                self.list.insert(&self.row(app, order, account), self.row_index(position));
+            }
+        }
+        if listed.has_older {
+            let older = plain_text::button_row(&gettext("Show _Older Orders"));
+            older.set_use_underline(true);
+            let weak = Rc::downgrade(self);
+            older.connect_activated(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.show_older();
+                }
+            });
+            self.list.append(&older);
+            self.older.replace(Some(older));
+        }
+        self.listed.replace(listed.ids);
+    }
+
+    /// The list row of the order at `position` of the listed ones.
+    fn row_index(&self, position: usize) -> i32 {
+        i32::try_from(self.unrecognised.get() + position).unwrap_or(i32::MAX)
+    }
+
+    /// Adds the next page of older orders to the ones shown.
+    fn show_older(self: &Rc<Self>) {
+        let Some(app) = self.app.upgrade() else { return };
+        self.limit.set(self.limit.get().saturating_add(PAGE_SIZE));
+        let listed = listed_orders(&app, self.limit.get());
+        let added = listed.added_to(&self.listed.borrow());
+        let Some(added) = added else {
+            // The history changed meanwhile: the shown rows may be stale.
+            self.refresh();
+            return;
+        };
+        // The focus was on the button, which goes: the first order added
+        // gets it.
+        let first = added.first().map(|(position, _)| self.row_index(*position));
+        self.insert_orders(&app, listed, added);
+        if let Some(row) = first.and_then(|index| self.list.row_at_index(index)) {
+            row.grab_focus();
         }
     }
 
@@ -304,10 +443,9 @@ impl View {
                 "Kontofux's banking records hold this order, but Kontofux has no payment order for it (it may have been removed from the history). Check your account for it, then dismiss it.",
             )
         };
-        let explanation = plain_row(&gettext("Check Your Account"), Some(&text));
+        let mut buttons = Vec::new();
         if !found.dismissed {
             let dismiss = gtk::Button::with_mnemonic(&gettext("_Dismiss"));
-            dismiss.set_valign(gtk::Align::Center);
             let (connection, entry) = (found.connection_id, found.order.entry.clone());
             let weak = Rc::downgrade(self);
             dismiss.connect_clicked(move |_| {
@@ -315,10 +453,11 @@ impl View {
                     view.dismiss(connection, &entry);
                 }
             });
-            explanation.add_suffix(&dismiss);
+            buttons.push(dismiss);
             row.set_expanded(true);
         }
-        row.add_row(&explanation);
+        let explanation = DetailTexts::new(gettext("Check Your Account"), &text);
+        row.add_row(&detail_row(&explanation, &buttons.iter().collect::<Vec<_>>()));
         row
     }
 
@@ -328,7 +467,9 @@ impl View {
         self.refresh();
     }
 
-    fn row(self: &Rc<Self>, app: &KontofuxApplication, order: &PaymentOrder, account: &str) -> adw::ExpanderRow {
+    /// The row of `order`, sent from `account`. Its details are built when
+    /// it is first expanded (at once if it opens expanded).
+    fn row(self: &Rc<Self>, app: &KontofuxApplication, order: PaymentOrder, account: String) -> adw::ExpanderRow {
         let row = plain_text::expander_row(order.payee_name(), "");
         // Translators: "<amount> · <state> · <date>" of a payment order.
         row.set_subtitle(
@@ -337,23 +478,42 @@ impl View {
                 .replace("{state}", &state_label(order.state()))
                 .replace("{date}", &format_timestamp(order.created_at())),
         );
-        let icon = gtk::Image::from_icon_name(state_icon(order));
+        let icon = gtk::Image::from_icon_name(state_icon(&order));
         icon.update_property(&[gtk::accessible::Property::Label(&state_label(order.state()))]);
         if *order.state() == PaymentOrderState::Unknown || order.executed_despite().is_some() {
             icon.add_css_class("warning");
         }
         row.add_prefix(&icon);
+        if needs_attention(&order) {
+            self.add_details(&row, &order, &account);
+            row.set_expanded(true);
+        } else {
+            let pending = RefCell::new(Some((order, account)));
+            let weak = Rc::downgrade(self);
+            row.connect_expanded_notify(move |row| {
+                if !row.is_expanded() {
+                    return;
+                }
+                if let (Some(view), Some((order, account))) = (weak.upgrade(), pending.take()) {
+                    view.add_details(row, &order, &account);
+                }
+            });
+        }
+        row
+    }
+
+    /// Adds the detail rows of `order`, sent from `account`, to its `row`.
+    fn add_details(self: &Rc<Self>, row: &adw::ExpanderRow, order: &PaymentOrder, account: &str) {
         if let Some(previous) = order.executed_despite() {
             let warning = plain_row(&gettext("Executed After All"), Some(&executed_despite_text(previous)));
             warning.add_css_class("warning");
             row.add_row(&warning);
-            row.set_expanded(true);
         }
 
         let details = [
             (gettext("Kind"), kind_label(order.kind())),
             (gettext("From Account"), account.to_owned()),
-            (gettext("IBAN"), kontofux_core::sepa::format_iban(order.payee_iban())),
+            (gettext("IBAN"), kontofux_core::sepa::normalize_iban(order.payee_iban())),
             (gettext("Purpose"), order.purpose().to_owned()),
             (gettext("End-to-End Reference"), order.end_to_end_reference().to_owned()),
         ];
@@ -376,14 +536,12 @@ impl View {
             detail.add_css_class("property");
             if status == InstantStatus::Failed {
                 detail.add_css_class("error");
-                row.set_expanded(true);
             }
             row.add_row(&detail);
         }
         if let Some(text) = payee_result_text(order.payee_verification(), order.payee_warning_accepted()) {
-            let detail = plain_row(&gettext("Payee Check"), Some(&text));
-            detail.add_css_class("property");
-            row.add_row(&detail);
+            let said = order.extras().text(keys::PAYEE_CHECK_TEXT).map(str::to_owned);
+            row.add_row(&detail_row(&DetailTexts::new(gettext("Payee Check"), &text).with_note(said), &[]));
         }
         if let PaymentOrderState::NotSent { reason, .. } = order.state() {
             let detail = plain_row(&gettext("Not Sent"), Some(&not_sent_text(*reason)));
@@ -399,6 +557,9 @@ impl View {
         if order.matched_transaction_id().is_some() {
             row.add_row(&plain_row(&gettext("Booked on the account"), None));
         }
+        for texts in reference_rows(order.extras()) {
+            row.add_row(&detail_row(&texts, &[]));
+        }
         let history: Vec<String> = order
             .history()
             .iter()
@@ -407,46 +568,39 @@ impl View {
         let detail = plain_row(&gettext("History"), Some(&history.join("\n")));
         detail.add_css_class("property");
         row.add_row(&detail);
-        self.add_actions(&row, order);
-        row
+        self.add_actions(row, order);
     }
 
     fn add_actions(self: &Rc<Self>, row: &adw::ExpanderRow, order: &PaymentOrder) {
         let id = order.id();
         if *order.state() == PaymentOrderState::Unknown {
-            let explanation = plain_row(
-                &gettext("Check Your Account"),
-                Some(&gettext(
+            let explanation = DetailTexts::new(
+                gettext("Check Your Account"),
+                &gettext(
                     "Kontofux couldn't tell whether the bank executed this order. Check your account, then record what you found. Don't send the order again before.",
-                )),
+                ),
             );
             let executed = gtk::Button::with_mnemonic(&gettext("_Executed"));
             let not_executed = gtk::Button::with_mnemonic(&gettext("_Not Executed"));
             for (button, was_executed) in [(&executed, true), (&not_executed, false)] {
-                button.set_valign(gtk::Align::Center);
                 let weak = Rc::downgrade(self);
                 button.connect_clicked(move |_| {
                     if let Some(view) = weak.upgrade() {
                         view.resolve(id, was_executed);
                     }
                 });
-                explanation.add_suffix(button);
             }
-            row.add_row(&explanation);
-            row.set_expanded(true);
+            row.add_row(&detail_row(&explanation, &[&executed, &not_executed]));
         } else if order.state().is_final() {
             let remove = gtk::Button::with_mnemonic(&gettext("_Remove from History"));
-            remove.set_valign(gtk::Align::Center);
             remove.add_css_class("flat");
-            let action = plain_row("", None);
-            action.add_suffix(&remove);
             let weak = Rc::downgrade(self);
             remove.connect_clicked(move |_| {
                 if let Some(view) = weak.upgrade() {
                     view.remove(id);
                 }
             });
-            row.add_row(&action);
+            row.add_row(&detail_row(&DetailTexts::new("", ""), &[&remove]));
         }
     }
 
@@ -479,14 +633,30 @@ impl View {
         dialog.connect_response(None, move |_, response| {
             let Some(view) = weak.upgrade() else { return };
             let Some(app) = view.app.upgrade() else { return };
-            if response == "remove"
-                && matches!(app.try_mutate(Change::Hidden, |db| db.remove_payment_order(id)), Some(Ok(_)))
-            {
+            // Its transaction may take over who it went to.
+            let booking = app.with_database(|db| db.payment_order(id)?.matched_transaction_id()).flatten();
+            let change = booking.map_or(Change::Hidden.into(), |booking| Change::TransactionMarks.on([booking]));
+            if response == "remove" && matches!(app.try_mutate(change, |db| db.remove_payment_order(id)), Some(Ok(_))) {
                 view.refresh();
             }
         });
         dialog.present(Some(&self.dialog));
     }
+}
+
+/// What the bank asks for in a question about the order.
+fn reference_rows(extras: &BankExtras) -> Vec<DetailTexts> {
+    [
+        // Translators: the bank's number of a transfer or a standing order
+        // ("Auftragsidentifikation").
+        plain_row_of(gettext("Bank’s Order ID"), extras.text(keys::ORDER_ID)),
+        // Translators: the bank's reference of a transfer it took on
+        // ("Verarbeitungsreferenz").
+        plain_row_of(gettext("Processing Reference"), extras.text(keys::PROCESSING_REFERENCE)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 #[cfg(test)]
@@ -539,6 +709,147 @@ mod tests {
         for (index, text) in texts.iter().enumerate() {
             assert!(!texts[..index].contains(text), "{text}");
         }
+    }
+
+    /// A history of the orders `newest` down to 1; those of `attention`
+    /// need it.
+    fn history(newest: u64, attention: &'static [u64]) -> impl Iterator<Item = (u64, bool)> {
+        (1..=newest).rev().map(move |id| (id, attention.contains(&id)))
+    }
+
+    #[test]
+    fn the_history_is_listed_up_to_the_limit() {
+        assert_eq!(Listed::of(history(0, &[]), 3), Listed { ids: vec![], has_older: false });
+        assert_eq!(Listed::of(history(2, &[]), 3), Listed { ids: vec![2, 1], has_older: false });
+        assert_eq!(Listed::of(history(3, &[]), 3), Listed { ids: vec![3, 2, 1], has_older: false });
+        assert_eq!(Listed::of(history(5, &[]), 3), Listed { ids: vec![5, 4, 3], has_older: true });
+    }
+
+    #[test]
+    fn orders_needing_attention_are_always_listed() {
+        // (orders, those needing attention, limit) -> listed, more left
+        type Case = (u64, &'static [u64], usize, &'static [u64], bool);
+        let cases: [Case; 5] = [
+            (9, &[2], 3, &[9, 8, 7, 2], true),
+            (9, &[1, 4, 8], 3, &[9, 8, 7, 6, 4, 1], true),
+            // They don't count towards the page.
+            (5, &[5, 4], 3, &[5, 4, 3, 2, 1], false),
+            (4, &[1], 3, &[4, 3, 2, 1], false),
+            (3, &[1, 2, 3], 0, &[3, 2, 1], false),
+        ];
+        for (newest, attention, limit, ids, has_older) in cases {
+            let listed = Listed::of(history(newest, attention), limit);
+            assert_eq!(listed, Listed { ids: ids.to_vec(), has_older }, "{newest} {attention:?} {limit}");
+        }
+    }
+
+    #[test]
+    fn an_older_page_goes_between_the_orders_shown() {
+        let shown = Listed::of(history(9, &[2, 5]), 2);
+        assert_eq!(shown.ids, [9, 8, 5, 2]);
+        let next = Listed::of(history(9, &[2, 5]), 4);
+        let added = next.added_to(&shown.ids).unwrap();
+        assert_eq!(added, [(2, 7), (3, 6)]);
+
+        let mut list = shown.ids;
+        for (position, id) in added {
+            list.insert(position, id);
+        }
+
+        assert_eq!(list, next.ids);
+        assert_eq!(next.added_to(&list), Some(vec![]));
+    }
+
+    #[test]
+    fn a_shown_order_that_is_gone_needs_a_new_list() {
+        let next = Listed::of(history(9, &[]), 4);
+        assert_eq!(next.added_to(&[9, 8, 2]), None, "no longer needs attention");
+        assert_eq!(next.added_to(&[10, 9]), None, "removed");
+        assert_eq!(next.added_to(&[8, 7]), Some(vec![(0, 9), (3, 6)]), "a new order");
+    }
+
+    #[test]
+    fn only_orders_needing_attention_open_expanded() {
+        use kontofux_core::{AccountType, Currency, Database, Date, Money, PaymentDraft, PaymentRules};
+
+        let now = Timestamp(1_794_830_400);
+        let mut database = Database::empty();
+        let account_id =
+            database.add_account("Bank", "Checking".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        let draft = PaymentDraft {
+            account_id,
+            kind: PaymentOrderKind::Transfer,
+            payee_name: "Erika Mustermann".into(),
+            payee_iban: "DE02120300000000202051".into(),
+            payee_bic: None,
+            amount: Money::from_minor(12_345, Currency::EUR),
+            purpose: "Rechnung 4711".into(),
+            end_to_end_reference: None,
+            requested_execution_date: None,
+        };
+        let rules =
+            PaymentRules { today: Date::new(2026, 11, 16).unwrap(), instant_transfers: false, dated_transfers: false };
+        let order = PaymentOrder::validate_draft(&draft, rules, || "REF1".into(), now).unwrap();
+        assert!(!needs_attention(&order), "{:?}", order.state());
+        let id = database.add_payment_order(order, now).unwrap();
+        assert!(!needs_attention(database.payment_order(id).unwrap()), "being sent");
+
+        database.record_payment_in_doubt(id, now).unwrap();
+
+        assert!(needs_attention(database.payment_order(id).unwrap()), "outcome unknown");
+    }
+
+    /// The rows of an order with buttons, in English and as long as in German.
+    #[test]
+    fn an_orders_buttons_fit_the_least_window_and_wrap_only_where_needed() {
+        crate::display_test::with_gtk(|| {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                let explanation = "Kontofux couldn't tell whether the bank executed this order. Check your account, then record what you found. Don't send the order again before.";
+                let cases: [(&str, &str, &[&str]); 3] = [
+                    ("Check Your Account", explanation, &["_Executed", "_Not Executed"]),
+                    ("Check Your Account", explanation, &["_Dismiss"]),
+                    ("", "", &["_Remove from History"]),
+                ];
+                for (title, text, labels) in cases {
+                    for german in [false, true] {
+                        let shown = |text: &str| match crate::display_test::german(text).filter(|_| german) {
+                            Some(translation) => translation.to_owned(),
+                            None => text.to_owned(),
+                        };
+                        let buttons: Vec<_> =
+                            labels.iter().map(|label| gtk::Button::with_mnemonic(&shown(label))).collect();
+                        let texts = DetailTexts::new(shown(title), &shown(text));
+                        let row = detail_row(&texts, &buttons.iter().collect::<Vec<_>>());
+                        // The least window's, less the dialog's margins.
+                        for room in [360 - 2 * 12, 560, 1200] {
+                            let case = format!("{scale}, {labels:?}, German: {german}, {room}");
+                            let least = row.measure(gtk::Orientation::Horizontal, -1).0;
+                            assert!(least <= room, "{case}: {least}");
+                            let needless = crate::display_test::needless_breaks(&row, room);
+                            assert!(needless.is_empty(), "{case}: {needless:?}");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn the_banks_references_of_an_order_are_shown_and_fit() {
+        let mut extras = BankExtras::builder();
+        extras
+            .text(keys::ORDER_ID, "DE02120300000000202051")
+            .text(keys::PROCESSING_REFERENCE, "20261211-TRANSFER-0001");
+        let rows = reference_rows(&extras.build());
+        let shown: Vec<_> = rows.iter().map(|row| (&*row.title, &*row.value.text)).collect();
+        assert_eq!(
+            shown,
+            [("Bank’s Order ID", "DE02120300000000202051"), ("Processing Reference", "20261211-TRANSFER-0001")]
+        );
+        assert!(rows[0].value == crate::iban_text::IbanText::plain("DE02120300000000202051"), "no IBAN");
+        assert!(reference_rows(&BankExtras::default()).is_empty());
+        crate::display_test::assert_rows_fit(rows);
     }
 
     #[test]

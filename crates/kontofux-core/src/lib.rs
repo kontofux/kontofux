@@ -26,6 +26,7 @@
 
 mod attachments;
 mod bank_link;
+pub mod contacts;
 mod crypto;
 mod database;
 mod demo_data;
@@ -38,6 +39,7 @@ mod login_pin;
 mod model;
 mod number_format;
 mod payments;
+pub mod recipients;
 pub mod reports;
 #[cfg(test)]
 mod robustness;
@@ -45,8 +47,11 @@ mod schema;
 mod settings;
 mod storage;
 mod sync;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
 mod test_util;
+mod transactions;
 
 /// Records the largest allocation, for the mutation tests' allocation
 /// limits (`robustness`).
@@ -60,9 +65,9 @@ use std::path::Path;
 // helper uses without this crate's storage and cryptography; re-exported so
 // the app sees one crate.
 pub use kontofux_model::{
-    exact_bytes, fints, sepa, BankAccount, BookingStatus, Currency, CurrencyError, DateInputError, Decimal,
-    DecimalError, InvalidDate, InvalidIdentifier, Isin, Money, MoneyError, ParseMoneyError, PriceUnit, Quantity,
-    QuantityKind, SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
+    exact_bytes, extras, fints, offline_demo, sepa, BankAccount, BankExtras, BookingStatus, Currency, CurrencyError,
+    DateInputError, Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin, Money, MoneyError, ParseMoneyError,
+    PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
 };
 
 pub use attachments::{
@@ -71,7 +76,7 @@ pub use attachments::{
 };
 pub use bank_link::{LinkDecision, LinkError, LinkProposal};
 pub use crypto::{BlobKey, DatabaseKey};
-pub use database::{AccountDeletion, Database, GroupNameError, IdCounters, ReferenceAccountError};
+pub use database::{AccountDeletion, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError};
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
 pub use import::{ImportAccountMatch, ImportSummary, ParsedStatement, MAX_IMPORT_FILE_LEN};
@@ -82,8 +87,8 @@ pub use model::{
     DoubtReason, FinTsPinTan, FinTsTanMethod, HeldPayment, HeldStandingOrder, HeldTransfer, ImportFormat,
     InstantStatus, LeadDays, NotSentReason, PayeeVerification, PaymentOrder, PaymentOrderEvent, PaymentOrderKind,
     PaymentOrderState, StandingOrderChangeRules, StandingOrderPart, StandingOrderPeriod, StandingOrderSchedule,
-    StandingOrderSuspension, StatementInfo, Timestamp, TrackedOrder, TrackedStatus, Transaction, TransactionProvenance,
-    TransactionSource,
+    StandingOrderSuspension, StatementInfo, StatementRecord, Timestamp, TrackedOrder, TrackedStatus, Transaction,
+    TransactionProvenance, TransactionSource,
 };
 pub use number_format::{NumberFormat, ParseDecimalError};
 pub use payments::{
@@ -94,8 +99,10 @@ pub use reports::Category;
 pub use settings::{AutoLock, ColorPalette, DecimalSeparator, FlickerSettings, Language, Settings, SettingsError};
 pub use storage::{DatabaseFile, UnlockedDatabase};
 pub use sync::{
-    BalanceUpdate, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions, MAX_DISMISSED_PER_ACCOUNT,
+    BalanceUpdate, BankStatement, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions,
+    MAX_DISMISSED_PER_ACCOUNT, MAX_STATEMENTS_PER_ACCOUNT,
 };
+pub use transactions::Transactions;
 
 /// Income and spending for the most recent month present in the transaction
 /// history, split by currency: amounts in different currencies are never

@@ -223,7 +223,8 @@ fn a_suggestion_names_the_entry_it_may_pay_for() {
         amount: eur(-15_000),
     };
 
-    let texts = suggestion_texts(&database, &suggestion(Some(entry)), Settings::default()).unwrap();
+    let transaction = database.transaction(paid).unwrap();
+    let texts = suggestion_texts(&database, transaction, &suggestion(Some(entry)), Settings::default()).unwrap();
     assert_eq!(texts.title, "Broker");
     assert!(texts.subtitle.starts_with("Giro · "), "{}", texts.subtitle);
     assert!(texts.subtitle.ends_with("\nPaid for “Example Share” in “Broker”?"), "{}", texts.subtitle);
@@ -231,10 +232,10 @@ fn a_suggestion_names_the_entry_it_may_pay_for() {
         (texts.yes.as_str(), texts.no.as_str()),
         ("“Broker” Is a Securities Payment", "“Broker” Isn’t a Securities Payment")
     );
-    let by_text = suggestion_texts(&database, &suggestion(None), Settings::default()).unwrap();
+    let by_text = suggestion_texts(&database, transaction, &suggestion(None), Settings::default()).unwrap();
     assert!(by_text.subtitle.ends_with("\nA securities purchase in “Broker”?"), "{}", by_text.subtitle);
-    let gone = DepotPaymentSuggestion { transaction: 999, ..suggestion(None) };
-    assert_eq!(suggestion_texts(&database, &gone, Settings::default()), None);
+    let gone = DepotPaymentSuggestion { depot: 999, ..suggestion(None) };
+    assert_eq!(suggestion_texts(&database, transaction, &gone, Settings::default()), None);
 }
 
 #[test]

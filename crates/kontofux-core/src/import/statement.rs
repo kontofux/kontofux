@@ -8,6 +8,7 @@
 //! Applying an imported account statement to the database: its
 //! transactions, merged like a sync's, and its closing balance.
 
+use crate::sync::BankStatement;
 use crate::{Database, Date, Money, Timestamp, Transaction};
 
 /// One account statement of an imported file, as the banking backend read
@@ -44,6 +45,9 @@ pub struct ParsedStatement {
     /// reference where the file had one); the import numbers identical
     /// bookings like a sync does.
     pub transactions: Vec<Transaction>,
+    /// What the statement says beyond them; nothing (an empty one) if that
+    /// is all.
+    pub record: BankStatement,
     /// Entries of the file that were not imported: unreadable ones and ones
     /// the app can't hold exactly (an amount, a missing date).
     pub skipped_entries: usize,
@@ -62,6 +66,9 @@ pub struct ImportSummary {
     /// makes importing the same statement twice harmless. Includes entries
     /// the user deleted after an earlier import or sync.
     pub skipped_duplicates: usize,
+    /// Of those stored, the ones that learned something the statement says
+    /// about them.
+    pub completed: usize,
     /// Entries of the file that couldn't be imported (see
     /// [`ParsedStatement::skipped_entries`]).
     pub skipped_entries: usize,
@@ -104,6 +111,9 @@ impl Database {
     /// time zone) counts as today. Without a closing date, the balance is only taken if the
     /// account's has no date either; a believable date is never erased.
     ///
+    /// What the statement says beyond its transactions is kept with the
+    /// account (`sync/statements.rs`).
+    ///
     /// Finally, sent payment orders whose booking the statement brought are
     /// reconciled ([`Database::reconcile_payment_orders`], at `now`).
     pub fn import_transactions(
@@ -141,12 +151,15 @@ impl Database {
             }
         }
 
+        self.record_statements(account_id, vec![statement.record.clone()], today);
+
         let reconciled = self.reconcile_payment_orders(account_id, now);
         self.match_depot_payments();
         ImportSummary {
             imported: merged.inserted - merged.successors,
             replaced_pending: merged.successors,
             skipped_duplicates: merged.duplicates,
+            completed: merged.completed,
             skipped_entries: statement.skipped_entries,
             reconciled_payments: reconciled.matched.len(),
             payments_executed_despite: reconciled.executed_despite.len(),
@@ -276,6 +289,20 @@ mod tests {
         assert!(!summary.balance_updated);
         let account = db.account(id).unwrap();
         assert_eq!((account.balance, account.available_balance), (usd, None));
+    }
+
+    #[test]
+    fn what_a_statement_says_beyond_its_transactions_is_kept_once() {
+        let (mut db, id) = database_with_account();
+        let mut extras = crate::BankExtras::builder();
+        extras.text(crate::extras::keys::NOTES, "Rechnungsabschluss");
+        let record = BankStatement { day: Some(day(5, 31)), extras: extras.build() };
+        let statement = ParsedStatement { record, ..statement() };
+        import(&mut db, id, &statement);
+        import(&mut db, id, &statement);
+        let [kept] = &db.statement_records[..] else { panic!("{:?}", db.statement_records) };
+        assert_eq!((kept.account_id, kept.day), (id, day(5, 31)));
+        assert_eq!(kept.extras, statement.record.extras);
     }
 
     #[test]

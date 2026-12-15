@@ -13,6 +13,7 @@
 //! bookings produce the same transactions and are recognised as duplicates
 //! of each other. Applied with [`kontofux_core::Database::import_transactions`].
 
+use crate::sync::sync_statement;
 use kontofux_core::{ImportFormat, ParsedStatement, TransactionSource};
 
 use crate::sync::to_transaction;
@@ -59,6 +60,8 @@ fn to_parsed_statement(imported: ImportedAccount, format: ImportFormat) -> Parse
         closing_balance_date: data.booked_balance.and_then(|b| b.date),
         closing_available_balance: data.available_balance.map(|b| b.amount),
         transactions,
+        // The backend gives what each statement of a file says on its own.
+        record: data.statements.into_iter().next().map(sync_statement).unwrap_or_default(),
         skipped_entries: usize::try_from(data.skipped_entries).unwrap_or(usize::MAX),
     }
 }
@@ -70,7 +73,7 @@ mod tests {
     };
 
     use super::*;
-    use kontofux_banking::types::{AccountData, AccountRef, Balance, RemoteTransaction};
+    use kontofux_banking::types::{AccountData, AccountRef, Balance, RemoteStatement, RemoteTransaction};
 
     /// The day imports in these tests happen.
     const IMPORT_DAY: Date = Date::new(2026, 11, 16).unwrap();
@@ -103,7 +106,14 @@ mod tests {
             return_reason: None,
             bank_ref: Some(bank_ref.into()),
             external_id: None,
+            extras: iso_code(),
         }
+    }
+
+    fn iso_code() -> kontofux_core::BankExtras {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.text(kontofux_core::extras::keys::ISO_CODE, "PMNT/RDDT/ESDD");
+        extras.build()
     }
 
     fn imported(entries: Vec<RemoteTransaction>) -> ImportedAccount {
@@ -119,9 +129,16 @@ mod tests {
             data: AccountData {
                 booked_balance: Some(Balance { amount: Money::from_minor(95_750, Currency::EUR), date: Some(day(19)) }),
                 transactions: Some(entries),
+                statements: vec![RemoteStatement { day: Some(day(19)), extras: notes() }],
                 ..AccountData::default()
             },
         }
+    }
+
+    fn notes() -> kontofux_core::BankExtras {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.text(kontofux_core::extras::keys::NOTES, "Rechnungsabschluss");
+        extras.build()
     }
 
     fn file(format: FileFormat, entries: Vec<RemoteTransaction>) -> ImportedFile {
@@ -147,6 +164,7 @@ mod tests {
         assert_eq!(statement.currency.as_deref(), Some("EUR"));
         assert_eq!(statement.closing_balance, Some(Money::from_minor(95_750, Currency::EUR)));
         assert_eq!(statement.closing_balance_date, Some(day(19)));
+        assert_eq!(statement.record, kontofux_core::BankStatement { day: Some(day(19)), extras: notes() });
         let tx = &statement.transactions[0];
         assert_eq!(tx.provenance.source, TransactionSource::FileImport(ImportFormat::Mt940));
         assert_eq!(tx.provenance.bank_ref.as_deref(), Some("BREF-1"));
@@ -176,6 +194,7 @@ mod tests {
         let statement =
             to_parsed_statements(file(FileFormat::Mt940, vec![remote("BREF-1", BookingStatus::Booked)])).remove(0);
         assert_eq!(db.import_transactions(&statement, account, IMPORT_DAY, kontofux_core::Timestamp(0)).imported, 1);
+        assert_eq!(db.transactions[0].extras, iso_code(), "what the bank says is stored with it");
 
         let summary = db
             .apply_sync_batch(SyncBatch {
@@ -185,6 +204,8 @@ mod tests {
                 fetched_on: day(20),
                 booked_balance: Some(SyncBalance { amount: Money::from_minor(95_750, Currency::EUR), date: None }),
                 available_balance: None,
+                balance_details: kontofux_core::BankExtras::default(),
+                statements: Vec::new(),
                 transactions: Some(SyncedTransactions {
                     from: day(10),
                     to: day(20),
@@ -193,6 +214,7 @@ mod tests {
                 }),
                 holdings: None,
                 security_movements: None,
+                movements_need_tan: None,
             })
             .unwrap();
 

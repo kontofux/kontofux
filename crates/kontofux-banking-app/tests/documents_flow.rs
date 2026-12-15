@@ -81,6 +81,7 @@ impl BankBackend for FakeBackend {
             number,
             period_start: None,
             period_end: None,
+            extras: kontofux_core::BankExtras::default(),
         };
         Ok((0..)
             .zip(&request.accounts)
@@ -140,6 +141,7 @@ impl BankBackend for FakeBackend {
                 return_reason: None,
                 bank_ref: Some(bank_ref.to_owned()),
                 external_id: None,
+                extras: kontofux_core::BankExtras::default(),
             });
         }
         let account = ImportedAccount {

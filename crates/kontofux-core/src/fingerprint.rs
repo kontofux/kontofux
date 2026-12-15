@@ -85,6 +85,12 @@ const V1_DOMAIN: &[u8] = b"kontofux transaction fingerprint v1\0";
 impl FingerprintKey {
     /// Computes the current scheme's key for a booking.
     pub fn compute(booking_date: Date, amount: Money, counterparty: &str, purpose: &str) -> Self {
+        Self::of_booking(booking_date, amount, counterparty).with_purpose([normalize_text(purpose).as_str()])
+    }
+
+    /// What the keys of a booking with any purpose have in common: for
+    /// computing many of them ([`BookingKeys::with_purpose`]).
+    pub(crate) fn of_booking(booking_date: Date, amount: Money, counterparty: &str) -> BookingKeys {
         let mut hasher = Blake2s256::new();
         hasher.update(V1_DOMAIN);
         let date = format!("{:04}-{:02}-{:02}", booking_date.year(), booking_date.month(), booking_date.day());
@@ -92,7 +98,30 @@ impl FingerprintKey {
         update_field(&mut hasher, &amount.minor().to_le_bytes());
         update_field(&mut hasher, amount.currency().as_str().as_bytes());
         update_field(&mut hasher, normalize_text(counterparty).as_bytes());
-        update_field(&mut hasher, normalize_text(purpose).as_bytes());
+        BookingKeys(hasher)
+    }
+}
+
+/// The keys of one booking's date, amount and counterparty with a purpose
+/// still to come ([`FingerprintKey::of_booking`]).
+#[derive(Clone)]
+pub(crate) struct BookingKeys(Blake2s256);
+
+impl BookingKeys {
+    /// The key with the purpose made of `pieces`, each normalised already
+    /// ([`normalize_text`]): as [`FingerprintKey::compute`] with the pieces
+    /// joined by line breaks, without a text made for it.
+    pub(crate) fn with_purpose<'a>(&self, pieces: impl IntoIterator<Item = &'a str> + Clone) -> FingerprintKey {
+        let words = || pieces.clone().into_iter().filter(|piece| !piece.is_empty());
+        let len = words().map(str::len).sum::<usize>() + words().count().saturating_sub(1);
+        let mut hasher = self.0.clone();
+        hasher.update((len as u64).to_le_bytes());
+        for (index, piece) in words().enumerate() {
+            if index > 0 {
+                hasher.update(b" ");
+            }
+            hasher.update(piece.as_bytes());
+        }
         let hash = hasher.finalize();
 
         let mut digest = [0u8; 16];
@@ -141,7 +170,8 @@ fn update_field(hasher: &mut Blake2s256, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
-fn normalize_text(text: &str) -> String {
+/// `text` as a key reads it: its words, each separated by one space.
+pub(crate) fn normalize_text(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -193,6 +223,20 @@ mod tests {
         let a = FingerprintKey::compute(date(3), eur(1), "AB", "C");
         let b = FingerprintKey::compute(date(3), eur(1), "A", "BC");
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn keys_of_pieces_are_those_of_the_pieces_joined() {
+        let booking = FingerprintKey::of_booking(date(3), eur(-420), " Coffee  Shop");
+        for pieces in [&[][..], &[""], &["Card", "payment"], &["", " Card  payment ", "", "of\tMay"], &["Card", ""]] {
+            let normal: Vec<String> = pieces.iter().map(|piece| normalize_text(piece)).collect();
+            let key = booking.with_purpose(normal.iter().map(String::as_str));
+            assert_eq!(
+                key,
+                FingerprintKey::compute(date(3), eur(-420), "Coffee Shop", &pieces.join("\n")),
+                "{pieces:?}"
+            );
+        }
     }
 
     #[test]

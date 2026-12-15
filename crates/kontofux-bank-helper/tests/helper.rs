@@ -21,10 +21,11 @@ use kontofux_banking::protocol::{
 };
 use kontofux_banking::sandbox::{Protection, SandboxReport};
 use kontofux_banking::{
-    AccountFetch, AccountRef, BankErrorKind, ClientInfo, ConnectionRef, DateRange, FetchRequest, FileFormat,
-    ImportFileRequest, Request, RequestProblem, Response, SetupRequest, SetupResponse,
+    AccountFetch, AccountRef, Answer, BankErrorKind, ClientInfo, ConnectionRef, DateRange, FetchRequest, FileFormat,
+    ImportFileRequest, OrderRequest, PaymentKind, PaymentOutcome, PaymentRequest, Prompt, Request, RequestProblem,
+    Response, Secret, SetupRequest, SetupResponse,
 };
-use kontofux_model::{BackendId, ConnectionKind, Date, FinTsPinTan};
+use kontofux_model::{offline_demo, BackendId, ConnectionKind, Currency, Date, FinTsPinTan, Money, Timestamp};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_kontofux-bank-helper");
 
@@ -288,7 +289,10 @@ fn a_fetch_for_an_unknown_login_fails_closed_and_a_malformed_fetch_is_never_sent
     let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     handshake(&mut stdin, &mut stdout, PROTOCOL_VERSION);
     let _ready: ServiceMessage = read_message(&mut stdout).unwrap();
-    let fetch = |accounts| Request::FetchAccountData { connection: connection(), fetch: FetchRequest { accounts } };
+    let fetch = |accounts| Request::FetchAccountData {
+        connection: connection(),
+        fetch: FetchRequest { accounts, movements_without_tan: false },
+    };
     let account = AccountFetch {
         account: AccountRef { backend_ref: Some("3".into()), ..AccountRef::default() },
         balances: true,
@@ -349,6 +353,10 @@ fn strict_arguments() {
         &["--protocol", &version, "--runtime-dir", "/run/user/1000/kontofux"][..],
         &["--protocol", &version, "--demo-bank", "relative/ca.der"][..],
         &["--protocol", &version, "--offline", "--connect-port", "443"][..],
+        &["--protocol", &version, "--demo-offline", "--offline"][..],
+        &["--protocol", &version, "--demo-offline", "--connect-port", "443"][..],
+        &["--protocol", &version, "--demo-bank", "/ca.der", "--demo-offline"][..],
+        &["--demo-offline"][..],
         &["--protocol", &version, "--hide", "/data/kontofux"][..],
         &["--protocol", &version, "--extra"][..],
     ] {
@@ -482,5 +490,138 @@ fn a_trust_store_override_is_refused() {
         let (code, log) = finish(spawn_with(&["--protocol", &version], &[(name, "/tmp/attacker-ca.pem")]));
         assert_eq!(code, 3, "{name}: {log:#?}");
         assert!(log.iter().any(|line| line.contains(name)), "{log:#?}");
+    }
+}
+
+/// The helper as the app starts it in dev mode for the demo connection.
+fn spawn_offline_demo() -> Child {
+    let version = PROTOCOL_VERSION.to_string();
+    spawn(&["--protocol", &version, "--demo-offline"])
+}
+
+fn demo_connection() -> ConnectionRef {
+    ConnectionRef { kind: offline_demo::connection_kind(), backend_ref: Some(offline_demo::LOGIN.into()) }
+}
+
+/// A transfer from the demo login's main account.
+fn demo_transfer() -> PaymentRequest {
+    PaymentRequest {
+        order_ref: 1,
+        account: AccountRef { iban: Some(offline_demo::ACCOUNTS[0].iban.into()), ..AccountRef::default() },
+        kind: PaymentKind::Standard,
+        payee_name: "Erika Mustermann".into(),
+        payee_iban: "DE53123456780000004300".into(),
+        payee_bic: None,
+        amount: Money::from_minor(2_000, Currency::EUR),
+        purpose: "Demo".into(),
+        end_to_end_reference: "KFX-1".into(),
+    }
+}
+
+/// Sends `request` as request `id` and answers its prompts (any PIN, a
+/// TAN) until its response.
+fn request_answering(stdin: &mut ChildStdin, stdout: &mut ChildStdout, id: u64, request: Request) -> Response {
+    let message = ClientMessage::Request {
+        id: RequestId(id),
+        state: None,
+        settled: vec![],
+        client: ClientInfo::default(),
+        request,
+    };
+    write_message(stdin, &message).unwrap();
+    loop {
+        match read_message(stdout).unwrap() {
+            ServiceMessage::Prompt { prompt, body, .. } => {
+                let answer = match body {
+                    Prompt::Secret(_) => "1234",
+                    Prompt::Tan(_) => "123456",
+                    other => panic!("unexpected {other:?}"),
+                };
+                let answer = Answer::Secret(Secret::new(answer.into()));
+                write_message(stdin, &ClientMessage::Answer { prompt, answer }).unwrap();
+            }
+            ServiceMessage::Event { .. } => {}
+            ServiceMessage::Response { outcome, .. } => return outcome.expect("a response"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+/// Dev mode's offline demo backend runs in the sandbox without any
+/// network, prepares and "sends" a transfer through the real prompts, and
+/// serves no other connection.
+#[test]
+fn the_offline_demo_answers_like_a_bank_without_network() {
+    let mut child = spawn_offline_demo();
+    let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    handshake(&mut stdin, &mut stdout, PROTOCOL_VERSION);
+    let ServiceMessage::Ready { backend, sandbox } = read_message(&mut stdout).unwrap() else { panic!("not ready") };
+    assert_eq!(backend.as_str(), offline_demo::BACKEND_ID);
+    if let SandboxReport::Applied { seccomp: Some(seccomp), .. } = &sandbox {
+        assert!(seccomp.unix_sockets_for.is_empty(), "offline: no sockets at all");
+    }
+    if kontofux_sandbox::tests_require_sandbox() {
+        assert_eq!(sandbox.protection(), Protection::Full, "{sandbox}");
+    }
+
+    let order = OrderRequest::Transfer(demo_transfer());
+    let prepare = Request::PrepareOrder { connection: demo_connection(), order: order.clone() };
+    let Response::Prepared(prepared) = request_answering(&mut stdin, &mut stdout, 1, prepare) else {
+        panic!("not prepared")
+    };
+    let submit = Request::SubmitOrder { connection: demo_connection(), order, prepared };
+    let Response::Order(result) = request_answering(&mut stdin, &mut stdout, 2, submit) else { panic!("no result") };
+    assert_eq!(result.outcome, PaymentOutcome::Accepted);
+
+    let account = AccountRef { iban: Some(offline_demo::ACCOUNTS[0].iban.into()), ..AccountRef::default() };
+    let list = Request::ListStandingOrders { connection: connection(), account };
+    let response = request(&mut stdin, &mut stdout, 3, list);
+    let ServiceMessage::Response { outcome: Err(error), .. } = response else { panic!("{response:?}") };
+    assert_eq!(error.kind, BankErrorKind::NotFound, "a real connection is never served");
+
+    write_message(&mut stdin, &ClientMessage::Shutdown).unwrap();
+    child.stdin = Some(stdin);
+    let (code, log) = finish(child);
+    assert_eq!(code, 0, "{log:#?}");
+    assert_all_lines_are_records(&log);
+}
+
+/// The demo bank's "tomorrow" (the earliest execution date it takes) in
+/// the time zone `tz`.
+fn demo_tomorrow(tz: &str) -> Date {
+    let version = PROTOCOL_VERSION.to_string();
+    let mut child = spawn_with(&["--protocol", &version, "--demo-offline"], &[("TZ", tz)]);
+    let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    ready(&mut stdin, &mut stdout);
+    let order = OrderRequest::Transfer(PaymentRequest {
+        kind: PaymentKind::Scheduled(Date::new(2020, 1, 2).unwrap()),
+        ..demo_transfer()
+    });
+    let prepare = Request::PrepareOrder { connection: demo_connection(), order };
+    let response = request(&mut stdin, &mut stdout, 1, prepare);
+    let ServiceMessage::Response { outcome: Err(error), .. } = response else { panic!("{response:?}") };
+    let Some(RequestProblem::ExecutionDateNotAllowed { earliest: Some(earliest), .. }) = error.problem else {
+        panic!("{error:?}")
+    };
+    write_message(&mut stdin, &ClientMessage::Shutdown).unwrap();
+    child.stdin = Some(stdin);
+    assert_eq!(finish(child).0, 0);
+    earliest
+}
+
+/// The app's forms go by the local date, so the demo bank must too. The
+/// zones are 26 hours apart: their dates always differ, and at least one
+/// isn't UTC's.
+#[test]
+fn the_offline_demo_goes_by_the_local_date() {
+    // POSIX zones: the sign is that of UTC minus local time.
+    for (tz, hours) in [("EAST-14", 14), ("WEST+12", -12)] {
+        let tomorrow = |at: Timestamp| Date::from_day_number((at.0 + hours * 3600).div_euclid(86_400)).add_days(1);
+        let before = tomorrow(Timestamp::now());
+
+        let earliest = demo_tomorrow(tz);
+
+        // Midnight may have passed meanwhile.
+        assert!([before, tomorrow(Timestamp::now())].contains(&earliest), "{tz}: {earliest:?}, not {before:?}");
     }
 }

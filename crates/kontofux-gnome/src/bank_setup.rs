@@ -56,6 +56,7 @@ use kontofux_core::{
 use crate::application::KontofuxApplication;
 use crate::bank_service::{self, BankFailure, ProgressScope};
 use crate::change::Change;
+use crate::iban_text::{self, IbanText, Piece};
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::{alert, close_alert, mark_invalid, release_focus_within};
 
@@ -68,7 +69,7 @@ use crate::widgets::{alert, close_alert, mark_invalid, release_focus_within};
 pub(crate) fn plain_row(title: &str, subtitle: Option<&str>) -> adw::ActionRow {
     let row = plain_text::action_row(title, "");
     if let Some(subtitle) = subtitle.filter(|s| !s.is_empty()) {
-        row.set_subtitle(subtitle);
+        iban_text::set_subtitle(&row, &IbanText::detect(subtitle));
         row.set_subtitle_selectable(true);
     }
     row
@@ -645,18 +646,19 @@ impl AccountLinkForm {
                 })
                 .collect();
             let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-            let row = plain_text::combo_row(&account_title(account));
+            let row = plain_text::combo_row("");
+            iban_text::set_title(&row, &IbanText::detect(&account_title(account)));
             let kind = is_depot(account).then(|| gettext("Securities Account"));
-            let details: Vec<&str> = [
-                kind.as_deref(),
-                account.iban.as_deref(),
-                account.account_number.as_deref().filter(|_| account.iban.is_none()),
+            let details: Vec<Piece> = [
+                kind.map(Piece::Text),
+                account.iban.clone().map(Piece::Iban),
+                account.account_number.clone().filter(|_| account.iban.is_none()).map(Piece::Text),
             ]
             .into_iter()
             .flatten()
             .collect();
             if !details.is_empty() {
-                row.set_subtitle(&details.join(" · "));
+                iban_text::set_subtitle(&row, &IbanText::join(details, " · "));
             }
             row.set_model(Some(&gtk::StringList::new(&label_refs)));
             row.set_selected(selected as u32);
@@ -884,6 +886,7 @@ impl Assistant {
             bank_code_of(text).err().map(bank_input_problem_text)
         });
         entry.set_input_hints(gtk::InputHints::UPPERCASE_CHARS | gtk::InputHints::NO_SPELLCHECK);
+        iban_text::connect_entry(&entry, iban_text::starts_like_iban);
         group.add(&entry);
         let content = adw::PreferencesPage::new();
         content.add(&group);
@@ -1787,5 +1790,38 @@ mod tests {
         assert_eq!(account_title(&account(Some("Tagesgeld"), Some("DE1"))), "Tagesgeld");
         assert_eq!(account_title(&account(None, Some("DE1"))), "DE1");
         assert_eq!(account_title(&account(None, None)), "Bank Account");
+    }
+
+    /// The rows of the order review, of Payment Orders and of the bank's
+    /// questions.
+    #[test]
+    fn a_row_breaks_words_only_where_it_has_no_room() {
+        crate::display_test::with_gtk(|| {
+            let reference = "KFX2026121108154711ABCDEFGHIJKLMNOP";
+            let values = [
+                ("From Account", "Main Account"),
+                ("Recipient", "Erika Mustermann"),
+                ("IBAN", "DE02120300000000202051"),
+                ("IBAN", "MT84MALT011000012345MTLCAST001S"),
+                ("BIC", "BYLADEM1001"),
+                ("Amount", "1.234.567,89 €"),
+                ("End-to-End Reference", reference),
+                ("First Execution", "31.12.2026"),
+                ("Purpose", "Rechnung 4711 vom 3. Dezember, vielen Dank für die gute Zusammenarbeit"),
+            ];
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                for (title, value) in values {
+                    for title in [title, crate::display_test::german(title).unwrap_or(title)] {
+                        let row = plain_row(title, Some(value));
+                        row.add_css_class("property");
+                        for room in [328, 420, 600, 900] {
+                            let needless = crate::display_test::needless_breaks(&row, room);
+                            assert!(needless.is_empty(), "{scale}, {title}, {room}: {needless:?}");
+                        }
+                    }
+                }
+            }
+        });
     }
 }

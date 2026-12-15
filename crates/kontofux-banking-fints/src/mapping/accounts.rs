@@ -24,18 +24,23 @@ use kontofux_fints_banking::statement::{BalanceKind, Statement};
 use kontofux_model::Currency;
 
 use super::transactions::{bounded, statements};
-use super::{date, money};
+use super::{date, money, Budget};
 
 /// The length of a German bank code ("Bankleitzahl").
 const BANK_CODE_DIGITS: usize = 8;
 
-/// `statement` as the app's imported account.
-pub fn imported_account(statement: &Statement) -> ImportedAccount {
+/// `statement` as the app's imported account, with what else it says as
+/// far as `budget` allows.
+pub fn imported_account(statement: &Statement, budget: &mut Budget) -> ImportedAccount {
     let party = statement.account();
     let short = |text: &str| bounded(text, MAX_SHORT_TEXT);
-    let mapped = statements([statement]);
-    let mut data =
-        AccountData { transactions: Some(mapped.entries), skipped_entries: mapped.skipped, ..AccountData::default() };
+    let mapped = statements([statement], budget);
+    let mut data = AccountData {
+        transactions: Some(mapped.entries),
+        statements: mapped.statements,
+        skipped_entries: mapped.skipped,
+        ..AccountData::default()
+    };
     data.booked_balance = balance(statement, BalanceKind::Closing, &mut data.skipped_entries);
     data.available_balance = balance(statement, BalanceKind::Available, &mut data.skipped_entries);
     ImportedAccount {

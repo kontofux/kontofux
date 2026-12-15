@@ -14,6 +14,7 @@ contribution rules in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | `crates/kontofux-banking` | backend-neutral online banking: backend trait, protocol, helper service loop, app-side client session, payment-outcome rules (no database: the helper links it) |
 | `crates/kontofux-banking-app` | the app's online banking on the database: sync, payments, statements, file import, remembered PINs |
 | `crates/kontofux-banking-fints` | the kontofux-fints backend (the only crate that knows the library) |
+| `crates/kontofux-banking-demo` | dev mode's offline demo backend: answers like a bank, sends nothing (see [Dev mode](#dev-mode)) |
 | `crates/kontofux-bank-helper` | the bank helper executable (runs the backend in its own sandboxed process) |
 | `crates/kontofux-sandbox` | Linux process hardening (Landlock, seccomp) |
 | `crates/kontofux-fuzz` | mutation-test harness for the parsers (tests only) |
@@ -48,10 +49,30 @@ In `--dev` mode:
   the helper then trusts only that certificate and connects only to
   loopback servers. Without it, bank operations that name a server are
   refused in dev mode (fail closed).
+- A freshly created dev database also has the bank connection "Demo Bank
+  (offline)", linked to the demo checking and savings accounts. It runs in
+  the bank helper's offline demo backend (`--demo-offline`, no network at
+  all), which answers like a bank and sends nothing: any PIN; Verification
+  of Payee from a built-in table (the demo contacts and accounts match, a
+  slightly different name such as "Erika Musterman" is a close match,
+  another name no match, an unknown IBAN can't be checked); any six-digit
+  TAN, `000000` refused; from 1,000.00 € on an approval that arrives by
+  itself after three seconds; the main account holds one standing order.
+  So New Transfer, "Transfer To", the recipient picker and the standing
+  order views can be tried without the demo bank. The connection works
+  only in dev mode; outside it, it is refused before anything starts.
+  A dev database created before this connection existed doesn't get it:
+  delete `~/.local/share/kontofux_dev` once (see below) to get a new one.
 - A freshly created database is filled with demo accounts and about 14
   months of transactions ending on the day it is created (salary, rent,
   fixed costs, groceries, card spending, transfers between the demo
-  accounts). A normal database starts empty, apart from the default
+  accounts) and a payment order with its booking, which has no IBAN: the
+  transaction's details take it from the order. The last complete month has one
+  of each kind a bank says more about (`demo_data/bank_details.rs`): a hotel
+  paid in US dollars, a direct debit by a payment service, a returned one, a
+  transfer with an account number instead of an IBAN and a batch. **Edit
+  Account** of the main account and the Visa card has a group "From the Bank".
+  A normal database starts empty, apart from the default
   category list.
 - The window title starts with "DEMO", so it's never ambiguous which mode a
   running window is in.
@@ -102,6 +123,14 @@ with a note where the kernel can't enforce them.
 set it locally too (where the kernel has Landlock and seccomp) to be sure
 they actually ran.
 
+A few tests of `kontofux-gnome` build real widgets (`display_test.rs`), for
+what depends on how GTK and libadwaita behave; they show no window, simulate
+no input and skip with a note where there is no display, as in CI. Those that
+check what fits a narrow window with large text use the font DejaVu Sans, not
+the desktop's, so that they give the same result on every machine that has it.
+Tests that only lay out text (the IBAN font) need no display and run
+everywhere. Keep decisions in functions that need no GTK, and test those.
+
 `cargo deny check` (configuration in `deny.toml`) checks the dependencies
 against the RustSec advisories, allows only licenses compatible with
 GPL-3.0-or-later and only crates from crates.io (the library is a path
@@ -128,6 +157,33 @@ KONTOFUX_FUZZ_ITERATIONS=200000 KONTOFUX_FUZZ_SEED=$(date +%s) cargo test --work
 
 A failure names the seed that reproduces it.
 
+## Disk space
+
+A debug build with all tests, clippy and the meson build takes about 8 GB in
+`target/` and `_build/`. Two things keep it from growing far beyond that:
+
+- `Cargo.toml` gives only Kontofux's own crates full debug information
+  (`[profile.dev.package."*"]`): breakpoints and variables work in them, a
+  backtrace names the functions of the dependencies and also the lines of the
+  kontofux-fints library. To step through another dependency, give it
+  `debug = true` in a section of its own for the time being.
+- Cargo never removes what it built for earlier dependencies, features,
+  compilers or settings. `build-aux/trim-build-dirs.py` removes what no build
+  has used for three days (`--days`), and old sessions of the incremental
+  compilation:
+
+  ```sh
+  python3 build-aux/trim-build-dirs.py            # --dry-run only lists it
+  ```
+
+  It takes about a second, removes nothing while cargo or the compiler runs, and
+  never touches `target/ci-tools`. VS Code's "build" task (also before
+  "Run Kontofux") ends with it; without VS Code, run it now and then, e.g. after
+  the checks above. What it removes by mistake is only built again.
+
+`cargo clean` removes `target/` altogether, `target/ci-tools` included;
+`rm -rf target/debug target/release` keeps that.
+
 ## Pinned build inputs
 
 A build or CI run must not change because something upstream moved. Each
@@ -147,6 +203,8 @@ pin says how to find the current value):
 | Rust SDK extension of the Flatpak (`rust-stable//25.08`) | OSTree commit | `build-aux/flatpak/build.sh` |
 | flatpak-builder-tools (cargo-sources.json) | commit | `build-aux/flatpak/build.sh` |
 | cargo-deny | version and SHA-256 | `build-aux/ci/install-cargo-deny.sh` |
+| adwaita-fonts release the IBAN font is made from | version and SHA-256 | `build-aux/iban-font/build.py` |
+| fontTools, which makes it | version and SHA-256 | `build-aux/iban-font/requirements.txt` |
 
 Not pinned, on purpose: the Debian and Ubuntu packages the jobs install
 with `apt-get` (Debian stable only gets security fixes, and superseded
@@ -154,6 +212,32 @@ package versions disappear from the mirrors, so a pin would break the
 build instead of protecting it; the image digest fixes the base), and the
 hosted runner image (`ubuntu-latest`, updated by GitHub every week; the
 builds run in the pinned containers or with pinned tools).
+
+## The IBAN font
+
+IBANs are shown in a small font of Kontofux's own, "Kontofux IBAN"
+(`crates/kontofux-gnome/resources/fonts/`): the capital letters and digits of
+Adwaita Mono, and of each a wide form with a gap on its right (why and how it
+is used: [architecture.md](architecture.md), "Payments"). The font is
+committed, so building Kontofux needs no font tools. To change it (the gap
+is `GAP`) or to take a newer adwaita-fonts release, edit
+`build-aux/iban-font/build.py` and run it in a virtual environment:
+
+```sh
+python3 -m venv target/ci-tools/font-venv
+target/ci-tools/font-venv/bin/pip install --require-hashes -r build-aux/iban-font/requirements.txt
+target/ci-tools/font-venv/bin/python build-aux/iban-font/build.py           # downloads the release, writes the font
+target/ci-tools/font-venv/bin/python build-aux/iban-font/build.py --check   # compares with the committed font
+```
+
+The same script, release and fontTools give the same bytes. The tests of
+`iban_font.rs` check the font as Pango lays it out; update the widths there
+with it.
+
+Adwaita Mono is under the SIL Open Font License 1.1, which applies to
+derived fonts too: the font stays under it, has a name of its own, keeps the
+upstream copyright notices in its name table, and its licence text
+(`KontofuxIBAN-LICENSE.txt`, written by the script) is installed next to it.
 
 ## Translations
 

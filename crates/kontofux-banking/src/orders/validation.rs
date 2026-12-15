@@ -9,6 +9,7 @@
 //! results: what the app sends follows the SEPA rules, what the bank listed
 //! is bounded.
 
+use kontofux_model::extras::Scope;
 use kontofux_model::{sepa, HeldStandingOrder, HeldTransfer, StandingOrderSuspension};
 
 use super::{
@@ -149,6 +150,7 @@ impl Validate for OrderResult {
             "order_result.instant_status",
             "for an order the bank didn't accept",
         )?;
-        payee_verification("order_result.suggested_name", &self.payee_verification)
+        payee_verification("order_result.suggested_name", &self.payee_verification)?;
+        validate::extras("order_result.extras", &self.extras, Scope::Order)
     }
 }

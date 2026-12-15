@@ -39,19 +39,24 @@
 // and kept; the window updates it while it is shown (see `crate::window`).
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 use kontofux_core::depot::SecurityKind;
+use kontofux_core::extras::keys;
 use kontofux_core::{AccountServices, BalancePoint, Database, Date, Settings};
 
+use crate::chart_pan::ChartPan;
 use crate::depot_edit::{self, EntryChoice, HoldingsMenu, MismatchAction, ENTRY_CHOICES};
 use crate::depot_rows::{
     self, EntryTexts, HoldingsItem, MovementItem, MovementRow, PositionDetail, PositionRow, PositionSort,
 };
+use crate::detail_row::{detail_row, DetailTexts};
 use crate::plain_text::{self, PlainDescriptionExt};
+use crate::row_stack::RowStack;
+use crate::widgets::{self, with_item};
 use crate::{dates, style};
 
 /// Everything a position's detail shows, looked up when it is opened.
@@ -134,6 +139,45 @@ fn request_at<T: 'static>(
     request(&item)
 }
 
+/// An entry opened from the movements list, which gets the keyboard focus
+/// back when its dialog closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OpenedEntry {
+    entry: u64,
+    /// Its neighbours in the list, which get the focus if it was deleted:
+    /// the next entry, then the previous one.
+    next: Option<u64>,
+    previous: Option<u64>,
+    /// It was opened by a click, not from the keyboard.
+    by_pointer: bool,
+}
+
+impl OpenedEntry {
+    /// The entry at `position` of `movements`.
+    fn at(movements: &impl IsA<gio::ListModel>, position: u32, by_pointer: bool) -> Option<Self> {
+        let entry_at = |position| match request_at(movements, position, movement_request) {
+            Some(Request::OpenEntry(entry)) => Some(entry),
+            _ => None,
+        };
+        Some(OpenedEntry {
+            entry: entry_at(position)?,
+            next: (position + 1..movements.n_items()).find_map(entry_at),
+            previous: (0..position).rev().find_map(entry_at),
+            by_pointer,
+        })
+    }
+
+    /// Where in `movements` the focus goes: wherever the entry is now, or to
+    /// a neighbour.
+    fn focus_position(&self, movements: &impl IsA<gio::ListModel>) -> Option<u32> {
+        let position_of = |entry| {
+            let request = Some(Request::OpenEntry(entry));
+            (0..movements.n_items()).find(|position| request_at(movements, *position, movement_request) == request)
+        };
+        [Some(self.entry), self.next, self.previous].into_iter().flatten().find_map(position_of)
+    }
+}
+
 /// Carries out a [`Request`].
 type RequestHandler = Box<dyn Fn(Request)>;
 
@@ -153,6 +197,9 @@ struct State {
     statement_date: Cell<Option<Date>>,
     /// The security whose detail is pushed.
     detail_of: Cell<Option<u64>>,
+    /// Whether the pointer, not the keyboard, was used last in the movements
+    /// list.
+    by_pointer: Cell<bool>,
     /// Set while the view changes its own controls.
     updating: Cell<bool>,
     detail_source: DetailSource,
@@ -205,6 +252,14 @@ impl std::fmt::Debug for HoldingsView {
     }
 }
 
+/// The least width of the window (`window.ui`), and what it leaves inside the
+/// tab's margins and inside those of a card there.
+const LEAST_WINDOW: i32 = 360;
+const LEAST_ROOM: i32 = LEAST_WINDOW - 2 * 16;
+const LEAST_CARD_ROOM: i32 = LEAST_ROOM - 2 * CARD_MARGIN;
+/// Beside a card's content.
+const CARD_MARGIN: i32 = 12;
+
 const POSITIONS: &str = "positions";
 const MOVEMENTS: &str = "movements";
 
@@ -223,6 +278,7 @@ impl HoldingsView {
             settings: Cell::default(),
             statement_date: Cell::new(None),
             detail_of: Cell::new(None),
+            by_pointer: Cell::new(false),
             updating: Cell::new(false),
             detail_source,
             actions,
@@ -232,23 +288,18 @@ impl HoldingsView {
         let name = heading_label("title-2");
         name.set_hexpand(true);
         name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let value = heading_label("title-2");
-        value.add_css_class("numeric");
-        let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let value = figure_label(0.0, &["title-2", "numeric"]);
+        let title_line = wrapping_line(12);
         title_line.append(&name);
         title_line.append(&value);
         // Each gain is red on its own when it is a loss.
-        let unrealised = heading_label("numeric");
+        let unrealised = figure_label(0.0, &["numeric"]);
         let unrealised_heading = heading_label("dim-label");
         unrealised_heading.set_label(&gettext("Unrealised"));
-        let unrealised_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        unrealised_line.append(&unrealised_heading);
-        unrealised_line.append(&unrealised);
+        let unrealised_line = figure_line(&unrealised_heading, &unrealised);
         let realised = heading_label("numeric");
         let realised_heading = heading_label("dim-label");
-        let realised_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        realised_line.append(&realised_heading);
-        realised_line.append(&realised);
+        let realised_line = figure_line(&realised_heading, &realised);
         let left_out = wrapping_label(&["caption", "dim-label"]);
         let stale_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
         stale_icon.add_css_class("warning");
@@ -284,6 +335,7 @@ impl HoldingsView {
         let kind_filter =
             gtk::DropDown::builder().valign(gtk::Align::Center).tooltip_text(gettext("Security Type")).build();
         kind_filter.update_property(&[gtk::accessible::Property::Label(&gettext("Security Type"))]);
+        shorten_choice(&kind_filter);
         let sort_menu = gio::Menu::new();
         for (label, sort) in [
             (gettext("By _Value"), PositionSort::Value),
@@ -305,14 +357,20 @@ impl HoldingsView {
             .valign(gtk::Align::Center)
             .build();
         add_button.update_property(&[gtk::accessible::Property::Label(&gettext("Add"))]);
-        let spacer = gtk::Box::builder().hexpand(true).build();
-        let toolbar =
-            gtk::Box::builder().spacing(8).margin_start(16).margin_end(16).margin_top(12).margin_bottom(8).build();
+        let controls = gtk::Box::builder().spacing(8).hexpand(true).halign(gtk::Align::End).build();
+        controls.append(&kind_filter);
+        controls.append(&sort_button);
+        controls.append(&add_button);
+        // The toggle is shortened only where it doesn't fit on a line of
+        // its own.
+        let toolbar = wrapping_line(8);
+        toolbar.set_wrap_policy(adw::WrapPolicy::Natural);
+        toolbar.set_margin_start(16);
+        toolbar.set_margin_end(16);
+        toolbar.set_margin_top(12);
+        toolbar.set_margin_bottom(8);
         toolbar.append(&mode);
-        toolbar.append(&spacer);
-        toolbar.append(&kind_filter);
-        toolbar.append(&sort_button);
-        toolbar.append(&add_button);
+        toolbar.append(&controls);
 
         let positions = gio::ListStore::new::<glib::BoxedAnyObject>();
         let positions_view = list_view(&positions, &position_factory(&state));
@@ -409,7 +467,7 @@ impl HoldingsView {
             };
             action.set_state(&sort.name().to_variant());
             view.state.sort.set(sort);
-            view.show_positions(true);
+            view.show_positions(true, false);
         });
         let weak = Rc::downgrade(self);
         self.kind_filter.connect_selected_notify(move |dropdown| {
@@ -420,7 +478,7 @@ impl HoldingsView {
             let index = dropdown.selected() as usize;
             let kind = index.checked_sub(1).and_then(|index| view.state.kinds.borrow().get(index).copied());
             view.state.kind.set(kind);
-            view.show_positions(true);
+            view.show_positions(true, false);
         });
         let weak = Rc::downgrade(self);
         self.mode.connect_active_name_notify(move |_| {
@@ -459,9 +517,14 @@ impl HoldingsView {
         self.movements_view.connect_activate(move |list, position| {
             let (Some(view), Some(model)) = (weak.upgrade(), list.model()) else { return };
             if let Some(request) = request_at(&model, position, movement_request) {
+                let opened = OpenedEntry::at(&model, position, view.state.by_pointer.get());
                 view.state.request(request);
+                if let Some(opened) = opened {
+                    view.return_focus_after_dialog(opened);
+                }
             }
         });
+        self.watch_pointer();
         let weak = Rc::downgrade(self);
         self.state.requests.replace(Some(Box::new(move |request| {
             let Some(view) = weak.upgrade() else { return };
@@ -469,13 +532,86 @@ impl HoldingsView {
                 Request::OpenDetail(security_id) => view.open_detail(security_id),
                 Request::ToggleClosed => {
                     view.state.closed_expanded.set(!view.state.closed_expanded.get());
-                    view.show_positions(false);
+                    view.show_positions(false, false);
+                    view.focus_closed_heading();
                 }
                 Request::OpenEntry(entry) => view.act(|account| HoldingsAction::OpenEntry { account, entry }),
             }
         })));
         self.connect_menu_actions();
         self.connect_detail();
+    }
+
+    /// Notes in the state whether the movements list is used with the
+    /// pointer or the keyboard.
+    fn watch_pointer(&self) {
+        let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let weak = Rc::downgrade(&self.state);
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(state) = weak.upgrade() {
+                state.by_pointer.set(true);
+            }
+        });
+        let key = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        let weak = Rc::downgrade(&self.state);
+        key.connect_key_pressed(move |_, _, _, _| {
+            if let Some(state) = weak.upgrade() {
+                state.by_pointer.set(false);
+            }
+            glib::Propagation::Proceed
+        });
+        self.movements_view.add_controller(click);
+        self.movements_view.add_controller(key);
+    }
+
+    /// The dialog on top of the view's window.
+    fn visible_dialog(&self) -> Option<adw::Dialog> {
+        self.navigation.root().and_downcast::<adw::ApplicationWindow>()?.visible_dialog()
+    }
+
+    /// Has the dialog `opened` was just opened in give the keyboard focus
+    /// back to it. libadwaita does that itself, but to the list item, which
+    /// is gone if the entry was changed or deleted.
+    fn return_focus_after_dialog(self: &Rc<Self>, opened: OpenedEntry) {
+        let Some(dialog) = self.visible_dialog() else { return };
+        let weak = Rc::downgrade(self);
+        dialog.connect_closed(move |_| {
+            let Some(view) = weak.upgrade().filter(|view| !view.movements_have_focus()) else { return };
+            // The list must have laid out the change, and a question on top
+            // of the dialog must have closed: in the next frame.
+            let weak = Rc::downgrade(&view);
+            let next_frame = Cell::new(false);
+            view.movements_view.add_tick_callback(move |_, _| {
+                if !next_frame.replace(true) {
+                    return glib::ControlFlow::Continue;
+                }
+                if let Some(view) = weak.upgrade().filter(|view| view.visible_dialog().is_none()) {
+                    view.return_focus(opened);
+                }
+                glib::ControlFlow::Break
+            });
+        });
+    }
+
+    fn movements_have_focus(&self) -> bool {
+        let focus = self.movements_view.root().and_then(|root| root.focus());
+        focus.is_some_and(|focus| focus.is_ancestor(&self.movements_view))
+    }
+
+    /// Gives the keyboard focus to `opened` or, if it is gone, to its
+    /// neighbour. The list scrolls there unless it was used with the
+    /// pointer.
+    fn return_focus(&self, opened: OpenedEntry) {
+        let list = &self.movements_view;
+        let Some(position) = opened.focus_position(&self.movements) else { return };
+        // This only chooses the row: a list takes the focus itself only if it
+        // had it before.
+        list.scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
+        list.grab_focus();
+        if let Some(scrolled) = list.vadjustment().filter(|_| opened.by_pointer) {
+            // Makes the list keep to where it is instead of to the row.
+            scrolled.emit_by_name::<()>("value-changed", &[]);
+        }
     }
 
     /// Hands the action `make` builds for the depot shown to the window.
@@ -589,18 +725,21 @@ impl HoldingsView {
         let Some(account) = database.account(account_id) else {
             return;
         };
-        state.settings.set(settings);
-        state.statement_date.set(database.depot_snapshots(account_id).last().map(|snapshot| snapshot.as_of));
+        // The rows show amounts in the number format and positions their
+        // prices' age: other ones make every row show anew.
+        let statement_date = database.depot_snapshots(account_id).last().map(|snapshot| snapshot.as_of);
+        let rebind = another
+            | (state.settings.replace(settings) != settings)
+            | (state.statement_date.replace(statement_date) != statement_date);
         let rows = depot_rows::position_rows(database, account_id, today.year());
         let summary = depot_rows::depot_summary(database, account_id, &rows);
 
         self.name.set_label(&account.name);
-        self.value.set_label(
-            &summary.value.map_or_else(|| depot_rows::UNKNOWN.to_string(), |v| depot_rows::money_text(v, settings)),
-        );
+        let value = summary.value.map(|value| depot_rows::money_text(value, settings));
+        show_figure(&self.value, value.as_deref().unwrap_or(depot_rows::UNKNOWN), LEAST_ROOM);
         style::mark_negative(&self.value, summary.value.is_some_and(|value| value.is_negative()));
         let (unrealised, loss) = depot_rows::unrealised_text(&summary, settings);
-        self.unrealised.set_label(&unrealised);
+        self.unrealised.set_label(&breaking_between_parts(&unrealised));
         style::mark_negative(&self.unrealised, loss);
         self.realised_heading.set_label(&depot_rows::realised_heading(today.year()));
         let (realised, loss) = depot_rows::realised_text(&summary, account.currency(), settings);
@@ -614,7 +753,7 @@ impl HoldingsView {
             Some(stale) => format!("{prices} · {stale}"),
             None => prices,
         });
-        set_optional(&self.note, depot_rows::bank_note(linked, services));
+        set_optional(&self.note, depot_rows::bank_note(linked, services, account.extras.has(keys::MOVEMENTS_NEED_TAN)));
         let held = rows.iter().any(|row| !row.closed && !row.uncomputable);
         self.show_menu(depot_edit::holdings_menu(linked, services, !database.securities().is_empty(), held));
 
@@ -625,9 +764,9 @@ impl HoldingsView {
         self.fill_kind_filter(&kinds);
         state.kinds.replace(kinds);
         state.rows.replace(rows);
-        self.show_positions(another);
+        self.show_positions(another, rebind);
         state.movements.replace(depot_rows::movement_rows(database, account_id, None));
-        self.show_movements(another);
+        self.show_movements(another, rebind);
         if let Some(security) = state.detail_of.get() {
             self.fill_detail(security);
         }
@@ -693,8 +832,9 @@ impl HoldingsView {
         self.kind_filter.set_visible(kinds.len() > 1);
     }
 
-    /// Puts the positions in the list, from its top if `to_top`.
-    fn show_positions(&self, to_top: bool) {
+    /// Puts the positions in the list, from its top if `to_top`; changes
+    /// only the rows that differ unless `rebind` (every row shows anew).
+    fn show_positions(&self, to_top: bool, rebind: bool) {
         let state = &self.state;
         let items = depot_rows::holdings_items(
             state.rows.borrow().clone(),
@@ -702,15 +842,29 @@ impl HoldingsView {
             state.kind.get(),
             state.closed_expanded.get(),
         );
-        replace_items(&self.positions, items);
+        fill(&self.positions, items, rebind);
         if to_top && self.positions.n_items() > 0 {
             self.positions_view.scroll_to(0, gtk::ListScrollFlags::NONE, None);
         }
         self.show_content();
     }
 
-    /// Puts the movements (of the security chosen, if any) in the list.
-    fn show_movements(&self, to_top: bool) {
+    /// Gives the closed positions' heading the keyboard focus again, which
+    /// its button lost with the list item replaced when it was pressed.
+    fn focus_closed_heading(&self) {
+        let is_heading = |item: &HoldingsItem| matches!(item, HoldingsItem::ClosedHeading { .. });
+        let heading = (0..self.positions.n_items()).find(|position| {
+            let item = self.positions.item(*position).and_downcast::<glib::BoxedAnyObject>();
+            item.is_some_and(|item| is_heading(&item.borrow()))
+        });
+        if let Some(heading) = heading {
+            self.positions_view.scroll_to(heading, gtk::ListScrollFlags::FOCUS, None);
+        }
+    }
+
+    /// Puts the movements (of the security chosen, if any) in the list,
+    /// like [`Self::show_positions`].
+    fn show_movements(&self, to_top: bool, rebind: bool) {
         let state = &self.state;
         let held = |id: u64| state.movements.borrow().iter().any(|row| row.entry.security_id == id);
         // A security without entries any more: all of them again.
@@ -724,7 +878,7 @@ impl HoldingsView {
             .cloned()
             .collect();
         let name = only.and_then(|_| rows.first().map(|row| row.security_name.clone()));
-        replace_items(&self.movements, depot_rows::movement_items(rows));
+        fill(&self.movements, depot_rows::movement_items(rows), rebind);
         match name {
             Some(name) => {
                 // Translators: the Movements list shows one security's only.
@@ -742,7 +896,7 @@ impl HoldingsView {
     fn show_movements_of(&self, security: Option<u64>) {
         self.state.movements_of.set(security);
         self.mode.set_active_name(Some(MOVEMENTS));
-        self.show_movements(true);
+        self.show_movements(true, false);
     }
 
     /// Shows the list the toggle chose, or why it is empty.
@@ -825,6 +979,77 @@ fn wrapping_label(classes: &[&str]) -> gtk::Label {
     label
 }
 
+/// A label of figures, its text set with [`breaking_between_parts`] or
+/// [`show_figure`].
+fn figure_label(xalign: f32, classes: &[&str]) -> gtk::Label {
+    let justify = if xalign > 0.5 { gtk::Justification::Right } else { gtk::Justification::Left };
+    let label = gtk::Label::builder().xalign(xalign).justify(justify).wrap(true).build();
+    for class in classes {
+        label.add_css_class(class);
+    }
+    label
+}
+
+/// `text` ("+123,45 € · +11,1 %") as a [`figure_label`] shows it: where
+/// there is no room for one line, each of its parts gets its own; an amount
+/// is never torn apart.
+fn breaking_between_parts(text: &str) -> String {
+    let parts: Vec<String> = text.split(" · ").map(|part| part.replace(' ', "\u{a0}")).collect();
+    parts.join("\u{a0}· ")
+}
+
+/// Shows `text`, an amount or a gain, on `label` (a [`figure_label`]), with
+/// the currency below the amount only if the least window, which leaves the
+/// label `room`, has none for both: with large text.
+fn show_figure(label: &gtk::Label, text: &str, room: i32) {
+    let whole = breaking_between_parts(text);
+    label.set_label(&whole);
+    if label.measure(gtk::Orientation::Horizontal, -1).0 > room {
+        label.set_label(&whole.replacen('\u{a0}', " ", 1));
+    }
+}
+
+/// A line of widgets `spacing` apart which go below each other only where
+/// not even their least widths fit beside each other: what is wider than
+/// the window is cut off without a sign, with all rows of the list below.
+fn wrapping_line(spacing: i32) -> adw::WrapBox {
+    adw::WrapBox::builder().child_spacing(spacing).line_spacing(spacing).wrap_policy(adw::WrapPolicy::Minimum).build()
+}
+
+/// A button whose label goes on on further lines where there is no room for
+/// it, in the middle of a word if need be: German ones are long.
+fn wrapping_button() -> gtk::Button {
+    let button = gtk::Button::with_label("");
+    widgets::set_button_wraps(&button, true);
+    if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    }
+    button
+}
+
+/// Has `dropdown`, whose choices are texts, shorten the one it shows where
+/// there is no room for it; its list shows them in full.
+fn shorten_choice(dropdown: &gtk::DropDown) {
+    dropdown.set_list_factory(dropdown.factory().as_ref());
+    let build = |_: &gtk::ListItem| {
+        let label = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        (label.clone(), label.upcast())
+    };
+    dropdown.set_factory(Some(&widgets::list_item_factory(build, |label: &gtk::Label, item| {
+        let choice = item.item().and_downcast::<gtk::StringObject>();
+        label.set_label(&choice.map(|choice| choice.string()).unwrap_or_default());
+    })));
+}
+
+/// `heading` and `figure` beside each other or, where there is no room for
+/// that, below each other.
+fn figure_line(heading: &gtk::Label, figure: &gtk::Label) -> adw::WrapBox {
+    let line = adw::WrapBox::builder().child_spacing(6).build();
+    line.append(heading);
+    line.append(figure);
+    line
+}
+
 /// Shows `text` on `label`, or hides it without one.
 fn set_optional(label: &gtk::Label, text: Option<String>) {
     label.set_visible(text.is_some());
@@ -832,10 +1057,10 @@ fn set_optional(label: &gtk::Label, text: Option<String>) {
 }
 
 /// A boxed list of `store`'s items. Activating an activatable item (a
-/// click, as on the rows of a `GtkListBox`, or Enter and Space on its row,
-/// see [`activate_by_keys`]) emits the list view's `activate`.
+/// click, as on the rows of a `GtkListBox`, Enter or Space) emits the list
+/// view's `activate`.
 fn list_view(store: &gio::ListStore, factory: &gtk::SignalListItemFactory) -> gtk::ListView {
-    gtk::ListView::builder()
+    let list = gtk::ListView::builder()
         .model(&gtk::NoSelection::new(Some(store.clone())))
         .factory(factory)
         .single_click_activate(true)
@@ -843,91 +1068,112 @@ fn list_view(store: &gio::ListStore, factory: &gtk::SignalListItemFactory) -> gt
         .margin_end(16)
         .margin_bottom(16)
         .css_classes(["boxed-list"])
-        .build()
+        .build();
+    activate_by_space(&list);
+    list
 }
 
+/// Scrolls `child`, which fits any window; only huge amounts in large text
+/// in the least one don't. Then it can be scrolled sideways: the window
+/// would cut the amounts off without a sign.
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
-    gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(child).build()
+    gtk::ScrolledWindow::builder().vexpand(true).child(child).build()
 }
 
-/// Replaces the whole content of `store` by `items` in one change.
-fn replace_items<T: 'static>(store: &gio::ListStore, items: Vec<T>) {
-    let boxed: Vec<glib::BoxedAnyObject> = items.into_iter().map(glib::BoxedAnyObject::new).collect();
-    store.splice(0, store.n_items(), &boxed);
+/// Puts `items` into `store`: replaces everything if `rebind`, else only
+/// the part that differs from what the store holds, in one change, so
+/// unchanged rows keep their widgets, the focus and the scroll position (a
+/// depot may have up to 100,000 movements).
+fn fill<T: PartialEq + 'static>(store: &gio::ListStore, items: Vec<T>, rebind: bool) {
+    let old_len = store.n_items() as usize;
+    let range = if rebind {
+        (old_len > 0 || !items.is_empty()).then_some(Splice { position: 0, removed: old_len, added: items.len() })
+    } else {
+        let same = |old: usize, new: usize| {
+            store
+                .item(u32::try_from(old).unwrap_or(u32::MAX))
+                .and_downcast::<glib::BoxedAnyObject>()
+                .is_some_and(|boxed| boxed.try_borrow::<T>().is_ok_and(|item| *item == items[new]))
+        };
+        changed_range(old_len, items.len(), same)
+    };
+    let Some(Splice { position, removed, added }) = range else { return };
+    let boxed: Vec<glib::BoxedAnyObject> =
+        items.into_iter().skip(position).take(added).map(glib::BoxedAnyObject::new).collect();
+    let to_u32 = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    store.splice(to_u32(position), to_u32(removed), &boxed);
 }
 
-/// Calls `f` with the item a list item shows, if it is a `T`.
-fn with_item<T: 'static>(item: &gtk::ListItem, f: impl FnOnce(&T)) {
-    if let Some(boxed) = item.item().and_downcast::<glib::BoxedAnyObject>() {
-        if let Ok(bound) = boxed.try_borrow::<T>() {
-            f(&bound);
-        }
+/// A change of a list: at `position`, `removed` items replaced by `added`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Splice {
+    position: usize,
+    removed: usize,
+    added: usize,
+}
+
+/// The one change that turns a list of `old_len` items into one of
+/// `new_len`, from the first item that differs to the last (`same(old,
+/// new)` tells whether the items at those indices are equal); `None` if
+/// the lists are equal.
+fn changed_range(old_len: usize, new_len: usize, same: impl Fn(usize, usize) -> bool) -> Option<Splice> {
+    let shorter = old_len.min(new_len);
+    let prefix = (0..shorter).take_while(|&index| same(index, index)).count();
+    if prefix == old_len && prefix == new_len {
+        return None;
     }
+    let suffix = (1..=shorter - prefix).take_while(|&back| same(old_len - back, new_len - back)).count();
+    Some(Splice { position: prefix, removed: old_len - prefix - suffix, added: new_len - prefix - suffix })
 }
 
-/// A list item factory that builds `W` once per list item and binds it to
-/// each item it shows. `bind` decides whether the item is activatable.
+/// A [`widgets::list_item_factory`] whose list items aren't selectable.
+/// `bind` decides whether the item is activatable and which widget gets the
+/// keyboard focus: the list item itself, then labelled for screen readers,
+/// or what it shows (the closed positions' heading is a button). An item
+/// must have either: the arrow keys and Tab don't get past one that can't
+/// take the focus.
 fn factory<W: 'static>(
     build: impl Fn(&gtk::ListItem) -> (W, gtk::Widget) + 'static,
     bind: impl Fn(&W, &gtk::ListItem) + 'static,
 ) -> gtk::SignalListItemFactory {
-    let factory = gtk::SignalListItemFactory::new();
-    let widgets: Rc<RefCell<std::collections::HashMap<gtk::ListItem, Rc<W>>>> = Rc::default();
-    let map = Rc::clone(&widgets);
-    factory.connect_setup(move |_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        // The keyboard focus goes to the row inside (or the heading's
-        // button), which shows it and is labelled for screen readers.
+    let build = move |item: &gtk::ListItem| {
         item.set_selectable(false);
         item.set_activatable(false);
-        item.set_focusable(false);
-        let (built, child) = build(item);
-        item.set_child(Some(&child));
-        map.borrow_mut().insert(item.clone(), Rc::new(built));
-    });
-    let map = Rc::clone(&widgets);
-    factory.connect_bind(move |_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let built = map.borrow().get(item).cloned();
-        if let Some(built) = built {
-            bind(&built, item);
-        }
-    });
-    factory.connect_teardown(move |_, item| {
-        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-            widgets.borrow_mut().remove(item);
-        }
-    });
-    factory
+        build(item)
+    };
+    widgets::list_item_factory(build, bind)
 }
 
-/// Lets Enter and Space on `row`, which holds the keyboard focus of the
-/// list item `item`, activate the item as a click does: through the list
-/// view's `list.activate-item` action, so that both end in its `activate`
-/// signal. Handled before the row's own key bindings (a row outside a
-/// `GtkListBox` activates nothing by itself).
-fn activate_by_keys(row: &impl IsA<gtk::Widget>, item: &gtk::ListItem) {
-    let item = item.downgrade();
-    let action = gtk::CallbackAction::new(move |widget, _| {
-        let Some(item) = item.upgrade().filter(|item| item.is_activatable()) else {
-            return glib::Propagation::Proceed;
-        };
-        let position = item.position();
-        if position == gtk::INVALID_LIST_POSITION {
-            return glib::Propagation::Proceed;
-        }
-        match widget.activate_action("list.activate-item", Some(&position.to_variant())) {
-            Ok(()) => glib::Propagation::Stop,
-            Err(_) => glib::Propagation::Proceed,
+/// Lets Space on a list item of `list` activate it, as Enter and a click
+/// do: GTK has it select the item, which these lists don't offer.
+fn activate_by_space(list: &gtk::ListView) {
+    let action = gtk::CallbackAction::new(|widget, _| {
+        let focus = widget.root().and_then(|root| root.focus());
+        // Not a button in an item: that handles the key itself.
+        match focus.filter(|focus| focus.parent().as_ref() == Some(widget)) {
+            Some(item) => {
+                item.activate();
+                glib::Propagation::Stop
+            }
+            None => glib::Propagation::Proceed,
         }
     });
     let controller = gtk::ShortcutController::new();
+    // Before the list item's own key bindings.
     controller.set_propagation_phase(gtk::PropagationPhase::Capture);
-    for key in [gdk::Key::Return, gdk::Key::ISO_Enter, gdk::Key::KP_Enter, gdk::Key::space, gdk::Key::KP_Space] {
+    for key in [gdk::Key::space, gdk::Key::KP_Space] {
         let trigger = gtk::KeyvalTrigger::new(key, gdk::ModifierType::empty());
         controller.add_shortcut(gtk::Shortcut::new(Some(trigger), Some(action.clone())));
     }
-    row.add_controller(controller);
+    list.add_controller(controller);
+}
+
+/// Makes `row`, shown by a list item, leave clicks and the keyboard focus
+/// to that item: a `GtkListBoxRow` outside a `GtkListBox` takes neither (it
+/// claims the focus without getting it, which stops Tab and the arrow keys).
+fn leave_to_list_item(row: &adw::ActionRow) {
+    row.set_activatable(false);
+    row.set_can_focus(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -936,7 +1182,7 @@ fn activate_by_keys(row: &impl IsA<gtk::Widget>, item: &gtk::ListItem) {
 
 /// The widgets of one item of the positions list.
 struct PositionWidgets {
-    stack: gtk::Stack,
+    stack: RowStack,
     row: adw::ActionRow,
     value: gtk::Label,
     gain: gtk::Label,
@@ -948,18 +1194,32 @@ struct PositionWidgets {
 
 fn position_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
     let weak = Rc::downgrade(state);
-    let build = move |item: &gtk::ListItem| {
-        // The list item is activated, not the row (see `list_view`).
+    let build = move |_: &gtk::ListItem| {
+        let widgets = PositionWidgets::new(&weak);
+        let child = widgets.stack.clone().upcast();
+        (widgets, child)
+    };
+    let weak = Rc::downgrade(state);
+    factory(build, move |widgets: &PositionWidgets, item| {
+        let Some(state) = weak.upgrade() else { return };
+        item.set_activatable(false);
+        with_item(item, |bound: &HoldingsItem| {
+            let activatable = position_request(bound).is_some();
+            item.set_activatable(activatable);
+            item.set_focusable(activatable);
+            item.set_accessible_label(&widgets.bind(bound, &state));
+        });
+    })
+}
+
+impl PositionWidgets {
+    fn new(state: &Weak<State>) -> Self {
         let row = plain_text::action_row("", "");
-        row.set_activatable(false);
-        activate_by_keys(&row, item);
+        leave_to_list_item(&row);
         let warning = gtk::Image::from_icon_name("dialog-warning-symbolic");
         warning.add_css_class("warning");
-        let value = gtk::Label::builder().xalign(1.0).build();
-        value.add_css_class("numeric");
-        let gain = gtk::Label::builder().xalign(1.0).build();
-        gain.add_css_class("caption");
-        gain.add_css_class("numeric");
+        let value = figure_label(1.0, &["numeric"]);
+        let gain = figure_label(1.0, &["caption", "numeric"]);
         let figures = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
         figures.append(&value);
         figures.append(&gain);
@@ -967,7 +1227,7 @@ fn position_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         row.add_suffix(&figures);
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
 
-        let heading_label = heading_label("heading");
+        let heading_label = wrapping_label(&["heading"]);
         heading_label.set_hexpand(true);
         let chevron = gtk::Image::from_icon_name("pan-end-symbolic");
         let inner = gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(6).margin_bottom(6).build();
@@ -976,52 +1236,40 @@ fn position_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         let heading = gtk::Button::builder().child(&inner).margin_top(12).build();
         heading.add_css_class("flat");
         heading.add_css_class("kontofux-month-header");
-        let weak_state = weak.clone();
+        let weak_state = Weak::clone(state);
         heading.connect_clicked(move |_| {
             if let Some(state) = weak_state.upgrade() {
                 state.request(Request::ToggleClosed);
             }
         });
 
-        let stack = gtk::Stack::new();
-        stack.add_child(&row);
-        stack.add_child(&heading);
-        let widgets =
-            PositionWidgets { stack: stack.clone(), row, value, gain, warning, heading, heading_label, chevron };
-        (widgets, stack.upcast())
-    };
-    let weak = Rc::downgrade(state);
-    factory(build, move |widgets: &PositionWidgets, item| {
-        let Some(state) = weak.upgrade() else { return };
-        item.set_activatable(false);
-        with_item(item, |bound: &HoldingsItem| {
-            item.set_activatable(position_request(bound).is_some());
-            widgets.bind(bound, &state);
-        });
-    })
-}
+        let stack = RowStack::new(&[row.upcast_ref(), heading.upcast_ref()]);
+        PositionWidgets { stack, row, value, gain, warning, heading, heading_label, chevron }
+    }
 
-impl PositionWidgets {
-    fn bind(&self, item: &HoldingsItem, state: &State) {
+    /// Shows `item`; returns what a screen reader reads when its list item
+    /// has the focus (nothing for the heading, whose button has it).
+    fn bind(&self, item: &HoldingsItem, state: &State) -> String {
         match item {
             HoldingsItem::Position(row) => {
                 let texts = depot_rows::position_texts(row, state.statement_date.get(), state.settings.get());
                 self.row.set_title(&texts.title);
                 self.row.set_subtitle(&texts.subtitle);
                 self.value.set_label(&texts.value);
-                self.gain.set_label(&texts.gain);
+                self.gain.set_label(&breaking_between_parts(&texts.gain));
                 self.gain.set_visible(!texts.gain.is_empty());
                 style::mark_negative(&self.gain, texts.loss);
                 self.warning.set_visible(texts.warning.is_some());
                 self.warning.set_tooltip_text(texts.warning.as_deref());
-                self.row.update_property(&[gtk::accessible::Property::Label(&texts.accessible)]);
-                self.stack.set_visible_child(&self.row);
+                self.stack.show(&self.row);
+                texts.accessible
             }
             HoldingsItem::ClosedHeading { count, expanded } => {
                 self.heading_label.set_label(&depot_rows::closed_heading_text(*count));
                 self.chevron.set_icon_name(Some(if *expanded { "pan-down-symbolic" } else { "pan-end-symbolic" }));
                 self.heading.update_state(&[gtk::accessible::State::Expanded(Some(*expanded))]);
-                self.stack.set_visible_child(&self.heading);
+                self.stack.show(&self.heading);
+                String::new()
             }
         }
     }
@@ -1043,17 +1291,24 @@ struct EntryWidgets {
 impl EntryWidgets {
     fn new() -> Self {
         let row = plain_text::action_row("", "");
-        let status = gtk::Label::builder().valign(gtk::Align::Center).build();
-        status.add_css_class("caption");
+        // Under the amount, and wraps: beside it, it would widen the row
+        // (and with it the whole list) past a narrow window's edge.
+        let status = wrapping_label(&["caption"]);
+        // Its words stay whole: the title has more lines to give.
+        status.set_wrap_mode(gtk::pango::WrapMode::Word);
+        status.set_xalign(1.0);
+        status.set_justify(gtk::Justification::Right);
         status.add_css_class("dim-label");
         let linked = gtk::Image::from_icon_name("insert-link-symbolic");
         linked.set_tooltip_text(Some(&depot_rows::linked_text()));
         linked.set_accessible_role(gtk::AccessibleRole::Presentation);
-        let amount = gtk::Label::builder().valign(gtk::Align::Center).xalign(1.0).build();
+        let amount = gtk::Label::builder().xalign(1.0).build();
         amount.add_css_class("numeric");
-        row.add_suffix(&status);
+        let figures = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+        figures.append(&amount);
+        figures.append(&status);
         row.add_suffix(&linked);
-        row.add_suffix(&amount);
+        row.add_suffix(&figures);
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
         EntryWidgets { row, amount, status, linked }
     }
@@ -1063,6 +1318,7 @@ impl EntryWidgets {
         self.row.set_subtitle(&texts.subtitle);
         let amount = texts.amount.map(|amount| depot_rows::money_text(amount, settings)).unwrap_or_default();
         self.amount.set_label(&amount);
+        self.amount.set_visible(!amount.is_empty());
         style::mark_negative(&self.amount, texts.amount.is_some_and(|amount| amount.is_negative()));
         set_optional(&self.status, texts.status.clone());
         self.linked.set_visible(texts.linked);
@@ -1072,22 +1328,18 @@ impl EntryWidgets {
 
 /// The widgets of one item of the movements list.
 struct MovementWidgets {
-    stack: gtk::Stack,
+    stack: RowStack,
     month: gtk::Label,
     entry: EntryWidgets,
 }
 
 fn movement_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
-    let build = |item: &gtk::ListItem| {
+    let build = |_: &gtk::ListItem| {
         let month = gtk::Label::builder().xalign(0.0).margin_start(8).margin_top(16).margin_bottom(6).build();
         month.add_css_class("title-4");
-        // The list item is activated, not the row (see `list_view`).
         let entry = EntryWidgets::new();
-        entry.row.set_activatable(false);
-        activate_by_keys(&entry.row, item);
-        let stack = gtk::Stack::new();
-        stack.add_child(&month);
-        stack.add_child(&entry.row);
+        leave_to_list_item(&entry.row);
+        let stack = RowStack::new(&[month.upcast_ref(), entry.row.upcast_ref()]);
         (MovementWidgets { stack: stack.clone(), month, entry }, stack.upcast())
     };
     let weak = Rc::downgrade(state);
@@ -1096,17 +1348,22 @@ fn movement_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         item.set_activatable(false);
         with_item(item, |bound: &MovementItem| {
             item.set_activatable(movement_request(bound).is_some());
-            match bound {
+            let label = match bound {
                 MovementItem::Month(year, month) => {
-                    widgets.month.set_label(&dates::format_month(*year, *month));
-                    widgets.stack.set_visible_child(&widgets.month);
+                    let month = dates::format_month(*year, *month);
+                    widgets.month.set_label(&month);
+                    widgets.stack.show(&widgets.month);
+                    month
                 }
                 MovementItem::Entry(row) => {
                     let settings = state.settings.get();
-                    widgets.entry.show(&depot_rows::entry_texts(row, true, settings), settings);
-                    widgets.stack.set_visible_child(&widgets.entry.row);
+                    let texts = depot_rows::entry_texts(row, true, settings);
+                    widgets.entry.show(&texts, settings);
+                    widgets.stack.show(&widgets.entry.row);
+                    texts.accessible
                 }
-            }
+            };
+            item.set_accessible_label(&label);
         });
     })
 }
@@ -1136,11 +1393,11 @@ struct Detail {
     chart_stack: gtk::Stack,
     axis: gtk::DrawingArea,
     plot: gtk::DrawingArea,
-    scroller: gtk::ScrolledWindow,
+    pan: ChartPan,
     mismatch: gtk::Box,
     mismatch_label: gtk::Label,
     /// The mismatch banner's buttons, one per action.
-    mismatch_buttons: gtk::Box,
+    mismatch_buttons: adw::WrapBox,
     on_mismatch: MismatchHandler,
     duplicate: gtk::Box,
     duplicate_label: gtk::Label,
@@ -1151,6 +1408,9 @@ struct Detail {
     realised: gtk::Label,
     after_taxes: gtk::Label,
     dividends: gtk::Label,
+    /// What else the bank says, with its heading.
+    bank: gtk::Box,
+    bank_rows: gtk::ListBox,
     entries: gtk::ListBox,
     entries_empty: gtk::Label,
     more: gtk::Button,
@@ -1164,8 +1424,8 @@ fn card(title: &str, children: &[&gtk::Widget]) -> gtk::Frame {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(4)
-        .margin_start(16)
-        .margin_end(16)
+        .margin_start(CARD_MARGIN)
+        .margin_end(CARD_MARGIN)
         .margin_top(16)
         .margin_bottom(16)
         .build();
@@ -1185,35 +1445,38 @@ impl Detail {
         let identifiers = wrapping_label(&["dim-label"]);
         identifiers.set_selectable(true);
         let kind = plain_text::combo_row(&gettext("Security Type"));
-        let kind_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
-        kind_list.add_css_class("boxed-list");
+        let kind_list = widgets::boxed_list();
         kind_list.append(&kind);
-        let value = heading_label("title-2");
-        value.add_css_class("numeric");
+        let value = figure_label(0.0, &["title-2", "numeric"]);
         let holding = wrapping_label(&["numeric"]);
         let price_as_of = wrapping_label(&["caption", "dim-label"]);
-        let gain = heading_label("title-2");
-        gain.add_css_class("numeric");
+        let gain = figure_label(0.0, &["title-2", "numeric"]);
         let cost = wrapping_label(&["numeric"]);
         let cost_source = wrapping_label(&["caption", "dim-label"]);
         let value_card = card(&gettext("Value"), &[value.upcast_ref(), holding.upcast_ref(), price_as_of.upcast_ref()]);
         let gain_card = card(&gettext("Gain"), &[gain.upcast_ref(), cost.upcast_ref(), cost_source.upcast_ref()]);
-        let cards = gtk::Box::builder().spacing(12).homogeneous(true).build();
-        cards.append(&value_card);
-        cards.append(&gain_card);
+        // Equally wide, also where they are below each other.
+        let cards = wrapping_line(12);
+        cards.set_justify(adw::JustifyMode::Fill);
+        cards.set_justify_last_line(true);
+        let width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        for card in [&value_card, &gain_card] {
+            width.add_widget(card);
+            cards.append(card);
+        }
 
         let axis = gtk::DrawingArea::builder().accessible_role(gtk::AccessibleRole::Presentation).build();
         let plot = gtk::DrawingArea::builder().accessible_role(gtk::AccessibleRole::Img).hexpand(true).build();
         plot.update_property(&[gtk::accessible::Property::Label(&gettext("Value chart"))]);
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .hexpand(true)
-            .child(&plot)
-            .build();
-        let chart = gtk::Box::builder().height_request(140).build();
-        chart.append(&axis);
-        chart.append(&scroller);
+        let scrollbar = gtk::Scrollbar::new(gtk::Orientation::Horizontal, None::<&gtk::Adjustment>);
+        // The axis beside the plot, the scrollbar below the plot.
+        let chart = gtk::Grid::builder().height_request(140).build();
+        axis.set_vexpand(true);
+        plot.set_vexpand(true);
+        chart.attach(&axis, 0, 0, 1, 1);
+        chart.attach(&plot, 1, 0, 1, 1);
+        chart.attach(&scrollbar, 1, 1, 1, 1);
+        let pan = ChartPan::new(&plot, &axis, &scrollbar);
         let no_chart = wrapping_label(&["dim-label"]);
         no_chart
             .set_label(&gettext("The value’s development shows here once there are prices from at least two weeks."));
@@ -1223,12 +1486,6 @@ impl Detail {
         chart_stack.add_named(&chart, Some("chart"));
         chart_stack.add_named(&no_chart, Some("empty"));
         crate::chart::redraw_on_style_changes(&[&plot, &axis]);
-        let (weak_axis, weak_plot) = (axis.downgrade(), plot.downgrade());
-        scroller.hadjustment().connect_value_changed(move |_| {
-            for area in [weak_axis.upgrade(), weak_plot.upgrade()].into_iter().flatten() {
-                area.queue_draw();
-            }
-        });
 
         let mismatch_label = wrapping_label(&[]);
         mismatch_label.set_hexpand(true);
@@ -1240,7 +1497,8 @@ impl Detail {
         mismatch.add_css_class("card");
         let inner =
             gtk::Box::builder().spacing(12).margin_start(16).margin_end(16).margin_top(12).margin_bottom(12).build();
-        let mismatch_buttons = gtk::Box::builder().spacing(8).halign(gtk::Align::Start).build();
+        // Below each other where they don't fit beside each other.
+        let mismatch_buttons = adw::WrapBox::builder().child_spacing(8).line_spacing(8).build();
         let mismatch_text =
             gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).hexpand(true).build();
         mismatch_text.append(&mismatch_label);
@@ -1254,7 +1512,9 @@ impl Detail {
         let duplicate_icon = gtk::Image::from_icon_name("dialog-information-symbolic");
         duplicate_icon.set_valign(gtk::Align::Start);
         duplicate_icon.set_accessible_role(gtk::AccessibleRole::Presentation);
-        let duplicate_button = gtk::Button::with_mnemonic(&gettext("_Review Entry"));
+        let duplicate_button = wrapping_button();
+        duplicate_button.set_use_underline(true);
+        duplicate_button.set_label(&gettext("_Review Entry"));
         duplicate_button.set_halign(gtk::Align::Start);
         let duplicate_text =
             gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).hexpand(true).build();
@@ -1275,7 +1535,15 @@ impl Detail {
         let tax_note = wrapping_label(&["caption", "dim-label"]);
         tax_note.set_label(&depot_rows::tax_note());
 
-        let entries_heading = heading_label("heading");
+        let bank_heading = wrapping_label(&["heading"]);
+        bank_heading.set_label(&gettext("From the Bank"));
+        let bank_rows = widgets::boxed_list();
+        bank_rows.update_property(&[gtk::accessible::Property::Label(&gettext("From the Bank"))]);
+        let bank = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(12).build();
+        bank.append(&bank_heading);
+        bank.append(&bank_rows);
+
+        let entries_heading = wrapping_label(&["heading"]);
         entries_heading.set_label(&gettext("Purchases and Sales"));
         entries_heading.set_hexpand(true);
         let add_menu = gio::Menu::new();
@@ -1293,14 +1561,14 @@ impl Detail {
         let entries_header = gtk::Box::builder().spacing(8).margin_top(12).build();
         entries_header.append(&entries_heading);
         entries_header.append(&add_entry);
-        let entries = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
-        entries.add_css_class("boxed-list");
+        let entries = widgets::boxed_list();
         entries.update_property(&[gtk::accessible::Property::Label(&gettext("Purchases and Sales"))]);
         let entries_empty = wrapping_label(&["dim-label"]);
         entries_empty.set_label(&gettext(
             "No purchases or sales yet. Add them to have Kontofux compute the cost and gains of this position itself.",
         ));
-        let more = gtk::Button::builder().halign(gtk::Align::Center).build();
+        let more = wrapping_button();
+        more.set_halign(gtk::Align::Center);
         more.add_css_class("pill");
 
         let body = gtk::Box::builder()
@@ -1323,6 +1591,7 @@ impl Detail {
             after_taxes.upcast_ref(),
             dividends.upcast_ref(),
             tax_note.upcast_ref(),
+            bank.upcast_ref(),
             entries_header.upcast_ref(),
             entries.upcast_ref(),
             entries_empty.upcast_ref(),
@@ -1355,7 +1624,7 @@ impl Detail {
             chart_stack,
             axis,
             plot,
-            scroller,
+            pan,
             mismatch,
             mismatch_label,
             mismatch_buttons,
@@ -1368,6 +1637,8 @@ impl Detail {
             realised,
             after_taxes,
             dividends,
+            bank,
+            bank_rows,
             entries,
             entries_empty,
             more,
@@ -1387,11 +1658,12 @@ impl Detail {
     /// Puts a button per action into the mismatch banner.
     fn show_mismatch_actions(&self, actions: &[MismatchAction]) {
         crate::widgets::release_focus_within(&self.mismatch_buttons);
-        while let Some(child) = self.mismatch_buttons.first_child() {
-            self.mismatch_buttons.remove(&child);
+        while let Some(button) = self.mismatch_buttons.first_child() {
+            self.mismatch_buttons.remove(&button);
         }
         for action in actions {
-            let button = gtk::Button::with_label(&action.label());
+            let button = wrapping_button();
+            button.set_label(&action.label());
             let handler = Rc::downgrade(&self.on_mismatch);
             let action = *action;
             button.connect_clicked(move |_| {
@@ -1413,10 +1685,10 @@ impl Detail {
         let kinds: Vec<&str> = data.kinds.iter().map(String::as_str).collect();
         self.kind.set_model(Some(&gtk::StringList::new(&kinds)));
         self.kind.set_selected(data.kind_selected);
-        self.value.set_label(&detail.value);
+        show_figure(&self.value, &detail.value, LEAST_CARD_ROOM);
         self.holding.set_label(&detail.holding);
         set_optional(&self.price_as_of, detail.price_as_of.clone());
-        self.gain.set_label(&detail.gain);
+        show_figure(&self.gain, &detail.gain, LEAST_CARD_ROOM);
         style::mark_negative(&self.gain, detail.loss);
         self.cost.set_label(&detail.cost);
         self.cost_source.set_label(&detail.cost_source);
@@ -1431,6 +1703,7 @@ impl Detail {
         style::mark_negative(&self.realised, detail.realised_loss);
         set_optional(&self.after_taxes, detail.after_taxes.clone());
         set_optional(&self.dividends, detail.dividends.clone());
+        self.show_bank_rows(&detail.bank);
         self.show_chart(data.history.clone(), settings);
 
         crate::widgets::release_focus_within(&self.entries);
@@ -1457,29 +1730,31 @@ impl Detail {
         self.more.set_label(more.as_deref().unwrap_or_default());
     }
 
+    fn show_bank_rows(&self, rows: &[DetailTexts]) {
+        widgets::release_focus_within(&self.bank_rows);
+        self.bank_rows.remove_all();
+        rows.iter().for_each(|texts| self.bank_rows.append(&detail_row(texts, &[])));
+        self.bank.set_visible(!rows.is_empty());
+    }
+
     fn show_chart(&self, history: Vec<BalancePoint>, settings: Settings) {
         let has = crate::chart::has_development(&history);
         self.chart_stack.set_visible_child_name(if has { "chart" } else { "empty" });
-        let adjustment = self.scroller.hadjustment();
-        let width = crate::chart::draw_balance_chart(
+        crate::chart::draw_balance_chart(
             &self.axis,
             &self.plot,
-            &adjustment,
+            &self.pan,
             history,
             kontofux_core::BalancePeriod::Week,
             settings,
         );
-        // The newest values, once the layout knows the chart's width.
-        let weak = adjustment.downgrade();
-        glib::idle_add_local_once(move || {
-            if let Some(adjustment) = weak.upgrade() {
-                crate::chart::scroll_to_end_of(&adjustment, width);
-            }
-        });
+        // The newest values.
+        self.pan.follow_end();
     }
 
     fn clear(&self) {
         self.entries.remove_all();
+        self.show_bank_rows(&[]);
         self.show_mismatch_actions(&[]);
         self.duplicate_entry.set(None);
         self.show_chart(Vec::new(), Settings::default());
@@ -1493,16 +1768,104 @@ impl Detail {
 
 #[cfg(test)]
 mod tests {
-    use kontofux_core::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, Trade};
+    use kontofux_core::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, SecurityEntry, Trade};
     use kontofux_core::{AccountType, Currency, Decimal, Money, Quantity, QuantityKind};
 
     use super::*;
 
     const DEPOT: u64 = 1;
 
+    fn range(old: &[u32], new: &[u32]) -> Option<(usize, usize, usize)> {
+        changed_range(old.len(), new.len(), |o, n| old[o] == new[n]).map(|s| (s.position, s.removed, s.added))
+    }
+
+    /// Old items, new items, and the change between them: (position,
+    /// removed, added).
+    type RangeCase = (&'static [u32], &'static [u32], Option<(usize, usize, usize)>);
+
+    #[test]
+    fn only_the_part_of_a_list_that_differs_changes() {
+        let cases: &[RangeCase] = &[
+            (&[1, 2, 3], &[1, 2, 3], None),
+            (&[], &[], None),
+            (&[1, 2, 3], &[1, 9, 3], Some((1, 1, 1))),
+            (&[2, 3], &[1, 2, 3], Some((0, 0, 1))),
+            (&[1, 2, 3], &[1, 2], Some((2, 1, 0))),
+            (&[1, 2, 3], &[], Some((0, 3, 0))),
+            (&[], &[1, 2], Some((0, 0, 2))),
+            (&[1, 2, 2, 3], &[1, 2, 3], Some((2, 1, 0))),
+            (&[1, 2, 3], &[4, 5, 6], Some((0, 3, 3))),
+        ];
+        for (old, new, expected) in cases {
+            assert_eq!(range(old, new), *expected, "{old:?} → {new:?}");
+        }
+    }
+
+    fn items_of(store: &gio::ListStore) -> Vec<glib::BoxedAnyObject> {
+        (0..store.n_items()).filter_map(|i| store.item(i).and_downcast::<glib::BoxedAnyObject>()).collect()
+    }
+
+    #[test]
+    fn filling_a_list_keeps_the_items_that_are_unchanged() {
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        fill(&store, vec![1, 2, 3, 4], false);
+        let before = items_of(&store);
+        let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&changes);
+        store.connect_items_changed(move |_, position, removed, added| {
+            seen.borrow_mut().push((position, removed, added));
+        });
+
+        fill(&store, vec![1, 2, 9, 4], false);
+        fill(&store, vec![1, 2, 9, 4], false);
+
+        let after = items_of(&store);
+        assert_eq!(*changes.borrow(), [(2, 1, 1)], "one change, none for the same items");
+        assert_eq!(after.iter().map(|item| *item.borrow::<i32>()).collect::<Vec<_>>(), [1, 2, 9, 4]);
+        for index in [0, 1, 3] {
+            assert_eq!(after[index], before[index], "item {index} kept");
+        }
+
+        fill(&store, vec![1, 2, 9, 4], true);
+        assert_eq!(changes.borrow().last(), Some(&(0, 4, 4)), "rebinding replaces everything");
+    }
+
+    #[test]
+    fn a_movement_fits_the_least_window_with_large_text() {
+        crate::display_test::with_gtk(|| {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                let widgets = EntryWidgets::new();
+                let long = "A security whose name goes on and on ".repeat(5);
+                let texts = EntryTexts {
+                    title: long.clone(),
+                    subtitle: long,
+                    amount: Some(Money::from_minor(-12_345_678, Currency::EUR)),
+                    // "Reversed by the bank" in German.
+                    status: Some("Von der Bank storniert".into()),
+                    linked: true,
+                    accessible: String::new(),
+                };
+                widgets.show(&texts, Settings::default());
+                let least = widgets.row.measure(gtk::Orientation::Horizontal, -1).0;
+                assert!(least <= 360 - 2 * 16, "{scale}: {least}");
+            }
+        });
+    }
+
     fn draft(security_id: u64, month: u32, kind: EntryKind) -> EntryDraft {
         let date = Date::new(2026, month, 1).unwrap();
         EntryDraft { security_id, date, settlement_date: None, kind, payment: PaymentLink::Open, note: None }
+    }
+
+    fn trade(units: i64) -> Trade {
+        Trade {
+            quantity: Quantity { kind: QuantityKind::Units, value: Decimal::from_integer(units).unwrap() },
+            price: None,
+            settlement: Some(Money::from_minor(10_000, Currency::EUR)),
+            fees: None,
+            taxes: None,
+        }
     }
 
     /// A depot with an open position (bought in May) and a closed one
@@ -1511,13 +1874,6 @@ mod tests {
         let mut database = Database::empty();
         let zero = Money::zero(Currency::EUR);
         assert_eq!(database.add_account("Investments", "Broker".into(), AccountType::Depot, zero), DEPOT);
-        let trade = Trade {
-            quantity: Quantity { kind: QuantityKind::Units, value: Decimal::from_integer(1).unwrap() },
-            price: None,
-            settlement: Some(Money::from_minor(10_000, Currency::EUR)),
-            fees: None,
-            taxes: None,
-        };
         for (name, sold) in [("Held", false), ("Sold", true)] {
             let security = database
                 .add_security(SecurityDraft {
@@ -1529,17 +1885,31 @@ mod tests {
                     kind: None,
                 })
                 .unwrap();
-            database.add_security_entry(DEPOT, draft(security, 4, EntryKind::Buy(trade.clone()))).unwrap();
+            database.add_security_entry(DEPOT, draft(security, 4, EntryKind::Buy(trade(1)))).unwrap();
             if sold {
-                database.add_security_entry(DEPOT, draft(security, 5, EntryKind::Sell(trade.clone()))).unwrap();
+                database.add_security_entry(DEPOT, draft(security, 5, EntryKind::Sell(trade(1)))).unwrap();
             }
         }
         database
     }
 
-    fn store_of<T: 'static>(items: Vec<T>) -> gio::ListStore {
+    /// [`depot`] with 60 more purchases, 10 in each month from January to June
+    /// of the year before.
+    fn many_movements() -> Database {
+        let mut database = depot();
+        for month in 1..=6 {
+            for day in 11..=20 {
+                let mut bought = draft(1, month, EntryKind::Buy(trade(1)));
+                bought.date = Date::new(2025, month, day).unwrap();
+                database.add_security_entry(DEPOT, bought).unwrap();
+            }
+        }
+        database
+    }
+
+    fn store_of<T: PartialEq + 'static>(items: Vec<T>) -> gio::ListStore {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-        replace_items(&store, items);
+        fill(&store, items, true);
         store
     }
 
@@ -1590,5 +1960,570 @@ mod tests {
         }
         assert_eq!(opened, entries, "every entry, in the list's order");
         assert_eq!(request_at(&store, items.len() as u32, movement_request), None);
+    }
+
+    /// What a view was asked to do.
+    #[derive(Default)]
+    struct Asked {
+        actions: RefCell<Vec<HoldingsAction>>,
+        /// The positions whose detail it looked up.
+        details: RefCell<Vec<u64>>,
+    }
+
+    /// A view of `database`'s depot with its closed positions shown, as the
+    /// content of a window, which is never shown itself and to be
+    /// destroyed.
+    fn unshown_view(database: &Database) -> (Rc<HoldingsView>, adw::ApplicationWindow, Rc<Asked>) {
+        let asked = Rc::new(Asked::default());
+        let (details, actions) = (Rc::clone(&asked), Rc::clone(&asked));
+        let source = move |_, security| {
+            details.details.borrow_mut().push(security);
+            None
+        };
+        let view =
+            HoldingsView::new(Box::new(source), Box::new(move |action| actions.actions.borrow_mut().push(action)));
+        let today = Date::new(2026, 6, 1).unwrap();
+        view.update(database, DEPOT, false, None, Settings::default(), today);
+        view.state.request(Request::ToggleClosed);
+        // A list view has rows only in a window.
+        let window = adw::ApplicationWindow::builder().content(view.widget()).build();
+        (view, window, asked)
+    }
+
+    /// A depot that has never held anything.
+    fn without_entries() -> Database {
+        let mut database = Database::empty();
+        let zero = Money::zero(Currency::EUR);
+        database.add_account("Investments", "Broker".into(), AccountType::Depot, zero);
+        database
+    }
+
+    fn lay_out(view: &HoldingsView) {
+        let widget = view.widget();
+        widget.measure(gtk::Orientation::Horizontal, -1);
+        widget.measure(gtk::Orientation::Vertical, 900);
+        widget.allocate(900, 800, -1, None);
+    }
+
+    /// The list items of `list`, all of which have widgets, in order.
+    fn items(list: &gtk::ListView) -> Vec<gtk::Widget> {
+        let items: Vec<gtk::Widget> = std::iter::successors(list.first_child(), gtk::Widget::next_sibling).collect();
+        assert_eq!(items.len(), list.model().unwrap().n_items() as usize);
+        items
+    }
+
+    /// The position in `list` of the row with the keyboard focus.
+    fn focused(list: &gtk::ListView) -> Option<usize> {
+        let focus = list.root().and_then(|root| root.focus())?;
+        items(list).iter().position(|item| focus == *item || focus.is_ancestor(item))
+    }
+
+    #[test]
+    fn the_keyboard_focus_moves_through_every_row_in_both_directions() {
+        crate::display_test::with_gtk(|| {
+            let (view, window, _) = unshown_view(&depot());
+            for (name, list, rows) in [(POSITIONS, &view.positions_view, 3), (MOVEMENTS, &view.movements_view, 5)] {
+                view.mode.set_active_name(Some(name));
+                lay_out(&view);
+                assert_eq!(items(list).len(), rows, "{name}");
+                let down: Vec<usize> = (0..rows).collect();
+                let up: Vec<usize> = (0..rows).rev().collect();
+                for (direction, order, leaves) in [
+                    (gtk::DirectionType::TabForward, &down, true),
+                    (gtk::DirectionType::TabBackward, &up, true),
+                    // As in every `GtkListView`, the arrow keys stay in it.
+                    (gtk::DirectionType::Down, &down, false),
+                    (gtk::DirectionType::Up, &up, false),
+                ] {
+                    let case = format!("{name}, {direction:?}");
+                    assert!(items(list)[order[0]].grab_focus(), "{case}");
+                    let mut passed = vec![focused(list)];
+                    while passed.len() < rows && list.child_focus(direction) {
+                        passed.push(focused(list));
+                    }
+                    let order: Vec<Option<usize>> = order.iter().copied().map(Some).collect();
+                    assert_eq!(passed, order, "{case}");
+                    assert_eq!(!list.child_focus(direction), leaves, "{case}: past the last row");
+                }
+            }
+            window.destroy();
+        });
+    }
+
+    /// Runs what `widget` itself binds to `key`, as for that key pressed in
+    /// it; whether it handled it.
+    fn press(widget: &gtk::Widget, key: gdk::Key) -> bool {
+        crate::display_test::shortcuts(widget)
+            .into_iter()
+            .filter(|shortcut| {
+                let trigger = shortcut.trigger().and_downcast::<gtk::KeyvalTrigger>();
+                trigger.is_some_and(|trigger| trigger.keyval() == key && trigger.modifiers().is_empty())
+            })
+            .any(|shortcut| {
+                let action = shortcut.action().unwrap();
+                action.activate(gtk::ShortcutActionFlags::empty(), widget, shortcut.arguments().as_ref())
+            })
+    }
+
+    #[test]
+    fn home_end_and_the_page_keys_give_a_row_the_focus() {
+        crate::display_test::with_gtk(|| {
+            let (view, window, _) = unshown_view(&depot());
+            for (name, list, last) in [(POSITIONS, &view.positions_view, 2), (MOVEMENTS, &view.movements_view, 4)] {
+                view.mode.set_active_name(Some(name));
+                lay_out(&view);
+                for (key, row) in
+                    [(gdk::Key::End, last), (gdk::Key::Home, 0), (gdk::Key::Page_Down, last), (gdk::Key::Page_Up, 0)]
+                {
+                    assert!(press(list.upcast_ref(), key), "{name}: {key:?}");
+                    lay_out(&view);
+                    assert_eq!(focused(list), Some(row), "{name}: {key:?}");
+                }
+            }
+            window.destroy();
+        });
+    }
+
+    /// Enter and Space on a row open it, as a click does.
+    #[test]
+    fn enter_and_space_open_the_focused_row() {
+        crate::display_test::with_gtk(|| {
+            let (view, window, asked) = unshown_view(&depot());
+            let model = |list: &gtk::ListView| list.model().unwrap();
+            for (name, list) in [(POSITIONS, &view.positions_view), (MOVEMENTS, &view.movements_view)] {
+                view.mode.set_active_name(Some(name));
+                lay_out(&view);
+                for (position, item) in (0..).zip(items(list)) {
+                    let request = if name == POSITIONS {
+                        request_at(&model(list), position, position_request)
+                    } else {
+                        request_at(&model(list), position, movement_request)
+                    };
+                    for key in [gdk::Key::Return, gdk::Key::space] {
+                        assert!(item.grab_focus());
+                        let focus = list.root().unwrap().focus().unwrap();
+                        // The list's own keys come first, then the item's.
+                        let _ = press(list.upcast_ref(), key) || press(&focus, key);
+                        let details = asked.details.take().into_iter().map(Request::OpenDetail);
+                        let entries = asked.actions.take().into_iter().filter_map(|action| match action {
+                            HoldingsAction::OpenEntry { account: DEPOT, entry } => Some(Request::OpenEntry(entry)),
+                            _ => None,
+                        });
+                        let opened: Vec<Request> = details.chain(entries).collect();
+                        assert_eq!(opened, Vec::from_iter(request), "{name}: {key:?} at {position}");
+                    }
+                }
+            }
+            window.destroy();
+        });
+    }
+
+    /// Changes the entry `id` of a depot.
+    type ChangeEntry = fn(&mut Database, u64);
+
+    /// An entry saved in its place (with a note), moved to another one (by
+    /// its date) and deleted.
+    const CHANGES: [ChangeEntry; 3] = [
+        |database, id| redate(database, id, database.security_entry(id).unwrap().date),
+        |database, id| redate(database, id, Date::new(2020, 1, 5).unwrap()),
+        |database, id| database.remove_security_entry(id).unwrap(),
+    ];
+
+    fn redate(database: &mut Database, id: u64, date: Date) {
+        let SecurityEntry { security_id, settlement_date, kind, payment, .. } =
+            database.security_entry(id).unwrap().clone();
+        let note = Some("Changed".into());
+        let changed = EntryDraft { security_id, date, settlement_date, kind, payment, note };
+        database.update_security_entry(id, changed).unwrap();
+    }
+
+    #[test]
+    fn the_focus_returns_to_the_entry_or_if_it_is_gone_to_its_neighbour() {
+        let database = many_movements();
+        let list_of = |database: &Database| {
+            store_of(depot_rows::movement_items(depot_rows::movement_rows(database, DEPOT, None)))
+        };
+        let before = list_of(&database);
+        let opened: Vec<OpenedEntry> =
+            (0..before.n_items()).filter_map(|position| OpenedEntry::at(&before, position, false)).collect();
+        assert_eq!(opened.len(), 63, "every entry, no month");
+        for (index, entry) in opened.iter().enumerate() {
+            for (change, gone) in CHANGES.iter().zip([false, false, true]) {
+                let mut database = database.clone();
+                change(&mut database, entry.entry);
+                let after = list_of(&database);
+                let position = entry.focus_position(&after).unwrap();
+                let neighbour = opened.get(index + 1).unwrap_or(&opened[opened.len() - 2]).entry;
+                let expected = if gone { neighbour } else { entry.entry };
+                assert_eq!(request_at(&after, position, movement_request), Some(Request::OpenEntry(expected)));
+            }
+        }
+        assert_eq!(opened[0].focus_position(&list_of(&without_entries())), None);
+    }
+
+    #[test]
+    fn an_entry_changed_or_deleted_returns_the_focus_to_the_list_which_scrolls_only_for_the_keyboard() {
+        crate::display_test::with_gtk(|| {
+            for (change, moves) in CHANGES.iter().zip([false, true, false]) {
+                for by_pointer in [false, true] {
+                    let mut database = many_movements();
+                    let (view, window, asked) = unshown_view(&database);
+                    let list = &view.movements_view;
+                    view.mode.set_active_name(Some(MOVEMENTS));
+                    lay_out(&view);
+                    let position = 24;
+                    list.scroll_to(position, gtk::ListScrollFlags::NONE, None);
+                    lay_out(&view);
+                    let opened = OpenedEntry::at(&view.movements, position, by_pointer).unwrap();
+                    let scrolled = || list.vadjustment().unwrap().value();
+                    let before = scrolled();
+                    assert!(before > 0.0);
+
+                    change(&mut database, opened.entry);
+                    view.update(&database, DEPOT, false, None, Settings::default(), Date::new(2026, 6, 1).unwrap());
+                    lay_out(&view);
+                    gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+                    view.return_focus(opened);
+                    lay_out(&view);
+
+                    assert!(view.movements_have_focus());
+                    assert_eq!(scrolled() != before, moves && !by_pointer, "{before} → {}", scrolled());
+                    assert!(press(&list.root().unwrap().focus().unwrap(), gdk::Key::Return));
+                    let expected = opened.focus_position(&view.movements).unwrap();
+                    let expected = request_at(&view.movements, expected, movement_request);
+                    let entries = asked.actions.take().into_iter().filter_map(|action| match action {
+                        HoldingsAction::OpenEntry { entry, .. } => Some(Request::OpenEntry(entry)),
+                        _ => None,
+                    });
+                    assert_eq!(entries.collect::<Vec<_>>(), Vec::from_iter(expected));
+                    window.destroy();
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn expanding_the_closed_positions_keeps_the_focus_on_their_heading() {
+        crate::display_test::with_gtk(|| {
+            let (view, window, _) = unshown_view(&depot());
+            let list = &view.positions_view;
+            lay_out(&view);
+            for rows in [2, 3, 2] {
+                assert!(items(list)[1].grab_focus());
+                let heading = list.root().unwrap().focus().and_downcast::<gtk::Button>().unwrap();
+                heading.emit_clicked();
+                lay_out(&view);
+                assert_eq!((items(list).len(), focused(list)), (rows, Some(1)));
+            }
+            window.destroy();
+        });
+    }
+
+    const LONG_NAME: &str = "A security whose name goes on and on, Inhaber-Teilschuldverschreibungen, and on ";
+
+    /// Runs `test` for every text size, in English and German, with the
+    /// case's name and what translates a message of the source.
+    fn for_each_size_and_language(test: impl Fn(&str, &dyn Fn(&str) -> String)) {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let _scaled = crate::display_test::text_scale(scale);
+            test(&format!("English, {scale}"), &|text| text.to_string());
+            test(&format!("German, {scale}"), &|text| {
+                crate::display_test::german(text).unwrap_or_else(|| panic!("no translation: {text}")).to_string()
+            });
+        }
+    }
+
+    /// Fails if `widget`, whose labels `translate` translates first, needs
+    /// more than `room`: a window cuts off what is wider without a sign.
+    fn assert_fits(widget: &impl IsA<gtk::Widget>, room: i32, translate: &dyn Fn(&str) -> String, case: &str) {
+        if translate("Holdings") != "Holdings" {
+            crate::display_test::show_german(widget.as_ref());
+        }
+        let least = widget.measure(gtk::Orientation::Horizontal, -1).0;
+        assert!(least <= room, "{case}: {least} of {room}");
+    }
+
+    /// A position with amounts up to a million and everything a detail can
+    /// show, all at once.
+    fn full_detail(t: &dyn Fn(&str) -> String) -> DetailData {
+        let figure = |text: &str, figures: &[(&str, &str)]| {
+            figures.iter().fold(t(text), |text, (name, figure)| text.replace(name, figure))
+        };
+        let detail = PositionDetail {
+            identifiers: format!("ISIN IE00B0000007 · WKN A0DEMO · {}", t("Other Securities")),
+            value: "1.234.567,89 €".into(),
+            holding: "12.345.678,123456 × 119,501234 €".into(),
+            price_as_of: Some(figure("Price as of {day}", &[("{day}", "30. September 2026")])),
+            gain: "+123.456,78 € · +11,1 %".into(),
+            loss: false,
+            cost: figure(
+                "Cost {cost} · average {average}",
+                &[("{cost}", "1.111.111,11 €"), ("{average}", "107,009412 €")],
+            ),
+            cost_source: t("Cost basis from your bank’s average purchase price"),
+            mismatch: Some(format!(
+                "{} {}",
+                figure(
+                    "Your entries explain {entries} of the {bank} your bank reports. Older purchases, a transfer or a split may be missing.",
+                    &[("{entries}", "12.345.678,123456"), ("{bank}", "1.234.567.890,123456")],
+                ),
+                figure("A {old}:{new} split would explain the difference.", &[("{old}", "1"), ("{new}", "100")]),
+            )),
+            bank_unused: Some(figure(
+                "Your bank’s average purchase price: {price} (not used: your entries explain the whole position)",
+                &[("{price}", "1.234.567,89 €")],
+            )),
+            realised: Some(format!(
+                "{} · {}",
+                figure(
+                    "Realised {total} ({year}: {this_year})",
+                    &[("{total}", "+123.456,78 €"), ("{year}", "2026"), ("{this_year}", "-123.456,78 €")],
+                ),
+                figure("Taxes withheld {amount}", &[("{amount}", "123.456,78 €")]),
+            )),
+            realised_loss: true,
+            after_taxes: Some(t("Sales without known taxes count with what was paid out after taxes.")),
+            dividends: Some(figure("Dividends received {amount}", &[("{amount}", "123.456,78 €")])),
+            bank: crate::depot_bank_details::tests::everything(t),
+        };
+        let database = depot();
+        let entry = depot_rows::movement_rows(&database, DEPOT, None).remove(0);
+        let point = |day| BalancePoint {
+            period_start: Date::new(2026, 6, day).unwrap(),
+            balance: Money::from_minor(123_456_789, Currency::EUR),
+        };
+        DetailData {
+            name: LONG_NAME.repeat(3),
+            detail,
+            entries: vec![entry; depot_rows::DETAIL_ENTRIES + 1],
+            history: vec![point(1), point(8)],
+            kinds: vec![figure("Automatic ({kind})", &[("{kind}", &t("ETC or ETN"))])],
+            kind_selected: 0,
+            actions: Vec::new(),
+            duplicate: Some((
+                figure(
+                    "An entry of yours may describe the same movement as one from your bank on {day}. If so, delete yours: the bank’s stays.",
+                    &[("{day}", "30. September 2026")],
+                ),
+                1,
+            )),
+        }
+    }
+
+    /// [`assert_fits`] for the page and what it can scroll.
+    fn assert_detail_fits(detail: &Detail, translate: &dyn Fn(&str) -> String, case: &str) {
+        assert_fits(&detail.page, LEAST_WINDOW, translate, case);
+        let content = detail.page.child().and_downcast::<adw::ToolbarView>().unwrap().content();
+        let body = content.and_downcast::<gtk::ScrolledWindow>().unwrap().child().unwrap();
+        assert_fits(&body, LEAST_WINDOW, translate, &format!("{case}, scrolled"));
+    }
+
+    #[test]
+    fn a_position_s_detail_fits_the_least_window_with_large_text() {
+        use MismatchAction::{AddPurchase, AddSale, AddSplit, UseBankAverage};
+        crate::display_test::with_gtk(|| {
+            for_each_size_and_language(|case, t| {
+                let detail = Detail::new();
+                let mut data = full_detail(t);
+                for actions in [
+                    vec![],
+                    vec![AddSale],
+                    vec![AddPurchase],
+                    vec![AddPurchase, AddSplit],
+                    vec![AddPurchase, UseBankAverage],
+                    vec![AddPurchase, AddSplit, UseBankAverage],
+                ] {
+                    let case = format!("{case}, {actions:?}");
+                    data.actions = actions;
+                    detail.fill(&data, Settings::default());
+                    assert_detail_fits(&detail, t, &case);
+                }
+                // A position without any figures or entries.
+                let nothing = PositionDetail {
+                    value: depot_rows::UNKNOWN.into(),
+                    holding: String::new(),
+                    gain: depot_rows::UNKNOWN.into(),
+                    cost: String::new(),
+                    cost_source: t("The figures of this position can’t be computed."),
+                    price_as_of: None,
+                    mismatch: None,
+                    bank_unused: None,
+                    realised: None,
+                    after_taxes: None,
+                    dividends: None,
+                    bank: Vec::new(),
+                    ..data.detail
+                };
+                data = DetailData { detail: nothing, entries: vec![], history: vec![], duplicate: None, ..data };
+                detail.fill(&data, Settings::default());
+                assert_detail_fits(&detail, t, &format!("{case}, without figures"));
+            });
+        });
+    }
+
+    #[test]
+    fn the_tab_fits_the_least_window_with_large_text() {
+        crate::display_test::with_gtk(|| {
+            for_each_size_and_language(|case, t| {
+                for database in [depot(), without_entries()] {
+                    let (view, window, _) = unshown_view(&database);
+                    view.name.set_label(&LONG_NAME.repeat(3));
+                    show_figure(&view.value, "1.234.567,89 €", LEAST_ROOM);
+                    view.unrealised.set_label(&breaking_between_parts("+123.456,78 € · +11,1 %"));
+                    view.realised_heading.set_label(&t("Realised in {year}").replace("{year}", "2026"));
+                    view.realised.set_label("+123.456,78 €");
+                    let left_out = "Without {n} positions whose gain isn’t known.";
+                    set_optional(&view.left_out, Some(t(left_out).replace("{n}", "12")));
+                    let prices =
+                        t("Prices as of {when} · from your bank").replace("{when}", "30. September 2026, 23:59");
+                    let stale = t("The prices are {n} days old.").replace("{n}", "123");
+                    view.prices.set_label(&format!("{prices} · {stale}"));
+                    view.stale_icon.set_visible(true);
+                    let note = "Your bank asks for a TAN each time for this account’s holdings, so Synchronize All Accounts leaves it out. Synchronize it on its own from its menu.";
+                    set_optional(&view.note, Some(t(note)));
+                    view.kind_filter.set_visible(true);
+                    view.movements_banner.set_title(&t("Only “{name}”").replace("{name}", &LONG_NAME.repeat(3)));
+                    view.movements_banner.set_revealed(true);
+                    let tab = view.navigation.visible_page().unwrap().child().unwrap();
+                    // Their rows: `a_position_s_row_fits…`, `a_movement_fits…`.
+                    for list in [&view.positions_view, &view.movements_view] {
+                        list.parent().unwrap().set_visible(false);
+                    }
+                    for kind in ["All Types", "Other Securities", "Certificates", "Warrants"] {
+                        view.kind_filter.set_model(Some(&gtk::StringList::new(&[&t(kind)])));
+                        for list in [POSITIONS, MOVEMENTS] {
+                            view.mode.set_active_name(Some(list));
+                            assert_fits(&tab, LEAST_WINDOW, t, &format!("{case}, {kind}, {list}"));
+                        }
+                    }
+                    window.destroy();
+                }
+            });
+        });
+    }
+
+    /// "Positions" and "Movements" are shortened only where they don't fit on
+    /// a line of their own.
+    #[test]
+    fn the_toggle_of_the_lists_is_shortened_only_on_a_line_of_its_own() {
+        crate::display_test::with_gtk(|| {
+            for_each_size_and_language(|case, t| {
+                let (view, window, _) = unshown_view(&depot());
+                view.kind_filter.set_model(Some(&gtk::StringList::new(&[&t("Other Securities")])));
+                view.kind_filter.set_visible(true);
+                let toolbar = view.mode.parent().unwrap();
+                if t("Holdings") != "Holdings" {
+                    crate::display_test::show_german(&toolbar);
+                }
+                let natural = view.mode.measure(gtk::Orientation::Horizontal, -1).1;
+                for room in [LEAST_ROOM, 400, 500, 900] {
+                    let height = toolbar.measure(gtk::Orientation::Vertical, room).0;
+                    toolbar.allocate(room + 2 * 16, height, -1, None);
+                    let width = view.mode.compute_bounds(&toolbar).unwrap().width() as i32;
+                    assert_eq!(width, natural.min(room), "{case}, with room for {room}");
+                }
+                window.destroy();
+            });
+        });
+    }
+
+    #[test]
+    fn a_position_s_row_fits_the_least_window_with_large_text() {
+        crate::display_test::with_gtk(|| {
+            for_each_size_and_language(|case, t| {
+                let position = PositionWidgets::new(&Weak::new());
+                position.row.set_title(&LONG_NAME.repeat(3));
+                position.row.set_subtitle("12.345.678,123456 × 119,501234 €");
+                position.warning.set_visible(true);
+                position.value.set_label("1.234.567,89 €");
+                position.gain.set_label(&breaking_between_parts("+123.456,78 € · +11,1 %"));
+                position.heading_label.set_label(&t("Closed Positions ({n})").replace("{n}", "1234"));
+                for widget in [position.row.upcast_ref(), position.heading.upcast_ref::<gtk::Widget>()] {
+                    assert_fits(widget, LEAST_ROOM, t, &format!("{case}, row"));
+                }
+            });
+        });
+    }
+
+    /// Fails if a text in `widget` is broken without need in a list or page of
+    /// any width from the least window's on.
+    fn assert_breaks_only_where_needed(widget: &impl IsA<gtk::Widget>, case: &str) {
+        for room in [LEAST_ROOM, 420, 600, 900, 1600] {
+            let needless = crate::display_test::needless_breaks(widget, room);
+            assert!(needless.is_empty(), "{case}, {room}: {needless:#?}");
+        }
+    }
+
+    #[test]
+    fn a_row_wraps_only_where_it_has_no_room() {
+        crate::display_test::with_gtk(|| {
+            for_each_size_and_language(|case, t| {
+                for (status, amount) in [
+                    ("Not counted", None),
+                    ("Reversed by the bank", None),
+                    ("Not counted", Some(-1_234)),
+                    ("Reversed by the bank", Some(-12_345_678)),
+                ] {
+                    let widgets = EntryWidgets::new();
+                    let texts = EntryTexts {
+                        title: "Demo World ETF".into(),
+                        subtitle: "11.12.2026 · 12,5 × 119,50 €".into(),
+                        amount: amount.map(|amount| Money::from_minor(amount, Currency::EUR)),
+                        status: Some(
+                            crate::display_test::german(status)
+                                .filter(|_| case.starts_with("German"))
+                                .unwrap_or(status)
+                                .into(),
+                        ),
+                        linked: true,
+                        accessible: String::new(),
+                    };
+                    widgets.show(&texts, Settings::default());
+                    assert_breaks_only_where_needed(&widgets.row, &format!("{case}, {status}"));
+                }
+                for (value, gain) in
+                    [("1.234,56 €", "+123,45 € · +11,1 %"), ("1.234.567,89 €", "+123.456,78 € · +11,1 %")]
+                {
+                    let position = PositionWidgets::new(&Weak::new());
+                    position.row.set_title("Demo World ETF");
+                    position.row.set_subtitle("12,5 × 119,501234 €");
+                    position.value.set_label(value);
+                    position.gain.set_label(&breaking_between_parts(gain));
+                    position.heading_label.set_label(&t("Closed Positions ({n})").replace("{n}", "12"));
+                    for widget in [position.row.upcast_ref(), position.heading.upcast_ref::<gtk::Widget>()] {
+                        assert_breaks_only_where_needed(widget, &format!("{case}, {value}"));
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn a_detail_wraps_only_where_it_has_no_room() {
+        use MismatchAction::{AddPurchase, AddSplit, UseBankAverage};
+        crate::display_test::with_gtk(|| {
+            for_each_size_and_language(|case, t| {
+                let detail = Detail::new();
+                let mut data = full_detail(t);
+                data.actions = vec![AddPurchase, AddSplit, UseBankAverage];
+                detail.fill(&data, Settings::default());
+                let content = detail.page.child().and_downcast::<adw::ToolbarView>().unwrap().content();
+                let viewport = content.and_downcast::<gtk::ScrolledWindow>().unwrap().child().unwrap();
+                let body = viewport.first_child().unwrap();
+                if t("Holdings") != "Holdings" {
+                    crate::display_test::show_german(&body);
+                }
+                assert_breaks_only_where_needed(&body, case);
+            });
+        });
+    }
+
+    #[test]
+    fn a_gain_breaks_only_between_its_parts() {
+        for (text, shown) in
+            [("+1.234,56 € · +11,1 %", "+1.234,56\u{a0}€\u{a0}· +11,1\u{a0}%"), ("-12,00 €", "-12,00\u{a0}€"), ("", "")]
+        {
+            assert_eq!(breaking_between_parts(text), shown);
+        }
     }
 }

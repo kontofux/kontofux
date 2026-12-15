@@ -193,8 +193,8 @@ impl Documents {
         if account as usize >= self.accounts {
             return Err(ClientError::Protocol("a statement document for no account"));
         }
-        let bytes = self.bytes.saturating_add(statement.data.len());
-        let total = self.total.saturating_add(statement.data.len());
+        let bytes = self.bytes.saturating_add(statement.stored_len());
+        let total = self.total.saturating_add(statement.stored_len());
         if bytes > validate::MAX_STATEMENT_BYTES_PER_CHECKPOINT
             || total > validate::MAX_STATEMENT_BYTES_PER_REQUEST
             || self.received.len() >= validate::MAX_STATEMENTS_PER_CHECKPOINT
@@ -248,15 +248,29 @@ impl<T> Batches<T> {
 struct Ahead {
     transactions: Batches<RemoteTransaction>,
     movements: Batches<RemoteSecurityMovement>,
+    /// The size of the extras of all of them.
+    extras: usize,
 }
 
 impl Ahead {
     fn add_transactions(&mut self, account: u32, batch: Vec<RemoteTransaction>) -> Result<(), ClientError> {
+        self.add_extras(batch.iter().map(RemoteTransaction::extras_size).sum())?;
         self.transactions.add(account, batch, validate::MAX_TRANSACTIONS_TOTAL, "too many transactions")
     }
 
     fn add_movements(&mut self, account: u32, batch: Vec<RemoteSecurityMovement>) -> Result<(), ClientError> {
+        self.add_extras(batch.iter().map(RemoteSecurityMovement::extras_size).sum())?;
         self.movements.add(account, batch, validate::MAX_DEPOT_MOVEMENTS, "too many depot movements")
+    }
+
+    /// Checked as they arrive, not only with the response: a helper taken
+    /// over could fill the app's memory before it ever sends one.
+    fn add_extras(&mut self, size: usize) -> Result<(), ClientError> {
+        self.extras = self.extras.saturating_add(size);
+        if self.extras > validate::MAX_EXTRAS_TOTAL {
+            return Err(ClientError::Protocol("too much said about transactions"));
+        }
+        Ok(())
     }
 
     /// Puts the lists back into the response they belong to. An error
@@ -797,6 +811,7 @@ mod tests {
             payee_verification: None,
             payee_warning_accepted,
             instant_status: None,
+            extras: kontofux_model::BankExtras::default(),
         }))
     }
 
@@ -1285,6 +1300,7 @@ mod tests {
             number: None,
             period_start: None,
             period_end: None,
+            extras: kontofux_model::BankExtras::default(),
         }
     }
 
@@ -1351,6 +1367,27 @@ mod tests {
         assert!(matches!(session.receive(message()), Err(ClientError::Protocol(_))));
     }
 
+    /// A document's size counts what the bank says about it, which the app
+    /// stores in its database: tiny documents with long texts fill a
+    /// checkpoint too.
+    #[test]
+    fn what_is_said_about_documents_counts_toward_their_bound() {
+        use kontofux_model::extras::keys;
+        let (mut session, id) = fetching_statements();
+        let mut said = kontofux_model::BankExtras::builder();
+        for key in [keys::CLOSING_INFORMATION, keys::TERMS, keys::ADVERTISEMENT] {
+            said.text(key, &*"x".repeat(128 << 10));
+        }
+        let wordy = Statement { extras: said.build(), ..statement(0) };
+        let fits = validate::MAX_STATEMENT_BYTES_PER_CHECKPOINT / wordy.stored_len();
+        assert!(fits < validate::MAX_STATEMENTS_PER_CHECKPOINT);
+        let message = || ServiceMessage::Statement { request: id, account: 0, statement: wordy.clone() };
+        for _ in 0..fits {
+            assert_eq!(session.receive(message()), Ok(ClientEvent::Received));
+        }
+        assert!(matches!(session.receive(message()), Err(ClientError::Protocol(_))));
+    }
+
     /// Regression: only one checkpoint's documents were bounded, so a helper
     /// taken over could have the app store 64 GiB in one request.
     #[test]
@@ -1392,6 +1429,7 @@ mod tests {
             return_reason: None,
             bank_ref: Some(bank_ref.into()),
             external_id: None,
+            extras: kontofux_model::BankExtras::default(),
         }
     }
 
@@ -1408,7 +1446,7 @@ mod tests {
         };
         let request = Request::FetchAccountData {
             connection: connection(),
-            fetch: crate::types::FetchRequest { accounts: vec![fetch] },
+            fetch: crate::types::FetchRequest { accounts: vec![fetch], movements_without_tan: false },
         };
         let (session, id) = running_request(request);
         let data = |transactions| crate::types::AccountData {
@@ -1420,6 +1458,9 @@ mod tests {
             skipped_entries: 0,
             holdings: None,
             depot_movements: None,
+            balance_details: kontofux_model::BankExtras::default(),
+            statements: Vec::new(),
+            movements_need_tan: false,
         };
         let result = |outcome| crate::types::AccountFetchResult { account: account.clone(), outcome };
         let response = Response::AccountData(vec![
@@ -1495,6 +1536,25 @@ mod tests {
         assert!(ahead.add_transactions(0, vec![remote_transaction("2")]).is_err());
     }
 
+    /// Counted as they arrive, over transactions and movements: a helper
+    /// can't fill the memory before its response is checked.
+    #[test]
+    fn what_is_said_about_transactions_is_bounded_in_total() {
+        use kontofux_model::extras::keys;
+        let mut ahead = Ahead::default();
+        let mut extras = kontofux_model::BankExtras::builder();
+        extras.text(keys::ULTIMATE_PARTY, "Shop");
+        let extras = extras.build();
+        let transaction = RemoteTransaction { extras: extras.clone(), ..remote_transaction("1") };
+        ahead.extras = validate::MAX_EXTRAS_TOTAL - extras.size();
+        assert!(ahead.add_transactions(0, vec![transaction.clone()]).is_ok());
+        assert!(ahead.add_transactions(0, vec![remote_transaction("2")]).is_ok(), "nothing is said about it");
+        assert!(ahead.add_transactions(0, vec![transaction]).is_err());
+        let security = crate::types::RemoteSecurity { extras, ..movement("").security };
+        let movement = RemoteSecurityMovement { security, ..movement("") };
+        assert!(ahead.add_movements(0, vec![movement]).is_err());
+    }
+
     fn movement(narrative: &str) -> RemoteSecurityMovement {
         RemoteSecurityMovement {
             security: crate::types::RemoteSecurity {
@@ -1502,6 +1562,7 @@ mod tests {
                 wkn: Some(kontofux_model::Wkn::new("A0B1C2").unwrap()),
                 name: "Example Fund".into(),
                 type_code: None,
+                extras: kontofux_model::BankExtras::default(),
             },
             direction: crate::types::MovementDirection::Receipt,
             indicator: crate::types::MovementIndicator::Settlement,
@@ -1515,6 +1576,7 @@ mod tests {
             settlement_date: None,
             reversal: false,
             narrative: narrative.into(),
+            extras: kontofux_model::BankExtras::default(),
         }
     }
 
@@ -1525,8 +1587,13 @@ mod tests {
         let Ok(Response::AccountData(mut results)) = response else { unreachable!() };
         let read_range = crate::types::DateRange { from: kontofux_model::Date::new(2026, 5, 1).unwrap(), to: None };
         if let Ok(data) = &mut results[0].outcome {
-            data.depot_movements =
-                Some(crate::types::RemoteDepotMovements { read_range, entries: vec![], incomplete: false, skipped: 0 });
+            data.depot_movements = Some(crate::types::RemoteDepotMovements {
+                read_range,
+                entries: vec![],
+                incomplete: false,
+                skipped: 0,
+                statements: Vec::new(),
+            });
         }
         (session, id, Ok(Response::AccountData(results)))
     }

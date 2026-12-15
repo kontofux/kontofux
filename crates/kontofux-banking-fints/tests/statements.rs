@@ -13,8 +13,10 @@ mod support;
 
 use kontofux_banking::types::{AccountRef, AccountStatements, AccountStatementsResult, StatementsRequest};
 use kontofux_banking::{BankBackend, BankErrorKind, Interrupted};
-use kontofux_fints_testkit::bank::{MockElectronicStatement, Scenario};
+use kontofux_fints_banking::SegmentId;
+use kontofux_fints_testkit::bank::{At, MockElectronicStatement, Reshape, Scenario, Transaction};
 use kontofux_fints_testkit::fixtures;
+use kontofux_model::extras::{keys, Scope};
 use kontofux_model::Date;
 
 use crate::support::app::{answers, connection, App};
@@ -164,4 +166,47 @@ fn what_the_bank_says_about_a_statement_comes_with_it() {
     let (_, statement) = &stored[0];
     assert_eq!((statement.year, statement.number), (Some(2026), Some(11)));
     assert_eq!((statement.period_start, statement.period_end), (Date::new(2026, 11, 1), Date::new(2026, 11, 30)));
+}
+
+/// A bank without PDF documents of their own sends them as printable
+/// statements, with what it has to say about the closing of the account.
+#[test]
+fn the_notes_on_the_closing_of_the_account_come_with_its_statement() {
+    let hieka = SegmentId::from_static("HIEKA");
+    let edit = |find: &str, replace: &str| Reshape::Bytes {
+        segment: hieka,
+        find: find.as_bytes().to_vec(),
+        replace: replace.as_bytes().to_vec(),
+    };
+    let notes = "Einwendungen innerhalb von sechs Wochen.";
+    let said = [
+        edit("++++DE", &format!("+{notes}+Neue Bedingungen ab Januar.+Jetzt sparen!+DE")),
+        edit(fixtures::HOLDER, &format!("{}+Max Mustermann+++DOC-4711", fixtures::HOLDER)),
+    ];
+    let scenario = Scenario::new()
+        .electronic_statement(statement(12))
+        .not_offered(Transaction::ElectronicStatementPdf)
+        .reshape(At::Transaction(Transaction::ElectronicStatement), said);
+    let mut app = App::new(scenario);
+
+    app.fetch_statements(pin);
+
+    let stored = app.script.stored_statements();
+    let extras = &stored[0].1.extras;
+    assert_eq!(extras.text(keys::CLOSING_INFORMATION), Some(notes));
+    assert_eq!(extras.text(keys::TERMS), Some("Neue Bedingungen ab Januar."));
+    assert_eq!(extras.text(keys::ADVERTISEMENT), Some("Jetzt sparen!"));
+    assert_eq!(extras.text(keys::DOCUMENT_ID), Some("DOC-4711"));
+    assert_eq!(extras.text(keys::NAME), Some(&*format!("{}\nMax Mustermann", fixtures::HOLDER)));
+    assert_eq!(extras.text(keys::IBAN), Some(fixtures::IBAN));
+    assert!(extras.get(keys::CREATED_ON).is_some());
+    assert_eq!(extras.check(Scope::Document), Ok(()));
+}
+
+#[test]
+fn the_banks_file_name_is_kept_as_it_is() {
+    let mut app = App::new(bank([statement(1).file_name("../Auszug 1.pdf")]));
+    app.fetch_statements(pin);
+    let extras = &app.script.stored_statements()[0].1.extras;
+    assert_eq!(extras.text(keys::FILE_NAME), Some("../Auszug 1.pdf"), "only text, never a path");
 }

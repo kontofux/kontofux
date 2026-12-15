@@ -60,6 +60,7 @@ fn order_in(db: &mut Database, state: &PaymentOrderState) -> u64 {
             payee_verification: None,
             payee_warning_accepted: false,
             instant_status: None,
+            extras: kontofux_core::BankExtras::default(),
         };
         db.record_payment_outcome(id, outcome, NOW).unwrap();
     }
@@ -180,6 +181,7 @@ fn the_order_a_request_sends_is_left_to_its_own_result() {
         payee_verification: None,
         payee_warning_accepted: false,
         instant_status: None,
+        extras: kontofux_core::BankExtras::default(),
     };
     db.record_payment_outcome(sending, outcome, LATER).unwrap();
     reconcile(&mut db, connection, None, LATER);

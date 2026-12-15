@@ -13,7 +13,7 @@
 // `kontofux_banking_app::payments`:
 //
 //   - Only offered when the banking backend can verify payees (otherwise
-//     `payment_capabilities` explains why not) — and only for accounts
+//     `open_payment_dialog` explains why not) — and only for accounts
 //     linked to a bank connection; instant and dated transfers only where
 //     the bank offers them for the account.
 //   - Before the review page, the user is reminded of any similar order
@@ -40,15 +40,18 @@ use gettextrs::gettext;
 use gtk::glib;
 use kontofux_banking::{BankErrorKind, Capabilities, InstantStatus, PaymentOutcome, PreparedOrder, Response};
 use kontofux_banking_app::payments::{self, BeginError, Delivery};
+use kontofux_core::recipients::{self, RecipientChoice, RecipientSource};
 use kontofux_core::{
     Availability, PayeeVerification, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, Timestamp,
 };
 
+use crate::address_book::{self, ContactDraft};
 use crate::application::KontofuxApplication;
 use crate::bank_service::{self, BankFailure};
 use crate::bank_setup::{action_button, page};
 use crate::change::Change;
 use crate::dates::format_timestamp;
+use crate::iban_text::{self, IbanText, Piece};
 use crate::order_review::{self, review_page};
 use crate::payment_form::{
     business_day_hint, format_amount, problems_label, show_form_problems, show_problems, validate_input, DateRow,
@@ -93,76 +96,150 @@ pub(crate) fn unavailable_reason(capabilities: &Capabilities, feature: PaymentFe
     })
 }
 
-/// The backend's capabilities if `feature` is offered; otherwise explains
-/// why not (or that the helper failed) and returns `None`.
-pub(crate) async fn payment_capabilities(
+/// A payment dialog's frame: the dialog and its navigation, empty until
+/// [`PaymentDialog::show`] adds its first page.
+pub(crate) struct PaymentDialog {
+    pub(crate) dialog: adw::Dialog,
+    pub(crate) navigation: adw::NavigationView,
+}
+
+impl PaymentDialog {
+    fn new(title: &str, width: i32, height: i32) -> Self {
+        let navigation = adw::NavigationView::new();
+        let dialog =
+            adw::Dialog::builder().title(title).content_width(width).content_height(height).child(&navigation).build();
+        PaymentDialog { dialog, navigation }
+    }
+
+    /// Shows `page` as the first page: in place of the "checking" page if
+    /// the dialog is open already (see [`open_payment_dialog`]), else by
+    /// presenting the dialog on `window`.
+    pub(crate) fn show(&self, window: &KontofuxWindow, page: &adw::NavigationPage) {
+        if self.navigation.visible_page().is_some() {
+            self.navigation.replace(std::slice::from_ref(page));
+        } else {
+            self.navigation.add(page);
+            self.dialog.present(Some(window));
+        }
+    }
+}
+
+/// The page a payment dialog shows while the backend is asked what it
+/// offers (the bank helper starts for that once per run).
+fn checking_page(title: &str) -> adw::NavigationPage {
+    let status = adw::StatusPage::builder().title(gettext("Checking Online Banking…")).vexpand(true).build();
+    status.set_paintable(Some(&adw::SpinnerPaintable::new(Some(&status))));
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&status));
+    adw::NavigationPage::new(&toolbar, title)
+}
+
+/// Opens a payment dialog for `feature` (titled `title`, `width` ×
+/// `height`) if the backend offers it; otherwise explains why not (or that
+/// the helper failed) and returns `None`. The dialog's frame comes with the
+/// backend's capabilities; the caller adds its first page with
+/// [`PaymentDialog::show`].
+///
+/// The first time in a run the capabilities are asked from the bank
+/// helper: the dialog opens at once with a "checking" page meanwhile, so
+/// the click is answered. `None` too if the user closed it meanwhile.
+pub(crate) async fn open_payment_dialog(
     window: &KontofuxWindow,
     app: &KontofuxApplication,
     feature: PaymentFeature,
-) -> Option<Capabilities> {
-    let capabilities = match bank_service::capabilities(app).await {
-        Ok(capabilities) => capabilities,
-        Err(failure) => {
-            crate::bank_setup::show_failure(window, &gettext("Payments Not Available"), &failure);
-            return None;
+    title: &str,
+    (width, height): (i32, i32),
+) -> Option<(PaymentDialog, Capabilities)> {
+    let frame = PaymentDialog::new(title, width, height);
+    let known = bank_service::known_capabilities(app);
+    let presented = known.is_none();
+    let capabilities = match known {
+        Some(capabilities) => Ok(capabilities),
+        None => {
+            let closed = Rc::new(Cell::new(false));
+            let flag = Rc::clone(&closed);
+            let handler = frame.dialog.connect_closed(move |_| flag.set(true));
+            frame.navigation.add(&checking_page(title));
+            frame.dialog.present(Some(window));
+            let capabilities = bank_service::capabilities(app).await;
+            frame.dialog.disconnect(handler);
+            if closed.get() {
+                return None;
+            }
+            capabilities
         }
     };
-    if let Some(reason) = unavailable_reason(&capabilities, feature) {
-        alert(window, &gettext("Payments Not Available"), &reason);
-        return None;
+    let unavailable = match capabilities {
+        Ok(capabilities) => match unavailable_reason(&capabilities, feature) {
+            None => return Some((frame, capabilities)),
+            Some(reason) => Err(reason),
+        },
+        Err(failure) => Ok(failure),
+    };
+    // The explanation replaces the dialog.
+    if presented {
+        frame.dialog.close();
     }
-    Some(capabilities)
+    match unavailable {
+        Ok(failure) => crate::bank_setup::show_failure(window, &gettext("Payments Not Available"), &failure),
+        Err(reason) => alert(window, &gettext("Payments Not Available"), &reason),
+    }
+    None
 }
 
 /// The accounts payments can leave from: linked to a bank connection, in
 /// euro. (id, name, IBAN)
 pub(crate) fn payment_accounts(app: &KontofuxApplication) -> Vec<(u64, String, Option<String>)> {
-    let session = app.session();
-    let Some(session) = session.as_ref() else {
-        return Vec::new();
-    };
-    let db = &session.database;
-    db.account_groups
-        .iter()
-        .flat_map(|group| &group.accounts)
-        .filter(|account| account.currency() == kontofux_core::Currency::EUR)
-        .filter_map(|account| {
-            db.account_link(account.id).map(|link| (account.id, account.name.clone(), link.iban.clone()))
-        })
-        .collect()
+    app.with_database(|db| {
+        db.account_groups
+            .iter()
+            .flat_map(|group| &group.accounts)
+            .filter(|account| account.currency() == kontofux_core::Currency::EUR)
+            .filter_map(|account| {
+                db.account_link(account.id).map(|link| (account.id, account.name.clone(), link.iban.clone()))
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
 // New Transfer
 // ---------------------------------------------------------------------------
 
-/// Opens "New Transfer", from `account_id` if given.
-pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>) {
+/// Opens "New Transfer", from `account_id` if given, to `recipient` (one
+/// the form offers, filled in as if chosen with "Choose…") if given and
+/// still offered.
+pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>, recipient: Option<RecipientSource>) {
     let Some(app) = window.application().and_downcast::<KontofuxApplication>() else {
         return;
     };
     if app.session().is_none() {
         return;
     }
+    // Told without asking the backend (no helper started for it).
+    let accounts = payment_accounts(&app);
+    if accounts.is_empty() {
+        let dialog = adw::AlertDialog::new(
+            Some(&gettext("No Account for Transfers")),
+            Some(&gettext(
+                "Transfers are sent from accounts linked to a bank connection. Add a bank connection and link your account first.",
+            )),
+        );
+        dialog.add_response("close", &gettext("_Close"));
+        dialog.set_close_response("close");
+        dialog.present(Some(window));
+        return;
+    }
     let window = window.clone();
     glib::spawn_future_local(async move {
-        let Some(capabilities) = payment_capabilities(&window, &app, PaymentFeature::Transfers).await else {
+        let title = gettext("New Transfer");
+        let opened = open_payment_dialog(&window, &app, PaymentFeature::Transfers, &title, (560, 720)).await;
+        let Some((frame, capabilities)) = opened else {
             return;
         };
-        let accounts = payment_accounts(&app);
-        if accounts.is_empty() {
-            let dialog = adw::AlertDialog::new(
-                Some(&gettext("No Account for Transfers")),
-                Some(&gettext(
-                    "Transfers are sent from accounts linked to a bank connection. Add a bank connection and link your account first.",
-                )),
-            );
-            dialog.add_response("close", &gettext("_Close"));
-            dialog.set_close_response("close");
-            dialog.present(Some(&window));
-            return;
-        }
-        TransferDialog::present(&window, &app, capabilities, accounts, account_id);
+        TransferDialog::present(&window, &app, frame, capabilities, accounts, account_id, recipient);
     });
 }
 
@@ -197,20 +274,21 @@ impl TransferDialog {
     fn present(
         window: &KontofuxWindow,
         app: &KontofuxApplication,
+        frame: PaymentDialog,
         capabilities: Capabilities,
         accounts: Vec<(u64, String, Option<String>)>,
         account_id: Option<u64>,
+        recipient: Option<RecipientSource>,
     ) {
         let account = plain_text::combo_row(&gettext("From Account"));
-        let labels: Vec<String> = accounts
+        let labels: Vec<IbanText> = accounts
             .iter()
-            .map(|(_, name, iban)| match iban {
-                Some(iban) => format!("{name} · {}", kontofux_core::sepa::format_iban(iban)),
-                None => name.clone(),
+            .map(|(_, name, iban)| {
+                let iban = iban.iter().map(|iban| Piece::Iban(iban.clone()));
+                IbanText::join(std::iter::once(Piece::Text(name.clone())).chain(iban), " · ")
             })
             .collect();
-        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-        account.set_model(Some(&gtk::StringList::new(&labels)));
+        iban_text::fill_combo(&account, labels);
         let index = account_id.and_then(|id| accounts.iter().position(|(a, _, _)| *a == id)).unwrap_or(0);
         account.set_selected(index as u32);
 
@@ -224,33 +302,27 @@ impl TransferDialog {
             }
         });
 
-        let navigation = adw::NavigationView::new();
-        let dialog = adw::Dialog::builder()
-            .title(gettext("New Transfer"))
-            .content_width(560)
-            .content_height(720)
-            .child(&navigation)
-            .build();
         let this = Rc::new(Self {
             app: app.downgrade(),
             window: window.downgrade(),
-            dialog,
-            navigation,
+            dialog: frame.dialog.clone(),
+            navigation: frame.navigation.clone(),
             capabilities,
-            accounts,
             account,
             instant,
             execute_on,
-            fields: PayeeFields::new(app, PayeeValues::default()),
+            fields: PayeeFields::new(app, PayeeValues::default(), accounts.get(index).map(|(id, _, _)| *id)),
             problems: problems_label(),
             continue_button: action_button(&gettext("_Continue")),
             busy: Cell::new(false),
+            accounts,
         });
         this.update_services();
         let weak = Rc::downgrade(&this);
         this.account.connect_selected_notify(move |_| {
             if let Some(this) = weak.upgrade() {
                 this.update_services();
+                this.fields.set_sender(this.selected_account());
             }
         });
         let weak = Rc::downgrade(&this);
@@ -259,12 +331,19 @@ impl TransferDialog {
                 this.update_services();
             }
         });
-        this.navigation.add(&this.form_page());
-        let keep = RefCell::new(Some(Rc::clone(&this)));
-        this.dialog.connect_closed(move |_| {
-            keep.take();
-        });
-        this.dialog.present(Some(window));
+        crate::widgets::keep_until_closed(&this.dialog, Rc::clone(&this));
+        frame.show(window, &this.form_page());
+        if let Some(choice) = recipient.and_then(|source| this.offered_recipient(app, source)) {
+            this.fields.choose(&choice);
+        }
+    }
+
+    /// The recipient `source` as the form offers it when sending from the
+    /// selected account, if it does.
+    fn offered_recipient(&self, app: &KontofuxApplication, source: RecipientSource) -> Option<RecipientChoice> {
+        let session = app.session();
+        let database = &session.as_ref()?.database;
+        recipients::recipient_choices(database, self.selected_account()).into_iter().find(|c| c.source == source)
     }
 
     /// Offers instant and dated transfers where backend and bank offer
@@ -379,13 +458,14 @@ impl TransferDialog {
     async fn send(self: Rc<Self>, order: PaymentOrder, prepared: PreparedOrder) {
         let Some(app) = self.app.upgrade() else { return };
         let summary = OrderSummary::of(&app, &order);
+        let payee = ContactDraft::payee(order.payee_name(), order.payee_iban(), order.payee_bic());
         // No way back to the form while (and after) the order is sent.
         if let Some(review) = self.navigation.visible_page() {
             review.set_can_pop(false);
         }
         let outcome = send_order(&app, &self.dialog, order, prepared).await;
-        let window = self.window.clone();
-        let result = result_page(&summary, &outcome, &self.dialog, window);
+        let save = offers_save(&outcome, is_new_payee(&app, &payee.iban)).then_some(payee);
+        let result = result_page(&summary, &outcome, &self.dialog, self.window.clone(), save);
         self.navigation.push(&result);
     }
 }
@@ -420,16 +500,14 @@ pub(crate) async fn confirm_no_double_payment(
     parent: &impl IsA<gtk::Widget>,
     order: &PaymentOrder,
 ) -> bool {
-    let lines: Vec<String> = {
-        let session = app.session();
-        let Some(session) = session.as_ref() else { return false };
-        session
-            .database
+    let lines = app.with_database(|database| {
+        database
             .similar_orders(order, Timestamp::now())
             .into_iter()
             .map(|similar| similar_order_line(&format_amount(app, similar.amount()), similar))
-            .collect()
-    };
+            .collect::<Vec<String>>()
+    });
+    let Some(lines) = lines else { return false };
     if lines.is_empty() {
         return true;
     }
@@ -486,6 +564,11 @@ pub(crate) async fn send_order(
     let now = Timestamp::now();
     // Its outcome is recorded before the database may lock.
     let _unlocked = app.hold_unlocked();
+    // From the moment it is stored as being sent, the end of the session
+    // would leave it with an unknown outcome, also while it waits for a TAN
+    // or an approval: the bank has it by then. Answering or cancelling there
+    // gives it a known one.
+    let session = app.hold_session_for_order();
     let begun = app.try_mutate(Change::Hidden, |db| payments::begin_sending(db, order, prepared, now));
     let (id, request) = match begun {
         Some(Ok(begun)) => begun,
@@ -500,7 +583,7 @@ pub(crate) async fn send_order(
         None => return SendResult::NotStored(gettext("Unlock your database first.")),
     };
     dialog.set_can_close(false);
-    if !app.saver().flush().await {
+    if !app.saver().flush(app).await {
         log::error!("The database could not be saved before sending a payment; not sending it");
         app.mutate(Change::Hidden, |db| payments::finish_sending(db, id, Delivery::NotStarted, Timestamp::now()));
         dialog.set_can_close(true);
@@ -509,7 +592,7 @@ pub(crate) async fn send_order(
     // The outcome is recorded with the backend's state and report in one
     // change of the database (one save), when the helper answers.
     let recorder = OrderRecorder { order_id: id, recorded: RefCell::default() };
-    let result = bank_service::run_recording(app, request, &recorder).await;
+    let result = bank_service::run_recording(app, request, &recorder, &session).await;
     let reported = match &result {
         Ok(Response::Order(answer)) => Some(answer.outcome.clone()),
         _ => None,
@@ -817,12 +900,22 @@ pub(crate) fn payee_result_text(verification: Option<&PayeeVerification>, warnin
     Some([Some(text), sent_anyway].into_iter().flatten().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" "))
 }
 
-/// The page shown after sending.
+/// Whether the result page offers to save the payee to the address book:
+/// after the bank accepted the transfer, for a payee that is neither one
+/// of the user's accounts nor in the address book already
+/// (`is_new_payee`).
+pub(crate) fn offers_save(result: &SendResult, is_new_payee: bool) -> bool {
+    is_new_payee && matches!(result, SendResult::Recorded { state: PaymentOrderState::Accepted, .. })
+}
+
+/// The page shown after sending. With `save`, it offers to save the payee
+/// to the address book (see [`offers_save`]).
 pub(crate) fn result_page(
     summary: &OrderSummary,
     result: &SendResult,
     dialog: &adw::Dialog,
     window: glib::WeakRef<KontofuxWindow>,
+    save: Option<ContactDraft>,
 ) -> adw::NavigationPage {
     let (icon, title, text) = result_texts(summary, result);
     let status = adw::StatusPage::builder().icon_name(icon).title(&title).build();
@@ -860,6 +953,10 @@ pub(crate) fn result_page(
             body.append(&orders);
         }
     }
+    let toasts = adw::ToastOverlay::new();
+    if let Some(draft) = save {
+        body.append(&save_payee_button(draft, window, &toasts));
+    }
     let done = gtk::Button::with_mnemonic(&gettext("_Done"));
     done.add_css_class("pill");
     done.add_css_class("suggested-action");
@@ -872,13 +969,62 @@ pub(crate) fn result_page(
     });
     body.append(&done);
     status.set_child(Some(&body));
+    toasts.set_child(Some(&status));
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
-    toolbar.set_content(Some(&status));
+    toolbar.set_content(Some(&toasts));
     let page = adw::NavigationPage::new(&toolbar, &title);
     // Going back would offer sending again.
     page.set_can_pop(false);
     page
+}
+
+/// "Save to Address Book…": opens the contact editor filled in with the
+/// payee; once saved, the button goes and `toasts` offers to undo it. An
+/// undo brings the button back if the payee is new again.
+fn save_payee_button(
+    draft: ContactDraft,
+    window: glib::WeakRef<KontofuxWindow>,
+    toasts: &adw::ToastOverlay,
+) -> gtk::Button {
+    let button = gtk::Button::with_mnemonic(&gettext("Save to _Address Book…"));
+    button.add_css_class("pill");
+    button.set_halign(gtk::Align::Center);
+    let toasts = toasts.downgrade();
+    button.connect_clicked(move |button| {
+        let Some(window) = window.upgrade() else { return };
+        let (shown, toasts, toast_window) = (button.downgrade(), toasts.clone(), window.downgrade());
+        let iban = draft.iban.clone();
+        let editing = address_book::Editing::New(draft.clone());
+        address_book::present_editor(&window, button, editing, move |message, token| {
+            if let Some(button) = shown.upgrade() {
+                button.set_visible(false);
+            }
+            let Some(window) = toast_window.upgrade() else { return };
+            let Some(toasts) = toasts.upgrade() else {
+                // The payment dialog closed meanwhile: no toast to undo with.
+                window.app().forget_undo(token);
+                return;
+            };
+            let toast = window.undo_toast(&message, token);
+            // After the toast's own handler, which undoes the change.
+            let (shown, undo_window, iban) = (shown.clone(), window.downgrade(), iban.clone());
+            toast.connect_button_clicked(move |_| {
+                if let (Some(button), Some(window)) = (shown.upgrade(), undo_window.upgrade()) {
+                    button.set_visible(is_new_payee(&window.app(), &iban));
+                }
+            });
+            toasts.add_toast(toast);
+        });
+    });
+    button
+}
+
+/// Whether the payee with `iban` could be added to the address book now
+/// (see [`recipients::is_new_payee`]).
+fn is_new_payee(app: &KontofuxApplication, iban: &str) -> bool {
+    let session = app.session();
+    session.as_ref().is_some_and(|session| recipients::is_new_payee(&session.database, iban))
 }
 
 #[cfg(test)]
@@ -917,6 +1063,7 @@ mod tests {
             BankFailure::Locked,
             BankFailure::Unavailable("no helper".into()),
             BankFailure::DemoBankOnly,
+            BankFailure::DemoOnly,
             BankFailure::NoSandbox,
             // Regression: these exits before the request was sent recorded
             // the order as unknown.
@@ -960,6 +1107,25 @@ mod tests {
             payee_verification: None,
             payee_warning_accepted: false,
             instant_status: Some(status),
+        }
+    }
+
+    #[test]
+    fn only_an_accepted_transfer_to_a_new_payee_offers_saving_it() {
+        let accepted = recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Accepted));
+        let unknown = recorded(PaymentOrderState::Unknown, Some(PaymentOutcome::Unknown));
+        let rejected = recorded(PaymentOrderState::Rejected { reason: None }, None);
+        let not_sent = recorded(not_sent(NotSentReason::Network, None), None);
+        for (result, is_new_payee, expected) in [
+            (&accepted, true, true),
+            (&instant(InstantStatus::Executed), true, true),
+            (&accepted, false, false),
+            (&unknown, true, false),
+            (&rejected, true, false),
+            (&not_sent, true, false),
+            (&SendResult::NotStored("disk full".into()), true, false),
+        ] {
+            assert_eq!(offers_save(result, is_new_payee), expected, "{result:?} {is_new_payee}");
         }
     }
 

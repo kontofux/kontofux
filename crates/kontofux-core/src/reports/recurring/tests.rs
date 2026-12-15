@@ -203,7 +203,7 @@ fn a_variable_bill_expects_the_median_of_the_latest_three() {
 
     // The same amounts by name only: shopping, not a bill.
     let mut shopping = database.clone();
-    for tx in &mut shopping.transactions {
+    for tx in shopping.transactions.filter_mut(|tx| tx.counterparty_iban.is_some()) {
         tx.counterparty_iban = None;
     }
     assert!(series(&shopping, today()).is_empty());
@@ -505,14 +505,14 @@ fn a_first_payment_at_a_new_price_on_time_is_a_price_change() {
 
     // A purchase of another amount on the usual day is no price change.
     let mut purchase = database.clone();
-    purchase.transactions.last_mut().unwrap().amount = eur(-4_999);
+    purchase.transactions.make_mut(purchase.transactions.len() - 1).amount = eur(-4_999);
     let found = only(&purchase, today());
     assert_eq!((found.expected_amount, found.price_change), (eur(1_299), None));
 
     // A payment of another amount off the usual day is a one-off, no
     // price change.
     let mut one_off = database.clone();
-    one_off.transactions.last_mut().unwrap().booking_date = date(2026, 10, 20);
+    one_off.transactions.make_mut(one_off.transactions.len() - 1).booking_date = date(2026, 10, 20);
     let found = only(&one_off, today());
     assert_eq!((found.expected_amount, found.next_date), (eur(1_299), date(2026, 11, 8)));
 }
@@ -631,9 +631,7 @@ fn a_yearly_direct_debit_is_reliable_after_two_payments_a_payee_by_name_after_th
     assert!(named.is_reliable(), "{}", named.confidence);
 
     // The last two years alone: listed, not relied on.
-    let recent: Vec<Transaction> =
-        database.transactions.iter().filter(|tx| tx.booking_date >= date(2025, 1, 1)).cloned().collect();
-    database.transactions = recent;
+    database.transactions.retain(|tx| tx.booking_date >= date(2025, 1, 1));
     let found = series(&database, today());
     let named = found.iter().find(|s| s.name == "Hausrat Direkt").unwrap();
     assert_eq!(named.transactions.len(), 2);

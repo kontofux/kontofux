@@ -47,7 +47,8 @@ use kontofux_fints_banking::ops::{
     ModifyStandingOrder, Operation as Call, ScheduledTransfer, SuspendStandingOrder,
 };
 use kontofux_fints_banking::{Field, OrderId, OrderKind as BankKind, OrderReceipt, Request, Speed};
-use kontofux_model::TrackedStatus;
+use kontofux_model::extras::keys;
+use kontofux_model::{BankExtras, TrackedStatus};
 
 use crate::access::Connector;
 use crate::challenge::{payee, Failure};
@@ -254,18 +255,34 @@ fn send<C: Connector>(login: &mut LoginOperation<'_, C>, order: &OrderRequest, r
     };
     let outcome = settled_outcome(login, order_ref, outcome);
     let receipt = submitted.ok();
+    let mut status = receipt.as_ref().and_then(OrderReceipt::status);
     let instant_status = match (&receipt, order, &outcome) {
         (Some(receipt), OrderRequest::Transfer(payment), PaymentOutcome::Accepted)
             if payment.kind == PaymentKind::Instant =>
         {
-            Some(instant::status(login, payment, receipt))
+            status = instant::status(login, payment, receipt);
+            Some(instant::instant_of(status))
         }
         _ => None,
     };
     let note = login.payee();
-    let payee_verification =
-        note.result.clone().or_else(|| receipt.as_ref().and_then(OrderReceipt::payee).and_then(payee::result_of));
-    OrderResult { order_ref, outcome, payee_verification, payee_warning_accepted: note.confirmed, instant_status }
+    let checked = note.result.clone().map(|result| (result, note.text.clone()));
+    let checked = checked.or_else(|| receipt.as_ref().and_then(OrderReceipt::payee).and_then(payee::result_of));
+    let (payee_verification, payee_text) = checked.unzip();
+    let mut extras = BankExtras::builder();
+    extras
+        .text(keys::ORDER_ID, receipt.as_ref().and_then(OrderReceipt::order_id).map(OrderId::as_str))
+        .text(keys::PROCESSING_REFERENCE, receipt.as_ref().and_then(OrderReceipt::processing_reference))
+        .put(keys::PAYMENT_STATUS, status.map(instant::status_number))
+        .text(keys::PAYEE_CHECK_TEXT, payee_text.as_deref());
+    OrderResult {
+        order_ref,
+        outcome,
+        payee_verification,
+        payee_warning_accepted: note.confirmed,
+        instant_status,
+        extras: extras.build(),
+    }
 }
 
 fn submit_order<C: Connector, O: Request<Value = OrderReceipt> + Call>(
@@ -299,7 +316,14 @@ fn settled_outcome<C: Connector>(
 }
 
 fn result(order_ref: u64, outcome: PaymentOutcome) -> OrderResult {
-    OrderResult { order_ref, outcome, payee_verification: None, payee_warning_accepted: false, instant_status: None }
+    OrderResult {
+        order_ref,
+        outcome,
+        payee_verification: None,
+        payee_warning_accepted: false,
+        instant_status: None,
+        extras: BankExtras::default(),
+    }
 }
 
 /// A kind of order the library prepares, and what it does as the app's

@@ -299,7 +299,7 @@ mod imp {
         #[template_child]
         pub chart_axis: TemplateChild<gtk::DrawingArea>,
         #[template_child]
-        pub chart_scroller: TemplateChild<gtk::ScrolledWindow>,
+        pub chart_scrollbar: TemplateChild<gtk::Scrollbar>,
         #[template_child]
         pub chart_plot: TemplateChild<gtk::DrawingArea>,
         #[template_child]
@@ -313,7 +313,7 @@ mod imp {
         #[template_child]
         pub trend_axis: TemplateChild<gtk::DrawingArea>,
         #[template_child]
-        pub trend_scroller: TemplateChild<gtk::ScrolledWindow>,
+        pub trend_scrollbar: TemplateChild<gtk::Scrollbar>,
         #[template_child]
         pub trend_plot: TemplateChild<gtk::DrawingArea>,
         #[template_child]
@@ -409,10 +409,10 @@ mod imp {
                 }
             };
             let chart =
-                PeriodChart::new(&self.chart_axis, &self.chart_plot, &self.chart_scroller, select(obj.downgrade()));
+                PeriodChart::new(&self.chart_axis, &self.chart_plot, &self.chart_scrollbar, select(obj.downgrade()));
             let _ = self.chart.set(chart);
             let trend =
-                PeriodChart::new(&self.trend_axis, &self.trend_plot, &self.trend_scroller, select(obj.downgrade()));
+                PeriodChart::new(&self.trend_axis, &self.trend_plot, &self.trend_scrollbar, select(obj.downgrade()));
             let _ = self.trend_chart.set(trend);
             build_legend(
                 &self.chart_legend,
@@ -1331,9 +1331,7 @@ fn salary_periods(input: &ReportInput) -> bool {
 
 /// Shows `badge` in `slot` (hidden without one).
 fn show_badge(slot: &gtk::Box, badge: Option<&Badge>) {
-    while let Some(child) = slot.first_child() {
-        slot.remove(&child);
-    }
+    crate::widgets::remove_children(slot);
     slot.set_visible(badge.is_some());
     if let Some(badge) = badge {
         slot.append(&style::badge(badge));
@@ -1343,9 +1341,7 @@ fn show_badge(slot: &gtk::Box, badge: Option<&Badge>) {
 /// Fills `legend` with a mark and a label per entry (replacing what it
 /// showed).
 fn build_legend(legend: &gtk::Box, entries: &[(String, LegendMark)]) {
-    while let Some(child) = legend.first_child() {
-        legend.remove(&child);
-    }
+    crate::widgets::remove_children(legend);
     for (label, mark) in entries {
         let item = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         item.append(&legend_mark(*mark));

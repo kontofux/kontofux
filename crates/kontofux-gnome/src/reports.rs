@@ -41,12 +41,13 @@ use kontofux_core::reports::{
 };
 use kontofux_core::Database;
 
-use crate::change::Change;
+use crate::change::{Change, Touched};
 use crate::plain_text;
 use crate::reports_view::{
     CategoryDisplay, DrillDown, DrillTarget, RecurringChoice, ReportInput, ReportsCallbacks, SeriesEdit,
 };
 use crate::transactions::TransactionSelection;
+use crate::widgets;
 use crate::window::KontofuxWindow;
 
 /// The `win.report-period` state of a period mode.
@@ -261,11 +262,11 @@ impl KontofuxWindow {
         }
     }
 
-    /// A new analysis was published: the views showing categories and
-    /// figures catch up.
-    pub(crate) fn analysis_changed(&self) {
+    /// A new analysis was published that changed `touched`: the views
+    /// showing categories and figures catch up.
+    pub(crate) fn analysis_changed(&self, touched: &Touched) {
         let imp = self.imp();
-        imp.transactions_dirty.set(true);
+        imp.transactions_pending.borrow_mut().analysis_changed(touched);
         self.apply_drill_down();
         self.update_transactions_if_needed();
         imp.reports_dirty.set(true);
@@ -419,9 +420,7 @@ impl KontofuxWindow {
         };
         let spin = plain_text::spin_row(&gettext("Day of the Month"), 1.0, 28.0, 1.0);
         spin.set_value(f64::from(current));
-        let list = gtk::ListBox::new();
-        list.add_css_class("boxed-list");
-        list.set_selection_mode(gtk::SelectionMode::None);
+        let list = widgets::boxed_list();
         list.append(&spin);
         let dialog = adw::AlertDialog::new(
             Some(&gettext("Periods Starting on a Fixed Day")),
@@ -528,7 +527,7 @@ impl KontofuxWindow {
             let Some(tx) = session.database.transaction(id).cloned() else { return };
             (automatic_category(app.analysis().as_deref(), id), tx)
         };
-        let result = app.try_mutate(Change::Categorisation, |db| db.set_transaction_category(id, category));
+        let result = app.try_mutate(Change::Categorisation.on([id]), |db| db.set_transaction_category(id, category));
         match result {
             Some(Ok(())) => {}
             Some(Err(error)) => {
@@ -542,7 +541,7 @@ impl KontofuxWindow {
             let session = app.session();
             session
                 .as_ref()
-                .and_then(|session| crate::categories::full_names(session.database.categories()).remove(&category))
+                .and_then(|session| crate::categories::full_name(session.database.categories(), category))
                 .unwrap_or_default()
         };
         // Translators: {category} e.g. "Groceries".
@@ -570,7 +569,8 @@ impl KontofuxWindow {
     /// (`None`: automatic), as one change the user can undo.
     pub(crate) fn set_transactions_category(&self, ids: &std::collections::HashSet<u64>, category: Option<u64>) {
         let app = self.app();
-        let result = app.mutate_with_undo(Change::Categorisation, |db| db.set_transactions_category(ids, category));
+        let change = Change::Categorisation.on(ids.iter().copied());
+        let result = app.mutate_with_undo(change, |db| db.set_transactions_category(ids, category));
         let (changed, token) = match result {
             Some(Ok(done)) => done,
             Some(Err(error)) => {
@@ -587,9 +587,7 @@ impl KontofuxWindow {
                     let session = app.session();
                     session
                         .as_ref()
-                        .and_then(|session| {
-                            crate::categories::full_names(session.database.categories()).remove(&category)
-                        })
+                        .and_then(|session| crate::categories::full_name(session.database.categories(), category))
                         .unwrap_or_default()
                 };
                 // Translators: {category} e.g. "Groceries".
@@ -622,7 +620,7 @@ impl KontofuxWindow {
             let session = app.session();
             let Some(session) = session.as_ref() else { return };
             let database = &session.database;
-            let would_change = database.transactions.iter().any(|tx| ids.contains(&tx.id) && tx.transfer != Some(mark));
+            let would_change = database.transactions_with_ids(&ids).any(|tx| tx.transfer != Some(mark));
             let single = ids.len() == 1;
             let change = Change::of_transfer_marks(crate::transaction_rows::RowNames::has_depots(database));
             ((transfer && single).then(|| always_account(database, &ids)).flatten(), would_change, change)
@@ -636,24 +634,31 @@ impl KontofuxWindow {
             });
             return;
         }
-        let result = app
-            .mutate_with_undo(change, |db| Ok::<_, std::convert::Infallible>(db.set_transfer_marks(&ids, Some(mark))));
-        let Some(Ok((changed, token))) = result else { return };
-        let n = u32::try_from(changed).unwrap_or(u32::MAX);
-        let message = if transfer {
-            ngettext(
-                "{n} transaction marked as a transfer between your accounts",
-                "{n} transactions marked as transfers between your accounts",
-                n,
-            )
-        } else {
-            ngettext("{n} transaction marked as no transfer", "{n} transactions marked as no transfer", n)
-        }
-        .replace("{n}", &changed.to_string());
+        let change = change.on(ids.iter().copied());
+        let mark_them = |db: &mut Database| Ok::<_, std::convert::Infallible>(db.set_transfer_marks(&ids, Some(mark)));
+        let message = |changed: usize| {
+            let n = u32::try_from(changed).unwrap_or(u32::MAX);
+            if transfer {
+                ngettext(
+                    "{n} transaction marked as a transfer between your accounts",
+                    "{n} transactions marked as transfers between your accounts",
+                    n,
+                )
+            } else {
+                ngettext("{n} transaction marked as no transfer", "{n} transactions marked as no transfer", n)
+            }
+            .replace("{n}", &changed.to_string())
+        };
         match always {
+            // The toast offers "Always…" instead of "Undo" (the menu takes
+            // the mark back): no undo point to keep.
             Some((name, iban)) => {
-                let toast =
-                    plain_text::toast_builder().title(message).button_label(gettext("_Always…")).timeout(8).build();
+                let Some(Ok(changed)) = app.try_mutate(change, mark_them) else { return };
+                let toast = plain_text::toast_builder()
+                    .title(message(changed))
+                    .button_label(gettext("_Always…"))
+                    .timeout(8)
+                    .build();
                 let weak = self.downgrade();
                 toast.connect_button_clicked(move |_| {
                     if let Some(win) = weak.upgrade() {
@@ -663,7 +668,10 @@ impl KontofuxWindow {
                 });
                 self.add_toast(toast);
             }
-            _ => self.show_undo_toast(&message, token),
+            None => {
+                let Some(Ok((changed, token))) = app.mutate_with_undo(change, mark_them) else { return };
+                self.show_undo_toast(&message(changed), token);
+            }
         }
     }
 }
@@ -673,7 +681,7 @@ impl KontofuxWindow {
 /// if it isn't the user's yet.
 pub(crate) fn always_account(database: &Database, ids: &HashSet<u64>) -> Option<(String, String)> {
     let mut found: Option<(String, String)> = None;
-    for tx in database.transactions.iter().filter(|tx| ids.contains(&tx.id)) {
+    for tx in database.transactions_with_ids(ids) {
         let iban = kontofux_core::sepa::validate_any_iban(tx.counterparty_iban.as_deref()?).ok()?;
         match &found {
             Some((_, known)) if *known != iban => return None,

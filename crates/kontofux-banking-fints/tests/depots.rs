@@ -12,19 +12,18 @@
 
 mod support;
 
-use kontofux_banking::types::{
-    AccountData, AccountFetch, AccountRef, DateRange, FetchRequest, MovementDirection, MovementIndicator,
-    RemoteAccount, RemoteHoldings, RemotePosition,
-};
-use kontofux_banking::{BankBackend, BankError, SetupRequest, SetupResponse, Validate};
-use kontofux_fints_testkit::bank::{MockDepot, Sca, Scenario, Transaction};
+use kontofux_banking::types::{AccountRef, MovementDirection, MovementIndicator, RemoteHoldings, RemotePosition};
+use kontofux_fints_testkit::bank::{MockAccount, MockDepot, Sca, Scenario, Transaction};
 use kontofux_fints_testkit::fixtures;
 use kontofux_model::{
     AccountType, Availability, Currency, Date, Decimal, Isin, Money, PriceUnit, QuantityKind, SecurityPrice, Wkn,
 };
 
-use crate::support::app::{answers, connection, App};
-use crate::support::depot::{bond, shares_and_fund, total, DEPOT_IBAN, DEPOT_NUMBER, MOVEMENTS};
+use crate::support::app::App;
+use crate::support::depot::{
+    accounts, bond, depot_account, depot_fetch, fetch, november, shares_and_fund, total, DEPOT_IBAN, DEPOT_NUMBER,
+    MOVEMENTS,
+};
 
 /// `document` cut by the bank into three pages, the first cut inside a
 /// field.
@@ -70,45 +69,6 @@ fn percent(mantissa: i64, scale: u8) -> SecurityPrice {
     SecurityPrice { value: decimal(mantissa, scale), unit: PriceUnit::PercentOfFace }
 }
 
-/// The login's accounts, as the setup lists them.
-fn accounts(app: &mut App) -> Vec<RemoteAccount> {
-    let request = SetupRequest::RefreshAccounts { connection: connection() };
-    let response = app.run(|script| answers(script, &[fixtures::PIN]), |backend, op| backend.setup(op, &request));
-    match response {
-        Ok(SetupResponse::Accounts(accounts)) => accounts,
-        other => panic!("not accounts: {other:?}"),
-    }
-}
-
-fn depot_account(app: &mut App) -> RemoteAccount {
-    let accounts = accounts(app);
-    accounts.into_iter().find(|account| account.reference.account_number.as_deref() == Some(DEPOT_NUMBER)).unwrap()
-}
-
-/// November, as the movements are asked for.
-fn november() -> DateRange {
-    DateRange { from: day(2026, 11, 1), to: Some(day(2026, 11, 30)) }
-}
-
-fn depot_fetch(account: &AccountRef, holdings: bool, movements: Option<DateRange>) -> AccountFetch {
-    AccountFetch { account: account.clone(), balances: false, transactions: None, holdings, depot_movements: movements }
-}
-
-/// Fetches `fetch`, answering the PIN and a TAN for each page a bank that
-/// wants one may send.
-fn fetch(app: &mut App, fetch: Vec<AccountFetch>) -> Vec<Result<AccountData, BankError>> {
-    let request = FetchRequest { accounts: fetch };
-    let results = app.run(
-        |script| answers(script, &[fixtures::PIN, fixtures::TAN, fixtures::TAN, fixtures::TAN, fixtures::TAN]),
-        |backend, op| backend.fetch_account_data(op, &connection(), &request),
-    );
-    let results = results.unwrap();
-    for result in &results {
-        assert!(result.validate().is_ok(), "what the backend sends is valid: {result:?}");
-    }
-    results.into_iter().map(|result| result.outcome).collect()
-}
-
 fn holdings_of(app: &mut App) -> RemoteHoldings {
     let depot = depot_account(app);
     let results = fetch(app, vec![depot_fetch(&depot.reference, true, None)]);
@@ -142,6 +102,29 @@ fn a_depot_is_listed_as_one_with_its_services() {
     let checking_services = services(&checking.reference);
     assert_eq!(checking_services.holdings, Availability::NotOffered);
     assert_eq!(checking_services.depot_movements, Availability::NotOffered);
+}
+
+/// Where the user parameter data leave the holdings to the bank, it may not
+/// ask for the TAN its parameters require: "Synchronize All" reads them, as
+/// Kontofux 0.0.2 did.
+#[test]
+fn holdings_left_to_the_bank_are_not_reported_as_needing_a_tan() {
+    let account = MockAccount::new(fixtures::iban(DEPOT_IBAN), fixtures::HOLDER)
+        .not_sepa()
+        .product_name("Depot")
+        .forbid(Transaction::DepotStatement);
+    let scenario = Scenario::new()
+        .accounts(vec![account])
+        .depot(depot(holdings_pages(false)))
+        .upd_lists_all(false)
+        .sca(Transaction::DepotStatement, Sca::Required);
+    let mut app = App::new(scenario);
+    let depot = depot_account(&mut app);
+
+    let services = app.report.clone().unwrap().accounts.into_iter().find(|e| e.account == depot.reference).unwrap();
+
+    assert_eq!(services.services.holdings, Availability::BankDecides);
+    assert!(!services.services.holdings_tan_required);
 }
 
 #[test]

@@ -1,0 +1,4 @@
+# The tools of build.py (docs/development.md, "The IBAN font"). Raise the
+# version on purpose; the hash is the wheel's on PyPI.
+fonttools==4.69.1 \
+    --hash=sha256:20e9dfac71694d9eeae48bb53c877bdf43b914794d69a769940728a1929cc835

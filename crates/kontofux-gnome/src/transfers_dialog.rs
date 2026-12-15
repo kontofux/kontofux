@@ -40,7 +40,7 @@
 // every published analysis, so it never shows a stale suggestion.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -49,10 +49,11 @@ use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use kontofux_core::depot::{DepotPaymentSuggestion, PaymentLink};
 use kontofux_core::reports::{OtherAccount, OtherAccountKind, TransferMark, TransferSuggestion};
-use kontofux_core::Settings;
+use kontofux_core::{Settings, Transaction};
 
 use crate::change::Change;
 use crate::depot_payments::{self, SuggestionTexts};
+use crate::iban_text::{self, IbanText, Piece};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::window::KontofuxWindow;
 
@@ -77,13 +78,14 @@ pub(crate) fn analysis_changed(window: &KontofuxWindow) {
 }
 
 /// How an account outside Kontofux is described under its name, e.g.
-/// "DE02 1203 0000 0000 2020 51 · Savings and investments".
-pub(crate) fn other_account_subtitle(other: &OtherAccount) -> String {
+/// "DE02120300000000202051 · Savings and investments" (the IBAN shown in
+/// blocks).
+pub(crate) fn other_account_subtitle(other: &OtherAccount) -> IbanText {
     let kind = match other.kind {
         OtherAccountKind::Savings => gettext("Savings and investments"),
         OtherAccountKind::Everyday => gettext("Everyday account"),
     };
-    format!("{} · {kind}", kontofux_core::sepa::format_iban(&other.iban))
+    IbanText::join([Piece::Iban(other.iban.clone()), Piece::Text(kind)], " · ")
 }
 
 impl Transfers {
@@ -96,19 +98,20 @@ impl Transfers {
         let analysis = app.analysis();
         let suggestions: Vec<TransferSuggestion> =
             analysis.as_ref().map(|analysis| analysis.transfer_suggestions().to_vec()).unwrap_or_default();
-        let (others, payments): (Vec<OtherAccount>, Vec<(DepotPaymentSuggestion, SuggestionTexts)>) = {
-            let session = app.session();
-            let Some(session) = session.as_ref() else { return };
-            let database = &session.database;
-            let payments = analysis
-                .iter()
-                .flat_map(|analysis| analysis.depot_payment_suggestions())
+        let listed = app.with_database(|database| {
+            let suggested = analysis.iter().flat_map(|analysis| analysis.depot_payment_suggestions());
+            let wanted: HashSet<u64> = suggested.clone().map(|suggestion| suggestion.transaction).collect();
+            let found: HashMap<u64, &Transaction> =
+                database.transactions_with_ids(&wanted).map(|transaction| (transaction.id, transaction)).collect();
+            let payments: Vec<(DepotPaymentSuggestion, SuggestionTexts)> = suggested
                 .filter_map(|suggestion| {
-                    Some((*suggestion, depot_payments::suggestion_texts(database, suggestion, settings)?))
+                    let transaction = found.get(&suggestion.transaction)?;
+                    Some((*suggestion, depot_payments::suggestion_texts(database, transaction, suggestion, settings)?))
                 })
                 .collect();
             (database.other_accounts().to_vec(), payments)
-        };
+        });
+        let Some((others, payments)) = listed else { return };
         for (group, row) in self.rows.take() {
             group.remove(&row);
         }
@@ -135,8 +138,8 @@ impl Transfers {
     }
 
     fn suggestion_row(self: &Rc<Self>, suggestion: TransferSuggestion, settings: Settings) -> adw::ActionRow {
-        let row =
-            plain_text::action_row(&suggestion.name, &crate::report_text::suggestion_subtitle(&suggestion, settings));
+        let row = plain_text::action_row(&suggestion.name, "");
+        iban_text::set_subtitle(&row, &crate::report_text::suggestion_subtitle(&suggestion, settings));
         row.set_subtitle_lines(0);
         row.set_activatable(true);
         row.set_tooltip_text(Some(&gettext("Show Transactions")));
@@ -262,7 +265,8 @@ impl Transfers {
     }
 
     fn other_row(self: &Rc<Self>, other: OtherAccount) -> adw::ActionRow {
-        let row = plain_text::action_row(&other.name, &other_account_subtitle(&other));
+        let row = plain_text::action_row(&other.name, "");
+        iban_text::set_subtitle(&row, &other_account_subtitle(&other));
         row.set_activatable(true);
         row.set_tooltip_text(Some(&gettext("Edit Account")));
         let remove = gtk::Button::builder()
@@ -302,13 +306,11 @@ impl Transfers {
         }
         let Some(window) = self.window.upgrade() else { return false };
         let ids: HashSet<u64> = suggestion.transactions.iter().copied().collect();
-        let change = {
-            let app = window.app();
-            let session = app.session();
-            let Some(session) = session.as_ref() else { return false };
-            Change::of_transfer_marks(crate::transaction_rows::RowNames::has_depots(&session.database))
-        };
-        let result = window.app().mutate_with_undo(change, |db| {
+        let change = window.app().with_database(|database| {
+            Change::of_transfer_marks(crate::transaction_rows::RowNames::has_depots(database))
+        });
+        let Some(change) = change else { return false };
+        let result = window.app().mutate_with_undo(change.on(ids.iter().copied()), |db| {
             Ok::<_, std::convert::Infallible>(db.set_transfer_marks(&ids, Some(TransferMark::Transfer)))
         });
         if let Some(Ok((changed, token))) = result {
@@ -346,10 +348,11 @@ impl Transfers {
 
     fn remove(self: &Rc<Self>, id: u64, name: &str) {
         let Some(window) = self.window.upgrade() else { return };
-        let result = window.app().mutate_with_undo(Change::Categorisation, |db| {
-            Ok::<_, std::convert::Infallible>(db.remove_other_account(id))
-        });
-        if let Some(Ok((true, token))) = result {
+        // Not found (removed meanwhile): nothing changed, nothing to undo.
+        let result = window
+            .app()
+            .mutate_with_undo(Change::Categorisation, |db| db.remove_other_account(id).then_some(()).ok_or(()));
+        if let Some(Ok(((), token))) = result {
             // Translators: {name} an account outside Kontofux.
             let message = gettext("“{name}” removed").replace("{name}", name);
             self.toasts.add_toast(window.undo_toast(&message, token));
@@ -436,10 +439,7 @@ pub(crate) fn present(window: &KontofuxWindow) {
     });
     transfers.load();
     window.imp().transfers.replace(Rc::downgrade(&transfers));
-    let keep = RefCell::new(Some(transfers));
-    dialog.connect_closed(move |_| {
-        keep.take();
-    });
+    crate::widgets::keep_until_closed(&dialog, transfers);
     dialog.present(Some(window));
 }
 
@@ -455,6 +455,7 @@ pub(crate) fn present_other_account(
 ) {
     let name_row = plain_text::entry_row(&gettext("Name"));
     let iban_row = plain_text::entry_row(&gettext("IBAN"));
+    iban_text::connect_entry(&iban_row, |_| true);
     let savings_row = plain_text::switch_row(&gettext("Savings or Investments"));
     savings_row.set_subtitle(&gettext("Money moved there counts as saved."));
     let (name, iban, savings) = match (editing, &prefill) {
@@ -463,7 +464,7 @@ pub(crate) fn present_other_account(
         (None, None) => (String::new(), String::new(), false),
     };
     name_row.set_text(&name);
-    iban_row.set_text(&kontofux_core::sepa::format_iban(&iban));
+    iban_row.set_text(&iban);
     savings_row.set_active(savings);
     let group = adw::PreferencesGroup::new();
     group.set_plain_description(&gettext(
@@ -546,8 +547,10 @@ mod tests {
             iban: "DE02120300000000202051".to_string(),
             kind: OtherAccountKind::Savings,
         };
-        assert_eq!(other_account_subtitle(&other), "DE02 1203 0000 0000 2020 51 · Savings and investments");
+        let subtitle = other_account_subtitle(&other);
+        assert_eq!(subtitle.text, "DE02120300000000202051 · Savings and investments");
+        assert_eq!(subtitle.iban, Some(0..22));
         let everyday = OtherAccount { kind: OtherAccountKind::Everyday, ..other };
-        assert!(other_account_subtitle(&everyday).ends_with(" · Everyday account"));
+        assert!(other_account_subtitle(&everyday).text.ends_with(" · Everyday account"));
     }
 }

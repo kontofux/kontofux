@@ -25,6 +25,8 @@
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
+use crate::widgets::set_tooltip_of_new;
+
 /// Makes `menu` reachable on `widget` (see the module documentation).
 /// Returns the visible menu button, for the caller to place on the widget
 /// (e.g. as a row suffix); `label` names it for screen readers and its
@@ -34,11 +36,8 @@ use gtk::{gdk, gio, glib};
 /// The popover is created the first time the menu opens: long lists (the
 /// categories, the transactions) don't build a popover per row.
 pub(crate) fn attach(widget: &impl IsA<gtk::Widget>, menu: &gio::MenuModel, label: &str) -> gtk::MenuButton {
-    let button = gtk::MenuButton::builder()
-        .icon_name("view-more-symbolic")
-        .valign(gtk::Align::Center)
-        .tooltip_text(label)
-        .build();
+    let button = gtk::MenuButton::builder().icon_name("view-more-symbolic").valign(gtk::Align::Center).build();
+    set_tooltip_of_new(&button, label);
     let menu = menu.clone();
     button.set_create_popup_func(move |button| {
         if button.menu_model().is_none() {

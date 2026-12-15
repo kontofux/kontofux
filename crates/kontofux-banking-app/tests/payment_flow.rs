@@ -100,6 +100,7 @@ impl FakeBank {
             payee_verification: None,
             payee_warning_accepted: false,
             instant_status: None,
+            extras: kontofux_core::BankExtras::default(),
         }
     }
 }

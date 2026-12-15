@@ -36,9 +36,11 @@ use kontofux_model::{
 use crate::support::app::{answers, connection, not_sent_kind, statuses, today, tracked, App};
 
 /// The first execution of the mock bank's standing orders: within its
-/// lead days (1 to 360).
+/// lead days (1 to 360), on a day every month has (31 is no execution day,
+/// so the tests would fail whenever it came up).
 fn first_day() -> Date {
-    today().add_days(20)
+    let date = today().add_days(20);
+    Date::new(date.year(), date.month(), date.day().min(28)).unwrap()
 }
 
 fn bank_schedule(first: Date, day: u8) -> BankSchedule {
@@ -48,8 +50,7 @@ fn bank_schedule(first: Date, day: u8) -> BankSchedule {
 /// A standing order the bank holds: 750 € monthly to the mock payee.
 fn rent(order_id: &str) -> MockStandingOrder {
     let first = first_day();
-    let day = u8::try_from(first.day()).unwrap().min(28);
-    let first = Date::new(first.year(), first.month(), u32::from(day)).unwrap();
+    let day = u8::try_from(first.day()).unwrap();
     MockStandingOrder::new(
         fixtures::iban(fixtures::IBAN),
         order_id,
