@@ -11,6 +11,8 @@ publish.workspace = true
 # model, for its date types; the system calls through `libc` (the C
 # runtime's on Windows).
 [dependencies]
+# The bank helper's output reaches the UI thread as futures (src/helper.rs).
+futures-channel.workspace = true
 # Unguessable names for decrypted document copies (src/documents.rs).
 getrandom = { workspace = true, features = ["std"] }
 kontofux-model = { path = "../kontofux-model" }
@@ -18,3 +20,5 @@ kontofux-model = { path = "../kontofux-model" }
 # document directory's checks (src/documents.rs).
 libc.workspace = true
 log.workspace = true
+# What passes through the bank helper's pipes is wiped (src/helper.rs).
+zeroize.workspace = true

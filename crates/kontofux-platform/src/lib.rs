@@ -21,4 +21,5 @@
 #![deny(unsafe_code)]
 
 pub mod documents;
+pub mod helper;
 pub mod time;

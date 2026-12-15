@@ -1046,10 +1046,12 @@ dependencies = [
 name = "kontofux-platform"
 version = "0.0.4"
 dependencies = [
+ "futures-channel",
  "getrandom 0.4.3",
  "kontofux-model",
  "libc",
  "log",
+ "zeroize",
 ]
 
 [[package]]
