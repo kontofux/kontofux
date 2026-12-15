@@ -55,11 +55,11 @@ use kontofux_core::{
 };
 
 use crate::application::KontofuxApplication;
-use crate::bank_service::{self, ProgressScope};
 use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::{alert, close_alert, mark_invalid, release_focus_within};
 use kontofux_app::bank_service::BankFailure;
+use kontofux_app::bank_service::ProgressScope;
 use kontofux_app::bank_setup::{
     account_title, accounts_not_linked_text, bank_code_of, bank_input_problem_text, connection_of, decisions,
     input_problem_text, is_depot, link_candidates, pin_login, pin_summary, preselected_medium, preselected_method,
@@ -571,17 +571,17 @@ impl Assistant {
         let result = match (&request, pin_login(&request)) {
             // Looked up once per app run.
             (SetupRequest::LookupBank { country, bank_code }, _) => {
-                bank_service::lookup_bank(&app, country, bank_code).await.map(SetupResponse::Bank)
+                app.bank_service().lookup_bank(country.clone(), bank_code.clone()).await.map(SetupResponse::Bank)
             }
             (_, Some(login)) => {
                 let keeper = PinKeeper::new(login, self.pin.take());
                 // The name the user gave the connection, for the PIN dialog.
                 let name = self.login_data.borrow().as_ref().map(|data| data.name.clone());
-                let (result, keeper) = bank_service::setup_with_pin(&app, request, keeper, name).await;
+                let (result, keeper) = app.bank_service().setup_with_pin(request, keeper, name).await;
                 self.pin.replace(keeper.storage().clone());
                 result
             }
-            (_, None) => bank_service::setup(&app, request).await,
+            (_, None) => app.bank_service().setup(request).await,
         };
         if creates && result.is_ok() {
             // A PIN accepted for an earlier login is not this one's; the
@@ -705,9 +705,9 @@ impl Assistant {
             return;
         };
         // Up to four quick requests: one progress dialog if they take long.
-        let _progress = ProgressScope::dialog(&app);
+        let _progress = ProgressScope::dialog(app.bank_service());
         // The backend must support FinTS login setup at all.
-        let capabilities = bank_service::capabilities(&app).await;
+        let capabilities = app.bank_service().capabilities().await;
         let supported = match &capabilities {
             Ok(caps) => caps.operations.setup && caps.protocols.contains(&ConnectionProtocol::FinTsPinTan),
             Err(_) => false,
@@ -787,11 +787,12 @@ impl Assistant {
         // No progress dialog on top of this page.
         let progress = {
             let detail = connecting.detail.downgrade();
-            Rc::new(ProgressScope::inline(&app, move |text| {
+            let status = move |text: String| {
                 if let Some(detail) = detail.upgrade() {
-                    detail.set_text(text);
+                    detail.set_text(&text);
                 }
-            }))
+            };
+            Rc::new(ProgressScope::inline(app.bank_service(), Rc::new(status)))
         };
         let weak = Rc::downgrade(&progress);
         connecting.cancel.connect_clicked(move |button| {
@@ -1002,7 +1003,7 @@ impl Assistant {
         button.set_sensitive(false);
         page.set_can_pop(false);
         // The choice and what follows in one progress dialog.
-        let progress = ProgressScope::dialog(&app);
+        let progress = ProgressScope::dialog(app.bank_service());
         let select = SetupRequest::SelectTanMethod { connection: connection_of(&login), method, medium };
         let result = match self.request(select).await {
             None => return,

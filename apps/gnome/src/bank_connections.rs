@@ -29,7 +29,6 @@ use kontofux_banking_app::sync::SyncScope;
 use kontofux_core::{ConnectionKind, Date, PinChange};
 
 use crate::application::KontofuxApplication;
-use crate::bank_service;
 use crate::bank_setup::{
     self, action_button, page, plain_row, show_failure, AccountLinkForm, TanMediumForm, TanMethodForm,
 };
@@ -101,7 +100,7 @@ impl Connections {
         if self.busy.replace(true) {
             return None;
         }
-        let result = bank_service::setup(&app, request).await;
+        let result = app.bank_service().setup(request).await;
         self.busy.set(false);
         Some(result)
     }

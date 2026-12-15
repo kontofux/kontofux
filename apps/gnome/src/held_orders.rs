@@ -25,7 +25,6 @@ use kontofux_banking_app::payments::{self, PaymentTarget};
 use kontofux_core::{AccountServices, PaymentOrder};
 
 use crate::application::KontofuxApplication;
-use crate::bank_service;
 use crate::order_review::{self, review_page};
 use crate::payment_dialog::{open_payment_dialog, result_page, scrolled, send_order, PaymentDialog};
 use crate::plain_text::{self, PlainDescriptionExt};
@@ -227,7 +226,7 @@ impl HeldOrdersView {
     pub(crate) async fn fetch(self: &Rc<Self>, request: Request) -> Option<Response> {
         let app = self.app.upgrade()?;
         let busy = self.begin_busy()?;
-        let result = bank_service::run(&app, request).await;
+        let result = app.bank_service().run(request).await;
         drop(busy);
         match result {
             Ok(response) => {

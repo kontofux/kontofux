@@ -48,7 +48,6 @@ use kontofux_core::{Availability, PaymentOrder, PaymentOrderKind, PaymentOrderSt
 
 use crate::address_book;
 use crate::application::KontofuxApplication;
-use crate::bank_service;
 use crate::bank_setup::{action_button, page};
 use crate::iban_text;
 use crate::order_review::{self, review_page};
@@ -57,6 +56,7 @@ use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
 use kontofux_app::address_book::ContactDraft;
+use kontofux_app::bank_service::OutcomeRecorder;
 use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
 use kontofux_app::payment_dialog::{
@@ -125,7 +125,7 @@ pub(crate) async fn open_payment_dialog(
     (width, height): (i32, i32),
 ) -> Option<(PaymentDialog, Capabilities)> {
     let frame = PaymentDialog::new(title, width, height);
-    let known = bank_service::known_capabilities(app);
+    let known = app.bank_service().known_capabilities();
     let presented = known.is_none();
     let capabilities = match known {
         Some(capabilities) => Ok(capabilities),
@@ -135,7 +135,7 @@ pub(crate) async fn open_payment_dialog(
             let handler = frame.dialog.connect_closed(move |_| flag.set(true));
             frame.navigation.add(&checking_page(title));
             frame.dialog.present(Some(window));
-            let capabilities = bank_service::capabilities(app).await;
+            let capabilities = app.bank_service().capabilities().await;
             frame.dialog.disconnect(handler);
             if closed.get() {
                 return None;
@@ -538,7 +538,7 @@ pub(crate) async fn send_order(
     // The outcome is recorded with the backend's state and report in one
     // change of the database (one save), when the helper answers.
     let recorder = OrderRecorder { order_id: id, recorded: RefCell::default() };
-    let result = bank_service::run_recording(app, request, &recorder, &session).await;
+    let result = app.bank_service().run_recording(request, &recorder, &session).await;
     let reported = match &result {
         Ok(Response::Order(answer)) => Some(answer.outcome.clone()),
         _ => None,
@@ -582,7 +582,7 @@ struct OrderRecorder {
     recorded: RefCell<Option<Result<kontofux_core::PaymentOutcome, kontofux_core::PaymentOrderError>>>,
 }
 
-impl bank_service::OutcomeRecorder for OrderRecorder {
+impl OutcomeRecorder for OrderRecorder {
     fn record(&self, database: &mut kontofux_core::Database, outcome: &Result<Response, kontofux_banking::BankError>) {
         let delivery = match outcome {
             Ok(response) => Delivery::Answered(response.clone()),

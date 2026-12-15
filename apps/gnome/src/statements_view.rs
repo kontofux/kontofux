@@ -24,12 +24,12 @@ use kontofux_banking_app::statements::{self, ReceivedStatement, StatementScope};
 use kontofux_core::{Attachment, Timestamp};
 
 use crate::application::KontofuxApplication;
-use crate::bank_service;
 use crate::detail_row::detail_row;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::KontofuxWindow;
 use kontofux_app::accounts::AccountFilter;
 use kontofux_app::bank_service::BankFailure;
+use kontofux_app::bank_service::{DocumentStore, ProgressScope};
 use kontofux_app::change::Change;
 use kontofux_app::dates::{format_timestamp, today};
 use kontofux_app::statements_view::{
@@ -321,7 +321,7 @@ pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: Stateme
     let app = window.application().and_downcast::<KontofuxApplication>()?;
     // What the bank sends is stored before the database may lock.
     let _unlocked = app.core().hold_unlocked();
-    let capabilities = match bank_service::capabilities(&app).await {
+    let capabilities = match app.bank_service().capabilities().await {
         Ok(capabilities) => capabilities,
         Err(failure) => {
             crate::bank_setup::show_failure(window, &gettext("Could Not Fetch Statements"), &failure);
@@ -337,7 +337,7 @@ pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: Stateme
     // at the bank.
     let mut left_at_bank = 0u32;
     let mut failures: Vec<BankFailure> = Vec::new();
-    let progress = bank_service::ProgressScope::dialog(&app);
+    let progress = ProgressScope::dialog(app.bank_service());
     let total = plans.len();
     for (index, plan) in plans.into_iter().enumerate() {
         if progress.is_cancelled() {
@@ -345,8 +345,8 @@ pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: Stateme
         }
         let name = crate::bank_sync::connection_name(&app, plan.connection_id);
         progress.set_step(&name, index + 1, total);
-        let receiver = Receiver { plan, stored: Default::default() };
-        let response = bank_service::run_storing(&app, receiver.plan.request(), &receiver).await;
+        let receiver = Receiver { app: app.clone(), plan, stored: Default::default() };
+        let response = app.bank_service().run_storing(receiver.plan.request(), &receiver).await;
         stored += receiver.stored.get();
         let outcomes = match response {
             Ok(Response::Statements(results)) => {
@@ -392,17 +392,18 @@ pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: Stateme
 /// Stores the statements of one plan's request as they arrive, at its
 /// checkpoints.
 struct Receiver {
+    app: KontofuxApplication,
     plan: statements::StatementPlan,
     /// How many new statements were stored.
     stored: std::cell::Cell<usize>,
 }
 
-impl bank_service::DocumentStore for Receiver {
-    fn store<'a>(
-        &'a self,
-        app: &'a KontofuxApplication,
+impl DocumentStore for Receiver {
+    fn store(
+        &self,
         documents: Vec<(u32, kontofux_banking::Statement)>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + 'a>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + '_>> {
+        let app = &self.app;
         Box::pin(async move {
             // Hashing up to hundreds of MiB of documents: not on the main
             // thread.

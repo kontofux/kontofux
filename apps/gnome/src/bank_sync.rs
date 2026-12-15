@@ -36,10 +36,10 @@ use kontofux_banking_app::sync::{self, SyncOptions, SyncScope};
 use kontofux_core::{Date, Timestamp};
 
 use crate::application::KontofuxApplication;
-use crate::bank_service;
 use crate::bank_setup::bank_message_label;
 use crate::KontofuxWindow;
 use kontofux_app::bank_service::BankFailure;
+use kontofux_app::bank_service::ProgressScope;
 use kontofux_app::bank_sync::{left_out_text, Failure, SyncReport};
 use kontofux_app::change::Change;
 use kontofux_app::dates::today;
@@ -63,8 +63,8 @@ pub(crate) async fn synchronize(window: &KontofuxWindow, scope: SyncScope, histo
     // The results of every connection are stored before the database may
     // lock.
     let _unlocked = app.core().hold_unlocked();
-    let progress = bank_service::ProgressScope::dialog(&app);
-    let capabilities = match bank_service::capabilities(&app).await {
+    let progress = ProgressScope::dialog(app.bank_service());
+    let capabilities = match app.bank_service().capabilities().await {
         Ok(capabilities) => capabilities,
         Err(failure) => {
             crate::bank_setup::show_failure(window, &gettext("Could Not Synchronize"), &failure);
@@ -90,7 +90,7 @@ pub(crate) async fn synchronize(window: &KontofuxWindow, scope: SyncScope, histo
     for (index, plan) in plans.into_iter().enumerate() {
         let connection_name = connection_name(&app, plan.connection_id);
         progress.set_step(&connection_name, index + 1, total);
-        let response = bank_service::run(&app, plan.request()).await;
+        let response = app.bank_service().run(plan.request()).await;
         let fetched_at = Timestamp::now();
         let outcomes = match response {
             Ok(Response::AccountData(results)) => {

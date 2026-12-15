@@ -5,13 +5,25 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// What the app's side of online banking decides and says, whatever runs
-// the bank helper (the GNOME app's `bank_service` does, on its main loop):
-// why an operation failed and how to tell the user (`BankFailure`), the
-// bank's messages, whether a helper may run after its sandbox report
-// (`sandbox_verdict`), and how a helper is started for a request: its
-// environment (an allow list), its mode (the offline demo backend and the
-// demo bank only in dev mode) and its arguments.
+// The app's side of online banking. `BankService` (in `driver`) runs bank
+// operations in the bank helper on the UI thread; the shell asks the
+// user's questions and shows the progress for it (`BankShell`, in
+// `shell`). This module itself holds what that decides and says without
+// running anything: why an operation failed and how to tell the user
+// (`BankFailure`), the bank's messages, whether a helper may run after its
+// sandbox report (`sandbox_verdict`), and how a helper is started for a
+// request: its environment (an allow list), its mode (the offline demo
+// backend and the demo bank only in dev mode) and its arguments.
+
+mod driver;
+mod launcher;
+mod progress;
+mod shell;
+
+pub use self::driver::{BankService, DocumentStore, OutcomeRecorder, ProgressCancel, ProgressScope, SyncGuard};
+pub use self::launcher::{HelperChannels, HelperLauncher, HelperProcess, PlatformLauncher};
+pub use self::progress::ProgressHold;
+pub use self::shell::{Answering, BankNotice, BankShell, InlineStatus, ProgressView, Question, Reply};
 
 use std::ffi::OsString;
 use std::fmt;

@@ -1596,7 +1596,7 @@ impl KontofuxWindow {
             }
         });
         // The operation's progress, due later, must not cover the question.
-        self.app().bank_service().keep_progress_below(&dialog);
+        crate::bank_service::keep_progress_below(&self.app(), &dialog);
         dialog.present(Some(self));
     }
 
