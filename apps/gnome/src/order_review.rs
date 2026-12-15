@@ -28,12 +28,12 @@ use crate::application::KontofuxApplication;
 use crate::bank_prompts::suspension_text;
 use crate::bank_service::{self, BankFailure};
 use crate::bank_setup::{page, plain_row};
-use crate::change::Change;
 use crate::payment_dialog::scrolled;
 use crate::payment_form::{format_amount, schedule_text};
 use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
+use kontofux_app::change::Change;
 use kontofux_app::dates::format_date;
 
 /// Lets the backend prepare `order` for review (reserving its id first)

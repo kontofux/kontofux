@@ -188,7 +188,7 @@ pub(crate) struct Saver {
 
 impl Saver {
     /// Records a change to the session database; it is saved shortly (see
-    /// [`SAVE_DELAY`](kontofux_app::saver::SAVE_DELAY)).
+    /// `kontofux_app::saver`'s `SAVE_DELAY`).
     pub(crate) fn changed(&self, app: &KontofuxApplication) {
         let next = self.state.borrow_mut().change(Instant::now());
         self.follow(app, next);

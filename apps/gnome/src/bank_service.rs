@@ -56,7 +56,7 @@
 // `helper_mode`.
 // Closing a window during an operation asks first (see `KontofuxWindow`),
 // except for quick queries; the end of the desktop session waits for an
-// order only (see `crate::lifecycle`).
+// order only (see `kontofux_app::lifecycle`).
 //
 // The helper is trusted no further than necessary: `ClientSession` holds its
 // messages to the protocol (one prompt at a time, only where the request may
@@ -94,11 +94,11 @@ use kontofux_core::{
 use zeroize::Zeroizing;
 
 use crate::application::{KontofuxApplication, OrderHold};
-use crate::asked_once::AskedOnce;
 use crate::bank_progress::{step_subtitle, CancelWarning, InlineProgress, ProgressDisplay, UserTurn};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
-use crate::change::Change;
 use crate::config::BANK_HELPER;
+use kontofux_app::asked_once::AskedOnce;
+use kontofux_app::change::Change;
 
 /// How long the helper may take to start and answer the handshake.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -797,7 +797,7 @@ async fn run_with_pin(
         let session = app.session();
         session.as_ref().and_then(|session| stored_backend(&session.database, connection).cloned())
     });
-    let mode = match helper_mode(&request, backend.as_ref(), crate::dev_mode::is_dev_mode(), ca) {
+    let mode = match helper_mode(&request, backend.as_ref(), kontofux_app::dev_mode::is_dev_mode(), ca) {
         Ok(mode) => mode,
         Err(failure) => return (Err(failure), setup_pin),
     };

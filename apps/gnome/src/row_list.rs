@@ -29,7 +29,7 @@
 // list view has into the new ones:
 //
 //   - Changes the caller names by transaction id (a mark, a category, an
-//     edit, a deletion; see `crate::change::Touched`) touch only their
+//     edit, a deletion; see `kontofux_app::change::Touched`) touch only their
 //     rows: an edit in place costs a lookup by date, not a pass over the
 //     list. A change that would move a row (its date, a new transaction)
 //     asks for a reload instead (`NeedsReload`).
@@ -52,12 +52,12 @@ use std::sync::Arc;
 use kontofux_core::reports::Analysis;
 use kontofux_core::{Database, Date, Transaction};
 
-use crate::change::Touched;
 use crate::row_columns::AmountRange;
 use crate::transaction_rows::{
     build_rows, group, is_visible, month_of, reversed, row_for, rows_by_id, strictness, IdMap, IdSet, Matches,
     MonthKey, Row, RowFilter, RowNames, SortOrder, Strictness, TransactionRow,
 };
+use kontofux_app::change::Touched;
 
 /// At `position` (of the shown rows), `removed` rows are replaced by
 /// `added` new ones.

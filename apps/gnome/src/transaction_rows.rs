@@ -41,9 +41,9 @@ use gettextrs::{gettext, pgettext};
 use kontofux_core::reports::{Analysis, AssignmentSource, Transfer, TransferCounterpart, TransferFound, TransferMark};
 use kontofux_core::{BookingStatus, Category, Database, Date, Money, NumberFormat, Settings, Transaction};
 
-use crate::purpose_text::purpose_summary;
 use crate::report_text::{transfer_found_text, transfer_text, SeriesMembership};
 use crate::search_text::{fold, transaction_text, SharedName};
+use kontofux_app::purpose_text::purpose_summary;
 
 /// A fast hasher for the list's own keys: transaction ids, dates and
 /// months. They are Kontofux's own numbers, never chosen by someone who
@@ -151,7 +151,7 @@ pub(crate) fn effective_category(
 
 /// Every category's full name by id, to share among rows.
 pub(crate) fn shared_names(categories: &[Category]) -> HashMap<u64, Rc<SharedName>> {
-    crate::categories::full_names(categories)
+    kontofux_app::categories::full_names(categories)
         .into_iter()
         .map(|(id, name)| (id, Rc::new(SharedName::new(&name))))
         .collect()

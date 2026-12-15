@@ -34,10 +34,10 @@ use kontofux_core::reports::{Cadence, Direction, ProposalError, RecurringProposa
 use kontofux_core::{Date, Transaction};
 
 use crate::amount_entry::{amount_error_message, connect_amount_formatting, parse_amount_text};
-use crate::change::Change;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::report_text;
 use crate::window::KontofuxWindow;
+use kontofux_app::change::Change;
 use kontofux_app::dates;
 
 /// The next payment may lie at most this many days ahead.

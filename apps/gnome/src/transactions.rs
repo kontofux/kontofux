@@ -28,7 +28,7 @@
 // `crate::row_list` (the rows, filters and what changes on screen, over
 // `crate::transaction_rows`), shown through `crate::row_model`, which
 // makes list items only for the rows on screen. A change replaces only the
-// rows it touched (the window says which, see `crate::change::Touched`),
+// rows it touched (the window says which, see `kontofux_app::change::Touched`),
 // so the scroll position, collapsed months and expanded transactions
 // survive every edit, import or sync.
 //

@@ -219,7 +219,7 @@ impl<W> SaverState<W> {
 /// Callers waiting for their change to be written, by the generation that
 /// contains it.
 #[derive(Debug)]
-pub struct Waiters<T> {
+pub(crate) struct Waiters<T> {
     waiting: Vec<(u64, T)>,
 }
 
@@ -230,13 +230,13 @@ impl<T> Default for Waiters<T> {
 }
 
 impl<T> Waiters<T> {
-    pub fn add(&mut self, generation: u64, waiter: T) {
+    pub(crate) fn add(&mut self, generation: u64, waiter: T) {
         self.waiting.push((generation, waiter));
     }
 
     /// Removes and returns the waiters a finished save of `generation`
     /// settles: everyone waiting for it or an older one.
-    pub fn settled_by(&mut self, generation: u64) -> Vec<T> {
+    pub(crate) fn settled_by(&mut self, generation: u64) -> Vec<T> {
         let (settled, rest) = std::mem::take(&mut self.waiting).into_iter().partition(|(g, _)| *g <= generation);
         self.waiting = rest;
         settled.into_iter().map(|(_, waiter)| waiter).collect()

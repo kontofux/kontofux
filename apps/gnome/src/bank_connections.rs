@@ -32,11 +32,11 @@ use crate::bank_setup::{
     self, accounts_not_linked_text, action_button, connection_of, page, plain_row, show_failure, AccountLinkForm,
     TanMediumForm, TanMethodForm,
 };
-use crate::change::Change;
 use crate::iban_text::{self, IbanText, Piece};
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::alert;
 use crate::KontofuxWindow;
+use kontofux_app::change::Change;
 
 /// How far back "Fetch Older Transactions" suggests to go, in days.
 const HISTORY_PRESELECTION_DAYS: i64 = 365;

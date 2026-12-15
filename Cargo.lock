@@ -858,6 +858,7 @@ dependencies = [
 name = "kontofux-app"
 version = "0.0.4"
 dependencies = [
+ "futures-channel",
  "kontofux-core",
  "kontofux-platform",
 ]

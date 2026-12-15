@@ -219,8 +219,8 @@ impl KontofuxTransactionDialog {
         let imp = self.imp();
         imp.accounts.replace(accounts.to_vec());
         // In tree order, children named with their parent.
-        let names = crate::categories::full_names(categories);
-        let ordered: Vec<Category> = crate::categories::tree_order(categories).into_iter().cloned().collect();
+        let names = kontofux_app::categories::full_names(categories);
+        let ordered: Vec<Category> = kontofux_app::categories::tree_order(categories).into_iter().cloned().collect();
         imp.categories.replace(ordered.clone());
         let categories = ordered.as_slice();
         imp.number_format.set(format);

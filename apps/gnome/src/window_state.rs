@@ -30,7 +30,7 @@ const MAX_SIDE: i32 = 16_384;
 /// The window state settings, if the schema is installed.
 pub(crate) fn settings() -> Option<gio::Settings> {
     let schema = schema_source()?.lookup(APP_ID, true)?;
-    let backend = crate::dev_mode::is_dev_mode().then(gio::memory_settings_backend_new);
+    let backend = kontofux_app::dev_mode::is_dev_mode().then(gio::memory_settings_backend_new);
     Some(gio::Settings::new_full(&schema, backend.as_ref(), None))
 }
 

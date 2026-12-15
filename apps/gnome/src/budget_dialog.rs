@@ -31,10 +31,10 @@ use kontofux_core::reports::{Analysis, Budget, CategoryRole, ReportScope};
 use kontofux_core::{Category, Currency, Money, Settings};
 
 use crate::amount_entry::{amount_error_message, connect_amount_formatting, parse_amount_text};
-use crate::change::Change;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::report_text::money_text;
 use crate::window::KontofuxWindow;
+use kontofux_app::change::Change;
 
 /// The categories a budget can be for: those counting as spending, in tree
 /// order with their full names.

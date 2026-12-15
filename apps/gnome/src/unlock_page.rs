@@ -36,10 +36,10 @@ use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use kontofux_core::DatabaseError;
 
-use crate::change::Change;
 use crate::paths::database_path;
-use crate::session::Session;
 use crate::window::KontofuxWindow;
+use kontofux_app::change::Change;
+use kontofux_app::session::Session;
 
 impl KontofuxWindow {
     /// Wires the password and setup pages once.
@@ -345,7 +345,7 @@ impl KontofuxWindow {
 
         let path = database_path();
         // Demo data (dev mode only) ends today.
-        let demo_data_until = crate::dev_mode::is_dev_mode().then(kontofux_app::dates::today);
+        let demo_data_until = kontofux_app::dev_mode::is_dev_mode().then(kontofux_app::dates::today);
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
             let result =
@@ -432,7 +432,7 @@ impl KontofuxWindow {
         imp.login_error_label.set_visible(false);
         imp.restore_backup_button.set_visible(false);
         imp.show_database_button.set_visible(false);
-        self.refresh(crate::change::Views::ALL);
+        self.refresh(kontofux_app::change::Views::ALL);
         imp.stack.set_visible_child_name("main");
         self.update_adaptive_chrome();
         self.set_session_actions_enabled(true);

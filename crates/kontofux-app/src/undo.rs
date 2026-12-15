@@ -32,11 +32,11 @@
 
 /// Names one undoable change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct UndoToken(u64);
+pub struct UndoToken(u64);
 
 /// What undoing did, or why it couldn't.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UndoOutcome {
+pub enum UndoOutcome {
     Restored,
     /// Something else changed since; undoing would lose that.
     Outdated,
@@ -46,7 +46,7 @@ pub(crate) enum UndoOutcome {
 
 /// The newest undoable change; `S` is the snapshot of the data before it.
 #[derive(Debug)]
-pub(crate) struct UndoState<S> {
+pub struct UndoState<S> {
     point: Option<Point<S>>,
     /// The token handed out last.
     last_token: u64,
@@ -71,7 +71,7 @@ struct Point<S> {
 impl<S> UndoState<S> {
     /// Records the change that brought the data to `generation`, with the
     /// data as it was `before`; replaces (and drops) the previous point.
-    pub(crate) fn record(&mut self, generation: u64, before: S) -> UndoToken {
+    pub fn record(&mut self, generation: u64, before: S) -> UndoToken {
         self.last_token += 1;
         self.point = Some(Point { token: self.last_token, generation, before: Some(before) });
         UndoToken(self.last_token)
@@ -79,7 +79,7 @@ impl<S> UndoState<S> {
 
     /// The data reached `generation`: a snapshot from before an older one
     /// can never be restored, so it is dropped.
-    pub(crate) fn changed(&mut self, generation: u64) {
+    pub fn changed(&mut self, generation: u64) {
         if let Some(point) = &mut self.point {
             if point.generation != generation {
                 point.before = None;
@@ -90,7 +90,7 @@ impl<S> UndoState<S> {
     /// The snapshot to restore for undoing the change `token` while the
     /// data is at `generation`; why not, if it can't be undone. Either way
     /// the point is used up, unless `token` isn't the newest one.
-    pub(crate) fn undo(&mut self, token: UndoToken, generation: u64) -> Result<S, UndoOutcome> {
+    pub fn undo(&mut self, token: UndoToken, generation: u64) -> Result<S, UndoOutcome> {
         match self.point.take() {
             None => Err(UndoOutcome::Gone),
             Some(point) if point.token != token.0 => {
@@ -104,14 +104,14 @@ impl<S> UndoState<S> {
 
     /// Drops the point of `token` (its toast went away, or none was
     /// offered); a newer point stays.
-    pub(crate) fn forget(&mut self, token: UndoToken) {
+    pub fn forget(&mut self, token: UndoToken) {
         if self.point.as_ref().is_some_and(|point| point.token == token.0) {
             self.point = None;
         }
     }
 
     /// Drops whatever point there is (the data went away).
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.point = None;
     }
 }

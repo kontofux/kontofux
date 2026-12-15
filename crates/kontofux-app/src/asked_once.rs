@@ -17,7 +17,7 @@ use std::future::Future;
 use futures_channel::oneshot;
 
 /// See the module documentation.
-pub(crate) struct AskedOnce<T, E> {
+pub struct AskedOnce<T, E> {
     state: RefCell<State<T, E>>,
 }
 
@@ -36,7 +36,7 @@ impl<T, E> Default for AskedOnce<T, E> {
 
 impl<T: Clone, E: Clone> AskedOnce<T, E> {
     /// The value, if it is known.
-    pub(crate) fn known(&self) -> Option<T> {
+    pub fn known(&self) -> Option<T> {
         match &*self.state.borrow() {
             State::Known(value) => Some(value.clone()),
             _ => None,
@@ -45,7 +45,7 @@ impl<T: Clone, E: Clone> AskedOnce<T, E> {
 
     /// The value: known, or the answer of the asking running, or what
     /// `ask` answers (kept if it is a value).
-    pub(crate) async fn get<Ask, Answer>(&self, ask: Ask) -> Result<T, E>
+    pub async fn get<Ask, Answer>(&self, ask: Ask) -> Result<T, E>
     where
         Ask: FnOnce() -> Answer,
         Answer: Future<Output = Result<T, E>>,

@@ -25,7 +25,7 @@
 
 use std::sync::Arc;
 
-pub(crate) struct Session {
+pub struct Session {
     /// Shared with a save in flight (see `crate::saver`); changed only
     /// through `KontofuxApplication::mutate`, which copies it first if a
     /// save still reads it.

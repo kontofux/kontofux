@@ -25,7 +25,7 @@ apps/gnome/src/bank_service.rs
 apps/gnome/src/bank_setup.rs
 apps/gnome/src/bank_sync.rs
 apps/gnome/src/budget_dialog.rs
-apps/gnome/src/categories.rs
+crates/kontofux-app/src/categories.rs
 apps/gnome/src/categories_dialog.rs
 apps/gnome/src/categorise_dialog.rs
 apps/gnome/src/category_picker.rs

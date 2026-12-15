@@ -39,10 +39,10 @@ use gtk::{gio, glib};
 use kontofux_core::reports::{CategoryRule, ConditionError, Direction, ReportDataError, RuleCondition};
 use kontofux_core::Settings;
 
-use crate::change::Change;
 use crate::plain_text;
 use crate::report_text::money_text;
 use crate::window::KontofuxWindow;
+use kontofux_app::change::Change;
 
 /// How long typing pauses before the preview is counted again.
 const PREVIEW_DELAY: Duration = Duration::from_millis(300);
@@ -421,8 +421,8 @@ pub(crate) fn present_with(window: &KontofuxWindow, rule: CategoryRule, on_saved
     let app = window.app();
     let categories = app.with_database(|database| {
         let categories = database.categories();
-        let full_names = crate::categories::full_names(categories);
-        let ordered = crate::categories::tree_order(categories);
+        let full_names = kontofux_app::categories::full_names(categories);
+        let ordered = kontofux_app::categories::tree_order(categories);
         let ids: Vec<u64> = ordered.iter().map(|c| c.id).collect();
         let names: Vec<String> = ids.iter().map(|id| full_names.get(id).cloned().unwrap_or_default()).collect();
         (ids, names)

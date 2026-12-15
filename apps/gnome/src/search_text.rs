@@ -22,8 +22,8 @@ use std::sync::Arc;
 use kontofux_core::extras::keys;
 use kontofux_core::{DecimalSeparator, NumberFormat, Transaction};
 
-use crate::purpose_text::purpose_summary;
 use crate::transaction_rows::row_title;
+use kontofux_app::purpose_text::purpose_summary;
 
 /// `text` as the search compares it: every run of whitespace one space
 /// (none at either end), lower case.

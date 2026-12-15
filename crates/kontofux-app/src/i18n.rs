@@ -131,7 +131,7 @@ pub struct LanguageInfo {
     /// (see `init`) — matches a `po/<locale_code>.po` file name,
     /// except for English, which needs no catalog since it's the language
     /// the source strings are already written in.
-    pub locale_code: &'static str,
+    pub(crate) locale_code: &'static str,
     /// Shown in the dropdown in the language's own name (e.g. "Deutsch"
     /// for German), never translated: the standard convention for
     /// language pickers, so a user's own language stays legible no matter
@@ -161,7 +161,7 @@ pub fn locale_code(language: Language) -> Option<&'static str> {
 /// Localized full month name ("January".."December"), for spots like the
 /// transaction list's month headers and the financial summary's period
 /// label.
-pub fn month_name(month: u32) -> String {
+pub(crate) fn month_name(month: u32) -> String {
     match month {
         1 => gettext("January"),
         2 => gettext("February"),

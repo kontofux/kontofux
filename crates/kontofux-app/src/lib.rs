@@ -17,9 +17,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod asked_once;
+pub mod categories;
+pub mod change;
 pub mod dates;
+pub mod dev_mode;
 pub mod i18n;
+pub mod lifecycle;
+pub mod palette;
+pub mod purpose_text;
 pub mod saver;
+pub mod session;
+pub mod undo;
 
 /// The application version: the workspace's in Cargo.toml, which every
 /// crate inherits (the bank helper's too).

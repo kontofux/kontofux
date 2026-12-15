@@ -25,14 +25,14 @@ const FIXED_WIDTHS: [usize; 2] = [27, 35];
 /// The lines of `purpose` as the bank's statement shows them: one per piece
 /// (split at `\n`), each piece split again where a run of two or more
 /// whitespace characters pads a line; lines trimmed, empty ones left out.
-pub(crate) fn purpose_lines(purpose: &str) -> Vec<&str> {
+pub fn purpose_lines(purpose: &str) -> Vec<&str> {
     purpose.split('\n').flat_map(piece_lines).collect()
 }
 
 /// `purpose` as one paragraph, for a row's subtitle: its lines joined by a
 /// space, except where a piece filled a fixed-width line up to its end with
 /// a word that the next piece continues, so a word cut there is whole again.
-pub(crate) fn purpose_summary(purpose: &str) -> String {
+pub fn purpose_summary(purpose: &str) -> String {
     let mut summary = String::with_capacity(purpose.len());
     let mut previous_cut_mid_word = false;
     for piece in purpose.split('\n') {

@@ -37,7 +37,7 @@ use gtk::prelude::*;
 use kontofux_core::reports::{AlertLevel, CategoryColor};
 use kontofux_core::{ColorPalette, Money};
 
-use crate::palette::{self, Variant};
+use kontofux_app::palette::{self, Variant};
 
 /// Label size relative to the desktop's font: like a caption.
 const LABEL_SCALE: f64 = 0.75;

@@ -38,7 +38,7 @@ static DEV_MODE: OnceLock<bool> = OnceLock::new();
 /// exactly once, before anything else in the app calls [`is_dev_mode`] —
 /// `main()` does this as its very first action, ahead of even parsing
 /// locale/gettext setup, so nothing can observe an uninitialized value.
-pub(crate) fn init(dev: bool) {
+pub fn init(dev: bool) {
     DEV_MODE.set(dev).expect("dev_mode::init() called more than once");
 }
 
@@ -51,10 +51,14 @@ pub(crate) fn init(dev: bool) {
 /// `cargo test` run, regardless of `init()` ever having been called) —
 /// nobody running the test suite should have to remember to opt into
 /// isolation from their own real app data first; it's the default
-/// nothing can accidentally bypass. Outside of tests, this reflects
-/// whichever value `init()` was called with — see `--dev` in `main()`.
-pub(crate) fn is_dev_mode() -> bool {
-    if cfg!(test) {
+/// nothing can accidentally bypass. `cfg!(test)` holds only for this
+/// crate's own tests, so the crates that use this one enable the
+/// `test-support` feature in their `[dev-dependencies]`, which does the
+/// same for their tests (the GNOME app checks it in `paths`). Outside of
+/// tests, this reflects whichever value `init()` was called with — see
+/// `--dev` in `main()`.
+pub fn is_dev_mode() -> bool {
+    if cfg!(any(test, feature = "test-support")) {
         return true;
     }
     *DEV_MODE.get().expect("dev_mode::init() must run before is_dev_mode() is called")

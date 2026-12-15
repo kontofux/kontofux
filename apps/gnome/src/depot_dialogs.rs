@@ -48,7 +48,6 @@ use kontofux_banking_app::sync::SyncScope;
 use kontofux_core::depot::{PaymentLink, SecurityEntry};
 use kontofux_core::{Currency, Date, PriceUnit, QuantityKind, Settings, Transaction};
 
-use crate::change::Change;
 use crate::depot_edit::{
     self, EntryChoice, EntryContext, EntryExtra, EntryField, EntryForm, EntryPrefill, SecurityField, SecurityForm,
     SecurityUsage, ENTRY_CHOICES,
@@ -59,6 +58,7 @@ use crate::holdings_view::HoldingsAction;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::{self, mark_invalid};
 use crate::{depot_bank_details, KontofuxWindow};
+use kontofux_app::change::Change;
 
 /// How far back "Get Older Movements From Bank" suggests to go, in days.
 const HISTORY_PRESELECTION_DAYS: i64 = 365;

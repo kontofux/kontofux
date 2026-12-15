@@ -52,6 +52,7 @@ publish = false
 
 # Versions shared by several crates, so they can't drift apart.
 [workspace.dependencies]
+futures-channel = "0.3.32"
 getrandom = "0.4.3"
 # TAN image decoding in the bank helper (kontofux-banking's feature `decode`).
 png = "0.18.1"

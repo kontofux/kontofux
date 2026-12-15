@@ -50,7 +50,7 @@
 
 /// What a window is waiting for before it closes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PendingClose {
+pub enum PendingClose {
     #[default]
     Nothing,
     /// The running save; the close completes once it has finished.
@@ -62,26 +62,26 @@ pub(crate) enum PendingClose {
 
 /// Everything a close request depends on.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CloseState {
-    pub(crate) pending: PendingClose,
+pub struct CloseState {
+    pub pending: PendingClose,
     /// The user chose to close despite changes that could not be saved.
-    pub(crate) discard_unsaved: bool,
+    pub discard_unsaved: bool,
     /// The "cancel the bank operation?" question is showing.
-    pub(crate) bank_question_open: bool,
-    pub(crate) bank_busy: bool,
+    pub bank_question_open: bool,
+    pub bank_busy: bool,
     /// The running bank operation is a quick query that may be stopped
     /// without asking.
-    pub(crate) bank_stops_silently: bool,
-    pub(crate) save_busy: bool,
+    pub bank_stops_silently: bool,
+    pub save_busy: bool,
     /// The newest changes failed to save and nothing is retrying.
-    pub(crate) unsaved_changes: bool,
+    pub unsaved_changes: bool,
     /// The window shows a dialog (nothing is asked on top of it).
-    pub(crate) dialog_visible: bool,
+    pub dialog_visible: bool,
 }
 
 /// What to do about a close request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CloseAction {
+pub enum CloseAction {
     Close,
     /// Stop the bank operation and close once it has ended.
     StopBankOperation,
@@ -96,7 +96,7 @@ pub(crate) enum CloseAction {
 }
 
 /// Decides a close request.
-pub(crate) fn close_decision(state: CloseState) -> CloseAction {
+pub fn close_decision(state: CloseState) -> CloseAction {
     if state.bank_busy {
         return if state.bank_stops_silently {
             CloseAction::StopBankOperation
@@ -119,7 +119,7 @@ pub(crate) fn close_decision(state: CloseState) -> CloseAction {
 }
 
 /// What a window that waited for a save does once it has finished.
-pub(crate) fn close_after_save(succeeded: bool, dialog_visible: bool) -> CloseAction {
+pub fn close_after_save(succeeded: bool, dialog_visible: bool) -> CloseAction {
     if succeeded {
         CloseAction::Close
     } else if dialog_visible {
@@ -131,23 +131,23 @@ pub(crate) fn close_after_save(succeeded: bool, dialog_visible: bool) -> CloseAc
 
 /// What locking depends on.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LockState {
+pub struct LockState {
     /// A bank operation runs, or a series of them (a synchronization,
     /// sending a payment, fetching statements) is under way.
-    pub(crate) bank_busy: bool,
+    pub bank_busy: bool,
     /// A short internal operation needs the session (e.g. a password
     /// change deriving its new key).
-    pub(crate) brief_hold: bool,
-    pub(crate) save_busy: bool,
+    pub brief_hold: bool,
+    pub save_busy: bool,
     /// The newest changes failed to save and nothing is retrying.
-    pub(crate) unsaved_changes: bool,
+    pub unsaved_changes: bool,
     /// This lock request already saved the unsaved changes once more.
-    pub(crate) save_retried: bool,
+    pub save_retried: bool,
 }
 
 /// Whether the database may lock now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LockDecision {
+pub enum LockDecision {
     Now,
     /// Once the bank activity has ended (it is never interrupted).
     AfterBankActivity,
@@ -163,7 +163,7 @@ pub(crate) enum LockDecision {
 }
 
 /// Decides whether the database may lock now.
-pub(crate) fn lock_decision(state: LockState) -> LockDecision {
+pub fn lock_decision(state: LockState) -> LockDecision {
     if state.bank_busy {
         LockDecision::AfterBankActivity
     } else if state.brief_hold {
@@ -183,7 +183,7 @@ pub(crate) fn lock_decision(state: LockState) -> LockDecision {
 
 /// What to do when the desktop session is about to end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SessionEndAction {
+pub enum SessionEndAction {
     /// Everything is on disk: nothing to wait for.
     Allow,
     /// Save the pending changes now; the session waits until that ended.
@@ -195,7 +195,7 @@ pub(crate) enum SessionEndAction {
 /// Decides what the announced end of the desktop session does: a save is
 /// running or due (`save_busy`), or the newest changes failed to save and
 /// nothing is retrying (`unsaved_changes`).
-pub(crate) fn session_end_decision(save_busy: bool, unsaved_changes: bool) -> SessionEndAction {
+pub fn session_end_decision(save_busy: bool, unsaved_changes: bool) -> SessionEndAction {
     if save_busy {
         SessionEndAction::Save
     } else if unsaved_changes {
@@ -207,7 +207,7 @@ pub(crate) fn session_end_decision(save_busy: bool, unsaved_changes: bool) -> Se
 
 /// What the end of the desktop session waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SessionWait {
+pub enum SessionWait {
     /// An order is on its way to the bank and its outcome not known.
     Order,
     /// Changes are on their way to the disk.
@@ -216,7 +216,7 @@ pub(crate) enum SessionWait {
 
 /// What [`SessionInhibition`] needs to hear about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SessionEvent {
+pub enum SessionEvent {
     /// An order is about to be stored as being sent.
     OrderBegins,
     /// An order's outcome is stored in the database (but maybe not saved),
@@ -231,7 +231,7 @@ pub(crate) enum SessionEvent {
 
 /// What to do about the inhibitor after a [`SessionEvent`].
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum InhibitorStep<C> {
+pub enum InhibitorStep<C> {
     Nothing,
     /// Ask the desktop for one, then tell the answer with
     /// [`SessionInhibition::asked`].
@@ -247,7 +247,7 @@ pub(crate) enum InhibitorStep<C> {
 /// would keep the user from logging out (the announced end tries it once
 /// more, as for any change).
 #[derive(Debug)]
-pub(crate) struct SessionInhibition<C> {
+pub struct SessionInhibition<C> {
     /// Orders on their way to the bank (the bank service runs one at a
     /// time; another one fails as busy).
     orders: usize,
@@ -263,7 +263,7 @@ impl<C> Default for SessionInhibition<C> {
 
 impl<C> SessionInhibition<C> {
     /// Takes note of `event`; `save_busy`: a save runs or is due.
-    pub(crate) fn on(&mut self, event: SessionEvent, save_busy: bool) -> InhibitorStep<C> {
+    pub fn on(&mut self, event: SessionEvent, save_busy: bool) -> InhibitorStep<C> {
         match event {
             SessionEvent::OrderBegins => self.orders += 1,
             SessionEvent::OrderEnded => {
@@ -286,7 +286,7 @@ impl<C> SessionInhibition<C> {
 
     /// The desktop's answer to [`InhibitorStep::Ask`]; `None`: it offers no
     /// way to wait (it is asked again at the next event).
-    pub(crate) fn asked(&mut self, inhibitor: Option<C>) {
+    pub fn asked(&mut self, inhibitor: Option<C>) {
         debug_assert!(self.inhibitor.is_none(), "a second inhibitor");
         self.inhibitor = inhibitor;
     }
@@ -297,7 +297,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use kontofux_app::saver::{Flushed, Next, SaverState};
+    use crate::saver::{Flushed, Next, SaverState};
 
     /// [`SessionInhibition`] with a desktop that hands out inhibitors and
     /// the real saver's state.

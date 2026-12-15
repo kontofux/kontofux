@@ -88,13 +88,13 @@ pub(crate) fn picker_entries(
 
 /// Every category in tree order, `chosen` marked as current.
 pub(crate) fn category_entries(categories: &[Category], chosen: Option<u64>) -> Vec<PickerEntry> {
-    let full_names = crate::categories::full_names(categories);
+    let full_names = kontofux_app::categories::full_names(categories);
     let ids: std::collections::HashSet<u64> = categories.iter().map(|c| c.id).collect();
-    crate::categories::tree_order(categories)
+    kontofux_app::categories::tree_order(categories)
         .into_iter()
         .map(|category| PickerEntry {
             choice: Some(category.id),
-            title: crate::categories::display_name(category),
+            title: kontofux_app::categories::display_name(category),
             subtitle: None,
             color: Some(category.color),
             child: category.parent_id.is_some_and(|parent| ids.contains(&parent)),
@@ -113,7 +113,7 @@ pub(crate) fn present(window: &KontofuxWindow, id: u64) {
         let database = &session.database;
         let Some(tx) = database.transaction(id) else { return };
         let automatic = crate::reports::automatic_category(app.analysis().as_deref(), id)
-            .and_then(|category| crate::categories::full_name(database.categories(), category));
+            .and_then(|category| kontofux_app::categories::full_name(database.categories(), category));
         picker_entries(database.categories(), tx.category_id, automatic.as_deref())
     };
     let weak = window.downgrade();

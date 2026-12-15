@@ -31,19 +31,19 @@ use kontofux_core::Database;
 use crate::analysis::AnalysisService;
 use crate::auto_lock::{IdleMonitor, SleepWatch};
 use crate::bank_service::BankService;
-use crate::change::{Change, Changed, Touched};
 use crate::config::{APP_ID, RESOURCE_BASE_PATH};
-use crate::lifecycle::{
+use crate::paths::settings_path;
+use crate::saver::{Saver, SettingsSaver, Snapshot};
+use crate::settings_dialog::KontofuxSettingsDialog;
+use crate::KontofuxWindow;
+use kontofux_app::change::{Change, Changed, Touched};
+use kontofux_app::lifecycle::{
     lock_decision, session_end_decision, InhibitorStep, LockDecision, LockState, SessionEndAction, SessionEvent,
     SessionInhibition, SessionWait,
 };
-use crate::paths::settings_path;
-use crate::saver::{Saver, SettingsSaver, Snapshot};
-use crate::session::Session;
-use crate::settings_dialog::KontofuxSettingsDialog;
-use crate::undo::UndoState;
-pub(crate) use crate::undo::{UndoOutcome, UndoToken};
-use crate::KontofuxWindow;
+use kontofux_app::session::Session;
+use kontofux_app::undo::UndoState;
+pub(crate) use kontofux_app::undo::{UndoOutcome, UndoToken};
 use kontofux_app::VERSION;
 
 /// What asked for the database to lock.
@@ -95,7 +95,7 @@ mod imp {
         pub(crate) analysis: AnalysisService,
 
         /// The most recent undoable change, while its toast shows; the
-        /// database as it was before it (see `crate::undo`).
+        /// database as it was before it (see `kontofux_app::undo`).
         pub(super) undo: RefCell<UndoState<Arc<Database>>>,
 
         /// Makes the desktop session's end wait for an order being sent or
@@ -559,7 +559,7 @@ impl KontofuxApplication {
     }
 
     /// Locks the database: as soon as no bank activity runs and every
-    /// change is on disk (see `crate::lifecycle`). Locking closes open
+    /// change is on disk (see `kontofux_app::lifecycle`). Locking closes open
     /// dialogs, drops the decrypted data and the key, and shows the
     /// password page.
     pub(crate) fn request_lock(&self, trigger: LockTrigger) {

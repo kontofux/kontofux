@@ -36,8 +36,8 @@ use gtk::{gdk, glib};
 use kontofux_core::reports::AlertLevel;
 use kontofux_core::ColorPalette;
 
-use crate::palette::{self, Variant};
 use crate::report_text::Badge;
+use kontofux_app::palette::{self, Variant};
 
 /// - A month heading's own look (its padding is [`MONTH_HEADER_PADDING`]) and an expanded transaction's marker.
 /// - Negative amounts and spending: the theme's error colour, on a label

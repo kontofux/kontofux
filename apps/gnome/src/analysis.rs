@@ -20,7 +20,7 @@
 
 // The application's report analysis (`kontofux_core::reports::Analysis`),
 // rebuilt in the background whenever the session database changes in a way
-// reports show (see `crate::change`):
+// reports show (see `kontofux_app::change`):
 //
 //   - A change only asks for a rebuild; the first request starts a short
 //     timer (`DEBOUNCE`), and every request until it fires is coalesced
@@ -54,7 +54,7 @@ use gtk::{gio, glib};
 use kontofux_core::reports::Analysis;
 
 use crate::application::KontofuxApplication;
-use crate::change::Touched;
+use kontofux_app::change::Touched;
 
 /// How long a change waits for more before the analysis is rebuilt.
 pub(crate) const DEBOUNCE: Duration = Duration::from_millis(150);

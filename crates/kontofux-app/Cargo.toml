@@ -11,5 +11,13 @@ publish.workspace = true
 # library (translations come through `i18n`'s translator), no banking
 # library; portable to every system the app runs on.
 [dependencies]
+# Answers from worker threads (asked_once.rs).
+futures-channel.workspace = true
 kontofux-core = { path = "../kontofux-core" }
 kontofux-platform = { path = "../kontofux-platform" }
+
+[features]
+# For the tests of the crates that use this one (the GNOME app's), enabled
+# only from their `[dev-dependencies]`: dev mode is always on, as in this
+# crate's own tests (src/dev_mode.rs).
+test-support = []

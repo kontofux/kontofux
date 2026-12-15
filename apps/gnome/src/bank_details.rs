@@ -448,7 +448,7 @@ fn part_row(part: &Record, number: usize, (booked_out, currency): (bool, Currenc
         Some(AmountText { text: exact_text(*unsigned, settings), negative: false })
     });
     let iban = part.text(keys::IBAN).map(|iban| Piece::Iban(iban.to_owned()));
-    let purpose = part.text(keys::PURPOSE).map(|purpose| crate::purpose_text::purpose_lines(purpose).join("\n"));
+    let purpose = part.text(keys::PURPOSE).map(|purpose| kontofux_app::purpose_text::purpose_lines(purpose).join("\n"));
     DetailTexts {
         amount,
         ..DetailTexts::of(title, IbanText::join(iban.into_iter().chain(purpose.map(Piece::Text)), "\n"))

@@ -33,9 +33,9 @@ use crate::bank_details::{self, plain_row, row, Section};
 use crate::depot_rows::action_text;
 use crate::detail_row::DetailTexts;
 use crate::iban_text::{IbanText, Piece};
-use crate::purpose_text;
 use crate::transaction_rows::provisional_label;
 use kontofux_app::dates::{format_date, format_timestamp};
+use kontofux_app::purpose_text;
 
 /// What to show of a transaction, besides what can be changed about it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
