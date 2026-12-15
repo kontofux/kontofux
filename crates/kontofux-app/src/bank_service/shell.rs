@@ -52,10 +52,13 @@ pub trait BankShell {
     /// [`ProgressView::set_cancelling`] and calls [`ProgressCancel::cancel`].
     fn progress_view(&self, warning: CancelWarning, cancel: ProgressCancel) -> Rc<dyn ProgressView>;
 
-    /// Tells the user `notice`, presented at once (before this returns);
-    /// the future resolves once the user has closed it (a passing message
-    /// such as a toast: at once). Meanwhile the progress of a series stays
-    /// below it.
+    /// Tells the user `notice`, presented at once (before this returns).
+    /// The driver waits for the future only for the notices after an
+    /// operation ([`BankNotice::BankMessages`],
+    /// [`BankNotice::StoredPinRejected`]): it resolves once the user has
+    /// closed the notice, and until then the progress of a series stays
+    /// below it. For the others the future is dropped, so a shell may
+    /// resolve it at once (a toast, or an alert nothing needs to wait for).
     fn tell(&self, notice: BankNotice) -> LocalFuture;
 
     /// An operation and its helper have ended: what waited for that (a
@@ -149,5 +152,5 @@ pub enum BankNotice {
     /// The backend's record settled payment orders: `executed_despite`
     /// were recorded as not executed but the bank accepted them (the user
     /// may have sent them again), `accepted` had an unknown outcome.
-    PaymentsReconciled { executed_despite: usize, accepted: usize },
+    PaymentsReconciled { executed_despite: u32, accepted: u32 },
 }

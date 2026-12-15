@@ -217,7 +217,7 @@ impl ProgressScope {
 
     /// Names the operation that comes next: `name`, number `number` of
     /// `total`.
-    pub fn set_step(&self, name: &str, number: usize, total: usize) {
+    pub fn set_step(&self, name: &str, number: u32, total: u32) {
         if let Presenter::Dialog(display) = &self.state.presenter {
             display.set_subtitle(Some(step_subtitle(name, number, total)));
         }
@@ -290,12 +290,17 @@ impl BankService {
     /// progress, the helper is the one `app`'s directories name.
     pub fn new(app: &App, shell: Rc<dyn BankShell>) -> Rc<Self> {
         let launcher = Rc::new(PlatformLauncher::new(app.dirs().bank_helper().to_owned()));
-        Self::with_launcher(app, shell, launcher)
+        Self::starting_with(app, shell, launcher)
     }
 
     /// [`Self::new`] with helpers started by `launcher` (the driver's tests
     /// run the bank service in-process).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_launcher(app: &App, shell: Rc<dyn BankShell>, launcher: Rc<dyn HelperLauncher>) -> Rc<Self> {
+        Self::starting_with(app, shell, launcher)
+    }
+
+    fn starting_with(app: &App, shell: Rc<dyn BankShell>, launcher: Rc<dyn HelperLauncher>) -> Rc<Self> {
         Rc::new(BankService {
             app: app.clone(),
             shell,
@@ -1348,9 +1353,10 @@ fn finish(
 /// recorded as not executed that the bank accepted (the user may have sent
 /// it again), or one whose outcome was unknown.
 fn tell_reconciled(service: &BankService, reconciled: &kontofux_banking_app::orders::Reconciled) {
+    let count = |orders: &[u64]| u32::try_from(orders.len()).unwrap_or(u32::MAX);
     let notice = BankNotice::PaymentsReconciled {
-        executed_despite: reconciled.executed_despite.len(),
-        accepted: reconciled.accepted.len(),
+        executed_despite: count(&reconciled.executed_despite),
+        accepted: count(&reconciled.accepted),
     };
     // Nothing waits for it.
     drop(service.shell.tell(notice));

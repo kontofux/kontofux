@@ -86,10 +86,10 @@ pub(crate) async fn synchronize(window: &KontofuxWindow, scope: SyncScope, histo
     }
 
     let mut report = SyncReport { left_out_for_tan: left_out, ..SyncReport::default() };
-    let total = plans.len();
-    for (index, plan) in plans.into_iter().enumerate() {
+    let total = u32::try_from(plans.len()).unwrap_or(u32::MAX);
+    for (number, plan) in (1..).zip(plans) {
         let connection_name = connection_name(&app, plan.connection_id);
-        progress.set_step(&connection_name, index + 1, total);
+        progress.set_step(&connection_name, number, total);
         let response = app.bank_service().run(plan.request()).await;
         let fetched_at = Timestamp::now();
         let outcomes = match response {

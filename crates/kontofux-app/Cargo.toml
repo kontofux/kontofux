@@ -38,5 +38,6 @@ kontofux-core = { path = "../kontofux-core", features = ["test-support"] }
 # For the tests of the crates that use this one (the GNOME app's), enabled
 # only from their `[dev-dependencies]`: dev mode is always on, as in this
 # crate's own tests (src/dev_mode.rs), and the sample rows of bank_details'
-# and depot_bank_details' tests are there.
+# and depot_bank_details' tests are there, and so is the bank service's
+# launcher of in-process helpers (`BankService::with_launcher`).
 test-support = []

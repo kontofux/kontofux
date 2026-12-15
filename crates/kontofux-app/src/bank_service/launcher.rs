@@ -8,7 +8,10 @@
 //! How the bank operation driver gets its helper: one process per
 //! operation, started by `kontofux_platform::helper` ([`PlatformLauncher`]).
 //! The trait lets the driver's tests run the bank service in-process over
-//! pipes instead; nothing else starts helpers.
+//! pipes instead; nothing else starts helpers. Only those tests (this
+//! crate's `test-support` feature) see the trait: an app can't pass a
+//! launcher that ignores the helper's allow-listed environment, working
+//! directory and closed descriptors, or reports a sandbox it hasn't.
 
 use std::ffi::OsString;
 use std::future::Future;

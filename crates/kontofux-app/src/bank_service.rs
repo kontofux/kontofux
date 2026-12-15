@@ -21,7 +21,10 @@ mod progress;
 mod shell;
 
 pub use self::driver::{BankService, DocumentStore, OutcomeRecorder, ProgressCancel, ProgressScope, SyncGuard};
-pub use self::launcher::{HelperChannels, HelperLauncher, HelperProcess, PlatformLauncher};
+// The tests' way of running helpers in-process (`BankService::with_launcher`);
+// the app always starts the installed one (`PlatformLauncher`).
+#[cfg(any(test, feature = "test-support"))]
+pub use self::launcher::{HelperChannels, HelperLauncher, HelperProcess};
 pub use self::progress::ProgressHold;
 pub use self::shell::{Answering, BankNotice, BankShell, InlineStatus, ProgressView, Question, Reply};
 

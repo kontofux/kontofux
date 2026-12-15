@@ -338,13 +338,13 @@ pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: Stateme
     let mut left_at_bank = 0u32;
     let mut failures: Vec<BankFailure> = Vec::new();
     let progress = ProgressScope::dialog(app.bank_service());
-    let total = plans.len();
-    for (index, plan) in plans.into_iter().enumerate() {
+    let total = u32::try_from(plans.len()).unwrap_or(u32::MAX);
+    for (number, plan) in (1..).zip(plans) {
         if progress.is_cancelled() {
             break;
         }
         let name = crate::bank_sync::connection_name(&app, plan.connection_id);
-        progress.set_step(&name, index + 1, total);
+        progress.set_step(&name, number, total);
         let receiver = Receiver { app: app.clone(), plan, stored: Default::default() };
         let response = app.bank_service().run_storing(receiver.plan.request(), &receiver).await;
         stored += receiver.stored.get();

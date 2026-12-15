@@ -57,10 +57,16 @@ impl BankShell for GtkBankShell {
                 // Nobody to ask.
                 return Reply::declined();
             };
+            // The dialog this question registered: ids start at 1 again in
+            // every operation, so the entry may belong to another one's by
+            // the time this one ends.
+            let registered: Rc<RefCell<Option<adw::Dialog>>> = Rc::default();
             let register = {
                 let questions = Rc::clone(&questions);
+                let registered = Rc::clone(&registered);
                 move |dialog: &adw::Dialog| {
                     questions.borrow_mut().insert(id, dialog.clone());
+                    registered.replace(Some(dialog.clone()));
                 }
             };
             let reply = match (&question.prompt, question.remember) {
@@ -87,7 +93,12 @@ impl BankShell for GtkBankShell {
                     Reply { answer, remember: false }
                 }
             };
-            questions.borrow_mut().remove(&id);
+            if let Some(dialog) = registered.take() {
+                let mut questions = questions.borrow_mut();
+                if questions.get(&id) == Some(&dialog) {
+                    questions.remove(&id);
+                }
+            }
             reply
         })
     }
@@ -195,16 +206,16 @@ fn show_notice(app: &KontofuxApplication, notice: &adw::AlertDialog) -> LocalFut
 /// Tells the user about payment orders the backend's record settled: one
 /// recorded as not executed that the bank accepted (the user may have sent
 /// it again), or one whose outcome was unknown.
-fn tell_reconciled(app: &KontofuxApplication, executed_despite: usize, accepted: usize) {
+fn tell_reconciled(app: &KontofuxApplication, executed_despite: u32, accepted: u32) {
     let Some(window) = app.active_window().and_downcast::<crate::window::KontofuxWindow>() else { return };
     if executed_despite > 0 {
-        crate::payment_orders_view::warn_executed_despite(&window, executed_despite);
+        let count = usize::try_from(executed_despite).unwrap_or(usize::MAX);
+        crate::payment_orders_view::warn_executed_despite(&window, count);
     } else if accepted > 0 {
-        let count = u32::try_from(accepted).unwrap_or(u32::MAX);
         window.show_toast(&ngettext(
             "Your bank confirmed a payment order whose outcome was unknown.",
             "Your bank confirmed payment orders whose outcome was unknown.",
-            count,
+            accepted,
         ));
     }
 }

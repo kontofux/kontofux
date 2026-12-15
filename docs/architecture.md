@@ -302,7 +302,10 @@ killed, its questions and progress close, the service is free again and the
 database may lock. Nothing more of it is stored then: an order stays as it
 was stored before it was sent (`Sending`, its outcome unknown, which the
 next unlock records as such), as its recorder belongs to the dropped caller
-and the database isn't changed from a destructor.
+and the database isn't changed from a destructor. Helpers are started only
+by `kontofux-platform` (`PlatformLauncher`); the launcher trait that lets the
+driver's tests run them in-process is there only with the crate's
+`test-support` feature.
 
 **Errors and messages.** `UserMessage { heading, body }` is what a person
 reads, translated through `i18n`. Errors are typed enums with a
