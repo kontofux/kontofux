@@ -19,8 +19,8 @@
  */
 
 // The Transactions tab's rows and which of them are shown, free of GTK so
-// it can be tested; `crate::row_model` puts it into a `GListModel` whose
-// items are made only for the positions on screen.
+// it can be tested; the GNOME app's `row_model` puts it into a `GListModel`
+// whose items are made only for the positions on screen.
 //
 // `RowList` keeps every row of the selected accounts in display order
 // (`crate::transaction_rows`), the transaction rows by id, what the filter

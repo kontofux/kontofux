@@ -5,7 +5,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// IBANs as Kontofux shows and takes them: always the plain IBAN, letters
+// IBANs as Kontofux shows and takes them (a text and where its IBAN is:
+// `kontofux_app::iban_text::IbanText`): always the plain IBAN, letters
 // and digits only, so that selecting and copying one (or a middle click,
 // or dragging it) gives exactly what a bank's form accepts. The gaps
 // between the blocks of four people read it in are in the font, never in
