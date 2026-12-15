@@ -793,9 +793,9 @@ pub(crate) mod tests {
     }
 
     /// Every row, as long as banks usually make them, with their notes; and
-    /// the other forms of the batch, fees, interest and invoices.
-    #[test]
-    fn every_row_fits_the_least_window_and_wraps_only_where_needed() {
+    /// the other forms of the batch, fees, interest and invoices: for the
+    /// GNOME app's test that they fit the least window (`detail_row`).
+    pub(crate) fn every_row() -> Vec<DetailTexts> {
         let money_in = |set: fn(&mut kontofux_core::extras::ExtrasBuilder)| {
             let mut tx = tx(set);
             tx.amount = Money::from_minor(12_345_678, Currency::EUR);
@@ -837,12 +837,12 @@ pub(crate) mod tests {
         .flat_map(all_rows)
         .collect();
         others.extend(rows);
-        let (ours, named): (Vec<DetailTexts>, Vec<DetailTexts>) = others
-            .into_iter()
-            .partition(|row| row.title.is_empty() || crate::display_test::german(&row.title).is_some());
-        assert!(named.len() < 10, "{named:?}");
-        crate::display_test::assert_rows_fit(ours);
-        crate::display_test::assert_named_rows_fit(named);
+        others
+    }
+
+    #[test]
+    fn every_row_is_made() {
+        assert!(every_row().len() > 40);
     }
 
     #[test]

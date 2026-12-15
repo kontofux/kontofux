@@ -297,4 +297,22 @@ mod tests {
         let only_a_note = DetailTexts::new("", "").with_note(Some("Dismissed".into()));
         assert_eq!(reading_order(&only_a_note), (Part::Note, vec![]));
     }
+
+    /// Every row of a booking's bank details, as long as banks usually make
+    /// them, with their notes; and the other forms of the batch, fees,
+    /// interest and invoices.
+    #[test]
+    fn every_bank_detail_row_fits_the_least_window_and_wraps_only_where_needed() {
+        let (ours, named): (Vec<DetailTexts>, Vec<DetailTexts>) = crate::bank_details::tests::every_row()
+            .into_iter()
+            .partition(|row| row.title.is_empty() || crate::display_test::german(&row.title).is_some());
+        assert!(named.len() < 10, "{named:?}");
+        crate::display_test::assert_rows_fit(ours);
+        crate::display_test::assert_named_rows_fit(named);
+    }
+
+    #[test]
+    fn every_securities_detail_row_fits_the_least_window_and_wraps_only_where_needed() {
+        crate::display_test::assert_rows_fit(crate::depot_bank_details::tests::everything(&|title| title.to_owned()));
+    }
 }

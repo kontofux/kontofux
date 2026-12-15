@@ -567,9 +567,4 @@ pub(crate) mod tests {
         let rows = shown(of_position(said(|e| _ = e.records(keys::SUB_BALANCES, parts)), BankExtras::default()));
         assert_eq!((rows.len(), &*rows[0], &*rows[10]), (11, "Other Part: -2", ": and 2 more"));
     }
-
-    #[test]
-    fn every_row_fits_the_least_window_and_wraps_only_where_needed() {
-        crate::display_test::assert_rows_fit(everything(&|title| title.to_owned()));
-    }
 }
