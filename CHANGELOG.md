@@ -7,26 +7,28 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-12-16
+
 ### Changed
 
-- The application's texts, rules and view models are moving out of the
-  GNOME app into a crate without a user interface toolkit
-  (`kontofux-app`), so that apps for other systems can share them; the
-  local time now comes from the C library instead of GLib. The session,
-  saving, undo, the report analysis, locking and unlocking are there now
-  too; the GNOME app provides its main loop, timers and desktop services
-  to it. The bank helper is started by Kontofux's own launcher instead
-  of GIO, with the same environment, working directory and descriptors,
-  and bank operations run in the shared crate as well; the GNOME app asks
-  their questions and shows their progress with the same dialogs as
-  before. Nothing changes for users.
+- Everything but the GNOME user interface can now be shared with apps for
+  other systems: the application's texts, rules and view models, the
+  session, saving, undo, the report analysis, locking and unlocking, and
+  running bank operations are in a crate without a user interface toolkit
+  (`kontofux-app`). The bank helper is started by Kontofux's own launcher
+  instead of GIO, with the same environment, working directory and
+  descriptors. The GNOME app keeps its dialogs and shows and asks the same
+  as before: nothing changes for users.
+- Every change is now also built and tested on 64-bit ARM Linux, and the
+  shared crates on Windows and macOS.
 
 ### Fixed
 
-- Portability of the shared crates, which are now also built and tested on
-  macOS and Windows: the database lock works on systems other than Linux
-  and macOS (it did nothing there), and saving no longer reports an error on
-  Windows. Nothing changes on Linux.
+- The shared crates work on other systems than Linux: the database lock
+  works on systems other than Linux and macOS (it did nothing there), and
+  saving no longer reports an error on Windows. Nothing changes on Linux.
+- A PIN or TAN dialog no longer appears for a bank operation that has
+  already failed because the bank helper stopped right after asking.
 
 ## [0.0.4] - 2026-12-13
 
@@ -312,7 +314,8 @@ The first release.
   files.
 - English and German user interface.
 
-[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.4...HEAD
+[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.5...HEAD
+[0.0.5]: https://github.com/kontofux/kontofux/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/kontofux/kontofux/compare/v0.0.2...v0.0.4
 [0.0.2]: https://github.com/kontofux/kontofux/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/kontofux/kontofux/releases/tag/v0.0.1
