@@ -6,12 +6,11 @@
  */
 
 //! Electronic statements and statement-file import the way the app runs
-//! them: one service session over a socket pair, driven by
+//! them: one service session over a pair of pipes, driven by
 //! `ClientSession`, against a fake backend; then the neutral
 //! post-processing (`statements::pair`/`receive` of what a checkpoint
 //! handed over, `import::to_parsed_statements`) and the database.
 
-use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::Duration;
 
@@ -19,6 +18,7 @@ use kontofux_banking::client::{ClientEvent, ClientSession};
 use kontofux_banking::framing;
 use kontofux_banking::protocol::{ClientMessage, ServiceMessage};
 use kontofux_banking::service::{serve, ServiceConfig};
+use kontofux_banking::testing::duplex_pipe;
 use kontofux_banking::{
     AccountData, AccountRef, AccountStatements, AccountStatementsResult, Answer, Balance, BankBackend, BankError,
     BankErrorKind, Capabilities, ClientInfo, ConnectionRef, FileFormat, ImportFileRequest, ImportedAccount,
@@ -170,15 +170,15 @@ struct Run {
 /// Runs `request` in a fresh service session, answering PIN prompts with
 /// `pin` and checkpoints with `stored`.
 fn run_storing(request: Request, pin: &'static str, stored: bool) -> Run {
-    let (mut client, service) = UnixStream::pair().unwrap();
+    let (mut client, service) = duplex_pipe().unwrap();
     let config = ServiceConfig {
         handshake_timeout: Duration::from_secs(5),
         prompt_timeout: Duration::from_secs(5),
         ..ServiceConfig::default()
     };
     let thread = thread::spawn(move || {
-        let reader = service.try_clone().unwrap();
-        serve(FakeBackend, reader, service, config)
+        let (input, output) = service.into_split();
+        serve(FakeBackend, input, output, config)
     });
     let mut session = ClientSession::new();
     framing::write_frame(&mut client, &framing::frame_bytes(&ClientSession::handshake()).unwrap()).unwrap();

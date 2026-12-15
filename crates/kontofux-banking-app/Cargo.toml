@@ -14,5 +14,8 @@ kontofux-banking = { path = "../kontofux-banking" }
 kontofux-core = { path = "../kontofux-core" }
 
 [dev-dependencies]
+# The in-process channel to the bank service (`testing::duplex_pipe`) of the
+# flow tests in tests/.
+kontofux-banking = { path = "../kontofux-banking", features = ["testing"] }
 # Mutation tests of applying what the helper sent (tests/robustness.rs).
 kontofux-fuzz = { path = "../kontofux-fuzz" }

@@ -6,12 +6,11 @@
  */
 
 //! The whole FinTS PIN/TAN setup, the way the app runs it: one service
-//! session per request, driven through `ClientSession` over a socket pair,
+//! session per request, driven through `ClientSession` over a pair of pipes,
 //! against a fake backend that keeps each login in its own backend state and
 //! asks for PIN and TAN like a bank would. Then the reported accounts are
 //! linked in the database.
 
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -20,6 +19,7 @@ use kontofux_banking::client::{ClientEvent, ClientSession};
 use kontofux_banking::framing;
 use kontofux_banking::protocol::ServiceMessage;
 use kontofux_banking::service::{serve, ServiceConfig};
+use kontofux_banking::testing::duplex_pipe;
 use kontofux_banking::{
     AccountRef, Answer, BankBackend, BankDirectoryEntry, BankError, BankErrorKind, Capabilities, ClientInfo,
     ConnectionProtocol, ConnectionRef, LoginInfo, LoginStatus, Operation, Prompt, RemoteAccount, Request, Response,
@@ -337,7 +337,7 @@ impl App {
     /// Runs `request` in a fresh service session (like a helper process)
     /// and stores the returned state like the app does.
     fn run(&mut self, request: SetupRequest, mut reply: impl FnMut(&Prompt) -> Reply) -> Run {
-        let (mut client, service) = UnixStream::pair().unwrap();
+        let (mut client, service) = duplex_pipe().unwrap();
         let backend = FakeBackend { bank: Arc::clone(&self.bank) };
         let config = ServiceConfig {
             handshake_timeout: Duration::from_secs(5),
@@ -345,8 +345,8 @@ impl App {
             ..ServiceConfig::default()
         };
         let thread = thread::spawn(move || {
-            let reader = service.try_clone().unwrap();
-            serve(backend, reader, service, config)
+            let (input, output) = service.into_split();
+            serve(backend, input, output, config)
         });
 
         let mut session = ClientSession::new();

@@ -5,10 +5,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! The service with a fake backend over in-memory socket pairs.
+//! The service with a fake backend over in-process pipes.
 
 use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::thread::JoinHandle;
 
 use kontofux_model::{BackendId, Timestamp};
@@ -17,6 +16,7 @@ use super::*;
 use crate::prompt::{LeftOut, SecretPrompt, Severity};
 use crate::protocol::{SetupRequest, SetupResponse};
 use crate::secret::Secret;
+use crate::testing::{duplex_pipe, DuplexPipe};
 use crate::types::{Capabilities, SupportedOperations};
 
 type Handler = Box<dyn FnMut(&Operation) -> Result<SetupResponse, BankError> + Send>;
@@ -77,7 +77,7 @@ fn config() -> ServiceConfig {
 
 /// The client end of a service running on its own thread.
 struct Client {
-    stream: UnixStream,
+    stream: DuplexPipe,
     service: Option<JoinHandle<Result<(), ServiceError>>>,
     next_request: u64,
 }
@@ -91,11 +91,11 @@ impl Client {
         config: ServiceConfig,
         handler: impl FnMut(&Operation) -> Result<SetupResponse, BankError> + Send + 'static,
     ) -> Self {
-        let (client, service) = UnixStream::pair().unwrap();
+        let (client, service) = duplex_pipe().unwrap();
         let handler: Handler = Box::new(handler);
         let thread = thread::spawn(move || {
-            let reader = service.try_clone().unwrap();
-            serve(FakeBackend { handler }, reader, service, config)
+            let (input, output) = service.into_split();
+            serve(FakeBackend { handler }, input, output, config)
         });
         Self { stream: client, service: Some(thread), next_request: 1 }
     }
@@ -198,6 +198,16 @@ impl Client {
         self.send(&ClientMessage::Shutdown);
         self.finish()
     }
+
+    /// Closes the connection for writing only (the service reads end of
+    /// file, what it still sends can be read) and waits for the service to
+    /// end.
+    fn close_and_finish(self) -> Result<(), ServiceError> {
+        let Client { stream, service, .. } = self;
+        let (_still_reading, writer) = stream.into_split();
+        drop(writer);
+        service.unwrap().join().unwrap()
+    }
 }
 
 fn pin_prompt() -> SecretPrompt {
@@ -295,8 +305,7 @@ fn oversized_frames_end_the_session_without_allocating() {
 #[test]
 fn a_closed_connection_ends_the_service_quietly() {
     let client = Client::connected(|_| done());
-    client.stream.shutdown(std::net::Shutdown::Write).unwrap();
-    assert_eq!(client.finish(), Ok(()));
+    assert_eq!(client.close_and_finish(), Ok(()));
 }
 
 #[test]
