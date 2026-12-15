@@ -1,0 +1,5 @@
+# Check every file out byte for byte as it is committed, on every system:
+# no line-ending conversion (core.autocrlf), which would change byte-exact
+# test fixtures (bank statements, databases, `include_str!` comparisons)
+# on Windows. Files keep the line endings they were committed with.
+* -text
