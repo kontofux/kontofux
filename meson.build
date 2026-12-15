@@ -11,10 +11,10 @@ if not import('fs').read('Cargo.toml').split('\n').contains(cargo_version_line)
   error('meson.build\'s version @0@ is not the workspace version in Cargo.toml'.format(meson.project_version()))
 endif
 
-# The application id (reverse DNS of the GitHub project). Data files in data/
-# are named after it; crates/kontofux-gnome/src/config.rs (APP_ID) and the
-# GResource prefix in crates/kontofux-gnome/resources/kontofux.gresource.xml
-# must match it (a unit test checks this).
+# The application id (reverse DNS of the GitHub project). Data files in
+# apps/gnome/data/ are named after it; apps/gnome/src/config.rs (APP_ID) and
+# the GResource prefix in apps/gnome/resources/kontofux.gresource.xml must
+# match it (a unit test checks this).
 application_id = 'io.github.kontofux.Kontofux'
 
 i18n = import('i18n')
@@ -25,9 +25,7 @@ gnome = import('gnome')
 # checked here so a missing compiler fails at `meson setup`, clearly.
 add_languages('c', native: false)
 
-subdir('data')
-subdir('src')
-subdir('crates/kontofux-gnome')
+subdir('apps/gnome')
 subdir('po')
 
 gnome.post_install(

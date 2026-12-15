@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn the_schema_has_the_window_keys() {
-        let schema = include_str!("../../../data/io.github.kontofux.Kontofux.gschema.xml");
+        let schema = include_str!("../data/io.github.kontofux.Kontofux.gschema.xml");
         assert!(schema.contains(&format!("<schema id=\"{APP_ID}\"")));
         for key in ["window-width", "window-height", "window-maximized"] {
             assert!(schema.contains(&format!("<key name=\"{key}\"")), "{key}");

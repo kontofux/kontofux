@@ -8,8 +8,8 @@
 // Build configuration: the version and where the installed data lives.
 //
 // The version is the workspace's (Cargo.toml). Meson passes the install
-// locations to its `cargo build` as environment variables (see
-// src/meson.build), read here at compile time, so nothing in the source tree
+// locations to its `cargo build` as environment variables (see this crate's
+// meson.build), read here at compile time, so nothing in the source tree
 // is generated or rewritten by a build. A plain `cargo build` falls back to
 // Meson's default prefix, `/usr/local`; such a binary
 // only runs if Kontofux was also installed there (the GResource bundle,
@@ -79,7 +79,7 @@ mod tests {
     #[test]
     fn the_resource_base_path_is_the_app_id_as_a_path() {
         assert_eq!(RESOURCE_BASE_PATH, format!("/{}", APP_ID.replace('.', "/")));
-        let resources = read("crates/kontofux-gnome/resources/kontofux.gresource.xml");
+        let resources = read("apps/gnome/resources/kontofux.gresource.xml");
         assert!(resources.contains(&format!("prefix=\"{RESOURCE_BASE_PATH}\"")), "GResource prefix");
     }
 
@@ -87,12 +87,12 @@ mod tests {
     fn meson_and_the_data_files_use_the_app_id() {
         assert!(read("meson.build").contains(&format!("application_id = '{APP_ID}'")));
         for suffix in [".desktop.in", ".metainfo.xml.in", ".gschema.xml", ".service.in"] {
-            let file = format!("data/{APP_ID}{suffix}");
+            let file = format!("apps/gnome/data/{APP_ID}{suffix}");
             assert!(repo_root().join(&file).is_file(), "missing {file}");
         }
-        assert!(read(&format!("data/{APP_ID}.metainfo.xml.in")).contains(&format!("<id>{APP_ID}</id>")));
-        assert!(read(&format!("data/{APP_ID}.desktop.in")).contains(&format!("Icon={APP_ID}\n")));
-        assert!(read(&format!("data/{APP_ID}.service.in")).contains(&format!("Name={APP_ID}\n")));
+        assert!(read(&format!("apps/gnome/data/{APP_ID}.metainfo.xml.in")).contains(&format!("<id>{APP_ID}</id>")));
+        assert!(read(&format!("apps/gnome/data/{APP_ID}.desktop.in")).contains(&format!("Icon={APP_ID}\n")));
+        assert!(read(&format!("apps/gnome/data/{APP_ID}.service.in")).contains(&format!("Name={APP_ID}\n")));
         assert!(read(&format!("{APP_ID}.json")).contains(&format!("\"id\" : \"{APP_ID}\"")));
     }
 
@@ -114,7 +114,7 @@ mod tests {
         let version = VERSION;
         let meson = read("meson.build");
         assert_eq!(quoted_after(&meson, "version:"), Some(version), "meson.build");
-        let metainfo = read(&format!("data/{APP_ID}.metainfo.xml.in"));
+        let metainfo = read(&format!("apps/gnome/data/{APP_ID}.metainfo.xml.in"));
         assert_eq!(quoted_after(&metainfo, "<release "), Some(version), "the metainfo's newest release");
         let changelog = read("CHANGELOG.md");
         let newest =
@@ -122,13 +122,16 @@ mod tests {
         assert_eq!(newest.and_then(|section| section.split(']').next()), Some(version), "CHANGELOG.md");
         assert!(changelog.contains(&format!("\n[{version}]: ")), "CHANGELOG.md links the section");
         let workspace = read("Cargo.toml");
-        let members = workspace.lines().filter_map(|line| line.trim().strip_prefix("\"crates/")?.strip_suffix("\","));
+        let members = workspace
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+            .filter(|member| member.starts_with("crates/") || member.starts_with("apps/"));
         let mut count = 0;
         for member in members {
-            let manifest = read(&format!("crates/{member}/Cargo.toml"));
+            let manifest = read(&format!("{member}/Cargo.toml"));
             assert!(manifest.contains("\nversion.workspace = true\n"), "{member} inherits the version");
             count += 1;
         }
-        assert!(count >= 9, "the workspace's members were found");
+        assert!(count >= 10, "the workspace's members were found");
     }
 }

@@ -21,11 +21,11 @@ glib = { version = "0.20", features = ["log"] }
 gtk = { version = "0.9", package = "gtk4", features = ["gnome_47"] }
 # Online banking through the bank helper process. Only the backend-neutral
 # crates: the app never links a banking backend (see docs/architecture.md).
-kontofux-banking = { path = "../kontofux-banking" }
-kontofux-banking-app = { path = "../kontofux-banking-app" }
-kontofux-core = { path = "../kontofux-core" }
+kontofux-banking = { path = "../../crates/kontofux-banking" }
+kontofux-banking-app = { path = "../../crates/kontofux-banking-app" }
+kontofux-core = { path = "../../crates/kontofux-core" }
 # No core dumps of the app's memory (src/main.rs).
-kontofux-sandbox = { path = "../kontofux-sandbox" }
+kontofux-sandbox = { path = "../../crates/kontofux-sandbox" }
 # getuid and O_NOFOLLOW for the private documents directory.
 libc.workspace = true
 log.workspace = true
@@ -38,7 +38,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 # Big generated databases for the tests of the transaction list.
-kontofux-core = { path = "../kontofux-core", features = ["test-support"] }
+kontofux-core = { path = "../../crates/kontofux-core", features = ["test-support"] }
 
 [dependencies.adw]
 package = "libadwaita"
