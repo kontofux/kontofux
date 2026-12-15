@@ -137,6 +137,148 @@ Known gaps, port work for a Windows or macOS app (not needed by Linux):
 - macOS: `File::sync_all` is `fcntl(F_FULLFSYNC)`, also for the directory
   fsync; CI's macOS job runs the storage tests against it.
 
+### Application layer
+
+`kontofux_app::application::App` is the application without a toolkit:
+what the GNOME app's `KontofuxApplication` held that isn't GTK. One `App`
+exists per process. It owns the settings and their saver, the session (the
+unlocked database, its key and file; `session::Session`), the database's
+saver, undo, the report analysis, locking and the end of the desktop
+session. A shell (today only the GNOME app) creates it, implements `Host`
+for it and registers an observer; everything else is calls into `App`.
+GTK, GLib and gettext types appear nowhere in its API.
+
+**Threading.** `App` is a cheap handle (`Rc`) that lives on the UI thread
+and is `!Send`, like everything it hands out; it is never locked, so a
+re-entrant mistake panics with a backtrace instead of deadlocking. Heavy
+work runs on worker threads that `App` starts itself (`std::thread`):
+deriving keys (unlock, create, change password), saves, settings writes,
+the analysis, removing unused attachments. Only `Send` data crosses; the
+result comes back through a `futures-channel` oneshot to a future the host
+runs on the UI thread. No public call blocks, except `shutdown`, which
+saves on the UI thread as the last thing the process does. A worker that
+panics counts as a failure of its job (the same as before).
+
+**What the shell provides: `Host`** (`host.rs`), called on the UI thread:
+
+| Method | GTK | Used for |
+|---|---|---|
+| `now() -> Instant` | `Instant::now()` | every time the saver and the inactivity check decide by; tests run a manual clock |
+| `spawn(LocalFuture)` | `glib::spawn_future_local` | completing worker results, the flows below |
+| `call_later(Duration, Box<dyn FnOnce()>) -> TimerId`, `cancel(TimerId)` | `glib::timeout_add_local_once`, `SourceId::remove` | a due save, a save's retry, the analysis debounce, the inactivity check |
+| `call_when_idle(Box<dyn FnOnce()>)` | `glib::idle_add_local_once` | a lock that waited: tried once the main loop is idle, never in the middle of what just finished (a bank operation's caller stores its results first); a zero-delay timer would run before other pending work |
+| `keep_alive() -> KeepAlive` | `gio::Application::hold` | the process can't end while a save runs or is due, or settings are written |
+| `inhibit_session_end(reason) -> Option<SessionEndInhibitor>`, `release_session_end(SessionEndInhibitor)` | `GtkApplication::inhibit(LOGOUT)`, `uninhibit` | an order on its way to the bank, a save at the end of the desktop session |
+
+`TimerId` and `SessionEndInhibitor` are ids (`u64`) the host chooses;
+`KeepAlive` is a guard that releases when dropped. `now()` is not in the
+plan's list: it is the one clock of `App`, so tests can fake it (the state
+machines already take the time as a parameter). The local date stays
+`dates::today()`.
+
+**Observers** (`AppObserver`, every method with an owned argument and an
+empty default): `session_started()`, `database_changed(Changed)`,
+`analysis_published(Touched)`, `save_finished(SaveFinished)` (whether it
+succeeded, why the newest save failed, whether no save runs or is due any
+more), `settings_changed(Settings)`, `lock_refused()` (an automatic lock was
+refused while changes are unsaved), `locked(LockTrigger)` and
+`notice(Notice)` (a message for the user; `Notice::message()` gives its
+`UserMessage`, and the kind tells the shell where to show it).
+`add_observer(&Rc<dyn AppObserver>) -> ObserverToken` keeps only a weak
+reference; `remove_observer(token)` removes it. Observers are called on the
+UI thread with no borrow of `App` held, so they may call back into it (read
+the database, change it); one removed while a notification runs is not
+called any more. A foreign observer (FFI) is kept alive by the FFI crate,
+not by `App`, and holds the app weakly: a strong back reference would be a
+cycle no garbage collector sees.
+
+The order of one change is fixed: the database changes → the saver is told
+→ undo is told → the analysis is asked for (if reports show the change) →
+observers are told. `locked` is told as the session ends but before its data
+is dropped: undo, the inactivity check, the save timers and the analysis
+end first, then the shell closes dialogs and clears its views, then key and
+database go.
+
+**Commands and the migration API.** The API a shell calls is named commands
+with owned arguments: `unlock(Zeroizing<String>)`, `create(…)`,
+`change_password(current, new)`, `update_settings(Settings)`,
+`set_flicker_settings`, `request_lock(LockTrigger)`, `note_activity()`,
+`session_ending()`, `hurry_save()`, `retry_save()`, `flush()`, `undo(token)`,
+`forget_undo(token)`, `refresh_analysis_if_outdated(today)`, `shutdown()`,
+and reads (`settings()`, `database() -> Option<Arc<Database>>`,
+`analysis()`, `save_busy()`, `has_unsaved_changes()`, `save_failure()`,
+`dirs()`). For Rust callers there are also a borrowed form
+(`session() -> Ref<Option<Session>>`, `with_database(read)`) and the
+closures over `&mut Database` the GNOME app's modules still use:
+`mutate(change, f) -> Option<R>`, `try_mutate(change, f) ->
+Option<Result<T, E>>` and `mutate_with_undo(change, f) -> Option<Result<(T,
+UndoToken), E>>` (`None`: locked). They are not part of what an FFI crate
+exports; a test in the GNOME app (`change_ratchet.rs`) keeps the number of
+their call sites from growing, and it goes down as modules move to named
+commands.
+
+Known issue (kept as it is; to be fixed with the backups work): a
+`try_mutate` or `mutate_with_undo` whose closure changed the database and
+then returned `Err` leaves that partial change in memory; it is neither
+announced nor saved on its own, but the next change's save writes it. Both
+go through one private function (`change_database`), so the fix, putting
+the version from before back, is local to it.
+
+**Undo**: an undoable change returns an `UndoToken`; the shell shows its own
+toast and calls `undo(token) -> UndoOutcome` or `forget_undo(token)`
+(`undo::UndoState`, unchanged).
+
+**Holds.** `hold_unlocked() -> UnlockHold` keeps the database from locking
+during bank activity: the GNOME app's bank service holds one while an
+operation runs, a synchronization, payment or statement fetch for its
+whole series. A lock asked for meanwhile happens once the last hold is
+dropped. `hold_session_for_order() -> OrderHold` makes the end of the
+desktop session wait for an order (see §7). Both are guards with a weak
+reference to the app.
+
+**Asynchronous flows** are methods that return a `'static` future (it holds
+its own handle to the app, so an FFI crate can run it on the UI thread and
+deliver the result to a completion callback): `unlock` and `create` (key
+derivation on a worker, then the session starts: the saver, analysis and
+inactivity check begin, observers hear `session_started`, payments
+interrupted last time are marked unknown and unused logins removed, old
+attachment files are collected) return `Unlocked { interrupted_payments }`;
+`change_password` waits for the new key, then saves with it and says
+whether that reached the disk. Passwords enter only as `Zeroizing<String>`
+and are moved into the worker, never copied.
+
+**Errors and messages.** `UserMessage { heading, body }` is what a person
+reads, translated through `i18n`. Errors are typed enums with a
+`message()`: `unlock_page::UnlockError` (wrong or empty password, newer
+version, damaged — with the file's path, where the shell offers the backup
+—, unreadable, already open, failed), `unlock_page::CreateError`,
+`password_dialog::ChangePasswordError` (its `Locked` has no message: locking
+closed the dialog), `saver::SaveFailure`, and `Notice`. Log records stay
+English and are written where the error is decided, inside `App`.
+
+**Directories.** `paths::AppDirs` is built by the shell from what its
+system says: the user's data directory (GTK: `glib::user_data_dir()`, which
+follows `$XDG_DATA_HOME` and the Flatpak), the private runtime directory
+(`$XDG_RUNTIME_DIR`, only if absolute) and the bank helper's path (from the
+build). `kontofux-app` appends the names: `kontofux` or, in dev mode,
+`kontofux_dev` (decided when the `AppDirs` is built, so `dev_mode::init`
+runs first), then `database.kfxdb`, `settings.xml`, `attachments/` beside
+the database, `documents/` in the runtime directory. Tests of every crate
+that uses `kontofux-app` are in dev mode (feature `test-support`), so no
+test can reach a real data directory; `kontofux-app` and the GNOME app
+check this. `application::StartSettings::load` reads the settings before
+the app exists (the language must be known before translations are set up).
+
+**What stays in the GNOME app**: `KontofuxApplication` is a GObject that
+holds the `App`, implements `Host` (`GtkHost`) and one observer that
+forwards to its windows (and the palette, and the documents' removal at
+lock), and keeps the GTK actions, About, Preferences, windows, the input
+event controller that counts activity, the screen-lock notification and
+the logind watch for suspend (each calls `request_lock`), and the private
+directory for opened documents. Bank operations still run in the GNOME
+app's `BankService`, which reaches the session, the saver and the holds
+through `App`.
+
 ## 2. Data model (schema 3)
 
 The whole database is one in-memory value, `kontofux_core::Database`, loaded
