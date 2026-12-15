@@ -37,13 +37,13 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gettextrs::{gettext, pgettext};
+use crate::i18n::{gettext, pgettext};
 use kontofux_core::reports::{Analysis, AssignmentSource, Transfer, TransferCounterpart, TransferFound, TransferMark};
 use kontofux_core::{BookingStatus, Category, Database, Date, Money, NumberFormat, Settings, Transaction};
 
+use crate::purpose_text::purpose_summary;
 use crate::report_text::{transfer_found_text, transfer_text, SeriesMembership};
 use crate::search_text::{fold, transaction_text, SharedName};
-use kontofux_app::purpose_text::purpose_summary;
 
 /// A fast hasher for the list's own keys: transaction ids, dates and
 /// months. They are Kontofux's own numbers, never chosen by someone who
@@ -52,7 +52,7 @@ use kontofux_app::purpose_text::purpose_summary;
 /// the cost of a pass over a long list (a multiply per value, as in
 /// rustc's FxHash).
 #[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct IdHasher(u64);
+pub struct IdHasher(u64);
 
 impl IdHasher {
     fn add(&mut self, value: u64) {
@@ -98,7 +98,7 @@ pub(crate) type IdMap<K, V> = HashMap<K, V, BuildHasherDefault<IdHasher>>;
 pub(crate) type IdSet<K> = HashSet<K, BuildHasherDefault<IdHasher>>;
 
 /// A month as (year, month).
-pub(crate) type MonthKey = (i32, u32);
+pub type MonthKey = (i32, u32);
 
 pub(crate) fn month_of(date: Date) -> MonthKey {
     (date.year(), date.month())
@@ -106,7 +106,7 @@ pub(crate) fn month_of(date: Date) -> MonthKey {
 
 /// Why a transaction has its category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CategorySource {
+pub enum CategorySource {
     /// The user chose it.
     Manual,
     /// A built-in rule.
@@ -119,11 +119,11 @@ pub(crate) enum CategorySource {
 
 /// The category a transaction counts under, as the list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CategoryLabel {
+pub struct CategoryLabel {
     /// The full name, e.g. "Groceries › Supermarket" (shared by every row
     /// of the category).
-    pub(crate) name: Rc<SharedName>,
-    pub(crate) source: CategorySource,
+    pub name: Rc<SharedName>,
+    pub source: CategorySource,
 }
 
 /// The category `tx` counts under: the user's choice as stored now, else
@@ -151,7 +151,7 @@ pub(crate) fn effective_category(
 
 /// Every category's full name by id, to share among rows.
 pub(crate) fn shared_names(categories: &[Category]) -> HashMap<u64, Rc<SharedName>> {
-    kontofux_app::categories::full_names(categories)
+    crate::categories::full_names(categories)
         .into_iter()
         .map(|(id, name)| (id, Rc::new(SharedName::new(&name))))
         .collect()
@@ -160,15 +160,15 @@ pub(crate) fn shared_names(categories: &[Category]) -> HashMap<u64, Rc<SharedNam
 /// The names rows show, shared among them: categories' full names, and the
 /// user's accounts (in Kontofux and outside it) for transfers.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct RowNames {
+pub struct RowNames {
     pub(crate) categories: HashMap<u64, Rc<SharedName>>,
     pub(crate) accounts: HashMap<TransferCounterpart, Rc<SharedName>>,
     /// The database has a securities account.
-    pub(crate) has_depots: bool,
+    pub has_depots: bool,
 }
 
 impl RowNames {
-    pub(crate) fn of(database: &Database) -> Self {
+    pub fn of(database: &Database) -> Self {
         RowNames {
             categories: shared_names(database.categories()),
             accounts: crate::report_text::account_names(database)
@@ -180,7 +180,7 @@ impl RowNames {
     }
 
     /// Whether `database` has a securities account.
-    pub(crate) fn has_depots(database: &Database) -> bool {
+    pub fn has_depots(database: &Database) -> bool {
         database
             .account_groups
             .iter()
@@ -197,18 +197,18 @@ impl RowNames {
 
 /// A transfer between the user's accounts, as the list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TransferLabel {
+pub struct TransferLabel {
     /// The other account's name; `None` when it isn't known.
-    pub(crate) account: Option<Rc<SharedName>>,
+    pub account: Option<Rc<SharedName>>,
     /// Money came in from the other account.
-    pub(crate) incoming: bool,
-    pub(crate) found: TransferFound,
+    pub incoming: bool,
+    pub found: TransferFound,
 }
 
 /// Whether `tx` moved money between the user's accounts, as `analysis`
 /// found (with the user's mark as stored now, so a mark shows before the
 /// analysis catches up).
-pub(crate) fn transfer_of(tx: &Transaction, analysis: Option<&Analysis>) -> Option<Transfer> {
+pub fn transfer_of(tx: &Transaction, analysis: Option<&Analysis>) -> Option<Transfer> {
     let found = analysis.and_then(|analysis| analysis.assignment(tx.id)).and_then(|a| a.transfer);
     match (tx.transfer, found) {
         (Some(TransferMark::NotTransfer), _) => None,
@@ -231,12 +231,12 @@ pub(crate) fn transfer_label(tx: &Transaction, names: &RowNames, analysis: Optio
 /// What a transaction row shows besides the transaction itself: what the
 /// analysis (and the names of categories and accounts) make of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RowLabels {
-    pub(crate) category: Option<CategoryLabel>,
+pub struct RowLabels {
+    pub category: Option<CategoryLabel>,
     /// It moved money between the user's accounts.
-    pub(crate) transfer: Option<TransferLabel>,
+    pub transfer: Option<TransferLabel>,
     /// The recurring payment it belongs to (in its details).
-    pub(crate) recurring: Option<SeriesMembership>,
+    pub recurring: Option<SeriesMembership>,
 }
 
 impl RowLabels {
@@ -252,8 +252,8 @@ impl RowLabels {
 
 /// What the list shows of one transaction.
 #[derive(Debug)]
-pub(crate) struct TransactionRow {
-    pub(crate) id: u64,
+pub struct TransactionRow {
+    pub id: u64,
     /// The booking date (also in `tx`; here for ordering without
     /// following the pointer).
     pub(crate) date: Date,
@@ -261,8 +261,8 @@ pub(crate) struct TransactionRow {
     /// database, never copied. The database replaces the `Arc` of a
     /// transaction it changes (the row's clone keeps it from changing in
     /// place), so `Arc::ptr_eq` with the stored one says it is unchanged.
-    pub(crate) tx: Arc<Transaction>,
-    pub(crate) labels: RowLabels,
+    pub tx: Arc<Transaction>,
+    pub labels: RowLabels,
     /// The purpose as the row shows it (`purpose_summary`), made the first
     /// time the row is shown or searched.
     summary: OnceCell<String>,
@@ -280,16 +280,16 @@ pub(crate) struct TransactionRow {
 /// purpose: made once per row, not each time the list view binds it to a
 /// widget while scrolling.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RowTexts {
+pub struct RowTexts {
     /// "-12,34 €".
-    pub(crate) amount: String,
-    pub(crate) category: Option<CategoryText>,
+    pub amount: String,
+    pub category: Option<CategoryText>,
     /// "Pending" or "Future"; `None` for a booked one.
-    pub(crate) provisional: Option<String>,
+    pub provisional: Option<String>,
     /// The row's states for screen readers ("Unreviewed, Pending").
-    pub(crate) states: String,
+    pub states: String,
     /// The accessible label of its check box ("Select “REWE”").
-    pub(crate) select: String,
+    pub select: String,
 }
 
 impl RowTexts {
@@ -308,7 +308,7 @@ impl RowTexts {
 
 /// What a transaction's row is called: the counterparty, or where the bank
 /// names none (a batch, a fee) what it calls the booking.
-pub(crate) fn row_title(tx: &Transaction) -> &str {
+pub fn row_title(tx: &Transaction) -> &str {
     if tx.counterparty.trim().is_empty() {
         tx.booking_text.as_deref().unwrap_or_default()
     } else {
@@ -318,18 +318,18 @@ pub(crate) fn row_title(tx: &Transaction) -> &str {
 
 /// An amount as the list shows it: "-1.234,56 €".
 pub(crate) fn amount_text(amount: Money, settings: Settings) -> String {
-    format!("{} {}", settings.format_money(amount), kontofux_app::i18n::currency_symbol(amount.currency().as_str()))
+    format!("{} {}", settings.format_money(amount), crate::i18n::currency_symbol(amount.currency().as_str()))
 }
 
 /// What a row's category column says: the category, or for a transfer
 /// between the user's accounts its other account.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CategoryText {
+pub struct CategoryText {
     /// "Groceries › Supermarket", or "To “Tagesgeld”".
-    pub(crate) text: String,
+    pub text: String,
     /// Why it applies; `None` for a category the user chose.
-    pub(crate) reason: Option<String>,
-    pub(crate) is_transfer: bool,
+    pub reason: Option<String>,
+    pub is_transfer: bool,
 }
 
 impl CategoryText {
@@ -352,7 +352,7 @@ impl CategoryText {
 
     /// The tooltip of the text, with the whole text if the column cuts it
     /// off (`cut`).
-    pub(crate) fn tooltip(&self, cut: bool) -> Option<String> {
+    pub fn tooltip(&self, cut: bool) -> Option<String> {
         match (&self.reason, cut) {
             (Some(reason), true) => Some(format!("{}\n{reason}", self.text)),
             (Some(reason), false) => Some(reason.clone()),
@@ -363,7 +363,7 @@ impl CategoryText {
 }
 
 /// Why a category applies, in words; `None` for the user's own choice.
-pub(crate) fn source_text(source: CategorySource) -> Option<String> {
+pub fn source_text(source: CategorySource) -> Option<String> {
     match source {
         CategorySource::Manual => None,
         CategorySource::Automatic => Some(gettext("Categorised automatically")),
@@ -374,7 +374,7 @@ pub(crate) fn source_text(source: CategorySource) -> Option<String> {
 
 /// What a transaction row says beyond its texts, for screen readers (the
 /// dot and the stripes are only seen).
-pub(crate) fn row_states(reviewed: bool, status: BookingStatus) -> String {
+pub fn row_states(reviewed: bool, status: BookingStatus) -> String {
     let mut states = Vec::new();
     if !reviewed {
         states.push(gettext("Unreviewed"));
@@ -387,7 +387,7 @@ pub(crate) fn row_states(reviewed: bool, status: BookingStatus) -> String {
 
 /// What a row says about an entry the bank hasn't booked yet; `None` for a
 /// booked one.
-pub(crate) fn provisional_label(status: BookingStatus) -> Option<String> {
+pub fn provisional_label(status: BookingStatus) -> Option<String> {
     match status {
         BookingStatus::Booked => None,
         BookingStatus::Pending => Some(gettext("Pending")),
@@ -404,7 +404,7 @@ impl PartialEq for TransactionRow {
 }
 
 impl TransactionRow {
-    pub(crate) fn new(tx: &Arc<Transaction>, labels: RowLabels) -> Self {
+    pub fn new(tx: &Arc<Transaction>, labels: RowLabels) -> Self {
         TransactionRow {
             id: tx.id,
             date: tx.booking_date,
@@ -419,13 +419,13 @@ impl TransactionRow {
     /// The purpose as the row shows it: at most two lines' worth of the
     /// bank's lines as one paragraph (see `purpose_text`), of the purpose
     /// the details show (`Transaction::whole_purpose`).
-    pub(crate) fn summary(&self) -> &str {
+    pub fn summary(&self) -> &str {
         self.summary.get_or_init(|| purpose_summary(self.tx.whole_purpose()))
     }
 
     /// The texts of the row's widgets in `settings`' number format, made
     /// once (again only if the number format changes).
-    pub(crate) fn texts(&self, settings: Settings) -> Rc<RowTexts> {
+    pub fn texts(&self, settings: Settings) -> Rc<RowTexts> {
         let format = settings.number_format();
         if let Some((made_in, texts)) = &*self.texts.borrow() {
             if *made_in == format {
@@ -442,7 +442,7 @@ impl TransactionRow {
         Arc::ptr_eq(&self.tx, tx) && self.labels == *labels
     }
 
-    pub(crate) fn reviewed(&self) -> bool {
+    pub fn reviewed(&self) -> bool {
         self.tx.checkmark
     }
 
@@ -469,7 +469,7 @@ impl TransactionRow {
 
     /// Takes `text` (built elsewhere from this row's transaction) as the
     /// search text, unless the row has one.
-    pub(crate) fn set_search_text(&self, text: Arc<str>) {
+    pub fn set_search_text(&self, text: Arc<str>) {
         self.search_text.borrow_mut().get_or_insert(text);
     }
 
@@ -481,7 +481,7 @@ impl TransactionRow {
 
 /// One row of the list.
 #[derive(Debug, Clone)]
-pub(crate) enum Row {
+pub enum Row {
     Month(MonthKey),
     Day(Date),
     Transaction(Rc<TransactionRow>),
@@ -500,7 +500,7 @@ impl PartialEq for Row {
 
 impl Row {
     /// The transaction row, if it is one.
-    pub(crate) fn transaction(&self) -> Option<&Rc<TransactionRow>> {
+    pub fn transaction(&self) -> Option<&Rc<TransactionRow>> {
         match self {
             Row::Transaction(row) => Some(row),
             Row::Month(_) | Row::Day(_) => None,
@@ -519,7 +519,7 @@ impl Row {
 
 /// In which order the list shows days and months.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SortOrder {
+pub enum SortOrder {
     #[default]
     NewestFirst,
     OldestFirst,
@@ -609,24 +609,24 @@ pub(crate) fn rows_by_id(rows: &[Row]) -> IdMap<u64, Rc<TransactionRow>> {
 
 /// What the list is narrowed to.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct RowFilter {
+pub struct RowFilter {
     /// The search text folded like the text it is looked for in (see
     /// `search_text::fold`); empty matches everything.
     needle: String,
-    pub(crate) unreviewed_only: bool,
-    pub(crate) pending_only: bool,
+    pub unreviewed_only: bool,
+    pub pending_only: bool,
     /// Only these transactions (a figure of the Reports tab).
-    pub(crate) selection: Option<Rc<HashSet<u64>>>,
+    pub selection: Option<Rc<HashSet<u64>>>,
 }
 
 impl RowFilter {
-    pub(crate) fn set_search(&mut self, text: &str) {
+    pub fn set_search(&mut self, text: &str) {
         self.needle = fold(text);
     }
 
     /// Whether a search text narrows the list (so the rows' search texts
     /// are needed).
-    pub(crate) fn has_search(&self) -> bool {
+    pub fn has_search(&self) -> bool {
         !self.needle.is_empty()
     }
 
@@ -787,7 +787,7 @@ pub(crate) fn is_visible(row: &Row, matches: Option<&Matches>, collapsed: &IdSet
 /// The transactions whose row may show differently with the analysis
 /// `new` than with `old`: their category, transfer or recurring payment
 /// differs. Made on the analysis worker, so the list updates only them.
-pub(crate) fn analysis_changes(database: &Database, old: &Analysis, new: &Analysis) -> HashSet<u64> {
+pub fn analysis_changes(database: &Database, old: &Analysis, new: &Analysis) -> HashSet<u64> {
     let series = |analysis: &Analysis, id| analysis.series_of_transaction(id).map(SeriesMembership::of);
     database
         .transactions
@@ -806,43 +806,43 @@ pub(crate) fn analysis_changes(database: &Database, old: &Analysis, new: &Analys
 /// Every operation is at most one pass over the rows; rows are bound by
 /// looking an id up, so a selection costs nothing per row on screen.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct RowSelection {
+pub struct RowSelection {
     ids: HashSet<u64>,
     anchor: Option<u64>,
 }
 
 impl RowSelection {
     /// A selection of `ids` (without an anchor).
-    pub(crate) fn from_ids(ids: HashSet<u64>) -> Self {
+    pub fn from_ids(ids: HashSet<u64>) -> Self {
         RowSelection { ids, anchor: None }
     }
 
-    pub(crate) fn ids(&self) -> &HashSet<u64> {
+    pub fn ids(&self) -> &HashSet<u64> {
         &self.ids
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.ids.len()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }
 
-    pub(crate) fn contains(&self, id: u64) -> bool {
+    pub fn contains(&self, id: u64) -> bool {
         self.ids.contains(&id)
     }
 
     /// Whether the menu of transaction `id` acts on the whole selection:
     /// it is one of several selected. The menu of a transaction outside
     /// the selection, or of the only selected one, acts on it alone.
-    pub(crate) fn menu_acts_on_selection(&self, id: u64) -> bool {
+    pub fn menu_acts_on_selection(&self, id: u64) -> bool {
         self.ids.len() > 1 && self.ids.contains(&id)
     }
 
     /// Selects `id` or, if it is selected, deselects it; a range starts
     /// there.
-    pub(crate) fn toggle(&mut self, id: u64) {
+    pub fn toggle(&mut self, id: u64) {
         if !self.ids.remove(&id) {
             self.ids.insert(id);
         }
@@ -850,7 +850,7 @@ impl RowSelection {
     }
 
     /// Selects or deselects `id`; a range starts there.
-    pub(crate) fn set(&mut self, id: u64, selected: bool) {
+    pub fn set(&mut self, id: u64, selected: bool) {
         if selected {
             self.ids.insert(id);
         } else {
@@ -859,7 +859,7 @@ impl RowSelection {
         self.anchor = Some(id);
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.ids.clear();
         self.anchor = None;
     }
@@ -868,14 +868,7 @@ impl RowSelection {
     /// included, in list order: in addition to the rest if `add` (Ctrl and
     /// Shift), else instead (Shift). Without an anchor, the range starts at
     /// `from` (the row the keyboard is on), else at `id` itself.
-    pub(crate) fn extend_to(
-        &mut self,
-        rows: &[Row],
-        shown: impl Fn(&Row) -> bool,
-        from: Option<u64>,
-        id: u64,
-        add: bool,
-    ) {
+    pub fn extend_to(&mut self, rows: &[Row], shown: impl Fn(&Row) -> bool, from: Option<u64>, id: u64, add: bool) {
         let position = |target: u64| rows.iter().position(|row| matches!(row, Row::Transaction(t) if t.id == target));
         let Some(to) = position(id) else { return };
         let (anchor, start) = match self.anchor.or(from).and_then(|anchor| Some((anchor, position(anchor)?))) {
@@ -897,7 +890,7 @@ impl RowSelection {
     }
 
     /// Selects every shown transaction.
-    pub(crate) fn select_all(&mut self, rows: &[Row], shown: impl Fn(&Row) -> bool) {
+    pub fn select_all(&mut self, rows: &[Row], shown: impl Fn(&Row) -> bool) {
         self.ids.extend(rows.iter().filter_map(|row| match row {
             Row::Transaction(transaction) if shown(row) => Some(transaction.id),
             _ => None,
@@ -906,7 +899,7 @@ impl RowSelection {
 
     /// Forgets the transactions that are gone or no longer shown (deleted,
     /// filtered out, in a collapsed month). Returns whether any were.
-    pub(crate) fn retain_shown(&mut self, rows: &[Row], shown: impl Fn(&Row) -> bool) -> bool {
+    pub fn retain_shown(&mut self, rows: &[Row], shown: impl Fn(&Row) -> bool) -> bool {
         if self.ids.is_empty() {
             self.anchor = None;
             return false;
@@ -934,14 +927,14 @@ impl RowSelection {
 
     /// What "Mark Reviewed or Unreviewed" does to the selection: marks
     /// every one reviewed, unless all of them already are.
-    pub(crate) fn reviewed_target(&self, rows: &[Row]) -> bool {
+    pub fn reviewed_target(&self, rows: &[Row]) -> bool {
         rows.iter().any(|row| matches!(row, Row::Transaction(t) if self.ids.contains(&t.id) && !t.reviewed()))
     }
 
     /// The category every selected transaction has as the user's choice,
     /// if they share one (`Some(None)`: none has one); `None` if they
     /// differ.
-    pub(crate) fn common_choice(&self, choices: impl Iterator<Item = (u64, Option<u64>)>) -> Option<Option<u64>> {
+    pub fn common_choice(&self, choices: impl Iterator<Item = (u64, Option<u64>)>) -> Option<Option<u64>> {
         let mut common = None;
         for (id, choice) in choices {
             if !self.ids.contains(&id) {
@@ -959,7 +952,7 @@ impl RowSelection {
 
 /// The shown transaction next to `id` in list order: after it if
 /// `forward`, else before it.
-pub(crate) fn neighbour(rows: &[Row], shown: impl Fn(&Row) -> bool, id: u64, forward: bool) -> Option<u64> {
+pub fn neighbour(rows: &[Row], shown: impl Fn(&Row) -> bool, id: u64, forward: bool) -> Option<u64> {
     let mut previous = None;
     let mut passed = false;
     for row in rows {

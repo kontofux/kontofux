@@ -46,13 +46,13 @@ pub(crate) const INLINE_TEXTS: usize = 2_000;
 /// Whether a reload while the list is searched (`searching`), whose new
 /// rows lack `missing` search texts, waits for them to be built on a
 /// worker thread first.
-pub(crate) fn defers_reload(searching: bool, missing: usize) -> bool {
+pub fn defers_reload(searching: bool, missing: usize) -> bool {
     searching && missing > INLINE_TEXTS
 }
 
 /// The search texts of `transactions`, in their order; `None` once
 /// `cancelled` is set. Runs on a worker thread.
-pub(crate) fn build_texts(transactions: &[Arc<Transaction>], cancelled: &AtomicBool) -> Option<Vec<Arc<str>>> {
+pub fn build_texts(transactions: &[Arc<Transaction>], cancelled: &AtomicBool) -> Option<Vec<Arc<str>>> {
     let mut texts = Vec::with_capacity(transactions.len());
     for chunk in transactions.chunks(CANCEL_CHECK_EVERY) {
         if cancelled.load(Ordering::Relaxed) {
@@ -65,32 +65,32 @@ pub(crate) fn build_texts(transactions: &[Arc<Transaction>], cancelled: &AtomicB
 
 /// One build of search texts, by number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Job(u64);
+pub struct Job(u64);
 
 /// What the view does after an event, in this order.
 #[derive(Debug, Default, PartialEq)]
-pub(crate) struct Steps {
+pub struct Steps {
     /// Stop this build: its texts are no longer wanted.
-    pub(crate) cancel: Option<Job>,
+    pub cancel: Option<Job>,
     /// Narrow the list with this filter.
-    pub(crate) apply: Option<RowFilter>,
+    pub apply: Option<RowFilter>,
     /// Free every row's search text.
-    pub(crate) forget: bool,
+    pub forget: bool,
     /// Start this build of the texts the rows lack.
-    pub(crate) build: Option<Job>,
+    pub build: Option<Job>,
 }
 
 /// The rows as the warm-up needs to know them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RowsState {
+pub struct RowsState {
     /// Some row lacks its search text.
-    pub(crate) missing: bool,
+    pub missing: bool,
 }
 
 /// When the rows' search texts are built and a search applied; see the
 /// module documentation.
 #[derive(Debug, Default)]
-pub(crate) struct SearchWarmup {
+pub struct SearchWarmup {
     /// The search bar is open: a search is likely to follow.
     open: bool,
     /// The build running.
@@ -108,23 +108,23 @@ pub(crate) struct SearchWarmup {
 impl SearchWarmup {
     /// The filter a change starts from: the one held back, if any (else
     /// the list's).
-    pub(crate) fn held(&self) -> Option<&RowFilter> {
+    pub fn held(&self) -> Option<&RowFilter> {
         self.held.as_ref()
     }
 
     /// Whether `job` is the build running (not cancelled or replaced).
-    pub(crate) fn is_running(&self, job: Job) -> bool {
+    pub fn is_running(&self, job: Job) -> bool {
         self.running == Some(job)
     }
 
     /// The search bar opened or closed.
-    pub(crate) fn set_open(&mut self, open: bool, rows: RowsState) -> Steps {
+    pub fn set_open(&mut self, open: bool, rows: RowsState) -> Steps {
         self.open = open;
         self.settle(rows, Steps::default())
     }
 
     /// The user changed the filter to `filter`.
-    pub(crate) fn change(&mut self, filter: RowFilter, rows: RowsState) -> Steps {
+    pub fn change(&mut self, filter: RowFilter, rows: RowsState) -> Steps {
         let mut steps = Steps::default();
         if filter.has_search() && rows.missing {
             self.held = Some(filter);
@@ -136,14 +136,14 @@ impl SearchWarmup {
     }
 
     /// The rows changed (a reload may have added rows without texts).
-    pub(crate) fn rows_changed(&mut self, rows: RowsState) -> Steps {
+    pub fn rows_changed(&mut self, rows: RowsState) -> Steps {
         self.settle(rows, Steps::default())
     }
 
     /// Build `job` ended: its texts are on the rows (`done`), or it failed.
     /// After a failure a held search is applied anyway: the list builds
     /// the texts it needs itself, slowly but correctly.
-    pub(crate) fn built(&mut self, job: Job, done: bool, rows: RowsState) -> Steps {
+    pub fn built(&mut self, job: Job, done: bool, rows: RowsState) -> Steps {
         if !self.is_running(job) {
             return Steps::default();
         }
@@ -159,7 +159,7 @@ impl SearchWarmup {
     }
 
     /// The list was cleared (the database locked): no rows, no filter.
-    pub(crate) fn reset(&mut self) -> Steps {
+    pub fn reset(&mut self) -> Steps {
         let steps = Steps { cancel: self.running.take(), ..Steps::default() };
         *self = SearchWarmup { last_job: self.last_job, ..SearchWarmup::default() };
         steps

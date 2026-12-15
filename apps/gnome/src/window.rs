@@ -54,15 +54,15 @@ use crate::edit_group_dialog::KontofuxEditGroupDialog;
 use crate::holdings_view::{DetailData, HoldingsView};
 use crate::plain_text;
 use crate::reports_view::{DrillDown, KontofuxReportsView};
-use crate::row_list::Pending;
 use crate::saver::SaveFailure;
 use crate::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use crate::transaction_dialog::{AccountChoice, KontofuxTransactionDialog, TransactionDraft};
-use crate::transaction_rows::transfer_of;
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
 use crate::transfer_shortcut;
 use kontofux_app::change::{Change, Changed, Touched, Views};
 use kontofux_app::lifecycle::{close_after_save, close_decision, CloseAction, CloseState, PendingClose};
+use kontofux_app::row_list::Pending;
+use kontofux_app::transaction_rows::transfer_of;
 
 /// Window actions that need the unlocked database.
 const SESSION_ACTIONS: &[&str] = &[

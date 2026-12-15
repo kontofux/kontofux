@@ -18,7 +18,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// The Transactions tab's `GListModel`: the rows a `crate::row_list::RowList`
+// The Transactions tab's `GListModel`: the rows a `kontofux_app::row_list::RowList`
 // shows. It holds no items: one is made (a `glib::BoxedAnyObject` with the
 // `Row`) when the list view asks for a position, which it does only for the
 // rows on screen and around them. So a long history costs no object per
@@ -33,8 +33,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
-use crate::row_list::{RowList, Splice};
-use crate::transaction_rows::Row;
+use kontofux_app::row_list::{RowList, Splice};
+use kontofux_app::transaction_rows::Row;
 
 mod imp {
     use super::*;
@@ -129,7 +129,7 @@ mod tests {
     use kontofux_core::{Currency, Date, Money, Transaction};
     use std::sync::Arc;
 
-    use crate::transaction_rows::{RowFilter, RowNames};
+    use kontofux_app::transaction_rows::{RowFilter, RowNames};
 
     fn ids(model: &RowModel) -> Vec<String> {
         (0..model.n_items())

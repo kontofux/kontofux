@@ -22,8 +22,8 @@ use std::sync::Arc;
 use kontofux_core::extras::keys;
 use kontofux_core::{DecimalSeparator, NumberFormat, Transaction};
 
+use crate::purpose_text::purpose_summary;
 use crate::transaction_rows::row_title;
-use kontofux_app::purpose_text::purpose_summary;
 
 /// `text` as the search compares it: every run of whitespace one space
 /// (none at either end), lower case.
@@ -125,18 +125,18 @@ pub(crate) fn transaction_text(tx: &Transaction) -> Arc<str> {
 /// every row showing it, with its folded form: a search folds it once, not
 /// once per row.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct SharedName {
+pub struct SharedName {
     shown: Box<str>,
     folded: Box<str>,
 }
 
 impl SharedName {
-    pub(crate) fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         SharedName { shown: name.into(), folded: fold(name).into() }
     }
 
     /// The name as shown.
-    pub(crate) fn shown(&self) -> &str {
+    pub fn shown(&self) -> &str {
         &self.shown
     }
 

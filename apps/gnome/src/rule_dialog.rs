@@ -40,9 +40,9 @@ use kontofux_core::reports::{CategoryRule, ConditionError, Direction, ReportData
 use kontofux_core::Settings;
 
 use crate::plain_text;
-use crate::report_text::money_text;
 use crate::window::KontofuxWindow;
 use kontofux_app::change::Change;
+use kontofux_app::report_text::money_text;
 
 /// How long typing pauses before the preview is counted again.
 const PREVIEW_DELAY: Duration = Duration::from_millis(300);

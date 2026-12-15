@@ -35,10 +35,10 @@ use kontofux_core::{Date, Transaction};
 
 use crate::amount_entry::{amount_error_message, connect_amount_formatting, parse_amount_text};
 use crate::plain_text::{self, PlainDescriptionExt};
-use crate::report_text;
 use crate::window::KontofuxWindow;
 use kontofux_app::change::Change;
 use kontofux_app::dates;
+use kontofux_app::report_text;
 
 /// The next payment may lie at most this many days ahead.
 const MAX_DAYS_AHEAD: i64 = 4 * 366;

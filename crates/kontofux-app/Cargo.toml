@@ -16,6 +16,10 @@ futures-channel.workspace = true
 kontofux-core = { path = "../kontofux-core" }
 kontofux-platform = { path = "../kontofux-platform" }
 
+[dev-dependencies]
+# Big generated databases for the tests of the transaction list.
+kontofux-core = { path = "../kontofux-core", features = ["test-support"] }
+
 [features]
 # For the tests of the crates that use this one (the GNOME app's), enabled
 # only from their `[dev-dependencies]`: dev mode is always on, as in this

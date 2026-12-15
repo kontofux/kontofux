@@ -36,9 +36,9 @@ use kontofux_core::{Currency, Database, Date, Money, Settings, Transaction};
 
 use crate::depot_edit::{EntryChoice, EntryForm, EntryPrefill};
 use crate::depot_rows::money_text;
-use crate::transaction_rows::TransferLabel;
 use kontofux_app::dates;
 use kontofux_app::purpose_text;
+use kontofux_app::transaction_rows::TransferLabel;
 
 // ---------------------------------------------------------------------------
 // The entry dialog's Payment row

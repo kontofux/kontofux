@@ -305,7 +305,7 @@ impl KontofuxWindow {
                 categories: Rc::new(category_displays(database.categories())),
                 trend_choices: Rc::new(trend_choices(database.categories())),
                 budgeted: Rc::new(database.budgets().iter().map(|budget| budget.category_id).collect()),
-                accounts: Rc::new(crate::report_text::account_names(database)),
+                accounts: Rc::new(kontofux_app::report_text::account_names(database)),
                 settings: app.settings(),
             }
         };
@@ -624,7 +624,7 @@ impl KontofuxWindow {
             let database = &session.database;
             let would_change = database.transactions_with_ids(&ids).any(|tx| tx.transfer != Some(mark));
             let single = ids.len() == 1;
-            let change = Change::of_transfer_marks(crate::transaction_rows::RowNames::has_depots(database));
+            let change = Change::of_transfer_marks(kontofux_app::transaction_rows::RowNames::has_depots(database));
             ((transfer && single).then(|| always_account(database, &ids)).flatten(), would_change, change)
         };
         // Nothing to change: no copy of the database, no undo point.

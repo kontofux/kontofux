@@ -27,8 +27,14 @@ pub mod iban_text;
 pub mod lifecycle;
 pub mod palette;
 pub mod purpose_text;
+pub mod report_text;
+pub mod row_columns;
+pub mod row_list;
 pub mod saver;
+pub mod search_text;
+pub mod search_warmup;
 pub mod session;
+pub mod transaction_rows;
 pub mod undo;
 
 /// The application version: the workspace's in Cargo.toml, which every

@@ -31,7 +31,7 @@
 
 use std::time::Duration;
 
-use crate::transaction_rows::Row;
+use kontofux_app::transaction_rows::Row;
 
 /// How long a frame may build waiting rows: leaves most of it (16 ms at
 /// 60 Hz) to input and drawing.

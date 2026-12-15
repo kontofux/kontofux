@@ -63,8 +63,8 @@ use crate::chart_style::{self, ChartStyle};
 use crate::forecast_chart::ForecastChart;
 use crate::plain_text;
 use crate::report_charts::{Bar, BarValues, Decor, PeriodChart};
-use crate::report_text::{self, money_text, Badge};
 use crate::style;
+use kontofux_app::report_text::{self, money_text, Badge};
 
 /// How many periods the chart's description and footer look at.
 const RECENT_PERIODS: usize = 12;

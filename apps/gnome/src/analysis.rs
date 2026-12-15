@@ -162,7 +162,7 @@ impl AnalysisState {
 
 /// The result of a build: the analysis and, if one was published before,
 /// that one and the transactions whose rows may show differently now (see
-/// `crate::transaction_rows::analysis_changes`).
+/// `kontofux_app::transaction_rows::analysis_changes`).
 struct Built {
     analysis: Arc<Analysis>,
     changes: Option<(Arc<Analysis>, HashSet<u64>)>,
@@ -248,7 +248,7 @@ impl AnalysisService {
                 // What the new analysis changes for the transaction list,
                 // found here rather than on the main thread.
                 let changes = previous.map(|previous| {
-                    let changes = crate::transaction_rows::analysis_changes(&database, &previous, &analysis);
+                    let changes = kontofux_app::transaction_rows::analysis_changes(&database, &previous, &analysis);
                     (previous, changes)
                 });
                 Built { analysis, changes }

@@ -45,9 +45,9 @@ use kontofux_core::reports::{Analysis, ReportScope, UncategorisedGroup, Uncatego
 use kontofux_core::{MoneyError, Settings};
 
 use crate::plain_text::{self, PlainDescriptionExt};
-use crate::report_text::money_text;
 use crate::window::KontofuxWindow;
 use kontofux_app::change::Change;
+use kontofux_app::report_text::money_text;
 
 /// Most groups listed.
 const MAX_GROUPS: usize = 200;

@@ -55,7 +55,7 @@ apps/gnome/src/payment_form.rs
 apps/gnome/src/payment_orders_view.rs
 apps/gnome/src/recipient_picker.rs
 apps/gnome/src/recurring_dialog.rs
-apps/gnome/src/report_text.rs
+crates/kontofux-app/src/report_text.rs
 apps/gnome/src/reports.rs
 apps/gnome/src/reports_view.rs
 apps/gnome/src/rule_dialog.rs
@@ -69,7 +69,7 @@ apps/gnome/src/statements_view.rs
 apps/gnome/src/tan_image.rs
 apps/gnome/src/transaction_details.rs
 apps/gnome/src/transaction_dialog.rs
-apps/gnome/src/transaction_rows.rs
+crates/kontofux-app/src/transaction_rows.rs
 apps/gnome/src/transactions.rs
 apps/gnome/src/transfer_shortcut.rs
 apps/gnome/src/transfers_dialog.rs

@@ -129,7 +129,7 @@ pub(crate) fn present(window: &KontofuxWindow, id: u64) {
 /// if they share one, is marked.
 pub(crate) fn present_batch(window: &KontofuxWindow, ids: std::collections::HashSet<u64>) {
     let entries = window.app().with_database(|database| {
-        let selection = crate::transaction_rows::RowSelection::from_ids(ids.clone());
+        let selection = kontofux_app::transaction_rows::RowSelection::from_ids(ids.clone());
         let common = selection.common_choice(database.transactions_with_ids(&ids).map(|tx| (tx.id, tx.category_id)));
         batch_entries(database.categories(), common)
     });

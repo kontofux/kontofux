@@ -33,9 +33,9 @@ use kontofux_core::reports::{PayerKey, PeriodMode, SalaryAnalysis, SalaryChoice}
 use kontofux_core::Settings;
 
 use crate::plain_text;
-use crate::report_text::{money_text, pay_day_text};
 use crate::window::KontofuxWindow;
 use kontofux_app::change::Change;
+use kontofux_app::report_text::{money_text, pay_day_text};
 
 /// Most payers the dialog offers.
 const MAX_CANDIDATES: usize = 8;
