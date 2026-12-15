@@ -29,14 +29,17 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use kontofux_app::analysis::DEBOUNCE;
-use kontofux_app::application::{App, AppObserver, Notice, StartSettings};
+use kontofux_app::application::{App, AppObserver, Notice, StartSettings, Unlocked};
 use kontofux_app::change::{Change, Changed};
 use kontofux_app::lifecycle::LockTrigger;
 use kontofux_app::password_dialog::{ChangePasswordError, PasswordChanged};
 use kontofux_app::saver::SAVE_DELAY;
 use kontofux_app::undo::UndoOutcome;
 use kontofux_app::unlock_page::UnlockError;
-use kontofux_core::{AccountType, AutoLock, Currency, Database, DatabaseError, Money, Settings};
+use kontofux_core::{
+    AccountType, AutoLock, Currency, Database, DatabaseError, Money, PaymentDraft, PaymentOrder, PaymentOrderKind,
+    PaymentOrderState, PaymentRules, Settings, Timestamp,
+};
 
 use support::{Fixture, PASSWORD};
 
@@ -59,22 +62,96 @@ fn reopen(fixture: &Fixture, password: &str) -> Result<Database, DatabaseError> 
 fn unlocking_starts_the_session_and_its_analysis() {
     let fixture = Fixture::new("unlock");
 
-    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into()));
+    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
 
-    assert_eq!(unlocked.map(|unlocked| unlocked.interrupted_payments), Ok(0));
+    assert_eq!(unlocked, Ok(Some(Unlocked { interrupted_payments: 0 })));
     assert!(fixture.app.session().is_some());
-    assert_eq!(fixture.recorder.heard(), ["session started"]);
+    assert_eq!(fixture.recorder.heard(), ["session started: 0 interrupted"]);
     assert!(fixture.host.timers().contains(&DEBOUNCE), "the analysis is asked for");
     fixture.host.advance(DEBOUNCE);
     fixture.wait_to_hear("analysis published (any)");
     assert!(fixture.app.analysis().is_some());
 }
 
+/// Stores a payment order in the locked database as the app leaves one
+/// it stopped sending; its id.
+fn leave_a_payment_sending(fixture: &Fixture) -> u64 {
+    let path = fixture.app.dirs().database_path();
+    let mut unlocked = kontofux_core::open_database(&path, PASSWORD).expect("the test database");
+    let db = &mut unlocked.database;
+    let draft = PaymentDraft {
+        account_id: add_account(db, "Checking"),
+        kind: PaymentOrderKind::Transfer,
+        payee_name: "Erika Mustermann".into(),
+        payee_iban: "DE02120300000000202051".into(),
+        payee_bic: None,
+        amount: Money::from_minor(12_345, Currency::EUR),
+        purpose: "Rechnung 4711".into(),
+        end_to_end_reference: None,
+        requested_execution_date: None,
+    };
+    let rules = PaymentRules { today: kontofux_app::dates::today(), instant_transfers: false, dated_transfers: false };
+    let now = Timestamp::now();
+    let order = PaymentOrder::validate_draft(&draft, rules, kontofux_core::generate_end_to_end_reference, now)
+        .expect("a valid order");
+    let id = db.add_payment_order(order, now).expect("stored, sending");
+    kontofux_core::save_database(&unlocked.file, &unlocked.key, &unlocked.database).expect("saved");
+    id
+}
+
+fn payment_state(db: &Database, id: u64) -> PaymentOrderState {
+    db.payment_order(id).expect("the order").state().clone()
+}
+
+#[test]
+fn payments_interrupted_last_time_are_told_with_the_start_of_the_session() {
+    let fixture = Fixture::new("interrupted");
+    let order = leave_a_payment_sending(&fixture);
+
+    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
+
+    assert_eq!(unlocked, Ok(Some(Unlocked { interrupted_payments: 1 })));
+    assert_eq!(fixture.recorder.heard(), ["session started: 1 interrupted"], "the session's first news");
+    assert_eq!(fixture.app.with_database(|db| payment_state(db, order)), Some(PaymentOrderState::Unknown));
+    assert!(fixture.app.save_busy(), "the outcome's change is saved");
+    fixture.app.request_lock(LockTrigger::User);
+    fixture.wait_to_hear("locked: User");
+    assert_eq!(payment_state(&reopen(&fixture, PASSWORD).unwrap(), order), PaymentOrderState::Unknown);
+}
+
+#[test]
+fn an_unlock_nobody_wants_any_more_leaves_the_database_untouched_and_locked() {
+    let fixture = Fixture::new("unwanted");
+    let order = leave_a_payment_sending(&fixture);
+
+    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || false));
+
+    assert_eq!(unlocked, Ok(None));
+    assert!(fixture.app.session().is_none());
+    assert!(fixture.recorder.heard().is_empty(), "{:?}", fixture.recorder.heard());
+    assert!(fixture.host.timers().is_empty(), "no session's timers: {:?}", fixture.host.timers());
+    assert_eq!(payment_state(&reopen(&fixture, PASSWORD).unwrap(), order), PaymentOrderState::Sending);
+    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
+    assert_eq!(unlocked, Ok(Some(Unlocked { interrupted_payments: 1 })), "the next unlock tells");
+}
+
+#[test]
+fn a_created_database_nobody_wants_any_more_stays_locked() {
+    let fixture = Fixture::without_database("create-unwanted", Settings::default());
+
+    let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), || false));
+
+    assert_eq!(created, Ok(None));
+    assert!(fixture.app.session().is_none());
+    assert!(fixture.recorder.heard().is_empty(), "{:?}", fixture.recorder.heard());
+    assert!(reopen(&fixture, PASSWORD).is_ok(), "created, and its file lock released");
+}
+
 #[test]
 fn a_wrong_password_gives_its_typed_error_and_message() {
     let fixture = Fixture::new("wrong-password");
 
-    let unlocked = fixture.host.wait(fixture.app.unlock("not the password".to_owned().into()));
+    let unlocked = fixture.host.wait(fixture.app.unlock("not the password".to_owned().into(), || true));
 
     let error = unlocked.expect_err("refused");
     assert_eq!(error, UnlockError::WrongPassword);
@@ -90,7 +167,7 @@ fn a_damaged_file_names_where_it_is() {
     let path = fixture.app.dirs().database_path();
     std::fs::write(&path, b"not a database").unwrap();
 
-    let error = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into())).expect_err("refused");
+    let error = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true)).expect_err("refused");
 
     assert!(error.is_damaged());
     assert!(error.message().body.contains(&path.display().to_string()), "{}", error.message().body);
@@ -197,7 +274,7 @@ fn inactivity_locks_after_the_configured_time() {
     let settings = Settings { auto_lock: AutoLock::After5Minutes, ..Settings::default() };
     let fixture = Fixture::without_database("inactivity", settings);
     drop(kontofux_core::create_database(&fixture.app.dirs().database_path(), PASSWORD, None).unwrap());
-    fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into())).unwrap();
+    fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true)).unwrap();
     let minute = Duration::from_secs(60);
 
     fixture.host.advance(4 * minute);
@@ -342,10 +419,10 @@ fn changing_the_password_saves_the_database_with_the_new_one() {
 fn a_new_database_starts_its_session_with_demo_data_in_dev_mode() {
     let fixture = Fixture::without_database("create", Settings::default());
 
-    let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into()));
+    let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), || true));
 
-    assert!(created.is_ok(), "{created:?}");
-    assert_eq!(fixture.recorder.heard()[0], "session started");
+    assert_eq!(created, Ok(Some(Unlocked { interrupted_payments: 0 })));
+    assert_eq!(fixture.recorder.heard()[0], "session started: 0 interrupted");
     assert_eq!(fixture.app.with_database(|db| !db.account_groups.is_empty()), Some(true), "demo data");
     assert!(fixture.app.dirs().database_path().exists());
 }
@@ -364,4 +441,33 @@ fn changed_settings_are_saved_in_the_background() {
     fixture.host.run_until(|| fixture.host.kept_alive() == 0);
     let path = fixture.app.dirs().settings_path();
     assert_eq!(StartSettings::load(&path), StartSettings { settings, writable: true });
+}
+
+/// Tries to change the database while it locks.
+struct Meddler {
+    app: App,
+    changed: RefCell<Option<Option<u64>>>,
+}
+
+impl AppObserver for Meddler {
+    fn locked(&self, _: LockTrigger) {
+        self.changed.replace(Some(self.app.mutate(Change::Ledger, |db| add_account(db, "Late"))));
+    }
+}
+
+#[test]
+fn a_change_while_the_database_locks_is_refused() {
+    let fixture = Fixture::unlocked("change-while-locking");
+    let meddler = Rc::new(Meddler { app: fixture.app.clone(), changed: RefCell::default() });
+    let observer: Rc<dyn AppObserver> = meddler.clone();
+    let token = fixture.app.add_observer(&observer);
+
+    fixture.app.request_lock(LockTrigger::User);
+
+    assert_eq!(*meddler.changed.borrow(), Some(None), "refused like a change while locked");
+    assert!(fixture.app.session().is_none());
+    assert!(!fixture.app.save_busy() && fixture.app.save_failure().is_none());
+    assert!(fixture.host.timers().is_empty(), "nothing due: {:?}", fixture.host.timers());
+    assert_eq!(fixture.app.mutate(Change::Ledger, |db| add_account(db, "Later")), None, "locked");
+    fixture.app.remove_observer(token);
 }

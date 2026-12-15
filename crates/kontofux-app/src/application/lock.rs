@@ -52,6 +52,9 @@ pub(super) struct LockRequest {
     /// Short internal operations that must finish before the database
     /// locks (see [`App::hold_unlocked_briefly`]).
     brief_holds: Cell<usize>,
+    /// Observers hear of the lock: the session still exists, but a change
+    /// now could not be saved any more.
+    locking: Cell<bool>,
 }
 
 /// Keeps the database from locking while bank activity is under way (an
@@ -157,6 +160,11 @@ impl App {
         self.try_lock();
     }
 
+    /// Whether observers are hearing of a lock (see [`App::mutate`]).
+    pub(super) fn is_locking(&self) -> bool {
+        self.0.lock.locking.get()
+    }
+
     fn lock_state(&self) -> LockState {
         let request = &self.0.lock;
         LockState {
@@ -241,10 +249,12 @@ impl App {
         self.0.saver.cancel_timers(self);
         // No figure derived from the data outlives the session.
         self.0.analysis.end_session(self);
+        self.0.lock.locking.set(true);
         self.0.observers.tell(|observer| observer.locked(trigger));
         // The last reference to the key and the database: dropping them
         // zeroizes the key and releases the file lock.
         let session = self.0.session.take();
+        self.0.lock.locking.set(false);
         drop(session);
         log::info!("Database locked ({trigger:?})");
     }

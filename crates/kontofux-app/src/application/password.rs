@@ -37,7 +37,8 @@ use crate::session::Session;
 use crate::unlock_page::{CreateError, UnlockError};
 use crate::worker;
 
-/// A database was unlocked or created, and its session started.
+/// A database was unlocked or created, and its session started; what the
+/// session found left from the last run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unlocked {
     /// Payments the app stopped sending last time: their outcome is
@@ -47,14 +48,22 @@ pub struct Unlocked {
 
 impl App {
     /// Unlocks the database with `password` and starts its session
-    /// (observers hear [`super::AppObserver::session_started`]).
-    pub fn unlock(&self, password: Zeroizing<String>) -> impl Future<Output = Result<Unlocked, UnlockError>> + 'static {
+    /// (observers hear [`super::AppObserver::session_started`]), if
+    /// `still_wanted` says so once the key is derived: what asked may have
+    /// gone meanwhile (the user closed the window). If not, the database
+    /// is closed again untouched and the result is `Ok(None)`: nothing
+    /// unlocks, and the next unlock finds what the last run left.
+    pub fn unlock(
+        &self,
+        password: Zeroizing<String>,
+        still_wanted: impl FnOnce() -> bool + 'static,
+    ) -> impl Future<Output = Result<Option<Unlocked>, UnlockError>> + 'static {
         let app = self.clone();
         async move {
             let path = app.dirs().database_path();
             let opened = worker::run("kontofux-unlock", move || kontofux_core::open_database(&path, &password)).await;
             match opened {
-                Ok(Ok(unlocked)) => Ok(app.start_session(unlocked)),
+                Ok(Ok(unlocked)) => Ok(app.start_session_if(unlocked, still_wanted)),
                 Ok(Err(e)) => {
                     log::warn!("Failed to unlock database: {e}");
                     Err(UnlockError::of(&e, &app.dirs().database_path()))
@@ -68,10 +77,15 @@ impl App {
     }
 
     /// Creates the database, encrypted with `password` (in dev mode with
-    /// demo data up to today), and starts its session. The caller checked
-    /// the password (`unlock_page::validate_new_password`, and asked about
-    /// a weak one).
-    pub fn create(&self, password: Zeroizing<String>) -> impl Future<Output = Result<Unlocked, CreateError>> + 'static {
+    /// demo data up to today), and starts its session if `still_wanted`
+    /// says so, as for [`Self::unlock`] (if not, the file stays, locked).
+    /// The caller checked the password
+    /// (`unlock_page::validate_new_password`, and asked about a weak one).
+    pub fn create(
+        &self,
+        password: Zeroizing<String>,
+        still_wanted: impl FnOnce() -> bool + 'static,
+    ) -> impl Future<Output = Result<Option<Unlocked>, CreateError>> + 'static {
         let app = self.clone();
         async move {
             let path = app.dirs().database_path();
@@ -82,7 +96,7 @@ impl App {
             })
             .await;
             match created {
-                Ok(Ok(unlocked)) => Ok(app.start_session(unlocked)),
+                Ok(Ok(unlocked)) => Ok(app.start_session_if(unlocked, still_wanted)),
                 Ok(Err(DatabaseError::Locked)) => Err(CreateError::AlreadyOpen),
                 Ok(Err(e)) => {
                     log::error!("Failed to create database: {e}");
@@ -136,9 +150,21 @@ impl App {
         }
     }
 
+    /// Starts the session of the just-opened database, unless
+    /// `still_wanted` says no: then dropping it closes the file (and
+    /// wipes the key), as if it had never been opened.
+    fn start_session_if(&self, unlocked: UnlockedDatabase, still_wanted: impl FnOnce() -> bool) -> Option<Unlocked> {
+        if !still_wanted() {
+            log::info!("Closed the opened database again: nothing asks for it any more");
+            return None;
+        }
+        Some(self.start_session(unlocked))
+    }
+
     /// Makes the just-opened database the session: the saver, the
-    /// analysis and the inactivity check begin, observers show it; then
-    /// what the last run left behind is cleaned up.
+    /// analysis and the inactivity check begin; what the last run left
+    /// behind is cleaned up; observers show the session and what was
+    /// found; old attachment files are collected.
     fn start_session(&self, unlocked: UnlockedDatabase) -> Unlocked {
         let referenced = unlocked.database.referenced_blobs();
         self.0.session.replace(Some(Session {
@@ -149,29 +175,31 @@ impl App {
         self.0.saver.begin_session(self);
         self.0.analysis.begin_session(self);
         self.0.idle.start(self);
-        self.0.observers.tell(|observer| observer.session_started());
-        // Payments the app stopped sending last time: their outcome is
-        // unknown, never resent.
-        let interrupted = self.try_mutate(Change::Hidden, |db| {
-            let recovered = db.recover_interrupted_payments(kontofux_core::Timestamp::now());
-            if recovered.is_empty() {
-                Err(())
-            } else {
-                Ok(recovered.len())
-            }
-        });
-        // Logins a bank setup left behind when the app stopped before it
-        // finished: nothing refers to them any more.
-        let unused =
-            self.try_mutate(Change::Hidden, |db| match kontofux_banking_app::login_states::remove_unused(db) {
-                0 => Err(()),
-                removed => Ok(removed),
-            });
-        if let Some(Ok(removed)) = unused {
-            log::info!("Removed {removed} bank login(s) no connection uses");
-        }
+        let started = self.clean_up_last_run();
+        self.0.observers.tell(|observer| observer.session_started(started));
         self.collect_attachment_garbage(referenced);
-        Unlocked { interrupted_payments: interrupted.and_then(Result::ok).unwrap_or(0) }
+        started
+    }
+
+    /// Cleans up what the last run left behind, before observers show the
+    /// session: payments it stopped sending (their outcome is unknown,
+    /// they are never resent) and logins a bank setup left when the app
+    /// stopped before it finished (nothing refers to them any more). Saved
+    /// like any change; observers hear of it only through
+    /// `session_started`, which shows everything anew.
+    fn clean_up_last_run(&self) -> Unlocked {
+        let cleaned = self.apply(|db| {
+            let interrupted = db.recover_interrupted_payments(kontofux_core::Timestamp::now()).len();
+            (interrupted, kontofux_banking_app::login_states::remove_unused(db))
+        });
+        let (interrupted, unused_logins) = cleaned.unwrap_or_default();
+        if unused_logins > 0 {
+            log::info!("Removed {unused_logins} bank login(s) no connection uses");
+        }
+        if interrupted > 0 || unused_logins > 0 {
+            self.record_change(&Change::Hidden.into());
+        }
+        Unlocked { interrupted_payments: interrupted }
     }
 
     /// Replaces the session's key (after a password change) and saves

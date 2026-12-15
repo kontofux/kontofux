@@ -36,7 +36,6 @@ use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 
 use crate::window::KontofuxWindow;
-use kontofux_app::application::Unlocked;
 use kontofux_app::unlock_page::{
     password_strength, strength_text, validate_new_password, NewPasswordError, PasswordStrength, MIN_PASSWORD_LEN,
 };
@@ -123,7 +122,7 @@ impl KontofuxWindow {
         imp.show_database_button.set_visible(false);
         self.set_login_busy(true);
 
-        let unlocking = self.app().core().unlock(password);
+        let unlocking = self.app().core().unlock(password, self.still_open());
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
             let result = unlocking.await;
@@ -133,7 +132,9 @@ impl KontofuxWindow {
             };
             win.set_login_busy(false);
             match result {
-                Ok(unlocked) => win.session_started(unlocked),
+                // The application's observer shows the session, and what
+                // it found, in every window.
+                Ok(_) => {}
                 Err(error) => {
                     win.show_login_error(&error.message().body);
                     if error.is_damaged() {
@@ -153,11 +154,13 @@ impl KontofuxWindow {
         imp.login_error_label.set_visible(true);
     }
 
-    /// Tells what the just-started session found left from the last run.
-    fn session_started(&self, unlocked: Unlocked) {
-        if unlocked.interrupted_payments > 0 {
-            self.report_interrupted_payments(unlocked.interrupted_payments);
-        }
+    /// Asks, once the password's key is derived, whether this window
+    /// still wants the database: not once it was closed meanwhile. Then
+    /// nothing unlocks, as no window would show it.
+    fn still_open(&self) -> impl FnOnce() -> bool + 'static {
+        let weak_win = self.downgrade();
+        // A closed window leaves the application, but may live on a little.
+        move || weak_win.upgrade().is_some_and(|win| win.application().is_some())
     }
 
     /// Shows the "Restore Backup…" button if there is a backup to restore.
@@ -307,7 +310,7 @@ impl KontofuxWindow {
         });
         self.set_setup_busy(true);
 
-        let creating = self.app().core().create(password);
+        let creating = self.app().core().create(password, self.still_open());
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
             let result = creating.await;
@@ -318,7 +321,7 @@ impl KontofuxWindow {
             win.set_setup_busy(false);
 
             match result {
-                Ok(unlocked) => win.session_started(unlocked),
+                Ok(_) => {}
                 Err(error) => win.show_setup_error(&error.message().body),
             }
         });
@@ -402,7 +405,7 @@ impl KontofuxWindow {
 
     /// Tells the user that `count` payments were being sent when Kontofux
     /// stopped last time, so their outcome is unknown.
-    fn report_interrupted_payments(&self, count: usize) {
+    pub(crate) fn report_interrupted_payments(&self, count: usize) {
         let dialog = adw::AlertDialog::new(
             Some(&gettext("Payment Outcome Unknown")),
             Some(

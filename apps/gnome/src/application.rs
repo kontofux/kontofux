@@ -43,7 +43,7 @@ use crate::bank_service::BankService;
 use crate::config::{APP_ID, RESOURCE_BASE_PATH};
 use crate::settings_dialog::KontofuxSettingsDialog;
 use crate::KontofuxWindow;
-use kontofux_app::application::{App, AppObserver, Notice, SaveFinished, StartSettings};
+use kontofux_app::application::{App, AppObserver, Notice, SaveFinished, StartSettings, Unlocked};
 use kontofux_app::change::{Changed, Touched};
 use kontofux_app::host::{Host, KeepAlive, LocalFuture, SessionEndInhibitor, TimerId};
 pub(crate) use kontofux_app::lifecycle::LockTrigger;
@@ -227,9 +227,19 @@ impl WindowsObserver {
 }
 
 impl AppObserver for WindowsObserver {
-    fn session_started(&self) {
-        for window in self.windows() {
+    /// Shows the session in every window; what it found left from the last
+    /// run is told once, in the window the user is in (the one that just
+    /// unlocked it).
+    fn session_started(&self, unlocked: Unlocked) {
+        let windows = self.windows();
+        for window in &windows {
             window.show_main_view();
+        }
+        if unlocked.interrupted_payments > 0 {
+            let active = self.app.upgrade().and_then(|app| app.active_window()).and_downcast::<KontofuxWindow>();
+            if let Some(window) = active.or_else(|| windows.first().cloned()) {
+                window.report_interrupted_payments(unlocked.interrupted_payments);
+            }
         }
     }
 

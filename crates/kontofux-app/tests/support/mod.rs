@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::task::{Context, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use kontofux_app::application::{App, AppObserver, Notice, ObserverToken, SaveFinished, StartSettings};
+use kontofux_app::application::{App, AppObserver, Notice, ObserverToken, SaveFinished, StartSettings, Unlocked};
 use kontofux_app::change::{Changed, Touched};
 use kontofux_app::host::{Host, KeepAlive, LocalFuture, SessionEndInhibitor, TimerId};
 use kontofux_app::lifecycle::LockTrigger;
@@ -314,8 +314,8 @@ impl Recorder {
 }
 
 impl AppObserver for Recorder {
-    fn session_started(&self) {
-        self.note("session started".into());
+    fn session_started(&self, unlocked: Unlocked) {
+        self.note(format!("session started: {} interrupted", unlocked.interrupted_payments));
     }
 
     fn database_changed(&self, change: Changed) {
@@ -381,8 +381,8 @@ impl Fixture {
     /// Unlocks the database; nothing heard so far is kept.
     pub fn unlocked(label: &str) -> Self {
         let fixture = Fixture::new(label);
-        let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into()));
-        assert!(unlocked.is_ok(), "unlocked: {unlocked:?}");
+        let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
+        assert!(matches!(unlocked, Ok(Some(_))), "unlocked: {unlocked:?}");
         fixture.recorder.forget();
         fixture
     }

@@ -139,10 +139,19 @@ impl StartSettings {
 
 /// What the application tells its shell; see [`App::add_observer`]. Every
 /// method is called on the UI thread, with no borrow of the application
-/// held: it may call back into it.
+/// held: it may call back into it and read the database. Changing the
+/// database from [`Self::database_changed`] or [`Self::locked`] is not
+/// supported: undo and the order of the notifications assume that a change
+/// is announced only after the one before it, and while the database locks
+/// a change is refused (it could not be saved any more).
 pub trait AppObserver {
-    /// A database was unlocked or created: show it.
-    fn session_started(&self) {}
+    /// A database was unlocked or created: show it, and tell the user what
+    /// `unlocked` says the session found left from the last run (in one
+    /// place, not in every window). The first thing observers hear of a
+    /// session.
+    fn session_started(&self, unlocked: Unlocked) {
+        let _ = unlocked;
+    }
 
     /// The database changed; `change` says which views it touched.
     fn database_changed(&self, change: Changed) {
@@ -309,7 +318,8 @@ impl App {
         self.0.observers.remove(token);
     }
 
-    /// Where the application's files are.
+    /// Where the application's files are. For Rust callers; the owned form
+    /// is a clone (`AppDirs` is `Clone`).
     pub fn dirs(&self) -> &AppDirs {
         &self.0.dirs
     }
@@ -377,8 +387,9 @@ impl App {
 
     /// The one way to change the session database: applies `f`, saves the
     /// result in the background and tells the observers what `change`
-    /// touched. `None` (and `f` is not called) if the database is locked.
-    /// `f` must not touch the application.
+    /// touched. `None` (and `f` is not called) if the database is locked,
+    /// or locking (from [`AppObserver::locked`]). `f` must not touch the
+    /// application.
     ///
     /// A `change` that names the transactions it touched ([`Change::on`])
     /// must name every one `f` may add, edit or remove. For Rust callers
@@ -463,6 +474,10 @@ impl App {
     }
 
     fn apply<R>(&self, f: impl FnOnce(&mut Database) -> R) -> Option<R> {
+        if self.is_locking() {
+            log::warn!("Refused a change of the database while it locks: it could not be saved");
+            return None;
+        }
         let mut session = self.0.session.borrow_mut();
         let session = session.as_mut()?;
         Some(f(Arc::make_mut(&mut session.database)))
@@ -470,13 +485,19 @@ impl App {
 
     /// The order is fixed: the saver, undo, the analysis, then observers.
     fn database_changed(&self, change: Changed) {
+        self.record_change(&change);
+        self.0.observers.tell(|observer| observer.database_changed(change.clone()));
+    }
+
+    /// Tells the saver, undo and (if reports show `change`) the analysis
+    /// that the database changed; in this order.
+    fn record_change(&self, change: &Changed) {
         self.0.saver.changed(self);
         // An older undo point can't be restored any more.
         self.0.undo.borrow_mut().changed(self.0.saver.generation());
         if change.kind.views().reports {
             self.0.analysis.request(self);
         }
-        self.0.observers.tell(|observer| observer.database_changed(change.clone()));
     }
 
     /// Saves everything changed so far now; the result says once it is on

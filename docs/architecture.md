@@ -181,7 +181,9 @@ machines already take the time as a parameter). The local date stays
 `dates::today()`.
 
 **Observers** (`AppObserver`, every method with an owned argument and an
-empty default): `session_started()`, `database_changed(Changed)`,
+empty default): `session_started(Unlocked)` (the first thing observers hear
+of a session; `Unlocked` says what it found left from the last run, which
+the shell tells once), `database_changed(Changed)`,
 `analysis_published(Touched)`, `save_finished(SaveFinished)` (whether it
 succeeded, why the newest save failed, whether no save runs or is due any
 more), `settings_changed(Settings)`, `lock_refused()` (an automatic lock was
@@ -190,9 +192,13 @@ refused while changes are unsaved), `locked(LockTrigger)` and
 `UserMessage`, and the kind tells the shell where to show it).
 `add_observer(&Rc<dyn AppObserver>) -> ObserverToken` keeps only a weak
 reference; `remove_observer(token)` removes it. Observers are called on the
-UI thread with no borrow of `App` held, so they may call back into it (read
-the database, change it); one removed while a notification runs is not
-called any more. A foreign observer (FFI) is kept alive by the FFI crate,
+UI thread with no borrow of `App` held, so they may call back into it and
+read the database; one removed while a notification runs is not called any
+more. Changing the database from `database_changed` or `locked` is not
+supported: undo records its point after the observers heard of the change,
+and a nested change would reach later observers before the one they are
+hearing of. While observers hear `locked`, `mutate` and the others refuse
+(`None`, as when locked): the change could not be saved any more. A foreign observer (FFI) is kept alive by the FFI crate,
 not by `App`, and holds the app weakly: a strong back reference would be a
 cycle no garbage collector sees.
 
@@ -204,15 +210,16 @@ end first, then the shell closes dialogs and clears its views, then key and
 database go.
 
 **Commands and the migration API.** The API a shell calls is named commands
-with owned arguments: `unlock(Zeroizing<String>)`, `create(…)`,
+with owned arguments: `unlock(Zeroizing<String>, still_wanted)`, `create(…)`,
 `change_password(current, new)`, `update_settings(Settings)`,
 `set_flicker_settings`, `request_lock(LockTrigger)`, `note_activity()`,
 `session_ending()`, `hurry_save()`, `retry_save()`, `flush()`, `undo(token)`,
 `forget_undo(token)`, `refresh_analysis_if_outdated(today)`, `shutdown()`,
 and reads (`settings()`, `database() -> Option<Arc<Database>>`,
-`analysis()`, `save_busy()`, `has_unsaved_changes()`, `save_failure()`,
-`dirs()`). For Rust callers there are also a borrowed form
-(`session() -> Ref<Option<Session>>`, `with_database(read)`) and the
+`analysis()`, `save_busy()`, `has_unsaved_changes()`, `save_failure()`).
+For Rust callers there are also borrowed forms (`session() ->
+Ref<Option<Session>>`, `with_database(read)`, and `dirs() -> &AppDirs`;
+`AppDirs` is `Clone` and its paths are `Path`s to copy) and the
 closures over `&mut Database` the GNOME app's modules still use:
 `mutate(change, f) -> Option<R>`, `try_mutate(change, f) ->
 Option<Result<T, E>>` and `mutate_with_undo(change, f) -> Option<Result<(T,
@@ -244,9 +251,17 @@ reference to the app.
 its own handle to the app, so an FFI crate can run it on the UI thread and
 deliver the result to a completion callback): `unlock` and `create` (key
 derivation on a worker, then the session starts: the saver, analysis and
-inactivity check begin, observers hear `session_started`, payments
-interrupted last time are marked unknown and unused logins removed, old
-attachment files are collected) return `Unlocked { interrupted_payments }`;
+inactivity check begin, payments interrupted last time are marked unknown
+and unused logins removed, observers hear `session_started`, old
+attachment files are collected) return `Some(Unlocked {
+interrupted_payments })`. Their `still_wanted` is asked once the key is
+derived: what asked may be gone (the GNOME app: the window was closed
+meanwhile). If it says no, the database is closed again untouched and the
+result is `None`: nothing unlocks, and the next unlock finds what the last
+run left, as before. The GNOME app shows the session in every window and
+the interrupted payments' alert once, in the active window; before, the
+window that unlocked showed it, which is the active one unless the user
+switched windows during the second the key derivation takes.
 `change_password` waits for the new key, then saves with it and says
 whether that reached the disk. Passwords enter only as `Zeroizing<String>`
 and are moved into the worker, never copied.
