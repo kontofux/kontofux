@@ -22,6 +22,7 @@ pub mod accounts;
 pub mod address_book;
 pub mod amount_entry;
 pub mod analysis;
+pub mod application;
 pub mod asked_once;
 pub mod auto_lock;
 pub mod bank_connections;
@@ -49,13 +50,17 @@ pub mod detail_row;
 pub mod dev_mode;
 pub mod flicker;
 pub mod forecast_chart;
+pub mod host;
 pub mod i18n;
 pub mod iban_rows;
 pub mod iban_text;
 pub mod import_dialog;
 pub mod lifecycle;
+pub mod message;
 pub mod order_review;
 pub mod palette;
+pub mod password_dialog;
+pub mod paths;
 pub mod payment_dialog;
 pub mod payment_form;
 pub mod payment_orders_view;
@@ -82,6 +87,7 @@ pub mod transaction_rows;
 pub mod undo;
 pub mod unlock_page;
 pub mod window;
+mod worker;
 
 /// The application version: the workspace's in Cargo.toml, which every
 /// crate inherits (the bank helper's too).

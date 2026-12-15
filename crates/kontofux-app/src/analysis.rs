@@ -18,11 +18,44 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// When the report analysis is rebuilt: the scheduling rules of the GNOME
-// app's `analysis::AnalysisService` (see there for the whole service),
-// free of GTK so that they can be tested.
+// The application's report analysis (`kontofux_core::reports::Analysis`),
+// rebuilt in the background whenever the session database changes in a way
+// reports show (see `change`):
+//
+//   - A change only asks for a rebuild; the first request starts a short
+//     timer (`DEBOUNCE`), and every request until it fires is coalesced
+//     into one build of the newest version.
+//   - At most one build runs at a time, on a worker thread, from an `Arc`
+//     clone of the database (like a save, it can cost one extra copy if the
+//     database changes meanwhile). Requests arriving meanwhile start one
+//     follow-up build when it ends.
+//   - A build is keyed by the saver's generation and the session epoch. Its
+//     result is published only if the session it was made for is still
+//     open and nothing newer was published; the application then tells its
+//     observers (`AppObserver::analysis_published`).
+//   - The build also finds which transactions' categories, transfers or
+//     recurring payments differ from the published analysis, so a
+//     transaction list updates only their rows.
+//   - Locking ends the session: the published analysis is dropped and a
+//     build still running is ignored when it ends (its worker drops the
+//     database it holds right then).
+//
+// The scheduling rules are in `AnalysisState`, which knows nothing of
+// threads and timers and is unit tested; `AnalysisService` only runs the
+// jobs it asks for.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
+
+use kontofux_core::reports::Analysis;
+
+use crate::application::App;
+use crate::change::Touched;
+use crate::host::TimerId;
+use crate::worker;
 
 /// How long a change waits for more before the analysis is rebuilt.
 pub const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -125,6 +158,133 @@ impl AnalysisState {
         let job = Job { epoch: self.epoch, generation };
         self.in_flight = Some(job);
         Some(job)
+    }
+}
+
+/// The result of a build: the analysis and, if one was published before,
+/// that one and the transactions whose rows may show differently now (see
+/// `transaction_rows::analysis_changes`).
+struct Built {
+    analysis: Arc<Analysis>,
+    changes: Option<(Arc<Analysis>, HashSet<u64>)>,
+}
+
+/// Owned by [`App`]; see the module documentation.
+#[derive(Default)]
+pub(crate) struct AnalysisService {
+    state: RefCell<AnalysisState>,
+    timer: Cell<Option<TimerId>>,
+    current: RefCell<Option<Arc<Analysis>>>,
+}
+
+impl AnalysisService {
+    /// A database was unlocked: builds its analysis.
+    pub(crate) fn begin_session(&self, app: &App) {
+        self.state.borrow_mut().begin_session();
+        self.request(app);
+    }
+
+    /// The database locked: forgets the analysis.
+    pub(crate) fn end_session(&self, app: &App) {
+        self.state.borrow_mut().end_session();
+        if let Some(timer) = self.timer.take() {
+            app.host().cancel(timer);
+        }
+        self.current.take();
+    }
+
+    /// The database changed in a way reports show (or the day changed):
+    /// rebuilds the analysis soon.
+    pub(crate) fn request(&self, app: &App) {
+        let start_timer = self.state.borrow_mut().request(app.saver().generation());
+        if !start_timer {
+            return;
+        }
+        let weak = app.downgrade();
+        let timer = app.host().call_later(
+            DEBOUNCE,
+            Box::new(move || {
+                if let Some(app) = weak.upgrade() {
+                    let service = app.analysis_service();
+                    // The timer is spent; forget it before acting.
+                    service.timer.take();
+                    let job = service.state.borrow_mut().timer_fired();
+                    if let Some(job) = job {
+                        service.start(&app, job);
+                    }
+                }
+            }),
+        );
+        if let Some(previous) = self.timer.replace(Some(timer)) {
+            app.host().cancel(previous);
+        }
+    }
+
+    /// The published analysis, if there is one.
+    pub(crate) fn current(&self) -> Option<Arc<Analysis>> {
+        self.current.borrow().clone()
+    }
+
+    /// Asks for a rebuild if the published analysis was made for another
+    /// day than `today` (the app stayed open past midnight).
+    pub(crate) fn refresh_if_outdated(&self, app: &App, today: kontofux_core::Date) {
+        let outdated = self.current.borrow().as_ref().is_some_and(|analysis| analysis.today() != today);
+        if outdated {
+            self.request(app);
+        }
+    }
+
+    fn start(&self, app: &App, job: Job) {
+        let Some(database) = app.database() else {
+            // Locked meanwhile; the state already ignores the job.
+            let _ = self.state.borrow_mut().finished(job);
+            return;
+        };
+        let today = crate::dates::today();
+        let previous = self.current();
+        let building = worker::run("kontofux-analysis", move || {
+            let analysis = Arc::new(Analysis::build(&database, today));
+            // What the new analysis changes for the transaction list,
+            // found here rather than on the UI thread.
+            let changes = previous.map(|previous| {
+                let changes = crate::transaction_rows::analysis_changes(&database, &previous, &analysis);
+                (previous, changes)
+            });
+            Built { analysis, changes }
+        });
+        // A strong reference is fine: the application lives until the
+        // process exits.
+        let app = app.clone();
+        let host = app.host_rc();
+        host.spawn(Box::pin(async move {
+            let built = match building.await {
+                Ok(built) => Some(built),
+                Err(_) => {
+                    log::error!("Analysing the transactions failed: the worker thread panicked");
+                    None
+                }
+            };
+            app.analysis_service().finished(&app, job, built);
+        }));
+    }
+
+    fn finished(&self, app: &App, job: Job, built: Option<Built>) {
+        let Finished { publish, next } = self.state.borrow_mut().finished(job);
+        if let Some(Built { analysis, changes }) = built.filter(|_| publish) {
+            // The changes count only against the analysis the observers
+            // show now.
+            let touched = match changes {
+                Some((previous, ids)) if self.current.borrow().as_ref().is_some_and(|c| Arc::ptr_eq(c, &previous)) => {
+                    Touched::Only(Rc::new(ids))
+                }
+                _ => Touched::Any,
+            };
+            self.current.replace(Some(analysis));
+            app.analysis_published(touched);
+        }
+        if let Some(next) = next {
+            self.start(app, next);
+        }
     }
 }
 

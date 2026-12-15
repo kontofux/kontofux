@@ -11,10 +11,93 @@
 // every guess slow), and whether a new password and its confirmation can
 // be used.
 
+use std::path::{Path, PathBuf};
+
 use kontofux_core::DatabaseError;
 use zeroize::Zeroizing;
 
 use crate::i18n::gettext;
+use crate::message::UserMessage;
+
+/// Why the database could not be unlocked ([`crate::application::App::unlock`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnlockError {
+    WrongPassword,
+    EmptyPassword,
+    /// A newer version of Kontofux saved it.
+    NewerVersion,
+    /// The file is damaged; `file` is where it is, to save or report it.
+    /// Restoring the backup may help.
+    Damaged {
+        file: PathBuf,
+    },
+    /// The file could not be read.
+    Unreadable,
+    /// Another Kontofux has it open.
+    AlreadyOpen,
+    Failed,
+}
+
+impl UnlockError {
+    /// The failure `error` of opening the database at `file`.
+    pub fn of(error: &DatabaseError, file: &Path) -> Self {
+        match error {
+            DatabaseError::WrongPassword => UnlockError::WrongPassword,
+            DatabaseError::EmptyPassword => UnlockError::EmptyPassword,
+            DatabaseError::UnsupportedVersion(_) => UnlockError::NewerVersion,
+            DatabaseError::NotADatabase | DatabaseError::Corrupted(_) => {
+                UnlockError::Damaged { file: file.to_path_buf() }
+            }
+            DatabaseError::Io { .. } => UnlockError::Unreadable,
+            DatabaseError::Locked => UnlockError::AlreadyOpen,
+            _ => UnlockError::Failed,
+        }
+    }
+
+    /// The login page's message.
+    pub fn message(&self) -> UserMessage {
+        UserMessage::text(match self {
+            UnlockError::WrongPassword => gettext("Incorrect password. Please try again."),
+            UnlockError::EmptyPassword => gettext("Please enter a password."),
+            UnlockError::NewerVersion => {
+                gettext("This database was saved by a newer version of Kontofux. Please update Kontofux to open it.")
+            }
+            // Where the file is, to save or report it.
+            UnlockError::Damaged { file } => format!(
+                "{}\n{}",
+                gettext("The database file is damaged and can’t be opened."),
+                gettext("The file is “{path}”.").replace("{path}", &file.display().to_string())
+            ),
+            UnlockError::Unreadable => gettext("The database file could not be read."),
+            UnlockError::AlreadyOpen => gettext("The database is already open in another Kontofux window or session."),
+            UnlockError::Failed => gettext("The database could not be opened."),
+        })
+    }
+
+    /// Whether the file is damaged: the login page shows where it is and
+    /// offers the backup.
+    pub fn is_damaged(&self) -> bool {
+        matches!(self, UnlockError::Damaged { .. })
+    }
+}
+
+/// Why the database could not be created ([`crate::application::App::create`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateError {
+    /// Another Kontofux has the file open (it was created meanwhile).
+    AlreadyOpen,
+    Failed,
+}
+
+impl CreateError {
+    /// The setup page's message.
+    pub fn message(self) -> UserMessage {
+        match self {
+            CreateError::AlreadyOpen => UnlockError::AlreadyOpen.message(),
+            CreateError::Failed => UserMessage::text(gettext("Could not create the database. Please try again.")),
+        }
+    }
+}
 
 /// The login page's message for a failed unlock.
 pub fn unlock_error_message(error: &DatabaseError) -> String {
