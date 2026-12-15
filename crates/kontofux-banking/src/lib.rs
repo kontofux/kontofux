@@ -31,6 +31,8 @@
 //! See docs/architecture.md ("Bank helper process", "How to replace the
 //! banking backend").
 
+#![forbid(unsafe_code)]
+
 pub mod backend;
 pub mod client;
 pub mod display;

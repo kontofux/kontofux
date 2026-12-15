@@ -24,6 +24,10 @@
 // See docs/architecture.md for the data model, the database format and its
 // versioning policy, and the encryption design.
 
+// The one exception is fs_atomic.rs's renameat2 call (docs/architecture.md,
+// "Portability").
+#![deny(unsafe_code)]
+
 mod attachments;
 mod bank_link;
 pub mod contacts;

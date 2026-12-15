@@ -35,6 +35,8 @@
 //! on-disk format and of the helper protocol: see `kontofux_core`'s
 //! `model` for what a change to one of them means.
 
+#![forbid(unsafe_code)]
+
 mod account;
 mod booking;
 mod connection;

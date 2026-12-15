@@ -197,6 +197,7 @@ fn publish_without_replacing(tmp_path: &Path, path: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)] // the crate's only unsafe code (lib.rs)
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
