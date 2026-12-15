@@ -12,7 +12,9 @@
 //! only connection dev mode runs without the demo bank's certificate),
 //! with the offline demo backend's answers where it has them. A scripted
 //! shell answers the questions and writes down what it is asked and told.
-//! No network, no helper process, temporary directories only.
+//! The host's clock moves only when a test says so: the driver's deadlines
+//! and grace periods are tested without waiting for them. No network, no
+//! helper process, temporary directories only.
 
 #[allow(dead_code)]
 mod support;
@@ -21,7 +23,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::future::{poll_fn, Future};
-use std::io;
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
@@ -37,14 +39,16 @@ use kontofux_app::bank_service::{
 };
 use kontofux_app::change::Change;
 use kontofux_app::host::{Host, LocalFuture};
-use kontofux_banking::protocol::PromptId;
+use kontofux_app::lifecycle::LockTrigger;
+use kontofux_banking::framing;
+use kontofux_banking::protocol::{PromptId, ServiceMessage};
 use kontofux_banking::sandbox::{LandlockReport, SandboxReport, SeccompReport};
 use kontofux_banking::service::{serve, ServiceConfig};
 use kontofux_banking::types::{AccountFetchResult, ConnectionRef, FetchRequest};
 use kontofux_banking::{
-    AccountData, Answer, BankBackend, BankError, BankErrorKind, Capabilities, Event, Operation, OrderRequest,
-    OrderResult, PaymentOutcome, PreparedOrder, Prompt, Request, Response, Secret, SecretPrompt, Severity,
-    TanChallenge, TanPrompt,
+    AccountData, Answer, BankBackend, BankError, BankErrorKind, Capabilities, DecoupledPrompt, Event, Operation,
+    OrderRequest, OrderResult, PaymentOutcome, PreparedOrder, Prompt, Request, Response, Secret, SecretPrompt,
+    Severity, TanChallenge, TanPrompt,
 };
 use kontofux_banking_app::payments::{self, Delivery};
 use kontofux_banking_app::sync::{self, SyncOptions, SyncScope};
@@ -64,6 +68,28 @@ const TAN: &str = "123456";
 /// How long a test waits for the bank's threads.
 const PATIENCE: Duration = Duration::from_secs(60);
 
+/// The driver's times (`driver.rs`): how long the helper may take to answer
+/// the handshake, to stop after a Cancel, and to exit after the session.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+const CANCEL_GRACE: Duration = Duration::from_secs(10);
+const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Just before one of them.
+const MOMENT: Duration = Duration::from_millis(1);
+
+/// Where the test bank waits for the test (see [`Bank::pause`]): an order
+/// about to leave, after its checkpoint;
+const LEAVING: &str = "leaving";
+/// a sync after the PIN, before its TAN;
+const BEFORE_TAN: &str = "before the TAN";
+/// a sync's approval while it is open, and once it was closed;
+const APPROVAL_OPEN: &str = "approval open";
+const APPROVAL_CLOSED: &str = "approval closed";
+/// a query of the capabilities;
+const CAPABILITIES: &str = "capabilities";
+/// the "helper" before its first question reaches the app: then it
+/// delivers it, closes its output and tells the test again.
+const ASKED_AND_GONE: &str = "asked and gone";
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -80,9 +106,42 @@ struct Bank {
     requests: usize,
     /// The PINs and TANs it received, in order.
     received: Vec<String>,
-    /// While set, an order that is about to leave tells the test through
-    /// the first and waits for the second before it goes.
-    leaving: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    /// A sync asks for an approval on another device instead of a TAN, and
+    /// closes it itself (the bank got the approval).
+    approval: bool,
+    /// Where the bank waits for the test, by name; see [`Bank::pause`].
+    gates: HashMap<&'static str, Gate>,
+}
+
+/// The bank's side of a [`Waypoint`].
+struct Gate {
+    reached: mpsc::Sender<()>,
+    go_on: mpsc::Receiver<()>,
+}
+
+/// The test's side of a [`Gate`]: hears when the bank got there, lets it go
+/// on (also when dropped).
+struct Waypoint {
+    reached: mpsc::Receiver<()>,
+    go_on: mpsc::Sender<()>,
+}
+
+impl Waypoint {
+    fn go_on(&self) {
+        self.go_on.send(()).unwrap();
+    }
+}
+
+impl Bank {
+    /// If the test set a gate `at`: tells it the bank got there and waits
+    /// until it lets the bank go on. Only once per gate.
+    fn pause(bank: &Mutex<Bank>, at: &str) {
+        let gate = lock(bank).gates.remove(at);
+        if let Some(gate) = gate {
+            let _ = gate.reached.send(());
+            let _ = gate.go_on.recv();
+        }
+    }
 }
 
 /// The backend: the offline demo backend's capabilities and order checks,
@@ -141,6 +200,7 @@ impl BankBackend for TestBackend {
     }
 
     fn capabilities(&mut self) -> Result<Capabilities, BankError> {
+        Bank::pause(&self.bank, CAPABILITIES);
         Ok(Capabilities { backend: self.id(), ..self.demo.capabilities()? })
     }
 
@@ -153,7 +213,24 @@ impl BankBackend for TestBackend {
         lock(&self.bank).requests += 1;
         self.log_in(op)?;
         op.emit(Event::Log { severity: Severity::Info, text: "Umsätze werden abgerufen".into() });
-        self.ask_tan(op)?;
+        let approval = lock(&self.bank).approval;
+        if approval {
+            let prompt = DecoupledPrompt {
+                text: "Bitte in der App freigeben".into(),
+                polls_left: None,
+                automatic: true,
+                retry: false,
+                payee_check: None,
+            };
+            let open = op.await_approval(prompt)?;
+            Bank::pause(&self.bank, APPROVAL_OPEN);
+            // The bank has the approval: the prompt closes.
+            drop(open);
+            Bank::pause(&self.bank, APPROVAL_CLOSED);
+        } else {
+            Bank::pause(&self.bank, BEFORE_TAN);
+            self.ask_tan(op)?;
+        }
         Ok(fetch
             .accounts
             .iter()
@@ -189,11 +266,7 @@ impl BankBackend for TestBackend {
         // What the backend must remember once the order has left.
         op.store_state(offline_demo::LOGIN, 1, b"before the order leaves".to_vec());
         op.checkpoint()?;
-        let leaving = lock(&self.bank).leaving.take();
-        if let Some((tell, go_on)) = leaving {
-            let _ = tell.send(());
-            let _ = go_on.recv();
-        }
+        Bank::pause(&self.bank, LEAVING);
         self.ask_tan(op)?;
         Ok(OrderResult {
             order_ref: order.order_ref(),
@@ -210,56 +283,136 @@ impl BankBackend for TestBackend {
 // The "helper": the bank service on a thread, over pipes
 // ---------------------------------------------------------------------------
 
-/// How a service thread ended: `Some(code)` once it did.
+/// How the "helper process" stands; shared with its threads.
 #[derive(Default)]
-struct Ended {
+struct ProcessState {
+    /// Its exit code once the service thread ended by itself.
     code: Option<i32>,
+    /// It was killed, or died: ended, without an exit code.
+    gone: bool,
+    /// How often the driver killed it.
+    kills: usize,
     waiting: Vec<Waker>,
+    /// The protocol towards the driver; closed when the process is gone,
+    /// as a real helper's standard output is.
+    stdout: Option<PipeWriter>,
 }
 
-/// The service thread, as the driver handles a helper process.
-struct ServiceThread {
-    ended: Arc<Mutex<Ended>>,
+/// The service thread, as the driver handles a helper process. A thread
+/// can't be killed: a kill (or a death the test causes) makes it look
+/// ended and closes its output, and the thread is left to end once its
+/// input closes or the test lets its bank go on.
+#[derive(Clone, Default)]
+struct FakeProcess {
+    state: Arc<Mutex<ProcessState>>,
 }
 
-impl HelperProcess for ServiceThread {
+impl FakeProcess {
+    /// The process is gone, as if it crashed.
+    fn die(&self) {
+        let mut state = lock(&self.state);
+        state.gone = true;
+        state.stdout = None;
+        state.waiting.drain(..).for_each(Waker::wake);
+    }
+
+    fn kills(&self) -> usize {
+        lock(&self.state).kills
+    }
+
+    /// The service thread ended with `code`.
+    fn exit(&self, code: i32) {
+        let mut state = lock(&self.state);
+        if !state.gone {
+            state.code = Some(code);
+        }
+        state.waiting.drain(..).for_each(Waker::wake);
+    }
+}
+
+impl HelperProcess for FakeProcess {
     fn kill(&self) -> io::Result<()> {
-        // A thread can't be killed: the tests never need it (no timer of a
-        // deadline or grace period fires in them).
+        lock(&self.state).kills += 1;
+        self.die();
         Ok(())
     }
 
     fn has_ended(&self) -> bool {
-        lock(&self.ended).code.is_some()
+        let state = lock(&self.state);
+        state.gone || state.code.is_some()
     }
 
     fn exit_code(&self) -> Option<i32> {
-        lock(&self.ended).code
+        let state = lock(&self.state);
+        state.code.filter(|_| !state.gone)
     }
 
     fn wait(&self) -> Pin<Box<dyn Future<Output = ()>>> {
-        let ended = Arc::clone(&self.ended);
+        let process = self.clone();
         Box::pin(poll_fn(move |context| {
-            let mut ended = lock(&ended);
-            if ended.code.is_some() {
+            if process.has_ended() {
                 return Poll::Ready(());
             }
-            ended.waiting.push(context.waker().clone());
+            lock(&process.state).waiting.push(context.waker().clone());
             Poll::Pending
         }))
     }
+}
+
+/// Reads one frame (its header and payload) from `pipe`; `None` at its end.
+fn read_frame(pipe: &mut PipeReader) -> Option<Vec<u8>> {
+    let mut header = [0u8; framing::HEADER_LEN];
+    pipe.read_exact(&mut header).ok()?;
+    let mut frame = header.to_vec();
+    frame.resize(framing::HEADER_LEN + framing::payload_len(header).ok()?, 0);
+    pipe.read_exact(&mut frame[framing::HEADER_LEN..]).ok()?;
+    Some(frame)
+}
+
+/// Passes the service's frames on to the driver through `process`'s
+/// output, until either end closes; with the gate [`ASKED_AND_GONE`], the
+/// output closes right after the first question.
+fn forward_frames(mut from_service: PipeReader, process: FakeProcess, bank: Arc<Mutex<Bank>>) {
+    while let Some(frame) = read_frame(&mut from_service) {
+        let message = framing::decode_message::<ServiceMessage>(&frame[framing::HEADER_LEN..]).ok();
+        let gone_after = if matches!(message, Some(ServiceMessage::Prompt { .. })) {
+            lock(&bank).gates.remove(ASKED_AND_GONE)
+        } else {
+            None
+        };
+        if let Some(gate) = &gone_after {
+            let _ = gate.reached.send(());
+            let _ = gate.go_on.recv();
+        }
+        let mut state = lock(&process.state);
+        let Some(stdout) = state.stdout.as_mut() else { return };
+        if stdout.write_all(&frame).is_err() {
+            return;
+        }
+        if let Some(gate) = gone_after {
+            state.stdout = None;
+            let _ = gate.reached.send(());
+            return;
+        }
+    }
+    lock(&process.state).stdout = None;
 }
 
 /// How a helper was started: its arguments and environment.
 type Started = (Vec<OsString>, Vec<(OsString, OsString)>);
 
 /// Starts the bank service with a [`TestBackend`] on a thread instead of
-/// the helper, reporting `sandbox`; writes down how it was started.
+/// the helper, reporting `sandbox`; writes down how it was started. A
+/// silent launcher's "helper" never says anything.
 struct InProcessLauncher {
     bank: Arc<Mutex<Bank>>,
     sandbox: SandboxReport,
     today: Date,
+    silent: Cell<bool>,
     started: RefCell<Vec<Started>>,
+    processes: RefCell<Vec<FakeProcess>>,
+    /// The other ends of a silent helper's input and log, kept open.
+    held: RefCell<Vec<(PipeReader, PipeWriter)>>,
 }
 
 impl HelperLauncher for InProcessLauncher {
@@ -267,27 +420,34 @@ impl HelperLauncher for InProcessLauncher {
         let pipe = || io::pipe().map_err(|e| e.to_string());
         let (requests, to_service) = pipe()?;
         let (from_service, responses) = pipe()?;
+        let (output, stdout) = pipe()?;
         let (log, log_writer) = pipe()?;
         let demo = DemoBackend::on(self.today);
         let offline = args.iter().any(|arg| arg == "--demo-offline");
         let id = if offline { demo.id() } else { BackendId::new("testfints").unwrap() };
         self.started.borrow_mut().push((args, environment));
-        let backend = TestBackend { id, bank: Arc::clone(&self.bank), demo };
-        let config = ServiceConfig { sandbox: self.sandbox.clone(), ..ServiceConfig::default() };
-        let ended = Arc::new(Mutex::new(Ended::default()));
-        let ending = Arc::clone(&ended);
-        thread::spawn(move || {
-            let served = serve(backend, requests, responses, config);
-            drop(log_writer);
-            let mut ended = lock(&ending);
-            ended.code = Some(if served.is_ok() { 0 } else { 1 });
-            ended.waiting.drain(..).for_each(Waker::wake);
-        });
+        let process = FakeProcess::default();
+        lock(&process.state).stdout = Some(stdout);
+        self.processes.borrow_mut().push(process.clone());
+        if self.silent.get() {
+            self.held.borrow_mut().push((requests, log_writer));
+        } else {
+            let backend = TestBackend { id, bank: Arc::clone(&self.bank), demo };
+            let config = ServiceConfig { sandbox: self.sandbox.clone(), ..ServiceConfig::default() };
+            let (forwarding, bank) = (process.clone(), Arc::clone(&self.bank));
+            thread::spawn(move || forward_frames(from_service, forwarding, bank));
+            let ending = process.clone();
+            thread::spawn(move || {
+                let served = serve(backend, requests, responses, config);
+                drop(log_writer);
+                ending.exit(if served.is_ok() { 0 } else { 1 });
+            });
+        }
         Ok(HelperChannels {
             input: Input::from_writer(to_service).map_err(|e| e.to_string())?,
-            output: Output::from_reader(from_service).map_err(|e| e.to_string())?,
+            output: Output::from_reader(output).map_err(|e| e.to_string())?,
             log: Output::from_reader(log).map_err(|e| e.to_string())?,
-            process: Box::new(ServiceThread { ended }),
+            process: Box::new(process),
         })
     }
 }
@@ -433,8 +593,15 @@ impl Banking {
         let fixture = Fixture::unlocked_with(label, Some(today));
         let shell = Rc::new(Shell::default());
         let bank = Arc::new(Mutex::new(Bank::default()));
-        let launcher =
-            Rc::new(InProcessLauncher { bank: Arc::clone(&bank), sandbox, today, started: RefCell::default() });
+        let launcher = Rc::new(InProcessLauncher {
+            bank: Arc::clone(&bank),
+            sandbox,
+            today,
+            silent: Cell::new(false),
+            started: RefCell::default(),
+            processes: RefCell::default(),
+            held: RefCell::default(),
+        });
         let service = BankService::with_launcher(&fixture.app, shell.clone(), launcher.clone());
         Banking { fixture, shell, launcher, bank, service, today }
     }
@@ -443,6 +610,104 @@ impl Banking {
     fn run(&self, request: Request) -> Result<Response, BankFailure> {
         let service = Rc::clone(&self.service);
         self.fixture.host.wait(async move { service.run(request).await })
+    }
+
+    /// Starts `request`; its result arrives in the returned slot.
+    fn start(&self, request: Request) -> Outcome {
+        let result = Outcome::default();
+        let service = Rc::clone(&self.service);
+        let slot = Rc::clone(&result);
+        self.fixture.host.spawn(Box::pin(async move {
+            slot.replace(Some(service.run(request).await));
+        }));
+        result
+    }
+
+    /// Starts sending the order `order_id` with `request`, its outcome
+    /// recorded as the payment dialog does; how often the recorder was
+    /// called is counted in `recorded`.
+    fn send_order(&self, order_id: u64, request: Request, recorded: &Rc<Cell<usize>>) -> Outcome {
+        let result = Outcome::default();
+        let service = Rc::clone(&self.service);
+        let slot = Rc::clone(&result);
+        let session = self.fixture.app.hold_session_for_order();
+        let recorder = OrderRecorder { order_id, calls: Rc::clone(recorded) };
+        self.fixture.host.spawn(Box::pin(async move {
+            slot.replace(Some(service.run_recording(request, &recorder, &session).await));
+        }));
+        result
+    }
+
+    /// The bank waits at `at` once it gets there (see [`Bank::pause`]).
+    fn stop_at(&self, at: &'static str) -> Waypoint {
+        let (reached, reached_heard) = mpsc::channel();
+        let (go_on_sender, go_on) = mpsc::channel();
+        self.bank().gates.insert(at, Gate { reached, go_on });
+        Waypoint { reached: reached_heard, go_on: go_on_sender }
+    }
+
+    /// Runs the application until the bank got to `waypoint`.
+    fn until_reached(&self, waypoint: &Waypoint) {
+        let deadline = Instant::now() + PATIENCE;
+        while waypoint.reached.try_recv().is_err() {
+            assert!(Instant::now() < deadline, "the bank never got there");
+            self.fixture.host.run_ready();
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The last helper started.
+    fn process(&self) -> FakeProcess {
+        self.launcher.processes.borrow().last().expect("a helper was started").clone()
+    }
+
+    /// The question the shell has open now (there must be exactly one).
+    fn open_question(&self) -> PromptId {
+        let open = self.shell.open.borrow();
+        assert_eq!(open.len(), 1, "one open question");
+        *open.keys().next().unwrap()
+    }
+
+    /// The user answers the open question `id` with `text`.
+    fn type_into(&self, id: PromptId, text: &str) {
+        let reply = self.shell.open.borrow_mut().remove(&id).expect("an open question");
+        let _ = reply.send(Reply { answer: Answer::Secret(Secret::new(text.into())), remember: false });
+    }
+
+    /// An order as the payment dialog validates, prepares, reviews and
+    /// stores it before sending: its id and the request that sends it.
+    /// Everything changed so far is on disk.
+    fn order_to_send(&self) -> (u64, Request) {
+        let app = &self.fixture.app;
+        let account = self.read(|database| database.account_by_iban(offline_demo::ACCOUNTS[0].iban).unwrap().id);
+        let draft = PaymentDraft {
+            account_id: account,
+            kind: PaymentOrderKind::Transfer,
+            payee_name: "Erika Mustermann".into(),
+            payee_iban: "DE53123456780000004300".into(),
+            payee_bic: None,
+            amount: Money::from_minor(12_345, Currency::EUR),
+            purpose: "Rechnung 4711".into(),
+            end_to_end_reference: None,
+            requested_execution_date: None,
+        };
+        let rules = PaymentRules { today: self.today, instant_transfers: false, dated_transfers: false };
+        let mut order =
+            kontofux_core::PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, Timestamp::now())
+                .unwrap();
+        let prepare = app.mutate(Change::Hidden, |database| payments::prepare_request(database, &mut order)).unwrap();
+        let Ok(Response::Prepared(prepared)) = self.run(prepare.unwrap()) else { panic!("prepared") };
+        self.read(|database| payments::check_prepared(database, &order, &prepared)).unwrap();
+        let sending = app
+            .mutate(Change::Hidden, |database| payments::begin_sending(database, order, prepared, Timestamp::now()))
+            .unwrap()
+            .unwrap();
+        assert!(self.fixture.host.wait(app.flush()));
+        sending
+    }
+
+    fn order_state(&self, order_id: u64) -> PaymentOrderState {
+        self.read(|database| database.payment_order(order_id).unwrap().state().clone())
     }
 
     /// The demo connection's id.
@@ -490,6 +755,9 @@ impl Banking {
         lock(&self.bank)
     }
 }
+
+/// Where a started operation's result arrives.
+type Outcome = Rc<RefCell<Option<Result<Response, BankFailure>>>>;
 
 impl Drop for Banking {
     fn drop(&mut self) {
@@ -549,14 +817,9 @@ fn a_cancelled_operation_withdraws_its_question_and_sends_nothing_more() {
     let banking = Banking::new("bank-cancel", full_sandbox());
     let request = banking.sync_request();
     banking.shell.answers([Scripted::LeavesOpen]);
-    let result = Rc::new(RefCell::new(None));
-    let service = Rc::clone(&banking.service);
-    let slot = Rc::clone(&result);
-    banking.fixture.host.spawn(Box::pin(async move {
-        slot.replace(Some(service.run(request).await));
-    }));
+    let result = banking.start(request);
     banking.fixture.host.run_until(|| !banking.shell.open.borrow().is_empty());
-    let asked = *banking.shell.open.borrow().keys().next().unwrap();
+    let asked = banking.open_question();
 
     banking.service.cancel();
     banking.fixture.host.run_until(|| result.borrow().is_some());
@@ -637,10 +900,12 @@ fn a_remembered_pin_the_bank_rejects_is_deleted_and_the_user_told() {
 /// Records the outcome of the order being sent, as the payment dialog does.
 struct OrderRecorder {
     order_id: u64,
+    calls: Rc<Cell<usize>>,
 }
 
 impl OutcomeRecorder for OrderRecorder {
     fn record(&self, database: &mut Database, outcome: &Result<Response, BankError>) {
+        self.calls.set(self.calls.get() + 1);
         let delivery = match outcome {
             Ok(response) => Delivery::Answered(response.clone()),
             Err(_) => Delivery::Failed,
@@ -654,52 +919,15 @@ fn an_order_leaves_only_once_its_state_is_saved() {
     let banking = Banking::new("bank-order", full_sandbox());
     let app = banking.fixture.app.clone();
     let host = Rc::clone(&banking.fixture.host);
-    // The order as the payment dialog validates, prepares and reviews it.
-    let account = banking.read(|database| database.account_by_iban(offline_demo::ACCOUNTS[0].iban).unwrap().id);
-    let draft = PaymentDraft {
-        account_id: account,
-        kind: PaymentOrderKind::Transfer,
-        payee_name: "Erika Mustermann".into(),
-        payee_iban: "DE53123456780000004300".into(),
-        payee_bic: None,
-        amount: Money::from_minor(12_345, Currency::EUR),
-        purpose: "Rechnung 4711".into(),
-        end_to_end_reference: None,
-        requested_execution_date: None,
-    };
-    let rules = PaymentRules { today: banking.today, instant_transfers: false, dated_transfers: false };
-    let mut order =
-        kontofux_core::PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, Timestamp::now())
-            .unwrap();
-    let prepare = app.mutate(Change::Hidden, |database| payments::prepare_request(database, &mut order)).unwrap();
-    let Ok(Response::Prepared(prepared)) = banking.run(prepare.unwrap()) else { panic!("prepared") };
-    banking.read(|database| payments::check_prepared(database, &order, &prepared)).unwrap();
-    let (order_id, request) = app
-        .mutate(Change::Hidden, |database| payments::begin_sending(database, order, prepared, Timestamp::now()))
-        .unwrap()
-        .unwrap();
-    let (tell, leaving) = mpsc::channel();
-    let (go_on, wait) = mpsc::channel();
-    banking.bank().leaving = Some((tell, wait));
+    let (order_id, request) = banking.order_to_send();
+    let leaving = banking.stop_at(LEAVING);
     banking.shell.answers([Scripted::Types(PIN, false), Scripted::Types(TAN, false)]);
-    assert!(host.wait(app.flush()));
     banking.fixture.recorder.forget();
 
-    let result = Rc::new(RefCell::new(None));
-    let service = Rc::clone(&banking.service);
-    let slot = Rc::clone(&result);
-    let session = app.hold_session_for_order();
-    host.spawn(Box::pin(async move {
-        let recorder = OrderRecorder { order_id };
-        slot.replace(Some(service.run_recording(request, &recorder, &session).await));
-    }));
+    let recorded = Rc::new(Cell::new(0));
+    let result = banking.send_order(order_id, request, &recorded);
     // Until the backend is about to let the order go.
-    let deadline = Instant::now() + PATIENCE;
-    while leaving.try_recv().is_err() {
-        assert!(Instant::now() < deadline, "the order never got to leave");
-        host.run_ready();
-        thread::sleep(Duration::from_millis(1));
-    }
+    banking.until_reached(&leaving);
 
     // Its state was stored and saved first: what is on disk now has it.
     let heard = banking.fixture.recorder.heard();
@@ -714,18 +942,174 @@ fn an_order_leaves_only_once_its_state_is_saved() {
     assert_eq!(*on_disk.database.payment_order(order_id).unwrap().state(), PaymentOrderState::Sending);
     drop(on_disk);
     std::fs::remove_file(&copy).unwrap();
-    go_on.send(()).unwrap();
+    leaving.go_on();
     host.run_until(|| result.borrow().is_some());
 
     assert!(matches!(result.take().unwrap(), Ok(Response::Order(_))));
-    assert_eq!(
-        banking.read(|database| database.payment_order(order_id).unwrap().state().clone()),
-        PaymentOrderState::Accepted
-    );
+    assert_eq!(banking.order_state(order_id), PaymentOrderState::Accepted);
+    assert_eq!(recorded.get(), 1);
     assert_eq!(banking.bank().received, [PIN, TAN]);
     assert_eq!(banking.bank().requests, 1, "sent once");
     // An order shows its own progress, with the warning about cancelling.
     assert_eq!(banking.shell.views.borrow().last().unwrap().0, CancelWarning::OrderOutcome);
     let asked = banking.shell.asked.borrow();
     assert!(asked.iter().any(|question| question.order.is_some()), "the TAN restates the order");
+}
+
+#[test]
+fn a_helper_that_never_answers_the_handshake_is_given_up_and_killed() {
+    let banking = Banking::new("bank-handshake", full_sandbox());
+    let host = &banking.fixture.host;
+    banking.launcher.silent.set(true);
+    let kept_alive = host.kept_alive();
+
+    let result = banking.start(Request::Capabilities);
+    host.advance(STARTUP_TIMEOUT - MOMENT);
+    assert!(result.borrow().is_none(), "still waiting for the handshake");
+    host.advance(MOMENT);
+    // Given up; the helper gets its time to exit, then it is killed.
+    assert!(result.borrow().is_none(), "waiting for the helper to exit");
+    host.advance(EXIT_TIMEOUT - MOMENT);
+    assert_eq!(banking.process().kills(), 0);
+    host.advance(MOMENT);
+
+    assert_eq!(banking.process().kills(), 1);
+    assert!(matches!(result.take(), Some(Err(BankFailure::Unavailable(_)))));
+    assert!(!banking.service.is_busy());
+    assert_eq!(host.kept_alive(), kept_alive, "the process may end");
+    assert_eq!(banking.shell.finished.get(), 1);
+}
+
+#[test]
+fn a_helper_that_ignores_cancel_is_killed_after_the_grace_period() {
+    let banking = Banking::new("bank-cancel-grace", full_sandbox());
+    let host = &banking.fixture.host;
+    let request = banking.sync_request();
+    banking.shell.answers([Scripted::Types(PIN, false)]);
+    // The backend is busy with something that doesn't hear the Cancel.
+    let busy = banking.stop_at(BEFORE_TAN);
+    let result = banking.start(request);
+    banking.until_reached(&busy);
+
+    banking.service.cancel();
+    host.advance(CANCEL_GRACE - MOMENT);
+    assert_eq!(banking.process().kills(), 0);
+    host.advance(MOMENT);
+    assert_eq!(banking.process().kills(), 1);
+    host.run_until(|| result.borrow().is_some());
+
+    let failure = result.take().unwrap().unwrap_err();
+    assert!(failure.is_cancelled(), "{failure:?}");
+    assert_eq!(banking.bank().received, [PIN], "no TAN");
+    assert_eq!(banking.process().kills(), 1, "killed once");
+}
+
+#[test]
+fn a_lock_requested_during_an_operation_waits_until_it_ends() {
+    let banking = Banking::new("bank-lock", full_sandbox());
+    let (host, app) = (&banking.fixture.host, &banking.fixture.app);
+    let request = banking.sync_request();
+    banking.shell.answers([Scripted::Types(PIN, false), Scripted::LeavesOpen]);
+    let result = banking.start(request);
+    host.run_until(|| !banking.shell.open.borrow().is_empty());
+    let tan = banking.open_question();
+
+    app.request_lock(LockTrigger::User);
+    host.run_ready();
+    assert!(app.session().is_some(), "unlocked while the operation waits for its TAN");
+    assert!(!banking.fixture.recorder.has_heard("locked: User"));
+    banking.type_into(tan, TAN);
+    host.run_until(|| result.borrow().is_some());
+
+    assert!(result.take().unwrap().is_ok());
+    banking.fixture.wait_to_hear("locked: User");
+    assert!(app.session().is_none());
+}
+
+#[test]
+fn a_question_the_backend_closes_is_withdrawn_while_the_operation_goes_on() {
+    let banking = Banking::new("bank-approval", full_sandbox());
+    let host = &banking.fixture.host;
+    banking.bank().approval = true;
+    let request = banking.sync_request();
+    banking.shell.answers([Scripted::Types(PIN, false), Scripted::LeavesOpen]);
+    let (open, closed) = (banking.stop_at(APPROVAL_OPEN), banking.stop_at(APPROVAL_CLOSED));
+    let result = banking.start(request);
+    banking.until_reached(&open);
+    host.run_until(|| !banking.shell.open.borrow().is_empty());
+    let approval = banking.open_question();
+
+    open.go_on();
+    banking.until_reached(&closed);
+    host.run_until(|| !banking.shell.withdrawn.borrow().is_empty());
+
+    assert_eq!(banking.shell.withdrawn.borrow().as_slice(), [approval]);
+    assert!(result.borrow().is_none(), "the operation goes on");
+    closed.go_on();
+    host.run_until(|| result.borrow().is_some());
+    assert!(result.take().unwrap().is_ok());
+    assert_eq!(banking.shell.asked(), [("pin", true), ("decoupled", false)]);
+}
+
+#[test]
+fn an_order_whose_helper_is_lost_after_its_checkpoint_stays_sending() {
+    let banking = Banking::new("bank-order-lost", full_sandbox());
+    let (order_id, request) = banking.order_to_send();
+    let leaving = banking.stop_at(LEAVING);
+    banking.shell.answers([Scripted::Types(PIN, false)]);
+    let recorded = Rc::new(Cell::new(0));
+    let result = banking.send_order(order_id, request, &recorded);
+    banking.until_reached(&leaving);
+
+    banking.process().die();
+    banking.fixture.host.run_until(|| result.borrow().is_some());
+
+    let failure = result.take().unwrap().unwrap_err();
+    assert!(matches!(failure, BankFailure::Interrupted(_)), "{failure:?}");
+    assert_eq!(recorded.get(), 0, "no outcome to record");
+    assert_eq!(banking.order_state(order_id), PaymentOrderState::Sending, "its caller settles it");
+    assert_eq!(banking.bank().requests, 1, "not sent again");
+}
+
+#[test]
+fn an_order_answered_with_an_error_is_recorded_as_unknown() {
+    let banking = Banking::new("bank-order-error", full_sandbox());
+    let (order_id, request) = banking.order_to_send();
+    // The TAN is declined after the order's checkpoint.
+    banking.shell.answers([Scripted::Types(PIN, false)]);
+    let recorded = Rc::new(Cell::new(0));
+    let result = banking.send_order(order_id, request, &recorded);
+    banking.fixture.host.run_until(|| result.borrow().is_some());
+
+    let failure = result.take().unwrap().unwrap_err();
+    assert!(failure.is_cancelled(), "{failure:?}");
+    assert_eq!(recorded.get(), 1);
+    assert_eq!(banking.order_state(order_id), PaymentOrderState::Unknown);
+    assert_eq!(banking.bank().requests, 1, "not sent again");
+}
+
+#[test]
+fn a_second_operation_fails_as_busy_but_waits_for_a_quick_query() {
+    let banking = Banking::new("bank-busy", full_sandbox());
+    let host = &banking.fixture.host;
+    let (request, other) = (banking.sync_request(), banking.sync_request());
+    banking.shell.answers([Scripted::Types(PIN, false), Scripted::LeavesOpen]);
+    let sync = banking.start(request);
+    host.run_until(|| !banking.shell.open.borrow().is_empty());
+
+    assert_eq!(banking.run(other).unwrap_err(), BankFailure::Busy);
+    banking.service.cancel();
+    host.run_until(|| sync.borrow().is_some());
+
+    let held_up = banking.stop_at(CAPABILITIES);
+    let quick = banking.start(Request::Capabilities);
+    banking.until_reached(&held_up);
+    let started = banking.launcher.started.borrow().len();
+    let next = banking.start(Request::Capabilities);
+    host.run_ready();
+    assert_eq!(banking.launcher.started.borrow().len(), started, "waits for the quick query");
+    held_up.go_on();
+    host.run_until(|| quick.borrow().is_some() && next.borrow().is_some());
+    assert!(quick.take().unwrap().is_ok() && next.take().unwrap().is_ok());
+    assert_eq!(banking.launcher.started.borrow().len(), started + 1);
 }
