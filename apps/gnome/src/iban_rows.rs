@@ -14,7 +14,8 @@
 // The rows never change what the user entered behind their back: a BIC the
 // app filled in (from the bank directory, or by whoever uses the rows, see
 // `IbanRows::fill_bic`) is removed again when the IBAN changes; one the
-// user typed stays. Spaces and case are no change of the IBAN.
+// user typed stays. Spaces and case are no change of the IBAN. These rules
+// are `kontofux_app::iban_rows`.
 //
 // Whoever uses the rows hears of both events through `IbanHooks`, called
 // by the rows' own handlers after they are done: a change to another IBAN,
@@ -34,24 +35,7 @@ use crate::application::KontofuxApplication;
 use crate::iban_text;
 use crate::plain_text;
 use crate::widgets::mark_invalid;
-
-/// Whether a row's `text` is the one the app filled in (`auto`), so that
-/// it goes when the IBAN changes; what the user typed stays.
-pub(crate) fn is_auto_filled(text: &str, auto: Option<&str>) -> bool {
-    auto.is_some_and(|auto| auto == text.trim())
-}
-
-/// Whether the IBAN row's `text` is another IBAN than `previous`
-/// (normalised). Spaces and case are no change.
-pub(crate) fn is_other_iban(previous: &str, text: &str) -> bool {
-    sepa::normalize_iban(text) != previous
-}
-
-/// The BIC to fill in after a lookup found `found` for the IBAN's bank:
-/// only into an empty row.
-fn bic_to_fill(text: &str, found: Option<&str>) -> Option<String> {
-    found.filter(|_| text.trim().is_empty()).map(str::to_owned)
-}
+use kontofux_app::iban_rows::{bic_to_fill, is_auto_filled, is_other_iban};
 
 /// Calls `on_leave` whenever the keyboard focus leaves `row`.
 fn on_focus_leave(row: &impl IsA<gtk::Widget>, on_leave: impl Fn() + 'static) {
@@ -222,46 +206,5 @@ impl IbanRows {
         group.add(&self.iban);
         group.add(&self.bank);
         group.add(&self.bic);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_auto_filled_bic_goes_with_the_iban_but_a_typed_one_stays() {
-        // Filled in for bank A, then the IBAN changed to bank B.
-        assert!(is_auto_filled("BYLADEM1001", Some("BYLADEM1001")));
-        assert!(is_auto_filled(" BYLADEM1001 ", Some("BYLADEM1001")));
-        // The user typed their own, or edited the one filled in.
-        assert!(!is_auto_filled("COBADEFFXXX", None));
-        assert!(!is_auto_filled("COBADEFFXXX", Some("BYLADEM1001")));
-        // The same for a name filled in for a recognised IBAN.
-        assert!(is_auto_filled("Erika Mustermann", Some("Erika Mustermann")));
-        assert!(!is_auto_filled("Erika Musterfrau", Some("Erika Mustermann")));
-        // A lookup fills only an empty row.
-        assert_eq!(bic_to_fill("", Some("BYLADEM1001")).as_deref(), Some("BYLADEM1001"));
-        assert_eq!(bic_to_fill("  ", Some("BYLADEM1001")).as_deref(), Some("BYLADEM1001"));
-        assert_eq!(bic_to_fill("COBADEFFXXX", Some("BYLADEM1001")), None);
-        assert_eq!(bic_to_fill("", None), None);
-    }
-
-    #[test]
-    fn spaces_and_case_are_no_change_of_the_iban() {
-        const IBAN: &str = "DE02120300000000202051";
-        for (previous, text, other) in [
-            (IBAN, "DE02 1203 0000 0000 2020 51", false),
-            (IBAN, "de02120300000000202051", false),
-            (IBAN, " DE02 1203 0000 0000 2020 51 ", false),
-            (IBAN, "DE02 1203 0000 0000 2020 5", true),
-            (IBAN, "DE89370400440532013000", true),
-            (IBAN, "", true),
-            ("", "", false),
-            ("", "D", true),
-            ("DE0212", "de02 12", false),
-        ] {
-            assert_eq!(is_other_iban(previous, text), other, "{previous:?} → {text:?}");
-        }
     }
 }

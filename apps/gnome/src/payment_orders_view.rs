@@ -20,7 +20,8 @@
 // detail rows are built when it is first expanded: years of transfers
 // don't delay the dialog or keep thousands of rows alive. An order that
 // needs the user's attention is listed however old it is: alerts send the
-// user here to check it.
+// user here to check it. Which orders are listed, and the orders' texts,
+// are `kontofux_app::payment_orders_view`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -31,54 +32,25 @@ use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use kontofux_banking_app::orders::{self, UnrecognisedOrder};
 use kontofux_core::extras::keys;
-use kontofux_core::{
-    BankExtras, InstantStatus, NotSentReason, PaymentOrder, PaymentOrderState, Timestamp, TrackedStatus,
-};
+use kontofux_core::{InstantStatus, PaymentOrder, PaymentOrderState, Timestamp};
 
 use crate::application::KontofuxApplication;
 use crate::bank_setup::plain_row;
 use crate::detail_row::detail_row;
-use crate::payment_dialog::payee_result_text;
-use crate::payment_form::format_amount;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets;
 use crate::KontofuxWindow;
-use kontofux_app::bank_details::plain_row as plain_row_of;
 use kontofux_app::change::Change;
 use kontofux_app::dates::{format_date, format_timestamp};
 use kontofux_app::detail_row::DetailTexts;
+use kontofux_app::payment_dialog::payee_result_text;
+use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
 use kontofux_app::payment_orders_view::kind_label;
-
-/// A state's label.
-pub(crate) fn state_label(state: &PaymentOrderState) -> String {
-    match state {
-        PaymentOrderState::Draft => gettext("Draft"),
-        PaymentOrderState::Validated => gettext("Checked"),
-        PaymentOrderState::Sending => gettext("Sending"),
-        PaymentOrderState::Accepted => gettext("Accepted by the bank"),
-        PaymentOrderState::Rejected { .. } => gettext("Refused by the bank"),
-        PaymentOrderState::NotSent { .. } => gettext("Not sent"),
-        PaymentOrderState::Unknown => gettext("Outcome unknown"),
-        PaymentOrderState::Cancelled => gettext("Cancelled"),
-    }
-}
-
-/// Why an order never reached the bank, as a sentence.
-pub(crate) fn not_sent_text(reason: NotSentReason) -> String {
-    match reason {
-        NotSentReason::NotStarted => gettext("Kontofux could not hand it to the bank."),
-        NotSentReason::Network => gettext("Your bank could not be reached."),
-        NotSentReason::Security => gettext("The connection to your bank was not secure."),
-        NotSentReason::BadCredentials => gettext("Your bank did not accept the PIN or login name."),
-        NotSentReason::AccessBlocked => gettext("Your bank has blocked the online banking access."),
-        NotSentReason::Refused => gettext("Your bank's rules for this account did not allow it."),
-        NotSentReason::Cancelled => gettext("It was cancelled before it was sent."),
-        NotSentReason::Stale => gettext("Your bank's parameters changed after you reviewed it."),
-        NotSentReason::OrdersUnsettled => gettext("Orders whose outcome is unknown had to be checked first."),
-        NotSentReason::Other => gettext("An error occurred before it was sent."),
-    }
-}
+use kontofux_app::payment_orders_view::{
+    count_u32, executed_despite_text, instant_status_text, needs_attention, not_sent_text, reference_rows, state_label,
+    unrecognised_title, Listed, PAGE_SIZE,
+};
 
 fn state_icon(order: &PaymentOrder) -> &'static str {
     match order.state() {
@@ -89,30 +61,6 @@ fn state_icon(order: &PaymentOrder) -> &'static str {
         PaymentOrderState::Unknown | PaymentOrderState::Sending => "dialog-warning-symbolic",
         _ => "process-stop-symbolic",
     }
-}
-
-/// Where an accepted instant transfer stood, as a sentence: a failed one
-/// moved no money, although the bank accepted it.
-pub(crate) fn instant_status_text(status: InstantStatus) -> String {
-    match status {
-        InstantStatus::Executed => gettext("The money arrived on the payee's account."),
-        InstantStatus::InProcess => {
-            gettext("Your bank was still processing it when Kontofux last asked: check your account.")
-        }
-        InstantStatus::Failed => {
-            gettext("It failed after your bank had accepted it: the money should come back to your account.")
-        }
-    }
-}
-
-/// The warning for an order recorded as not executed whose booking showed
-/// it was executed after all.
-pub(crate) fn executed_despite_text(previous: &PaymentOrderState) -> String {
-    // Translators: {state} is how the order was recorded, e.g. "Not sent".
-    gettext(
-        "Kontofux had recorded this order as “{state}”, but its booking arrived: your bank executed it. If you sent it again, check your account for a double payment.",
-    )
-    .replace("{state}", &state_label(previous))
 }
 
 /// Opens the payment order history.
@@ -224,10 +172,10 @@ pub(crate) fn present_unsettled(window: &KontofuxWindow, parent: &impl IsA<gtk::
 /// The orders the user has to check, one line each.
 fn unsettled_lines(app: &KontofuxApplication) -> Vec<String> {
     app.with_database(|database| {
-        let unknown = database
-            .payment_orders()
-            .filter(|order| *order.state() == PaymentOrderState::Unknown)
-            .map(|order| crate::payment_dialog::similar_order_line(&format_amount(app, order.amount()), order));
+        let unknown =
+            database.payment_orders().filter(|order| *order.state() == PaymentOrderState::Unknown).map(|order| {
+                kontofux_app::payment_dialog::similar_order_line(&format_amount(app.settings(), order.amount()), order)
+            });
         let unrecognised = orders::unrecognised(database)
             .into_iter()
             .filter(|found| !found.dismissed)
@@ -235,76 +183,6 @@ fn unsettled_lines(app: &KontofuxApplication) -> Vec<String> {
         unknown.chain(unrecognised).collect()
     })
     .unwrap_or_default()
-}
-
-/// "Bank order of (date): outcome unknown", for an order the bank keeps
-/// that Kontofux doesn't know.
-fn unrecognised_title(found: &UnrecognisedOrder) -> String {
-    let status = match found.order.status {
-        TrackedStatus::Accepted => gettext("accepted by the bank"),
-        TrackedStatus::InDoubt(_) => gettext("outcome unknown"),
-    };
-    // Translators: {date} when the order was sent, {status} e.g. "outcome
-    // unknown".
-    gettext("Bank order of {date}: {status}")
-        .replace("{date}", &format_timestamp(found.order.recorded_at))
-        .replace("{status}", &status)
-}
-
-fn count_u32(count: usize) -> u32 {
-    u32::try_from(count).unwrap_or(u32::MAX)
-}
-
-/// How many orders the history shows at first (besides those that need
-/// attention), and how many more each "Show Older Orders" adds.
-const PAGE_SIZE: usize = 50;
-
-/// The orders of the history that are listed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Listed {
-    /// Their ids, newest first.
-    ids: Vec<u64>,
-    /// Older ones are left for "Show Older Orders".
-    has_older: bool,
-}
-
-impl Listed {
-    /// Of `history` (newest first: each order's id and whether it needs
-    /// the user's attention), every order that needs attention and the
-    /// `limit` newest others.
-    fn of(history: impl IntoIterator<Item = (u64, bool)>, limit: usize) -> Self {
-        let mut listed = Listed::default();
-        let mut others = 0;
-        for (id, needs_attention) in history {
-            if !needs_attention {
-                if others == limit {
-                    listed.has_older = true;
-                    continue;
-                }
-                others += 1;
-            }
-            listed.ids.push(id);
-        }
-        listed
-    }
-
-    /// Where the orders are that this list has and `shown` doesn't, as
-    /// (position, id) in this list, so that inserting them in this order
-    /// turns `shown` into it; `None` if that isn't possible (an order
-    /// shown is gone from the list).
-    fn added_to(&self, shown: &[u64]) -> Option<Vec<(usize, u64)>> {
-        let mut shown = shown.iter().peekable();
-        let added = self.ids.iter().copied().enumerate().filter(|(_, id)| shown.next_if_eq(&id).is_none()).collect();
-        shown.next().is_none().then_some(added)
-    }
-}
-
-/// Whether an order needs the user's attention: it is always listed, and
-/// its row opens expanded.
-fn needs_attention(order: &PaymentOrder) -> bool {
-    *order.state() == PaymentOrderState::Unknown
-        || order.executed_despite().is_some()
-        || order.instant_status() == Some(InstantStatus::Failed)
 }
 
 /// The history's orders to list, with `limit` that need no attention.
@@ -463,7 +341,7 @@ impl View {
         // Translators: "<amount> · <state> · <date>" of a payment order.
         row.set_subtitle(
             &gettext("{amount} · {state} · {date}")
-                .replace("{amount}", &format_amount(app, order.amount()))
+                .replace("{amount}", &format_amount(app.settings(), order.amount()))
                 .replace("{state}", &state_label(order.state()))
                 .replace("{date}", &format_timestamp(order.created_at())),
         );
@@ -633,162 +511,11 @@ impl View {
     }
 }
 
-/// What the bank asks for in a question about the order.
-fn reference_rows(extras: &BankExtras) -> Vec<DetailTexts> {
-    [
-        // Translators: the bank's number of a transfer or a standing order
-        // ("Auftragsidentifikation").
-        plain_row_of(gettext("Bank’s Order ID"), extras.text(keys::ORDER_ID)),
-        // Translators: the bank's reference of a transfer it took on
-        // ("Verarbeitungsreferenz").
-        plain_row_of(gettext("Processing Reference"), extras.text(keys::PROCESSING_REFERENCE)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use kontofux_core::PaymentOrderKind;
+    use kontofux_core::BankExtras;
 
     use super::*;
-
-    #[test]
-    fn every_instant_status_is_told_apart() {
-        let texts: Vec<String> =
-            [InstantStatus::Executed, InstantStatus::InProcess, InstantStatus::Failed].map(instant_status_text).into();
-        for (index, text) in texts.iter().enumerate() {
-            assert!(!text.is_empty() && !texts[..index].contains(text), "{text}");
-        }
-        assert!(texts[2].contains("come back"));
-    }
-
-    #[test]
-    fn every_state_has_a_label() {
-        let states = [
-            PaymentOrderState::Draft,
-            PaymentOrderState::Validated,
-            PaymentOrderState::Sending,
-            PaymentOrderState::Accepted,
-            PaymentOrderState::Rejected { reason: None },
-            PaymentOrderState::NotSent { reason: NotSentReason::Network, bank_message: None },
-            PaymentOrderState::Unknown,
-            PaymentOrderState::Cancelled,
-        ];
-        let labels: Vec<String> = states.iter().map(state_label).collect();
-        for (index, label) in labels.iter().enumerate() {
-            assert!(!labels[..index].contains(label), "{label}");
-        }
-    }
-
-    #[test]
-    fn every_reason_for_not_sending_has_its_own_text() {
-        let reasons = [
-            NotSentReason::NotStarted,
-            NotSentReason::Network,
-            NotSentReason::Security,
-            NotSentReason::BadCredentials,
-            NotSentReason::AccessBlocked,
-            NotSentReason::Refused,
-            NotSentReason::Cancelled,
-            NotSentReason::Stale,
-            NotSentReason::OrdersUnsettled,
-            NotSentReason::Other,
-        ];
-        let texts: Vec<String> = reasons.into_iter().map(not_sent_text).collect();
-        for (index, text) in texts.iter().enumerate() {
-            assert!(!texts[..index].contains(text), "{text}");
-        }
-    }
-
-    /// A history of the orders `newest` down to 1; those of `attention`
-    /// need it.
-    fn history(newest: u64, attention: &'static [u64]) -> impl Iterator<Item = (u64, bool)> {
-        (1..=newest).rev().map(move |id| (id, attention.contains(&id)))
-    }
-
-    #[test]
-    fn the_history_is_listed_up_to_the_limit() {
-        assert_eq!(Listed::of(history(0, &[]), 3), Listed { ids: vec![], has_older: false });
-        assert_eq!(Listed::of(history(2, &[]), 3), Listed { ids: vec![2, 1], has_older: false });
-        assert_eq!(Listed::of(history(3, &[]), 3), Listed { ids: vec![3, 2, 1], has_older: false });
-        assert_eq!(Listed::of(history(5, &[]), 3), Listed { ids: vec![5, 4, 3], has_older: true });
-    }
-
-    #[test]
-    fn orders_needing_attention_are_always_listed() {
-        // (orders, those needing attention, limit) -> listed, more left
-        type Case = (u64, &'static [u64], usize, &'static [u64], bool);
-        let cases: [Case; 5] = [
-            (9, &[2], 3, &[9, 8, 7, 2], true),
-            (9, &[1, 4, 8], 3, &[9, 8, 7, 6, 4, 1], true),
-            // They don't count towards the page.
-            (5, &[5, 4], 3, &[5, 4, 3, 2, 1], false),
-            (4, &[1], 3, &[4, 3, 2, 1], false),
-            (3, &[1, 2, 3], 0, &[3, 2, 1], false),
-        ];
-        for (newest, attention, limit, ids, has_older) in cases {
-            let listed = Listed::of(history(newest, attention), limit);
-            assert_eq!(listed, Listed { ids: ids.to_vec(), has_older }, "{newest} {attention:?} {limit}");
-        }
-    }
-
-    #[test]
-    fn an_older_page_goes_between_the_orders_shown() {
-        let shown = Listed::of(history(9, &[2, 5]), 2);
-        assert_eq!(shown.ids, [9, 8, 5, 2]);
-        let next = Listed::of(history(9, &[2, 5]), 4);
-        let added = next.added_to(&shown.ids).unwrap();
-        assert_eq!(added, [(2, 7), (3, 6)]);
-
-        let mut list = shown.ids;
-        for (position, id) in added {
-            list.insert(position, id);
-        }
-
-        assert_eq!(list, next.ids);
-        assert_eq!(next.added_to(&list), Some(vec![]));
-    }
-
-    #[test]
-    fn a_shown_order_that_is_gone_needs_a_new_list() {
-        let next = Listed::of(history(9, &[]), 4);
-        assert_eq!(next.added_to(&[9, 8, 2]), None, "no longer needs attention");
-        assert_eq!(next.added_to(&[10, 9]), None, "removed");
-        assert_eq!(next.added_to(&[8, 7]), Some(vec![(0, 9), (3, 6)]), "a new order");
-    }
-
-    #[test]
-    fn only_orders_needing_attention_open_expanded() {
-        use kontofux_core::{AccountType, Currency, Database, Date, Money, PaymentDraft, PaymentRules};
-
-        let now = Timestamp(1_794_830_400);
-        let mut database = Database::empty();
-        let account_id =
-            database.add_account("Bank", "Checking".into(), AccountType::Checking, Money::zero(Currency::EUR));
-        let draft = PaymentDraft {
-            account_id,
-            kind: PaymentOrderKind::Transfer,
-            payee_name: "Erika Mustermann".into(),
-            payee_iban: "DE02120300000000202051".into(),
-            payee_bic: None,
-            amount: Money::from_minor(12_345, Currency::EUR),
-            purpose: "Rechnung 4711".into(),
-            end_to_end_reference: None,
-            requested_execution_date: None,
-        };
-        let rules =
-            PaymentRules { today: Date::new(2026, 11, 16).unwrap(), instant_transfers: false, dated_transfers: false };
-        let order = PaymentOrder::validate_draft(&draft, rules, || "REF1".into(), now).unwrap();
-        assert!(!needs_attention(&order), "{:?}", order.state());
-        let id = database.add_payment_order(order, now).unwrap();
-        assert!(!needs_attention(database.payment_order(id).unwrap()), "being sent");
-
-        database.record_payment_in_doubt(id, now).unwrap();
-
-        assert!(needs_attention(database.payment_order(id).unwrap()), "outcome unknown");
-    }
 
     /// The rows of an order with buttons, in English and as long as in German.
     #[test]
@@ -841,11 +568,5 @@ mod tests {
         assert!(rows[0].value == kontofux_app::iban_text::IbanText::plain("DE02120300000000202051"), "no IBAN");
         assert!(reference_rows(&BankExtras::default()).is_empty());
         crate::display_test::assert_rows_fit(rows);
-    }
-
-    #[test]
-    fn an_order_executed_after_all_names_how_it_was_recorded() {
-        let text = executed_despite_text(&PaymentOrderState::Cancelled);
-        assert!(text.contains("“Cancelled”") && text.contains("double payment"), "{text}");
     }
 }

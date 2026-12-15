@@ -758,7 +758,7 @@ pub(crate) fn report_error_message(error: ReportDataError) -> String {
             gettext("A rule needs a counterparty, text, code or identifier to look for.")
         }
         ReportDataError::TooManyConditions => gettext("A rule can have at most 8 conditions."),
-        ReportDataError::Condition { problem, .. } => crate::rule_dialog::condition_error_message(problem),
+        ReportDataError::Condition { problem, .. } => kontofux_app::rule_dialog::condition_error_message(problem),
         ReportDataError::InvalidReassignment => gettext("Transactions can’t move to a category being deleted."),
         ReportDataError::InvalidPeriodDay => gettext("Periods can start on day 1 to 28 of a month."),
         ReportDataError::InvalidPayer => gettext("This payer can’t be chosen as your salary."),

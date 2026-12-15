@@ -23,14 +23,13 @@ use kontofux_core::{PaymentOrder, PaymentOrderKind, PaymentRules, Timestamp};
 
 use crate::application::KontofuxApplication;
 use crate::held_orders::{self, row_button, HeldOrdersView, ViewTexts};
-use crate::payment_dialog::{confirm_no_double_payment, PaymentFeature};
-use crate::payment_form::{
-    business_day_hint, format_amount, problems_label, show_form_problems, show_problems, validate_input, DateRow,
-    PayeeFields, PayeeValues,
-};
+use crate::payment_dialog::confirm_no_double_payment;
+use crate::payment_form::{problems_label, show_form_problems, show_problems, DateRow, PayeeFields, PayeeValues};
 use crate::plain_text;
 use crate::KontofuxWindow;
 use kontofux_app::dates::format_date;
+use kontofux_app::payment_dialog::PaymentFeature;
+use kontofux_app::payment_form::{business_day_hint, format_amount, validate_input};
 
 /// Opens the scheduled transfers of `account_id`.
 pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
@@ -105,8 +104,11 @@ impl View {
     }
 
     fn row(self: &Rc<Self>, app: &KontofuxApplication, transfer: &ScheduledTransfer) -> adw::ActionRow {
-        let subtitle =
-            format!("{} · {}", format_amount(app, transfer.payment.amount), format_date(transfer.execution_date));
+        let subtitle = format!(
+            "{} · {}",
+            format_amount(app.settings(), transfer.payment.amount),
+            format_date(transfer.execution_date)
+        );
         let row = plain_text::action_row(&transfer.payment.payee_name, &subtitle);
         if transfer.held().is_none() {
             return row;

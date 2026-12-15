@@ -17,6 +17,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod account_dialog;
+pub mod address_book;
 pub mod amount_entry;
 pub mod asked_once;
 pub mod bank_details;
@@ -35,16 +37,22 @@ pub mod depot_rows;
 pub mod detail_row;
 pub mod dev_mode;
 pub mod i18n;
+pub mod iban_rows;
 pub mod iban_text;
 pub mod import_dialog;
 pub mod lifecycle;
 pub mod palette;
+pub mod payment_dialog;
 pub mod payment_form;
 pub mod payment_orders_view;
 pub mod purpose_text;
+pub mod recipient_picker;
+pub mod recurring_dialog;
 pub mod report_text;
 pub mod row_columns;
 pub mod row_list;
+pub mod rule_dialog;
+pub mod salary_dialog;
 pub mod saver;
 pub mod search_text;
 pub mod search_warmup;

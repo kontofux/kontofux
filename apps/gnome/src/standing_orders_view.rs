@@ -27,13 +27,14 @@ use kontofux_core::{
 };
 
 use crate::held_orders::{self, row_button, HeldOrdersView, ViewTexts};
-use crate::payment_dialog::{confirm_no_double_payment, PaymentFeature};
+use crate::payment_dialog::confirm_no_double_payment;
 use crate::payment_form::{
-    format_amount, problems_label, show_form_problems, show_problems, validate_input, DateRow, PayeeFields,
-    PayeeValues, ScheduleFields,
+    problems_label, show_form_problems, show_problems, DateRow, PayeeFields, PayeeValues, ScheduleFields,
 };
 use crate::plain_text;
 use crate::KontofuxWindow;
+use kontofux_app::payment_dialog::PaymentFeature;
+use kontofux_app::payment_form::{format_amount, validate_input};
 use kontofux_app::payment_form::{problem_text, schedule_text};
 
 /// Opens the standing orders of `account_id`.
@@ -143,7 +144,8 @@ impl View {
     }
 
     fn row(self: &Rc<Self>, app: &crate::application::KontofuxApplication, order: &StandingOrder) -> adw::ActionRow {
-        let mut subtitle = format!("{} · {}", format_amount(app, order.payment.amount), schedule_text(&order.schedule));
+        let mut subtitle =
+            format!("{} · {}", format_amount(app.settings(), order.payment.amount), schedule_text(&order.schedule));
         if order.suspended {
             subtitle = format!("{subtitle} · {}", gettext("Suspended"));
         }

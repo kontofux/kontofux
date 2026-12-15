@@ -9,8 +9,8 @@
 // or pasted in the configured number format (`kontofux_core::NumberFormat`,
 // which does the actual parsing), showing a parsed amount in that format
 // again once the user is done with the field, and the error messages for
-// text that isn't an amount (the reading and the messages are
-// `kontofux_app::amount_entry`).
+// text that isn't an amount (the reading, the reformatting and the
+// messages are `kontofux_app::amount_entry`).
 //
 // Only the text in the field changes; what is stored is always the parsed
 // `Money`.
@@ -20,7 +20,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
-use kontofux_app::amount_entry::{parse_amount_text, parse_currency};
+use kontofux_app::amount_entry::parse_currency;
+use kontofux_app::amount_entry::reformatted_text;
 use kontofux_core::{Currency, NumberFormat};
 
 /// Shows the amount in `row` in `format` (configured separators, exactly
@@ -30,13 +31,6 @@ pub(crate) fn reformat_amount(row: &adw::EntryRow, format: NumberFormat, currenc
     if let Some(formatted) = reformatted_text(format, &row.text(), currency) {
         row.set_text(&formatted);
     }
-}
-
-/// What an amount field holding `text` shows instead, if anything: the
-/// parsed amount in `format`, unless it doesn't parse or already reads so.
-fn reformatted_text(format: NumberFormat, text: &str, currency: Currency) -> Option<String> {
-    let formatted = format.format_amount(parse_amount_text(format, text, currency).ok()?);
-    (formatted != text).then_some(formatted)
 }
 
 /// Tells a paste or drop from typing: the text arriving next after a paste
@@ -183,10 +177,6 @@ pub(crate) fn connect_amount_with_currency_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kontofux_core::DecimalSeparator;
-
-    const COMMA: NumberFormat = NumberFormat::new(DecimalSeparator::Comma, true);
-    const PERIOD: NumberFormat = NumberFormat::new(DecimalSeparator::Period, true);
 
     #[test]
     fn only_pasted_text_counts_as_pasted() {
@@ -200,33 +190,5 @@ mod tests {
         tracker.paste_started();
         tracker.paste_over();
         assert!(!tracker.inserted());
-    }
-
-    #[test]
-    fn a_parsed_amount_is_shown_in_the_configured_format() {
-        assert_eq!(reformatted_text(COMMA, "1500", Currency::EUR).as_deref(), Some("1.500,00"));
-        assert_eq!(reformatted_text(PERIOD, " 1234.5 ", Currency::EUR).as_deref(), Some("1,234.50"));
-        assert_eq!(reformatted_text(COMMA, "1,234.56 €", Currency::EUR).as_deref(), Some("1.234,56"));
-        assert_eq!(reformatted_text(PERIOD, "12,5", Currency::EUR).as_deref(), Some("12.50"));
-        assert_eq!(reformatted_text(COMMA, "1.500,00", Currency::EUR), None);
-        // Text that doesn't parse stays as typed.
-        assert_eq!(reformatted_text(COMMA, "12,345", Currency::EUR), None);
-        assert_eq!(reformatted_text(COMMA, "abc", Currency::EUR), None);
-        assert_eq!(reformatted_text(COMMA, "", Currency::EUR), None);
-    }
-
-    /// A changed currency shows the same amount with the new currency's
-    /// decimals, and never turns one amount into another.
-    #[test]
-    fn a_new_currency_keeps_the_amount() {
-        let yen = Currency::new("JPY").unwrap();
-        let dinar = Currency::new("KWD").unwrap();
-        assert_eq!(reformatted_text(COMMA, "1.500,00", yen).as_deref(), Some("1.500"));
-        assert_eq!(reformatted_text(COMMA, "1.500", dinar).as_deref(), Some("1.500,000"));
-        assert_eq!(reformatted_text(COMMA, "1.500,000", Currency::EUR).as_deref(), Some("1.500,00"));
-        assert_eq!(reformatted_text(PERIOD, "1,500.00", yen).as_deref(), Some("1,500"));
-        // Cents can't become yen, and one dinar is not a thousand euro.
-        assert_eq!(reformatted_text(COMMA, "12,50", yen), None);
-        assert_eq!(reformatted_text(PERIOD, "1.000", Currency::EUR), None);
     }
 }

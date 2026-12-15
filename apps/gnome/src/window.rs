@@ -41,9 +41,7 @@ use gtk::{gio, glib};
 use kontofux_banking_app::sync::SyncScope;
 use kontofux_core::{GroupNameError, MoneyError};
 
-use crate::account_dialog::{
-    type_change_warning, AccountDraft, AccountFacts, KontofuxAccountDialog, ReferenceCandidate,
-};
+use crate::account_dialog::KontofuxAccountDialog;
 use crate::accounts;
 use crate::application::{KontofuxApplication, LockTrigger, UndoOutcome, UndoToken};
 use crate::depot_overview::DepotOverview;
@@ -55,6 +53,7 @@ use crate::saver::SaveFailure;
 use crate::transaction_dialog::{AccountChoice, KontofuxTransactionDialog, TransactionDraft};
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
 use crate::transfer_shortcut;
+use kontofux_app::account_dialog::{type_change_warning, AccountDraft, AccountFacts, ReferenceCandidate};
 use kontofux_app::bank_facts::bank_facts;
 use kontofux_app::change::{Change, Changed, Touched, Views};
 use kontofux_app::depot_edit;
@@ -660,7 +659,7 @@ impl KontofuxWindow {
     /// The payee of the transaction `id` as a new contact, if it could be
     /// added to the address book (see `recipients::is_new_payee`): as the
     /// bank names it, completed by the transfer sent with Kontofux.
-    fn payee_of(&self, id: u64) -> Option<crate::address_book::ContactDraft> {
+    fn payee_of(&self, id: u64) -> Option<kontofux_app::address_book::ContactDraft> {
         let app = self.app();
         let session = app.session();
         let database = &session.as_ref()?.database;
@@ -668,7 +667,11 @@ impl KontofuxWindow {
         let iban = payee.iban?.text;
         kontofux_core::recipients::is_new_payee(database, &iban).then(|| {
             let name = payee.name.map(|name| name.text).unwrap_or_default();
-            crate::address_book::ContactDraft::payee(&name, &iban, payee.bic.as_ref().map(|bic| bic.text.as_str()))
+            kontofux_app::address_book::ContactDraft::payee(
+                &name,
+                &iban,
+                payee.bic.as_ref().map(|bic| bic.text.as_str()),
+            )
         })
     }
 
@@ -1718,7 +1721,7 @@ fn apply_account_draft_extras(db: &mut kontofux_core::Database, id: u64, draft: 
 
 /// Sets the reference account the dialog chose, for a type that has one.
 fn apply_reference_account(db: &mut kontofux_core::Database, id: u64, draft: &AccountDraft) {
-    if !crate::account_dialog::has_reference(draft.account_type) {
+    if !kontofux_app::account_dialog::has_reference(draft.account_type) {
         return;
     }
     if let Err(error) = db.set_reference_account(id, draft.reference_account) {

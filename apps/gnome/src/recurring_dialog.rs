@@ -22,7 +22,8 @@
 // transactions of one payee as a recurring payment, or changes one marked
 // or detected before. The user picks the cadence and confirms the
 // expected amount and the next payment; the series counts as reliable at
-// once (`ManualRecurring`). Saving can be undone.
+// once (`ManualRecurring`). Saving can be undone. Its checks are
+// `kontofux_app::recurring_dialog`.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -30,8 +31,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use kontofux_core::reports::{Cadence, Direction, ProposalError, RecurringProposal, SeriesKey};
-use kontofux_core::{Date, Transaction};
+use kontofux_core::reports::{Cadence, Direction, RecurringProposal, SeriesKey};
+use kontofux_core::Transaction;
 
 use crate::amount_entry::connect_amount_formatting;
 use crate::plain_text::{self, PlainDescriptionExt};
@@ -39,41 +40,8 @@ use crate::window::KontofuxWindow;
 use kontofux_app::amount_entry::{amount_error_message, parse_amount_text};
 use kontofux_app::change::Change;
 use kontofux_app::dates;
+use kontofux_app::recurring_dialog::{cadence_position, next_date_problem, proposal_error_message, MAX_DAYS_AHEAD};
 use kontofux_app::report_text;
-
-/// The next payment may lie at most this many days ahead.
-const MAX_DAYS_AHEAD: i64 = 4 * 366;
-
-/// The position of `cadence` in the "Repeats" list ([`Cadence::ALL`]).
-fn cadence_position(cadence: Cadence) -> u32 {
-    Cadence::ALL.iter().position(|&c| c == cadence).unwrap_or(2) as u32
-}
-
-/// Why transactions can't be marked as one recurring payment, in words.
-fn proposal_error_message(error: ProposalError) -> String {
-    match error {
-        ProposalError::NoPayee => gettext("This transaction names no counterparty to recognise its payments by."),
-        ProposalError::Mixed => {
-            gettext("Only payments of one counterparty in one direction can be marked as one recurring payment.")
-        }
-    }
-}
-
-/// What is wrong with the next date `next`, if anything: it must follow
-/// the latest payment `last` and lie at most four years after `today`.
-fn next_date_problem(next: Date, last: Date, today: Date) -> Option<String> {
-    if next <= last {
-        // Translators: {date} e.g. "3 Nov 2026".
-        Some(
-            gettext("The next payment must come after the latest one on {date}.")
-                .replace("{date}", &dates::format_date(last)),
-        )
-    } else if next > today.add_days(MAX_DAYS_AHEAD) {
-        Some(gettext("The next payment must lie within the next four years."))
-    } else {
-        None
-    }
-}
 
 /// Opens "Mark as Recurring" for the transactions `ids` (one payee's).
 pub(crate) fn present(window: &KontofuxWindow, ids: &[u64]) {
@@ -268,38 +236,5 @@ pub(crate) fn remove(window: &KontofuxWindow, key: &SeriesKey, name: &str) {
         }
         Some(Err(error)) => window.show_toast(&crate::reports::report_error_message(error)),
         None => {}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn date(year: i32, month: u32, day: u32) -> Date {
-        Date::new(year, month, day).unwrap()
-    }
-
-    #[test]
-    fn every_cadence_has_its_place_in_the_list() {
-        for (index, &cadence) in Cadence::ALL.iter().enumerate() {
-            assert_eq!(cadence_position(cadence) as usize, index);
-        }
-    }
-
-    #[test]
-    fn the_next_payment_follows_the_latest_and_lies_within_four_years() {
-        let (last, today) = (date(2026, 10, 3), date(2026, 11, 17));
-        assert!(next_date_problem(date(2026, 10, 3), last, today).is_some(), "not on the latest");
-        assert!(next_date_problem(date(2026, 9, 1), last, today).is_some(), "not before it");
-        assert_eq!(next_date_problem(date(2026, 11, 3), last, today), None, "also in the past");
-        assert_eq!(next_date_problem(date(2030, 11, 17), last, today), None);
-        assert!(next_date_problem(date(2031, 1, 1), last, today).is_some());
-    }
-
-    #[test]
-    fn every_reason_a_proposal_fails_has_a_message() {
-        for error in [ProposalError::NoPayee, ProposalError::Mixed] {
-            assert!(!proposal_error_message(error).is_empty());
-        }
     }
 }

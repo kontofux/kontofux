@@ -33,35 +33,26 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 use kontofux_core::recipients::{self, RecipientChoice};
-use kontofux_core::sepa::{self, AmountError, ScheduleError};
+use kontofux_core::sepa::{self, ScheduleError};
 use kontofux_core::{
-    generate_end_to_end_reference, Currency, Date, Money, NumberFormat, ParseMoneyError, PaymentDraft, PaymentOrder,
-    PaymentOrderKind, PaymentProblem, PaymentRules, StandingOrderChangeRules, StandingOrderPeriod,
-    StandingOrderSchedule, Timestamp,
+    Currency, Date, Money, NumberFormat, PaymentProblem, StandingOrderChangeRules, StandingOrderPeriod,
+    StandingOrderSchedule,
 };
 
 use crate::amount_entry::connect_amount_formatting;
 use crate::application::KontofuxApplication;
 use crate::iban_rows::{IbanHooks, IbanRows};
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
-use crate::recipient_picker::{self, FillFocus, RecipientPicker, RowText};
+use crate::recipient_picker::RecipientPicker;
 use crate::widgets::{is_marked_invalid, mark_invalid};
-use kontofux_app::amount_entry::{amount_error_message, parse_amount_text};
+use kontofux_app::amount_entry::parse_amount_text;
 use kontofux_app::dates;
-use kontofux_app::payment_form::{month_day_name, problem_text, weekday_name};
+use kontofux_app::payment_form::{business_day_hint, cycle_limit, day_options, FormProblems, PayeeInput};
+use kontofux_app::recipient_picker::{FillFocus, RowText};
 
 // ---------------------------------------------------------------------------
 // Texts
 // ---------------------------------------------------------------------------
-
-/// An amount with its currency, in the user's number format.
-pub(crate) fn format_amount(app: &KontofuxApplication, amount: Money) -> String {
-    format!(
-        "{} {}",
-        app.settings().format_money(amount),
-        kontofux_app::i18n::currency_symbol(amount.currency().as_str())
-    )
-}
 
 // ---------------------------------------------------------------------------
 // Rows
@@ -105,7 +96,7 @@ pub(crate) struct PayeeFields {
 
 /// The name and purpose the app filled in (by a choice or a recognised
 /// IBAN), each while its row still holds it: another IBAN removes them and
-/// the next choice replaces them (see [`recipient_picker::RowText`]).
+/// the next choice replaces them (see [`kontofux_app::recipient_picker::RowText`]).
 #[derive(Debug, Default)]
 struct AppFilled {
     name: Option<String>,
@@ -117,69 +108,6 @@ impl AppFilled {
     fn new(name: &str, purpose: Option<&str>) -> Self {
         let filled = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
         AppFilled { name: filled(name), purpose: purpose.and_then(filled) }
-    }
-}
-
-/// What a payment form's input is wrong in: the texts to show (one per
-/// line), the problems for marking rows, whether the amount couldn't be
-/// read at all, and whether the payee is the account sending.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct FormProblems {
-    pub(crate) texts: Vec<String>,
-    pub(crate) problems: Vec<PaymentProblem>,
-    pub(crate) amount_unparsable: bool,
-    pub(crate) payee_is_sender: bool,
-}
-
-/// Why an amount didn't parse, with an example in the user's format.
-fn amount_problem_text(error: ParseMoneyError, format: NumberFormat) -> String {
-    let not_a_number = gettext("Enter the amount as a number, for example {example}.");
-    amount_error_message(error, &not_a_number, format, Currency::EUR)
-}
-
-/// Turns what a payment form holds into a validated order of `kind` from
-/// `account_id`, executed on `execution_date` (`None`: as soon as
-/// possible), or says what is wrong. The transfer and standing order forms
-/// both go through here.
-pub(crate) fn validate_input(
-    input: PayeeInput,
-    kind: PaymentOrderKind,
-    account_id: u64,
-    execution_date: Option<Date>,
-    rules: PaymentRules,
-    format: NumberFormat,
-    now: Timestamp,
-) -> Result<PaymentOrder, FormProblems> {
-    let amount_problem = input.amount.err().map(|error| amount_problem_text(error, format));
-    let payee_is_sender = recipient_picker::is_sender_iban(&input.sender_ibans, &input.iban);
-    let draft = PaymentDraft {
-        account_id,
-        kind,
-        payee_name: input.name,
-        payee_iban: input.iban,
-        payee_bic: input.bic,
-        amount: input.amount.unwrap_or(Money::zero(Currency::EUR)),
-        purpose: input.purpose,
-        end_to_end_reference: input.reference,
-        requested_execution_date: execution_date,
-    };
-    match PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, now) {
-        Ok(order) if amount_problem.is_none() && !payee_is_sender => Ok(order),
-        result => {
-            let problems = result.err().unwrap_or_default();
-            let mut texts: Vec<String> = problems.iter().map(|p| problem_text(*p)).collect();
-            let amount_unparsable = amount_problem.is_some();
-            if let Some(amount_problem) = amount_problem {
-                // "Not positive" says less than "not a number".
-                let not_positive = problem_text(PaymentProblem::Amount(AmountError::NotPositive));
-                texts.retain(|text| *text != not_positive);
-                texts.insert(0, amount_problem);
-            }
-            if payee_is_sender {
-                texts.push(recipient_picker::same_account_text());
-            }
-            Err(FormProblems { texts, problems, amount_unparsable, payee_is_sender })
-        }
     }
 }
 
@@ -200,20 +128,6 @@ pub(crate) fn show_form_problems(
     if let Some(row) = rows.into_iter().find(is_marked_invalid) {
         row.grab_focus();
     }
-}
-
-/// What the payee rows hold.
-pub(crate) struct PayeeInput {
-    pub(crate) name: String,
-    pub(crate) iban: String,
-    pub(crate) bic: Option<String>,
-    /// Why the amount isn't a valid amount, if it isn't.
-    pub(crate) amount: Result<Money, ParseMoneyError>,
-    pub(crate) purpose: String,
-    pub(crate) reference: Option<String>,
-    /// The sending account's IBANs (normalised), which the payee's must
-    /// not be.
-    pub(crate) sender_ibans: Vec<String>,
 }
 
 /// Initial values of the payee rows.
@@ -302,9 +216,11 @@ impl PayeeFields {
     /// Names the account behind the IBAN entered, if it is one of the
     /// user's, below the Recipient heading.
     fn update_known_recipient(&self) {
-        let is_sender = recipient_picker::is_sender_iban(&self.sender.borrow().ibans, &self.account.iban.text());
+        let is_sender =
+            kontofux_app::recipient_picker::is_sender_iban(&self.sender.borrow().ibans, &self.account.iban.text());
         let known = if is_sender { None } else { self.known_recipient() };
-        self.payee.set_plain_description(&recipient_picker::recipient_description(known.as_ref(), is_sender));
+        self.payee
+            .set_plain_description(&kontofux_app::recipient_picker::recipient_description(known.as_ref(), is_sender));
     }
 
     /// Opens the address book over the form; the picker lists what it
@@ -329,14 +245,14 @@ impl PayeeFields {
     }
 
     /// Fills the recipient rows with `choice` (see
-    /// [`recipient_picker::fill_plan`]), looks its bank up and moves on to
+    /// [`kontofux_app::recipient_picker::fill_plan`]), looks its bank up and moves on to
     /// the first row left to fill in.
     pub(crate) fn choose(self: &Rc<Self>, choice: &RecipientChoice) {
         let plan = {
             let purpose_text = self.purpose.text();
             let filled = self.filled.borrow();
             let purpose = RowText { text: &purpose_text, filled: filled.purpose.as_deref() };
-            recipient_picker::fill_plan(purpose, self.purpose.is_sensitive(), choice)
+            kontofux_app::recipient_picker::fill_plan(purpose, self.purpose.is_sensitive(), choice)
         };
         // First: changing the IBAN removes what was filled in for the old
         // one.
@@ -384,7 +300,7 @@ impl PayeeFields {
         let (name_filled, bic_filled) = (self.filled.borrow().name.clone(), self.account.filled_bic());
         let name = RowText { text: &name_text, filled: name_filled.as_deref() };
         let bic = RowText { text: &bic_text, filled: bic_filled.as_deref() };
-        let Some(fill) = recipient_picker::recognized_fill(name, bic, known.as_ref()) else {
+        let Some(fill) = kontofux_app::recipient_picker::recognized_fill(name, bic, known.as_ref()) else {
             return;
         };
         self.name.set_text(&fill.name);
@@ -653,56 +569,6 @@ pub(crate) struct ScheduleFields {
     days: RefCell<Vec<(u8, String)>>,
 }
 
-/// A warning for an execution date on which SEPA payments aren't settled
-/// (a weekend or a TARGET closing day): the bank then carries the order
-/// out on another day. Only a hint: banks accept such dates.
-pub(crate) fn business_day_hint(date: Option<Date>) -> Option<String> {
-    date.filter(|date| !date.is_sepa_business_day()).map(|_| {
-        gettext("This is a weekend or bank holiday: your bank may carry the order out on the next business day.")
-    })
-}
-
-/// The execution days offered for `period`: (FinTS value, label).
-pub(crate) fn execution_days(period: StandingOrderPeriod) -> Vec<(u8, String)> {
-    match period {
-        StandingOrderPeriod::Weekly => (1..=7).map(|day| (day, weekday_name(day))).collect(),
-        StandingOrderPeriod::Monthly => (1..=30)
-            .map(|day| (day, day.to_string()))
-            .chain([
-                (sepa::THIRD_TO_LAST_DAY_OF_MONTH, gettext("Third-to-Last Day of the Month")),
-                (sepa::SECOND_TO_LAST_DAY_OF_MONTH, gettext("Second-to-Last Day of the Month")),
-                (sepa::LAST_DAY_OF_MONTH, gettext("Last Day of the Month")),
-            ])
-            .collect(),
-    }
-}
-
-/// The execution days to offer for `period`, with `existing` (the day the
-/// bank has for the order being changed) added if the standard choices
-/// lack it — so the form never shows another day than the bank's.
-pub(crate) fn day_options(period: StandingOrderPeriod, existing: Option<u8>) -> Vec<(u8, String)> {
-    let mut days = execution_days(period);
-    if let Some(day) = existing.filter(|day| !days.iter().any(|(value, _)| value == day)) {
-        let label = match period {
-            StandingOrderPeriod::Weekly => weekday_name(day),
-            StandingOrderPeriod::Monthly if day <= 31 => day.to_string(),
-            StandingOrderPeriod::Monthly => month_day_name(day),
-        };
-        days.push((day, label));
-    }
-    days
-}
-
-/// The largest interval the interval row offers for `period`: the usual
-/// limit, or the bank's interval of the order being changed if larger.
-pub(crate) fn cycle_limit(period: StandingOrderPeriod, existing: Option<u8>) -> u8 {
-    let usual = match period {
-        StandingOrderPeriod::Monthly => 12,
-        StandingOrderPeriod::Weekly => 52,
-    };
-    existing.map_or(usual, |cycle| cycle.max(usual))
-}
-
 fn period_at(index: u32) -> StandingOrderPeriod {
     if index == 1 {
         StandingOrderPeriod::Weekly
@@ -914,135 +780,5 @@ pub(crate) fn show_problems(label: &gtk::Label, problems: &[String]) {
     // The label is at the top of the form's scrolled content.
     if let Some(scroller) = label.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() {
         scroller.vadjustment().set_value(0.0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use kontofux_core::sepa::TextError;
-
-    use super::*;
-
-    #[test]
-    fn execution_dates_off_business_days_get_a_hint() {
-        let day = |y, m, d| Date::new(y, m, d);
-        // A Saturday, Good Friday 2026 and Christmas.
-        for date in [day(2026, 5, 9), day(2026, 4, 3), day(2026, 12, 25)] {
-            assert!(business_day_hint(date).is_some_and(|hint| hint.contains("next business day")), "{date:?}");
-        }
-        assert_eq!(business_day_hint(day(2026, 5, 8)), None);
-        assert_eq!(business_day_hint(None), None);
-    }
-
-    #[test]
-    fn execution_days_follow_fints() {
-        let monthly = execution_days(StandingOrderPeriod::Monthly);
-        assert_eq!(monthly.len(), 33);
-        assert!(monthly.iter().any(|d| d.0 == sepa::THIRD_TO_LAST_DAY_OF_MONTH));
-        assert_eq!(monthly.first().map(|d| d.0), Some(1));
-        assert_eq!(monthly.last().map(|d| d.0), Some(sepa::LAST_DAY_OF_MONTH));
-        let weekly: Vec<u8> = execution_days(StandingOrderPeriod::Weekly).iter().map(|d| d.0).collect();
-        assert_eq!(weekly, [1, 2, 3, 4, 5, 6, 7]);
-    }
-
-    #[test]
-    fn the_banks_own_day_and_interval_are_kept_when_changing_an_order() {
-        let monthly = StandingOrderPeriod::Monthly;
-        for day in [31, sepa::THIRD_TO_LAST_DAY_OF_MONTH, sepa::SECOND_TO_LAST_DAY_OF_MONTH, 15] {
-            let days = day_options(monthly, Some(day));
-            assert_eq!(days.iter().filter(|(value, _)| *value == day).count(), 1, "{day}");
-        }
-        assert_eq!(day_options(monthly, Some(31)).last().map(|(day, label)| (*day, label.as_str())), Some((31, "31")));
-        assert_eq!(day_options(monthly, None), execution_days(monthly));
-        assert_eq!(day_options(monthly, Some(15)), execution_days(monthly), "already offered");
-        assert_eq!(cycle_limit(monthly, Some(24)), 24);
-        assert_eq!(cycle_limit(monthly, Some(3)), 12);
-        assert_eq!(cycle_limit(StandingOrderPeriod::Weekly, None), 52);
-    }
-
-    fn input(amount: Result<Money, ParseMoneyError>) -> PayeeInput {
-        PayeeInput {
-            name: "Erika Mustermann".into(),
-            iban: "DE02 1203 0000 0000 2020 51".into(),
-            bic: None,
-            amount,
-            purpose: "Rent".into(),
-            reference: None,
-            sender_ibans: vec!["DE89370400440532013000".into()],
-        }
-    }
-
-    fn rules() -> PaymentRules {
-        PaymentRules { today: Date::new(2026, 11, 16).unwrap(), instant_transfers: false, dated_transfers: false }
-    }
-
-    #[test]
-    fn form_input_becomes_a_validated_order() {
-        let amount = Money::from_minor(12_345, Currency::EUR);
-        let order = validate_input(
-            input(Ok(amount)),
-            PaymentOrderKind::Transfer,
-            4,
-            None,
-            rules(),
-            NumberFormat::default(),
-            Timestamp(0),
-        )
-        .unwrap();
-        assert_eq!((order.account_id(), order.amount(), order.payee_iban()), (4, amount, "DE02120300000000202051"));
-    }
-
-    #[test]
-    fn an_unreadable_amount_is_explained_once_and_first() {
-        let unreadable = Err(ParseMoneyError::Invalid);
-        let found = validate_input(
-            PayeeInput { name: String::new(), ..input(unreadable) },
-            PaymentOrderKind::Transfer,
-            4,
-            None,
-            rules(),
-            NumberFormat::default(),
-            Timestamp(0),
-        )
-        .unwrap_err();
-        assert!(found.amount_unparsable);
-        assert_eq!(found.texts.len(), 2, "{:?}", found.texts);
-        assert!(found.texts[0].contains("as a number"), "{:?}", found.texts);
-        assert!(!found.texts.contains(&problem_text(PaymentProblem::Amount(AmountError::NotPositive))));
-        assert!(found.problems.contains(&PaymentProblem::PayeeName(TextError::Empty)));
-        // A valid draft with an unreadable amount is no order either.
-        let found = validate_input(
-            input(Err(ParseMoneyError::Invalid)),
-            PaymentOrderKind::Transfer,
-            4,
-            None,
-            rules(),
-            NumberFormat::default(),
-            Timestamp(0),
-        )
-        .unwrap_err();
-        assert_eq!(found.texts.len(), 1);
-    }
-
-    #[test]
-    fn a_payment_to_the_sending_account_is_refused() {
-        let to = |iban: &str| {
-            validate_input(
-                PayeeInput { iban: iban.into(), ..input(Ok(Money::from_minor(100, Currency::EUR))) },
-                PaymentOrderKind::Transfer,
-                4,
-                None,
-                rules(),
-                NumberFormat::default(),
-                Timestamp(0),
-            )
-        };
-
-        let found = to("de89 3704 0044 0532 0130 00").unwrap_err();
-
-        assert!(found.payee_is_sender);
-        assert_eq!(found.texts, ["This is the account the money leaves from."]);
-        assert!(found.problems.is_empty());
-        assert!(to("DE02 1203 0000 0000 2020 51").is_ok(), "another account");
     }
 }

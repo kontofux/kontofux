@@ -665,7 +665,7 @@ impl Manager {
         let account_name = |id: u64| accounts.get(&id).cloned();
         let needle = self.rule_search.text().trim().to_lowercase();
         let summaries = rules.iter().rev().map(|rule| -> ((CategoryRule, String, String), String) {
-            let summary = crate::rule_dialog::rule_summary(rule, settings, &account_name);
+            let summary = kontofux_app::rule_dialog::rule_summary(rule, settings, &account_name);
             let category = names.get(&rule.category_id).cloned().unwrap_or_default();
             let text = format!("{summary}\n{category}");
             ((rule.clone(), summary, category), text)

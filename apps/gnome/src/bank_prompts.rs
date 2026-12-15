@@ -104,7 +104,7 @@ fn authorising_section(parent: &gtk::Widget, order: &OrderContext) -> gtk::Box {
 /// An amount in the user's number format (with the currency).
 fn amount_text(parent: &gtk::Widget, amount: Money) -> String {
     match application_of(parent) {
-        Some(app) => crate::payment_form::format_amount(&app, amount),
+        Some(app) => kontofux_app::payment_form::format_amount(app.settings(), amount),
         None => format!("{} {}", amount.to_plain_string(), amount.currency().as_str()),
     }
 }

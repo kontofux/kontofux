@@ -28,7 +28,6 @@ use crate::application::KontofuxApplication;
 use crate::bank_service;
 use crate::bank_setup::{page, plain_row};
 use crate::payment_dialog::scrolled;
-use crate::payment_form::format_amount;
 use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
@@ -36,6 +35,7 @@ use kontofux_app::bank_prompts::suspension_text;
 use kontofux_app::bank_service::BankFailure;
 use kontofux_app::change::Change;
 use kontofux_app::dates::format_date;
+use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
 
 /// Lets the backend prepare `order` for review (reserving its id first)
@@ -183,7 +183,7 @@ pub(crate) fn review_page(
     let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
     let what = gtk::Label::new(Some(&kontofux_app::payment_orders_view::kind_label(order.kind())));
     what.add_css_class("dim-label");
-    let amount = gtk::Label::new(Some(&format_amount(app, order.amount())));
+    let amount = gtk::Label::new(Some(&format_amount(app.settings(), order.amount())));
     amount.add_css_class("title-1");
     amount.set_selectable(true);
     let to = gtk::Label::new(Some(order.payee_name()));
@@ -250,7 +250,7 @@ fn details(
     if let Some(bic) = &prepared.summary.payee_bic {
         group.add(&detail(&gettext("BIC"), bic));
     }
-    group.add(&detail(&gettext("Amount"), &format_amount(app, order.amount())));
+    group.add(&detail(&gettext("Amount"), &format_amount(app.settings(), order.amount())));
     group.add(&detail(&gettext("Purpose"), order.purpose()));
     if let Some(reference) = &prepared.summary.end_to_end_reference {
         group.add(&detail(&gettext("End-to-End Reference"), reference));
