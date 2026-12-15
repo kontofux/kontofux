@@ -16,8 +16,10 @@ A release's section is also its release notes on GitHub.
   saving, undo, the report analysis, locking and unlocking are there now
   too; the GNOME app provides its main loop, timers and desktop services
   to it. The bank helper is started by Kontofux's own launcher instead
-  of GIO, with the same environment, working directory and descriptors.
-  Nothing changes for users.
+  of GIO, with the same environment, working directory and descriptors,
+  and bank operations run in the shared crate as well; the GNOME app asks
+  their questions and shows their progress with the same dialogs as
+  before. Nothing changes for users.
 
 ### Fixed
 
