@@ -7,6 +7,13 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+
+- Portability of the shared crates, which are now also built and tested on
+  macOS and Windows: the database lock works on systems other than Linux
+  and macOS (it did nothing there), and saving no longer reports an error on
+  Windows. Nothing changes on Linux.
+
 ## [0.0.4] - 2026-12-13
 
 ### Added

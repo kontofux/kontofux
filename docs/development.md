@@ -33,6 +33,14 @@ app's crate is `kontofux-gnome`.
 The kontofux-fints library itself is a separate repository, checked out
 next to this one (`../kontofux-fints`, see [building.md](building.md#the-kontofux-fints-library)).
 
+The workspace's `default-members` (`Cargo.toml`) are the portable crates:
+`kontofux-model`, `kontofux-core`, `kontofux-banking`,
+`kontofux-banking-app`, `kontofux-banking-demo` and `kontofux-fuzz`. A cargo
+command without `--workspace` or `-p` builds only these, on any system (see
+[Portability](#portability)). On Linux always pass `--workspace` (as the
+checks below, CI and Meson do): otherwise the app, the bank helper, the
+sandbox and the kontofux-fints backend are neither built nor tested.
+
 ## Dev mode
 
 Run the app with `--dev` to use an isolated development environment instead
@@ -105,8 +113,9 @@ and let `--dev` create a new one.
 ## Checks
 
 CI (`.github/workflows/ci.yml`) runs these on Debian 13, with the library
-checked out next to the repository, and builds the Flatpak. Run them before
-submitting a change:
+checked out next to the repository, and builds the Flatpak; it also runs
+clippy and the tests on arm64 Linux and the portable crates' on macOS and
+Windows ([Portability](#portability)). Run them before submitting a change:
 
 ```sh
 cargo fmt --check         # the workspace only: --all would also format the sibling library
@@ -164,6 +173,39 @@ KONTOFUX_FUZZ_ITERATIONS=200000 KONTOFUX_FUZZ_SEED=$(date +%s) cargo test --work
 
 A failure names the seed that reproduces it.
 
+### Portability
+
+Kontofux ships for Linux, but the crates a macOS or Windows app would share
+(the portable set: `default-members` in `Cargo.toml`, see
+[Project layout](#project-layout)) are kept building and passing their tests
+there too ([architecture](architecture.md), "Portability"). CI's jobs:
+
+| Job | Runs on | What |
+|---|---|---|
+| `portable` | macOS arm64, Windows x64 | `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked --features kontofux-banking/decode` for the portable set |
+| `portable-banking` | macOS arm64, Windows x64 | `cargo test --locked -p kontofux-banking-fints`: the kontofux-fints backend against the library's mock bank, so the library, rustls and aws-lc build there (on Windows with aws-lc's prebuilt NASM objects: `AWS_LC_SYS_PREBUILT_NASM=1`) |
+| `linux-arm64` | Debian 13 on arm64 | clippy and the tests of the whole workspace in both profiles, with `KONTOFUX_TEST_REQUIRE_SANDBOX=1`: the arm64 seccomp filter and Landlock policy |
+
+All three are required by `CI OK`. The app, the bank helper and
+`kontofux-sandbox` are Linux only and aren't built on macOS or Windows.
+
+`crates/kontofux-core/tests/portability.rs` keeps the portable set free of
+system-specific code (`libc`, `std::os`, `cfg(unix)`, `cfg(windows)`,
+`cfg(target_os)`, …) and of GTK, GLib and gettext; its allow list names the
+few files that may contain such code and why. A change that needs the
+operating system belongs to an app or to the bank helper's crates; where
+`std` offers a portable way (file locks, pipes, `IsTerminal`), use it.
+
+Without a Mac or Windows machine, a type check of the portable set for
+those targets catches most of it (`rustup target add aarch64-apple-darwin
+x86_64-pc-windows-msvc` once):
+
+```sh
+CARGO_TARGET_DIR=target/xcheck cargo clippy --all-targets --locked \
+  --target x86_64-pc-windows-msvc -- -D warnings   # likewise aarch64-apple-darwin
+rm -rf target/xcheck
+```
+
 ## Disk space
 
 A debug build with all tests, clippy and the meson build takes about 8 GB in
@@ -205,8 +247,8 @@ pin says how to find the current value):
 | Debian container (`debian:trixie`) | image digest | `.github/workflows/*.yml` |
 | GNOME runtime container (Flatpak job) and the GNOME SDK in it | image digest | `.github/workflows/ci.yml` |
 | REUSE (`fsfe/reuse:6`) | image digest | `.github/workflows/ci.yml` |
-| Rust toolchain of the Debian jobs | version | `RUST_TOOLCHAIN` in the workflows |
-| rustup-init of the Debian jobs | version and SHA-256 | `build-aux/ci/install-rust.sh` |
+| Rust toolchain of the CI jobs | version | `RUST_TOOLCHAIN` in the workflows |
+| rustup-init of the Debian jobs (x86_64 and arm64) | version and SHA-256 | `build-aux/ci/install-rust.sh` |
 | Rust SDK extension of the Flatpak (`rust-stable//25.08`) | OSTree commit | `build-aux/flatpak/build.sh` |
 | flatpak-builder-tools (cargo-sources.json) | commit | `build-aux/flatpak/build.sh` |
 | cargo-deny | version and SHA-256 | `build-aux/ci/install-cargo-deny.sh` |
@@ -217,8 +259,10 @@ Not pinned, on purpose: the Debian and Ubuntu packages the jobs install
 with `apt-get` (Debian stable only gets security fixes, and superseded
 package versions disappear from the mirrors, so a pin would break the
 build instead of protecting it; the image digest fixes the base), and the
-hosted runner image (`ubuntu-latest`, updated by GitHub every week; the
-builds run in the pinned containers or with pinned tools).
+hosted runner images (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-latest`,
+`windows-latest`, updated by GitHub every week; the Linux builds run in the
+pinned containers or with pinned tools, the macOS and Windows jobs use the
+image's rustup to install the pinned toolchain and the image's C compiler).
 
 ## The IBAN font
 
