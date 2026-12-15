@@ -1,0 +1,16 @@
+[package]
+name = "kontofux-platform"
+description = "What the Kontofux app needs from the operating system beyond the standard library: the local date and time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# App side only (docs/architecture.md, "Crates"): no Kontofux crate but the
+# model, for its date types; the system calls through `libc` (the C
+# runtime's on Windows).
+[dependencies]
+kontofux-model = { path = "../kontofux-model" }
+# localtime_r on Unix, localtime_s on Windows (src/time.rs).
+libc.workspace = true

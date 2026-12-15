@@ -50,11 +50,12 @@ fn is_banking_library(name: &str) -> bool {
     name == "kontofux-fints" || name.starts_with("kontofux-fints-")
 }
 
-/// The database, its cryptography and the app's banking side stay out of
-/// the helper and of everything a banking backend is built from.
+/// The database, its cryptography and the app's side (its banking, its
+/// application layer) stay out of the helper and of everything a banking
+/// backend is built from.
 #[test]
 fn the_helper_links_no_storage_or_cryptography() {
-    let storage = ["kontofux-core", "kontofux-banking-app", "argon2", "blake2", "chacha20poly1305"];
+    let storage = ["kontofux-core", "kontofux-banking-app", "kontofux-app", "argon2", "blake2", "chacha20poly1305"];
     for package in [
         "kontofux-bank-helper",
         "kontofux-banking-fints",
@@ -86,7 +87,15 @@ const BANKING: [&str; 11] = [
 /// crates stay backend-neutral, and the app decodes no image from a bank.
 #[test]
 fn the_app_links_no_banking_library() {
-    for package in ["kontofux-gnome", "kontofux-core", "kontofux-banking", "kontofux-banking-app", "kontofux-model"] {
+    for package in [
+        "kontofux-gnome",
+        "kontofux-app",
+        "kontofux-platform",
+        "kontofux-core",
+        "kontofux-banking",
+        "kontofux-banking-app",
+        "kontofux-model",
+    ] {
         assert_not_linked(package, |name| is_banking_library(name) || BANKING.contains(&name));
     }
 }

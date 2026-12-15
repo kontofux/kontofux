@@ -145,6 +145,37 @@ pub(crate) unsafe fn init(language: Language) {
     }
 }
 
+/// The shared code's translator (`kontofux_app::i18n`): this app's gettext
+/// catalog, as [`init`] set it up.
+struct Gettext;
+
+impl kontofux_app::i18n::Translator for Gettext {
+    fn gettext(&self, msgid: &str) -> String {
+        gettextrs::gettext(msgid)
+    }
+
+    fn ngettext(&self, msgid: &str, msgid_plural: &str, n: u32) -> String {
+        gettextrs::ngettext(msgid, msgid_plural, n)
+    }
+
+    fn pgettext(&self, context: &str, msgid: &str) -> String {
+        gettextrs::pgettext(context, msgid)
+    }
+
+    fn npgettext(&self, context: &str, msgid: &str, msgid_plural: &str, n: u32) -> String {
+        gettextrs::npgettext(context, msgid, msgid_plural, n)
+    }
+}
+
+/// Lets the shared code translate its texts through gettext. Called once,
+/// right after [`init`]: one domain, one catalog for both crates.
+pub(crate) fn install_translator() {
+    static GETTEXT: Gettext = Gettext;
+    if let Err(e) = kontofux_app::i18n::set_translator(&GETTEXT) {
+        log::error!("Could not set up translations of the shared texts: {e}");
+    }
+}
+
 /// Localized full month name ("January".."December"), for spots like the
 /// transaction list's month headers and the financial summary's period
 /// label.

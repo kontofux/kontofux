@@ -19,6 +19,8 @@ gettext-rs = { version = "0.9", features = ["gettext-system"] }
 # that gtk4 re-exports as `gtk::glib`.
 glib = { version = "0.20", features = ["log"] }
 gtk = { version = "0.9", package = "gtk4", features = ["gnome_47"] }
+# The application without a toolkit: texts, view models, rules.
+kontofux-app = { path = "../../crates/kontofux-app" }
 # Online banking through the bank helper process. Only the backend-neutral
 # crates: the app never links a banking backend (see docs/architecture.md).
 kontofux-banking = { path = "../../crates/kontofux-banking" }
