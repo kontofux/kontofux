@@ -54,14 +54,14 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
    repeat it in `meson.build` (`project(… version:)`; meson can't read
    Cargo.toml, and `meson setup` refuses a different one). Add a release at
    the top of `<releases>` in
-   `data/io.github.kontofux.Kontofux.metainfo.xml.in`:
+   `apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in`:
    `<release version="X.Y.Z" date="YYYY-MM-DD" type="stable">` with a short
    description (GNOME Software shows it as the release notes), and turn
    `CHANGELOG.md`'s "Unreleased" section into `## [X.Y.Z] - YYYY-MM-DD`
    (with its link at the end, and a new empty "Unreleased" section above);
    that section becomes the release notes on GitHub. A test
    (`every_statement_of_the_version_agrees` in
-   `crates/kontofux-gnome/src/config.rs`) and CI's "Release files" job
+   `apps/gnome/src/config.rs`) and CI's "Release files" job
    (`build-aux/release.py check`) fail until all of them agree.
 2. **Try the Flatpak by hand** (installed with `build-aux/flatpak/build.sh`,
    [building](building.md#flatpak)), with the FinTS product registration in
@@ -188,14 +188,14 @@ repository's appstream data. If you add them:
   `flatpak run io.github.kontofux.Kontofux --dev`;
 - window only, default Adwaita style, no personal desktop content, the
   default window size; PNG;
-- commit them, e.g. `data/screenshots/accounts.png` (not installed by
-  Meson), and reference them by a URL fixed to the release tag, with a
-  caption each:
+- commit them, e.g. `apps/gnome/data/screenshots/accounts.png` (not
+  installed by Meson), and reference them by a URL fixed to the release
+  tag, with a caption each:
 
   ```xml
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/kontofux/kontofux/vX.Y.Z/data/screenshots/accounts.png</image>
+      <image>https://raw.githubusercontent.com/kontofux/kontofux/vX.Y.Z/apps/gnome/data/screenshots/accounts.png</image>
       <caption>All accounts and their balances at a glance</caption>
     </screenshot>
   </screenshots>

@@ -10,6 +10,11 @@ test anything against a real user's data directory.
 
 ## 1. Crate layout
 
+The shared crates live in `crates/` and use no UI toolkit; the GNOME app's
+crate, `kontofux-gnome`, lives in `apps/gnome` with everything only that app
+needs (UI files, its meson build, desktop and AppStream data). Translations
+(`po/`) and the IBAN font (`assets/fonts/`) are in the repository root.
+
 ```
 kontofux (app)                              kontofux-bank-helper (separate process)
 kontofux-gnome                              composition root: serve(adapter)
@@ -34,7 +39,7 @@ kontofux-gnome                              composition root: serve(adapter)
 |-------|----------------|
 | `kontofux-model` | The value types both processes share: exact money and currencies, dates, a bank connection's identity and settings (`BackendId`, `ConnectionKind`, `BackendState`, …), standing order schedules, what banks say beyond the fields (`extras`, §2), the SEPA and FinTS input rules, shared limits, and what the demo database and the offline demo backend share (`offline_demo`). No cryptography, no file access, no database. |
 | `kontofux-core` | Domain model, the encrypted database file (format, encryption, versioning), the merge of synced and imported statements, payment orders, settings; builds on `kontofux-model` and re-exports it. No UI, no C dependencies, no banking-backend names or types; everything is unit-testable. |
-| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary): windows, dialogs, the session, the background saver, i18n, dev mode and app-data paths, and the client side of online banking (starts the bank helper, prompt and progress dialogs). Depends on `kontofux-banking` and `kontofux-banking-app` only — never on an adapter. |
+| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary, in `apps/gnome`): windows, dialogs, the session, the background saver, i18n, dev mode and app-data paths, and the client side of online banking (starts the bank helper, prompt and progress dialogs). Depends on `kontofux-banking` and `kontofux-banking-app` only — never on an adapter. |
 | `kontofux-banking` | Backend-neutral online banking (§9, §10): the `BankBackend` trait and neutral data types, Kontofux's prompt/event model (the `Operation` records what the user answered), the protocol and its framing, the service loop (helper side), the client session logic (app side), the capability model, log forwarding, image decoding for the helper (feature `decode`), and the rules every backend shares: what was reviewed is what is sent (`PreparedOrder::check_describes`), flicker codes (`hhd`). Depends on `kontofux-model`, not on `kontofux-core`. |
 | `kontofux-banking-app` | The app's side of online banking, on the database: planning and applying sync, payments and their orders, the backend's tracked orders, electronic statements, imported statement files, login states, account services, remembered PINs. App only. |
 | `kontofux-banking-fints` | Implements `BankBackend` with the kontofux-fints library: the library's state per login as `BackendState`, challenges as prompts, prepared and submitted orders, the order record, statement mapping (sync and file import), the HTTPS connector (dev mode: the demo bank only). |
@@ -459,7 +464,7 @@ count on today), then:
 
 ### Reports in the GNOME app
 
-- **Analysis service** (`kontofux-gnome/src/analysis.rs`, owned by the
+- **Analysis service** (`apps/gnome/src/analysis.rs`, owned by the
   application): unlocking and every change whose `Change::views()` include
   `reports` (`Ledger`, `Categorisation`, `ReportSettings`) ask for a rebuild.
   The first request starts a 150 ms timer, later ones join it; at most one
@@ -856,7 +861,7 @@ Every format change follows this procedure:
 ## 7. Saving model
 
 - All persistence goes through the application-owned `Saver`
-  (`kontofux-gnome/src/saver.rs`). Every change goes through
+  (`apps/gnome/src/saver.rs`). Every change goes through
   `KontofuxApplication::mutate` (`try_mutate` for changes that may be
   refused, `mutate_with_undo` for ones an "Undo" toast can revert): it applies
   the change, tells the saver and refreshes in every window only the views the
@@ -1824,7 +1829,7 @@ the user what to fix.
 
 ### Sync and duplicate detection
 
-Flow (`kontofux_banking_app::sync`, `kontofux-gnome/src/bank_sync.rs`): the
+Flow (`kontofux_banking_app::sync`, `apps/gnome/src/bank_sync.rs`): the
 app plans (`sync::plan`: per connection, its linked accounts in scope,
 balances and/or transactions as the backend's capabilities and the
 account's services allow), runs one `Request::FetchAccountData` per
@@ -2120,7 +2125,7 @@ in the helper, and the adapter's `mapping/` turns them into the neutral
 types for both, so a file and a sync of the same bookings give the same
 transactions and fingerprints. Kontofux has no statement parser of its own.
 
-One dialog (`kontofux-gnome/src/import_dialog.rs`):
+One dialog (`apps/gnome/src/import_dialog.rs`):
 
 1. The file (≤ 16 MiB, `MAX_IMPORT_FILE_LEN`) is read on a worker thread
    and sent to the bank helper unread as `Request::ImportFile` (`--offline`,
@@ -2860,7 +2865,7 @@ To add or switch to another backend:
 
 ## 11. Logging
 
-`kontofux-gnome/src/logging.rs` installs the `log` backend: records pass a
+`apps/gnome/src/logging.rs` installs the `log` backend: records pass a
 per-target filter and go to GLib's structured logging (`GlibLogger`, domain =
 log target), i.e. to the journal or stderr. Defaults: Kontofux's own targets
 (`kontofux`, `kontofux_*` but the banking library's `kontofux_fints*`) at
@@ -2891,7 +2896,7 @@ is never enabled. Failures reach the journal through their error's
 
 ## 12. Build, tooling and packaging
 
-- **Build configuration**: `kontofux-gnome/src/config.rs` is a normal source
+- **Build configuration**: `apps/gnome/src/config.rs` is a normal source
   file. The version is the workspace's (`Cargo.toml`, inherited by every
   crate; meson.build repeats it, checked at `meson setup` and by a test
   with the metainfo and the changelog). Meson passes install paths to
@@ -2900,7 +2905,10 @@ is never enabled. Failures reach the journal through their error's
   plain `cargo build` falls back to the `/usr/local` prefix. Nothing in the
   source tree is generated by a build (the bank helper's build script
   writes only into cargo's `OUT_DIR`).
-- **Meson** builds the workspace with `cargo --locked` and installs
+- **Meson**: the root `meson.build` holds the project (its version, the C
+  compiler check) and enters `apps/gnome` (the cargo build and test, the
+  GResource bundle, the IBAN font from `assets/fonts`, and `data/`) and
+  `po`. It builds the workspace with `cargo --locked` and installs
   `kontofux` to bindir and `kontofux-bank-helper` to libexecdir; it checks
   for a C compiler at configure time (aws-lc compiles C), and keeps an
   existing `CARGO_HOME` (Flatpak) or uses one inside the build directory.
@@ -2928,7 +2936,7 @@ is never enabled. Failures reach the journal through their error's
   (`kontofux-bank-helper/tests/helper.rs`) runs the built binary over pipes.
 - **Application id** `io.github.kontofux.Kontofux` (`.Devel` in dev mode):
   one `application_id` in the top-level `meson.build` names the files in
-  `data/`; `config.rs` (`APP_ID`, `DEVEL_APP_ID`, `RESOURCE_BASE_PATH`) and
+  `apps/gnome/data/`; `config.rs` (`APP_ID`, `DEVEL_APP_ID`, `RESOURCE_BASE_PATH`) and
   the GResource prefix `/io/github/kontofux/Kontofux` must match it (unit
   test `config::tests`).
 - **Flatpak** (`io.github.kontofux.Kontofux.json`): GNOME 50 runtime with the

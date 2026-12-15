@@ -93,7 +93,7 @@ not meant to be run by hand.
 A plain `cargo build` / `cargo test` is enough for day-to-day work, but the
 binary it produces only runs from a Meson install: it loads its resources,
 translations and the bank helper from the install prefix, which Meson passes
-to the build (`crates/kontofux-gnome/src/config.rs`).
+to the build (`apps/gnome/src/config.rs`).
 
 ## The kontofux-fints library
 

@@ -7,6 +7,11 @@ contribution rules in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Project layout
 
+`crates/` holds the shared Rust crates, none of which uses a UI toolkit;
+`apps/<platform>/` holds an app and everything only it needs (today
+`apps/gnome`). The `kontofux-` crates are named like their directories, the
+app's crate is `kontofux-gnome`.
+
 | Path | Contents |
 |---|---|
 | `crates/kontofux-model` | value types both processes share: money, dates, bank connection settings, SEPA and FinTS rules (no cryptography, no files, no database) |
@@ -18,8 +23,10 @@ contribution rules in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | `crates/kontofux-bank-helper` | the bank helper executable (runs the backend in its own sandboxed process) |
 | `crates/kontofux-sandbox` | Linux process hardening (Landlock, seccomp) |
 | `crates/kontofux-fuzz` | mutation-test harness for the parsers (tests only) |
-| `crates/kontofux-gnome` | the GTK4/libadwaita app |
-| `data/`, `po/` | desktop file, AppStream metadata, icons; translations |
+| `apps/gnome` | the GNOME app (crate `kontofux-gnome`, the `kontofux` binary): GTK4/libadwaita sources, UI files and action icons, its `meson.build`, and in `data/` the desktop file, AppStream metadata, GSettings schema, D-Bus service and app icons |
+| `assets/fonts` | the IBAN font and its licence ([The IBAN font](#the-iban-font)) |
+| `po/` | translations ([Translations](#translations); the paths in `POTFILES.in` are relative to the repository root) |
+| `meson.build` | the meson project: checks the version and the C compiler, enters `apps/gnome` and `po` |
 | `docs/` | design, threat model, guides |
 | `build-aux/` | Flatpak build and CI helper scripts ([build-aux/README.md](../build-aux/README.md)) |
 
@@ -216,7 +223,7 @@ builds run in the pinned containers or with pinned tools).
 ## The IBAN font
 
 IBANs are shown in a small font of Kontofux's own, "Kontofux IBAN"
-(`crates/kontofux-gnome/resources/fonts/`): the capital letters and digits of
+(`assets/fonts/`): the capital letters and digits of
 Adwaita Mono, and of each a wide form with a gap on its right (why and how it
 is used: [architecture.md](architecture.md), "Payments"). The font is
 committed, so building Kontofux needs no font tools. To change it (the gap

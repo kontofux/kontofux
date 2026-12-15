@@ -53,7 +53,7 @@ VS Code's "build" task ends with it. See
 
 ## `iban-font/build.py`
 
-Makes the font IBANs are shown in (`crates/kontofux-gnome/resources/fonts/`)
+Makes the font IBANs are shown in (`assets/fonts/`)
 from a pinned adwaita-fonts release, with the fontTools version in
 `iban-font/requirements.txt`; `--check` compares the committed font with what
 the script makes. Not part of the build. See
