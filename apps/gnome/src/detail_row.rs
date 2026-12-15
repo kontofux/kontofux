@@ -303,7 +303,7 @@ mod tests {
     /// interest and invoices.
     #[test]
     fn every_bank_detail_row_fits_the_least_window_and_wraps_only_where_needed() {
-        let (ours, named): (Vec<DetailTexts>, Vec<DetailTexts>) = kontofux_app::bank_details::tests::every_row()
+        let (ours, named): (Vec<DetailTexts>, Vec<DetailTexts>) = kontofux_app::bank_details::samples::every_row()
             .into_iter()
             .partition(|row| row.title.is_empty() || crate::display_test::german(&row.title).is_some());
         assert!(named.len() < 10, "{named:?}");
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn every_securities_detail_row_fits_the_least_window_and_wraps_only_where_needed() {
-        crate::display_test::assert_rows_fit(kontofux_app::depot_bank_details::tests::everything(&|title| {
+        crate::display_test::assert_rows_fit(kontofux_app::depot_bank_details::samples::everything(&|title| {
             title.to_owned()
         }));
     }

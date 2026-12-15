@@ -584,44 +584,43 @@ fn labelled<'a>(records: &'a [Record], key: Key<str>, unnamed: &'a str) -> impl 
         .filter_map(move |record| plain_row(record.text(keys::LABEL).unwrap_or(unnamed).to_owned(), record.text(key)))
 }
 
-// Also for the GNOME app's tests (feature `test-support`), which lay out
-// these rows and show them in its views: they use only the samples.
+// Samples for the tests here and the GNOME app's (feature `test-support`),
+// which lay out these rows and show them in its views.
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code, unused_imports))]
-pub mod tests {
+pub mod samples {
     use kontofux_core::extras::{RecordBuilder, TimeOfDay};
     use kontofux_core::{Date, Money};
 
     use super::*;
 
-    fn amount(value: &str, currency: &str) -> Option<ExactAmount> {
+    pub(super) fn amount(value: &str, currency: &str) -> Option<ExactAmount> {
         Some(ExactAmount { value: value.parse().unwrap(), currency: Currency::new(currency).unwrap() })
     }
 
-    fn eur(value: &str) -> Option<ExactAmount> {
+    pub(super) fn eur(value: &str) -> Option<ExactAmount> {
         amount(value, "EUR")
     }
 
-    fn decimal(value: &str) -> Option<Decimal> {
+    pub(super) fn decimal(value: &str) -> Option<Decimal> {
         Some(value.parse().unwrap())
     }
 
-    fn currency(code: &str) -> Option<Currency> {
+    pub(super) fn currency(code: &str) -> Option<Currency> {
         Currency::new(code).ok()
     }
 
-    fn on(day: u32) -> Moment {
+    pub(super) fn on(day: u32) -> Moment {
         Moment { date: Date::new(2026, 11, day).unwrap(), time: None }
     }
 
-    fn record(set: impl FnOnce(&mut RecordBuilder)) -> Record {
+    pub(super) fn record(set: impl FnOnce(&mut RecordBuilder)) -> Record {
         let mut record = Record::builder();
         set(&mut record);
         record.build().unwrap()
     }
 
     /// A booking of -100.00 € with these extras.
-    fn tx(set: impl FnOnce(&mut kontofux_core::extras::ExtrasBuilder)) -> Transaction {
+    pub(super) fn tx(set: impl FnOnce(&mut kontofux_core::extras::ExtrasBuilder)) -> Transaction {
         let mut extras = BankExtras::builder();
         set(&mut extras);
         Transaction {
@@ -629,23 +628,6 @@ pub mod tests {
             extras: extras.build(),
             ..Transaction::default()
         }
-    }
-
-    /// The rows as "title: value (note)", a red amount marked "(red)".
-    fn shown(rows: impl IntoIterator<Item = DetailTexts>) -> Vec<String> {
-        let line = |texts: DetailTexts| {
-            let note = texts.note.map(|note| format!(" ({note})")).unwrap_or_default();
-            let amount =
-                texts.amount.map(|amount| format!("{}{}", amount.text, if amount.negative { " (red)" } else { "" }));
-            let value: Vec<String> =
-                amount.into_iter().chain([texts.value.text]).filter(|text| !text.is_empty()).collect();
-            format!("{}: {}{note}", texts.title, value.join("\n"))
-        };
-        rows.into_iter().map(line).collect()
-    }
-
-    fn amounts(tx: &Transaction) -> Vec<String> {
-        shown(amount_rows(tx, Settings::default()))
     }
 
     /// With everything a bank may say, as long as it usually is.
@@ -777,8 +759,13 @@ pub mod tests {
         extras.build()
     }
 
+    /// A booking of +123,456.78 € with these extras.
+    pub(super) fn money_in(set: impl FnOnce(&mut kontofux_core::extras::ExtrasBuilder)) -> Transaction {
+        Transaction { amount: Money::from_minor(12_345_678, Currency::EUR), ..tx(set) }
+    }
+
     /// The rows of `tx` and those of the sections.
-    fn all_rows(tx: &Transaction) -> Vec<DetailTexts> {
+    pub(super) fn all_rows(tx: &Transaction) -> Vec<DetailTexts> {
         let settings = Settings::default();
         let extras = &tx.extras;
         [
@@ -799,17 +786,7 @@ pub mod tests {
     /// the other forms of the batch, fees, interest and invoices: for the
     /// GNOME app's test that they fit the least window (`detail_row`).
     pub fn every_row() -> Vec<DetailTexts> {
-        let money_in = |set: fn(&mut kontofux_core::extras::ExtrasBuilder)| {
-            let mut tx = tx(set);
-            tx.amount = Money::from_minor(12_345_678, Currency::EUR);
-            tx
-        };
-        let everything = Transaction { extras: everything(), ..money_in(|_| {}) };
-        let batch = everything.extras.records(keys::PARTS);
-        let rows = all_rows(&everything);
-        let listed = batch_section(&everything, Settings::default()).rows.len();
-        assert_eq!((listed, rows.len() > 30), (batch.len() + 1, true), "{}", rows.len());
-        assert!(rows.iter().any(|row| row.amount.as_ref().is_some_and(|amount| amount.negative)), "a red one");
+        let rows = all_rows(&Transaction { extras: everything(), ..money_in(|_| {}) });
         let mut others: Vec<DetailTexts> = [
             money_in(|e| _ = e.put(keys::BATCH_COUNT, 1_234).put(keys::BATCH_TOTAL, eur("-9876543.21"))),
             money_in(|e| {
@@ -842,9 +819,41 @@ pub mod tests {
         others.extend(rows);
         others
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use kontofux_core::extras::RecordBuilder;
+    use kontofux_core::Money;
+
+    use super::samples::*;
+    use super::*;
+
+    /// The rows as "title: value (note)", a red amount marked "(red)".
+    fn shown(rows: impl IntoIterator<Item = DetailTexts>) -> Vec<String> {
+        let line = |texts: DetailTexts| {
+            let note = texts.note.map(|note| format!(" ({note})")).unwrap_or_default();
+            let amount =
+                texts.amount.map(|amount| format!("{}{}", amount.text, if amount.negative { " (red)" } else { "" }));
+            let value: Vec<String> =
+                amount.into_iter().chain([texts.value.text]).filter(|text| !text.is_empty()).collect();
+            format!("{}: {}{note}", texts.title, value.join("\n"))
+        };
+        rows.into_iter().map(line).collect()
+    }
+
+    fn amounts(tx: &Transaction) -> Vec<String> {
+        shown(amount_rows(tx, Settings::default()))
+    }
 
     #[test]
     fn every_row_is_made() {
+        let everything = Transaction { extras: everything(), ..money_in(|_| {}) };
+        let batch = everything.extras.records(keys::PARTS);
+        let rows = all_rows(&everything);
+        let listed = batch_section(&everything, Settings::default()).rows.len();
+        assert_eq!((listed, rows.len() > 30), (batch.len() + 1, true), "{}", rows.len());
+        assert!(rows.iter().any(|row| row.amount.as_ref().is_some_and(|amount| amount.negative)), "a red one");
         assert!(every_row().len() > 40);
     }
 

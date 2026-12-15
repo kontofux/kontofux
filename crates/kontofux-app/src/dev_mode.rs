@@ -25,10 +25,9 @@
 // `perform_setup` uses, ...) since those live in otherwise-unrelated
 // modules with no natural shared owner to carry a `bool` through.
 //
-// Development mode exists so a developer (human or otherwise) can run or
-// test the app without ever touching a real user's app-data directory — see
-// `is_dev_mode`'s doc comment for the guarantee that gives `cargo test`
-// specifically.
+// Development mode exists so a developer can run or test the app without
+// ever touching a real user's app-data directory — see `is_dev_mode`'s doc
+// comment for the guarantee that gives `cargo test` specifically.
 
 use std::sync::OnceLock;
 

@@ -2286,7 +2286,7 @@ mod tests {
             realised_loss: true,
             after_taxes: Some(t("Sales without known taxes count with what was paid out after taxes.")),
             dividends: Some(figure("Dividends received {amount}", &[("{amount}", "123.456,78 €")])),
-            bank: kontofux_app::depot_bank_details::tests::everything(t),
+            bank: kontofux_app::depot_bank_details::samples::everything(t),
         };
         let database = depot();
         let entry = depot_rows::movement_rows(&database, DEPOT, None).remove(0);

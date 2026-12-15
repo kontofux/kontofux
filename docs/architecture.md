@@ -106,9 +106,10 @@ are kept working there now, so that such an app can be built on them later:
   only). `kontofux-model`, `kontofux-app`, `kontofux-banking`,
   `kontofux-banking-app` and `kontofux-banking-demo`
   `#![forbid(unsafe_code)]`.
-  `crates/kontofux-core/tests/portability.rs` checks the sources (with an
-  allow list of file and pattern) and that the portable crates link no GTK,
-  GLib or gettext crate. The process-boundary test counts `kontofux-app`
+  `crates/kontofux-core/tests/portability.rs` checks the sources for the
+  rest (with an allow list of file and pattern) and that the portable
+  crates link no GTK, GLib or gettext crate; `unsafe` is kept out by those
+  lints, not by the test. The process-boundary test counts `kontofux-app`
   and `kontofux-platform` as the app's side.
 - **What `std` provides is used as it is**: the database lock is
   `File::try_lock` (`flock` on Linux and macOS, `LockFileEx` on Windows);
