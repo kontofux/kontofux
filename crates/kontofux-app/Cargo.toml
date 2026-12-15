@@ -28,6 +28,9 @@ zeroize.workspace = true
 [dev-dependencies]
 # Dev mode always on in the tests of tests/ too (src/dev_mode.rs).
 kontofux-app = { path = ".", features = ["test-support"] }
+# The bank operation driver's tests (tests/bank_service.rs) run the offline
+# demo backend's answers in this process, never a helper or a bank.
+kontofux-banking-demo = { path = "../kontofux-banking-demo" }
 # Big generated databases for the tests of the transaction list.
 kontofux-core = { path = "../kontofux-core", features = ["test-support"] }
 
