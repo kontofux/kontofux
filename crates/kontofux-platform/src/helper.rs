@@ -7,9 +7,9 @@
 
 //! Starting the bank helper: one process per bank operation, started with
 //! exactly the arguments and environment given, a working directory of
-//! its own, its three standard channels as pipes and no other descriptor
-//! of the app (docs/architecture.md, "Bank helper process";
-//! docs/threat-model.md §6).
+//! its own, its three standard channels as pipes and, on Unix, no other
+//! descriptor of the app (Windows: see below; docs/architecture.md, "Bank
+//! helper process"; docs/threat-model.md §6).
 //!
 //! Nothing here blocks the caller's (UI) thread. Four threads per helper do
 //! the blocking calls and hand their results over through channels whose
@@ -37,13 +37,15 @@
 //! - Unix (Linux, macOS): working directory `/`. In the child, before the
 //!   helper's program is run, every descriptor from 3 up is marked
 //!   close-on-exec, so the helper starts with descriptors 0 to 2 only,
-//!   whatever the app had open without that flag (GLib's spawn did the
-//!   same); signals the app may have ignored start with their default
+//!   whatever the app had open without that flag (GLib's spawn closed
+//!   them); signals the app may have ignored start with their default
 //!   action (see `unix.rs`). The helper closes inherited descriptors itself
 //!   as its first action, which stays the primary guarantee.
 //! - Windows: the environment also gets `SystemRoot`, which Windows' own
 //!   libraries need, and the working directory is the system directory.
-//!   No confinement yet (no Windows helper exists).
+//!   No confinement yet (no Windows helper exists), and every inheritable
+//!   handle of the app is inherited besides the three pipes (an explicit
+//!   `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` comes with the Windows helper).
 
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -379,17 +381,26 @@ impl Process {
 }
 
 /// The waiter thread: waits until the process has ended, then reaps it
-/// while no kill can run, and wakes whoever waits.
+/// while no kill can run, and wakes whoever waits. Nothing blocks while the
+/// lock is held, so a kill or a question about the end never waits for
+/// the process.
 fn wait_for_end(state: &Mutex<ProcessState>, id: u32) {
     match system::wait_until_ended(id) {
         Ok(()) => {
-            let mut state = lock(state);
-            // It has ended: this returns at once.
-            let status = state.child.wait();
-            if let Err(e) = &status {
-                log::warn!("Could not read the bank helper's exit status: {e}");
+            let mut locked = lock(state);
+            // It has ended, so this reaps it (a system whose wait returned
+            // early finds it still running: checked regularly then).
+            match locked.child.try_wait() {
+                Ok(Some(status)) => set_ended(locked, Some(status)),
+                Ok(None) => {
+                    drop(locked);
+                    poll_until_ended(state);
+                }
+                Err(e) => {
+                    log::warn!("Could not read the bank helper's exit status: {e}");
+                    set_ended(locked, None);
+                }
             }
-            set_ended(state, status.ok());
         }
         Err(e) => {
             if e.kind() != io::ErrorKind::Unsupported {

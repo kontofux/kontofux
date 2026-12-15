@@ -1685,9 +1685,11 @@ protocol and that a challenge can't outlive its operation (see
 - **Descriptors.** The app's launcher gives the helper exactly three
   descriptors: its pipes become 0, 1 and 2, and in the child, before the
   exec, every descriptor from 3 up is marked close-on-exec
-  (`close_range(CLOSE_RANGE_CLOEXEC)`, else `fcntl` one by one), so nothing
-  the app opened reaches the helper even without that flag (GLib's spawn
-  did the same). The helper itself closes every inherited descriptor from
+  (`close_range(CLOSE_RANGE_CLOEXEC)`, else `fcntl` one by one up to the
+  higher of the soft and hard limit of open files, at most 2^20: a higher
+  descriptor is open only if a limit was lowered after it was opened,
+  which the app never does), so nothing the app opened reaches the helper
+  even without that flag (GLib's spawn closed them). The helper itself closes every inherited descriptor from
   3 up as its first action, which stays the guarantee. Then the helper
   moves its stdin, stdout and stderr to new close-on-exec descriptors (protocol in, protocol out,
   log) and points 0, 1 and 2 at `/dev/null`, so nothing the library prints

@@ -165,7 +165,10 @@ allow-listed environment (locale, time zone, `KONTOFUX_LOG`,
 `KONTOFUX_BANK_HELPER_SANDBOX`), `/` as working directory and its three
 pipes as descriptors 0 to 2, so no tokens, bus, agent or p11-kit addresses,
 paths, `SSLKEYLOGFILE` or `LD_*` switches reach it. In the child, before the
-exec, the launcher marks every other descriptor (from 3 up) close-on-exec,
+exec, the launcher marks every other descriptor (from 3 up) close-on-exec
+(where `close_range` is missing or refused: one by one up to the higher of
+the two limits of open files, so a descriptor above both, possible only if
+a limit was lowered after it was opened, isn't marked),
 so the exec closes whatever the app had open, also a descriptor a library
 opened without that flag; the helper closes inherited descriptors again
 itself as its first action (below), which doesn't depend on the app. Whether a request talks to the bank is decided in one place

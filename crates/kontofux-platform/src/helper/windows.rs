@@ -10,6 +10,11 @@
 //! mitigations come with it). The environment gets `SystemRoot`, without
 //! which Windows' own libraries (e.g. Winsock) don't initialise, and the
 //! working directory is the system directory, not the app's.
+//!
+//! `std` starts the child with handle inheritance on, so besides the three
+//! pipes every inheritable handle of the app reaches it (std's own handles
+//! aren't inheritable); an explicit `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`
+//! comes with the Windows helper.
 
 use std::ffi::OsString;
 use std::io;

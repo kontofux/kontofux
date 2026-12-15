@@ -279,18 +279,20 @@ struct Leaky {
 
 #[cfg(unix)]
 impl Leaky {
+    /// Opens the file with a descriptor numbered `lowest` or higher.
     #[allow(unsafe_code)]
-    fn open(name: &str) -> Self {
+    fn open(name: &str, lowest: libc::c_int) -> Self {
         use std::os::unix::fs::MetadataExt;
         use std::os::unix::io::AsRawFd;
 
         let path = std::env::temp_dir().join(format!("kontofux-helper-{name}-{}", std::process::id()));
         let file = std::fs::File::create(&path).unwrap();
         let metadata = file.metadata().unwrap();
-        // SAFETY: duplicates the open descriptor of `file`; the duplicate
-        // (without close-on-exec, as dup makes it) is closed in Drop.
-        let descriptor = unsafe { libc::dup(file.as_raw_fd()) };
-        assert!(descriptor >= 3);
+        // SAFETY: duplicates the open descriptor of `file` to the lowest
+        // free number from `lowest` up; the duplicate (without
+        // close-on-exec, as F_DUPFD makes it) is closed in Drop.
+        let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, lowest) };
+        assert!(descriptor >= lowest.max(3), "{}", io::Error::last_os_error());
         Self { path, descriptor, identity: format!("{}:{}", metadata.dev(), metadata.ino()) }
     }
 }
@@ -311,7 +313,7 @@ fn the_helper_gets_its_three_pipes_and_no_other_descriptor() {
     if is_child() {
         exit_child(descriptor_findings().as_bytes(), 0);
     }
-    let leaky = Leaky::open("launcher");
+    let leaky = Leaky::open("launcher", 3);
 
     let helper = start_child(
         "the_helper_gets_its_three_pipes_and_no_other_descriptor",
@@ -330,7 +332,7 @@ fn without_the_launcher_the_descriptor_would_leak() {
     if is_child() {
         exit_child(descriptor_findings().as_bytes(), 0);
     }
-    let leaky = Leaky::open("plain");
+    let leaky = Leaky::open("plain", 3);
 
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "helper::tests::without_the_launcher_the_descriptor_would_leak", "--nocapture"])
@@ -340,6 +342,53 @@ fn without_the_launcher_the_descriptor_would_leak() {
         .unwrap();
 
     assert!(String::from_utf8_lossy(findings(&output.stdout)).contains("leaked\n"));
+}
+
+/// The fallback without `close_range` (Linux before 5.11, a filter
+/// refusing that call, always on macOS), run alone in the child: it also
+/// marks a descriptor above a soft limit that was lowered after the
+/// descriptor was opened.
+#[cfg(unix)]
+#[test]
+#[allow(unsafe_code)]
+fn the_fallback_marks_descriptors_above_a_lowered_limit() {
+    use std::os::unix::process::CommandExt;
+
+    /// The soft limit the child lowers its own to, below the descriptor.
+    const LOWERED: libc::rlim_t = 64;
+    if is_child() {
+        exit_child(descriptor_findings().as_bytes(), 0);
+    }
+    let leaky = Leaky::open("fallback", 200);
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", "helper::tests::the_fallback_marks_descriptors_above_a_lowered_limit", "--nocapture"])
+        .arg("--test-threads=1")
+        .env(CHILD, "1")
+        .env("KONTOFUX_TEST_LEAK", &leaky.identity);
+    // SAFETY: the closure runs in the child between fork and exec and
+    // calls only getrlimit, setrlimit and (in the fallback) fcntl,
+    // async-signal-safe system calls; it allocates nothing and takes no
+    // lock.
+    unsafe {
+        command.pre_exec(|| {
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            limit.rlim_cur = LOWERED;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            system::mark_each_up_to(system::last_descriptor());
+            Ok(())
+        });
+    }
+
+    let output = command.output().unwrap();
+
+    let findings = String::from_utf8_lossy(findings(&output.stdout)).into_owned();
+    assert!(!findings.contains("leaked"), "{findings}");
 }
 
 // ---------------------------------------------------------------------------

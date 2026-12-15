@@ -10,15 +10,24 @@
 //! What `std::process::Command` does by itself in the child: the three pipes
 //! become descriptors 0 to 2, the signal mask is emptied and `SIGPIPE` gets
 //! its default action back; descriptors Rust opened are close-on-exec. What
-//! is added here, as GLib's spawn did it for GIO's subprocesses:
+//! is added here:
 //!
 //! - every descriptor from 3 up is marked close-on-exec, so a descriptor
 //!   the app (or a library in it) opened without that flag doesn't reach the
-//!   helper. They are marked, not closed: std's own pipe that reports a
-//!   failed exec to the parent is one of them and must work until the exec;
-//!   the exec then closes all of them at once;
+//!   helper (GLib's spawn closed them for GIO's subprocesses). They are
+//!   marked, not closed: std's own pipe that reports a failed exec to the
+//!   parent is one of them and must work until the exec; the exec then
+//!   closes all of them at once. Linux 5.11 and later mark them all at once
+//!   (`close_range`); elsewhere, or where a filter refuses that call, they
+//!   are marked one by one up to the higher of the two limits of open files
+//!   (at most [`MOST_DESCRIPTORS`]): the system hands out no higher number,
+//!   so a higher one is open only if a limit was lowered after it was
+//!   opened, which the app never does;
 //! - `SIGHUP`, `SIGINT`, `SIGTERM` and `SIGCHLD` get their default action
 //!   (the app may have been started with them ignored, e.g. by `nohup`).
+//!   GLib's spawn reset only `SIGPIPE` and kept the app's signal mask, so
+//!   a helper started from an app run under `nohup` now has `SIGHUP` at
+//!   its default action too (it starts its own session anyway).
 //!
 //! The working directory is `/`. The process group and session stay the
 //! app's, as with GIO; the helper starts its own session itself.
@@ -29,9 +38,9 @@ use std::mem::MaybeUninit;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
-/// Most descriptors the fallback without `close_range` marks (a soft limit
-/// of "unlimited" must not make the child loop for long).
-const MOST_DESCRIPTORS: libc::c_int = 1 << 16;
+/// Most descriptors the fallback without `close_range` marks (a limit of
+/// "unlimited" must not make the child loop for long).
+const MOST_DESCRIPTORS: libc::c_int = 1 << 20;
 
 /// Sets the working directory and what the child does before the exec.
 pub(super) fn prepare(command: &mut Command, _environment: &[(OsString, OsString)]) -> io::Result<()> {
@@ -40,18 +49,21 @@ pub(super) fn prepare(command: &mut Command, _environment: &[(OsString, OsString
     Ok(())
 }
 
-/// The highest descriptor the app can have open: below its limit of open
-/// files (determined here, in the parent: nothing in the child may
-/// allocate or take a lock).
+/// The highest descriptor the app can have open: below the higher of its
+/// two limits of open files, the soft one the system checks when it hands
+/// out a descriptor and the hard one the soft one may have been lowered
+/// from (determined in the parent: nothing in the child may allocate or
+/// take a lock). At most [`MOST_DESCRIPTORS`] - 1.
 #[allow(unsafe_code)]
-fn last_descriptor() -> libc::c_int {
+pub(super) fn last_descriptor() -> libc::c_int {
     let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     // SAFETY: `limit` is a valid rlimit for getrlimit to fill in.
     let count = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
-        limit.rlim_cur
+        limit.rlim_cur.max(limit.rlim_max)
     } else {
         MOST_DESCRIPTORS as libc::rlim_t
     };
+    // RLIM_INFINITY is the type's largest value, so it ends up capped too.
     libc::c_int::try_from(count).unwrap_or(MOST_DESCRIPTORS).min(MOST_DESCRIPTORS) - 1
 }
 
@@ -103,6 +115,14 @@ fn close_descriptors_on_exec(last_descriptor: libc::c_int) {
         }
     }
     // Older kernels, a filter refusing close_range, macOS: one by one.
+    mark_each_up_to(last_descriptor);
+}
+
+/// Marks every descriptor from 3 to `last_descriptor` close-on-exec, one by
+/// one. Runs in the child before the exec: async-signal-safe only, no
+/// allocation.
+#[allow(unsafe_code)]
+pub(super) fn mark_each_up_to(last_descriptor: libc::c_int) {
     for descriptor in 3..=last_descriptor {
         // SAFETY: F_SETFD only sets the descriptor's flags; one that isn't
         // open fails with EBADF, which changes nothing.
