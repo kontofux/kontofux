@@ -671,9 +671,11 @@ are never used.
 
 Files next to `database.kfxdb` (`storage.rs`):
 
-- `database.kfxdb.lock`: `flock`ed (exclusive, non-blocking) while a session
-  has the database open (`DatabaseFile`); a second Kontofux process gets
-  `DatabaseError::Locked` before any key derivation. Never deleted.
+- `database.kfxdb.lock`: locked (exclusive, non-blocking:
+  `File::try_lock`, which is `flock` on Linux and macOS and `LockFileEx` on
+  Windows) while a session has the database open (`DatabaseFile`); a second
+  Kontofux process gets `DatabaseError::Locked` before any key derivation.
+  Never deleted.
 - `database.kfxdb.bak`: the previous generation. The first save of a session
   copies the version the session started from there. When a save changes the
   key block (password change, KDF upgrade) or the remembered PINs, the backup

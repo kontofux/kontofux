@@ -226,6 +226,18 @@ fn is_unsupported(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported
 }
 
+/// Opens `path` for reading and writing without truncating it, creating it
+/// owner-only (0600) if it doesn't exist (an existing file keeps its
+/// permissions). For files that are opened, never replaced, such as the
+/// database's lock file.
+pub(crate) fn open_owner_only(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
 #[cfg(unix)]
 fn create_owner_only_file(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
