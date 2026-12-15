@@ -15,28 +15,33 @@
 // banking backend is asked through `bank_service::setup` (its state is
 // stored by the bank service). Removing a connection keeps the accounts
 // and their transactions; only the links and the backend's login go.
+// What the dialog shows of a connection and its texts are
+// `kontofux_app::bank_connections`.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gettextrs::{gettext, ngettext};
+use gettextrs::gettext;
 use gtk::glib;
-use kontofux_banking::{ConnectionRef, LoginInfo, LoginStatus, SetupRequest, SetupResponse};
+use kontofux_banking::{LoginInfo, LoginStatus, SetupRequest, SetupResponse};
 use kontofux_banking_app::sync::SyncScope;
-use kontofux_core::{BankConnection, ConnectionKind, Date, PinChange, PinStorage, Timestamp};
+use kontofux_core::{ConnectionKind, Date, PinChange};
 
 use crate::application::KontofuxApplication;
 use crate::bank_service;
 use crate::bank_setup::{
-    self, accounts_not_linked_text, action_button, connection_of, page, plain_row, show_failure, AccountLinkForm,
-    TanMediumForm, TanMethodForm,
+    self, action_button, page, plain_row, show_failure, AccountLinkForm, TanMediumForm, TanMethodForm,
 };
 use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::alert;
 use crate::KontofuxWindow;
+use kontofux_app::bank_connections::{
+    connection_ref, connection_subtitle, pin_status_text, removal_text, unsettled_orders, ConnectionInfo, PinStatus,
+};
 use kontofux_app::bank_service::BankFailure;
+use kontofux_app::bank_setup::{accounts_not_linked_text, connection_of};
 use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
 
@@ -77,68 +82,6 @@ pub(crate) fn present(app: &KontofuxApplication, parent: &impl IsA<gtk::Widget>)
         }
     });
     dialog.present(Some(parent));
-}
-
-/// Whether a connection's PIN is remembered, without the PIN itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PinStatus {
-    Off,
-    Pending,
-    Stored,
-}
-
-impl From<&PinStorage> for PinStatus {
-    fn from(storage: &PinStorage) -> Self {
-        match storage {
-            PinStorage::Off => PinStatus::Off,
-            PinStorage::Pending => PinStatus::Pending,
-            PinStorage::Stored(_) => PinStatus::Stored,
-        }
-    }
-}
-
-/// What the dialog shows of a stored connection: everything but its PIN,
-/// so no copy of a remembered PIN lives in the dialog.
-#[derive(Debug, Clone)]
-struct ConnectionInfo {
-    id: u64,
-    name: String,
-    kind: ConnectionKind,
-    backend_ref: Option<String>,
-    last_sync: Option<Timestamp>,
-    pin: PinStatus,
-}
-
-impl From<&BankConnection> for ConnectionInfo {
-    fn from(connection: &BankConnection) -> Self {
-        Self {
-            id: connection.id,
-            name: connection.name.clone(),
-            kind: connection.kind.clone(),
-            backend_ref: connection.backend_ref.clone(),
-            last_sync: connection.last_sync,
-            pin: PinStatus::from(&connection.pin),
-        }
-    }
-}
-
-/// What the "Remember PIN" switch's subtitle says about `status`.
-fn pin_status_text(status: PinStatus) -> String {
-    match status {
-        PinStatus::Off => gettext("The PIN is asked for every time."),
-        PinStatus::Pending => gettext("The next PIN your bank accepts is stored."),
-        PinStatus::Stored => gettext("The PIN is stored in the encrypted database. Turn off to forget it."),
-    }
-}
-
-/// "Bank code · login name" for a connection.
-fn connection_subtitle(connection: &ConnectionInfo) -> String {
-    let ConnectionKind::FinTsPinTan(settings) = &connection.kind;
-    format!("{} · {}", settings.bank_code, settings.user_id)
-}
-
-fn connection_ref(connection: &ConnectionInfo) -> ConnectionRef {
-    ConnectionRef { kind: connection.kind.clone(), backend_ref: connection.backend_ref.clone() }
 }
 
 impl Connections {
@@ -278,7 +221,7 @@ impl Connections {
         login_group.add(&plain_row(&gettext("Last Synchronized"), Some(&last_sync)));
         let method = settings.tan_method.as_ref().map_or_else(
             || gettext("Not chosen"),
-            |method| bank_setup::tan_method_label(method.function, method.name.as_deref()),
+            |method| kontofux_app::bank_setup::tan_method_label(method.function, method.name.as_deref()),
         );
         login_group.add(&plain_row(&gettext("TAN Method"), Some(&method)));
         if let Some(medium) = &settings.tan_medium {
@@ -510,7 +453,7 @@ impl Connections {
         let Some(result) = self.request(SetupRequest::ListTanMedia { connection: connection_of(&login) }).await else {
             return;
         };
-        let media = match bank_setup::tan_media_of(result) {
+        let media = match kontofux_app::bank_setup::tan_media_of(result) {
             Ok(media) => media,
             Err(failure) => {
                 show_failure(&self.dialog, &gettext("Could Not List the TAN Media"), &failure);
@@ -653,134 +596,5 @@ impl Connections {
             app.mutate(Change::Ledger, |database| database.remove_bank_connection(id));
         }
         self.rebuild(None);
-    }
-}
-
-/// How many orders the backend's record of `connection` still tracks that
-/// the app hasn't settled: orders in doubt, accepted ones not taken note
-/// of, bank orders Kontofux doesn't know. They go with the connection.
-fn unsettled_orders(connection: &BankConnection) -> usize {
-    connection.tracked_orders.iter().filter(|order| !connection.settled_orders.contains(&order.entry)).count()
-}
-
-/// The question before removing a connection with `unsettled` tracked
-/// orders.
-fn removal_text(unsettled: usize) -> String {
-    let stays = gettext(
-        "The linked accounts stay in Kontofux with all their transactions, but are no longer updated from the bank.",
-    );
-    if unsettled == 0 {
-        return stays;
-    }
-    let count = u32::try_from(unsettled).unwrap_or(u32::MAX);
-    let forgotten = ngettext(
-        "Kontofux still keeps track of {n} order of this connection whose outcome isn't settled. Removing the connection forgets it: check it in Payment Orders and in your account first.",
-        "Kontofux still keeps track of {n} orders of this connection whose outcome isn't settled. Removing the connection forgets them: check them in Payment Orders and in your account first.",
-        count,
-    )
-    .replace("{n}", &count.to_string());
-    format!("{stays}\n\n{forgotten}")
-}
-
-#[cfg(test)]
-mod tests {
-    use kontofux_core::{BackendId, FinTsPinTan, LoginSecret, Timestamp, TrackedOrder, TrackedStatus};
-
-    use super::*;
-
-    /// Regression: removing a connection dropped its tracked orders
-    /// (orders in doubt, bank orders Kontofux doesn't know) without a word.
-    #[test]
-    fn removing_a_connection_with_unsettled_orders_says_so() {
-        let tracked = |entry: &str| TrackedOrder {
-            entry: entry.into(),
-            order_ref: None,
-            status: TrackedStatus::InDoubt(kontofux_core::DoubtReason::NoAnswer),
-            recorded_at: Timestamp(0),
-        };
-        let mut connection = BankConnection {
-            id: 1,
-            name: "Bank".into(),
-            kind: ConnectionKind::FinTsPinTan(FinTsPinTan {
-                bank_code: "12030000".into(),
-                bic: None,
-                server_url: "https://fints.example.com/".into(),
-                user_id: "erika".into(),
-                customer_id: None,
-                tan_method: None,
-                tan_medium: None,
-            }),
-            backend: BackendId::new("kontofux-fints").unwrap(),
-            backend_ref: Some("3".into()),
-            last_sync: None,
-            pin: PinStorage::Off,
-            tracked_orders: vec![tracked("1"), tracked("2")],
-            settled_orders: vec!["2".into()],
-            extras: kontofux_core::BankExtras::default(),
-        };
-        assert_eq!(unsettled_orders(&connection), 1, "a settled one is gone with the next request anyway");
-        assert!(removal_text(1).contains("Payment Orders"));
-        connection.tracked_orders.clear();
-        assert_eq!(unsettled_orders(&connection), 0);
-        assert!(!removal_text(0).contains("Payment Orders"));
-    }
-
-    #[test]
-    fn every_pin_storage_has_its_own_status_and_none_shows_the_pin() {
-        let stored = PinStorage::Stored(LoginSecret::new("98765".into()).unwrap());
-        let texts = [&PinStorage::Off, &PinStorage::Pending, &stored].map(|storage| pin_status_text(storage.into()));
-        assert!(texts.iter().all(|text| !text.contains("98765")));
-        assert_ne!(texts[0], texts[1]);
-        assert_ne!(texts[1], texts[2]);
-        assert_ne!(texts[0], texts[2]);
-    }
-
-    #[test]
-    fn connections_are_described_by_bank_code_and_login() {
-        let connection = BankConnection {
-            id: 1,
-            name: "Example Bank".into(),
-            kind: ConnectionKind::FinTsPinTan(FinTsPinTan {
-                bank_code: "12030000".into(),
-                bic: None,
-                server_url: "https://fints.example.com/".into(),
-                user_id: "erika".into(),
-                customer_id: None,
-                tan_method: Some(kontofux_core::FinTsTanMethod { function: 942, name: None }),
-                tan_medium: None,
-            }),
-            backend: BackendId::new("kontofux-fints").unwrap(),
-            backend_ref: Some("3".into()),
-            last_sync: None,
-            pin: PinStorage::Off,
-            tracked_orders: vec![],
-            settled_orders: vec![],
-            extras: kontofux_core::BankExtras::default(),
-        };
-        let info = ConnectionInfo::from(&connection);
-        assert_eq!(connection_subtitle(&info), "12030000 · erika");
-        assert_eq!(connection_ref(&info).backend_ref.as_deref(), Some("3"));
-    }
-
-    #[test]
-    fn the_dialog_keeps_no_copy_of_a_remembered_pin() {
-        let info = ConnectionInfo {
-            id: 1,
-            name: String::new(),
-            kind: ConnectionKind::FinTsPinTan(FinTsPinTan {
-                bank_code: "12030000".into(),
-                bic: None,
-                server_url: "https://fints.example.com/".into(),
-                user_id: "erika".into(),
-                customer_id: None,
-                tan_method: None,
-                tan_medium: None,
-            }),
-            backend_ref: None,
-            last_sync: None,
-            pin: PinStatus::from(&PinStorage::Stored(LoginSecret::new("98765".into()).unwrap())),
-        };
-        assert_eq!(info.pin, PinStatus::Stored);
-        assert!(!format!("{info:?}").contains("98765"));
     }
 }

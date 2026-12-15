@@ -20,6 +20,7 @@ crates/kontofux-app/src/address_book.rs
 crates/kontofux-app/src/amount_entry.rs
 apps/gnome/src/application.rs
 apps/gnome/src/bank_connections.rs
+crates/kontofux-app/src/bank_connections.rs
 crates/kontofux-app/src/bank_details.rs
 crates/kontofux-app/src/bank_facts.rs
 apps/gnome/src/bank_progress.rs
@@ -29,6 +30,7 @@ crates/kontofux-app/src/bank_prompts.rs
 apps/gnome/src/bank_service.rs
 crates/kontofux-app/src/bank_service.rs
 apps/gnome/src/bank_setup.rs
+crates/kontofux-app/src/bank_setup.rs
 apps/gnome/src/bank_sync.rs
 crates/kontofux-app/src/bank_sync.rs
 apps/gnome/src/budget_dialog.rs
@@ -84,6 +86,7 @@ crates/kontofux-app/src/salary_dialog.rs
 apps/gnome/src/scheduled_transfers_view.rs
 apps/gnome/src/saver.rs
 apps/gnome/src/settings_dialog.rs
+crates/kontofux-app/src/settings_dialog.rs
 apps/gnome/src/shortcuts.rs
 apps/gnome/src/standing_orders_view.rs
 apps/gnome/src/statements_view.rs
