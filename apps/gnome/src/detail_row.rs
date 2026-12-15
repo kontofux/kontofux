@@ -14,7 +14,8 @@
 // its texts need, word by word and letter by letter, and can't put it below
 // them (see `crate::side_by_side`). Name, value and note are below each
 // other, each with the whole width of the row, and so are the buttons where
-// the texts and they don't fit beside each other.
+// the texts and they don't fit beside each other. What a row says is
+// `kontofux_app::detail_row::DetailTexts`.
 
 use std::cell::RefCell;
 
@@ -25,49 +26,8 @@ use gtk::prelude::*;
 use crate::iban_text;
 use crate::side_by_side::side_by_side;
 use crate::{style, widgets};
+use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::iban_text::IbanText;
-
-/// What a detail row says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DetailTexts {
-    /// Its name, e.g. "Booking Date".
-    pub(crate) title: String,
-    /// An amount above the value, with a colour of its own: of a payment
-    /// of a batch, whose value says who and what for.
-    pub(crate) amount: Option<AmountText>,
-    pub(crate) value: IbanText,
-    /// Something about the value, e.g. where it comes from.
-    pub(crate) note: Option<String>,
-    /// The value is a negative amount.
-    pub(crate) negative: bool,
-}
-
-/// An amount as a row shows it, and whether it is negative (then red).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AmountText {
-    pub(crate) text: String,
-    pub(crate) negative: bool,
-}
-
-impl DetailTexts {
-    /// `value` by the name `title`, in blocks if it is an IBAN.
-    pub(crate) fn new(title: impl Into<String>, value: &str) -> Self {
-        DetailTexts::of(title, IbanText::detect(value))
-    }
-
-    /// `value` by the name `title`.
-    pub(crate) fn of(title: impl Into<String>, value: IbanText) -> Self {
-        DetailTexts { title: title.into(), amount: None, value, note: None, negative: false }
-    }
-
-    pub(crate) fn with_note(self, note: Option<String>) -> Self {
-        DetailTexts { note, ..self }
-    }
-
-    pub(crate) fn marked_negative(self, negative: bool) -> Self {
-        DetailTexts { negative, ..self }
-    }
-}
 
 /// A row showing `texts`, with `buttons` at its end. The value can be
 /// selected, so the user can copy e.g. an IBAN out of it.
@@ -256,6 +216,8 @@ fn text_label(class: &str) -> gtk::Label {
 
 #[cfg(test)]
 mod tests {
+    use kontofux_app::detail_row::AmountText;
+
     use super::*;
 
     #[test]

@@ -24,8 +24,8 @@ use kontofux_core::extras::{keys, ExactAmount, Key, Moment, Record};
 use kontofux_core::{BankExtras, Currency, Decimal, Settings, Transaction};
 
 use crate::depot_rows::decimal_text;
-use crate::detail_row::{AmountText, DetailTexts};
 use kontofux_app::dates::{format_date, format_moment};
+use kontofux_app::detail_row::{AmountText, DetailTexts};
 use kontofux_app::i18n;
 use kontofux_app::iban_text::{IbanText, Piece};
 

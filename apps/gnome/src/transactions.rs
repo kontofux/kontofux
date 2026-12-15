@@ -81,7 +81,7 @@ use kontofux_core::{Database, Settings, Transaction};
 
 use crate::bank_details::Section;
 use crate::depot_payments::{record_kind, record_label, RecordKind};
-use crate::detail_row::{detail_row, DetailTexts};
+use crate::detail_row::detail_row;
 use crate::first_screen;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::row_model::RowModel;
@@ -91,6 +91,7 @@ use crate::transaction_details::TransactionDetails;
 use crate::transfer_shortcut::{AddButton, TargetsSource};
 use crate::widgets::set_tooltip_of_new;
 use kontofux_app::dates;
+use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::row_columns::{self, Columns, WidthClass};
 use kontofux_app::row_list::{CatchUp, RowList, SearchTexts, Splice};
 use kontofux_app::search_text::SharedName;

@@ -179,7 +179,7 @@ pub(crate) fn review_page(
     on_send: impl Fn(PaymentOrder, PreparedOrder) + 'static,
 ) -> adw::NavigationPage {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    let what = gtk::Label::new(Some(&crate::payment_orders_view::kind_label(order.kind())));
+    let what = gtk::Label::new(Some(&kontofux_app::payment_orders_view::kind_label(order.kind())));
     what.add_css_class("dim-label");
     let amount = gtk::Label::new(Some(&format_amount(app, order.amount())));
     amount.add_css_class("title-1");

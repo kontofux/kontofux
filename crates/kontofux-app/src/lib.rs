@@ -17,15 +17,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod amount_entry;
 pub mod asked_once;
 pub mod categories;
 pub mod change;
 pub mod dates;
+pub mod detail_row;
 pub mod dev_mode;
 pub mod i18n;
 pub mod iban_text;
 pub mod lifecycle;
 pub mod palette;
+pub mod payment_orders_view;
 pub mod purpose_text;
 pub mod report_text;
 pub mod row_columns;

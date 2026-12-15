@@ -31,8 +31,8 @@ use kontofux_core::{Database, Settings, Transaction, TransactionSource};
 
 use crate::bank_details::{self, plain_row, row, Section};
 use crate::depot_rows::action_text;
-use crate::detail_row::DetailTexts;
 use kontofux_app::dates::{format_date, format_timestamp};
+use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::iban_text::{IbanText, Piece};
 use kontofux_app::purpose_text;
 use kontofux_app::transaction_rows::provisional_label;
@@ -330,7 +330,7 @@ fn own_side_rows(database: &Database, tx: &Transaction, context: DetailsContext)
         DetailTexts::of(gettext("Your Account"), value)
     });
     let sent = database.payment_order_booked_by(tx.id).map(|order| {
-        let kind = crate::payment_orders_view::kind_label(order.kind());
+        let kind = kontofux_app::payment_orders_view::kind_label(order.kind());
         // Translators: when a transaction's transfer was sent, e.g. "Instant
         // transfer · 11.12.2026 14:05".
         DetailTexts::new(gettext("Sent With Kontofux"), &format!("{kind} · {}", format_timestamp(order.created_at())))

@@ -53,12 +53,13 @@ use crate::depot_edit::{self, EntryChoice, HoldingsMenu, MismatchAction, ENTRY_C
 use crate::depot_rows::{
     self, EntryTexts, HoldingsItem, MovementItem, MovementRow, PositionDetail, PositionRow, PositionSort,
 };
-use crate::detail_row::{detail_row, DetailTexts};
+use crate::detail_row::detail_row;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::row_stack::RowStack;
 use crate::style;
 use crate::widgets::{self, with_item};
 use kontofux_app::dates;
+use kontofux_app::detail_row::DetailTexts;
 
 /// Everything a position's detail shows, looked up when it is opened.
 pub(crate) struct DetailData {

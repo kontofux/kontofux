@@ -40,8 +40,8 @@ use kontofux_core::{
 };
 
 use crate::depot_bank_details;
-use crate::detail_row::DetailTexts;
 use kontofux_app::dates;
+use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::i18n;
 
 /// Shown for a figure that isn't known.

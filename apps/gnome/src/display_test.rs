@@ -21,7 +21,8 @@ use std::sync::{mpsc, Mutex, OnceLock};
 use gtk::glib;
 use gtk::prelude::*;
 
-use crate::detail_row::{detail_row, DetailTexts};
+use crate::detail_row::detail_row;
+use kontofux_app::detail_row::DetailTexts;
 
 type Job = Box<dyn FnOnce() + Send>;
 

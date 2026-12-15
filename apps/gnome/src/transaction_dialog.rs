@@ -41,7 +41,8 @@ use gettextrs::gettext;
 use gtk::glib;
 use kontofux_core::{Category, Currency, Date, Money, NumberFormat, Transaction};
 
-use crate::amount_entry::{amount_error_message, connect_amount_formatting, parse_amount_text, reformat_amount};
+use crate::amount_entry::{connect_amount_formatting, reformat_amount};
+use kontofux_app::amount_entry::{amount_error_message, parse_amount_text};
 use kontofux_app::dates;
 
 /// An account the dialog offers.

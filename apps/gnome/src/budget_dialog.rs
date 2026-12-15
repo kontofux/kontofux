@@ -30,9 +30,10 @@ use gettextrs::gettext;
 use kontofux_core::reports::{Analysis, Budget, CategoryRole, ReportScope};
 use kontofux_core::{Category, Currency, Money, Settings};
 
-use crate::amount_entry::{amount_error_message, connect_amount_formatting, parse_amount_text};
+use crate::amount_entry::connect_amount_formatting;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::window::KontofuxWindow;
+use kontofux_app::amount_entry::{amount_error_message, parse_amount_text};
 use kontofux_app::change::Change;
 use kontofux_app::report_text::money_text;
 

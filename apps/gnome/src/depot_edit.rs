@@ -41,8 +41,8 @@ use kontofux_core::{
     PriceUnit, Quantity, QuantityKind, SecurityPrice, Settings, Wkn,
 };
 
-use crate::amount_entry::{amount_error_message, parse_amount_text, parse_currency, strip_currency_symbol};
 use crate::depot_rows::{self, decimal_text, KINDS};
+use kontofux_app::amount_entry::{amount_error_message, parse_amount_text, parse_currency, strip_currency_symbol};
 use kontofux_app::dates;
 use kontofux_app::i18n;
 

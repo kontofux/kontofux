@@ -14,7 +14,7 @@ apps/gnome/resources/window.ui
 apps/gnome/src/account_dialog.rs
 apps/gnome/src/accounts.rs
 apps/gnome/src/address_book.rs
-apps/gnome/src/amount_entry.rs
+crates/kontofux-app/src/amount_entry.rs
 apps/gnome/src/application.rs
 apps/gnome/src/bank_connections.rs
 apps/gnome/src/bank_details.rs
@@ -53,6 +53,7 @@ apps/gnome/src/password_dialog.rs
 apps/gnome/src/payment_dialog.rs
 apps/gnome/src/payment_form.rs
 apps/gnome/src/payment_orders_view.rs
+crates/kontofux-app/src/payment_orders_view.rs
 apps/gnome/src/recipient_picker.rs
 apps/gnome/src/recurring_dialog.rs
 crates/kontofux-app/src/report_text.rs
