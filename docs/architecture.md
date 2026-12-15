@@ -143,12 +143,14 @@ Known gaps, port work for a Windows or macOS app (not needed by Linux):
   child inherit every inheritable handle of the app (an explicit handle
   list would be needed); the end of the process is polled every 100 ms.
   No Windows helper exists, so only the launcher's own tests run this.
-- macOS and Windows: there is no private, memory-backed runtime directory,
-  so writing a copy of an opened document fails as unsupported
-  (`kontofux_platform::documents`); a port chooses the directory and says
-  what it protects in its section of the threat model. On macOS the
-  launcher marks descriptors close-on-exec one by one, up to the limit of
-  open files (at most 65,536), as there is no `close_range`.
+- Every system but Linux: writing a copy of an opened document fails as
+  unsupported (`kontofux_platform::documents`; removing copies works on
+  every Unix system). macOS and Windows have no private, memory-backed
+  runtime directory: a port chooses the directory and says what it
+  protects in its section of the threat model. On macOS (and on Linux
+  before 5.11, or where a filter refuses `close_range`) the launcher marks
+  descriptors close-on-exec one by one, up to the higher of the soft and
+  hard limit of open files (at most 2^20).
 
 ### Application layer
 

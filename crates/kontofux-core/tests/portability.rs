@@ -41,7 +41,8 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("crates/kontofux-platform/src/time.rs", "cfg(windows)", "localtime_s on Windows"),
     ("crates/kontofux-platform/src/documents.rs", "libc", "getuid, O_NOFOLLOW, unlinkat for the private directory"),
     ("crates/kontofux-platform/src/documents.rs", "std::os", "owner and modes of the private directory and copies"),
-    ("crates/kontofux-platform/src/documents.rs", "cfg(unix)", "private directory on Unix, unavailable elsewhere"),
+    ("crates/kontofux-platform/src/documents.rs", "cfg(unix)", "private directory checks and removal on Unix"),
+    ("crates/kontofux-platform/src/documents.rs", "cfg(target_os)", "copies only on Linux"),
     ("crates/kontofux-platform/src/helper.rs", "cfg(unix)", "the bank helper's start on Unix"),
     ("crates/kontofux-platform/src/helper.rs", "cfg(windows)", "the bank helper's start on Windows"),
     ("crates/kontofux-platform/src/helper/unix.rs", "libc", "descriptors, signals and waiting in the child's start"),
@@ -49,7 +50,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("crates/kontofux-platform/src/helper/unix.rs", "cfg(target_os)", "close_range on Linux"),
     ("crates/kontofux-platform/src/helper/tests.rs", "cfg(unix)", "descriptor and signal checks of the started child"),
     ("crates/kontofux-platform/src/helper/tests.rs", "cfg(windows)", "the Windows working directory and SystemRoot"),
-    ("crates/kontofux-platform/src/helper/tests.rs", "libc", "a descriptor without close-on-exec; fstat in the child"),
+    ("crates/kontofux-platform/src/helper/tests.rs", "libc", "unmarked descriptor; fstat, rlimit in the child"),
     ("crates/kontofux-platform/src/helper/tests.rs", "std::os", "the file's inode, raw descriptors, SIGKILL status"),
 ];
 
