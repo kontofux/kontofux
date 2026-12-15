@@ -186,6 +186,16 @@ impl PinContext {
     }
 }
 
+/// The "Remember PIN" choice offered with a PIN prompt of a bank
+/// connection (see `kontofux_banking_app::remembered_pin`).
+#[derive(Debug, Clone, Copy)]
+pub struct RememberOffer {
+    /// The box starts checked.
+    pub remember: bool,
+    /// The bank has just rejected the stored PIN (now deleted): say so.
+    pub stored_rejected: bool,
+}
+
 /// The heading and body of a PIN dialog, in Kontofux's own words: whose
 /// PIN it is. (No other secret is ever asked for: a backend can't put the
 /// question for, say, the database password into a dialog of Kontofux's.)

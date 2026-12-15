@@ -98,12 +98,11 @@ use kontofux_platform::helper::{self, Input, Output, Process};
 use zeroize::Zeroizing;
 
 use crate::application::KontofuxApplication;
-use crate::bank_progress::{CancelWarning, InlineProgress, ProgressDisplay};
-use crate::bank_prompts::RememberOffer;
+use crate::bank_progress::{InlineProgress, ProgressDisplay};
 use kontofux_app::application::OrderHold;
 use kontofux_app::asked_once::AskedOnce;
-use kontofux_app::bank_progress::{step_subtitle, UserTurn};
-use kontofux_app::bank_prompts::{OrderContext, PinContext};
+use kontofux_app::bank_progress::{step_subtitle, CancelWarning, UserTurn};
+use kontofux_app::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use kontofux_app::bank_service::{
     bank_messages_texts, connection_name, demo_bank_ca, helper_arguments, helper_environment, helper_mode,
     keep_bank_message, runs_expected_backend, sandbox_verdict, stored_backend, BankFailure, BankMessage, HelperMode,

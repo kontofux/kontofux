@@ -31,7 +31,7 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_app::bank_progress::{default_status, log_line, GateStep, ProgressGate, UserTurn};
+use kontofux_app::bank_progress::{default_status, log_line, CancelWarning, GateStep, ProgressGate, UserTurn};
 use kontofux_banking::{Event, Severity};
 
 /// Most log lines kept in the dialog.
@@ -55,16 +55,6 @@ impl InlineProgress {
             }
         }
     }
-}
-
-/// What to warn about before an operation is cancelled from the dialog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CancelWarning {
-    /// Cancel right away.
-    None,
-    /// The operation sends an order the bank may already have received:
-    /// cancelling leaves its outcome unknown, so the user confirms first.
-    OrderOutcome,
 }
 
 pub(crate) struct ProgressDialog {

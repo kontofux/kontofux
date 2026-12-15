@@ -78,6 +78,16 @@ pub fn step_subtitle(name: &str, number: usize, total: usize) -> String {
     }
 }
 
+/// What to warn about before an operation is cancelled from the dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelWarning {
+    /// Cancel right away.
+    None,
+    /// The operation sends an order the bank may already have received:
+    /// cancelling leaves its outcome unknown, so the user confirms first.
+    OrderOutcome,
+}
+
 /// Something the user has to deal with while an operation, or a series of
 /// them, runs; the progress dialog must not cover it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
