@@ -87,6 +87,39 @@ impl IbanText {
     }
 }
 
+/// Whether `c` separates the blocks of an IBAN as people write or copy it
+/// (spaces of any kind, line breaks, dashes, dots, invisible joiners): never
+/// part of the IBAN itself.
+fn is_separator(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c, '-' | '.' | '\u{2010}'..='\u{2015}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}')
+}
+
+/// What typing or pasting `text` into an IBAN field inserts instead: the
+/// text without separators, upper case; `None` if it goes in as it is.
+/// (Only ASCII letters change case: nothing else belongs in an IBAN, and
+/// the field's check says so.)
+pub fn cleaned_insertion(text: &str) -> Option<String> {
+    let cleaned: String = text.chars().filter(|&c| !is_separator(c)).map(|c| c.to_ascii_uppercase()).collect();
+    (cleaned != text).then_some(cleaned)
+}
+
+/// The byte ranges of the characters of `text[iban]` a gap follows: every
+/// fourth one, but never the last. Empty if `iban` isn't a range of `text`
+/// on character boundaries.
+pub fn block_ends(text: &str, iban: Range<usize>) -> Vec<Range<usize>> {
+    let Some(part) = text.get(iban.clone()) else { return Vec::new() };
+    let starts: Vec<usize> = part.char_indices().map(|(offset, _)| iban.start + offset).collect();
+    // A character ends where the next one starts; the last has no next one.
+    starts.windows(2).skip(3).step_by(4).map(|pair| pair[0]..pair[1]).collect()
+}
+
+/// Whether a field's text is shown in blocks: an IBAN starts with its
+/// country's letters (a bank code doesn't).
+pub fn starts_like_iban(text: &str) -> bool {
+    text.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,5 +170,59 @@ mod tests {
         let joined = IbanText::join([Piece::Text("Grüße".into()), Piece::Iban(IBAN.into())], " · ");
         assert_eq!(joined.spoken(), "Grüße · DE02 1203 0000 0000 2020 51");
         assert_eq!(IbanText::plain("Rent").spoken(), "Rent");
+    }
+
+    #[test]
+    fn typed_and_pasted_text_loses_separators_and_is_upper_cased() {
+        for (typed, inserted) in [
+            ("D", None),
+            ("DE02", None),
+            ("de02", Some("DE02")),
+            ("e", Some("E")),
+            (" ", Some("")),
+            ("DE02 1203 0000 0000 2020 51", Some(IBAN)),
+            ("de02\u{a0}1203\u{202f}0000-0000.2020\u{2009}51\n", Some(IBAN)),
+            ("\u{feff}DE02\u{200b}1203\u{2011}0000\u{2013}000020205\u{2060}1", Some(IBAN)),
+            ("IBAN: DE02", Some("IBAN:DE02")),
+            ("ß", None),
+            ("", None),
+        ] {
+            assert_eq!(cleaned_insertion(typed).as_deref(), inserted, "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn every_fourth_character_but_the_last_ends_a_block() {
+        for (text, iban, ends) in [
+            (IBAN, 0..22, vec![(3, 4), (7, 8), (11, 12), (15, 16), (19, 20)]),
+            ("", 0..0, vec![]),
+            ("D", 0..1, vec![]),
+            ("DE0", 0..3, vec![]),
+            // Nothing follows the last character, so neither does a gap.
+            ("DE02", 0..4, vec![]),
+            ("DE021", 0..5, vec![(3, 4)]),
+            ("DE021203", 0..8, vec![(3, 4)]),
+            ("DE0212030", 0..9, vec![(3, 4), (7, 8)]),
+            // In a longer text, by bytes: "Grüße" has two 2-byte letters,
+            // " · " a 2-byte dot.
+            ("Grüße · DE02120300000000202051", 11..33, vec![(14, 15), (18, 19), (22, 23), (26, 27), (30, 31)]),
+            ("DE0212 · Note", 0..6, vec![(3, 4)]),
+            // Whatever is typed into a field, by characters.
+            ("DEÄÖÜ", 0..8, vec![(4, 6)]),
+            // Not a range of the text: nothing.
+            ("DE02", 0..9, vec![]),
+            ("Grüße", 3..5, vec![]),
+        ] {
+            let ends: Vec<Range<usize>> = ends.into_iter().map(|(start, end)| start..end).collect();
+            assert_eq!(block_ends(text, iban.clone()), ends, "{text:?} {iban:?}");
+        }
+    }
+
+    #[test]
+    fn a_field_groups_what_starts_like_an_iban() {
+        assert!(starts_like_iban("DE02"));
+        assert!(starts_like_iban("d"));
+        assert!(!starts_like_iban("12030000"));
+        assert!(!starts_like_iban(""));
     }
 }

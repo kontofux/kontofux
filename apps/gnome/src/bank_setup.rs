@@ -888,7 +888,7 @@ impl Assistant {
             bank_code_of(text).err().map(bank_input_problem_text)
         });
         entry.set_input_hints(gtk::InputHints::UPPERCASE_CHARS | gtk::InputHints::NO_SPELLCHECK);
-        iban_text::connect_entry(&entry, iban_text::starts_like_iban);
+        iban_text::connect_entry(&entry, kontofux_app::iban_text::starts_like_iban);
         group.add(&entry);
         let content = adw::PreferencesPage::new();
         content.add(&group);
