@@ -786,7 +786,10 @@ mod tests {
 
     #[test]
     fn the_demo_bank_certificate_is_named_by_an_absolute_path() {
-        assert_eq!(demo_bank_ca(Some("/srv/ca.der".into())), Some(PathBuf::from("/srv/ca.der")));
+        // Absolute on every system: `/srv/ca.der` has no drive on Windows.
+        let absolute = std::env::temp_dir().join("ca.der");
+        assert!(absolute.is_absolute());
+        assert_eq!(demo_bank_ca(Some(absolute.clone().into())), Some(absolute));
         assert_eq!(demo_bank_ca(Some("ca.der".into())), None);
         assert_eq!(demo_bank_ca(Some("".into())), None);
         assert_eq!(demo_bank_ca(None), None);

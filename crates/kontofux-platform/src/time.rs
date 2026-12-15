@@ -83,12 +83,16 @@ fn local_tm(seconds: i64) -> Option<libc::tm> {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn local_tm(seconds: i64) -> Option<libc::tm> {
+    // `libc` binds `localtime_s` to `_localtime64_s`, which reads a 64-bit
+    // time; a target with a narrower `time_t` (32-bit MinGW) must not build.
+    const _: () = assert!(std::mem::size_of::<libc::time_t>() == 8);
     let time = libc::time_t::try_from(seconds).ok()?;
     // SAFETY: `tm` holds only integers, for which all zeros is valid.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers are valid for the call, and `localtime_s`
-    // (`_localtime64_s`) writes only into `tm`, so threads may call it at
-    // once. It returns an error (0 is success) for times it can't convert.
+    // SAFETY: both pointers are valid for the call, `time` is 64 bits wide
+    // as `_localtime64_s` expects (asserted above), and it writes only into
+    // `tm`, so threads may call it at once. It returns an error (0 is
+    // success) for times it can't convert.
     let error = unsafe { libc::localtime_s(&mut tm, &time) };
     (error == 0).then_some(tm)
 }
