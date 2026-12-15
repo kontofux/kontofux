@@ -129,6 +129,19 @@ pub fn close_after_save(succeeded: bool, dialog_visible: bool) -> CloseAction {
     }
 }
 
+/// What asked for the database to lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockTrigger {
+    /// The "Lock" action.
+    User,
+    /// Kontofux went unused for the configured time.
+    Inactivity,
+    /// The screen locked.
+    ScreenLocked,
+    /// The computer is about to suspend.
+    Suspend,
+}
+
 /// What locking depends on.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LockState {

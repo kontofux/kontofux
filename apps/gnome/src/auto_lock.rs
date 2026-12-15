@@ -38,21 +38,17 @@
 // or is skipped instead (see `kontofux_app::lifecycle`).
 
 use std::cell::{Cell, RefCell};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
 
 use crate::application::{KontofuxApplication, LockTrigger};
+use kontofux_app::auto_lock::idle_expired;
 
 /// How often the inactivity timer looks at the clock.
 const CHECK_INTERVAL_SECONDS: u32 = 15;
-
-/// Whether `timeout` (none: never) has passed since `last_activity`.
-pub(crate) fn idle_expired(last_activity: Instant, now: Instant, timeout: Option<Duration>) -> bool {
-    timeout.is_some_and(|timeout| now.saturating_duration_since(last_activity) >= timeout)
-}
 
 /// Tracks the user's last activity while the database is unlocked.
 pub(crate) struct IdleMonitor {
@@ -164,20 +160,4 @@ pub(crate) fn watch_session(app: &KontofuxApplication) {
         );
         app.imp().sleep_watch.replace(Some(SleepWatch { connection, subscription: Some(subscription) }));
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_inactivity_timeout_expires_only_once_it_has_fully_passed() {
-        let start = Instant::now();
-        let fifteen = Some(Duration::from_secs(15 * 60));
-
-        assert!(!idle_expired(start, start + Duration::from_secs(14 * 60), fifteen));
-        assert!(idle_expired(start, start + Duration::from_secs(15 * 60), fifteen));
-        assert!(!idle_expired(start, start + Duration::from_secs(24 * 3600), None), "never");
-        assert!(!idle_expired(start + Duration::from_secs(5), start, fifteen), "a clock that went back");
-    }
 }

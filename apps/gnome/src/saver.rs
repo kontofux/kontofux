@@ -69,106 +69,22 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 
 use futures_channel::oneshot;
-use gettextrs::gettext;
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use kontofux_app::saver::{Finished, Flushed, Next, SaverState};
-use kontofux_core::{Database, DatabaseError, DatabaseFile, DatabaseKey, Settings, SettingsError};
+use kontofux_app::saver::{retry_delay, Finished, Flushed, Next, SaveFailure, SaveGate, SaverState};
+use kontofux_core::{Database, DatabaseFile, DatabaseKey, Settings, SettingsError};
 
 use crate::application::KontofuxApplication;
-
-/// Why a save failed, as far as the user can do something about it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SaveFailure {
-    /// Something else replaced the file since this session read or wrote
-    /// it; saving would overwrite that version.
-    ChangedOnDisk,
-    DiskFull,
-    PermissionDenied,
-    ReadOnly,
-    Other,
-}
-
-impl SaveFailure {
-    pub(crate) fn of(error: &DatabaseError) -> Self {
-        match error {
-            DatabaseError::ChangedOnDisk => SaveFailure::ChangedOnDisk,
-            DatabaseError::Io { source, .. } => match source.kind() {
-                std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => SaveFailure::DiskFull,
-                std::io::ErrorKind::PermissionDenied => SaveFailure::PermissionDenied,
-                std::io::ErrorKind::ReadOnlyFilesystem => SaveFailure::ReadOnly,
-                _ => SaveFailure::Other,
-            },
-            _ => SaveFailure::Other,
-        }
-    }
-
-    /// Whether saving again later may succeed without the user doing
-    /// anything about the file.
-    pub(crate) fn is_retryable(self) -> bool {
-        self != SaveFailure::ChangedOnDisk
-    }
-
-    /// One line for the banner that tells the user.
-    pub(crate) fn message(self) -> String {
-        match self {
-            SaveFailure::ChangedOnDisk => gettext("Changes not saved: the database file was replaced outside Kontofux"),
-            SaveFailure::DiskFull => gettext("Changes not saved: the disk is full"),
-            SaveFailure::PermissionDenied => {
-                gettext("Changes not saved: Kontofux may not write to the database folder")
-            }
-            SaveFailure::ReadOnly => gettext("Changes not saved: the disk is read-only"),
-            SaveFailure::Other => gettext("Your latest changes could not be saved"),
-        }
-    }
-}
-
-/// How long to wait before retrying after the `attempt`-th failed save in a
-/// row (counting from 0): 5 seconds, doubling up to 5 minutes.
-pub(crate) fn retry_delay(attempt: u32) -> Duration {
-    const FIRST: u64 = 5;
-    const MAX: u64 = 5 * 60;
-    Duration::from_secs(FIRST.saturating_mul(1u64.checked_shl(attempt).unwrap_or(u64::MAX)).min(MAX))
-}
 
 /// Everything a worker thread needs to write one version of the database.
 pub(crate) struct Snapshot {
     pub(crate) file: Arc<DatabaseFile>,
     pub(crate) key: Arc<DatabaseKey>,
     pub(crate) database: Arc<Database>,
-}
-
-/// Keeps the last save at exit from meeting the worker thread's: they run
-/// one after the other, and once the last one ran, a save that didn't start
-/// yet is dropped instead of replacing the newest version with an older one.
-#[derive(Debug, Default, Clone)]
-struct SaveGate {
-    /// Whether the last save ran.
-    closed: Arc<Mutex<bool>>,
-}
-
-impl SaveGate {
-    /// Runs `save` unless the last save ran already.
-    fn save<R>(&self, save: impl FnOnce() -> R) -> Option<R> {
-        let closed = self.lock();
-        (!*closed).then(save)
-    }
-
-    /// Runs `save` once a running one has ended, and none after it.
-    fn last_save<R>(&self, save: impl FnOnce() -> R) -> R {
-        let mut closed = self.lock();
-        *closed = true;
-        save()
-    }
-
-    /// A save that panicked leaves nothing inconsistent here.
-    fn lock(&self) -> MutexGuard<'_, bool> {
-        self.closed.lock().unwrap_or_else(PoisonError::into_inner)
-    }
 }
 
 /// Owned by [`KontofuxApplication`]; see the module documentation.
@@ -450,77 +366,4 @@ fn spawn_save(app: &KontofuxApplication, generation: u64, snapshot: Snapshot) {
         };
         app.saver().finished(&app, result);
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_save_runs_after_the_last_one() {
-        let gate = SaveGate::default();
-        assert_eq!(gate.save(|| "a worker's"), Some("a worker's"));
-
-        assert_eq!(gate.last_save(|| "the newest"), "the newest");
-
-        assert_eq!(gate.save(|| "an older version"), None);
-    }
-
-    #[test]
-    fn the_last_save_waits_for_a_running_one() {
-        let gate = SaveGate::default();
-        let order = Arc::new(Mutex::new(Vec::new()));
-        let (started, running) = std::sync::mpsc::channel();
-        let worker = {
-            let (gate, order) = (gate.clone(), Arc::clone(&order));
-            std::thread::spawn(move || {
-                gate.save(|| {
-                    started.send(()).unwrap();
-                    std::thread::sleep(Duration::from_millis(20));
-                    order.lock().unwrap().push("running");
-                })
-            })
-        };
-        running.recv().unwrap();
-
-        gate.last_save(|| order.lock().unwrap().push("last"));
-
-        worker.join().unwrap();
-        assert_eq!(*order.lock().unwrap(), ["running", "last"]);
-    }
-
-    #[test]
-    fn save_failures_name_their_cause() {
-        use kontofux_core::IoAction;
-        let io = |kind| DatabaseError::Io { action: IoAction::Write, source: std::io::Error::from(kind) };
-
-        assert_eq!(SaveFailure::of(&DatabaseError::ChangedOnDisk), SaveFailure::ChangedOnDisk);
-        assert_eq!(SaveFailure::of(&io(std::io::ErrorKind::StorageFull)), SaveFailure::DiskFull);
-        assert_eq!(SaveFailure::of(&io(std::io::ErrorKind::PermissionDenied)), SaveFailure::PermissionDenied);
-        assert_eq!(SaveFailure::of(&io(std::io::ErrorKind::ReadOnlyFilesystem)), SaveFailure::ReadOnly);
-        assert_eq!(SaveFailure::of(&io(std::io::ErrorKind::Interrupted)), SaveFailure::Other);
-        assert_eq!(SaveFailure::of(&DatabaseError::Encryption), SaveFailure::Other);
-        assert!(!SaveFailure::ChangedOnDisk.is_retryable(), "saving again would hit the same refusal");
-        assert!(SaveFailure::DiskFull.is_retryable());
-        let messages = [
-            SaveFailure::ChangedOnDisk,
-            SaveFailure::DiskFull,
-            SaveFailure::PermissionDenied,
-            SaveFailure::ReadOnly,
-            SaveFailure::Other,
-        ]
-        .map(SaveFailure::message);
-        for (i, a) in messages.iter().enumerate() {
-            assert!(messages[i + 1..].iter().all(|b| a != b), "{a}");
-        }
-    }
-
-    #[test]
-    fn retries_back_off_up_to_five_minutes() {
-        assert_eq!(retry_delay(0), Duration::from_secs(5));
-        assert_eq!(retry_delay(1), Duration::from_secs(10));
-        assert_eq!(retry_delay(3), Duration::from_secs(40));
-        assert_eq!(retry_delay(7), Duration::from_secs(300));
-        assert_eq!(retry_delay(u32::MAX), Duration::from_secs(300));
-    }
 }

@@ -37,6 +37,7 @@ use crate::saver::{Saver, SettingsSaver, Snapshot};
 use crate::settings_dialog::KontofuxSettingsDialog;
 use crate::KontofuxWindow;
 use kontofux_app::change::{Change, Changed, Touched};
+pub(crate) use kontofux_app::lifecycle::LockTrigger;
 use kontofux_app::lifecycle::{
     lock_decision, session_end_decision, InhibitorStep, LockDecision, LockState, SessionEndAction, SessionEvent,
     SessionInhibition, SessionWait,
@@ -45,19 +46,6 @@ use kontofux_app::session::Session;
 use kontofux_app::undo::UndoState;
 pub(crate) use kontofux_app::undo::{UndoOutcome, UndoToken};
 use kontofux_app::VERSION;
-
-/// What asked for the database to lock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LockTrigger {
-    /// The "Lock" action.
-    User,
-    /// Kontofux went unused for the configured time.
-    Inactivity,
-    /// The screen locked.
-    ScreenLocked,
-    /// The computer is about to suspend.
-    Suspend,
-}
 
 mod imp {
     use super::*;

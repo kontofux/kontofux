@@ -85,6 +85,7 @@ apps/gnome/src/salary_dialog.rs
 crates/kontofux-app/src/salary_dialog.rs
 apps/gnome/src/scheduled_transfers_view.rs
 apps/gnome/src/saver.rs
+crates/kontofux-app/src/saver.rs
 apps/gnome/src/settings_dialog.rs
 crates/kontofux-app/src/settings_dialog.rs
 apps/gnome/src/shortcuts.rs
