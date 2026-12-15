@@ -11,9 +11,7 @@ name = "kontofux"
 path = "src/main.rs"
 
 [dependencies]
-# Unguessable names for decrypted document copies (src/documents.rs).
 futures-channel.workspace = true
-getrandom = { workspace = true, features = ["std"] }
 gettext-rs = { version = "0.9", features = ["gettext-system"] }
 # Only for its `log` feature (GlibLogger, see src/logging.rs); the same glib
 # that gtk4 re-exports as `gtk::glib`.
@@ -26,10 +24,11 @@ kontofux-app = { path = "../../crates/kontofux-app" }
 kontofux-banking = { path = "../../crates/kontofux-banking" }
 kontofux-banking-app = { path = "../../crates/kontofux-banking-app" }
 kontofux-core = { path = "../../crates/kontofux-core" }
+# What the app needs from the operating system: private copies of opened
+# documents, starting the bank helper.
+kontofux-platform = { path = "../../crates/kontofux-platform" }
 # No core dumps of the app's memory (src/main.rs).
 kontofux-sandbox = { path = "../../crates/kontofux-sandbox" }
-# getuid and O_NOFOLLOW for the private documents directory.
-libc.workspace = true
 log.workspace = true
 # The same pango that gtk4 re-exports as `gtk::pango`, named for the API that
 # takes a font from a file (Pango 1.56, the GNOME 48 release; src/iban_font.rs),

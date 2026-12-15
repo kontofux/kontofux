@@ -39,6 +39,9 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("crates/kontofux-platform/src/time.rs", "libc", "the C library's local time (std knows no time zones)"),
     ("crates/kontofux-platform/src/time.rs", "cfg(unix)", "localtime_r on Unix, the time zone test"),
     ("crates/kontofux-platform/src/time.rs", "cfg(windows)", "localtime_s on Windows"),
+    ("crates/kontofux-platform/src/documents.rs", "libc", "getuid, O_NOFOLLOW, unlinkat for the private directory"),
+    ("crates/kontofux-platform/src/documents.rs", "std::os", "owner and modes of the private directory and copies"),
+    ("crates/kontofux-platform/src/documents.rs", "cfg(unix)", "private directory on Unix, unavailable elsewhere"),
 ];
 
 /// Configuration predicates that select an operating system.

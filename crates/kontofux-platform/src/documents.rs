@@ -5,35 +5,47 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Decrypted copies of attachments for viewing in another app (the default
-// PDF viewer, through `gtk::FileLauncher` / the OpenURI portal). They live
-// in a private (0700) directory below `$XDG_RUNTIME_DIR` — memory-backed,
-// never on disk — as 0600 files with unguessable names. They can't be
-// removed right after launching: the viewer opens the file asynchronously.
-// So each copy is removed `COPY_LIFETIME` after it was written (by then the
-// viewer has the document), and whatever is left when Kontofux quits (and,
-// should it have crashed, when it starts next).
+//! Decrypted copies of attachments for viewing in another app (the default
+//! PDF viewer). They live in a private (0700) directory the app names
+//! (`kontofux_app::paths::AppDirs::opened_documents_dir`, below the user's
+//! memory-backed runtime directory), as 0600 files with unguessable names.
+//! They can't be removed right after the viewer is launched: it opens the
+//! file asynchronously. So each copy is removed [`COPY_LIFETIME`] after it
+//! was written (by then the viewer has the document), and whatever is left
+//! when Kontofux quits (and, should it have crashed, when it starts next).
+//!
+//! Unix only: the directory is created, checked (a real directory of this
+//! user that nobody else can enter) and emptied without following symbolic
+//! links. On any other system there is no private directory yet, so writing
+//! a copy fails ("unavailable") and removing does nothing: no document
+//! viewing rather than a readable copy.
 
-use std::ffi::{CString, OsStr};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::io::AsRawFd;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::paths::{check_private, ensure_private_dir};
+#[cfg(unix)]
+use std::ffi::{CString, OsStr};
+#[cfg(unix)]
+use std::fs::{self, DirBuilder, File, OpenOptions};
+#[cfg(unix)]
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
 
 /// How long a decrypted copy stays after it was written: long enough for a
 /// viewer to start (even a sandboxed one, through the document portal) and
 /// load it, short enough that statements don't linger in plaintext while
 /// Kontofux keeps running.
-pub(crate) const COPY_LIFETIME: Duration = Duration::from_secs(120);
+pub const COPY_LIFETIME: Duration = Duration::from_secs(120);
 
 /// `name` reduced to a harmless file name: letters, digits, `-`, `_`, `.`,
 /// no leading dot, at most 80 characters.
-pub(crate) fn safe_file_name(name: &str) -> String {
+pub fn safe_file_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
@@ -47,8 +59,10 @@ pub(crate) fn safe_file_name(name: &str) -> String {
     }
 }
 
-/// Writes `data` to a new private file in `dir` named after `name`.
-pub(crate) fn write_private_copy(dir: &Path, name: &str, data: &[u8]) -> io::Result<PathBuf> {
+/// Writes `data` to a new private file in `dir` named after `name`,
+/// creating `dir` (0700) if needed.
+#[cfg(unix)]
+pub fn write_private_copy(dir: &Path, name: &str, data: &[u8]) -> io::Result<PathBuf> {
     ensure_private_dir(dir)?;
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(io::Error::other)?;
@@ -68,9 +82,38 @@ pub(crate) fn write_private_copy(dir: &Path, name: &str, data: &[u8]) -> io::Res
     Ok(path)
 }
 
+/// Creates `dir` (0700) if needed, with any missing parents (0700 as
+/// well), and checks that it is a real directory of this user that nobody
+/// else can enter.
+#[cfg(unix)]
+fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+    }
+    match DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    check_private(&fs::symlink_metadata(dir)?)
+}
+
+/// Checks that `metadata` (taken without following a symlink) is of a
+/// directory of this user that nobody else can enter.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn check_private(metadata: &fs::Metadata) -> io::Result<()> {
+    // SAFETY: getuid has no preconditions and can't fail.
+    let uid = unsafe { libc::getuid() };
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a private directory of this user"));
+    }
+    Ok(())
+}
+
 /// Opens `dir` for removing files in it: only if it (not a symlink's
 /// target) is a private directory of this user, checked on the opened
 /// directory. `None` (logged) otherwise; a missing directory is fine.
+#[cfg(unix)]
 fn open_private_dir(dir: &Path) -> Option<File> {
     let directory = match OpenOptions::new()
         .read(true)
@@ -94,7 +137,8 @@ fn open_private_dir(dir: &Path) -> Option<File> {
 /// Removes the copy at `path` (written by [`write_private_copy`] into
 /// `dir`), the same way as [`remove_copies`]; best effort, a copy already
 /// gone is fine.
-pub(crate) fn remove_copy(dir: &Path, path: &Path) {
+#[cfg(unix)]
+pub fn remove_copy(dir: &Path, path: &Path) {
     let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else {
         return;
     };
@@ -118,7 +162,8 @@ pub(crate) fn remove_copy(dir: &Path, path: &Path) {
 /// private directory of this user, checked on the opened directory. The
 /// files are unlinked relative to that open directory, so replacing `dir`
 /// after the check can't redirect the removals to another directory.
-pub(crate) fn remove_copies(dir: &Path) {
+#[cfg(unix)]
+pub fn remove_copies(dir: &Path) {
     let Some(directory) = open_private_dir(dir) else {
         return;
     };
@@ -136,6 +181,8 @@ pub(crate) fn remove_copies(dir: &Path) {
 
 /// Removes the non-directory entry `name` of the open `directory` (a
 /// symlink itself, never its target).
+#[cfg(unix)]
+#[allow(unsafe_code)]
 fn unlink_in(directory: &File, name: &OsStr) -> io::Result<()> {
     let name = CString::new(name.as_bytes())?;
     // SAFETY: the descriptor belongs to `directory`, which is borrowed and
@@ -148,11 +195,22 @@ fn unlink_in(directory: &File, name: &OsStr) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::fs::DirBuilder;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+/// No private directory on this system: viewing documents is unavailable.
+#[cfg(not(unix))]
+pub fn write_private_copy(_dir: &Path, _name: &str, _data: &[u8]) -> io::Result<PathBuf> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "no private directory for opened documents on this system"))
+}
 
+/// Nothing to remove: no copy is ever written on this system.
+#[cfg(not(unix))]
+pub fn remove_copy(_dir: &Path, _path: &Path) {}
+
+/// Nothing to remove: no copy is ever written on this system.
+#[cfg(not(unix))]
+pub fn remove_copies(_dir: &Path) {}
+
+#[cfg(all(test, unix))]
+mod tests {
     use super::*;
 
     struct TempDir(PathBuf);
@@ -290,6 +348,11 @@ mod tests {
         assert!(fs::symlink_metadata(&copy).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"keep");
     }
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
 
     #[test]
     fn file_names_are_made_harmless() {
@@ -299,5 +362,17 @@ mod tests {
         assert_eq!(safe_file_name(""), "document");
         assert_eq!(safe_file_name("a/b\\c d"), "a_b_c_d");
         assert_eq!(safe_file_name(&"x".repeat(200)).len(), 80);
+    }
+
+    /// Fail closed where no private directory exists.
+    #[cfg(not(unix))]
+    #[test]
+    fn without_a_private_directory_no_copy_is_written() {
+        let dir = std::env::temp_dir().join("kontofux-documents-unavailable");
+
+        let error = write_private_copy(&dir, "a.pdf", b"%PDF").unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(!dir.exists());
     }
 }
