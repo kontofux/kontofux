@@ -5,10 +5,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// What the bank says about an account, shown in the account dialog
-// (`crate::account_dialog`), free of GTK so that it can be tested: what came
-// with its latest balance, and the credit line and interest conditions its
-// newest statement names. Read when the dialog opens.
+// What the bank says about an account, shown in the account dialog (the
+// GNOME app's `account_dialog`), free of GTK so that it can be tested: what
+// came with its latest balance, and the credit line and interest conditions
+// its newest statement names. Read when the dialog opens.
 //
 // The balance of the pending transactions is only shown: some banks send the
 // account's balance including them in its place, so it is never added to one.

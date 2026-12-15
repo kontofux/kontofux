@@ -23,7 +23,7 @@
 // validation; the "+" menu of the Holdings tab; the actions of a
 // position's mismatch banner and the duplicate hint; the security type
 // choice; the Add Security and Update Prices forms; and the messages for
-// refused changes. `crate::depot_dialogs` puts them on screen.
+// refused changes. The GNOME app's `depot_dialogs` puts them on screen.
 //
 // Every number is read exactly (`NumberFormat::parse_decimal` and
 // `parse_amount`) and never rounded silently; the settlement computed from

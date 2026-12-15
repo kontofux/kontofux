@@ -22,8 +22,8 @@
 // sidebar selection has, how old prices are, the rows of the Holdings page
 // (positions and movements) with their texts and accessible labels, the
 // depot's header figures, its distribution by security type and a
-// position's details. The widgets (`crate::holdings_view`,
-// `crate::depot_overview`) only show what this computes.
+// position's details. The widgets (the GNOME app's `holdings_view`,
+// `depot_overview`) only show what this computes.
 //
 // Every figure that isn't known is "—" (never a partial sum presented as
 // the whole); a gain always carries its sign and, for assistive technology,

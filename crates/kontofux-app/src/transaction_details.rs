@@ -11,8 +11,8 @@
 // purchase or sale, the entries of its securities account.
 //
 // The order is what people look for: who, how much, what for and when, on
-// which account; the payments of a batch; then (in `crate::transactions`)
-// what they can change; then, behind a heading to open, what only helps with
+// which account; the payments of a batch; then (in the GNOME app's
+// `transactions`) what they can change; then, behind a heading to open, what only helps with
 // a question to the bank: references, and its technical codes last. Each part
 // is a function returning its rows, and a row without a value is left out.
 // What the bank says beyond the fields is in `crate::bank_details`.

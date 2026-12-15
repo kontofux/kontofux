@@ -22,12 +22,14 @@
 // that it can be tested (see `kontofux_core::depot` for the matching
 // itself):
 //
-// - the entry dialog's Payment row and its picker (`crate::depot_dialogs`);
+// - the entry dialog's Payment row and its picker (the GNOME app's
+//   `depot_dialogs`);
 // - "Record as Securities Purchase/Sale…" on a transaction: whether a row
 //   offers it, which securities account it asks for and what the entry
 //   dialog starts with;
 // - the possible payments in "Transfers Between Your Accounts"
-//   (`crate::transfers_dialog`) and the Reports tab's hint about them.
+//   (the GNOME app's `transfers_dialog`) and the Reports tab's hint about
+//   them.
 
 use crate::i18n::{gettext, ngettext};
 use kontofux_core::depot::{DepotPaymentSuggestion, EntryKind, PaymentDirection, PaymentLink};
