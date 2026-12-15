@@ -98,7 +98,7 @@ use zeroize::Zeroizing;
 use crate::application::KontofuxApplication;
 use crate::bank_progress::{CancelWarning, InlineProgress, ProgressDisplay};
 use crate::bank_prompts::RememberOffer;
-use kontofux_app::application::{OrderHold, UnlockHold};
+use kontofux_app::application::OrderHold;
 use kontofux_app::asked_once::AskedOnce;
 use kontofux_app::bank_progress::{step_subtitle, UserTurn};
 use kontofux_app::bank_prompts::{OrderContext, PinContext};
@@ -130,8 +130,6 @@ const MAX_LOG_LINE: usize = 4 * MAX_MESSAGE_LEN + 64;
 #[derive(Default)]
 pub(crate) struct BankService {
     active: RefCell<Option<Rc<Active>>>,
-    /// Keeps the database unlocked while `active` runs.
-    active_hold: RefCell<Option<UnlockHold>>,
     /// What the backend can do; doesn't change while the app runs. Asked
     /// from the helper when first needed, not at startup: a helper start
     /// costs a process and its sandbox, and many runs need no bank.
@@ -530,7 +528,9 @@ async fn run_with_pin(
     };
     active.pin.replace(setup_pin);
     service.active.replace(Some(Rc::clone(&active)));
-    service.active_hold.replace(Some(app.core().hold_unlocked()));
+    // Keeps the database unlocked while the operation runs. On the stack,
+    // so that it ends with this function even if its future is dropped.
+    let hold = app.core().hold_unlocked();
     let result = drive(app, &active, request, hooks).await;
     active.close_dialogs();
     // The series' progress, which stays open, must not cover these notices.
@@ -543,7 +543,7 @@ async fn run_with_pin(
     active.shut_down().await;
     service.active.take();
     // A lock that waited for the operation is tried once this returned.
-    service.active_hold.take();
+    drop(hold);
     service.notify_idle();
     app.on_bank_operation_finished();
     if let Err(failure) = &result {
