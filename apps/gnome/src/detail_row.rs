@@ -22,9 +22,10 @@ use gettextrs::gettext;
 use gtk::pango;
 use gtk::prelude::*;
 
-use crate::iban_text::{self, IbanText};
+use crate::iban_text;
 use crate::side_by_side::side_by_side;
 use crate::{style, widgets};
+use kontofux_app::iban_text::IbanText;
 
 /// What a detail row says.
 #[derive(Debug, Clone, PartialEq, Eq)]

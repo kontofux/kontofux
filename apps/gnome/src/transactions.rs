@@ -2630,10 +2630,10 @@ mod tests {
             DetailTexts::new("Recipient IBAN", "DE02120300000000202051").with_note(Some("From your transfer".into())),
         );
         let account = [
-            crate::iban_text::Piece::Text("Main Account".into()),
-            crate::iban_text::Piece::Iban("DE02120300000000202051".into()),
+            kontofux_app::iban_text::Piece::Text("Main Account".into()),
+            kontofux_app::iban_text::Piece::Iban("DE02120300000000202051".into()),
         ];
-        details.push(DetailTexts::of("Your Account", crate::iban_text::IbanText::join(account, " · ")));
+        details.push(DetailTexts::of("Your Account", kontofux_app::iban_text::IbanText::join(account, " · ")));
         details
     }
 

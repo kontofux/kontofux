@@ -34,7 +34,8 @@ use kontofux_core::recipients::{RecipientChoice, RecipientSearch, RecipientSecti
 use kontofux_core::sepa;
 
 use crate::iban_rows::is_auto_filled;
-use crate::iban_text::{self, IbanText};
+use crate::iban_text;
+use kontofux_app::iban_text::IbanText;
 
 // ---------------------------------------------------------------------------
 // What the picker shows

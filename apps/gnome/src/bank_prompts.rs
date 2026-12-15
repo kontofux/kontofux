@@ -219,7 +219,7 @@ fn detail_list(rows: &[(String, String)]) -> gtk::ListBox {
     let list = boxed_list();
     for (title, value) in rows {
         let row = plain_text::action_row(title, "");
-        crate::iban_text::set_subtitle(&row, &crate::iban_text::IbanText::detect(value));
+        crate::iban_text::set_subtitle(&row, &kontofux_app::iban_text::IbanText::detect(value));
         row.add_css_class("property");
         row.set_subtitle_selectable(true);
         list.append(&row);

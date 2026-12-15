@@ -52,10 +52,11 @@ use kontofux_core::reports::{OtherAccount, OtherAccountKind, TransferMark, Trans
 use kontofux_core::{Settings, Transaction};
 
 use crate::depot_payments::{self, SuggestionTexts};
-use crate::iban_text::{self, IbanText, Piece};
+use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::window::KontofuxWindow;
 use kontofux_app::change::Change;
+use kontofux_app::iban_text::{IbanText, Piece};
 
 /// The open dialog's widgets.
 pub(crate) struct Transfers {

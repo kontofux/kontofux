@@ -23,6 +23,7 @@ pub mod change;
 pub mod dates;
 pub mod dev_mode;
 pub mod i18n;
+pub mod iban_text;
 pub mod lifecycle;
 pub mod palette;
 pub mod purpose_text;

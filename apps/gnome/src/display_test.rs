@@ -264,7 +264,7 @@ fn rows_fit(rows: Vec<DetailTexts>, translated: fn(&str) -> String) {
                     title: if texts.title.is_empty() { String::new() } else { translated(&texts.title) },
                     note: texts.note.as_deref().map(german_text),
                     value: match texts.value.iban {
-                        None => crate::iban_text::IbanText::plain(german_text(&texts.value.text)),
+                        None => kontofux_app::iban_text::IbanText::plain(german_text(&texts.value.text)),
                         Some(_) => texts.value.clone(),
                     },
                     ..texts.clone()

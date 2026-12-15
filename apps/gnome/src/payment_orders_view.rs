@@ -847,7 +847,7 @@ mod tests {
             shown,
             [("Bank’s Order ID", "DE02120300000000202051"), ("Processing Reference", "20261211-TRANSFER-0001")]
         );
-        assert!(rows[0].value == crate::iban_text::IbanText::plain("DE02120300000000202051"), "no IBAN");
+        assert!(rows[0].value == kontofux_app::iban_text::IbanText::plain("DE02120300000000202051"), "no IBAN");
         assert!(reference_rows(&BankExtras::default()).is_empty());
         crate::display_test::assert_rows_fit(rows);
     }
