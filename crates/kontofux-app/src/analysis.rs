@@ -260,7 +260,7 @@ impl AnalysisService {
             let built = match building.await {
                 Ok(built) => Some(built),
                 Err(_) => {
-                    log::error!("Analysing the transactions failed: the worker thread panicked");
+                    log::error!("Analysing the transactions failed: the worker thread failed");
                     None
                 }
             };

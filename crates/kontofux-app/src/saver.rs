@@ -590,7 +590,7 @@ impl Saver {
                     Err(SaveFailure::of(&e))
                 }
                 Err(_) => {
-                    log::error!("Failed to save database (change {generation}): the save worker thread panicked");
+                    log::error!("Failed to save database (change {generation}): the save worker thread failed");
                     Err(SaveFailure::Other)
                 }
             };
@@ -684,7 +684,7 @@ fn spawn_settings_save(app: &App, (path, settings): (PathBuf, Settings)) {
     host.spawn(Box::pin(async move {
         let result = saving
             .await
-            .map_err(|_| "the settings worker thread panicked".to_string())
+            .map_err(|_| "the settings worker thread failed".to_string())
             .and_then(|saved| saved.map_err(|e| e.to_string()));
         app.settings_saver().finished(&app, result);
     }));

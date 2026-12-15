@@ -158,8 +158,10 @@ result comes back through a `futures-channel` oneshot to a future the host
 runs on the UI thread. No public call blocks, except `shutdown`, which
 saves on the UI thread as the last thing the process does, and
 `StartSettings::load`, which reads the small settings file before there is
-a window. A worker that
-panics counts as a failure of its job (the same as before).
+a window. A worker that panics or can't start counts as a failure of its
+job (the same as before). Workers get an 8 MiB stack, as GLib's thread pool
+threads had on Linux (Rust's default is 2 MiB): an overflow would end the
+process.
 
 **What the shell provides: `Host`** (`host.rs`), called on the UI thread:
 

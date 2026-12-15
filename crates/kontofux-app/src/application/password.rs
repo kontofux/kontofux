@@ -60,7 +60,7 @@ impl App {
                     Err(UnlockError::of(&e, &app.dirs().database_path()))
                 }
                 Err(_) => {
-                    log::error!("Failed to unlock database: the worker thread panicked");
+                    log::error!("Failed to unlock database: the worker thread failed");
                     Err(UnlockError::Failed)
                 }
             }
@@ -89,7 +89,7 @@ impl App {
                     Err(CreateError::Failed)
                 }
                 Err(_) => {
-                    log::error!("Failed to create database: the worker thread panicked");
+                    log::error!("Failed to create database: the worker thread failed");
                     Err(CreateError::Failed)
                 }
             }
@@ -124,7 +124,7 @@ impl App {
                     return Err(ChangePasswordError::Failed);
                 }
                 Err(_) => {
-                    log::error!("Could not change the password: the key derivation worker panicked");
+                    log::error!("Could not change the password: the key derivation worker failed");
                     return Err(ChangePasswordError::Failed);
                 }
             };
@@ -210,7 +210,7 @@ impl App {
                     }
                 }
                 Ok(Err(e)) => log::warn!("Could not clean up attachment files: {e}"),
-                Err(_) => log::warn!("Could not clean up attachment files: worker thread panicked"),
+                Err(_) => log::warn!("Could not clean up attachment files: the worker thread failed"),
             }
         }));
     }

@@ -30,14 +30,22 @@ use futures_channel::oneshot;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WorkerFailed;
 
+/// The stack of a worker thread. Rust's default is 2 MiB; the jobs ran on
+/// GLib's thread pool before, whose threads get the system's default (8 MiB
+/// on Linux, from `RLIMIT_STACK`). An overflow aborts the whole process,
+/// with unsaved changes, so the workers keep that room on every system.
+const STACK_SIZE: usize = 8 << 20;
+
 /// Runs `job` on a new thread named `name`; the result arrives through
-/// the returned future, which the UI thread awaits.
+/// the returned future, which the UI thread awaits. A thread that can't
+/// start is logged here with its cause, and a panic reports itself; the
+/// caller only says which job failed.
 pub(crate) fn run<T: Send + 'static>(
     name: &str,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> impl Future<Output = Result<T, WorkerFailed>> {
     let (sender, receiver) = oneshot::channel();
-    let started = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+    let started = std::thread::Builder::new().name(name.to_owned()).stack_size(STACK_SIZE).spawn(move || {
         // Nobody waits any more: the result goes unused.
         let _ = sender.send(job());
     });
@@ -83,6 +91,17 @@ mod tests {
         let result = wait(run("test-worker", move || std::thread::current().id() != caller));
 
         assert_eq!(result, Ok(true), "it ran on another thread");
+    }
+
+    #[test]
+    fn a_job_has_more_stack_than_rust_gives_a_thread() {
+        // Over Rust's default of 2 MiB: there, this would abort the tests.
+        let sum = wait(run("test-worker", || {
+            let mut buffer = [0u8; 3 << 20];
+            std::hint::black_box(&mut buffer);
+            buffer.iter().map(|&byte| usize::from(byte)).sum::<usize>()
+        }));
+        assert_eq!(sum, Ok(0));
     }
 
     #[test]
