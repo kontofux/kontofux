@@ -470,7 +470,7 @@ impl BankService {
 
     /// Runs `request` like [`Self::run`]; `recorder` records what its outcome
     /// means in the same change of the database as the backend's state and
-    /// report (see [`Hooks`]). It is not called if the request ends without
+    /// report (see [`OutcomeRecorder`]). It is not called if the request ends without
     /// a response (it never started, or the helper was lost).
     ///
     /// The only way to send an order: `_session` makes the end of the desktop
