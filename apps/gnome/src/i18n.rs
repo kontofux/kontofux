@@ -262,7 +262,7 @@ mod tests {
                 if path.extension().is_some_and(|e| e == extension)
                     && std::fs::read_to_string(&path).unwrap().contains(marker)
                 {
-                    found.push(format!("crates/kontofux-gnome/{dir}/{}", path.file_name().unwrap().to_string_lossy()));
+                    found.push(format!("apps/gnome/{dir}/{}", path.file_name().unwrap().to_string_lossy()));
                 }
             }
         }

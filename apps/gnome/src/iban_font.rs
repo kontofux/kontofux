@@ -101,7 +101,7 @@ pub(crate) mod tests {
 
     /// The font in the source tree.
     pub(crate) fn source_file() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("resources").join(FILE)
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets").join(FILE)
     }
 
     /// Runs `test` as if the font hadn't loaded (on the thread of
@@ -248,7 +248,7 @@ pub(crate) mod tests {
     fn the_font_is_installed_where_it_is_looked_for() {
         let meson = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("meson.build")).unwrap();
 
-        assert!(meson.contains(&format!("'resources/{FILE}'")));
+        assert!(meson.contains(&format!("meson.project_source_root() / 'assets/{FILE}'")));
         assert!(meson.contains("install_dir: pkgdatadir / 'fonts'"));
         assert!(FILE.starts_with("fonts/"));
     }

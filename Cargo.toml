@@ -2,7 +2,7 @@
 members = [
     "crates/kontofux-model",
     "crates/kontofux-core",
-    "crates/kontofux-gnome",
+    "apps/gnome",
     "crates/kontofux-banking",
     "crates/kontofux-banking-app",
     "crates/kontofux-banking-fints",

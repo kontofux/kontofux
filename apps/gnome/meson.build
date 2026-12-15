@@ -1,3 +1,5 @@
+subdir('data')
+
 cargo_bin  = find_program('cargo')
 cargo_opt  = [ '--manifest-path', meson.project_source_root() / 'Cargo.toml' ]
 cargo_opt += [ '--target-dir', meson.project_build_root() / 'src' ]
@@ -11,8 +13,8 @@ if cargo_home == ''
   cargo_home = meson.project_build_root() / 'cargo-home'
 endif
 cargo_env  = [ 'CARGO_HOME=' + cargo_home ]
-# Install locations for crates/kontofux-gnome/src/config.rs, which reads
-# them at compile time with option_env!(). (The version is Cargo.toml's.)
+# Install locations for src/config.rs, which reads them at compile time
+# with option_env!(). (The version is Cargo.toml's.)
 bank_helper_name = 'kontofux-bank-helper'
 cargo_env += [
   'KONTOFUX_LOCALEDIR=' + get_option('prefix') / get_option('localedir'),
@@ -58,4 +60,22 @@ test(
   env: cargo_env,
   timeout: 300,
   suite: 'cargo',
+)
+
+pkgdatadir = get_option('prefix') / get_option('datadir') / meson.project_name()
+
+gnome.compile_resources('kontofux',
+  'resources/kontofux.gresource.xml',
+  source_dir: 'resources',
+  gresource_bundle: true,
+  install: true,
+  install_dir: pkgdatadir,
+)
+
+# The font IBANs are shown in (src/iban_font.rs), with its licence, which
+# has to come with every copy of it.
+install_data(
+  meson.project_source_root() / 'assets/fonts/KontofuxIBAN-Regular.ttf',
+  meson.project_source_root() / 'assets/fonts/KontofuxIBAN-LICENSE.txt',
+  install_dir: pkgdatadir / 'fonts',
 )

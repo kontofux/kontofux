@@ -1,4 +1,4 @@
-<img src="data/icons/hicolor/scalable/apps/io.github.kontofux.Kontofux.svg" alt="" width="96" height="96" align="right">
+<img src="apps/gnome/data/icons/hicolor/scalable/apps/io.github.kontofux.Kontofux.svg" alt="" width="96" height="96" align="right">
 
 # Kontofux
 
@@ -191,7 +191,7 @@ your option) any later version. Licensing information for every file is in
 The font IBANs are shown in, "Kontofux IBAN", is derived from Adwaita Mono
 ([adwaita-fonts](https://gitlab.gnome.org/GNOME/adwaita-fonts), itself based
 on [Iosevka](https://typeof.net/Iosevka/)) and is under the
-[SIL Open Font License 1.1](crates/kontofux-gnome/resources/fonts/KontofuxIBAN-LICENSE.txt)
+[SIL Open Font License 1.1](assets/fonts/KontofuxIBAN-LICENSE.txt)
 like it.
 
 ## Acknowledgements

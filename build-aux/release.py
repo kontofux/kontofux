@@ -13,7 +13,7 @@ Usage:
       release notes)
   release.py metainfo-version FILE
       prints the newest release X.Y.Z of an AppStream metainfo file (the
-      built one, or the source data/*.metainfo.xml.in)
+      built one, or the source apps/gnome/data/*.metainfo.xml.in)
 
 Paths are relative to the repository root (the directory above this
 script). Exit status 1 and a message on stderr if anything disagrees.
@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-METAINFO = Path("data/io.github.kontofux.Kontofux.metainfo.xml.in")
+METAINFO = Path("apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in")
 
 # X.Y.Z without leading zeros or suffix, as the Flatpak repository's release
 # contract requires of the tag.

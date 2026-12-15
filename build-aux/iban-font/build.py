@@ -10,7 +10,7 @@ Usage:
 The font is Adwaita Mono Regular reduced to what an IBAN is made of, A-Z
 and 0-9, plus a wide form of each: the same glyph with GAP more room on its
 right. The OpenType feature ss01 (stylistic set 1) swaps a character for
-its wide form; crates/kontofux-gnome/src/iban_text.rs turns it on for every
+its wide form; apps/gnome/src/iban_text.rs turns it on for every
 fourth character of an IBAN. So the blocks of an IBAN are apart without a
 space in its text.
 
@@ -68,7 +68,7 @@ ASCENT = 969
 DESCENT = 241
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-FONTS = ROOT / "crates/kontofux-gnome/resources/fonts"
+FONTS = ROOT / "assets/fonts"
 FONT_FILE = FONTS / "KontofuxIBAN-Regular.ttf"
 LICENCE_FILE = FONTS / "KontofuxIBAN-LICENSE.txt"
 

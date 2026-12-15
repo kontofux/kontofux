@@ -12,7 +12,7 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 # AppStream metadata: Flathub requires a permissive metadata licence
 # (<metadata_license> in the file).
 [[annotations]]
-path = "data/io.github.kontofux.Kontofux.metainfo.xml.in"
+path = "apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in"
 precedence = "override"
 SPDX-FileCopyrightText = "2026 The Kontofux contributors"
 SPDX-License-Identifier = "CC0-1.0"
@@ -20,7 +20,7 @@ SPDX-License-Identifier = "CC0-1.0"
 # The app's own action icons, dedicated to the public domain (see the
 # comment in each file).
 [[annotations]]
-path = "crates/kontofux-gnome/resources/icons/scalable/actions/*.svg"
+path = "apps/gnome/resources/icons/scalable/actions/*.svg"
 precedence = "override"
 SPDX-FileCopyrightText = "2026 The Kontofux contributors"
 SPDX-License-Identifier = "CC0-1.0"
@@ -29,8 +29,8 @@ SPDX-License-Identifier = "CC0-1.0"
 # form, drawn for Kontofux.
 [[annotations]]
 path = [
-    "data/icons/hicolor/scalable/apps/io.github.kontofux.Kontofux.svg",
-    "data/icons/hicolor/symbolic/apps/io.github.kontofux.Kontofux-symbolic.svg",
+    "apps/gnome/data/icons/hicolor/scalable/apps/io.github.kontofux.Kontofux.svg",
+    "apps/gnome/data/icons/hicolor/symbolic/apps/io.github.kontofux.Kontofux-symbolic.svg",
 ]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 The Kontofux contributors"
@@ -41,7 +41,7 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 # adwaita-fonts' own (its LICENSE covers both its families), as in the
 # font's name table and in the licence text installed with it.
 [[annotations]]
-path = "crates/kontofux-gnome/resources/fonts/*"
+path = "assets/fonts/*"
 precedence = "override"
 SPDX-FileCopyrightText = [
     "2026 The Kontofux contributors",
