@@ -7,6 +7,14 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+### Changed
+
+- The application's texts, rules and view models are moving out of the
+  GNOME app into a crate without a user interface toolkit
+  (`kontofux-app`), so that apps for other systems can share them; the
+  local time now comes from the C library instead of GLib. Nothing changes
+  for users.
+
 ### Fixed
 
 - Portability of the shared crates, which are now also built and tested on

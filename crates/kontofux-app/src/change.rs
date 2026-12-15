@@ -19,7 +19,7 @@
  */
 
 // What a change to the session database touched, so that each window
-// refreshes only the views that show it (see
+// refreshes only the views that show it (see the GNOME app's
 // `KontofuxApplication::mutate`), and, where the change knows them, which
 // transactions: the Transactions tab then updates only their rows (see
 // `crate::row_list`).
@@ -98,7 +98,8 @@ pub struct Views {
     pub transactions: bool,
     /// The Holdings tab of a securities account.
     pub holdings: bool,
-    /// The Reports tab, which shows the analysis (`crate::analysis`): a
+    /// The Reports tab, which shows the analysis (the GNOME app's
+    /// `analysis`): a
     /// change it shows needs a new one.
     pub reports: bool,
 }

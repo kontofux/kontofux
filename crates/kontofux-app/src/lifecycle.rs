@@ -20,8 +20,8 @@
 
 // The decisions that keep data safe when a window closes or the database
 // locks, as plain functions of the current state so they can be tested
-// without a display. `KontofuxWindow` and `KontofuxApplication` carry them
-// out.
+// without a display. The GNOME app's `KontofuxWindow` and
+// `KontofuxApplication` carry them out.
 //
 // Closing a window:
 //   - A running bank operation is never left behind silently: a quick

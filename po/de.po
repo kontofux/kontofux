@@ -30,7 +30,7 @@ msgstr "Abbrechen"
 
 #: apps/gnome/resources/account-dialog.ui:21
 #: apps/gnome/resources/transaction-dialog.ui:21
-#: apps/gnome/src/holdings_view.rs:356 apps/gnome/src/holdings_view.rs:359
+#: apps/gnome/src/holdings_view.rs:357 apps/gnome/src/holdings_view.rs:360
 msgid "Add"
 msgstr "Hinzufügen"
 
@@ -87,8 +87,8 @@ msgid "Balance Date"
 msgstr "Datum des Kontostands"
 
 #: apps/gnome/resources/account-dialog.ui:120
-#: apps/gnome/src/depot_dialogs.rs:365 apps/gnome/src/holdings_view.rs:1539
-#: apps/gnome/src/holdings_view.rs:1541
+#: apps/gnome/src/depot_dialogs.rs:365 apps/gnome/src/holdings_view.rs:1540
+#: apps/gnome/src/holdings_view.rs:1542
 msgid "From the Bank"
 msgstr "Von der Bank"
 
@@ -102,7 +102,7 @@ msgid "Currency"
 msgstr "Währung"
 
 #: apps/gnome/resources/account-dialog.ui:138
-#: apps/gnome/src/bank_prompts.rs:196 apps/gnome/src/iban_rows.rs:97
+#: apps/gnome/src/bank_prompts.rs:198 apps/gnome/src/iban_rows.rs:97
 #: apps/gnome/src/order_review.rs:245 apps/gnome/src/payment_orders_view.rs:516
 #: apps/gnome/src/transfers_dialog.rs:457
 msgid "IBAN"
@@ -461,13 +461,13 @@ msgstr "Gegenseite"
 
 #: apps/gnome/resources/transaction-dialog.ui:66
 #: apps/gnome/src/order_review.rs:119 apps/gnome/src/order_review.rs:252
-#: apps/gnome/src/payment_form.rs:398 apps/gnome/src/payment_orders_view.rs:517
+#: apps/gnome/src/payment_form.rs:402 apps/gnome/src/payment_orders_view.rs:517
 #: apps/gnome/src/transaction_details.rs:301
 msgid "Purpose"
 msgstr "Verwendungszweck"
 
 #: apps/gnome/resources/transaction-dialog.ui:72
-#: apps/gnome/src/bank_prompts.rs:197 apps/gnome/src/order_review.rs:251
+#: apps/gnome/src/bank_prompts.rs:199 apps/gnome/src/order_review.rs:251
 msgid "Amount"
 msgstr "Betrag"
 
@@ -523,7 +523,7 @@ msgstr "Alle Konten synchronisieren"
 msgid "Main Menu"
 msgstr "Hauptmenü"
 
-#: apps/gnome/resources/window.ui:79 apps/gnome/src/saver.rs:355
+#: apps/gnome/resources/window.ui:79 apps/gnome/src/saver.rs:125
 msgid "Your latest changes could not be saved"
 msgstr "Ihre letzten Änderungen konnten nicht gespeichert werden"
 
@@ -600,7 +600,7 @@ msgstr "Übersicht"
 msgid "Total Balance"
 msgstr "Gesamtsaldo"
 
-#: apps/gnome/resources/window.ui:526 apps/gnome/src/overview.rs:189
+#: apps/gnome/resources/window.ui:526 apps/gnome/src/overview.rs:191
 msgid "Financial Development"
 msgstr "Finanzielle Entwicklung"
 
@@ -628,7 +628,7 @@ msgstr "Jahr"
 msgid "Balance chart"
 msgstr "Kontostandsdiagramm"
 
-#: apps/gnome/resources/window.ui:630 apps/gnome/src/overview.rs:190
+#: apps/gnome/resources/window.ui:630 apps/gnome/src/overview.rs:192
 msgid ""
 "Your balance’s development shows here once there are transactions in at "
 "least two periods."
@@ -636,7 +636,7 @@ msgstr ""
 "Die Entwicklung Ihres Kontostands erscheint hier, sobald es Umsätze in "
 "mindestens zwei Zeiträumen gibt."
 
-#: apps/gnome/resources/window.ui:659 apps/gnome/src/holdings_view.rs:396
+#: apps/gnome/resources/window.ui:659 apps/gnome/src/holdings_view.rs:397
 msgid "Holdings"
 msgstr "Bestand"
 
@@ -799,7 +799,7 @@ msgid "Investments"
 msgstr "Geldanlagen"
 
 #: apps/gnome/src/account_dialog.rs:637 apps/gnome/src/depot_edit.rs:787
-#: apps/gnome/src/depot_edit.rs:1088 apps/gnome/src/reports.rs:747
+#: apps/gnome/src/depot_edit.rs:1088 apps/gnome/src/reports.rs:749
 msgid "Please enter a name."
 msgstr "Bitte geben Sie einen Namen ein."
 
@@ -995,16 +995,16 @@ msgstr ""
 
 #: apps/gnome/src/address_book.rs:462 apps/gnome/src/bank_connections.rs:437
 #: apps/gnome/src/bank_connections.rs:640 apps/gnome/src/bank_progress.rs:188
-#: apps/gnome/src/bank_prompts.rs:326 apps/gnome/src/bank_prompts.rs:727
+#: apps/gnome/src/bank_prompts.rs:328 apps/gnome/src/bank_prompts.rs:729
 #: apps/gnome/src/bank_setup.rs:1473 apps/gnome/src/budget_dialog.rs:138
 #: apps/gnome/src/categories_dialog.rs:535
 #: apps/gnome/src/categories_dialog.rs:572
 #: apps/gnome/src/categories_dialog.rs:633 apps/gnome/src/depot_dialogs.rs:112
 #: apps/gnome/src/depot_dialogs.rs:864 apps/gnome/src/depot_dialogs.rs:952
-#: apps/gnome/src/depot_dialogs.rs:1244 apps/gnome/src/depot_dialogs.rs:1382
+#: apps/gnome/src/depot_dialogs.rs:1244 apps/gnome/src/depot_dialogs.rs:1385
 #: apps/gnome/src/payment_dialog.rs:527
 #: apps/gnome/src/payment_orders_view.rs:628
-#: apps/gnome/src/recurring_dialog.rs:177 apps/gnome/src/reports.rs:430
+#: apps/gnome/src/recurring_dialog.rs:178 apps/gnome/src/reports.rs:430
 #: apps/gnome/src/rule_dialog.rs:475 apps/gnome/src/salary_dialog.rs:153
 #: apps/gnome/src/transfers_dialog.rs:479 apps/gnome/src/unlock_page.rs:229
 #: apps/gnome/src/window.rs:1109 apps/gnome/src/window.rs:1306
@@ -1016,7 +1016,7 @@ msgstr "_Abbrechen"
 #: apps/gnome/src/address_book.rs:463 apps/gnome/src/bank_connections.rs:470
 #: apps/gnome/src/bank_connections.rs:527 apps/gnome/src/budget_dialog.rs:139
 #: apps/gnome/src/depot_dialogs.rs:409 apps/gnome/src/depot_dialogs.rs:1110
-#: apps/gnome/src/depot_dialogs.rs:1316 apps/gnome/src/recurring_dialog.rs:178
+#: apps/gnome/src/depot_dialogs.rs:1316 apps/gnome/src/recurring_dialog.rs:179
 #: apps/gnome/src/rule_dialog.rs:476 apps/gnome/src/transfers_dialog.rs:480
 msgid "_Save"
 msgstr "_Speichern"
@@ -1073,42 +1073,42 @@ msgstr "Dieser Betrag ist zu groß."
 
 #. Translators: why logging out or shutting down has to
 #. wait, as the desktop shows it next to the app's name.
-#: apps/gnome/src/application.rs:465
+#: apps/gnome/src/application.rs:466
 msgid "An order is being sent to your bank"
 msgstr "Ein Auftrag wird an Ihre Bank gesendet"
 
 #. Translators: why logging out or shutting down has to
 #. wait, as the desktop shows it next to the app's name.
-#: apps/gnome/src/application.rs:468
+#: apps/gnome/src/application.rs:469
 msgid "Saving your latest changes"
 msgstr "Ihre letzten Änderungen werden gespeichert"
 
-#: apps/gnome/src/application.rs:490
+#: apps/gnome/src/application.rs:491
 msgid "Preferences could not be saved and apply only until Kontofux quits"
 msgstr ""
 "Die Einstellungen konnten nicht gespeichert werden und gelten nur, bis "
 "Kontofux beendet wird"
 
-#: apps/gnome/src/application.rs:577
+#: apps/gnome/src/application.rs:578
 msgid "Kontofux locks once the bank operation has finished"
 msgstr "Kontofux sperrt, sobald der Bankvorgang abgeschlossen ist"
 
-#: apps/gnome/src/application.rs:642
+#: apps/gnome/src/application.rs:643
 msgid "Kontofux can't lock while your latest changes are not saved"
 msgstr ""
 "Kontofux kann nicht sperren, solange Ihre letzten Änderungen nicht "
 "gespeichert sind"
 
 #. Translators: Replace "translator-credits" with your name/username, and optionally an email or URL.
-#: apps/gnome/src/application.rs:773
+#: apps/gnome/src/application.rs:774
 msgid "translator-credits"
 msgstr "Niklas Hoffmann <11975471+NHoff95@users.noreply.github.com>"
 
-#: apps/gnome/src/application.rs:790
+#: apps/gnome/src/application.rs:791
 msgid "Bank Directory"
 msgstr "Bankverzeichnis"
 
-#: apps/gnome/src/application.rs:793
+#: apps/gnome/src/application.rs:794
 msgid ""
 "Bank names and FinTS addresses are derived from the FinTS institute list of "
 "Die Deutsche Kreditwirtschaft. This data is not covered by Kontofux’s "
@@ -1118,7 +1118,7 @@ msgstr ""
 "Deutschen Kreditwirtschaft. Diese Daten fallen nicht unter die Lizenz von "
 "Kontofux."
 
-#: apps/gnome/src/application.rs:799
+#: apps/gnome/src/application.rs:800
 msgid ""
 "The font IBANs are shown in is derived from Adwaita Mono and covered by the "
 "<a href=\"https://openfontlicense.org\">SIL Open Font License, version 1.1</"
@@ -1237,7 +1237,7 @@ msgstr "Konten _aktualisieren"
 msgid "Re_move Connection"
 msgstr "Verbindung _entfernen"
 
-#: apps/gnome/src/bank_connections.rs:377 apps/gnome/src/bank_prompts.rs:404
+#: apps/gnome/src/bank_connections.rs:377 apps/gnome/src/bank_prompts.rs:406
 #: apps/gnome/src/bank_setup.rs:1311
 msgid "PIN"
 msgstr "PIN"
@@ -1250,7 +1250,7 @@ msgstr ""
 "Eine gespeicherte PIN ist nur so sicher wie Ihr Datenbankpasswort. TANs "
 "werden nie gespeichert."
 
-#: apps/gnome/src/bank_connections.rs:381 apps/gnome/src/bank_prompts.rs:408
+#: apps/gnome/src/bank_connections.rs:381 apps/gnome/src/bank_prompts.rs:410
 msgid "_Remember PIN"
 msgstr "PIN _merken"
 
@@ -1886,40 +1886,41 @@ msgstr "Ausführung"
 msgid "As soon as possible"
 msgstr "So bald wie möglich"
 
-#: apps/gnome/src/bank_prompts.rs:188 apps/gnome/src/payment_orders_view.rs:528
+#: apps/gnome/src/bank_prompts.rs:189 apps/gnome/src/payment_orders_view.rs:528
 msgid "from {date}"
 msgstr "ab {date}"
 
-#: apps/gnome/src/bank_prompts.rs:190 apps/gnome/src/order_review.rs:258
-#: apps/gnome/src/payment_form.rs:997 apps/gnome/src/payment_orders_view.rs:530
+#: apps/gnome/src/bank_prompts.rs:192 apps/gnome/src/order_review.rs:258
+#: apps/gnome/src/payment_form.rs:1001
+#: apps/gnome/src/payment_orders_view.rs:530
 msgid "Schedule"
 msgstr "Ausführung"
 
-#: apps/gnome/src/bank_prompts.rs:194
+#: apps/gnome/src/bank_prompts.rs:196
 msgid "Order"
 msgstr "Auftrag"
 
-#: apps/gnome/src/bank_prompts.rs:195 apps/gnome/src/order_review.rs:118
-#: apps/gnome/src/order_review.rs:244 apps/gnome/src/payment_form.rs:395
-#: apps/gnome/src/payment_form.rs:406 apps/gnome/src/transaction_details.rs:246
+#: apps/gnome/src/bank_prompts.rs:197 apps/gnome/src/order_review.rs:118
+#: apps/gnome/src/order_review.rs:244 apps/gnome/src/payment_form.rs:399
+#: apps/gnome/src/payment_form.rs:410 apps/gnome/src/transaction_details.rs:246
 msgid "Recipient"
 msgstr "Empfänger"
 
-#: apps/gnome/src/bank_prompts.rs:206
+#: apps/gnome/src/bank_prompts.rs:208
 msgid "the next execution"
 msgid_plural "the next {n} executions"
 msgstr[0] "die nächste Ausführung"
 msgstr[1] "die nächsten {n} Ausführungen"
 
-#: apps/gnome/src/bank_prompts.rs:210
+#: apps/gnome/src/bank_prompts.rs:212
 msgid "every execution until {date}"
 msgstr "jede Ausführung bis {date}"
 
-#: apps/gnome/src/bank_prompts.rs:232
+#: apps/gnome/src/bank_prompts.rs:234
 msgid "You Are Authorising"
 msgstr "Sie geben frei"
 
-#: apps/gnome/src/bank_prompts.rs:238
+#: apps/gnome/src/bank_prompts.rs:240
 msgid ""
 "Compare this with what your TAN device or banking app shows. If anything "
 "differs, cancel."
@@ -1927,32 +1928,32 @@ msgstr ""
 "Vergleichen Sie dies mit der Anzeige Ihres TAN-Generators oder Ihrer Banking-"
 "App. Brechen Sie ab, wenn etwas abweicht."
 
-#: apps/gnome/src/bank_prompts.rs:274
+#: apps/gnome/src/bank_prompts.rs:276
 msgid "The online banking PIN for “{connection}”."
 msgstr "Die Onlinebanking-PIN für „{connection}“."
 
-#: apps/gnome/src/bank_prompts.rs:275
+#: apps/gnome/src/bank_prompts.rs:277
 msgid "The online banking PIN for this bank connection."
 msgstr "Die Onlinebanking-PIN für diese Bankverbindung."
 
-#: apps/gnome/src/bank_prompts.rs:277
+#: apps/gnome/src/bank_prompts.rs:279
 msgid "Bank code {bank_code} · Login name {login_name}"
 msgstr "Bankleitzahl {bank_code} · Anmeldename {login_name}"
 
-#: apps/gnome/src/bank_prompts.rs:280 apps/gnome/src/bank_prompts.rs:282
+#: apps/gnome/src/bank_prompts.rs:282 apps/gnome/src/bank_prompts.rs:284
 msgid "Enter PIN"
 msgstr "PIN eingeben"
 
-#: apps/gnome/src/bank_prompts.rs:282
+#: apps/gnome/src/bank_prompts.rs:284
 msgid "The PIN of your online banking login."
 msgstr "Die PIN Ihres Onlinebanking-Zugangs."
 
-#: apps/gnome/src/bank_prompts.rs:327 apps/gnome/src/held_orders.rs:270
+#: apps/gnome/src/bank_prompts.rs:329 apps/gnome/src/held_orders.rs:270
 #: apps/gnome/src/import_dialog.rs:548 apps/gnome/src/payment_dialog.rs:316
 msgid "_Continue"
 msgstr "_Weiter"
 
-#: apps/gnome/src/bank_prompts.rs:415
+#: apps/gnome/src/bank_prompts.rs:417
 msgid ""
 "Your bank did not accept the stored PIN, so it has been deleted. Please "
 "enter the PIN."
@@ -1960,7 +1961,7 @@ msgstr ""
 "Ihre Bank hat die gespeicherte PIN nicht angenommen, daher wurde sie "
 "gelöscht. Bitte geben Sie die PIN ein."
 
-#: apps/gnome/src/bank_prompts.rs:422
+#: apps/gnome/src/bank_prompts.rs:424
 msgid ""
 "The PIN is kept in your encrypted database, as safe as its password, and "
 "entered for you next time. TANs are never stored."
@@ -1969,19 +1970,19 @@ msgstr ""
 "deren Passwort, und beim nächsten Mal für Sie eingegeben. TANs werden nie "
 "gespeichert."
 
-#: apps/gnome/src/bank_prompts.rs:455 apps/gnome/src/bank_prompts.rs:473
+#: apps/gnome/src/bank_prompts.rs:457 apps/gnome/src/bank_prompts.rs:475
 msgid "Enter TAN"
 msgstr "TAN eingeben"
 
-#: apps/gnome/src/bank_prompts.rs:455
+#: apps/gnome/src/bank_prompts.rs:457
 msgid "Enter the TAN you received from your bank."
 msgstr "Geben Sie die TAN ein, die Sie von Ihrer Bank erhalten haben."
 
-#: apps/gnome/src/bank_prompts.rs:457
+#: apps/gnome/src/bank_prompts.rs:459
 msgid "Enter TAN from Your TAN Generator"
 msgstr "TAN aus dem TAN-Generator eingeben"
 
-#: apps/gnome/src/bank_prompts.rs:459
+#: apps/gnome/src/bank_prompts.rs:461
 msgid ""
 "Insert your bank card into the TAN generator and press “TAN”. Enter the "
 "start code and the other details from your bank, then type the TAN the "
@@ -1991,11 +1992,11 @@ msgstr ""
 "Sie den Startcode und die weiteren Angaben Ihrer Bank ein und tippen Sie "
 "dann die TAN ein, die der Generator anzeigt."
 
-#: apps/gnome/src/bank_prompts.rs:463
+#: apps/gnome/src/bank_prompts.rs:465
 msgid "Scan the Flicker Code"
 msgstr "Flickercode einlesen"
 
-#: apps/gnome/src/bank_prompts.rs:465
+#: apps/gnome/src/bank_prompts.rs:467
 msgid ""
 "Insert your bank card into the TAN generator, press “F”, and hold it against "
 "the flicker code with its arrows pointing at the triangles. Then type the "
@@ -2005,11 +2006,11 @@ msgstr ""
 "Sie ihn so an den Flickercode, dass seine Pfeile auf die Dreiecke zeigen. "
 "Tippen Sie dann die TAN ein, die der Generator anzeigt."
 
-#: apps/gnome/src/bank_prompts.rs:469
+#: apps/gnome/src/bank_prompts.rs:471
 msgid "Scan the Image"
 msgstr "Grafik einlesen"
 
-#: apps/gnome/src/bank_prompts.rs:470
+#: apps/gnome/src/bank_prompts.rs:472
 msgid ""
 "Scan the image with your banking app or TAN reader, then type the TAN it "
 "displays."
@@ -2017,7 +2018,7 @@ msgstr ""
 "Lesen Sie die Grafik mit Ihrer Banking-App oder Ihrem TAN-Lesegerät ein und "
 "tippen Sie dann die angezeigte TAN ein."
 
-#: apps/gnome/src/bank_prompts.rs:474
+#: apps/gnome/src/bank_prompts.rs:476
 msgid ""
 "Kontofux can't show this kind of TAN challenge. Follow your bank's "
 "instructions below, or cancel."
@@ -2025,78 +2026,78 @@ msgstr ""
 "Kontofux kann diese Art von TAN-Abfrage nicht anzeigen. Folgen Sie den "
 "Anweisungen Ihrer Bank unten, oder brechen Sie ab."
 
-#: apps/gnome/src/bank_prompts.rs:482
+#: apps/gnome/src/bank_prompts.rs:484
 msgid "Start Code"
 msgstr "Startcode"
 
 #. Translators: {} is the number of a detail to type into a chipTAN
 #. generator (1 to 3).
-#: apps/gnome/src/bank_prompts.rs:486
+#: apps/gnome/src/bank_prompts.rs:488
 msgid "Detail {}"
 msgstr "Angabe {}"
 
-#: apps/gnome/src/bank_prompts.rs:509 apps/gnome/src/bank_service.rs:866
+#: apps/gnome/src/bank_prompts.rs:511 apps/gnome/src/bank_service.rs:866
 msgid "Message from Your Bank"
 msgid_plural "Messages from Your Bank"
 msgstr[0] "Nachricht Ihrer Bank"
 msgstr[1] "Nachrichten Ihrer Bank"
 
-#: apps/gnome/src/bank_prompts.rs:557
+#: apps/gnome/src/bank_prompts.rs:559
 msgid "Enter Manually Instead"
 msgstr "Stattdessen manuell eingeben"
 
-#: apps/gnome/src/bank_prompts.rs:558
+#: apps/gnome/src/bank_prompts.rs:560
 msgid "If your TAN generator can't read the flicker code"
 msgstr "Falls Ihr TAN-Generator den Flickercode nicht lesen kann"
 
-#: apps/gnome/src/bank_prompts.rs:591
+#: apps/gnome/src/bank_prompts.rs:593
 msgid "Kontofux can't show the challenge itself."
 msgstr "Kontofux kann die Abfrage selbst nicht anzeigen."
 
-#: apps/gnome/src/bank_prompts.rs:603 apps/gnome/src/bank_prompts.rs:604
+#: apps/gnome/src/bank_prompts.rs:605 apps/gnome/src/bank_prompts.rs:606
 msgid "TAN"
 msgstr "TAN"
 
-#: apps/gnome/src/bank_prompts.rs:627
+#: apps/gnome/src/bank_prompts.rs:629
 msgid "Use your TAN medium “{medium}”."
 msgstr "Verwenden Sie Ihr TAN-Medium „{medium}“."
 
-#: apps/gnome/src/bank_prompts.rs:633
+#: apps/gnome/src/bank_prompts.rs:635
 msgid "The payee name matches the account."
 msgstr "Der Empfängername stimmt mit dem Konto überein."
 
-#: apps/gnome/src/bank_prompts.rs:635
+#: apps/gnome/src/bank_prompts.rs:637
 msgid "The payee name almost matches; the account holder is “{name}”."
 msgstr "Der Empfängername stimmt fast überein; der Kontoinhaber ist „{name}“."
 
-#: apps/gnome/src/bank_prompts.rs:637
+#: apps/gnome/src/bank_prompts.rs:639
 msgid "The payee name almost matches."
 msgstr "Der Empfängername stimmt fast überein."
 
-#: apps/gnome/src/bank_prompts.rs:638
+#: apps/gnome/src/bank_prompts.rs:640
 msgid "The payee name does not match the account."
 msgstr "Der Empfängername stimmt nicht mit dem Konto überein."
 
-#: apps/gnome/src/bank_prompts.rs:639 apps/gnome/src/payment_dialog.rs:892
+#: apps/gnome/src/bank_prompts.rs:641 apps/gnome/src/payment_dialog.rs:892
 msgid "The payee name could not be checked."
 msgstr "Der Empfängername konnte nicht geprüft werden."
 
-#: apps/gnome/src/bank_prompts.rs:641 apps/gnome/src/payment_dialog.rs:894
+#: apps/gnome/src/bank_prompts.rs:643 apps/gnome/src/payment_dialog.rs:894
 msgid ""
 "Your bank reported no deviation of the payee name, but did not confirm it."
 msgstr ""
 "Ihre Bank hat keine Abweichung des Empfängernamens gemeldet, ihn aber auch "
 "nicht bestätigt."
 
-#: apps/gnome/src/bank_prompts.rs:643
+#: apps/gnome/src/bank_prompts.rs:645
 msgid "Your bank checked the payee name."
 msgstr "Ihre Bank hat den Empfängernamen geprüft."
 
-#: apps/gnome/src/bank_prompts.rs:651
+#: apps/gnome/src/bank_prompts.rs:653
 msgid "Verification of Payee"
 msgstr "Empfängerüberprüfung"
 
-#: apps/gnome/src/bank_prompts.rs:669
+#: apps/gnome/src/bank_prompts.rs:671
 msgid ""
 "Open your banking app and approve the request there. Kontofux notices the "
 "approval by itself; choose “Check Now” if you don't want to wait."
@@ -2105,14 +2106,14 @@ msgstr ""
 "bemerkt die Freigabe von selbst; wählen Sie „Jetzt prüfen“, wenn Sie nicht "
 "warten möchten."
 
-#: apps/gnome/src/bank_prompts.rs:672
+#: apps/gnome/src/bank_prompts.rs:674
 msgid ""
 "Open your banking app and approve the request there. Then choose “Check Now”."
 msgstr ""
 "Öffnen Sie Ihre Banking-App und geben Sie den Auftrag dort frei. Wählen Sie "
 "dann „Jetzt prüfen“."
 
-#: apps/gnome/src/bank_prompts.rs:675
+#: apps/gnome/src/bank_prompts.rs:677
 msgid ""
 "Your bank hasn't received the approval yet. Approve the request in your "
 "banking app; Kontofux keeps checking."
@@ -2120,7 +2121,7 @@ msgstr ""
 "Ihre Bank hat die Freigabe noch nicht erhalten. Geben Sie den Auftrag in "
 "Ihrer Banking-App frei; Kontofux prüft weiter."
 
-#: apps/gnome/src/bank_prompts.rs:678
+#: apps/gnome/src/bank_prompts.rs:680
 msgid ""
 "Your bank hasn't received the approval yet. Approve the request in your "
 "banking app, then choose “Check Now” again."
@@ -2128,13 +2129,13 @@ msgstr ""
 "Ihre Bank hat die Freigabe noch nicht erhalten. Geben Sie den Auftrag in "
 "Ihrer Banking-App frei und wählen Sie dann erneut „Jetzt prüfen“."
 
-#: apps/gnome/src/bank_prompts.rs:682
+#: apps/gnome/src/bank_prompts.rs:684
 msgid "Your bank allows {n} more check."
 msgid_plural "Your bank allows {n} more checks."
 msgstr[0] "Ihre Bank erlaubt noch {n} Prüfung."
 msgstr[1] "Ihre Bank erlaubt noch {n} Prüfungen."
 
-#: apps/gnome/src/bank_prompts.rs:688
+#: apps/gnome/src/bank_prompts.rs:690
 msgid ""
 "If you cancel now, Kontofux can't tell whether your bank carries out the "
 "order: you may have approved it already. Check your account before sending "
@@ -2144,34 +2145,34 @@ msgstr ""
 "Auftrag ausführt: Vielleicht haben Sie ihn schon freigegeben. Prüfen Sie Ihr "
 "Konto, bevor Sie ihn erneut senden."
 
-#: apps/gnome/src/bank_prompts.rs:691
+#: apps/gnome/src/bank_prompts.rs:693
 msgid "Approve in Your Banking App"
 msgstr "In der Banking-App freigeben"
 
-#: apps/gnome/src/bank_prompts.rs:707
+#: apps/gnome/src/bank_prompts.rs:709
 msgid "Waiting for your approval…"
 msgstr "Warten auf Ihre Freigabe …"
 
-#: apps/gnome/src/bank_prompts.rs:728
+#: apps/gnome/src/bank_prompts.rs:730
 msgid "Check _Now"
 msgstr "Jetzt _prüfen"
 
-#: apps/gnome/src/bank_prompts.rs:746
+#: apps/gnome/src/bank_prompts.rs:748
 msgid "Payee Name Does Not Match"
 msgstr "Empfängername stimmt nicht überein"
 
-#: apps/gnome/src/bank_prompts.rs:747
+#: apps/gnome/src/bank_prompts.rs:749
 msgid ""
 "The name you entered does not match the holder of the account with this IBAN."
 msgstr ""
 "Der eingegebene Name stimmt nicht mit dem Inhaber des Kontos mit dieser IBAN "
 "überein."
 
-#: apps/gnome/src/bank_prompts.rs:750
+#: apps/gnome/src/bank_prompts.rs:752
 msgid "Payee Name Almost Matches"
 msgstr "Empfängername stimmt fast überein"
 
-#: apps/gnome/src/bank_prompts.rs:751
+#: apps/gnome/src/bank_prompts.rs:753
 msgid ""
 "The name you entered is similar to, but not the same as, the name of the "
 "account holder."
@@ -2179,21 +2180,21 @@ msgstr ""
 "Der eingegebene Name ähnelt dem Namen des Kontoinhabers, ist aber nicht "
 "derselbe."
 
-#: apps/gnome/src/bank_prompts.rs:754
+#: apps/gnome/src/bank_prompts.rs:756
 msgid "Payee Could Not Be Checked"
 msgstr "Empfänger konnte nicht geprüft werden"
 
-#: apps/gnome/src/bank_prompts.rs:755
+#: apps/gnome/src/bank_prompts.rs:757
 msgid ""
 "The recipient's bank could not check whether the name matches the account."
 msgstr ""
 "Die Bank des Empfängers konnte nicht prüfen, ob der Name zum Konto passt."
 
-#: apps/gnome/src/bank_prompts.rs:758
+#: apps/gnome/src/bank_prompts.rs:760
 msgid "Payee Name Not Confirmed"
 msgstr "Empfängername nicht bestätigt"
 
-#: apps/gnome/src/bank_prompts.rs:759
+#: apps/gnome/src/bank_prompts.rs:761
 msgid ""
 "Your bank reported no deviation of the payee name, but did not confirm that "
 "it matches."
@@ -2201,11 +2202,11 @@ msgstr ""
 "Ihre Bank hat keine Abweichung des Empfängernamens gemeldet, aber nicht "
 "bestätigt, dass er übereinstimmt."
 
-#: apps/gnome/src/bank_prompts.rs:762
+#: apps/gnome/src/bank_prompts.rs:764
 msgid "Confirm the Payee"
 msgstr "Empfänger bestätigen"
 
-#: apps/gnome/src/bank_prompts.rs:763
+#: apps/gnome/src/bank_prompts.rs:765
 msgid ""
 "The name you entered matches the account holder, but your bank asks you to "
 "confirm it."
@@ -2213,16 +2214,16 @@ msgstr ""
 "Der eingegebene Name stimmt mit dem Kontoinhaber überein, aber Ihre Bank "
 "bittet Sie, ihn zu bestätigen."
 
-#: apps/gnome/src/bank_prompts.rs:765
+#: apps/gnome/src/bank_prompts.rs:767
 msgid "Check the Payee"
 msgstr "Empfänger prüfen"
 
-#: apps/gnome/src/bank_prompts.rs:765
+#: apps/gnome/src/bank_prompts.rs:767
 msgid "Your bank's check of the payee name found a problem."
 msgstr ""
 "Die Prüfung des Empfängernamens durch Ihre Bank hat ein Problem ergeben."
 
-#: apps/gnome/src/bank_prompts.rs:768
+#: apps/gnome/src/bank_prompts.rs:770
 msgid ""
 "If you send the payment anyway, the money may go to someone you didn't "
 "intend, and you may not get it back. Your bank no longer bears this risk."
@@ -2233,23 +2234,23 @@ msgstr ""
 
 #. The name the user entered next to the account holder's, with the
 #. payment it is about.
-#: apps/gnome/src/bank_prompts.rs:789
+#: apps/gnome/src/bank_prompts.rs:791
 msgid "You Entered"
 msgstr "Ihre Eingabe"
 
-#: apps/gnome/src/bank_prompts.rs:791
+#: apps/gnome/src/bank_prompts.rs:793
 msgid "Account Holder at the Bank"
 msgstr "Kontoinhaber laut Bank"
 
-#: apps/gnome/src/bank_prompts.rs:797
+#: apps/gnome/src/bank_prompts.rs:799
 msgid "Name of the Account Holder"
 msgstr "Name des Kontoinhabers"
 
-#: apps/gnome/src/bank_prompts.rs:818
+#: apps/gnome/src/bank_prompts.rs:820
 msgid "_Cancel Payment"
 msgstr "Zahlung _abbrechen"
 
-#: apps/gnome/src/bank_prompts.rs:819
+#: apps/gnome/src/bank_prompts.rs:821
 msgid "_Send Anyway"
 msgstr "_Trotzdem senden"
 
@@ -3090,11 +3091,11 @@ msgid "You usually spent about {amount} per period here."
 msgstr "Hier haben Sie meist etwa {amount} pro Zeitraum ausgegeben."
 
 #: apps/gnome/src/budget_dialog.rs:97 apps/gnome/src/categorise_dialog.rs:284
-#: apps/gnome/src/recurring_dialog.rs:80 apps/gnome/src/salary_dialog.rs:116
+#: apps/gnome/src/recurring_dialog.rs:81 apps/gnome/src/salary_dialog.rs:116
 msgid "Kontofux is still analysing your transactions"
 msgstr "Kontofux wertet Ihre Transaktionen noch aus"
 
-#: apps/gnome/src/budget_dialog.rs:107 apps/gnome/src/reports.rs:768
+#: apps/gnome/src/budget_dialog.rs:107 apps/gnome/src/reports.rs:770
 msgid "Budgets are for categories that count as spending."
 msgstr "Budgets gibt es für Kategorien, die als Ausgaben zählen."
 
@@ -3125,15 +3126,15 @@ msgid ""
 msgstr ""
 "Der Betrag gilt ab dem aktuellen Zeitraum; frühere Zeiträume behalten ihren."
 
-#: apps/gnome/src/budget_dialog.rs:197 apps/gnome/src/recurring_dialog.rs:210
-#: apps/gnome/src/reports.rs:767
+#: apps/gnome/src/budget_dialog.rs:197 apps/gnome/src/recurring_dialog.rs:211
+#: apps/gnome/src/reports.rs:769
 msgid "Please enter an amount above zero."
 msgstr "Bitte geben Sie einen Betrag über null ein."
 
 #. Translators: {example} e.g. "1.234,56".
 #. Translators: {example} e.g. "12,99".
-#: apps/gnome/src/budget_dialog.rs:203 apps/gnome/src/payment_form.rs:290
-#: apps/gnome/src/recurring_dialog.rs:213
+#: apps/gnome/src/budget_dialog.rs:203 apps/gnome/src/payment_form.rs:294
+#: apps/gnome/src/recurring_dialog.rs:214
 msgid "Enter the amount as a number, for example {example}."
 msgstr "Geben Sie den Betrag als Zahl ein, zum Beispiel {example}."
 
@@ -3141,232 +3142,232 @@ msgstr "Geben Sie den Betrag als Zahl ein, zum Beispiel {example}."
 msgid "Budget saved"
 msgstr "Budget gespeichert"
 
-#: apps/gnome/src/categories.rs:40
+#: crates/kontofux-app/src/categories.rs:40
 msgctxt "category"
 msgid "Income"
 msgstr "Einnahmen"
 
-#: apps/gnome/src/categories.rs:41
+#: crates/kontofux-app/src/categories.rs:41
 msgctxt "category"
 msgid "Salary"
 msgstr "Gehalt"
 
-#: apps/gnome/src/categories.rs:42
+#: crates/kontofux-app/src/categories.rs:42
 msgctxt "category"
 msgid "Benefits"
 msgstr "Kindergeld & Sozialleistungen"
 
-#: apps/gnome/src/categories.rs:43
+#: crates/kontofux-app/src/categories.rs:43
 msgctxt "category"
 msgid "Interest & Dividends"
 msgstr "Zinsen & Dividenden"
 
-#: apps/gnome/src/categories.rs:44
+#: crates/kontofux-app/src/categories.rs:44
 msgctxt "category"
 msgid "Refunds"
 msgstr "Erstattungen"
 
-#: apps/gnome/src/categories.rs:45
+#: crates/kontofux-app/src/categories.rs:45
 msgctxt "category"
 msgid "Other Income"
 msgstr "Sonstige Einnahmen"
 
-#: apps/gnome/src/categories.rs:46
+#: crates/kontofux-app/src/categories.rs:46
 msgctxt "category"
 msgid "Housing"
 msgstr "Wohnen"
 
-#: apps/gnome/src/categories.rs:47
+#: crates/kontofux-app/src/categories.rs:47
 msgctxt "category"
 msgid "Rent & Mortgage"
 msgstr "Miete & Kredit"
 
-#: apps/gnome/src/categories.rs:48
+#: crates/kontofux-app/src/categories.rs:48
 msgctxt "category"
 msgid "Energy & Utilities"
 msgstr "Strom, Gas & Nebenkosten"
 
-#: apps/gnome/src/categories.rs:49
+#: crates/kontofux-app/src/categories.rs:49
 msgctxt "category"
 msgid "Internet & Phone"
 msgstr "Internet & Telefon"
 
-#: apps/gnome/src/categories.rs:50
+#: crates/kontofux-app/src/categories.rs:50
 msgctxt "category"
 msgid "Broadcasting Fee"
 msgstr "Rundfunkbeitrag"
 
-#: apps/gnome/src/categories.rs:51
+#: crates/kontofux-app/src/categories.rs:51
 msgctxt "category"
 msgid "Household"
 msgstr "Haushalt & Einrichtung"
 
-#: apps/gnome/src/categories.rs:52
+#: crates/kontofux-app/src/categories.rs:52
 msgctxt "category"
 msgid "Groceries"
 msgstr "Lebensmittel"
 
-#: apps/gnome/src/categories.rs:53
+#: crates/kontofux-app/src/categories.rs:53
 msgctxt "category"
 msgid "Supermarket"
 msgstr "Supermarkt"
 
-#: apps/gnome/src/categories.rs:54
+#: crates/kontofux-app/src/categories.rs:54
 msgctxt "category"
 msgid "Drugstore"
 msgstr "Drogerie"
 
-#: apps/gnome/src/categories.rs:55
+#: crates/kontofux-app/src/categories.rs:55
 msgctxt "category"
 msgid "Eating Out"
 msgstr "Essen gehen"
 
-#: apps/gnome/src/categories.rs:56
+#: crates/kontofux-app/src/categories.rs:56
 msgctxt "category"
 msgid "Mobility"
 msgstr "Mobilität"
 
-#: apps/gnome/src/categories.rs:57
+#: crates/kontofux-app/src/categories.rs:57
 msgctxt "category"
 msgid "Fuel & Charging"
 msgstr "Tanken & Laden"
 
-#: apps/gnome/src/categories.rs:58
+#: crates/kontofux-app/src/categories.rs:58
 msgctxt "category"
 msgid "Public Transport"
 msgstr "ÖPNV & Bahn"
 
-#: apps/gnome/src/categories.rs:59
+#: crates/kontofux-app/src/categories.rs:59
 msgctxt "category"
 msgid "Car"
 msgstr "Auto"
 
-#: apps/gnome/src/categories.rs:60
+#: crates/kontofux-app/src/categories.rs:60
 msgctxt "category"
 msgid "Taxi & Sharing"
 msgstr "Taxi & Sharing"
 
-#: apps/gnome/src/categories.rs:61
+#: crates/kontofux-app/src/categories.rs:61
 msgctxt "category"
 msgid "Insurance"
 msgstr "Versicherungen"
 
-#: apps/gnome/src/categories.rs:62
+#: crates/kontofux-app/src/categories.rs:62
 msgctxt "category"
 msgid "Health"
 msgstr "Gesundheit"
 
-#: apps/gnome/src/categories.rs:63
+#: crates/kontofux-app/src/categories.rs:63
 msgctxt "category"
 msgid "Pharmacy"
 msgstr "Apotheke"
 
-#: apps/gnome/src/categories.rs:64
+#: crates/kontofux-app/src/categories.rs:64
 msgctxt "category"
 msgid "Doctors"
 msgstr "Ärzte"
 
-#: apps/gnome/src/categories.rs:65
+#: crates/kontofux-app/src/categories.rs:65
 msgctxt "category"
 msgid "Shopping"
 msgstr "Shopping"
 
-#: apps/gnome/src/categories.rs:66
+#: crates/kontofux-app/src/categories.rs:66
 msgctxt "category"
 msgid "Clothing"
 msgstr "Kleidung"
 
-#: apps/gnome/src/categories.rs:67
+#: crates/kontofux-app/src/categories.rs:67
 msgctxt "category"
 msgid "Electronics"
 msgstr "Elektronik"
 
-#: apps/gnome/src/categories.rs:68
+#: crates/kontofux-app/src/categories.rs:68
 msgctxt "category"
 msgid "Online Shopping"
 msgstr "Online-Shopping"
 
-#: apps/gnome/src/categories.rs:69
+#: crates/kontofux-app/src/categories.rs:69
 msgctxt "category"
 msgid "Subscriptions & Media"
 msgstr "Abos & Medien"
 
-#: apps/gnome/src/categories.rs:70
+#: crates/kontofux-app/src/categories.rs:70
 msgctxt "category"
 msgid "Leisure"
 msgstr "Freizeit"
 
-#: apps/gnome/src/categories.rs:71
+#: crates/kontofux-app/src/categories.rs:71
 msgctxt "category"
 msgid "Sport & Hobbies"
 msgstr "Sport & Hobbys"
 
-#: apps/gnome/src/categories.rs:72
+#: crates/kontofux-app/src/categories.rs:72
 msgctxt "category"
 msgid "Travel"
 msgstr "Reisen"
 
-#: apps/gnome/src/categories.rs:73
+#: crates/kontofux-app/src/categories.rs:73
 msgctxt "category"
 msgid "Culture & Events"
 msgstr "Kultur & Events"
 
-#: apps/gnome/src/categories.rs:74
+#: crates/kontofux-app/src/categories.rs:74
 msgctxt "category"
 msgid "Children & Family"
 msgstr "Kinder & Familie"
 
-#: apps/gnome/src/categories.rs:75
+#: crates/kontofux-app/src/categories.rs:75
 msgctxt "category"
 msgid "Education"
 msgstr "Bildung"
 
-#: apps/gnome/src/categories.rs:76
+#: crates/kontofux-app/src/categories.rs:76
 msgctxt "category"
 msgid "Cash"
 msgstr "Bargeld"
 
-#: apps/gnome/src/categories.rs:77
+#: crates/kontofux-app/src/categories.rs:77
 msgctxt "category"
 msgid "Gifts & Donations"
 msgstr "Geschenke & Spenden"
 
-#: apps/gnome/src/categories.rs:78
+#: crates/kontofux-app/src/categories.rs:78
 msgctxt "category"
 msgid "Taxes & Fees"
 msgstr "Steuern & Gebühren"
 
-#: apps/gnome/src/categories.rs:79
+#: crates/kontofux-app/src/categories.rs:79
 msgctxt "category"
 msgid "Taxes"
 msgstr "Steuern"
 
-#: apps/gnome/src/categories.rs:80
+#: crates/kontofux-app/src/categories.rs:80
 msgctxt "category"
 msgid "Bank Fees"
 msgstr "Bankgebühren"
 
-#: apps/gnome/src/categories.rs:81
+#: crates/kontofux-app/src/categories.rs:81
 msgctxt "category"
 msgid "Savings & Investments"
 msgstr "Sparen & Anlegen"
 
-#: apps/gnome/src/categories.rs:82
+#: crates/kontofux-app/src/categories.rs:82
 msgctxt "category"
 msgid "Other"
 msgstr "Sonstiges"
 
-#: apps/gnome/src/categories.rs:83
+#: crates/kontofux-app/src/categories.rs:83
 msgctxt "category"
 msgid "Transfers"
 msgstr "Umbuchungen"
 
-#: apps/gnome/src/categories.rs:84
+#: crates/kontofux-app/src/categories.rs:84
 msgctxt "category"
 msgid "Own Accounts"
 msgstr "Eigene Konten"
 
-#: apps/gnome/src/categories.rs:85
+#: crates/kontofux-app/src/categories.rs:85
 msgctxt "category"
 msgid "Credit Card Statement"
 msgstr "Kreditkartenabrechnung"
@@ -3374,7 +3375,7 @@ msgstr "Kreditkartenabrechnung"
 #. Never written by Kontofux (the database refuses it), only
 #. possible in a hand-made file.
 #. Deleted since the analysis was made; the next one drops it.
-#: apps/gnome/src/categories.rs:96 apps/gnome/src/reports_view.rs:970
+#: crates/kontofux-app/src/categories.rs:96 apps/gnome/src/reports_view.rs:970
 #: apps/gnome/src/reports_view.rs:1542
 msgctxt "category"
 msgid "Unnamed"
@@ -3802,7 +3803,7 @@ msgstr "Q{quarter} '{year}"
 #. {month} have two digits, {year} four. Use "-" with the year first or
 #. "." with the day first (German: "{day}.{month}.{year}"): only these
 #. two forms can be typed back into date fields.
-#: apps/gnome/src/dates.rs:67
+#: crates/kontofux-app/src/dates.rs:51
 msgid "{year}-{month}-{day}"
 msgstr "{day}.{month}.{year}"
 
@@ -3810,37 +3811,37 @@ msgstr "{day}.{month}.{year}"
 #. (German: "{day}. {month} {year}").
 #. Translators: a date with the abbreviated month, e.g. "28 Oct 2025"
 #. (German: "{day}. {month} {year}").
-#: apps/gnome/src/dates.rs:75 apps/gnome/src/report_text.rs:96
+#: crates/kontofux-app/src/dates.rs:59 apps/gnome/src/report_text.rs:96
 msgid "{day} {month} {year}"
 msgstr "{day}. {month} {year}"
 
 #. Translators: a month heading, e.g. "April 2026".
-#: apps/gnome/src/dates.rs:84
+#: crates/kontofux-app/src/dates.rs:68
 msgid "{month} {year}"
 msgstr "{month} {year}"
 
 #. Translators: a day on the balance chart's axis, e.g. "15 Apr"
 #. (German: "{day}. {month}"); {month} is the abbreviated month name.
-#: apps/gnome/src/dates.rs:91
+#: crates/kontofux-app/src/dates.rs:75
 msgid "{day} {month}"
 msgstr "{day}. {month}"
 
 #. Translators: a date (formatted as above) and a time of day.
-#: apps/gnome/src/dates.rs:110
+#: crates/kontofux-app/src/dates.rs:90
 msgid "{date} {time}"
 msgstr "{date}, {time}"
 
 #. Translators: {field} is e.g. "Booking date", {example} today's
 #. date as dates are shown.
-#: apps/gnome/src/dates.rs:164
+#: crates/kontofux-app/src/dates.rs:144
 msgid "{field}: enter a date like {example}."
 msgstr "{field}: Bitte ein Datum wie {example} eingeben."
 
-#: apps/gnome/src/dates.rs:169
+#: crates/kontofux-app/src/dates.rs:149
 msgid "{field}: this day doesn't exist."
 msgstr "{field}: Diesen Tag gibt es nicht."
 
-#: apps/gnome/src/dates.rs:172
+#: crates/kontofux-app/src/dates.rs:152
 msgid "{field}: the year must lie between 1900 and 9999."
 msgstr "{field}: Das Jahr muss zwischen 1900 und 9999 liegen."
 
@@ -4102,8 +4103,8 @@ msgid "Security"
 msgstr "Wertpapier"
 
 #: apps/gnome/src/depot_dialogs.rs:294 apps/gnome/src/depot_dialogs.rs:295
-#: apps/gnome/src/depot_dialogs.rs:1110 apps/gnome/src/holdings_view.rs:1604
-#: apps/gnome/src/holdings_view.rs:1605
+#: apps/gnome/src/depot_dialogs.rs:1110 apps/gnome/src/holdings_view.rs:1605
+#: apps/gnome/src/holdings_view.rs:1606
 msgid "Edit Security"
 msgstr "Wertpapier bearbeiten"
 
@@ -4139,7 +4140,7 @@ msgstr "Stücke nach dem Split"
 msgid "Note"
 msgstr "Notiz"
 
-#: apps/gnome/src/depot_dialogs.rs:348 apps/gnome/src/payment_form.rs:557
+#: apps/gnome/src/depot_dialogs.rs:348 apps/gnome/src/payment_form.rs:561
 msgid "Payment"
 msgstr "Zahlung"
 
@@ -4246,8 +4247,8 @@ msgid ""
 "For bonds: the quantity is an amount of money and the price is in percent."
 msgstr "Für Anleihen: Die Menge ist ein Geldbetrag und der Kurs in Prozent."
 
-#: apps/gnome/src/depot_dialogs.rs:1064 apps/gnome/src/holdings_view.rs:336
-#: apps/gnome/src/holdings_view.rs:337 apps/gnome/src/holdings_view.rs:1447
+#: apps/gnome/src/depot_dialogs.rs:1064 apps/gnome/src/holdings_view.rs:337
+#: apps/gnome/src/holdings_view.rs:338 apps/gnome/src/holdings_view.rs:1448
 msgid "Security Type"
 msgstr "Wertpapierart"
 
@@ -4280,7 +4281,7 @@ msgstr "Wertpapier entfernt"
 msgid "This securities account holds nothing to price."
 msgstr "Dieses Depot enthält nichts, für das ein Kurs eingegeben werden kann."
 
-#: apps/gnome/src/depot_dialogs.rs:1284 apps/gnome/src/depot_dialogs.rs:1336
+#: apps/gnome/src/depot_dialogs.rs:1284 apps/gnome/src/depot_dialogs.rs:1338
 msgid "Date"
 msgstr "Datum"
 
@@ -4304,11 +4305,11 @@ msgstr "Kurse aktualisieren"
 msgid "Prices can’t be entered for a day still to come."
 msgstr "Kurse können nicht für einen künftigen Tag eingegeben werden."
 
-#: apps/gnome/src/depot_dialogs.rs:1376
+#: apps/gnome/src/depot_dialogs.rs:1379
 msgid "Get Older Movements From Bank"
 msgstr "Ältere Bewegungen von der Bank abrufen"
 
-#: apps/gnome/src/depot_dialogs.rs:1378
+#: apps/gnome/src/depot_dialogs.rs:1381
 msgid ""
 "Choose the first day to get purchases, sales and transfers for. Banks "
 "usually ask for a TAN to send movements older than 90 days, and many keep "
@@ -4319,7 +4320,7 @@ msgstr ""
 "Tage sind, verlangen Banken meist eine TAN, und viele bewahren sie nur "
 "begrenzte Zeit auf."
 
-#: apps/gnome/src/depot_dialogs.rs:1383
+#: apps/gnome/src/depot_dialogs.rs:1386
 msgid "_Get Movements"
 msgstr "Bewegungen _abrufen"
 
@@ -4343,7 +4344,7 @@ msgstr "Auslieferung"
 msgid "Split"
 msgstr "Split"
 
-#: apps/gnome/src/depot_edit.rs:115 apps/gnome/src/holdings_view.rs:798
+#: apps/gnome/src/depot_edit.rs:115 apps/gnome/src/holdings_view.rs:799
 msgid "Add _Purchase…"
 msgstr "_Kauf hinzufügen …"
 
@@ -4766,7 +4767,7 @@ msgstr "ETC oder ETN"
 msgid "Other"
 msgstr "Sonstiges"
 
-#: apps/gnome/src/depot_edit.rs:1026 apps/gnome/src/i18n.rs:165
+#: apps/gnome/src/depot_edit.rs:1026 crates/kontofux-app/src/i18n.rs:179
 msgid "Unknown"
 msgstr "Unbekannt"
 
@@ -4861,15 +4862,15 @@ msgstr "{field}: Der Kurs darf nicht unter null liegen."
 msgid "Enter at least one price."
 msgstr "Geben Sie mindestens einen Kurs ein."
 
-#: apps/gnome/src/depot_overview.rs:82 apps/gnome/src/holdings_view.rs:1456
+#: apps/gnome/src/depot_overview.rs:82 apps/gnome/src/holdings_view.rs:1457
 msgid "Value"
 msgstr "Wert"
 
-#: apps/gnome/src/depot_overview.rs:96 apps/gnome/src/holdings_view.rs:1457
+#: apps/gnome/src/depot_overview.rs:96 apps/gnome/src/holdings_view.rs:1458
 msgid "Gain"
 msgstr "Gewinn"
 
-#: apps/gnome/src/depot_overview.rs:98 apps/gnome/src/holdings_view.rs:298
+#: apps/gnome/src/depot_overview.rs:98 apps/gnome/src/holdings_view.rs:299
 msgid "Unrealised"
 msgstr "Nicht realisiert"
 
@@ -4965,144 +4966,144 @@ msgstr[1] ""
 
 #. Translators: a securities account's value in the sidebar, e.g.
 #. "24.512,30 € · prices from 2 Dec".
-#: apps/gnome/src/depot_rows.rs:157
+#: apps/gnome/src/depot_rows.rs:159
 msgid "{value} · prices from {day}"
 msgstr "{value} · Kurse vom {day}"
 
 #. Translators: a position's gain read out by a screen reader, e.g.
 #. "gain 1.902,40 € (11,7 %)".
-#: apps/gnome/src/depot_rows.rs:280
+#: apps/gnome/src/depot_rows.rs:282
 msgid "gain {amount} ({percent})"
 msgstr "Gewinn {amount} ({percent})"
 
-#: apps/gnome/src/depot_rows.rs:281
+#: apps/gnome/src/depot_rows.rs:283
 msgid "gain {amount}"
 msgstr "Gewinn {amount}"
 
 #. Translators: a position's loss read out by a screen reader, e.g.
 #. "loss 20,00 € (3,1 %)".
-#: apps/gnome/src/depot_rows.rs:284
+#: apps/gnome/src/depot_rows.rs:286
 msgid "loss {amount} ({percent})"
 msgstr "Verlust {amount} ({percent})"
 
-#: apps/gnome/src/depot_rows.rs:285
+#: apps/gnome/src/depot_rows.rs:287
 msgid "loss {amount}"
 msgstr "Verlust {amount}"
 
-#: apps/gnome/src/depot_rows.rs:314
+#: apps/gnome/src/depot_rows.rs:316
 msgid "Stocks"
 msgstr "Aktien"
 
-#: apps/gnome/src/depot_rows.rs:315
+#: apps/gnome/src/depot_rows.rs:317
 msgid "ETFs"
 msgstr "ETFs"
 
-#: apps/gnome/src/depot_rows.rs:316
+#: apps/gnome/src/depot_rows.rs:318
 msgid "Funds"
 msgstr "Fonds"
 
-#: apps/gnome/src/depot_rows.rs:317
+#: apps/gnome/src/depot_rows.rs:319
 msgid "Bonds"
 msgstr "Anleihen"
 
-#: apps/gnome/src/depot_rows.rs:318
+#: apps/gnome/src/depot_rows.rs:320
 msgid "Certificates"
 msgstr "Zertifikate"
 
-#: apps/gnome/src/depot_rows.rs:319
+#: apps/gnome/src/depot_rows.rs:321
 msgid "Warrants"
 msgstr "Optionsscheine"
 
-#: apps/gnome/src/depot_rows.rs:320
+#: apps/gnome/src/depot_rows.rs:322
 msgid "ETCs and ETNs"
 msgstr "ETCs und ETNs"
 
-#: apps/gnome/src/depot_rows.rs:321
+#: apps/gnome/src/depot_rows.rs:323
 msgid "Other Securities"
 msgstr "Sonstige Wertpapiere"
 
-#: apps/gnome/src/depot_rows.rs:322
+#: apps/gnome/src/depot_rows.rs:324
 msgid "Type Unknown"
 msgstr "Art unbekannt"
 
 #. Translators: a position's price is older than the statement, e.g.
 #. "price from 2 Dec".
-#: apps/gnome/src/depot_rows.rs:564
+#: apps/gnome/src/depot_rows.rs:566
 msgid "price from {day}"
 msgstr "Kurs vom {day}"
 
-#: apps/gnome/src/depot_rows.rs:575
+#: apps/gnome/src/depot_rows.rs:577
 msgid "Realised {amount}"
 msgstr "Realisiert {amount}"
 
-#: apps/gnome/src/depot_rows.rs:583 apps/gnome/src/depot_rows.rs:943
+#: apps/gnome/src/depot_rows.rs:585 apps/gnome/src/depot_rows.rs:945
 msgid "cost unknown"
 msgstr "Einstand unbekannt"
 
 #
-#: apps/gnome/src/depot_rows.rs:588 apps/gnome/src/depot_rows.rs:1079
+#: apps/gnome/src/depot_rows.rs:590 apps/gnome/src/depot_rows.rs:1081
 msgid "The figures of this position can’t be computed."
 msgstr "Die Zahlen dieser Position lassen sich nicht berechnen."
 
-#: apps/gnome/src/depot_rows.rs:590
+#: apps/gnome/src/depot_rows.rs:592
 msgid "Your entries don’t match the quantity your bank reports."
 msgstr "Ihre Buchungen passen nicht zum Bestand, den Ihre Bank meldet."
 
 #. Translators: read out by a screen reader, e.g. "value 18.204,11 €".
-#: apps/gnome/src/depot_rows.rs:598
+#: apps/gnome/src/depot_rows.rs:600
 msgid "value {amount}"
 msgstr "Wert {amount}"
 
-#: apps/gnome/src/depot_rows.rs:606
+#: apps/gnome/src/depot_rows.rs:608
 msgid "closed"
 msgstr "geschlossen"
 
-#: apps/gnome/src/depot_rows.rs:622
+#: apps/gnome/src/depot_rows.rs:624
 msgid "Closed Positions ({n})"
 msgstr "Geschlossene Positionen ({n})"
 
 #. Translators: a day and a time of day, e.g. "9 December 2026, 17:30".
-#: apps/gnome/src/depot_rows.rs:699
+#: apps/gnome/src/depot_rows.rs:701
 msgid "{day}, {time}"
 msgstr "{day}, {time} Uhr"
 
-#: apps/gnome/src/depot_rows.rs:709
+#: apps/gnome/src/depot_rows.rs:711
 msgid "No prices yet"
 msgstr "Noch keine Kurse"
 
 #. Translators: {when} is a day and maybe a time, e.g. "9 December 2026, 17:30".
-#: apps/gnome/src/depot_rows.rs:714
+#: apps/gnome/src/depot_rows.rs:716
 msgid "Prices as of {when} · from your bank"
 msgstr "Kurse vom {when} · von Ihrer Bank"
 
 #. Translators: {when} is a day, e.g. "9 December 2026".
-#: apps/gnome/src/depot_rows.rs:716
+#: apps/gnome/src/depot_rows.rs:718
 msgid "Prices as of {when} · entered by you"
 msgstr "Kurse vom {when} · von Ihnen erfasst"
 
-#: apps/gnome/src/depot_rows.rs:729
+#: apps/gnome/src/depot_rows.rs:731
 msgid "The prices are {n} day old."
 msgid_plural "The prices are {n} days old."
 msgstr[0] "Die Kurse sind {n} Tag alt."
 msgstr[1] "Die Kurse sind {n} Tage alt."
 
-#: apps/gnome/src/depot_rows.rs:755
+#: apps/gnome/src/depot_rows.rs:757
 msgid "Without {n} position whose gain isn’t known."
 msgid_plural "Without {n} positions whose gain isn’t known."
 msgstr[0] "Ohne {n} Position, deren Gewinn nicht bekannt ist."
 msgstr[1] "Ohne {n} Positionen, deren Gewinn nicht bekannt ist."
 
 #. Translators: {year} is the current year, e.g. "Realised in 2026".
-#: apps/gnome/src/depot_rows.rs:766
+#: apps/gnome/src/depot_rows.rs:768
 msgid "Realised in {year}"
 msgstr "Realisiert {year}"
 
-#: apps/gnome/src/depot_rows.rs:775
+#: apps/gnome/src/depot_rows.rs:777
 msgid ""
 "Your bank doesn’t provide statements of this securities account to Kontofux."
 msgstr "Ihre Bank stellt Kontofux keine Aufstellungen dieses Depots bereit."
 
-#: apps/gnome/src/depot_rows.rs:786
+#: apps/gnome/src/depot_rows.rs:788
 msgid ""
 "Your bank asks for a TAN each time for this account’s holdings, so "
 "Synchronize All Accounts leaves it out. Synchronize it on its own from its "
@@ -5112,7 +5113,7 @@ msgstr ""
 "lässt „Alle Konten synchronisieren“ es aus. Synchronisieren Sie es einzeln "
 "über sein Menü."
 
-#: apps/gnome/src/depot_rows.rs:793
+#: apps/gnome/src/depot_rows.rs:795
 msgid ""
 "Your bank asks for a TAN each time for this account’s movements, so "
 "Synchronize All Accounts leaves them out. Synchronize it on its own from its "
@@ -5123,90 +5124,90 @@ msgstr ""
 "einzeln über sein Menü."
 
 #. Translators: a purchase of securities, e.g. "Buy 1,2345 × 121,50 €".
-#: apps/gnome/src/depot_rows.rs:934
+#: apps/gnome/src/depot_rows.rs:936
 msgid "Buy {holding}"
 msgstr "Kauf {holding}"
 
 #. Translators: a sale of securities, e.g. "Sell 12 × 130,00 €".
-#: apps/gnome/src/depot_rows.rs:936
+#: apps/gnome/src/depot_rows.rs:938
 msgid "Sell {holding}"
 msgstr "Verkauf {holding}"
 
 #. Translators: securities received without a purchase, e.g. "Transfer In 10".
-#: apps/gnome/src/depot_rows.rs:939
+#: apps/gnome/src/depot_rows.rs:941
 msgid "Transfer In {quantity}"
 msgstr "Einlieferung {quantity}"
 
 #. Translators: what securities received cost originally, e.g. "cost 1.200,00 €".
-#: apps/gnome/src/depot_rows.rs:942
+#: apps/gnome/src/depot_rows.rs:944
 msgid "cost {amount}"
 msgstr "Einstand {amount}"
 
-#: apps/gnome/src/depot_rows.rs:949
+#: apps/gnome/src/depot_rows.rs:951
 msgid "Transfer Out {quantity}"
 msgstr "Auslieferung {quantity}"
 
-#: apps/gnome/src/depot_rows.rs:953
+#: apps/gnome/src/depot_rows.rs:955
 msgid "Split {old}:{new}"
 msgstr "Split {old}:{new}"
 
-#: apps/gnome/src/depot_rows.rs:964
+#: apps/gnome/src/depot_rows.rs:966
 msgid "from your bank"
 msgstr "von Ihrer Bank"
 
-#: apps/gnome/src/depot_rows.rs:965
+#: apps/gnome/src/depot_rows.rs:967
 msgid "entered by you"
 msgstr "von Ihnen erfasst"
 
-#: apps/gnome/src/depot_rows.rs:980
+#: apps/gnome/src/depot_rows.rs:982
 msgid "Not counted"
 msgstr "Nicht gezählt"
 
-#: apps/gnome/src/depot_rows.rs:981
+#: apps/gnome/src/depot_rows.rs:983
 msgid "Reversed by the bank"
 msgstr "Von der Bank storniert"
 
-#: apps/gnome/src/depot_rows.rs:995
+#: apps/gnome/src/depot_rows.rs:997
 msgid "Linked to its payment"
 msgstr "Mit seiner Zahlung verknüpft"
 
 #. Translators: {day} is a date, e.g. "9 December 2026".
-#: apps/gnome/src/depot_rows.rs:1064
+#: apps/gnome/src/depot_rows.rs:1066
 msgid "Price as of {day}"
 msgstr "Kurs vom {day}"
 
 #. Translators: a position's cost basis and its average price,
 #. e.g. "Cost 16.301,71 € · average 107,0094 €".
-#: apps/gnome/src/depot_rows.rs:1097
+#: apps/gnome/src/depot_rows.rs:1099
 msgid "Cost {cost} · average {average}"
 msgstr "Einstand {cost} · Durchschnitt {average}"
 
-#: apps/gnome/src/depot_rows.rs:1100
+#: apps/gnome/src/depot_rows.rs:1102
 msgid "Cost {cost}"
 msgstr "Einstand {cost}"
 
-#: apps/gnome/src/depot_rows.rs:1103
+#: apps/gnome/src/depot_rows.rs:1105
 msgid "Cost unknown"
 msgstr "Einstand unbekannt"
 
-#: apps/gnome/src/depot_rows.rs:1106
+#: apps/gnome/src/depot_rows.rs:1108
 msgid "Cost basis from your entries"
 msgstr "Einstand aus Ihren Buchungen"
 
-#: apps/gnome/src/depot_rows.rs:1107
+#: apps/gnome/src/depot_rows.rs:1109
 msgid "Cost basis from your bank’s average purchase price"
 msgstr "Einstand aus dem durchschnittlichen Kaufkurs Ihrer Bank"
 
 #. Translators: {quantity} is e.g. "10" or "2.000 €".
-#: apps/gnome/src/depot_rows.rs:1114
+#: apps/gnome/src/depot_rows.rs:1116
 msgid "Unknown: the cost of {quantity} isn’t known."
 msgstr "Unbekannt: Der Einstand von {quantity} ist nicht bekannt."
 
-#: apps/gnome/src/depot_rows.rs:1117
+#: apps/gnome/src/depot_rows.rs:1119
 msgid "Unknown: neither your entries nor your bank give the cost."
 msgstr "Unbekannt: Weder Ihre Buchungen noch Ihre Bank nennen den Einstand."
 
-#: apps/gnome/src/depot_rows.rs:1126
+#: apps/gnome/src/depot_rows.rs:1128
 msgid ""
 "Your bank’s average purchase price: {price} (not used: your entries explain "
 "the whole position)"
@@ -5215,29 +5216,29 @@ msgstr ""
 "Buchungen erklären die ganze Position)"
 
 #. Translators: e.g. "Realised +305,50 € (2026: +305,50 €)".
-#: apps/gnome/src/depot_rows.rs:1143
+#: apps/gnome/src/depot_rows.rs:1145
 msgid "Realised {total} ({year}: {this_year})"
 msgstr "Realisiert {total} ({year}: {this_year})"
 
-#: apps/gnome/src/depot_rows.rs:1146
+#: apps/gnome/src/depot_rows.rs:1148
 msgid "Realised {total}"
 msgstr "Realisiert {total}"
 
-#: apps/gnome/src/depot_rows.rs:1153
+#: apps/gnome/src/depot_rows.rs:1155
 msgid "Taxes withheld {amount}"
 msgstr "Einbehaltene Steuern {amount}"
 
-#: apps/gnome/src/depot_rows.rs:1164
+#: apps/gnome/src/depot_rows.rs:1166
 msgid "Sales without known taxes count with what was paid out after taxes."
 msgstr ""
 "Verkäufe ohne bekannte Steuern zählen mit dem Betrag, der nach Steuern "
 "ausgezahlt wurde."
 
-#: apps/gnome/src/depot_rows.rs:1169
+#: apps/gnome/src/depot_rows.rs:1171
 msgid "Dividends received {amount}"
 msgstr "Erhaltene Dividenden {amount}"
 
-#: apps/gnome/src/depot_rows.rs:1199
+#: apps/gnome/src/depot_rows.rs:1201
 msgid ""
 "Your entries explain {entries} of the {bank} your bank reports. Older "
 "purchases, a transfer or a split may be missing."
@@ -5246,11 +5247,11 @@ msgstr ""
 "Vielleicht fehlen ältere Käufe, eine Einlieferung oder ein Split."
 
 #. Translators: e.g. "A 1:4 split would explain the difference."
-#: apps/gnome/src/depot_rows.rs:1205
+#: apps/gnome/src/depot_rows.rs:1207
 msgid "A {old}:{new} split would explain the difference."
 msgstr "Ein Split {old}:{new} würde den Unterschied erklären."
 
-#: apps/gnome/src/depot_rows.rs:1215
+#: apps/gnome/src/depot_rows.rs:1217
 msgid ""
 "Your entries hold {surplus} more than your bank reports: a sale or transfer "
 "out may be missing."
@@ -5258,7 +5259,7 @@ msgstr ""
 "Ihre Buchungen enthalten {surplus} mehr, als Ihre Bank meldet: Vielleicht "
 "fehlt ein Verkauf oder eine Auslieferung."
 
-#: apps/gnome/src/depot_rows.rs:1221
+#: apps/gnome/src/depot_rows.rs:1223
 msgid ""
 "Your bank no longer lists this position, but your entries still hold "
 "{entries}: a sale or transfer out may be missing."
@@ -5266,11 +5267,11 @@ msgstr ""
 "Ihre Bank führt diese Position nicht mehr, Ihre Buchungen enthalten aber "
 "noch {entries}: Vielleicht fehlt ein Verkauf oder eine Auslieferung."
 
-#: apps/gnome/src/depot_rows.rs:1230
+#: apps/gnome/src/depot_rows.rs:1232
 msgid "Gains before taxes; not a tax statement."
 msgstr "Gewinne vor Steuern; keine Steuerbescheinigung."
 
-#: apps/gnome/src/depot_rows.rs:1238
+#: apps/gnome/src/depot_rows.rs:1240
 msgid "Show All {n} Purchase and Sale"
 msgid_plural "Show All {n} Purchases and Sales"
 msgstr[0] "Alle {n} Käufe und Verkäufe zeigen"
@@ -5372,60 +5373,60 @@ msgstr ""
 msgid "Not Sent"
 msgstr "Nicht gesendet"
 
-#: apps/gnome/src/holdings_view.rs:332
+#: apps/gnome/src/holdings_view.rs:333
 msgid "Positions"
 msgstr "Positionen"
 
-#: apps/gnome/src/holdings_view.rs:333
+#: apps/gnome/src/holdings_view.rs:334
 msgid "Movements"
 msgstr "Bewegungen"
 
-#: apps/gnome/src/holdings_view.rs:341
+#: apps/gnome/src/holdings_view.rs:342
 msgid "By _Value"
 msgstr "Nach _Wert"
 
-#: apps/gnome/src/holdings_view.rs:342
+#: apps/gnome/src/holdings_view.rs:343
 msgid "By _Name"
 msgstr "Nach _Name"
 
-#: apps/gnome/src/holdings_view.rs:343
+#: apps/gnome/src/holdings_view.rs:344
 msgid "By _Gain"
 msgstr "Nach _Gewinn"
 
-#: apps/gnome/src/holdings_view.rs:350 apps/gnome/src/holdings_view.rs:353
+#: apps/gnome/src/holdings_view.rs:351 apps/gnome/src/holdings_view.rs:354
 msgid "Sort Positions"
 msgstr "Positionen sortieren"
 
-#: apps/gnome/src/holdings_view.rs:380 apps/gnome/src/transactions.rs:845
+#: apps/gnome/src/holdings_view.rs:381 apps/gnome/src/transactions.rs:845
 msgid "Show _All"
 msgstr "_Alle anzeigen"
 
-#: apps/gnome/src/holdings_view.rs:801
+#: apps/gnome/src/holdings_view.rs:802
 msgid "Add _Security…"
 msgstr "_Wertpapier hinzufügen …"
 
-#: apps/gnome/src/holdings_view.rs:806
+#: apps/gnome/src/holdings_view.rs:807
 msgid "_Update Prices…"
 msgstr "Kurse _aktualisieren …"
 
-#: apps/gnome/src/holdings_view.rs:809
+#: apps/gnome/src/holdings_view.rs:810
 msgid "Get _Older Movements From Bank…"
 msgstr "Ä_ltere Bewegungen von der Bank abrufen …"
 
-#: apps/gnome/src/holdings_view.rs:823
+#: apps/gnome/src/holdings_view.rs:824
 msgid "All Types"
 msgstr "Alle Arten"
 
 #. Translators: the Movements list shows one security's only.
-#: apps/gnome/src/holdings_view.rs:885
+#: apps/gnome/src/holdings_view.rs:886
 msgid "Only “{name}”"
 msgstr "Nur „{name}“"
 
-#: apps/gnome/src/holdings_view.rs:913
+#: apps/gnome/src/holdings_view.rs:914
 msgid "No Purchases or Sales"
 msgstr "Keine Käufe oder Verkäufe"
 
-#: apps/gnome/src/holdings_view.rs:915
+#: apps/gnome/src/holdings_view.rs:916
 msgid ""
 "Purchases, sales and transfers of this securities account show here. Their "
 "payments stay on the account that paid them."
@@ -5433,20 +5434,20 @@ msgstr ""
 "Käufe, Verkäufe, Ein- und Auslieferungen dieses Depots erscheinen hier. Ihre "
 "Zahlungen bleiben auf dem Konto, das sie bezahlt hat."
 
-#: apps/gnome/src/holdings_view.rs:918
+#: apps/gnome/src/holdings_view.rs:919
 msgid "No Positions"
 msgstr "Keine Positionen"
 
-#: apps/gnome/src/holdings_view.rs:920
+#: apps/gnome/src/holdings_view.rs:921
 msgid "The securities this account holds show here, with their value and gain."
 msgstr ""
 "Die Wertpapiere dieses Depots erscheinen hier, mit ihrem Wert und Gewinn."
 
-#: apps/gnome/src/holdings_view.rs:1470
+#: apps/gnome/src/holdings_view.rs:1471
 msgid "Value chart"
 msgstr "Wertdiagramm"
 
-#: apps/gnome/src/holdings_view.rs:1482
+#: apps/gnome/src/holdings_view.rs:1483
 msgid ""
 "The value’s development shows here once there are prices from at least two "
 "weeks."
@@ -5454,19 +5455,19 @@ msgstr ""
 "Die Entwicklung des Werts erscheint hier, sobald es Kurse aus mindestens "
 "zwei Wochen gibt."
 
-#: apps/gnome/src/holdings_view.rs:1517
+#: apps/gnome/src/holdings_view.rs:1518
 msgid "_Review Entry"
 msgstr "Buchung _prüfen"
 
-#: apps/gnome/src/holdings_view.rs:1547 apps/gnome/src/holdings_view.rs:1565
+#: apps/gnome/src/holdings_view.rs:1548 apps/gnome/src/holdings_view.rs:1566
 msgid "Purchases and Sales"
 msgstr "Käufe und Verkäufe"
 
-#: apps/gnome/src/holdings_view.rs:1556 apps/gnome/src/holdings_view.rs:1560
+#: apps/gnome/src/holdings_view.rs:1557 apps/gnome/src/holdings_view.rs:1561
 msgid "Add Entry"
 msgstr "Buchung hinzufügen"
 
-#: apps/gnome/src/holdings_view.rs:1568
+#: apps/gnome/src/holdings_view.rs:1569
 msgid ""
 "No purchases or sales yet. Add them to have Kontofux compute the cost and "
 "gains of this position itself."
@@ -5474,119 +5475,119 @@ msgstr ""
 "Noch keine Käufe oder Verkäufe. Fügen Sie sie hinzu, damit Kontofux Einstand "
 "und Gewinne dieser Position selbst berechnet."
 
-#: apps/gnome/src/holdings_view.rs:1586 apps/gnome/src/overview.rs:194
+#: apps/gnome/src/holdings_view.rs:1587 apps/gnome/src/overview.rs:196
 msgid "Value Development"
 msgstr "Wertentwicklung"
 
-#: apps/gnome/src/i18n.rs:153
+#: crates/kontofux-app/src/i18n.rs:167
 msgid "January"
 msgstr "Januar"
 
-#: apps/gnome/src/i18n.rs:154
+#: crates/kontofux-app/src/i18n.rs:168
 msgid "February"
 msgstr "Februar"
 
-#: apps/gnome/src/i18n.rs:155
+#: crates/kontofux-app/src/i18n.rs:169
 msgid "March"
 msgstr "März"
 
-#: apps/gnome/src/i18n.rs:156
+#: crates/kontofux-app/src/i18n.rs:170
 msgid "April"
 msgstr "April"
 
-#: apps/gnome/src/i18n.rs:157
+#: crates/kontofux-app/src/i18n.rs:171
 msgid "May"
 msgstr "Mai"
 
-#: apps/gnome/src/i18n.rs:158
+#: crates/kontofux-app/src/i18n.rs:172
 msgid "June"
 msgstr "Juni"
 
-#: apps/gnome/src/i18n.rs:159
+#: crates/kontofux-app/src/i18n.rs:173
 msgid "July"
 msgstr "Juli"
 
-#: apps/gnome/src/i18n.rs:160
+#: crates/kontofux-app/src/i18n.rs:174
 msgid "August"
 msgstr "August"
 
-#: apps/gnome/src/i18n.rs:161
+#: crates/kontofux-app/src/i18n.rs:175
 msgid "September"
 msgstr "September"
 
-#: apps/gnome/src/i18n.rs:162
+#: crates/kontofux-app/src/i18n.rs:176
 msgid "October"
 msgstr "Oktober"
 
-#: apps/gnome/src/i18n.rs:163
+#: crates/kontofux-app/src/i18n.rs:177
 msgid "November"
 msgstr "November"
 
-#: apps/gnome/src/i18n.rs:164
+#: crates/kontofux-app/src/i18n.rs:178
 msgid "December"
 msgstr "Dezember"
 
-#: apps/gnome/src/i18n.rs:179
+#: crates/kontofux-app/src/i18n.rs:193
 msgctxt "month abbreviation"
 msgid "Jan"
 msgstr "Jan"
 
-#: apps/gnome/src/i18n.rs:180
+#: crates/kontofux-app/src/i18n.rs:194
 msgctxt "month abbreviation"
 msgid "Feb"
 msgstr "Feb"
 
-#: apps/gnome/src/i18n.rs:181
+#: crates/kontofux-app/src/i18n.rs:195
 msgctxt "month abbreviation"
 msgid "Mar"
 msgstr "Mär"
 
-#: apps/gnome/src/i18n.rs:182
+#: crates/kontofux-app/src/i18n.rs:196
 msgctxt "month abbreviation"
 msgid "Apr"
 msgstr "Apr"
 
-#: apps/gnome/src/i18n.rs:183
+#: crates/kontofux-app/src/i18n.rs:197
 msgctxt "month abbreviation"
 msgid "May"
 msgstr "Mai"
 
-#: apps/gnome/src/i18n.rs:184
+#: crates/kontofux-app/src/i18n.rs:198
 msgctxt "month abbreviation"
 msgid "Jun"
 msgstr "Jun"
 
-#: apps/gnome/src/i18n.rs:185
+#: crates/kontofux-app/src/i18n.rs:199
 msgctxt "month abbreviation"
 msgid "Jul"
 msgstr "Jul"
 
-#: apps/gnome/src/i18n.rs:186
+#: crates/kontofux-app/src/i18n.rs:200
 msgctxt "month abbreviation"
 msgid "Aug"
 msgstr "Aug"
 
-#: apps/gnome/src/i18n.rs:187
+#: crates/kontofux-app/src/i18n.rs:201
 msgctxt "month abbreviation"
 msgid "Sep"
 msgstr "Sep"
 
-#: apps/gnome/src/i18n.rs:188
+#: crates/kontofux-app/src/i18n.rs:202
 msgctxt "month abbreviation"
 msgid "Oct"
 msgstr "Okt"
 
-#: apps/gnome/src/i18n.rs:189
+#: crates/kontofux-app/src/i18n.rs:203
 msgctxt "month abbreviation"
 msgid "Nov"
 msgstr "Nov"
 
-#: apps/gnome/src/i18n.rs:190
+#: crates/kontofux-app/src/i18n.rs:204
 msgctxt "month abbreviation"
 msgid "Dec"
 msgstr "Dez"
 
-#: apps/gnome/src/i18n.rs:191
+#: crates/kontofux-app/src/i18n.rs:205
 msgctxt "month abbreviation"
 msgid "?"
 msgstr "?"
@@ -5911,11 +5912,11 @@ msgstr "Von Konto"
 msgid "End-to-End Reference"
 msgstr "Ende-zu-Ende-Referenz"
 
-#: apps/gnome/src/order_review.rs:260 apps/gnome/src/payment_form.rs:884
+#: apps/gnome/src/order_review.rs:260 apps/gnome/src/payment_form.rs:888
 msgid "First Execution"
 msgstr "Erste Ausführung"
 
-#: apps/gnome/src/order_review.rs:262 apps/gnome/src/payment_form.rs:885
+#: apps/gnome/src/order_review.rs:262 apps/gnome/src/payment_form.rs:889
 msgid "Until Cancelled"
 msgstr "Bis auf Widerruf"
 
@@ -5937,7 +5938,7 @@ msgid "Changed From"
 msgstr "Geändert ab"
 
 #: apps/gnome/src/order_review.rs:273
-#: apps/gnome/src/standing_orders_view.rs:347
+#: apps/gnome/src/standing_orders_view.rs:348
 msgid "At Once"
 msgstr "Sofort"
 
@@ -5945,7 +5946,7 @@ msgstr "Sofort"
 msgid "Deleted From"
 msgstr "Gelöscht ab"
 
-#: apps/gnome/src/overview.rs:195
+#: apps/gnome/src/overview.rs:197
 msgid ""
 "The value’s development shows here once there are prices from at least two "
 "periods."
@@ -6234,7 +6235,7 @@ msgid "Suspension Not Sent"
 msgstr "Aussetzung nicht gesendet"
 
 #: apps/gnome/src/payment_dialog.rs:764
-#: apps/gnome/src/standing_orders_view.rs:331
+#: apps/gnome/src/standing_orders_view.rs:332
 msgid "Standing Order Not Suspended"
 msgstr "Dauerauftrag nicht ausgesetzt"
 
@@ -6263,7 +6264,7 @@ msgid "Deletion Not Sent"
 msgstr "Löschung nicht gesendet"
 
 #: apps/gnome/src/payment_dialog.rs:773
-#: apps/gnome/src/standing_orders_view.rs:376
+#: apps/gnome/src/standing_orders_view.rs:377
 msgid "Standing Order Not Deleted"
 msgstr "Dauerauftrag nicht gelöscht"
 
@@ -6288,7 +6289,7 @@ msgstr ""
 "angenommen."
 
 #: apps/gnome/src/payment_dialog.rs:782
-#: apps/gnome/src/scheduled_transfers_view.rs:209
+#: apps/gnome/src/scheduled_transfers_view.rs:210
 msgid "Transfer Not Changed"
 msgstr "Überweisung nicht geändert"
 
@@ -6314,7 +6315,7 @@ msgstr ""
 "angenommen. Sie wird nicht ausgeführt."
 
 #: apps/gnome/src/payment_dialog.rs:791
-#: apps/gnome/src/scheduled_transfers_view.rs:218
+#: apps/gnome/src/scheduled_transfers_view.rs:219
 msgid "Transfer Not Deleted"
 msgstr "Überweisung nicht gelöscht"
 
@@ -6618,19 +6619,19 @@ msgid_plural "Every {n} weeks on {day}"
 msgstr[0] "Jede Woche am {day}"
 msgstr[1] "Alle {n} Wochen am {day}"
 
-#: apps/gnome/src/payment_form.rs:397
+#: apps/gnome/src/payment_form.rs:401
 msgid "Amount in Euro"
 msgstr "Betrag in Euro"
 
-#: apps/gnome/src/payment_form.rs:400
+#: apps/gnome/src/payment_form.rs:404
 msgid "End-to-End Reference (Optional)"
 msgstr "Ende-zu-Ende-Referenz (optional)"
 
-#: apps/gnome/src/payment_form.rs:713 apps/gnome/src/payment_form.rs:714
+#: apps/gnome/src/payment_form.rs:717 apps/gnome/src/payment_form.rs:718
 msgid "Remove Date"
 msgstr "Datum entfernen"
 
-#: apps/gnome/src/payment_form.rs:815
+#: apps/gnome/src/payment_form.rs:819
 msgid ""
 "This is a weekend or bank holiday: your bank may carry the order out on the "
 "next business day."
@@ -6638,53 +6639,53 @@ msgstr ""
 "Dieser Tag ist ein Wochenende oder Bankfeiertag: Ihre Bank führt den Auftrag "
 "möglicherweise erst am nächsten Geschäftstag aus."
 
-#: apps/gnome/src/payment_form.rs:826
+#: apps/gnome/src/payment_form.rs:830
 msgid "Third-to-Last Day of the Month"
 msgstr "Drittletzter Tag des Monats"
 
-#: apps/gnome/src/payment_form.rs:827
+#: apps/gnome/src/payment_form.rs:831
 msgid "Second-to-Last Day of the Month"
 msgstr "Vorletzter Tag des Monats"
 
-#: apps/gnome/src/payment_form.rs:828
+#: apps/gnome/src/payment_form.rs:832
 msgid "Last Day of the Month"
 msgstr "Letzter Tag des Monats"
 
-#: apps/gnome/src/payment_form.rs:872
+#: apps/gnome/src/payment_form.rs:876
 msgid "Frequency"
 msgstr "Rhythmus"
 
-#: apps/gnome/src/payment_form.rs:873 apps/gnome/src/report_text.rs:616
+#: apps/gnome/src/payment_form.rs:877 apps/gnome/src/report_text.rs:616
 msgid "Monthly"
 msgstr "Monatlich"
 
-#: apps/gnome/src/payment_form.rs:873 apps/gnome/src/report_text.rs:614
+#: apps/gnome/src/payment_form.rs:877 apps/gnome/src/report_text.rs:614
 msgid "Weekly"
 msgstr "Wöchentlich"
 
-#: apps/gnome/src/payment_form.rs:882
+#: apps/gnome/src/payment_form.rs:886
 msgid "Interval"
 msgstr "Turnus"
 
-#: apps/gnome/src/payment_form.rs:883
+#: apps/gnome/src/payment_form.rs:887
 msgid "Day of Execution"
 msgstr "Ausführungstag"
 
-#: apps/gnome/src/payment_form.rs:884
+#: apps/gnome/src/payment_form.rs:888
 #: apps/gnome/src/scheduled_transfers_view.rs:152
-#: apps/gnome/src/standing_orders_view.rs:291
+#: apps/gnome/src/standing_orders_view.rs:292
 msgid "Choose a Date"
 msgstr "Datum wählen"
 
-#: apps/gnome/src/payment_form.rs:885
+#: apps/gnome/src/payment_form.rs:889
 msgid "Last Execution (Optional)"
 msgstr "Letzte Ausführung (optional)"
 
-#: apps/gnome/src/payment_form.rs:979
+#: apps/gnome/src/payment_form.rs:983
 msgid "Number of months between executions"
 msgstr "Anzahl der Monate zwischen den Ausführungen"
 
-#: apps/gnome/src/payment_form.rs:980
+#: apps/gnome/src/payment_form.rs:984
 msgid "Number of weeks between executions"
 msgstr "Anzahl der Wochen zwischen den Ausführungen"
 
@@ -7045,13 +7046,13 @@ msgstr "Name oder IBAN suchen"
 msgid "_Edit Address Book…"
 msgstr "Adressbuch _bearbeiten …"
 
-#: apps/gnome/src/recurring_dialog.rs:53
+#: apps/gnome/src/recurring_dialog.rs:54
 msgid "This transaction names no counterparty to recognise its payments by."
 msgstr ""
 "Diese Transaktion nennt keine Gegenseite, an der ihre Zahlungen erkannt "
 "werden könnten."
 
-#: apps/gnome/src/recurring_dialog.rs:55
+#: apps/gnome/src/recurring_dialog.rs:56
 msgid ""
 "Only payments of one counterparty in one direction can be marked as one "
 "recurring payment."
@@ -7059,32 +7060,32 @@ msgstr ""
 "Nur Zahlungen einer Gegenseite in eine Richtung können als eine regelmäßige "
 "Zahlung markiert werden."
 
-#: apps/gnome/src/recurring_dialog.rs:66
+#: apps/gnome/src/recurring_dialog.rs:67
 msgid "The next payment must come after the latest one on {date}."
 msgstr "Die nächste Zahlung muss nach der letzten am {date} kommen."
 
-#: apps/gnome/src/recurring_dialog.rs:70 apps/gnome/src/recurring_dialog.rs:221
+#: apps/gnome/src/recurring_dialog.rs:71 apps/gnome/src/recurring_dialog.rs:222
 msgid "The next payment must lie within the next four years."
 msgstr "Die nächste Zahlung muss in den nächsten vier Jahren liegen."
 
-#: apps/gnome/src/recurring_dialog.rs:102
+#: apps/gnome/src/recurring_dialog.rs:103
 msgid "This recurring payment no longer exists."
 msgstr "Diese regelmäßige Zahlung gibt es nicht mehr."
 
-#: apps/gnome/src/recurring_dialog.rs:115
+#: apps/gnome/src/recurring_dialog.rs:116
 msgid "Repeats"
 msgstr "Wiederholung"
 
 #. Translators: {currency} e.g. "€".
-#: apps/gnome/src/recurring_dialog.rs:120
+#: apps/gnome/src/recurring_dialog.rs:121
 msgid "Expected Amount ({currency})"
 msgstr "Erwarteter Betrag ({currency})"
 
-#: apps/gnome/src/recurring_dialog.rs:127
+#: apps/gnome/src/recurring_dialog.rs:128
 msgid "Next Payment"
 msgstr "Nächste Zahlung"
 
-#: apps/gnome/src/recurring_dialog.rs:133
+#: apps/gnome/src/recurring_dialog.rs:134
 msgid ""
 "Payments to “{payee}” of about this amount count as this recurring payment. "
 "The forecast and the fixed costs expect the next one at once."
@@ -7092,7 +7093,7 @@ msgstr ""
 "Zahlungen an „{payee}“ in etwa dieser Höhe zählen zu dieser regelmäßigen "
 "Zahlung. Prognose und Fixkosten rechnen sofort mit der nächsten."
 
-#: apps/gnome/src/recurring_dialog.rs:136
+#: apps/gnome/src/recurring_dialog.rs:137
 msgid ""
 "Payments from “{payee}” of about this amount count as this recurring "
 "payment. The forecast expects the next one at once."
@@ -7100,32 +7101,32 @@ msgstr ""
 "Zahlungen von „{payee}“ in etwa dieser Höhe zählen zu dieser regelmäßigen "
 "Zahlung. Die Prognose rechnet sofort mit der nächsten."
 
-#: apps/gnome/src/recurring_dialog.rs:178
+#: apps/gnome/src/recurring_dialog.rs:179
 msgid "_Mark"
 msgstr "_Markieren"
 
-#: apps/gnome/src/recurring_dialog.rs:188 apps/gnome/src/transactions.rs:2123
+#: apps/gnome/src/recurring_dialog.rs:189 apps/gnome/src/transactions.rs:2123
 msgid "Recurring Payment"
 msgstr "Regelmäßige Zahlung"
 
-#: apps/gnome/src/recurring_dialog.rs:188
+#: apps/gnome/src/recurring_dialog.rs:189
 msgid "Mark as Recurring"
 msgstr "Als regelmäßig markieren"
 
-#: apps/gnome/src/recurring_dialog.rs:220
+#: apps/gnome/src/recurring_dialog.rs:221
 msgid "Next payment"
 msgstr "Nächste Zahlung"
 
-#: apps/gnome/src/recurring_dialog.rs:238
+#: apps/gnome/src/recurring_dialog.rs:239
 msgid "“{payee}” saved"
 msgstr "„{payee}“ gespeichert"
 
-#: apps/gnome/src/recurring_dialog.rs:238
+#: apps/gnome/src/recurring_dialog.rs:239
 msgid "“{payee}” marked as recurring"
 msgstr "„{payee}“ als regelmäßig markiert"
 
 #. Translators: {payee} e.g. "Spotify AB".
-#: apps/gnome/src/recurring_dialog.rs:264
+#: apps/gnome/src/recurring_dialog.rs:265
 msgid "“{payee}” is no longer marked as recurring"
 msgstr "„{payee}“ ist nicht mehr als regelmäßig markiert"
 
@@ -7850,178 +7851,178 @@ msgstr "„{payee}“ gilt wieder als aktiv"
 msgid "Categorised as “{category}”"
 msgstr "Als „{category}“ kategorisiert"
 
-#: apps/gnome/src/reports.rs:553 apps/gnome/src/reports.rs:659
+#: apps/gnome/src/reports.rs:553 apps/gnome/src/reports.rs:661
 msgid "_Always…"
 msgstr "_Immer …"
 
-#: apps/gnome/src/reports.rs:595
+#: apps/gnome/src/reports.rs:597
 msgid "{n} transaction categorised as “{category}”"
 msgid_plural "{n} transactions categorised as “{category}”"
 msgstr[0] "{n} Transaktion als „{category}“ kategorisiert"
 msgstr[1] "{n} Transaktionen als „{category}“ kategorisiert"
 
-#: apps/gnome/src/reports.rs:602
+#: apps/gnome/src/reports.rs:604
 msgid "{n} transaction left to the rules again"
 msgid_plural "{n} transactions left to the rules again"
 msgstr[0] "{n} Transaktion wieder den Regeln überlassen"
 msgstr[1] "{n} Transaktionen wieder den Regeln überlassen"
 
 #
-#: apps/gnome/src/reports.rs:631
+#: apps/gnome/src/reports.rs:633
 msgid "The selected transactions are already marked as transfers"
 msgstr "Die ausgewählten Transaktionen sind bereits als Umbuchungen markiert"
 
 #
-#: apps/gnome/src/reports.rs:633
+#: apps/gnome/src/reports.rs:635
 msgid "The selected transactions are already marked as no transfers"
 msgstr ""
 "Die ausgewählten Transaktionen sind bereits als keine Umbuchungen markiert"
 
 #
-#: apps/gnome/src/reports.rs:643 apps/gnome/src/transfers_dialog.rs:318
+#: apps/gnome/src/reports.rs:645 apps/gnome/src/transfers_dialog.rs:318
 msgid "{n} transaction marked as a transfer between your accounts"
 msgid_plural "{n} transactions marked as transfers between your accounts"
 msgstr[0] "{n} Transaktion als Umbuchung zwischen Ihren Konten markiert"
 msgstr[1] "{n} Transaktionen als Umbuchungen zwischen Ihren Konten markiert"
 
 #
-#: apps/gnome/src/reports.rs:648
+#: apps/gnome/src/reports.rs:650
 msgid "{n} transaction marked as no transfer"
 msgid_plural "{n} transactions marked as no transfer"
 msgstr[0] "{n} Transaktion als keine Umbuchung markiert"
 msgstr[1] "{n} Transaktionen als keine Umbuchungen markiert"
 
-#: apps/gnome/src/reports.rs:743
+#: apps/gnome/src/reports.rs:745
 msgid "This category no longer exists."
 msgstr "Diese Kategorie gibt es nicht mehr."
 
-#: apps/gnome/src/reports.rs:744
+#: apps/gnome/src/reports.rs:746
 msgid "This rule no longer exists."
 msgstr "Diese Regel gibt es nicht mehr."
 
-#: apps/gnome/src/reports.rs:745
+#: apps/gnome/src/reports.rs:747
 msgid "This transaction no longer exists."
 msgstr "Diese Transaktion gibt es nicht mehr."
 
-#: apps/gnome/src/reports.rs:746
+#: apps/gnome/src/reports.rs:748
 msgid "This built-in rule no longer exists."
 msgstr "Diese eingebaute Regel gibt es nicht mehr."
 
-#: apps/gnome/src/reports.rs:748
+#: apps/gnome/src/reports.rs:750
 msgid "This name is too long."
 msgstr "Dieser Name ist zu lang."
 
-#: apps/gnome/src/reports.rs:749
+#: apps/gnome/src/reports.rs:751
 msgid "This name contains characters that can’t be used."
 msgstr "Dieser Name enthält Zeichen, die nicht verwendet werden können."
 
-#: apps/gnome/src/reports.rs:750
+#: apps/gnome/src/reports.rs:752
 msgid "Another category here already has this name."
 msgstr "Eine andere Kategorie hier hat schon diesen Namen."
 
-#: apps/gnome/src/reports.rs:751
+#: apps/gnome/src/reports.rs:753
 msgid "Subcategories can’t have subcategories of their own."
 msgstr "Unterkategorien können keine eigenen Unterkategorien haben."
 
-#: apps/gnome/src/reports.rs:752
+#: apps/gnome/src/reports.rs:754
 msgid "A subcategory always counts like its parent category."
 msgstr "Eine Unterkategorie zählt immer wie ihre übergeordnete Kategorie."
 
-#: apps/gnome/src/reports.rs:753
+#: apps/gnome/src/reports.rs:755
 msgid "There are too many categories."
 msgstr "Es gibt zu viele Kategorien."
 
-#: apps/gnome/src/reports.rs:754
+#: apps/gnome/src/reports.rs:756
 msgid "There are too many rules."
 msgstr "Es gibt zu viele Regeln."
 
-#: apps/gnome/src/reports.rs:756
+#: apps/gnome/src/reports.rs:758
 msgid "A rule needs a counterparty, text, code or identifier to look for."
 msgstr ""
 "Eine Regel braucht eine Gegenseite, einen Text, einen Code oder eine "
 "Kennung, nach der sie sucht."
 
-#: apps/gnome/src/reports.rs:758
+#: apps/gnome/src/reports.rs:760
 msgid "A rule can have at most 8 conditions."
 msgstr "Eine Regel kann höchstens 8 Bedingungen haben."
 
-#: apps/gnome/src/reports.rs:760
+#: apps/gnome/src/reports.rs:762
 msgid "Transactions can’t move to a category being deleted."
 msgstr ""
 "Transaktionen können nicht in eine Kategorie verschoben werden, die gelöscht "
 "wird."
 
-#: apps/gnome/src/reports.rs:761
+#: apps/gnome/src/reports.rs:763
 msgid "Periods can start on day 1 to 28 of a month."
 msgstr "Zeiträume können am 1. bis 28. eines Monats beginnen."
 
-#: apps/gnome/src/reports.rs:762
+#: apps/gnome/src/reports.rs:764
 msgid "This payer can’t be chosen as your salary."
 msgstr "Diese Einnahme kann nicht als Ihr Gehalt gewählt werden."
 
-#: apps/gnome/src/reports.rs:763
+#: apps/gnome/src/reports.rs:765
 msgid "Too many payers were marked as not your salary."
 msgstr "Zu viele Einnahmen wurden als nicht Ihr Gehalt markiert."
 
-#: apps/gnome/src/reports.rs:764
+#: apps/gnome/src/reports.rs:766
 msgid "This budget no longer exists."
 msgstr "Dieses Budget gibt es nicht mehr."
 
-#: apps/gnome/src/reports.rs:765
+#: apps/gnome/src/reports.rs:767
 msgid "There are too many budgets."
 msgstr "Es gibt zu viele Budgets."
 
-#: apps/gnome/src/reports.rs:766
+#: apps/gnome/src/reports.rs:768
 msgid "This budget’s amount was changed too often."
 msgstr "Der Betrag dieses Budgets wurde zu oft geändert."
 
-#: apps/gnome/src/reports.rs:769
+#: apps/gnome/src/reports.rs:771
 msgid "This recurring payment can’t be changed."
 msgstr "Diese regelmäßige Zahlung kann nicht geändert werden."
 
-#: apps/gnome/src/reports.rs:771
+#: apps/gnome/src/reports.rs:773
 msgid "Too many recurring payments were marked as ended or not recurring."
 msgstr ""
 "Zu viele regelmäßige Zahlungen wurden als beendet oder nicht regelmäßig "
 "markiert."
 
-#: apps/gnome/src/reports.rs:773
+#: apps/gnome/src/reports.rs:775
 msgid "This recurring payment is no longer marked."
 msgstr "Diese regelmäßige Zahlung ist nicht mehr markiert."
 
-#: apps/gnome/src/reports.rs:774
+#: apps/gnome/src/reports.rs:776
 msgid "Too many payments were marked as recurring."
 msgstr "Zu viele Zahlungen wurden als regelmäßig markiert."
 
-#: apps/gnome/src/reports.rs:775 apps/gnome/src/reports.rs:777
+#: apps/gnome/src/reports.rs:777 apps/gnome/src/reports.rs:779
 #: apps/gnome/src/rule_dialog.rs:203 apps/gnome/src/window.rs:1750
 msgid "This account no longer exists."
 msgstr "Dieses Konto gibt es nicht mehr."
 
-#: apps/gnome/src/reports.rs:776
+#: apps/gnome/src/reports.rs:778
 msgid "This account group no longer exists."
 msgstr "Diese Kontogruppe gibt es nicht mehr."
 
 #
-#: apps/gnome/src/reports.rs:778
+#: apps/gnome/src/reports.rs:780
 msgid "Please enter a valid IBAN."
 msgstr "Bitte geben Sie eine gültige IBAN ein."
 
-#: apps/gnome/src/reports.rs:779
+#: apps/gnome/src/reports.rs:781
 msgid "One of your accounts already has this IBAN."
 msgstr "Eines Ihrer Konten hat bereits diese IBAN."
 
 #
-#: apps/gnome/src/reports.rs:780
+#: apps/gnome/src/reports.rs:782
 msgid "There are too many accounts outside Kontofux."
 msgstr "Es gibt zu viele Konten außerhalb von Kontofux."
 
 #
-#: apps/gnome/src/reports.rs:781
+#: apps/gnome/src/reports.rs:783
 msgid "This suggestion can’t be changed."
 msgstr "Dieser Vorschlag kann nicht geändert werden."
 
-#: apps/gnome/src/reports.rs:782
+#: apps/gnome/src/reports.rs:784
 msgid "Too many suggestions were rejected."
 msgstr "Es wurden zu viele Vorschläge abgelehnt."
 
@@ -8455,23 +8456,23 @@ msgstr "Ausführen am"
 msgid "Change Scheduled Transfer"
 msgstr "Terminüberweisung ändern"
 
-#: apps/gnome/src/saver.rs:349
+#: apps/gnome/src/saver.rs:119
 msgid "Changes not saved: the database file was replaced outside Kontofux"
 msgstr ""
 "Änderungen nicht gespeichert: Die Datenbankdatei wurde außerhalb von "
 "Kontofux ersetzt"
 
-#: apps/gnome/src/saver.rs:350
+#: apps/gnome/src/saver.rs:120
 msgid "Changes not saved: the disk is full"
 msgstr "Änderungen nicht gespeichert: Der Datenträger ist voll"
 
-#: apps/gnome/src/saver.rs:352
+#: apps/gnome/src/saver.rs:122
 msgid "Changes not saved: Kontofux may not write to the database folder"
 msgstr ""
 "Änderungen nicht gespeichert: Kontofux darf nicht in den Datenbankordner "
 "schreiben"
 
-#: apps/gnome/src/saver.rs:354
+#: apps/gnome/src/saver.rs:124
 msgid "Changes not saved: the disk is read-only"
 msgstr "Änderungen nicht gespeichert: Der Datenträger ist schreibgeschützt"
 
@@ -8574,31 +8575,31 @@ msgstr "Dauerauftrag ändern"
 msgid "Standing Order Not Possible"
 msgstr "Dauerauftrag nicht möglich"
 
-#: apps/gnome/src/standing_orders_view.rs:287
+#: apps/gnome/src/standing_orders_view.rs:288
 msgid "Skip"
 msgstr "Aussetzen"
 
-#: apps/gnome/src/standing_orders_view.rs:288
+#: apps/gnome/src/standing_orders_view.rs:289
 msgid "Next Executions"
 msgstr "Nächste Ausführungen"
 
-#: apps/gnome/src/standing_orders_view.rs:288
+#: apps/gnome/src/standing_orders_view.rs:289
 msgid "Until a Date"
 msgstr "Bis zu einem Datum"
 
-#: apps/gnome/src/standing_orders_view.rs:289
+#: apps/gnome/src/standing_orders_view.rs:290
 msgid "Executions"
 msgstr "Ausführungen"
 
-#: apps/gnome/src/standing_orders_view.rs:291
+#: apps/gnome/src/standing_orders_view.rs:292
 msgid "Last Skipped Execution"
 msgstr "Letzte ausgesetzte Ausführung"
 
-#: apps/gnome/src/standing_orders_view.rs:302
+#: apps/gnome/src/standing_orders_view.rs:303
 msgid "Suspension"
 msgstr "Aussetzung"
 
-#: apps/gnome/src/standing_orders_view.rs:303
+#: apps/gnome/src/standing_orders_view.rs:304
 msgid ""
 "Your bank skips these executions of the standing order and executes it again "
 "afterwards."
@@ -8606,19 +8607,19 @@ msgstr ""
 "Ihre Bank lässt diese Ausführungen des Dauerauftrags aus und führt ihn "
 "danach wieder aus."
 
-#: apps/gnome/src/standing_orders_view.rs:313
+#: apps/gnome/src/standing_orders_view.rs:314
 msgid "Suspend Standing Order"
 msgstr "Dauerauftrag aussetzen"
 
-#: apps/gnome/src/standing_orders_view.rs:322
+#: apps/gnome/src/standing_orders_view.rs:323
 msgid "Choose the last execution to skip."
 msgstr "Wählen Sie die letzte Ausführung, die ausgesetzt werden soll."
 
-#: apps/gnome/src/standing_orders_view.rs:344
+#: apps/gnome/src/standing_orders_view.rs:345
 msgid "Deletion"
 msgstr "Löschung"
 
-#: apps/gnome/src/standing_orders_view.rs:345
+#: apps/gnome/src/standing_orders_view.rs:346
 msgid ""
 "Your bank can delete the standing order from a later execution on: it is "
 "executed for the last time before that date. Leave the date empty to delete "
@@ -8628,11 +8629,11 @@ msgstr ""
 "wird vor diesem Datum zum letzten Mal ausgeführt. Lassen Sie das Datum leer, "
 "um ihn sofort zu löschen."
 
-#: apps/gnome/src/standing_orders_view.rs:346
+#: apps/gnome/src/standing_orders_view.rs:347
 msgid "No Executions From"
 msgstr "Keine Ausführungen ab"
 
-#: apps/gnome/src/standing_orders_view.rs:354
+#: apps/gnome/src/standing_orders_view.rs:355
 msgid "Delete Standing Order"
 msgstr "Dauerauftrag löschen"
 

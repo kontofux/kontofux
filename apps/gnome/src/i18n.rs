@@ -149,20 +149,34 @@ mod tests {
         content.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned).collect()
     }
 
-    /// The source files of this crate with translatable strings.
-    fn files_with_translatable_strings() -> Vec<String> {
-        let mut found = Vec::new();
-        for (dir, extension, marker) in [("src", "rs", "gettext("), ("resources", "ui", "translatable=\"yes\"")] {
-            let dir_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
-            for entry in std::fs::read_dir(&dir_path).unwrap() {
-                let path = entry.unwrap().path();
-                if path.extension().is_some_and(|e| e == extension)
-                    && std::fs::read_to_string(&path).unwrap().contains(marker)
-                {
-                    found.push(format!("apps/gnome/{dir}/{}", path.file_name().unwrap().to_string_lossy()));
-                }
+    /// The files under `dir` (relative to the repository, recursively) with
+    /// `extension` that contain `marker`, relative to the repository.
+    fn files_containing(dir: &str, extension: &str, marker: &str, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(repo_root().join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            let name = format!("{dir}/{}", path.file_name().unwrap().to_string_lossy());
+            if path.is_dir() {
+                files_containing(&name, extension, marker, found);
+            } else if path.extension().is_some_and(|e| e == extension)
+                && std::fs::read_to_string(&path).unwrap().contains(marker)
+            {
+                found.push(name);
             }
         }
+    }
+
+    /// The source files with translatable strings: this crate's and
+    /// kontofux-app's, whose texts are in the same catalog.
+    fn files_with_translatable_strings() -> Vec<String> {
+        let mut found = Vec::new();
+        for (dir, extension, marker) in [
+            ("apps/gnome/src", "rs", "gettext("),
+            ("apps/gnome/resources", "ui", "translatable=\"yes\""),
+            ("crates/kontofux-app/src", "rs", "gettext("),
+        ] {
+            files_containing(dir, extension, marker, &mut found);
+        }
+        assert!(found.iter().any(|file| file.starts_with("crates/")), "kontofux-app's files are searched");
         found.sort();
         found
     }

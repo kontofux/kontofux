@@ -5,9 +5,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! Translations of the shared code. Its texts are English msgids of the one
-//! catalog every Kontofux app uses (`po/`), marked with the gettext
-//! functions below. They have the gettext library's names and arguments, so
+//! Translations of the shared code, and the languages the app offers (with
+//! the month names and currency symbols, which depend on them or on
+//! nothing). The texts are English msgids of the one catalog every Kontofux
+//! app uses (`po/`), marked with the gettext functions below. They have the gettext library's names and arguments, so
 //! `xgettext` extracts these files like the GNOME app's (the files are
 //! listed in `po/POTFILES.in`).
 //!
@@ -128,7 +129,7 @@ pub const fn gettext_noop(msgid: &'static str) -> &'static str {
 pub struct LanguageInfo {
     pub language: Language,
     /// The gettext `LANGUAGE` value that selects this language's catalog
-    /// (see `init`) — matches a `po/<locale_code>.po` file name,
+    /// (see the GNOME app's `i18n::init`) — matches a `po/<locale_code>.po` file name,
     /// except for English, which needs no catalog since it's the language
     /// the source strings are already written in.
     pub(crate) locale_code: &'static str,

@@ -107,6 +107,11 @@ only uses its public API.
 - Secrets (passwords, PINs, TANs, keys) live in zeroizing types, are never
   logged and never appear in `Debug` output. Text from banks and files is
   untrusted: show it as plain text, never as markup.
+- Logic and texts go to `crates/kontofux-app`, with tests: validation, rules,
+  decisions, every sentence the user reads, and changes to the database. The
+  GNOME app (`apps/gnome`) only shows them with its widgets; a change that
+  adds a rule, a validation or a database change to it is sent back
+  ([architecture](docs/architecture.md), "Crate layout").
 - Never block the GTK main loop: file, database, crypto and bank work runs
   on worker threads or in the bank helper.
 - Follow the GNOME Human Interface Guidelines and use libadwaita widgets;
@@ -121,7 +126,9 @@ only uses its public API.
 
 All user-visible strings are translatable. Add new strings with `gettext`
 (or `translatable="yes"` in `.ui` files), list new files in
-`po/POTFILES.in`, and update the translations — at least German, the
+`po/POTFILES.in` (sources from `apps/gnome` and from `crates/kontofux-app`,
+whose `i18n` module has the same `gettext` functions), and update the
+translations — at least German, the
 language of Kontofux's main audience:
 
 ```sh

@@ -19,8 +19,8 @@
  */
 
 // The colours that carry meaning, in each palette and style, without GTK:
-// `style.rs` turns them into the app's CSS and `chart_style.rs` draws with
-// them, so widgets and charts always agree.
+// the GNOME app's `style.rs` turns them into its CSS and `chart_style.rs`
+// draws with them, so widgets and charts always agree.
 //
 // - Standard: libadwaita's own error (negative, over), warning
 //   (approaching) and success (positive) colours, mirrored here for the
