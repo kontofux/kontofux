@@ -108,7 +108,7 @@ use super::{
     runs_expected_backend, sandbox_verdict, stored_backend, BankFailure, BankMessage, HelperMode, SandboxVerdict,
     DEMO_BANK_CA_ENV_VAR,
 };
-use crate::application::{App, OrderHold};
+use crate::application::{App, OrderHold, UnlockHold};
 use crate::asked_once::AskedOnce;
 use crate::bank_progress::{step_subtitle, CancelWarning, UserTurn};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
@@ -463,7 +463,14 @@ impl BankService {
 
     /// Runs `request` in a new helper process and returns its response. The
     /// PIN of the request's bank connection is handled as the user chose for
-    /// it (see [`PinKeeper::for_request`]).
+    /// it (see [`PinKeeper::for_request`]). An order is refused
+    /// ([`BankFailure::UnrecordedOrder`]): only [`Self::run_recording`]
+    /// sends one.
+    ///
+    /// Run the returned future to its end. Dropped before, it stops the
+    /// operation at once: its helper is killed, its questions and progress
+    /// close, and the service is free again; what the operation would still
+    /// have stored is lost.
     pub async fn run(self: &Rc<Self>, request: Request) -> Result<Response, BankFailure> {
         run_with_pin(self, request, None, Hooks::default()).await.0
     }
@@ -474,7 +481,10 @@ impl BankService {
     /// a response (it never started, or the helper was lost).
     ///
     /// The only way to send an order: `_session` makes the end of the desktop
-    /// session wait for it.
+    /// session wait for it. Never drop the returned future before it ends
+    /// (see [`Self::run`]): the order's helper would be killed, and its
+    /// record would stay as stored before sending (`Sending`, the outcome
+    /// unknown) until the next unlock turns that into an unknown outcome.
     pub async fn run_recording(
         self: &Rc<Self>,
         request: Request,
@@ -536,8 +546,13 @@ async fn run_with_pin(
     setup: Option<(PinTarget, Option<String>)>,
     hooks: Hooks<'_>,
 ) -> (Result<Response, BankFailure>, Option<PinTarget>) {
-    debug_assert!(!request.sends_order() || hooks.outcome.is_some(), "an order is sent by run_recording");
     let (setup_pin, setup_name) = setup.map_or((None, None), |(target, name)| (Some(target), name));
+    // Only `run_recording` sends an order: its outcome must be recorded with
+    // the backend's state, and the end of the desktop session wait for it.
+    if request.sends_order() && hooks.outcome.is_none() {
+        log::error!("An order must be sent with its outcome recorder; it was not sent");
+        return (Err(BankFailure::UnrecordedOrder), setup_pin);
+    }
     let app = &service.app;
     // A quick local query ends soon (at the latest when it is stopped as
     // hung); anything else makes this one fail as busy.
@@ -576,9 +591,9 @@ async fn run_with_pin(
     };
     active.pin.replace(setup_pin);
     service.active.replace(Some(Rc::clone(&active)));
-    // Keeps the database unlocked while the operation runs. On the stack,
-    // so that it ends with this function even if its future is dropped.
-    let hold = app.hold_unlocked();
+    // Keeps the database unlocked while the operation runs, and ends it
+    // also if this future is dropped first.
+    let mut running = Running { service, active: Rc::clone(&active), hold: Some(app.hold_unlocked()), over: false };
     let result = drive(service, &active, request, hooks).await;
     active.close_dialogs();
     // The series' progress, which stays open, must not cover these notices.
@@ -589,15 +604,45 @@ async fn run_with_pin(
     }
     show_bank_messages(service, &active.bank_messages.take(), series);
     active.shut_down().await;
-    service.active.take();
-    // A lock that waited for the operation is tried once this returned.
-    drop(hold);
-    service.notify_idle();
-    service.shell.operation_finished();
+    running.over = true;
+    drop(running);
     if let Err(failure) = &result {
         log::warn!("Bank operation failed: {failure}");
     }
     (result, pin)
+}
+
+/// The running operation, from the start of its helper to the end of
+/// [`run_with_pin`]: when dropped, the service is free again and the
+/// database may lock. If the operation's future was dropped before the
+/// operation was over, its helper is killed and its questions and progress
+/// are closed first; nothing more of it is stored. An order's record then
+/// stays as it was stored before the order was sent (`Sending`: the outcome
+/// is unknown); its outcome recorder belongs to the dropped caller, and the
+/// database is changed only from the UI thread's loop, never from a
+/// destructor.
+struct Running<'s> {
+    service: &'s BankService,
+    active: Rc<Active>,
+    hold: Option<UnlockHold>,
+    /// The operation ended normally: its helper has exited.
+    over: bool,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if !self.over {
+            log::warn!("A bank operation was dropped before it ended; stopping its helper");
+            self.active.close_dialogs();
+            self.active.kill();
+        }
+        let service = self.service;
+        service.active.take();
+        // A lock that waited for the operation is tried once this returned.
+        drop(self.hold.take());
+        service.notify_idle();
+        service.shell.operation_finished();
+    }
 }
 
 /// Tells the user, without alarm, that online banking runs with reduced
@@ -921,8 +966,9 @@ impl Active {
             let Some(active) = weak.upgrade() else {
                 return;
             };
+            // A helper that ended right after asking never closed the prompt.
             let open = active.session.borrow().is_prompt_open(id);
-            if !open {
+            if !open || active.finished.get() {
                 active.end_turn(id);
                 return;
             }
@@ -975,8 +1021,12 @@ impl Active {
         self.end_turn(id);
     }
 
+    /// Ends the operation's questions and progress; only the first call
+    /// does anything.
     fn close_dialogs(&self) {
-        self.finished.set(true);
+        if self.finished.replace(true) {
+            return;
+        }
         let asked: Vec<_> = self.asking.borrow_mut().drain().collect();
         for id in asked {
             self.shell.withdraw(id);

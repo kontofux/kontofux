@@ -62,6 +62,9 @@ pub enum BankFailure {
     NoSandbox,
     /// The user cancelled before the request was sent: nothing was.
     CancelledBeforeStart,
+    /// An order was to be sent without the recorder of its outcome (only
+    /// `BankService::run_recording` sends one): nothing was started.
+    UnrecordedOrder,
     /// The request's connection was set up with another banking backend
     /// than the helper runs: only that one can read its login, so it was
     /// not sent (docs/architecture.md §10). Set the connection up again.
@@ -94,6 +97,7 @@ impl fmt::Display for BankFailure {
                 f.write_str("online banking unavailable: the bank helper can't be sandboxed here")
             }
             BankFailure::CancelledBeforeStart => f.write_str("cancelled before the request was sent"),
+            BankFailure::UnrecordedOrder => f.write_str("an order is sent only with its outcome recorder; not sent"),
             BankFailure::OtherBackend => f.write_str("the connection belongs to another banking backend"),
             BankFailure::StateMismatch(detail) => write!(f, "the login state doesn't fit the request: {detail}"),
             BankFailure::Interrupted(detail) => write!(f, "bank operation interrupted: {detail}"),
@@ -122,6 +126,7 @@ impl BankFailure {
                 "Online banking is not available: this system cannot isolate the bank helper from your files. See About Kontofux → Troubleshooting.",
             ),
             BankFailure::CancelledBeforeStart => gettext("The operation was cancelled."),
+            BankFailure::UnrecordedOrder => gettext("The order could not be stored, so it was not sent."),
             BankFailure::OtherBackend => gettext(
                 "This bank connection was set up with another online banking component than Kontofux uses now. Remove the connection and set it up again; your accounts and transactions stay.",
             ),
@@ -270,6 +275,7 @@ impl BankFailure {
             | BankFailure::DemoOnly
             | BankFailure::NoSandbox
             | BankFailure::CancelledBeforeStart
+            | BankFailure::UnrecordedOrder
             | BankFailure::OtherBackend
             | BankFailure::StateMismatch(_) => true,
             BankFailure::Interrupted(_) | BankFailure::NotResponding | BankFailure::Bank(_) => false,
@@ -563,6 +569,7 @@ mod tests {
             BankFailure::DemoOnly,
             BankFailure::NoSandbox,
             BankFailure::CancelledBeforeStart,
+            BankFailure::UnrecordedOrder,
             BankFailure::OtherBackend,
             BankFailure::StateMismatch("detail".into()),
             BankFailure::Interrupted("detail".into()),

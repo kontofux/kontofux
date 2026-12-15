@@ -957,6 +957,20 @@ fn an_order_leaves_only_once_its_state_is_saved() {
 }
 
 #[test]
+fn an_order_is_not_sent_without_its_outcome_recorder() {
+    let banking = Banking::new("bank-order-unrecorded", full_sandbox());
+    let (order_id, request) = banking.order_to_send();
+    let started = banking.launcher.started.borrow().len();
+
+    let result = banking.run(request);
+
+    assert_eq!(result.unwrap_err(), BankFailure::UnrecordedOrder);
+    assert_eq!(banking.launcher.started.borrow().len(), started, "no helper started for it");
+    assert_eq!(banking.bank().requests, 0);
+    assert_eq!(banking.order_state(order_id), PaymentOrderState::Sending, "left to its caller");
+}
+
+#[test]
 fn a_helper_that_never_answers_the_handshake_is_given_up_and_killed() {
     let banking = Banking::new("bank-handshake", full_sandbox());
     let host = &banking.fixture.host;
@@ -1049,6 +1063,57 @@ fn a_question_the_backend_closes_is_withdrawn_while_the_operation_goes_on() {
     host.run_until(|| result.borrow().is_some());
     assert!(result.take().unwrap().is_ok());
     assert_eq!(banking.shell.asked(), [("pin", true), ("decoupled", false)]);
+}
+
+#[test]
+fn the_question_of_a_helper_that_ended_meanwhile_is_not_asked() {
+    let banking = Banking::new("bank-asked-and-gone", full_sandbox());
+    let host = &banking.fixture.host;
+    let request = banking.sync_request();
+    let gone = banking.stop_at(ASKED_AND_GONE);
+    let result = banking.start(request);
+    banking.until_reached(&gone);
+
+    // The PIN prompt and the end of the helper's output arrive together,
+    // before the app looks again.
+    gone.go_on();
+    gone.reached.recv_timeout(PATIENCE).unwrap();
+    thread::sleep(Duration::from_millis(50));
+    host.run_until(|| result.borrow().is_some());
+
+    let failure = result.take().unwrap().unwrap_err();
+    assert!(matches!(failure, BankFailure::Interrupted(_)), "{failure:?}");
+    assert!(banking.shell.asked.borrow().is_empty(), "nobody asked for a PIN");
+}
+
+#[test]
+fn a_dropped_operation_kills_its_helper_and_frees_the_service() {
+    let banking = Banking::new("bank-dropped", full_sandbox());
+    let host = &banking.fixture.host;
+    let request = banking.sync_request();
+    banking.shell.answers([Scripted::Types(PIN, false), Scripted::LeavesOpen]);
+    let kept_alive = host.kept_alive();
+    let finished = banking.shell.finished.get();
+    let service = Rc::clone(&banking.service);
+    let operation: Rc<RefCell<Option<LocalFuture>>> =
+        Rc::new(RefCell::new(Some(Box::pin(async move { drop(service.run(request).await) }))));
+    let polled = Rc::clone(&operation);
+    host.spawn(Box::pin(poll_fn(move |context| match polled.borrow_mut().as_mut() {
+        Some(future) => future.as_mut().poll(context),
+        None => Poll::Ready(()),
+    })));
+    host.run_until(|| !banking.shell.open.borrow().is_empty());
+    let tan = banking.open_question();
+
+    drop(operation.borrow_mut().take());
+
+    assert!(!banking.service.is_busy());
+    assert_eq!(banking.process().kills(), 1);
+    assert_eq!(banking.shell.withdrawn.borrow().as_slice(), [tan]);
+    assert_eq!(banking.shell.finished.get(), finished + 1);
+    assert_eq!(host.kept_alive(), kept_alive, "the process may end");
+    // The next operation runs.
+    assert!(banking.run(Request::Capabilities).is_ok());
 }
 
 #[test]

@@ -285,15 +285,24 @@ and are moved into the worker, never copied.
 makes once (`BankService::new(&app, shell)`) next to the `App`; it holds the
 `App` and the shell's `BankShell`, and the shell keeps it in an `Rc` (it
 isn't owned by `App`, which needs nothing of it: bank activity keeps the
-database unlocked through the `UnlockHold` each operation takes on its
-stack). Its flows (`run`, `run_recording`, `run_storing`, `setup`,
+database unlocked through the `UnlockHold` each operation holds while it
+runs). Its flows (`run`, `run_recording`, `run_storing`, `setup`,
 `setup_with_pin`, `capabilities`, `lookup_bank`) are `async` methods on
 `Rc<BankService>` with owned requests; a wrapper clones the `Rc` to get a
 `'static` future. Where they need the user they ask the shell through
 `BankShell` and await the reply (§9 "Components"): PINs and TANs come back
 only as `kontofux_banking::Secret`. `run_recording` and `run_storing` take
 the caller's `OutcomeRecorder` and `DocumentStore` borrowed for the call
-(Rust callers; an FFI crate would hand in its own).
+(Rust callers; an FFI crate would hand in its own). Only `run_recording`
+sends an order: the others refuse one before any helper starts
+(`BankFailure::UnrecordedOrder`). A shell runs these futures to their end
+(GTK's `spawn_future_local` does). One dropped before (a cancelled task of
+another language's runtime) stops its operation at once: the helper is
+killed, its questions and progress close, the service is free again and the
+database may lock. Nothing more of it is stored then: an order stays as it
+was stored before it was sent (`Sending`, its outcome unknown, which the
+next unlock records as such), as its recorder belongs to the dropped caller
+and the database isn't changed from a destructor.
 
 **Errors and messages.** `UserMessage { heading, body }` is what a person
 reads, translated through `i18n`. Errors are typed enums with a
