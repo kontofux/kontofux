@@ -12,8 +12,10 @@ A release's section is also its release notes on GitHub.
 - The application's texts, rules and view models are moving out of the
   GNOME app into a crate without a user interface toolkit
   (`kontofux-app`), so that apps for other systems can share them; the
-  local time now comes from the C library instead of GLib. Nothing changes
-  for users.
+  local time now comes from the C library instead of GLib. The session,
+  saving, undo, the report analysis, locking and unlocking are there now
+  too; the GNOME app provides its main loop, timers and desktop services
+  to it. Nothing changes for users.
 
 ### Fixed
 

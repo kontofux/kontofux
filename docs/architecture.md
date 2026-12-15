@@ -53,9 +53,9 @@ kontofux-gnome                              composition root: serve(adapter)
 |-------|----------------|
 | `kontofux-model` | The value types both processes share: exact money and currencies, dates, a bank connection's identity and settings (`BackendId`, `ConnectionKind`, `BackendState`, …), standing order schedules, what banks say beyond the fields (`extras`, §2), the SEPA and FinTS input rules, shared limits, and what the demo database and the offline demo backend share (`offline_demo`). No cryptography, no file access, no database. |
 | `kontofux-core` | Domain model, the encrypted database file (format, encryption, versioning), the merge of synced and imported statements, payment orders, settings; builds on `kontofux-model` and re-exports it. No UI, no C dependencies, no banking-backend names or types; everything is unit-testable. |
-| `kontofux-app` | The application without a toolkit, shared by every app: the user-visible texts and their translation facade (`i18n`: gettext's functions, answered by the translator the app installs; the language list), date formatting, category names, purpose lines, texts that show an IBAN (`IbanText`), what a change touched (`change`), the transaction list's rows, columns and search texts and the list model (`row_list::RowList`, built for 150,000 transactions), the texts of a transaction's details and of what banks say beyond the fields (`transaction_details`, `bank_details`, `bank_facts`), the securities accounts' rows, details, entry forms and payments (`depot_rows`, `depot_bank_details`, `depot_edit`, `depot_payments`), reading typed amounts (`amount_entry`), the Reports tab's words (`report_text`), the colour palette, undo, the saver's scheduling rules (`SaverState`), the close and lock decisions (`lifecycle`), dev mode, `VERSION`. The rules and texts of the dialogs and views, in modules named like the GNOME app's that show them: bank operations (`bank_service`: `BankFailure` and its texts, the sandbox verdict, the helper's environment allow list, mode and arguments; `bank_prompts`: what the PIN, TAN, approval and payee questions say, `OrderContext`, `PinContext`; `bank_progress`: `ProgressGate`; `bank_sync`: `SyncReport`; `bank_setup`, `bank_connections`), payments (`payment_form::validate_input`, `recipient_picker`, `iban_rows`, `address_book`, `payment_dialog`, `payment_orders_view`, `order_review`), the other forms (`account_dialog`, `import_dialog`, `rule_dialog`, `budget_dialog`, `salary_dialog`, `recurring_dialog`, `settings_dialog`, `unlock_page`), views (`accounts`, `statements_view`, `reports`, `category_picker`, `categorise_dialog`, `categories_dialog`, `window`), the charts' data and pan arithmetic (`chart`, `report_charts`, `forecast_chart`, `chart_pan`), the IBAN fields' rules (`iban_text`) and the TAN graphics' geometry (`flicker`, `tan_image`). Depends on `kontofux-core`, `kontofux-banking`, `kontofux-banking-app` (never a backend), `kontofux-platform`, `futures-channel`, `log`, `zeroize`. No `unsafe`, no GUI toolkit, no gettext library; tested without a display, on Linux, macOS and Windows. Feature `test-support` (only for other crates' tests): dev mode always on, sample data. |
+| `kontofux-app` | The application without a toolkit, shared by every app: the application itself (`application::App`, see "Application layer" below: settings, the session, the savers, undo, the report analysis, locking, the end of the desktop session, unlocking, creating and the password change; `host::Host`, what a shell provides; `paths::AppDirs`, the file names), the user-visible texts and their translation facade (`i18n`: gettext's functions, answered by the translator the app installs; the language list), date formatting, category names, purpose lines, texts that show an IBAN (`IbanText`), what a change touched (`change`), the transaction list's rows, columns and search texts and the list model (`row_list::RowList`, built for 150,000 transactions), the texts of a transaction's details and of what banks say beyond the fields (`transaction_details`, `bank_details`, `bank_facts`), the securities accounts' rows, details, entry forms and payments (`depot_rows`, `depot_bank_details`, `depot_edit`, `depot_payments`), reading typed amounts (`amount_entry`), the Reports tab's words (`report_text`), the colour palette, undo, the saver and its scheduling rules (`SaverState`), the analysis service, the close and lock decisions (`lifecycle`), dev mode, `VERSION`. The rules and texts of the dialogs and views, in modules named like the GNOME app's that show them: bank operations (`bank_service`: `BankFailure` and its texts, the sandbox verdict, the helper's environment allow list, mode and arguments; `bank_prompts`: what the PIN, TAN, approval and payee questions say, `OrderContext`, `PinContext`; `bank_progress`: `ProgressGate`; `bank_sync`: `SyncReport`; `bank_setup`, `bank_connections`), payments (`payment_form::validate_input`, `recipient_picker`, `iban_rows`, `address_book`, `payment_dialog`, `payment_orders_view`, `order_review`), the other forms (`account_dialog`, `import_dialog`, `rule_dialog`, `budget_dialog`, `salary_dialog`, `recurring_dialog`, `settings_dialog`, `unlock_page`), views (`accounts`, `statements_view`, `reports`, `category_picker`, `categorise_dialog`, `categories_dialog`, `window`), the charts' data and pan arithmetic (`chart`, `report_charts`, `forecast_chart`, `chart_pan`), the IBAN fields' rules (`iban_text`) and the TAN graphics' geometry (`flicker`, `tan_image`). Depends on `kontofux-core`, `kontofux-banking`, `kontofux-banking-app` (never a backend), `kontofux-platform`, `futures-channel`, `log`, `zeroize`. No `unsafe`, no GUI toolkit, no gettext library; tested without a display, on Linux, macOS and Windows. Feature `test-support` (only for other crates' tests): dev mode always on, sample data. |
 | `kontofux-platform` | What the app needs from the operating system beyond `std`, one implementation per system chosen at compile time: the local date and time (`time`: `localtime_r` on Unix, `localtime_s` on Windows). Depends only on `kontofux-model` and `libc`; derives no paths, keeps no state. |
-| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary, in `apps/gnome`): windows, dialogs, the session, the background saver, gettext set-up, app-data paths, and the client side of online banking (starts and drives the bank helper, prompt and progress dialogs); what it shows, checks and decides without widgets comes from `kontofux-app`. Depends on `kontofux-app`, `kontofux-banking` and `kontofux-banking-app` — never on an adapter. |
+| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary, in `apps/gnome`): a shell over `App` (`KontofuxApplication` implements its `Host` with GLib and forwards its announcements to the windows), windows, dialogs, gettext set-up, the base directories (GLib, the environment), the private directory for opened documents, and the client side of online banking (starts and drives the bank helper, prompt and progress dialogs); what it shows, checks and decides without widgets comes from `kontofux-app`. Depends on `kontofux-app`, `kontofux-banking` and `kontofux-banking-app` — never on an adapter. |
 | `kontofux-banking` | Backend-neutral online banking (§9, §10): the `BankBackend` trait and neutral data types, Kontofux's prompt/event model (the `Operation` records what the user answered), the protocol and its framing, the service loop (helper side), the client session logic (app side), the capability model, log forwarding, image decoding for the helper (feature `decode`), and the rules every backend shares: what was reviewed is what is sent (`PreparedOrder::check_describes`), flicker codes (`hhd`). Depends on `kontofux-model`, not on `kontofux-core`. |
 | `kontofux-banking-app` | The app's side of online banking, on the database: planning and applying sync, payments and their orders, the backend's tracked orders, electronic statements, imported statement files, login states, account services, remembered PINs. App only. |
 | `kontofux-banking-fints` | Implements `BankBackend` with the kontofux-fints library: the library's state per login as `BackendState`, challenges as prompts, prepared and submitted orders, the order record, statement mapping (sync and file import), the HTTPS connector (dev mode: the demo bank only). |
@@ -156,7 +156,9 @@ deriving keys (unlock, create, change password), saves, settings writes,
 the analysis, removing unused attachments. Only `Send` data crosses; the
 result comes back through a `futures-channel` oneshot to a future the host
 runs on the UI thread. No public call blocks, except `shutdown`, which
-saves on the UI thread as the last thing the process does. A worker that
+saves on the UI thread as the last thing the process does, and
+`StartSettings::load`, which reads the small settings file before there is
+a window. A worker that
 panics counts as a failure of its job (the same as before).
 
 **What the shell provides: `Host`** (`host.rs`), called on the UI thread:
@@ -684,11 +686,11 @@ count on today), then:
 
 ### Reports in the GNOME app
 
-- **Analysis service** (`apps/gnome/src/analysis.rs`, owned by the
-  application): unlocking and every change whose `Change::views()` include
+- **Analysis service** (`kontofux-app/src/analysis.rs`, owned by `App`):
+  unlocking and every change whose `Change::views()` include
   `reports` (`Ledger`, `Categorisation`, `ReportSettings`) ask for a rebuild.
   The first request starts a 150 ms timer, later ones join it; at most one
-  `Analysis::build` runs, in `gio::spawn_blocking` on an `Arc` clone of the
+  `Analysis::build` runs, on a worker thread on an `Arc` clone of the
   database (one extra copy at most if the database changes meanwhile, as with
   saves), and requests during it start one follow-up. Builds are keyed by the
   saver's generation and a session epoch: a result is published only for the
@@ -865,7 +867,7 @@ arithmetic.
 
 ## 4. Database file format
 
-One file, `database.kfxdb`, in the app-data directory (`paths.rs`:
+One file, `database.kfxdb`, in the app-data directory (`paths::AppDirs`:
 `$XDG_DATA_HOME/kontofux`, `kontofux_dev` with `--dev`). Written atomically
 (§7). Layout of envelope version 1 (`crypto.rs`, all integers little-endian):
 
@@ -1083,8 +1085,8 @@ Every format change follows this procedure:
 ## 7. Saving model
 
 - All persistence goes through the application-owned `Saver`
-  (`apps/gnome/src/saver.rs`). Every change goes through
-  `KontofuxApplication::mutate` (`try_mutate` for changes that may be
+  (`kontofux-app/src/saver.rs`). Every change goes through
+  `App::mutate` (`try_mutate` for changes that may be
   refused, `mutate_with_undo` for ones an "Undo" toast can revert): it applies
   the change, tells the saver and refreshes in every window only the views the
   change touched (`change.rs`: `Change` → sidebar, overview, transaction list,
@@ -1127,11 +1129,11 @@ Every format change follows this procedure:
   the latest 3 s after the first unsaved change (`MAX_SAVE_DELAY`): a burst of
   edits (reviewing or categorising one transaction after another) is one
   save, not one per edit. At most one save runs at a time
-  (`gio::spawn_blocking`); changes arriving meanwhile are coalesced — one
+  (on a worker thread); changes arriving meanwhile are coalesced — one
   follow-up save writes the newest version. What must not wait doesn't:
-  `Saver::flush` saves at once and waits until the change is on disk (before
+  `App::flush` saves at once and waits until the change is on disk (before
   a payment is sent, at a bank operation's checkpoint, after a password
-  change); `Saver::hurry` saves at once without waiting (a window closing,
+  change); `App::hurry_save` saves at once without waiting (a window closing,
   which includes quitting, the database locking for any reason, including a
   suspend, and a bank operation's results). Either way follow-up saves then
   start at once too, until everything is on disk. The scheduling rules
@@ -1143,9 +1145,9 @@ Every format change follows this procedure:
   stops the main loop at once, whatever holds the application. So the
   announcement starts a due save, saves changes that failed to save once
   more, and inhibits the logout until that ended
-  (`lifecycle::session_end_decision`, `KontofuxApplication::session_ending`).
+  (`lifecycle::session_end_decision`, `App::session_ending`).
   If the session ends anyway, `shutdown` writes the newest version on the
-  main thread (`Saver::save_at_exit`), after a running save and instead of
+  main thread (`App::shutdown`), after a running save and instead of
   any that hasn't started (`SaveGate`), so no older version can land last.
   An order on its way to the bank (a transfer, standing order or scheduled
   transfer sent, changed or deleted) inhibits the logout all along, whether
@@ -1168,7 +1170,8 @@ Every format change follows this procedure:
   must survive one is flushed (payments, bank checkpoints) or saved at once
   (bank results).
 - While a save is running or due the application is held
-  (`gio::Application::hold`), so the process can't exit with data in flight.
+  (`Host::keep_alive`; GTK: `gio::Application::hold`), so the process
+  can't exit with data in flight.
 - Failures reveal an `AdwBanner` naming the cause (disk full, no permission,
   read-only, file replaced outside Kontofux) with "Try Again" until a later
   save succeeds; failed saves are retried with growing delays (5 s doubling to
@@ -1178,9 +1181,10 @@ Every format change follows this procedure:
   the newest changes failed to save, an alert offers Try Again / Close Without
   Saving / Cancel. The decisions are pure functions in `lifecycle.rs` with
   table tests.
-- Locking (`KontofuxApplication::request_lock`; the Lock action, inactivity,
-  screen lock, suspend — `auto_lock.rs`) waits for bank activity (a running
-  operation or an `UnlockHold` of a sync, payment or statement fetch) and the
+- Locking (`App::request_lock`; the Lock action, inactivity
+  (`kontofux-app/src/auto_lock.rs`), screen lock, suspend — the GNOME app's
+  `auto_lock.rs`) waits for bank activity (an `UnlockHold`: of a running
+  operation, or of a sync, payment or statement fetch) and the
   running save (a due one is started at once); changes that could not be
   saved are saved once more first, and if that fails too the lock is refused
   (an automatic one with a toast that stays until dismissed). It closes
@@ -1189,7 +1193,7 @@ Every format change follows this procedure:
 - The plain settings file is written the same way off the main thread
   (`SettingsSaver`: one write at a time, newest settings next, app held
   meanwhile; a failure is logged and shown as a toast, and the settings apply
-  for this run). `KontofuxApplication::update_settings` changes the cached
+  for this run). `App::update_settings` changes the cached
   settings and submits them; Preferences and the flicker code size/speed use
   it.
 - Files are written atomically (`fs_atomic.rs`): uniquely named temp file
@@ -1829,7 +1833,7 @@ database is the only place for bank data at rest; the helper keeps nothing.
   it leaves, settling orders, discarding a challenge). During a request that
   may checkpoint, such a write goes out as `State` + `Checkpoint { id }`;
   the app stores everything received so far (state, statements), waits for
-  `Saver::flush` and answers `CheckpointDone { id, stored }`
+  `App::flush` and answers `CheckpointDone { id, stored }`
   (`Operation::checkpoint`; ids increasing, ≤ 256 per request, 60 s timeout
   → not stored). If it wasn't stored, the write fails with `NotSaved` and
   the library sends nothing; the operation hands the *old* record back, so
@@ -2707,7 +2711,7 @@ bank's rules, unsettled orders, stale, cancelled, other).
    same). The library refuses a recipe prepared under other bank
    parameters (`Stale` → "review again").
 5. `begin_sending` stores the order as `Sending` and the app **waits until
-   the database is on disk** (`Saver::flush`); if saving fails, nothing is
+   the database is on disk** (`App::flush`); if saving fails, nothing is
    sent and the order is recorded as not sent.
 6. `Request::SubmitOrder` (the order and its prepared order): the adapter
    logs in, settles tracked orders, and submits exactly the recipe; the
