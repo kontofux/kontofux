@@ -114,8 +114,10 @@ and let `--dev` create a new one.
 
 CI (`.github/workflows/ci.yml`) runs these on Debian 13, with the library
 checked out next to the repository, and builds the Flatpak; it also runs
-clippy and the tests on arm64 Linux and the portable crates' on macOS and
-Windows ([Portability](#portability)). Run them before submitting a change:
+clippy and the tests on arm64 Linux and the portable crates' on Windows and
+macOS ([Portability](#portability)). Its job `CI OK`, the one status a pull
+request needs, succeeds only if every job of `ci.yml` succeeded; the macOS
+tests (`macos.yml`) are informational. Run them before submitting a change:
 
 ```sh
 cargo fmt --check         # the workspace only: --all would also format the sibling library
@@ -182,12 +184,23 @@ there too ([architecture](architecture.md), "Portability"). CI's jobs:
 
 | Job | Runs on | What |
 |---|---|---|
-| `portable` | macOS arm64, Windows x64 | `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked --features kontofux-banking/decode` for the portable set |
-| `portable-banking` | macOS arm64, Windows x64 | `cargo test --locked -p kontofux-banking-fints`: the kontofux-fints backend against the library's mock bank, so the library, rustls and aws-lc build there (on Windows with aws-lc's prebuilt NASM objects: `AWS_LC_SYS_PREBUILT_NASM=1`) |
+| `portable` | Windows x64; macOS arm64 | `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked --features kontofux-banking/decode` for the portable set |
+| `portable-banking` | Windows x64; macOS arm64 | `cargo test --locked -p kontofux-banking-fints`: the kontofux-fints backend against the library's mock bank, so the library, rustls and aws-lc build there (on Windows with aws-lc's prebuilt NASM objects: `AWS_LC_SYS_PREBUILT_NASM=1`) |
+| `macos-check` | Ubuntu | the portable set's clippy for `aarch64-apple-darwin`, cross-checked (not the backend: aws-lc compiles C, which needs Apple's toolchain) |
 | `linux-arm64` | Debian 13 on arm64 | clippy and the tests of the whole workspace in both profiles, with `KONTOFUX_TEST_REQUIRE_SANDBOX=1`: the arm64 seccomp filter and Landlock policy |
 
-All three are required by `CI OK`. The app, the bank helper and
-`kontofux-sandbox` are Linux only and aren't built on macOS or Windows.
+The Windows jobs, `macos-check` and `linux-arm64` are in `ci.yml` and
+required by `CI OK`. The two jobs on macOS arm64 itself are in `macos.yml`,
+which runs on every pull request and weekly for `main` (`scheduled.yml`),
+and are informational: GitHub's hosted macOS arm64 runners are at times not
+available for hours, and that must not block merges or releases. Check
+their result before merging anyway. They become required (moved into
+`ci.yml`) when a macOS app ships. No job `CI OK` needs may be a matrix:
+GitHub gives a matrix job one result for all its legs, and has reported
+`success` for one whose macOS leg never ran.
+
+The app, the bank helper and `kontofux-sandbox` are Linux only and aren't
+built on macOS or Windows.
 
 `crates/kontofux-core/tests/portability.rs` keeps the portable set free of
 system-specific code (`libc`, `std::os`, `cfg(unix)`, `cfg(windows)`,

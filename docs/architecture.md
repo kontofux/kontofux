@@ -67,10 +67,12 @@ are kept working there now, so that such an app can be built on them later:
 - **The portable set** is the workspace's `default-members` in `Cargo.toml`:
   `kontofux-model`, `kontofux-core`, `kontofux-banking`,
   `kontofux-banking-app`, `kontofux-banking-demo`, `kontofux-fuzz`. CI
-  builds them with clippy and runs their tests on macOS (arm64) and Windows
-  (x64) as well (job `portable`), and the kontofux-fints backend
+  builds them with clippy and runs their tests on Windows (x64) and macOS
+  (arm64) as well (job `portable`), and the kontofux-fints backend
   (`kontofux-banking-fints`) against the library's mock bank (job
-  `portable-banking`). The app (`kontofux-gnome`), the bank helper and
+  `portable-banking`); the macOS runs are informational, a clippy
+  cross-check for macOS on Linux is required (docs/development.md,
+  "Portability"). The app (`kontofux-gnome`), the bank helper and
   `kontofux-sandbox` are Linux only; CI also builds and tests the whole
   workspace on arm64 Linux (job `linux-arm64`).
 - **No system-specific code in the portable set**: no `unsafe`, no `libc`,
@@ -2980,8 +2982,10 @@ is never enabled. Failures reach the journal through their error's
   cargo-deny (licences, bans, sources), REUSE, the release files (the
   version's statements agree, the Flatpak repository's public key), the
   Flatpak in the GNOME
-  runtime container, and one aggregate status `CI OK`; `scheduled.yml`
-  weekly — RustSec advisories and the mutation tests with a new seed;
+  runtime container, and one aggregate status `CI OK` (every job
+  succeeded); `macos.yml` on pull requests, informational — the portable
+  crates and the backend on macOS; `scheduled.yml` weekly — RustSec
+  advisories, the mutation tests with a new seed and `macos.yml`;
   `release.yml` on `v*` tags — the tag against the version, the checks
   with advisories, `meson dist`, the release bundle with the FinTS product
   registration (environment `release`), checksums, build-provenance

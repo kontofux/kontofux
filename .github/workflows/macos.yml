@@ -1,0 +1,103 @@
+# The portable crates and the kontofux-fints backend tested on macOS arm64
+# itself: on every pull request and, through scheduled.yml, weekly for
+# main. Informational, not required (CI OK in ci.yml doesn't wait for it):
+# GitHub's macOS arm64 runners are at times not available for hours, and
+# such an outage must not block merges or releases. The required macOS check
+# is ci.yml's macos-check (clippy for aarch64-apple-darwin on Linux). The
+# steps are those of ci.yml's Windows jobs `portable` and
+# `portable-banking`; change them together. These jobs become required
+# (moved to ci.yml) when a macOS app ships (docs/development.md,
+# "Portability").
+name: macOS (informational)
+
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same as in ci.yml.
+  RUST_TOOLCHAIN: "1.95.0"
+
+jobs:
+  # Clippy and the tests of the portable crates (Cargo.toml's
+  # default-members), with the database fixtures, the storage tests (the
+  # fsync is F_FULLFSYNC here) and the robustness tests.
+  portable:
+    name: Portable crates (macOS arm64)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # build-aux/fetch-kontofux-fints.sh's Python (3.11 or newer).
+      PYTHON: python3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Check out kontofux-fints
+        run: |
+          "$PYTHON" -I -c 'import tomllib'
+          build-aux/fetch-kontofux-fints.sh
+
+      # Every locked crate, so that the portability test's `cargo tree
+      # --offline` finds what it reads.
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --features kontofux-banking/decode
+
+  # The kontofux-fints backend against the library's mock bank (no
+  # network): the library, rustls and aws-lc (which compiles C) build and
+  # work on macOS.
+  portable-banking:
+    name: Banking backend (macOS arm64)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHON: python3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Check out kontofux-fints
+        run: |
+          "$PYTHON" -I -c 'import tomllib'
+          build-aux/fetch-kontofux-fints.sh
+
+      # Every locked crate, for the backend's dependency test (`cargo tree
+      # --offline`).
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Test
+        run: cargo test --locked -p kontofux-banking-fints
