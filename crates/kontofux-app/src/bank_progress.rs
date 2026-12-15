@@ -63,7 +63,7 @@ pub fn default_status() -> String {
 }
 
 /// "{name} ({n} of {total})": which of a series of operations runs, for
-/// the dialog of a [`crate::bank_service::ProgressScope`].
+/// the dialog of a `ProgressScope` (the GNOME app's `bank_service`).
 pub fn step_subtitle(name: &str, number: usize, total: usize) -> String {
     let name = name.trim();
     if total <= 1 {

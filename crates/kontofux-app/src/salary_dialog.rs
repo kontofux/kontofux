@@ -18,7 +18,7 @@ use crate::i18n::gettext;
 use crate::report_text::{money_text, pay_day_text};
 
 /// Most payers the dialog offers.
-const MAX_CANDIDATES: usize = 8;
+pub const MAX_CANDIDATES: usize = 8;
 
 /// What the user picked.
 #[derive(Debug, Clone, PartialEq, Eq)]

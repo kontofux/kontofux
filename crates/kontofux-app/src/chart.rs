@@ -97,7 +97,7 @@ pub fn representative_label(period: kontofux_core::BalancePeriod) -> &'static st
 
 /// How many points to skip between shown X-axis labels so that, even
 /// rotated 45°, no two of them can overlap: `rotated_footprint` (see
-/// [`rotated_label_footprint`]) divided by the per-point spacing `step`,
+/// the GNOME app's `rotated_label_footprint`) divided by the per-point spacing `step`,
 /// rounded up. `1` (show every label) if there's no measurable risk of
 /// overlap.
 pub fn label_stride_for(rotated_footprint: f64, step: f64) -> usize {

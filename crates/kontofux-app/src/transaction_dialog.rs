@@ -26,7 +26,8 @@ pub struct TransactionDraft {
     pub value_date: Option<Date>,
     pub counterparty: String,
     pub purpose: String,
-    /// Signed; in the account's currency (see [`amount_currency`]).
+    /// Signed; in the account's currency (see the GNOME app's
+    /// `transaction_dialog::amount_currency`).
     pub amount: Money,
     pub category_id: Option<u64>,
     pub comment: Option<String>,

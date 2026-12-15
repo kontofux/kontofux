@@ -10,14 +10,14 @@
 // whole factors so that code modules stay even.
 
 /// Displayed size (the image's longer side) before any zooming, at most.
-const DEFAULT_SIDE: u32 = 320;
+pub const DEFAULT_SIDE: u32 = 320;
 
 /// Range of the displayed size, and the step when shrinking.
-const MIN_SIDE: u32 = 160;
+pub const MIN_SIDE: u32 = 160;
 
 pub const MAX_SIDE: u32 = 640;
 
-const SIDE_STEP: u32 = 80;
+pub const SIDE_STEP: u32 = 80;
 
 /// The scale factors an image of `width` × `height` pixels can be shown
 /// at, smallest first: shrunk in steps of [`SIDE_STEP`] pixels (exact

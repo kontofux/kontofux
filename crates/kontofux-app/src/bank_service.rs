@@ -406,7 +406,7 @@ pub fn demo_bank_ca(value: Option<OsString>) -> Option<PathBuf> {
 /// names a bank server needs the certificate and may name only servers on
 /// this machine (fail closed); so does a bank lookup, which only the demo
 /// bank's directory answers in dev mode. Others get it if it is set.
-fn demo_bank_for(request: &Request, dev_mode: bool, ca: Option<PathBuf>) -> Result<Option<PathBuf>, BankFailure> {
+pub fn demo_bank_for(request: &Request, dev_mode: bool, ca: Option<PathBuf>) -> Result<Option<PathBuf>, BankFailure> {
     if !dev_mode {
         return Ok(None);
     }
