@@ -27,32 +27,49 @@
 // to commands, lower `MOST_CALLS` to the new count.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The call sites there are now.
 const MOST_CALLS: usize = 64;
 
 const CLOSURE_CALLS: [&str; 3] = [".mutate(", ".try_mutate(", ".mutate_with_undo("];
 
-/// How often the sources of this crate call the closures, by file.
+/// How often the sources of this crate call the closures, by file (its
+/// path below `src`), in every directory below `src`.
 fn calls() -> Vec<(String, usize)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut calls = Vec::new();
-    for entry in fs::read_dir(&dir).expect("the crate's sources") {
-        let path = entry.expect("a directory entry").path();
-        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    for path in sources(&src) {
         // This file names them without calling them.
-        if !name.ends_with(".rs") || name == "change_ratchet.rs" {
+        if path.ends_with("change_ratchet.rs") && path.parent() == Some(src.as_path()) {
             continue;
         }
         let source = fs::read_to_string(&path).expect("a readable source");
         let count = CLOSURE_CALLS.iter().map(|call| source.matches(call).count()).sum();
         if count > 0 {
+            let name = path.strip_prefix(&src).expect("below src").to_string_lossy().replace('\\', "/");
             calls.push((name, count));
         }
     }
     calls.sort();
     calls
+}
+
+/// The Rust files in `dir` and every directory below it.
+fn sources(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).expect("the crate's sources") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    found
 }
 
 #[test]
@@ -71,4 +88,20 @@ fn database_changes_in_the_gnome_app_do_not_grow() {
 #[test]
 fn the_sources_are_found() {
     assert!(calls().iter().any(|(name, _)| name == "window.rs"), "{:?}", calls());
+}
+
+#[test]
+fn sources_in_subdirectories_are_found() {
+    let dir = std::env::temp_dir().join(format!("kontofux-ratchet-{}", std::process::id()));
+    fs::create_dir_all(dir.join("nested/deeper")).unwrap();
+    fs::write(dir.join("top.rs"), "").unwrap();
+    fs::write(dir.join("nested/deeper/inner.rs"), "").unwrap();
+    fs::write(dir.join("nested/notes.txt"), "").unwrap();
+
+    let mut found: Vec<PathBuf> =
+        sources(&dir).iter().map(|path| path.strip_prefix(&dir).unwrap().to_path_buf()).collect();
+    fs::remove_dir_all(&dir).unwrap();
+
+    found.sort();
+    assert_eq!(found, [Path::new("nested").join("deeper").join("inner.rs"), PathBuf::from("top.rs")]);
 }
