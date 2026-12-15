@@ -25,9 +25,8 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
+use kontofux_app::accounts::AccountFilter;
 use kontofux_core::recipients::{RecipientChoice, RecipientSource};
-
-use crate::accounts::AccountFilter;
 
 /// The window action that opens New Transfer from an account to a
 /// recipient the transfer form offers (the shortcut offers only the

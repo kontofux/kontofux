@@ -340,7 +340,7 @@ impl Transfers {
                 true
             }
             Some(Err(error)) => {
-                self.toasts.add_toast(plain_text::toast(&crate::reports::report_error_message(error)));
+                self.toasts.add_toast(plain_text::toast(&kontofux_app::reports::report_error_message(error)));
                 false
             }
             None => false,
@@ -525,7 +525,7 @@ pub(crate) fn present_other_account(
                     _ => &name_row,
                 };
                 row.add_css_class("error");
-                toasts.add_toast(plain_text::toast(&crate::reports::report_error_message(error)));
+                toasts.add_toast(plain_text::toast(&kontofux_app::reports::report_error_message(error)));
             }
             None => {
                 dialog.close();

@@ -1,3 +1,4 @@
+use kontofux_app::accounts::AccountFilter;
 /* sidebar_layout.rs
  *
  * Copyright 2026 Niklas Hoffmann
@@ -12,8 +13,6 @@
 // "All Accounts" and the groups are at depth 0, an account one step deeper
 // under its group. Groups aren't collapsible: the indentation alone shows
 // which accounts belong to a group.
-
-use crate::accounts::AccountFilter;
 
 /// One row of the sidebar: what selecting it scopes the main view to, and
 /// how deep it is in the hierarchy.

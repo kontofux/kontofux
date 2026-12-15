@@ -29,6 +29,8 @@
 // variants), which saves it and calls `database_changed` on every window;
 // a window then refreshes only the views the change touched (see
 // `kontofux_app::change`).
+// How its account and transaction commands change the data, and their
+// texts, are `kontofux_app::window`.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
@@ -50,10 +52,10 @@ use crate::holdings_view::{DetailData, HoldingsView};
 use crate::plain_text;
 use crate::reports_view::{DrillDown, KontofuxReportsView};
 use crate::saver::SaveFailure;
-use crate::transaction_dialog::{AccountChoice, KontofuxTransactionDialog, TransactionDraft};
+use crate::transaction_dialog::KontofuxTransactionDialog;
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
 use crate::transfer_shortcut;
-use kontofux_app::account_dialog::{type_change_warning, AccountDraft, AccountFacts, ReferenceCandidate};
+use kontofux_app::account_dialog::{type_change_warning, AccountDraft, AccountFacts};
 use kontofux_app::bank_facts::bank_facts;
 use kontofux_app::change::{Change, Changed, Touched, Views};
 use kontofux_app::depot_edit;
@@ -62,6 +64,10 @@ use kontofux_app::lifecycle::{close_after_save, close_decision, CloseAction, Clo
 use kontofux_app::row_list::Pending;
 use kontofux_app::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use kontofux_app::transaction_rows::transfer_of;
+use kontofux_app::window::{
+    account_deletion_text, account_options, account_type_error_text, apply_account_draft_extras,
+    apply_reference_account, apply_transaction_draft, money_error_message, reference_candidates,
+};
 
 /// Window actions that need the unlocked database.
 const SESSION_ACTIONS: &[&str] = &[
@@ -175,7 +181,7 @@ mod imp {
 
         /// What the account sidebar is currently scoped to — drives both
         /// the Overview summary/chart and the Transactions tab.
-        pub(crate) selected_filter: Cell<accounts::AccountFilter>,
+        pub(crate) selected_filter: Cell<kontofux_app::accounts::AccountFilter>,
 
         /// The account sidebar's rows, updated in place where they can be.
         pub(crate) sidebar_rows: RefCell<accounts::SidebarRows>,
@@ -762,7 +768,7 @@ impl KontofuxWindow {
         };
         let database = &session.database;
 
-        let marks = accounts::AccountMarks {
+        let marks = kontofux_app::accounts::AccountMarks {
             last_syncs: database.account_links.iter().map(|link| (link.account_id, link.last_sync)).collect(),
             statement_counts: database.statement_counts(),
             dismissed_counts: database.dismissed_booking_counts(),
@@ -813,7 +819,7 @@ impl KontofuxWindow {
             on_edit_group_requested: Box::new(move |id, name| on_edit_group((id, name))),
             on_sync_requested: on(self, |win, id| win.synchronize(SyncScope::Account(id))),
             on_statements_requested: on(self, |win, id| {
-                crate::statements_view::present(win, accounts::AccountFilter::Account(id));
+                crate::statements_view::present(win, kontofux_app::accounts::AccountFilter::Account(id));
             }),
             on_transfer_requested: on(self, |win, id| crate::payment_dialog::present_transfer(win, Some(id), None)),
             transfer_targets: self.transfer_targets(),
@@ -857,9 +863,9 @@ impl KontofuxWindow {
     /// or every account belonging to a selected group.
     pub(crate) fn selected_account_ids(&self, database: &kontofux_core::Database) -> Option<Vec<u64>> {
         match self.imp().selected_filter.get() {
-            accounts::AccountFilter::All => None,
-            accounts::AccountFilter::Account(id) => Some(vec![id]),
-            accounts::AccountFilter::Group(id) => Some(
+            kontofux_app::accounts::AccountFilter::All => None,
+            kontofux_app::accounts::AccountFilter::Account(id) => Some(vec![id]),
+            kontofux_app::accounts::AccountFilter::Group(id) => Some(
                 database
                     .account_groups
                     .iter()
@@ -875,9 +881,9 @@ impl KontofuxWindow {
     pub(crate) fn selected_report_scope(&self) -> kontofux_core::reports::ReportScope {
         use kontofux_core::reports::ReportScope;
         match self.imp().selected_filter.get() {
-            accounts::AccountFilter::All => ReportScope::All,
-            accounts::AccountFilter::Account(id) => ReportScope::Account(id),
-            accounts::AccountFilter::Group(id) => ReportScope::Group(id),
+            kontofux_app::accounts::AccountFilter::All => ReportScope::All,
+            kontofux_app::accounts::AccountFilter::Account(id) => ReportScope::Account(id),
+            kontofux_app::accounts::AccountFilter::Group(id) => ReportScope::Group(id),
         }
     }
 
@@ -1004,7 +1010,7 @@ impl KontofuxWindow {
         imp.rebuilding_sidebar.set(true);
         imp.sidebar_rows.borrow_mut().clear(&imp.account_list);
         imp.rebuilding_sidebar.set(false);
-        imp.selected_filter.set(accounts::AccountFilter::All);
+        imp.selected_filter.set(kontofux_app::accounts::AccountFilter::All);
         self.transactions_view().clear();
         imp.transactions_pending.replace(Pending::reload());
         imp.overview_dirty.set(true);
@@ -1161,7 +1167,7 @@ impl KontofuxWindow {
         let accounts = account_options(database);
 
         let preselected_account_id = match self.imp().selected_filter.get() {
-            accounts::AccountFilter::Account(id) => Some(id),
+            kontofux_app::accounts::AccountFilter::Account(id) => Some(id),
             _ => None,
         };
         let categories = database.categories().to_vec();
@@ -1198,7 +1204,7 @@ impl KontofuxWindow {
             return;
         };
         let accounts = account_options(database);
-        let automatic = crate::reports::automatic_category(app.analysis().as_deref(), id)
+        let automatic = kontofux_app::reports::automatic_category(app.analysis().as_deref(), id)
             .and_then(|category| kontofux_app::categories::full_name(database.categories(), category));
 
         let dialog = KontofuxTransactionDialog::new_for_edit(
@@ -1347,7 +1353,7 @@ impl KontofuxWindow {
         let weak = self.downgrade();
         toast.connect_button_clicked(move |_| {
             if let Some(win) = weak.upgrade() {
-                crate::statements_view::present(&win, accounts::AccountFilter::All);
+                crate::statements_view::present(&win, kontofux_app::accounts::AccountFilter::All);
             }
         });
         self.add_toast(toast);
@@ -1634,267 +1640,5 @@ impl KontofuxWindow {
             }
         });
         dialog.present(Some(self));
-    }
-}
-
-/// The body of the "Delete Account?" question: what goes with the account.
-fn account_deletion_text(name: &str, deletion: &kontofux_core::AccountDeletion) -> String {
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let mut parts = Vec::new();
-    if deletion.transactions > 0 {
-        parts.push(
-            ngettext("{n} transaction", "{n} transactions", count(deletion.transactions))
-                .replace("{n}", &deletion.transactions.to_string()),
-        );
-    }
-    if deletion.documents > 0 {
-        parts.push(
-            ngettext(
-                "{n} stored document, such as a bank statement",
-                "{n} stored documents, such as bank statements",
-                count(deletion.documents),
-            )
-            .replace("{n}", &deletion.documents.to_string()),
-        );
-    }
-    if deletion.linked {
-        parts.push(gettext("its link to the bank account"));
-    }
-    if deletion.payment_orders > 0 {
-        parts.push(
-            ngettext("{n} payment order", "{n} payment orders", count(deletion.payment_orders))
-                .replace("{n}", &deletion.payment_orders.to_string()),
-        );
-    }
-    if deletion.security_entries > 0 {
-        parts.push(
-            ngettext(
-                "{n} purchase, sale, transfer or split of securities",
-                "{n} purchases, sales, transfers and splits of securities",
-                count(deletion.security_entries),
-            )
-            .replace("{n}", &deletion.security_entries.to_string()),
-        );
-    }
-    if deletion.depot_snapshots > 0 {
-        parts.push(
-            ngettext(
-                "{n} record of its holdings and prices",
-                "{n} records of its holdings and prices",
-                count(deletion.depot_snapshots),
-            )
-            .replace("{n}", &deletion.depot_snapshots.to_string()),
-        );
-    }
-    if parts.is_empty() {
-        return gettext("“{name}” will be deleted. You can undo this right afterwards.").replace("{name}", name);
-    }
-    let list: String = parts.iter().map(|part| format!("\n• {part}")).collect();
-    // Translators: {list} is a bulleted list, one item per line, e.g.
-    // "• 4213 transactions".
-    gettext("“{name}” will be deleted together with:{list}\n\nYou can undo this right afterwards.")
-        .replace("{name}", name)
-        .replace("{list}", &list)
-}
-
-/// Copies every field on `draft` beyond name/type/balance/group (which
-/// `add_account`/`move_account_to_group` already handle) onto the account
-/// with `id`. Shared by both the create and edit flows: a freshly created
-/// account starts with these all `None`/default, so overwriting them
-/// unconditionally is correct in both cases.
-fn apply_account_draft_extras(db: &mut kontofux_core::Database, id: u64, draft: &AccountDraft, keeps_value: bool) {
-    let Some(account) = db.account_mut(id) else {
-        return;
-    };
-    if !keeps_value {
-        account.available_balance =
-            draft.available_balance.filter(|_| account.account_type != kontofux_core::AccountType::Depot);
-        account.balance_date = draft.balance_date;
-    }
-    account.owner = draft.owner.clone();
-    account.iban = draft.iban.clone();
-    account.bic = draft.bic.clone();
-    account.account_number = draft.account_number.clone();
-    account.bank_code = draft.bank_code.clone();
-    account.comment = draft.comment.clone();
-}
-
-/// Sets the reference account the dialog chose, for a type that has one.
-fn apply_reference_account(db: &mut kontofux_core::Database, id: u64, draft: &AccountDraft) {
-    if !kontofux_app::account_dialog::has_reference(draft.account_type) {
-        return;
-    }
-    if let Err(error) = db.set_reference_account(id, draft.reference_account) {
-        // The choices were valid when the dialog opened; one may have
-        // changed since.
-        log::warn!("The reference account was not set: {error}");
-    }
-}
-
-/// The accounts the account dialog offers as reference accounts.
-fn reference_candidates(database: &kontofux_core::Database) -> Vec<ReferenceCandidate> {
-    database
-        .account_groups
-        .iter()
-        .flat_map(|group| {
-            group.accounts.iter().map(|account| ReferenceCandidate {
-                id: account.id,
-                label: format!("{} ({})", account.name, group.name),
-                account_type: account.account_type,
-            })
-        })
-        .collect()
-}
-
-/// Why an account's type wasn't changed.
-fn account_type_error_text(error: kontofux_core::depot::AccountTypeError) -> String {
-    use kontofux_core::depot::AccountTypeError;
-    match error {
-        AccountTypeError::UnknownAccount => gettext("This account no longer exists."),
-        AccountTypeError::HasTransactions => {
-            gettext("The type wasn’t changed: only an account without transactions can become a securities account.")
-        }
-        AccountTypeError::HasEntries => {
-            gettext("The type wasn’t changed: a securities account with entries keeps its type.")
-        }
-    }
-}
-
-/// Every account across every group — the account picker every
-/// transaction dialog offers.
-fn account_options(database: &kontofux_core::Database) -> Vec<AccountChoice> {
-    database
-        .account_groups
-        .iter()
-        .flat_map(|group| {
-            group.accounts.iter().map(|account| AccountChoice {
-                id: account.id,
-                label: format!("{} ({})", account.name, group.name),
-                currency: account.currency(),
-            })
-        })
-        .collect()
-}
-
-/// Overwrites the fields a transaction dialog edits on `base` — a fresh
-/// `Transaction::default()` for a new one, the stored transaction for an
-/// edit, so fields the dialog doesn't show survive. `id`/`account_id` are
-/// assigned by `Database::add_transaction`/`update_transaction`.
-fn apply_transaction_draft(base: kontofux_core::Transaction, draft: &TransactionDraft) -> kontofux_core::Transaction {
-    kontofux_core::Transaction {
-        status: base.status.with_booked(draft.booked),
-        counterparty: draft.counterparty.clone(),
-        purpose: draft.purpose.clone(),
-        amount: draft.amount,
-        booking_date: draft.booking_date,
-        value_date: draft.value_date,
-        checkmark: draft.checkmark,
-        category_id: draft.category_id,
-        comment: draft.comment.clone(),
-        ..base
-    }
-}
-
-/// Why a change to the database was refused.
-fn money_error_message(error: MoneyError) -> String {
-    match error {
-        MoneyError::Overflow => gettext("This amount is too large."),
-        MoneyError::CurrencyMismatch { .. } => gettext("Amounts in different currencies can’t be combined."),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use kontofux_core::{AccountDeletion, Money};
-
-    #[test]
-    fn apply_transaction_draft_keeps_fields_the_dialog_does_not_edit() {
-        let mut extras = kontofux_core::BankExtras::builder();
-        extras.text(kontofux_core::extras::keys::ULTIMATE_PARTY, "Shop");
-        let extras = extras.build();
-        let existing = kontofux_core::Transaction {
-            id: 7,
-            extras: extras.clone(),
-            mandate_reference: Some("MNDT".to_string()),
-            provenance: kontofux_core::TransactionProvenance {
-                bank_ref: Some("ASR-1".to_string()),
-                ..Default::default()
-            },
-            ..kontofux_core::Transaction::default()
-        };
-        let draft = TransactionDraft {
-            account_id: 1,
-            booking_date: kontofux_core::Date::new(2026, 5, 1).unwrap(),
-            value_date: None,
-            counterparty: "New".to_string(),
-            purpose: "Edited".to_string(),
-            amount: Money::from_minor(-500, kontofux_core::Currency::EUR),
-            category_id: None,
-            comment: None,
-            booked: true,
-            checkmark: true,
-        };
-
-        let edited = apply_transaction_draft(existing, &draft);
-
-        assert_eq!(edited.counterparty, "New");
-        assert_eq!(edited.amount, draft.amount);
-        assert_eq!(edited.mandate_reference.as_deref(), Some("MNDT"));
-        assert_eq!(edited.extras, extras);
-        assert_eq!(edited.provenance.bank_ref.as_deref(), Some("ASR-1"));
-    }
-
-    #[test]
-    fn apply_transaction_draft_keeps_a_future_entry_future_until_it_is_booked() {
-        let future = kontofux_core::Transaction {
-            status: kontofux_core::BookingStatus::Future,
-            ..kontofux_core::Transaction::default()
-        };
-        let draft = |booked| TransactionDraft {
-            account_id: 1,
-            booking_date: kontofux_core::Date::new(2026, 5, 1).unwrap(),
-            value_date: None,
-            counterparty: "Insurance".to_string(),
-            purpose: String::new(),
-            amount: Money::from_minor(-500, kontofux_core::Currency::EUR),
-            category_id: None,
-            comment: None,
-            booked,
-            checkmark: false,
-        };
-
-        assert_eq!(apply_transaction_draft(future.clone(), &draft(false)).status, kontofux_core::BookingStatus::Future);
-        assert_eq!(apply_transaction_draft(future, &draft(true)).status, kontofux_core::BookingStatus::Booked);
-    }
-
-    #[test]
-    fn deleting_an_account_names_what_goes_with_it() {
-        let everything = AccountDeletion {
-            transactions: 4213,
-            documents: 36,
-            linked: true,
-            payment_orders: 1,
-            security_entries: 1,
-            depot_snapshots: 52,
-        };
-
-        let text = account_deletion_text("Giro", &everything);
-
-        assert!(text.starts_with("“Giro” will be deleted together with:"), "{text}");
-        for part in [
-            "• 4213 transactions",
-            "• 36 stored documents",
-            "• its link to the bank account",
-            "• 1 payment order",
-            "• 1 purchase, sale, transfer or split of securities",
-            "• 52 records of its holdings and prices",
-        ] {
-            assert!(text.contains(part), "{part} in {text}");
-        }
-        assert_eq!(
-            account_deletion_text("Cash", &AccountDeletion::default()),
-            "“Cash” will be deleted. You can undo this right afterwards."
-        );
     }
 }

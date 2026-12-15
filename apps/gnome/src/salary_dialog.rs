@@ -121,10 +121,10 @@ pub(crate) fn present(window: &KontofuxWindow) {
         let scope = window.selected_report_scope();
         let result = window.app().try_mutate(Change::ReportSettings, |db| {
             db.set_salary_choice(choice)?;
-            crate::reports::follow_period_mode(db, scope, mode)
+            kontofux_app::reports::follow_period_mode(db, scope, mode)
         });
         match result {
-            Some(Err(error)) => window.show_toast(&crate::reports::report_error_message(error)),
+            Some(Err(error)) => window.show_toast(&kontofux_app::reports::report_error_message(error)),
             Some(Ok(())) | None => {
                 dialog.close();
             }

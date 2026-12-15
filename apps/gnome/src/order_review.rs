@@ -16,11 +16,12 @@
 // an explicit button that says what it does; nothing on the page is a
 // default widget, so Enter never sends. What is sent is the prepared order
 // the user reviewed (`crate::payment_dialog::send_order`).
+// The review page's texts are `kontofux_app::order_review`.
 
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_banking::{BankErrorKind, OrderField, PreparedOrder, Response};
+use kontofux_banking::{BankErrorKind, PreparedOrder, Response};
 use kontofux_banking_app::payments;
 use kontofux_core::{PaymentOrder, PaymentOrderKind};
 
@@ -35,6 +36,7 @@ use kontofux_app::bank_prompts::suspension_text;
 use kontofux_app::bank_service::BankFailure;
 use kontofux_app::change::Change;
 use kontofux_app::dates::format_date;
+use kontofux_app::order_review::{conversion_rows, review_texts};
 use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
 
@@ -106,67 +108,6 @@ fn detail(title: &str, value: &str) -> adw::ActionRow {
     let row = plain_row(title, Some(value));
     row.add_css_class("property");
     row
-}
-
-/// Where a text of the order is sent other than written, as the review
-/// page says it: what, as written, as sent.
-pub(crate) fn conversion_rows(prepared: &PreparedOrder) -> Vec<(String, String, String)> {
-    prepared
-        .conversions
-        .iter()
-        .map(|conversion| {
-            let field = match conversion.field {
-                OrderField::OrderingName => gettext("Account Holder"),
-                OrderField::PayeeName => gettext("Recipient"),
-                OrderField::Purpose => gettext("Purpose"),
-            };
-            (field, conversion.original.clone(), conversion.sent.clone())
-        })
-        .collect()
-}
-
-/// What the review page of an order of `kind` warns of, and what its
-/// button says; whether the button destroys something.
-pub(crate) fn review_texts(kind: &PaymentOrderKind) -> (String, String, bool) {
-    match kind {
-        PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer => (
-            gettext("Please check every detail. Once your bank has executed the transfer, it can't be undone."),
-            gettext("_Send Transfer"),
-            false,
-        ),
-        PaymentOrderKind::StandingOrder(_) => (
-            gettext("Please check every detail. Your bank will execute the standing order on schedule until it is changed or deleted."),
-            gettext("_Send Standing Order"),
-            false,
-        ),
-        PaymentOrderKind::StandingOrderChange { .. } => (
-            gettext("Please check every detail. Your bank will execute the standing order as changed from its next execution on."),
-            gettext("_Change Standing Order"),
-            false,
-        ),
-        PaymentOrderKind::StandingOrderSuspension { suspension, .. } => (
-            // Translators: {skipped} e.g. "the next 2 executions".
-            gettext("Your bank will skip {skipped} of this standing order.")
-                .replace("{skipped}", &suspension_text(*suspension)),
-            gettext("_Suspend Standing Order"),
-            false,
-        ),
-        PaymentOrderKind::StandingOrderDeletion { .. } => (
-            gettext("Your bank will stop this standing order. This can't be undone."),
-            gettext("_Delete Standing Order"),
-            true,
-        ),
-        PaymentOrderKind::ScheduledTransferChange { .. } => (
-            gettext("Please check every detail. Your bank will execute the transfer as changed on its new date."),
-            gettext("_Change Transfer"),
-            false,
-        ),
-        PaymentOrderKind::ScheduledTransferDeletion { .. } => (
-            gettext("Your bank won't execute this transfer. This can't be undone."),
-            gettext("_Delete Transfer"),
-            true,
-        ),
-    }
 }
 
 /// The review page: every detail of `order` as it will be sent
@@ -288,92 +229,4 @@ fn details(
         }
     }
     group
-}
-
-#[cfg(test)]
-mod tests {
-    use kontofux_banking::{FieldConversion, OrderKind, OrderSummary, PaymentKind};
-    use kontofux_core::{
-        Currency, Date, HeldPayment, HeldStandingOrder, HeldTransfer, Money, StandingOrderPeriod,
-        StandingOrderSchedule, StandingOrderSuspension,
-    };
-
-    use super::*;
-
-    #[test]
-    fn the_review_names_every_text_sent_other_than_written() {
-        let prepared = PreparedOrder {
-            summary: OrderSummary {
-                kind: OrderKind::Transfer(PaymentKind::Standard),
-                account_iban: None,
-                ordering_name: "Juergen Mueller".into(),
-                payee_name: "Erika".into(),
-                payee_iban: "DE02120300000000202051".into(),
-                payee_bic: None,
-                amount: Money::from_minor(1, Currency::EUR),
-                purpose: "Miete Maerz".into(),
-                end_to_end_reference: Some("KFX-1".into()),
-            },
-            conversions: vec![
-                FieldConversion {
-                    field: OrderField::Purpose,
-                    original: "Miete März".into(),
-                    sent: "Miete Maerz".into(),
-                },
-                FieldConversion {
-                    field: OrderField::OrderingName,
-                    original: "Jürgen Müller".into(),
-                    sent: "Juergen Mueller".into(),
-                },
-            ],
-            recipe: vec![1],
-        };
-        let rows = conversion_rows(&prepared);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0], ("Purpose".into(), "Miete März".into(), "Miete Maerz".into()));
-        assert_eq!(rows[1].0, "Account Holder");
-    }
-
-    #[test]
-    fn every_kind_of_order_says_what_its_button_does_and_only_deletions_destroy() {
-        let payment = HeldPayment {
-            payee_name: "Hausverwaltung".into(),
-            payee_iban: "DE02120300000000202051".into(),
-            payee_bic: None,
-            amount: Money::from_minor(75_000, Currency::EUR),
-            purpose: "Miete".into(),
-            end_to_end_reference: None,
-        };
-        let schedule = StandingOrderSchedule {
-            period: StandingOrderPeriod::Monthly,
-            cycle: 1,
-            execution_day: 1,
-            first_execution: Date::new(2027, 1, 1),
-            last_execution: None,
-        };
-        let standing =
-            HeldStandingOrder { backend_ref: "STO-1".into(), payment: payment.clone(), schedule: schedule.clone() };
-        let transfer =
-            HeldTransfer { backend_ref: "CSE-1".into(), payment, execution_date: Date::new(2027, 1, 1).unwrap() };
-        let kinds = [
-            PaymentOrderKind::Transfer,
-            PaymentOrderKind::StandingOrder(schedule.clone()),
-            PaymentOrderKind::StandingOrderChange { held: standing.clone(), schedule, effective: None },
-            PaymentOrderKind::StandingOrderSuspension {
-                held: standing.clone(),
-                suspension: StandingOrderSuspension::Executions(2),
-            },
-            PaymentOrderKind::StandingOrderDeletion { held: standing, effective: Date::new(2027, 1, 1) },
-            PaymentOrderKind::ScheduledTransferChange { held: transfer.clone() },
-            PaymentOrderKind::ScheduledTransferDeletion { held: transfer },
-        ];
-        let texts: Vec<(String, String, bool)> = kinds.iter().map(review_texts).collect();
-        let mut buttons: Vec<&String> = texts.iter().map(|(_, button, _)| button).collect();
-        buttons.sort();
-        buttons.dedup();
-        assert_eq!(buttons.len(), kinds.len(), "each button says what it does");
-        let destroying: Vec<bool> = texts.iter().map(|(_, _, destructive)| *destructive).collect();
-        assert_eq!(destroying, [false, false, false, false, true, false, true]);
-        assert!(texts[3].0.contains("the next 2 executions"), "{}", texts[3].0);
-    }
 }

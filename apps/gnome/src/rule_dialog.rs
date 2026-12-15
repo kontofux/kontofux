@@ -228,7 +228,7 @@ impl Editor {
     }
 
     fn show_error(&self, error: ReportDataError) {
-        self.error.set_label(&crate::reports::report_error_message(error));
+        self.error.set_label(&kontofux_app::reports::report_error_message(error));
         self.error.set_visible(true);
         if let ReportDataError::Condition { index, .. } = error {
             if let Some(row) = self.rows.borrow().get(index) {

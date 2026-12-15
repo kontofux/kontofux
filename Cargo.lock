@@ -863,6 +863,7 @@ dependencies = [
  "kontofux-banking-app",
  "kontofux-core",
  "kontofux-platform",
+ "log",
 ]
 
 [[package]]

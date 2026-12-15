@@ -20,6 +20,7 @@ kontofux-banking = { path = "../kontofux-banking" }
 kontofux-banking-app = { path = "../kontofux-banking-app" }
 kontofux-core = { path = "../kontofux-core" }
 kontofux-platform = { path = "../kontofux-platform" }
+log.workspace = true
 
 [dev-dependencies]
 # Big generated databases for the tests of the transaction list.

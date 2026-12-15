@@ -208,7 +208,9 @@ fn show(window: &KontofuxWindow, proposal: RecurringProposal) {
                     if editing { gettext("“{payee}” saved") } else { gettext("“{payee}” marked as recurring") };
                 window.show_undo_toast(&message.replace("{payee}", &proposal.name), token);
             }
-            Some(Err(error)) => toasts.add_toast(plain_text::toast(&crate::reports::report_error_message(error))),
+            Some(Err(error)) => {
+                toasts.add_toast(plain_text::toast(&kontofux_app::reports::report_error_message(error)))
+            }
             None => {
                 dialog.close();
             }
@@ -234,7 +236,7 @@ pub(crate) fn remove(window: &KontofuxWindow, key: &SeriesKey, name: &str) {
             let message = gettext("“{payee}” is no longer marked as recurring").replace("{payee}", name);
             window.show_undo_toast(&message, token);
         }
-        Some(Err(error)) => window.show_toast(&crate::reports::report_error_message(error)),
+        Some(Err(error)) => window.show_toast(&kontofux_app::reports::report_error_message(error)),
         None => {}
     }
 }

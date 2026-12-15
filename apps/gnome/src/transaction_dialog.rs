@@ -32,6 +32,8 @@
 // its dropdowns, and reports the finished result via a plain callback
 // rather than a full GObject signal, since nothing outside this dialog
 // needs to observe it.
+// (`AccountChoice` and `TransactionDraft` are `kontofux_app::
+// transaction_dialog`.)
 
 use std::cell::{Cell, RefCell};
 
@@ -39,35 +41,12 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_core::{Category, Currency, Date, Money, NumberFormat, Transaction};
+use kontofux_core::{Category, Currency, Date, NumberFormat, Transaction};
 
 use crate::amount_entry::{connect_amount_formatting, reformat_amount};
 use kontofux_app::amount_entry::{amount_error_message, parse_amount_text};
 use kontofux_app::dates;
-
-/// An account the dialog offers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AccountChoice {
-    pub id: u64,
-    /// "Name (Group)".
-    pub label: String,
-    pub currency: Currency,
-}
-
-/// The user's input from a completed dialog, whether creating or editing.
-pub(crate) struct TransactionDraft {
-    pub account_id: u64,
-    pub booking_date: Date,
-    pub value_date: Option<Date>,
-    pub counterparty: String,
-    pub purpose: String,
-    /// Signed; in the account's currency (see [`amount_currency`]).
-    pub amount: Money,
-    pub category_id: Option<u64>,
-    pub comment: Option<String>,
-    pub booked: bool,
-    pub checkmark: bool,
-}
+use kontofux_app::transaction_dialog::{AccountChoice, TransactionDraft};
 
 /// Callback run once the user successfully submits the dialog.
 type OnSubmit = Box<dyn Fn(TransactionDraft)>;
