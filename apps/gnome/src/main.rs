@@ -34,6 +34,8 @@ mod budget_dialog;
 mod categories_dialog;
 mod categorise_dialog;
 mod category_picker;
+#[cfg(test)]
+mod change_ratchet;
 mod chart;
 mod chart_pan;
 mod chart_style;

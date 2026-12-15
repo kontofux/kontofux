@@ -1,0 +1,74 @@
+/* change_ratchet.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// The GNOME app changes the database through the closures of
+// `kontofux_app::application::App` (`mutate`, `try_mutate`,
+// `mutate_with_undo`) only where its modules haven't moved to named
+// commands in kontofux-app yet (docs/architecture.md, "Application
+// layer"). Their number must not grow: a new change of the database
+// belongs in kontofux-app, where every app shares it. When a module moves
+// to commands, lower `MOST_CALLS` to the new count.
+
+use std::fs;
+use std::path::Path;
+
+/// The call sites there are now.
+const MOST_CALLS: usize = 64;
+
+const CLOSURE_CALLS: [&str; 3] = [".mutate(", ".try_mutate(", ".mutate_with_undo("];
+
+/// How often the sources of this crate call the closures, by file.
+fn calls() -> Vec<(String, usize)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut calls = Vec::new();
+    for entry in fs::read_dir(&dir).expect("the crate's sources") {
+        let path = entry.expect("a directory entry").path();
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        // This file names them without calling them.
+        if !name.ends_with(".rs") || name == "change_ratchet.rs" {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("a readable source");
+        let count = CLOSURE_CALLS.iter().map(|call| source.matches(call).count()).sum();
+        if count > 0 {
+            calls.push((name, count));
+        }
+    }
+    calls.sort();
+    calls
+}
+
+#[test]
+fn database_changes_in_the_gnome_app_do_not_grow() {
+    let calls = calls();
+    let total: usize = calls.iter().map(|(_, count)| count).sum();
+
+    assert!(
+        total <= MOST_CALLS,
+        "{total} calls of App::mutate, try_mutate and mutate_with_undo, at most {MOST_CALLS} allowed: \
+         change the database through a command of kontofux-app instead ({calls:?})"
+    );
+    assert!(total == MOST_CALLS, "{total} calls now: lower MOST_CALLS to {total}");
+}
+
+#[test]
+fn the_sources_are_found() {
+    assert!(calls().iter().any(|(name, _)| name == "window.rs"), "{:?}", calls());
+}
