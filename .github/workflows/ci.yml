@@ -171,8 +171,10 @@ jobs:
         include:
           - name: macOS arm64
             os: macos-latest
+            python: python3
           - name: Windows x64
             os: windows-latest
+            python: python
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -180,7 +182,7 @@ jobs:
         shell: bash
     env:
       # build-aux/fetch-kontofux-fints.sh's Python (3.11 or newer).
-      PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+      PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -220,15 +222,17 @@ jobs:
         include:
           - name: macOS arm64
             os: macos-latest
+            python: python3
           - name: Windows x64
             os: windows-latest
+            python: python
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
       run:
         shell: bash
     env:
-      PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+      PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
