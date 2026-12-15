@@ -18,12 +18,15 @@ blake2 = "0.10.6"
 chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
 getrandom = { workspace = true, features = ["std"] }
 kontofux-model = { path = "../kontofux-model" }
-# renameat2(RENAME_NOREPLACE) for publishing new files (fs_atomic.rs).
-libc.workspace = true
 postcard.workspace = true
 quick-xml = { version = "0.41.0", features = ["serialize"] }
 serde = { workspace = true, features = ["derive"] }
 zeroize.workspace = true
+
+# renameat2(RENAME_NOREPLACE) for publishing new files (fs_atomic.rs); other
+# systems publish them with a hard link.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
 
 [features]
 # Test helpers for this crate's and the app's tests (`test_support`: big

@@ -36,8 +36,8 @@ use std::time::SystemTime;
 /// the final rename stays on one filesystem and concurrent writers never
 /// share a temp file), fsyncs its contents, atomically renames it over
 /// `path`, and fsyncs the containing directory so the rename itself survives
-/// a crash. Creates `path`'s directory first if needed (see
-/// [`ensure_parent_dir`]).
+/// a crash (on Unix; Windows has no directory fsync, see `sync_dir`).
+/// Creates `path`'s directory first if needed (see [`ensure_parent_dir`]).
 ///
 /// An error from that last directory fsync is returned although the file is
 /// already in place: the write may not survive a crash. A crash before the
@@ -160,11 +160,25 @@ fn write_via_temp_file(
 
 /// Makes the rename durable. Filesystems that can't fsync a directory say
 /// so with `EINVAL`; that is not an error.
+#[cfg(unix)]
 fn sync_dir(dir: &Path) -> io::Result<()> {
     match File::open(dir).and_then(|dir_file| dir_file.sync_all()) {
         Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => Ok(()),
         result => result,
     }
+}
+
+/// Nothing to do, and nothing that could be done with `std`: Windows has no
+/// directory fsync (a directory opens only with `FILE_FLAG_BACKUP_SEMANTICS`,
+/// and `File::open` without it fails with "access denied"). NTFS journals
+/// its metadata, so a rename survives a crash as a whole or not at all: the
+/// file is never torn, but a rename just before a power loss may be undone,
+/// leaving the previous complete version. Making it durable at once needs
+/// `MoveFileExW` with `MOVEFILE_WRITE_THROUGH` instead of `fs::rename`
+/// (docs/architecture.md, "Portability").
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Moves `tmp_path` to `path` unless `path` exists: `renameat2` with
