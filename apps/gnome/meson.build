@@ -33,9 +33,11 @@ else
   rust_target = 'release'
 endif
 
-# Builds the whole workspace: the app (installed to bindir) and the bank
-# helper, which the app starts for online banking (installed to libexecdir,
-# where the app expects it: KONTOFUX_BANK_HELPER above).
+# Builds the whole workspace (`--workspace`: without it cargo builds only
+# Cargo.toml's `default-members`, the portable crates): the app (installed
+# to bindir) and the bank helper, which the app starts for online banking
+# (installed to libexecdir, where the app expects it: KONTOFUX_BANK_HELPER
+# above).
 cargo_build = custom_target(
   'cargo-build',
   build_by_default: true,
@@ -46,7 +48,7 @@ cargo_build = custom_target(
   install_dir: [get_option('bindir'), get_option('libexecdir')],
   command: [
     'env', cargo_env,
-    cargo_bin, 'build',
+    cargo_bin, 'build', '--workspace',
     cargo_opt,
     '&&', 'cp', 'src' / rust_target / meson.project_name(), '@OUTPUT0@',
     '&&', 'cp', 'src' / rust_target / bank_helper_name, '@OUTPUT1@',
