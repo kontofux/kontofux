@@ -36,8 +36,9 @@ use kontofux_core::{Date, Transaction};
 use crate::amount_entry::{amount_error_message, connect_amount_formatting, parse_amount_text};
 use crate::change::Change;
 use crate::plain_text::{self, PlainDescriptionExt};
+use crate::report_text;
 use crate::window::KontofuxWindow;
-use crate::{dates, report_text};
+use kontofux_app::dates;
 
 /// The next payment may lie at most this many days ahead.
 const MAX_DAYS_AHEAD: i64 = 4 * 366;
@@ -118,7 +119,7 @@ fn show(window: &KontofuxWindow, proposal: RecurringProposal) {
     let amount_row = plain_text::entry_row(
         // Translators: {currency} e.g. "€".
         &gettext("Expected Amount ({currency})")
-            .replace("{currency}", &crate::i18n::currency_symbol(currency.as_str())),
+            .replace("{currency}", &kontofux_app::i18n::currency_symbol(currency.as_str())),
     );
     amount_row.set_input_purpose(gtk::InputPurpose::Number);
     connect_amount_formatting(&amount_row, format, move || Some(currency));

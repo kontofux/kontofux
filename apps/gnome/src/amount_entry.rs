@@ -42,7 +42,7 @@ pub(crate) fn parse_amount_text(
 /// `text` without the display symbol of `currency` before or after the
 /// number, keeping a minus sign written before the symbol ("-€5" → "-5").
 pub(crate) fn strip_currency_symbol(text: &str, currency: Currency) -> String {
-    let symbol = crate::i18n::currency_symbol(currency.as_str());
+    let symbol = kontofux_app::i18n::currency_symbol(currency.as_str());
     let text = text.trim();
     if symbol == currency.as_str() {
         // The ISO code is handled by the core parser.
@@ -309,7 +309,8 @@ mod tests {
                 let currency = Currency::new(code).unwrap();
                 for minor in [0, 5, -123_456_789, 100_000, i64::MAX] {
                     let amount = Money::from_minor(minor, currency);
-                    let shown = format!("{} {}", settings.format_money(amount), crate::i18n::currency_symbol(code));
+                    let shown =
+                        format!("{} {}", settings.format_money(amount), kontofux_app::i18n::currency_symbol(code));
                     assert_eq!(parse_amount_text(settings.number_format(), &shown, currency), Ok(amount), "{shown:?}");
                 }
             }

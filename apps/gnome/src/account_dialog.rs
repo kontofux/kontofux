@@ -49,11 +49,11 @@ use kontofux_core::{sepa, Account, AccountType, Date, Money, NumberFormat};
 
 use crate::amount_entry::{amount_error_message, connect_amount_with_currency_row, parse_amount_text, parse_currency};
 use crate::bank_facts::{self, BankFact};
-use crate::dates;
-use crate::i18n::gettext_noop;
 use crate::payment_form::iban_problem;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::style;
+use kontofux_app::dates;
+use kontofux_app::i18n::gettext_noop;
 
 /// The account types offered in the dialog's Type dropdown, paired with
 /// their (untranslated) display labels; translated at the point of use,

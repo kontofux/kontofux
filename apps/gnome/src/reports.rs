@@ -284,7 +284,7 @@ impl KontofuxWindow {
         let app = self.app();
         // Also when nothing changed: the app may have stayed open past
         // midnight, and "today" moves the current period.
-        app.analysis_service().refresh_if_outdated(&app, crate::dates::today());
+        app.analysis_service().refresh_if_outdated(&app, kontofux_app::dates::today());
         if !imp.reports_dirty.get() {
             return;
         }

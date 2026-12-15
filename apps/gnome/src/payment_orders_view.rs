@@ -40,13 +40,13 @@ use crate::application::KontofuxApplication;
 use crate::bank_details::plain_row as plain_row_of;
 use crate::bank_setup::plain_row;
 use crate::change::Change;
-use crate::dates::{format_date, format_timestamp};
 use crate::detail_row::{detail_row, DetailTexts};
 use crate::payment_dialog::payee_result_text;
 use crate::payment_form::{format_amount, schedule_text};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets;
 use crate::KontofuxWindow;
+use kontofux_app::dates::{format_date, format_timestamp};
 
 /// A state's label.
 pub(crate) fn state_label(state: &PaymentOrderState) -> String {

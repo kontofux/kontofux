@@ -52,7 +52,7 @@ use kontofux_core::{Money, NumberFormat};
 
 use crate::chart_pan::ChartPan;
 use crate::chart_style::ChartStyle;
-use crate::i18n;
+use kontofux_app::i18n;
 
 /// Minimum horizontal space, in pixels, reserved per data point. Chosen to
 /// comfortably fit a 45°-rotated axis label (see `axis_label`) without
@@ -108,7 +108,7 @@ pub(crate) fn redraw_on_style_changes(areas: &[&gtk::DrawingArea]) {
 pub(crate) fn summary(balances: &[kontofux_core::BalancePoint], settings: kontofux_core::Settings) -> Option<String> {
     let (first, last) = (balances.first()?, balances.last()?);
     let amount = |money: Money| {
-        format!("{} {}", settings.format_money(money), crate::i18n::currency_symbol(money.currency().as_str()))
+        format!("{} {}", settings.format_money(money), kontofux_app::i18n::currency_symbol(money.currency().as_str()))
     };
     let lowest = balances.iter().min_by_key(|point| point.balance.minor())?;
     let highest = balances.iter().max_by_key(|point| point.balance.minor())?;
@@ -116,8 +116,8 @@ pub(crate) fn summary(balances: &[kontofux_core::BalancePoint], settings: kontof
         gettext(
             "Balance from {start} to {end}: {first} at the start, {last} at the end, lowest {lowest}, highest {highest}.",
         )
-        .replace("{start}", &crate::dates::format_date(first.period_start))
-        .replace("{end}", &crate::dates::format_date(last.period_start))
+        .replace("{start}", &kontofux_app::dates::format_date(first.period_start))
+        .replace("{end}", &kontofux_app::dates::format_date(last.period_start))
         .replace("{first}", &amount(first.balance))
         .replace("{last}", &amount(last.balance))
         .replace("{lowest}", &amount(lowest.balance))
@@ -516,7 +516,7 @@ pub(crate) fn label_stride_for(rotated_footprint: f64, step: f64) -> usize {
 fn axis_label(period_start: kontofux_core::Date, period: kontofux_core::BalancePeriod) -> String {
     use kontofux_core::BalancePeriod;
     match period {
-        BalancePeriod::Day | BalancePeriod::Week => crate::dates::format_short_day(period_start),
+        BalancePeriod::Day | BalancePeriod::Week => kontofux_app::dates::format_short_day(period_start),
         BalancePeriod::Month => i18n::month_abbr(period_start.month()),
         BalancePeriod::Quarter => {
             let quarter = (period_start.month() - 1) / 3 + 1;

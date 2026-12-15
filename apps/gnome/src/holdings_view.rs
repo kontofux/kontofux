@@ -56,8 +56,9 @@ use crate::depot_rows::{
 use crate::detail_row::{detail_row, DetailTexts};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::row_stack::RowStack;
+use crate::style;
 use crate::widgets::{self, with_item};
-use crate::{dates, style};
+use kontofux_app::dates;
 
 /// Everything a position's detail shows, looked up when it is opened.
 pub(crate) struct DetailData {

@@ -922,7 +922,7 @@ impl KontofuxWindow {
             let app = win.app();
             let session = app.session();
             let database = &session.as_ref()?.database;
-            let today = crate::dates::today();
+            let today = kontofux_app::dates::today();
             let detail = depot_rows::position_detail(database, account_id, security_id, today.year(), app.settings())?;
             let security = database.security(security_id)?;
             let matched = database
@@ -976,7 +976,7 @@ impl KontofuxWindow {
             link.is_some(),
             services.as_ref(),
             app.settings(),
-            crate::dates::today(),
+            kontofux_app::dates::today(),
         );
         imp.holdings_dirty.set(false);
     }

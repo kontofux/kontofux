@@ -1020,7 +1020,6 @@ dependencies = [
  "kontofux-banking",
  "kontofux-banking-app",
  "kontofux-core",
- "kontofux-platform",
  "kontofux-sandbox",
  "libadwaita",
  "libc",

@@ -1,6 +1,9 @@
 # List of source files containing translatable strings.
-# Please keep the sources and the data files each sorted alphabetically
-# (the data files last, the order the catalogs' entries have).
+# Please keep the sources and the data files each sorted alphabetically,
+# the Rust sources by file name whichever crate they are in (a module that
+# moves between apps/gnome and crates/kontofux-app keeps its place, and its
+# strings theirs in the catalogs), the data files last (the order the
+# catalogs' entries have).
 apps/gnome/resources/account-dialog.ui
 apps/gnome/resources/edit-group-dialog.ui
 apps/gnome/resources/reports-view.ui
@@ -27,7 +30,7 @@ apps/gnome/src/categories_dialog.rs
 apps/gnome/src/categorise_dialog.rs
 apps/gnome/src/category_picker.rs
 apps/gnome/src/chart.rs
-apps/gnome/src/dates.rs
+crates/kontofux-app/src/dates.rs
 apps/gnome/src/depot_bank_details.rs
 apps/gnome/src/depot_dialogs.rs
 apps/gnome/src/depot_edit.rs
@@ -41,6 +44,7 @@ apps/gnome/src/forecast_chart.rs
 apps/gnome/src/held_orders.rs
 apps/gnome/src/holdings_view.rs
 apps/gnome/src/i18n.rs
+crates/kontofux-app/src/i18n.rs
 apps/gnome/src/iban_rows.rs
 apps/gnome/src/import_dialog.rs
 apps/gnome/src/order_review.rs

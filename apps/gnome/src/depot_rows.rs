@@ -39,8 +39,10 @@ use kontofux_core::{
     QuantityKind, SecurityPrice, Settings,
 };
 
+use crate::depot_bank_details;
 use crate::detail_row::DetailTexts;
-use crate::{dates, depot_bank_details, i18n};
+use kontofux_app::dates;
+use kontofux_app::i18n;
 
 /// Shown for a figure that isn't known.
 pub(crate) const UNKNOWN: &str = "—";

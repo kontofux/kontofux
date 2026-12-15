@@ -31,9 +31,9 @@ use kontofux_core::extras::{keys, ExactAmount, Record};
 use kontofux_core::{BankExtras, Currency, Decimal, PriceUnit, Quantity, QuantityKind, SecurityPrice, Settings};
 
 use crate::bank_details::{exact_text, joined, lines, percent, plain_row, row, RATE_PLACES};
-use crate::dates::{format_date, format_moment};
 use crate::depot_rows::{decimal_text, price_text, quantity_text};
 use crate::detail_row::DetailTexts;
+use kontofux_app::dates::{format_date, format_moment};
 
 /// How many parts of a position are listed.
 const MAX_PARTS: usize = 10;

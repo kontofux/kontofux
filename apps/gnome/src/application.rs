@@ -32,7 +32,7 @@ use crate::analysis::AnalysisService;
 use crate::auto_lock::{IdleMonitor, SleepWatch};
 use crate::bank_service::BankService;
 use crate::change::{Change, Changed, Touched};
-use crate::config::{APP_ID, RESOURCE_BASE_PATH, VERSION};
+use crate::config::{APP_ID, RESOURCE_BASE_PATH};
 use crate::lifecycle::{
     lock_decision, session_end_decision, InhibitorStep, LockDecision, LockState, SessionEndAction, SessionEvent,
     SessionInhibition, SessionWait,
@@ -44,6 +44,7 @@ use crate::settings_dialog::KontofuxSettingsDialog;
 use crate::undo::UndoState;
 pub(crate) use crate::undo::{UndoOutcome, UndoToken};
 use crate::KontofuxWindow;
+use kontofux_app::VERSION;
 
 /// What asked for the database to lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

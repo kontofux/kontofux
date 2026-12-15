@@ -318,7 +318,7 @@ pub(crate) fn row_title(tx: &Transaction) -> &str {
 
 /// An amount as the list shows it: "-1.234,56 €".
 pub(crate) fn amount_text(amount: Money, settings: Settings) -> String {
-    format!("{} {}", settings.format_money(amount), crate::i18n::currency_symbol(amount.currency().as_str()))
+    format!("{} {}", settings.format_money(amount), kontofux_app::i18n::currency_symbol(amount.currency().as_str()))
 }
 
 /// What a row's category column says: the category, or for a transfer

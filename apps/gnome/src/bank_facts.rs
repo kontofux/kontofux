@@ -19,7 +19,7 @@ use kontofux_core::extras::{keys, ExactAmount, Record};
 use kontofux_core::{Account, BankExtras, Database, Settings, StatementRecord};
 
 use crate::bank_details::{exact_text, interest_rate_text};
-use crate::dates::{format_date, format_moment};
+use kontofux_app::dates::{format_date, format_moment};
 
 /// A value the bank gives for an account.
 #[derive(Debug, Clone, PartialEq, Eq)]

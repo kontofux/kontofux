@@ -120,7 +120,7 @@ pub(crate) fn present(window: &KontofuxWindow, category: Option<u64>) {
     let amount_row = plain_text::entry_row(
         // Translators: {currency} e.g. "€".
         &gettext("Amount per Period ({currency})")
-            .replace("{currency}", &crate::i18n::currency_symbol(currency.as_str())),
+            .replace("{currency}", &kontofux_app::i18n::currency_symbol(currency.as_str())),
     );
     amount_row.set_input_purpose(gtk::InputPurpose::Number);
     connect_amount_formatting(&amount_row, format, move || Some(currency));

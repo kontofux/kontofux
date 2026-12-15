@@ -32,8 +32,8 @@ use gtk::glib;
 use kontofux_core::{AutoLock, ColorPalette, Currency, DecimalSeparator, Language, Money, NumberFormat, Settings};
 
 use crate::application::KontofuxApplication;
-use crate::i18n::AVAILABLE_LANGUAGES;
 use crate::plain_text;
+use kontofux_app::i18n::AVAILABLE_LANGUAGES;
 
 /// The number formats offered, in the order of the dropdown: a period or
 /// a comma as thousands separator (with the other one for the decimals),

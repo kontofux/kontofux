@@ -240,7 +240,7 @@ impl EntryDialog {
     fn present(window: &KontofuxWindow, account_id: u64, start: Start) {
         let app = window.app();
         let settings = app.settings();
-        let today = crate::dates::today();
+        let today = kontofux_app::dates::today();
         let (currency, original, securities, payment, payment_amount, payment_text) = {
             let session = app.session();
             let Some(session) = session.as_ref() else { return };
@@ -1280,9 +1280,9 @@ fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
         window.show_toast(&gettext("This securities account holds nothing to price."));
         return;
     }
-    let today = crate::dates::today();
+    let today = kontofux_app::dates::today();
     let date = plain_text::entry_row(&gettext("Date"));
-    date.set_text(&crate::dates::format_date(today));
+    date.set_text(&kontofux_app::dates::format_date(today));
     let date_group = adw::PreferencesGroup::new();
     date_group.add(&date);
     let prices_group = plain_text::preferences_group(
@@ -1329,11 +1329,14 @@ fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
         for row in &price_rows {
             mark_invalid(row, false);
         }
-        let as_of = match crate::dates::parse_entry(&date_row.text(), today) {
+        let as_of = match kontofux_app::dates::parse_entry(&date_row.text(), today) {
             Ok(day) => day,
             Err(problem) => {
                 let too_late = gettext("Prices can’t be entered for a day still to come.");
-                show_error(&error, &crate::dates::entry_error_message(problem, &gettext("Date"), &too_late, today));
+                show_error(
+                    &error,
+                    &kontofux_app::dates::entry_error_message(problem, &gettext("Date"), &too_late, today),
+                );
                 mark_invalid(&date_row, true);
                 return;
             }
@@ -1367,7 +1370,7 @@ fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
 /// Asks from which day on to fetch the depot's movements, then
 /// synchronizes it from then on.
 async fn fetch_older_movements(window: &KontofuxWindow, account_id: u64) {
-    let today = crate::dates::today();
+    let today = kontofux_app::dates::today();
     let calendar = gtk::Calendar::new();
     if let Some(date) = crate::dates::to_glib(today.add_days(-HISTORY_PRESELECTION_DAYS)) {
         calendar.select_day(&date);

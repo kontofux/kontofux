@@ -237,7 +237,7 @@ impl AnalysisService {
             let _ = self.state.borrow_mut().finished(job);
             return;
         };
-        let today = crate::dates::today();
+        let today = kontofux_app::dates::today();
         let previous = self.current();
         // A strong reference is fine: the application object lives until
         // the process exits.

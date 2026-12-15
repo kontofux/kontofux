@@ -80,7 +80,6 @@ use kontofux_core::reports::Analysis;
 use kontofux_core::{Database, Settings, Transaction};
 
 use crate::bank_details::Section;
-use crate::dates;
 use crate::depot_payments::{record_kind, record_label, RecordKind};
 use crate::detail_row::{detail_row, DetailTexts};
 use crate::first_screen;
@@ -99,6 +98,7 @@ use crate::transaction_rows::{
 };
 use crate::transfer_shortcut::{AddButton, TargetsSource};
 use crate::widgets::set_tooltip_of_new;
+use kontofux_app::dates;
 
 /// A batch edit of the selected transactions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

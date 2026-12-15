@@ -17,4 +17,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod dates;
 pub mod i18n;
+pub mod saver;
+
+/// The application version: the workspace's in Cargo.toml, which every
+/// crate inherits (the bank helper's too).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -61,7 +61,7 @@ pub(crate) fn group_subtitle(group: &UncategorisedGroup, settings: Settings) -> 
         ngettext("{n} transaction", "{n} transactions", count).replace("{n}", &group.count.to_string()),
         money_text(settings, group.total),
         // Translators: {date} the newest transaction's date.
-        gettext("latest {date}").replace("{date}", &crate::dates::format_date(group.latest)),
+        gettext("latest {date}").replace("{date}", &kontofux_app::dates::format_date(group.latest)),
     ];
     if group.others > 0 {
         parts.push(

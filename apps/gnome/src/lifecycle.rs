@@ -297,7 +297,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::saver::{Flushed, Next, SaverState};
+    use kontofux_app::saver::{Flushed, Next, SaverState};
 
     /// [`SessionInhibition`] with a desktop that hands out inhibitors and
     /// the real saver's state.

@@ -42,9 +42,9 @@ use crate::application::KontofuxApplication;
 use crate::bank_service;
 use crate::bank_setup::{action_button, page};
 use crate::change::Change;
-use crate::dates::{self, format_date};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::KontofuxWindow;
+use kontofux_app::dates::{self, format_date};
 
 /// Where a statement goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

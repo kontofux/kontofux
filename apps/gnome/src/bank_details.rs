@@ -23,11 +23,11 @@ use gettextrs::{gettext, ngettext};
 use kontofux_core::extras::{keys, ExactAmount, Key, Moment, Record};
 use kontofux_core::{BankExtras, Currency, Decimal, Settings, Transaction};
 
-use crate::dates::{format_date, format_moment};
 use crate::depot_rows::decimal_text;
 use crate::detail_row::{AmountText, DetailTexts};
-use crate::i18n;
 use crate::iban_text::{IbanText, Piece};
+use kontofux_app::dates::{format_date, format_moment};
+use kontofux_app::i18n;
 
 /// How many invoices are listed among the details; all of them are in the
 /// section at the end.

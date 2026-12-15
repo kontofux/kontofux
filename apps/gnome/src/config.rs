@@ -5,14 +5,14 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Build configuration: the version and where the installed data lives.
+// Build configuration: where the installed data lives (the version is
+// `kontofux_app::VERSION`).
 //
-// The version is the workspace's (Cargo.toml). Meson passes the install
-// locations to its `cargo build` as environment variables (see this crate's
-// meson.build), read here at compile time, so nothing in the source tree
-// is generated or rewritten by a build. A plain `cargo build` falls back to
-// Meson's default prefix, `/usr/local`; such a binary
-// only runs if Kontofux was also installed there (the GResource bundle,
+// Meson passes the install locations to its `cargo build` as environment
+// variables (see this crate's meson.build), read here at compile time, so
+// nothing in the source tree is generated or rewritten by a build. A plain
+// `cargo build` falls back to Meson's default prefix, `/usr/local`; such a
+// binary only runs if Kontofux was also installed there (the GResource bundle,
 // translations and the bank helper are loaded from these paths).
 
 /// The application id: GApplication's D-Bus name, and the name of the
@@ -29,10 +29,6 @@ pub const DEVEL_APP_ID: &str = "io.github.kontofux.Kontofux.Devel";
 /// [`APP_ID`] as a path. `#[template(resource = …)]` attributes need
 /// literals and spell it out.
 pub const RESOURCE_BASE_PATH: &str = "/io/github/kontofux/Kontofux";
-
-/// The application version: the workspace's in Cargo.toml, which every
-/// crate inherits (the bank helper's too).
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The gettext text domain.
 pub const GETTEXT_PACKAGE: &str = "kontofux";
@@ -111,7 +107,7 @@ mod tests {
     /// against them), and every crate inherits the workspace's.
     #[test]
     fn every_statement_of_the_version_agrees() {
-        let version = VERSION;
+        let version = kontofux_app::VERSION;
         let meson = read("meson.build");
         assert_eq!(quoted_after(&meson, "version:"), Some(version), "meson.build");
         let metainfo = read(&format!("apps/gnome/data/{APP_ID}.metainfo.xml.in"));

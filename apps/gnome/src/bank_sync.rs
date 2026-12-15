@@ -38,9 +38,9 @@ use crate::application::KontofuxApplication;
 use crate::bank_service::{self, BankFailure};
 use crate::bank_setup::bank_message_label;
 use crate::change::Change;
-use crate::dates::{format_date, format_timestamp, today};
 use crate::import_dialog::completed_text;
 use crate::KontofuxWindow;
+use kontofux_app::dates::{format_date, format_timestamp, today};
 
 /// Synchronizes the accounts in `scope`, fetching transactions from
 /// `history_from` on at least (if given; the bank may then ask for a TAN).

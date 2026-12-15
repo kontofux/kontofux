@@ -345,7 +345,7 @@ impl KontofuxWindow {
 
         let path = database_path();
         // Demo data (dev mode only) ends today.
-        let demo_data_until = crate::dev_mode::is_dev_mode().then(crate::dates::today);
+        let demo_data_until = crate::dev_mode::is_dev_mode().then(kontofux_app::dates::today);
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
             let result =

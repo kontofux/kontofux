@@ -42,7 +42,7 @@ use gtk::glib;
 use kontofux_core::{Category, Currency, Date, Money, NumberFormat, Transaction};
 
 use crate::amount_entry::{amount_error_message, connect_amount_formatting, parse_amount_text, reformat_amount};
-use crate::dates;
+use kontofux_app::dates;
 
 /// An account the dialog offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,7 +462,7 @@ fn attach_date_picker(entry_row: &adw::EntryRow, button: &gtk::Button) {
         else {
             return;
         };
-        if let Some(datetime) = Date::parse_input(&entry_row.text()).ok().and_then(dates::to_glib) {
+        if let Some(datetime) = Date::parse_input(&entry_row.text()).ok().and_then(crate::dates::to_glib) {
             calendar.select_day(&datetime);
         }
         popover.popup();
@@ -471,7 +471,9 @@ fn attach_date_picker(entry_row: &adw::EntryRow, button: &gtk::Button) {
     let entry_row_for_select = entry_row.downgrade();
     let popover_for_select = popover.downgrade();
     calendar.connect_day_selected(move |calendar| {
-        if let (Some(entry_row), Some(date)) = (entry_row_for_select.upgrade(), dates::from_glib(&calendar.date())) {
+        if let (Some(entry_row), Some(date)) =
+            (entry_row_for_select.upgrade(), crate::dates::from_glib(&calendar.date()))
+        {
             entry_row.set_text(&dates::format_date(date));
         }
         if let Some(popover) = popover_for_select.upgrade() {

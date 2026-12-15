@@ -22,7 +22,6 @@ use kontofux_banking::{Request, Response, ScheduledTransfer};
 use kontofux_core::{PaymentOrder, PaymentOrderKind, PaymentRules, Timestamp};
 
 use crate::application::KontofuxApplication;
-use crate::dates::format_date;
 use crate::held_orders::{self, row_button, HeldOrdersView, ViewTexts};
 use crate::payment_dialog::{confirm_no_double_payment, PaymentFeature};
 use crate::payment_form::{
@@ -31,6 +30,7 @@ use crate::payment_form::{
 };
 use crate::plain_text;
 use crate::KontofuxWindow;
+use kontofux_app::dates::format_date;
 
 /// Opens the scheduled transfers of `account_id`.
 pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
@@ -185,7 +185,8 @@ impl View {
         held: kontofux_core::HeldTransfer,
     ) {
         let Some(app) = self.base.app.upgrade() else { return };
-        let rules = PaymentRules { today: crate::dates::today(), instant_transfers: false, dated_transfers: true };
+        let rules =
+            PaymentRules { today: kontofux_app::dates::today(), instant_transfers: false, dated_transfers: true };
         let validated = validate_input(
             fields.input(),
             PaymentOrderKind::ScheduledTransferChange { held },
@@ -212,7 +213,7 @@ impl View {
     fn delete(self: &Rc<Self>, transfer: ScheduledTransfer) {
         let Some(held) = transfer.held() else { return };
         let kind = PaymentOrderKind::ScheduledTransferDeletion { held };
-        match PaymentOrder::for_held_order(self.base.account_id, kind, crate::dates::today(), Timestamp::now()) {
+        match PaymentOrder::for_held_order(self.base.account_id, kind, kontofux_app::dates::today(), Timestamp::now()) {
             Ok(order) => {
                 let base = Rc::clone(&self.base);
                 glib::spawn_future_local(async move { base.review(order, &gettext("Transfer Not Deleted")).await });

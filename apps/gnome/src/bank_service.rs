@@ -304,11 +304,11 @@ pub(crate) fn request_problem_text(problem: RequestProblem) -> String {
             let mut text = gettext("Your bank doesn't accept this execution date.");
             if let Some(earliest) = earliest {
                 text.push(' ');
-                text.push_str(&gettext("The earliest is {date}.").replace("{date}", &crate::dates::format_date(earliest)));
+                text.push_str(&gettext("The earliest is {date}.").replace("{date}", &kontofux_app::dates::format_date(earliest)));
             }
             if let Some(latest) = latest {
                 text.push(' ');
-                text.push_str(&gettext("The latest is {date}.").replace("{date}", &crate::dates::format_date(latest)));
+                text.push_str(&gettext("The latest is {date}.").replace("{date}", &kontofux_app::dates::format_date(latest)));
             }
             text
         }
@@ -671,7 +671,7 @@ fn setup_response(result: Result<Response, BankFailure>) -> Result<SetupResponse
 /// How the app identifies itself to banks: its version. The FinTS product
 /// registration is built into the bank helper, so the app never holds it.
 fn client_info() -> ClientInfo {
-    ClientInfo { product_version: kontofux_core::fints::product_version(crate::config::VERSION) }
+    ClientInfo { product_version: kontofux_core::fints::product_version(kontofux_app::VERSION) }
 }
 
 /// Runs `request` in a new helper process and returns its response. The

@@ -34,11 +34,11 @@ use kontofux_core::depot::{DepotPaymentSuggestion, EntryKind, PaymentDirection, 
 use kontofux_core::reports::TransferFound;
 use kontofux_core::{Currency, Database, Date, Money, Settings, Transaction};
 
-use crate::dates;
 use crate::depot_edit::{EntryChoice, EntryForm, EntryPrefill};
 use crate::depot_rows::money_text;
 use crate::purpose_text;
 use crate::transaction_rows::TransferLabel;
+use kontofux_app::dates;
 
 // ---------------------------------------------------------------------------
 // The entry dialog's Payment row

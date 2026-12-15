@@ -36,9 +36,9 @@ use kontofux_core::reports::{
 };
 use kontofux_core::{Database, Date, Money, NumberFormat, Settings};
 
-use crate::dates;
-use crate::i18n;
 use crate::iban_text::{IbanText, Piece};
+use kontofux_app::dates;
+use kontofux_app::i18n;
 
 /// Changes within this many thousandths of the average read as "about as
 /// usual".

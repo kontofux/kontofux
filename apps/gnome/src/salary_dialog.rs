@@ -106,7 +106,7 @@ fn candidate_subtitle(salary: &SalaryAnalysis, index: usize, settings: Settings)
     gettext("About {amount}, usually {pay_day}; last on {date}")
         .replace("{amount}", &money_text(settings, candidate.typical_amount))
         .replace("{pay_day}", &pay_day_text(candidate.pay_day))
-        .replace("{date}", &crate::dates::format_date(candidate.last_date))
+        .replace("{date}", &kontofux_app::dates::format_date(candidate.last_date))
 }
 
 /// Opens "Choose Salary" on `window`.
