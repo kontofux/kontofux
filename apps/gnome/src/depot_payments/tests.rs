@@ -259,10 +259,3 @@ fn a_payment_going_the_other_way_gives_way_when_the_type_changes() {
         assert_eq!(effective_payment(wanted, amount, choice), expected, "{wanted:?} {amount:?} {choice:?}");
     }
 }
-
-#[test]
-fn a_securities_account_s_name_answers_as_it_is_written() {
-    for (name, label) in [("Broker", "Broker"), ("ETF_Sparplan", "ETF__Sparplan"), ("  ", "Securities Account")] {
-        assert_eq!(depot_response_label(name), label, "{name:?}");
-    }
-}

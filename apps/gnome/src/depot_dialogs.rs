@@ -952,7 +952,7 @@ pub(crate) fn record_transaction(window: &KontofuxWindow, transaction_id: u64) {
             alert.add_response("cancel", &gettext("_Cancel"));
             for &depot in choices {
                 let name = names.iter().find(|(id, _)| *id == depot).map_or("", |(_, name)| name.as_str());
-                alert.add_response(&format!("depot-{depot}"), &depot_payments::depot_response_label(name));
+                alert.add_response(&format!("depot-{depot}"), &depot_response_label(name));
             }
             alert.set_close_response("cancel");
             let weak = window.downgrade();
@@ -1392,4 +1392,27 @@ async fn fetch_older_movements(window: &KontofuxWindow, account_id: u64) {
     }
     let from = crate::dates::from_glib(&calendar.date()).unwrap_or(today);
     crate::bank_sync::synchronize(window, SyncScope::Account(account_id), Some(from.min(today))).await;
+}
+
+/// The answer naming the securities account `name` when "Record as…"
+/// asks which one: its name as typed (an underscore is no mnemonic), or a
+/// generic one for a name left empty.
+fn depot_response_label(name: &str) -> String {
+    if name.trim().is_empty() {
+        gettext("Securities Account")
+    } else {
+        plain_text::without_mnemonics(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_securities_account_s_name_answers_as_it_is_written() {
+        for (name, label) in [("Broker", "Broker"), ("ETF_Sparplan", "ETF__Sparplan"), ("  ", "Securities Account")] {
+            assert_eq!(depot_response_label(name), label, "{name:?}");
+        }
+    }
 }

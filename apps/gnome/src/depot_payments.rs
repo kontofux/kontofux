@@ -197,17 +197,6 @@ pub(crate) fn record_depots(depots: &[(u64, Option<u64>)], account: u64) -> Vec<
     paid_from.into_iter().chain(others).collect()
 }
 
-/// The answer naming the securities account `name` when "Record as…"
-/// asks which one: its name as typed (an underscore is no mnemonic), or a
-/// generic one for a name left empty.
-pub(crate) fn depot_response_label(name: &str) -> String {
-    if name.trim().is_empty() {
-        gettext("Securities Account")
-    } else {
-        crate::plain_text::without_mnemonics(name)
-    }
-}
-
 /// What the entry dialog starts with for `transaction` recorded in a
 /// securities account of `currency`: a purchase for money out, a sale for
 /// money in, on its day, for its amount (in the account's currency only),
