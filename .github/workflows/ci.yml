@@ -115,6 +115,147 @@ jobs:
       - name: Bank helper installed
         run: test -x _install/libexec/kontofux-bank-helper
 
+  # The same Rust checks on 64-bit ARM Linux, natively: the seccomp filter
+  # and the Landlock policy of the sandbox have an aarch64 variant that runs
+  # nowhere else. The Debian image is the same multi-architecture digest as
+  # above; Docker pulls its arm64 variant.
+  linux-arm64:
+    name: Debian 13 (arm64)
+    runs-on: ubuntu-24.04-arm
+    container: debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 # trixie
+    timeout-minutes: 90
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config python3 \
+            meson ninja-build gettext desktop-file-utils appstream \
+            libglib2.0-dev libglib2.0-bin libgtk-4-dev libadwaita-1-dev
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: build-aux/ci/install-rust.sh "$RUST_TOOLCHAIN" clippy
+
+      - name: Check out kontofux-fints
+        run: build-aux/fetch-kontofux-fints.sh
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+        env:
+          KONTOFUX_TEST_REQUIRE_SANDBOX: "1"
+
+      - name: Test (release profile)
+        run: cargo test --release --workspace --locked
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          KONTOFUX_TEST_REQUIRE_SANDBOX: "1"
+
+  # The portable crates (Cargo.toml's default-members, which a cargo
+  # command without --workspace or -p selects) on macOS and Windows: their
+  # clippy lints and tests, with the database fixtures, the storage tests
+  # and the robustness tests. Not the app, the bank helper or the sandbox,
+  # which are Linux only (docs/development.md, "Portability").
+  portable:
+    name: Portable crates (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-latest
+          - name: Windows x64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # build-aux/fetch-kontofux-fints.sh's Python (3.11 or newer).
+      PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Check out kontofux-fints
+        run: |
+          "$PYTHON" -I -c 'import tomllib'
+          build-aux/fetch-kontofux-fints.sh
+
+      # Every locked crate, so that the portability test's `cargo tree
+      # --offline` finds what it reads.
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --features kontofux-banking/decode
+
+  # The kontofux-fints backend against the library's mock bank (no network)
+  # on macOS and Windows: the library, rustls and aws-lc build and work
+  # there. aws-lc compiles C (and on Windows x64 assembly: its prebuilt
+  # NASM objects, which come with the locked crate, instead of a NASM
+  # installation).
+  portable-banking:
+    name: Banking backend (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-latest
+          - name: Windows x64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Use aws-lc's prebuilt NASM objects
+        if: runner.os == 'Windows'
+        run: echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV"
+
+      - name: Check out kontofux-fints
+        run: |
+          "$PYTHON" -I -c 'import tomllib'
+          build-aux/fetch-kontofux-fints.sh
+
+      # Every locked crate, for the backend's dependency test (`cargo tree
+      # --offline`).
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Test
+        run: cargo test --locked -p kontofux-banking-fints
+
   # Supply chain (deny.toml): licences compatible with GPL-3.0-or-later,
   # banned and duplicate crates, allowed sources. New RustSec advisories
   # appear without any change here, so they are checked weekly
@@ -293,7 +434,16 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [debian, dependencies, reuse, release-files, flatpak-sources, flatpak]
+    needs:
+      - debian
+      - linux-arm64
+      - portable
+      - portable-banking
+      - dependencies
+      - reuse
+      - release-files
+      - flatpak-sources
+      - flatpak
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

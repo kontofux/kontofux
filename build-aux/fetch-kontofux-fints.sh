@@ -35,11 +35,16 @@ esac
 [ -e "$target" ] && die "$target exists already; not touching it"
 command -v git >/dev/null || die "git is needed"
 
-source_line="$("$python" -I "$source_script" io.github.kontofux.Kontofux.json)"
+# Without the CR that Python on Windows ends its line with.
+source_line="$("$python" -I "$source_script" io.github.kontofux.Kontofux.json | tr -d '\r')"
 read -r url commit <<<"$source_line"
 
 echo "Fetching kontofux-fints $commit from $url …"
 git init -q "$target"
+# Byte for byte as committed, also where git is set up to convert line
+# endings (core.autocrlf on Windows): the library's test data and embedded
+# files are byte-exact.
+git -C "$target" config core.autocrlf false
 git -C "$target" fetch -q --depth 1 "$url" "$commit" || die "could not fetch commit $commit from $url"
 git -C "$target" -c advice.detachedHead=false checkout -q FETCH_HEAD
 [ "$(git -C "$target" rev-parse HEAD)" = "$commit" ] || die "the fetched library is not commit $commit"
