@@ -864,6 +864,7 @@ dependencies = [
  "kontofux-core",
  "kontofux-platform",
  "log",
+ "zeroize",
 ]
 
 [[package]]

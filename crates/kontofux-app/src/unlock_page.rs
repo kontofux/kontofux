@@ -12,6 +12,7 @@
 // be used.
 
 use kontofux_core::DatabaseError;
+use zeroize::Zeroizing;
 
 use crate::i18n::gettext;
 
@@ -49,8 +50,9 @@ pub const MIN_PASSWORD_LEN: usize = 8;
 /// A simple estimate from length and kinds of characters: the bits a
 /// random password of that length from those kinds would have. Overrates
 /// words and patterns, so it only warns, it never refuses; the database
-/// key derivation (Argon2id) makes every guess slow.
-pub fn password_strength(password: &str) -> PasswordStrength {
+/// key derivation (Argon2id) makes every guess slow. The password arrives
+/// in wiped memory, as every secret does.
+pub fn password_strength(password: &Zeroizing<String>) -> PasswordStrength {
     let length = password.chars().count();
     if length < MIN_PASSWORD_LEN {
         return PasswordStrength::Weak;
@@ -88,10 +90,13 @@ pub enum NewPasswordError {
 
 /// Validates a password chosen on the setup page against its confirmation.
 ///
-/// Deliberately GTK-free (plain `&str` in, no widgets) so it can be unit
+/// Deliberately GTK-free (wiped strings in, no widgets) so it can be unit
 /// tested without a display; the callers (`perform_setup`, the password
 /// change dialog) turn the result into UI feedback.
-pub fn validate_new_password(password: &str, confirm: &str) -> Result<(), NewPasswordError> {
+pub fn validate_new_password(
+    password: &Zeroizing<String>,
+    confirm: &Zeroizing<String>,
+) -> Result<(), NewPasswordError> {
     if password.is_empty() {
         return Err(NewPasswordError::Empty);
     }
@@ -104,6 +109,10 @@ pub fn validate_new_password(password: &str, confirm: &str) -> Result<(), NewPas
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wiped(text: &str) -> Zeroizing<String> {
+        Zeroizing::new(text.to_owned())
+    }
 
     #[test]
     fn unlock_errors_get_distinct_messages() {
@@ -133,34 +142,34 @@ mod tests {
     #[test]
     fn short_or_simple_passwords_are_weak_and_long_ones_strong() {
         for weak in ["a", "hunter2", "password", "12345678901", "Abc1!"] {
-            assert_eq!(password_strength(weak), PasswordStrength::Weak, "{weak}");
+            assert_eq!(password_strength(&wiped(weak)), PasswordStrength::Weak, "{weak}");
         }
-        assert_eq!(password_strength("Passw0rd!"), PasswordStrength::Fair);
-        assert_eq!(password_strength("correct horse battery staple"), PasswordStrength::Strong);
-        assert!(password_strength("Tr0ub4dour&3x!") >= PasswordStrength::Good);
+        assert_eq!(password_strength(&wiped("Passw0rd!")), PasswordStrength::Fair);
+        assert_eq!(password_strength(&wiped("correct horse battery staple")), PasswordStrength::Strong);
+        assert!(password_strength(&wiped("Tr0ub4dour&3x!")) >= PasswordStrength::Good);
         // Characters, not bytes: seven umlauts are still short.
-        assert_eq!(password_strength("äöüäöüä"), PasswordStrength::Weak);
+        assert_eq!(password_strength(&wiped("äöüäöüä")), PasswordStrength::Weak);
     }
 
     #[test]
     fn validate_new_password_accepts_matching_non_empty_passwords() {
-        assert_eq!(validate_new_password("hunter2", "hunter2"), Ok(()));
+        assert_eq!(validate_new_password(&wiped("hunter2"), &wiped("hunter2")), Ok(()));
     }
 
     #[test]
     fn validate_new_password_rejects_empty_password() {
-        assert_eq!(validate_new_password("", ""), Err(NewPasswordError::Empty));
+        assert_eq!(validate_new_password(&wiped(""), &wiped("")), Err(NewPasswordError::Empty));
     }
 
     #[test]
     fn validate_new_password_rejects_empty_password_even_if_confirm_is_also_set() {
         // An empty password should be reported as "empty", not "mismatch",
         // even though technically "" != "something" too.
-        assert_eq!(validate_new_password("", "something"), Err(NewPasswordError::Empty));
+        assert_eq!(validate_new_password(&wiped(""), &wiped("something")), Err(NewPasswordError::Empty));
     }
 
     #[test]
     fn validate_new_password_rejects_mismatched_passwords() {
-        assert_eq!(validate_new_password("hunter2", "hunter3"), Err(NewPasswordError::Mismatch));
+        assert_eq!(validate_new_password(&wiped("hunter2"), &wiped("hunter3")), Err(NewPasswordError::Mismatch));
     }
 }

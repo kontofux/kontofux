@@ -524,7 +524,8 @@ pub(crate) fn prepare_strength(bar: &gtk::LevelBar) {
 /// Shows how strong the password in `entry` is (nothing while it is
 /// empty).
 pub(crate) fn show_strength(bar: &gtk::LevelBar, label: &gtk::Label, entry: &impl IsA<gtk::Editable>) {
-    let strength = crate::secure_text::with_text(entry, |text| (!text.is_empty()).then(|| password_strength(text)));
+    let password = crate::secure_text::read_text(entry);
+    let strength = (!password.is_empty()).then(|| password_strength(&password));
     bar.set_visible(strength.is_some());
     label.set_visible(strength.is_some());
     if let Some(strength) = strength {
