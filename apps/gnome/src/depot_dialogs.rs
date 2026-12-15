@@ -34,8 +34,8 @@
 //
 // Each reads what it shows from the session when it opens and writes
 // through the validating `Database` mutators when saved; what it decides
-// (rows, locks, validation, messages) is in `crate::depot_edit` and
-// `crate::depot_payments`.
+// (rows, locks, validation, messages) is in `kontofux_app::depot_edit` and
+// `kontofux_app::depot_payments`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -48,17 +48,18 @@ use kontofux_banking_app::sync::SyncScope;
 use kontofux_core::depot::{PaymentLink, SecurityEntry};
 use kontofux_core::{Currency, Date, PriceUnit, QuantityKind, Settings, Transaction};
 
-use crate::depot_edit::{
-    self, EntryChoice, EntryContext, EntryExtra, EntryField, EntryForm, EntryPrefill, SecurityField, SecurityForm,
-    SecurityUsage, ENTRY_CHOICES,
-};
-use crate::depot_payments;
 use crate::detail_row::detail_row;
 use crate::holdings_view::HoldingsAction;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::{self, mark_invalid};
-use crate::{depot_bank_details, KontofuxWindow};
+use crate::KontofuxWindow;
 use kontofux_app::change::Change;
+use kontofux_app::depot_bank_details;
+use kontofux_app::depot_edit::{
+    self, EntryChoice, EntryContext, EntryExtra, EntryField, EntryForm, EntryPrefill, SecurityField, SecurityForm,
+    SecurityUsage, ENTRY_CHOICES,
+};
+use kontofux_app::depot_payments;
 
 /// How far back "Get Older Movements From Bank" suggests to go, in days.
 const HISTORY_PRESELECTION_DAYS: i64 = 365;

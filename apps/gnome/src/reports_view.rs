@@ -845,7 +845,7 @@ impl KontofuxReportsView {
 
         // Possible transfers between the user's accounts and payments of
         // securities trades to confirm.
-        let hint = crate::depot_payments::suggestions_hint(
+        let hint = kontofux_app::depot_payments::suggestions_hint(
             analysis.transfer_suggestions().len(),
             analysis.depot_payment_suggestions().len(),
         );

@@ -23,47 +23,43 @@
 // only fill in what the bank left out, and only if the bank names no other
 // IBAN, and the row says so.
 
-use gettextrs::gettext;
+use crate::i18n::gettext;
 use kontofux_core::extras::keys;
 use kontofux_core::reports::{Transfer, TransferCounterpart, TransferFound};
 use kontofux_core::sepa::{normalize_iban, validate_any_iban};
 use kontofux_core::{Database, Settings, Transaction, TransactionSource};
 
 use crate::bank_details::{self, plain_row, row, Section};
+use crate::dates::{format_date, format_timestamp};
 use crate::depot_rows::action_text;
-use kontofux_app::dates::{format_date, format_timestamp};
-use kontofux_app::detail_row::DetailTexts;
-use kontofux_app::iban_text::{IbanText, Piece};
-use kontofux_app::purpose_text;
-use kontofux_app::transaction_rows::provisional_label;
+use crate::detail_row::DetailTexts;
+use crate::iban_text::{IbanText, Piece};
+use crate::purpose_text;
+use crate::transaction_rows::provisional_label;
 
 /// What to show of a transaction, besides what can be changed about it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct TransactionDetails {
+pub struct TransactionDetails {
     /// Who, how much, what for, when, on which account.
-    pub(crate) payment: Vec<DetailTexts>,
+    pub payment: Vec<DetailTexts>,
     /// The payments of a batch the bank booked as one.
-    pub(crate) batch: Section,
+    pub batch: Section,
     /// References and technical codes, for below what can be changed.
-    pub(crate) more: Section,
+    pub more: Section,
 }
 
 /// What the list the transaction is in knows about it.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct DetailsContext {
+pub struct DetailsContext {
     /// It moved money between the user's accounts.
-    pub(crate) transfer: Option<Transfer>,
+    pub transfer: Option<Transfer>,
     /// The list has transactions of several accounts.
-    pub(crate) several_accounts: bool,
-    pub(crate) settings: Settings,
+    pub several_accounts: bool,
+    pub settings: Settings,
 }
 
 /// The details of `tx`.
-pub(crate) fn transaction_details(
-    database: &Database,
-    tx: &Transaction,
-    context: DetailsContext,
-) -> TransactionDetails {
+pub fn transaction_details(database: &Database, tx: &Transaction, context: DetailsContext) -> TransactionDetails {
     let settings = context.settings;
     let owner = database.account(tx.account_id).and_then(|account| account.owner.as_deref());
     TransactionDetails {
@@ -114,18 +110,18 @@ pub(crate) enum Origin {
 
 /// Something about the other side and who says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Known {
-    pub(crate) text: String,
+pub struct Known {
+    pub text: String,
     pub(crate) origin: Origin,
 }
 
 /// The other side of a transaction as far as it is known.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct OtherSide {
-    pub(crate) name: Option<Known>,
+pub struct OtherSide {
+    pub name: Option<Known>,
     /// Plain if it is a valid IBAN, else as the bank sent it.
-    pub(crate) iban: Option<Known>,
-    pub(crate) bic: Option<Known>,
+    pub iban: Option<Known>,
+    pub bic: Option<Known>,
 }
 
 /// The other side as one source names it.
@@ -141,7 +137,7 @@ impl OtherSide {
     /// also one no longer in the history, else (if it is a `transfer` between the user's
     /// accounts) by the other account. Either only counts if the bank names
     /// no other IBAN.
-    pub(crate) fn of(database: &Database, tx: &Transaction, transfer: Option<Transfer>) -> Self {
+    pub fn of(database: &Database, tx: &Transaction, transfer: Option<Transfer>) -> Self {
         let mut known = OtherSide::default();
         known.fill_in(
             Party {
@@ -330,7 +326,7 @@ fn own_side_rows(database: &Database, tx: &Transaction, context: DetailsContext)
         DetailTexts::of(gettext("Your Account"), value)
     });
     let sent = database.payment_order_booked_by(tx.id).map(|order| {
-        let kind = kontofux_app::payment_orders_view::kind_label(order.kind());
+        let kind = crate::payment_orders_view::kind_label(order.kind());
         // Translators: when a transaction's transfer was sent, e.g. "Instant
         // transfer · 11.12.2026 14:05".
         DetailTexts::new(gettext("Sent With Kontofux"), &format!("{kind} · {}", format_timestamp(order.created_at())))

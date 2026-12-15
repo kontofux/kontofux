@@ -34,8 +34,8 @@ use kontofux_core::Money;
 use crate::accounts::AccountFilter;
 use crate::chart;
 use crate::chart_pan::ChartPan;
-use crate::depot_rows::{self, Pages, ScopeContent};
 use crate::window::KontofuxWindow;
+use kontofux_app::depot_rows::{self, Pages, ScopeContent};
 
 /// Shown instead of a figure that couldn't be computed (an overflow,
 /// which only absurd amounts can cause).

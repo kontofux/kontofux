@@ -51,11 +51,11 @@ use kontofux_core::depot::{DepotPaymentSuggestion, PaymentLink};
 use kontofux_core::reports::{OtherAccount, OtherAccountKind, TransferMark, TransferSuggestion};
 use kontofux_core::{Settings, Transaction};
 
-use crate::depot_payments::{self, SuggestionTexts};
 use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::window::KontofuxWindow;
 use kontofux_app::change::Change;
+use kontofux_app::depot_payments::{self, SuggestionTexts};
 use kontofux_app::iban_text::{IbanText, Piece};
 
 /// The open dialog's widgets.
@@ -239,7 +239,7 @@ impl Transfers {
                 true
             }
             Some(Err(error)) => {
-                self.toasts.add_toast(plain_text::toast(&crate::depot_edit::depot_error_text(error)));
+                self.toasts.add_toast(plain_text::toast(&kontofux_app::depot_edit::depot_error_text(error)));
                 false
             }
             None => false,
@@ -258,7 +258,7 @@ impl Transfers {
                 true
             }
             Some(Err(error)) => {
-                self.toasts.add_toast(plain_text::toast(&crate::depot_edit::depot_error_text(error)));
+                self.toasts.add_toast(plain_text::toast(&kontofux_app::depot_edit::depot_error_text(error)));
                 false
             }
             None => false,

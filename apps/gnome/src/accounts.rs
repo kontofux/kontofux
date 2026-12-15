@@ -369,8 +369,8 @@ impl AccountRowWidgets {
     /// synchronization and its new statements.
     fn fill(&self, account: &kontofux_core::Account, data: &SidebarData<'_>, today: kontofux_core::Date) {
         let marks = data.marks;
-        let balance = crate::depot_rows::money_text(account.balance, data.settings);
-        self.row.set_subtitle(&crate::depot_rows::sidebar_subtitle(
+        let balance = kontofux_app::depot_rows::money_text(account.balance, data.settings);
+        self.row.set_subtitle(&kontofux_app::depot_rows::sidebar_subtitle(
             &balance,
             marks.depot_prices.get(&account.id).copied(),
             today,

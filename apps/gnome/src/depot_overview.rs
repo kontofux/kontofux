@@ -22,15 +22,15 @@
 // spending (a depot has none) and the total balance, a Value card (with the
 // day of its prices, and a warning when they are stale) and a Gain card;
 // below the chart, how its value is spread over security types. The
-// figures come from `crate::depot_rows`; `crate::overview` decides when
+// figures come from `kontofux_app::depot_rows`; `crate::overview` decides when
 // these cards show.
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use kontofux_core::{Database, Date, Settings};
 
-use crate::depot_rows;
 use crate::style;
+use kontofux_app::depot_rows;
 
 /// The depot cards of the Overview, built once per window.
 #[derive(Debug)]

@@ -17,8 +17,8 @@ apps/gnome/src/address_book.rs
 crates/kontofux-app/src/amount_entry.rs
 apps/gnome/src/application.rs
 apps/gnome/src/bank_connections.rs
-apps/gnome/src/bank_details.rs
-apps/gnome/src/bank_facts.rs
+crates/kontofux-app/src/bank_details.rs
+crates/kontofux-app/src/bank_facts.rs
 apps/gnome/src/bank_progress.rs
 apps/gnome/src/bank_prompts.rs
 apps/gnome/src/bank_service.rs
@@ -31,12 +31,12 @@ apps/gnome/src/categorise_dialog.rs
 apps/gnome/src/category_picker.rs
 apps/gnome/src/chart.rs
 crates/kontofux-app/src/dates.rs
-apps/gnome/src/depot_bank_details.rs
+crates/kontofux-app/src/depot_bank_details.rs
 apps/gnome/src/depot_dialogs.rs
-apps/gnome/src/depot_edit.rs
+crates/kontofux-app/src/depot_edit.rs
 apps/gnome/src/depot_overview.rs
-apps/gnome/src/depot_payments.rs
-apps/gnome/src/depot_rows.rs
+crates/kontofux-app/src/depot_payments.rs
+crates/kontofux-app/src/depot_rows.rs
 apps/gnome/src/detail_row.rs
 apps/gnome/src/edit_group_dialog.rs
 apps/gnome/src/flicker.rs
@@ -68,7 +68,7 @@ apps/gnome/src/shortcuts.rs
 apps/gnome/src/standing_orders_view.rs
 apps/gnome/src/statements_view.rs
 apps/gnome/src/tan_image.rs
-apps/gnome/src/transaction_details.rs
+crates/kontofux-app/src/transaction_details.rs
 apps/gnome/src/transaction_dialog.rs
 crates/kontofux-app/src/transaction_rows.rs
 apps/gnome/src/transactions.rs

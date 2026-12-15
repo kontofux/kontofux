@@ -14,27 +14,27 @@
 // account's balance including them in its place, so it is never added to one.
 // The amount that can be seized is stored, but not shown.
 
-use gettextrs::{gettext, ngettext};
+use crate::i18n::{gettext, ngettext};
 use kontofux_core::extras::{keys, ExactAmount, Record};
 use kontofux_core::{Account, BankExtras, Database, Settings, StatementRecord};
 
 use crate::bank_details::{exact_text, interest_rate_text};
-use kontofux_app::dates::{format_date, format_moment};
+use crate::dates::{format_date, format_moment};
 
 /// A value the bank gives for an account.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BankFact {
-    pub(crate) title: String,
-    pub(crate) value: String,
+pub struct BankFact {
+    pub title: String,
+    pub value: String,
     /// A negative amount.
-    pub(crate) negative: bool,
+    pub negative: bool,
 }
 
 /// What the bank says about an account, and as of when.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct BankFacts {
-    pub(crate) as_of: Option<String>,
-    pub(crate) facts: Vec<BankFact>,
+pub struct BankFacts {
+    pub as_of: Option<String>,
+    pub facts: Vec<BankFact>,
 }
 
 fn fact(title: String, value: Option<String>) -> Option<BankFact> {
@@ -42,7 +42,7 @@ fn fact(title: String, value: Option<String>) -> Option<BankFact> {
 }
 
 /// What the bank says about `account`; no facts if that is nothing.
-pub(crate) fn bank_facts(database: &Database, account: &Account, settings: Settings) -> BankFacts {
+pub fn bank_facts(database: &Database, account: &Account, settings: Settings) -> BankFacts {
     let extras = &account.extras;
     let amount = |amount: Option<ExactAmount>| amount.map(|amount| exact_text(amount, settings));
     let pending = extras.get(keys::PENDING_BALANCE);
@@ -142,7 +142,7 @@ fn with_day(mut lines: Vec<String>, statement: &StatementRecord) -> String {
 }
 
 /// "As of 2026-04-15".
-pub(crate) fn as_of(day: &str) -> String {
+pub fn as_of(day: &str) -> String {
     // Translators: the day (and time) the bank's figures are of.
     gettext("As of {date}").replace("{date}", day)
 }

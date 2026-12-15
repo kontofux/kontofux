@@ -79,23 +79,23 @@ use gtk::{gdk, gio, glib};
 use kontofux_core::reports::Analysis;
 use kontofux_core::{Database, Settings, Transaction};
 
-use crate::bank_details::Section;
-use crate::depot_payments::{record_kind, record_label, RecordKind};
 use crate::detail_row::detail_row;
 use crate::first_screen;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::row_model::RowModel;
 use crate::row_stack::RowStack;
 use crate::style;
-use crate::transaction_details::TransactionDetails;
 use crate::transfer_shortcut::{AddButton, TargetsSource};
 use crate::widgets::set_tooltip_of_new;
+use kontofux_app::bank_details::Section;
 use kontofux_app::dates;
+use kontofux_app::depot_payments::{record_kind, record_label, RecordKind};
 use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::row_columns::{self, Columns, WidthClass};
 use kontofux_app::row_list::{CatchUp, RowList, SearchTexts, Splice};
 use kontofux_app::search_text::SharedName;
 use kontofux_app::search_warmup::{self, Job, RowsState, SearchWarmup, Steps};
+use kontofux_app::transaction_details::TransactionDetails;
 use kontofux_app::transaction_rows::{
     neighbour, row_title, source_text, CategoryLabel, CategorySource, CategoryText, MonthKey, Row, RowFilter, RowNames,
     RowSelection, SortOrder, TransactionRow, TransferLabel,
@@ -2450,7 +2450,7 @@ mod tests {
             end_to_end_reference: Some("W".repeat(140)),
             return_reason: Some("AC04".into()),
             booking_text: Some("Donaudampfschifffahrtsgesellschaftskapitän".into()),
-            extras: crate::bank_details::tests::everything(),
+            extras: kontofux_app::bank_details::tests::everything(),
             ..Transaction::default()
         });
         let ibans = details.payment.iter().filter(|texts| texts.value.iban.is_some()).count();
@@ -2461,7 +2461,7 @@ mod tests {
 
     /// What the app shows of `tx`, in a list of one account.
     fn details_of(tx: Transaction) -> TransactionDetails {
-        crate::transaction_details::transaction_details(&Database::empty(), &tx, Default::default())
+        kontofux_app::transaction_details::transaction_details(&Database::empty(), &tx, Default::default())
     }
 
     /// The rooms lists of each width have at least with text `scale` times
@@ -2610,7 +2610,7 @@ mod tests {
                 bank_ref: text("2026345001234567"),
                 ..Default::default()
             },
-            extras: crate::bank_details::tests::everything(),
+            extras: kontofux_app::bank_details::tests::everything(),
             ..Transaction::default()
         };
         // The rows of what the bank says more are the same: once is enough.

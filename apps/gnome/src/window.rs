@@ -46,22 +46,22 @@ use crate::account_dialog::{
 };
 use crate::accounts;
 use crate::application::{KontofuxApplication, LockTrigger, UndoOutcome, UndoToken};
-use crate::bank_facts::bank_facts;
-use crate::depot_edit;
 use crate::depot_overview::DepotOverview;
-use crate::depot_rows::{self, ScopeContent};
 use crate::edit_group_dialog::KontofuxEditGroupDialog;
 use crate::holdings_view::{DetailData, HoldingsView};
 use crate::plain_text;
 use crate::reports_view::{DrillDown, KontofuxReportsView};
 use crate::saver::SaveFailure;
-use crate::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use crate::transaction_dialog::{AccountChoice, KontofuxTransactionDialog, TransactionDraft};
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
 use crate::transfer_shortcut;
+use kontofux_app::bank_facts::bank_facts;
 use kontofux_app::change::{Change, Changed, Touched, Views};
+use kontofux_app::depot_edit;
+use kontofux_app::depot_rows::{self, ScopeContent};
 use kontofux_app::lifecycle::{close_after_save, close_decision, CloseAction, CloseState, PendingClose};
 use kontofux_app::row_list::Pending;
+use kontofux_app::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use kontofux_app::transaction_rows::transfer_of;
 
 /// Window actions that need the unlocked database.
@@ -206,7 +206,7 @@ mod imp {
         /// Whether the Reports tab must catch up before it is next shown.
         pub(crate) reports_dirty: Cell<bool>,
         /// What the selection holds: decides the pages and the Overview's
-        /// cards (see `crate::depot_rows::Pages`).
+        /// cards (see `kontofux_app::depot_rows::Pages`).
         pub(crate) scope_content: Cell<ScopeContent>,
         /// The Holdings tab's content (one securities account), built once.
         pub(crate) holdings_view: OnceCell<Rc<HoldingsView>>,

@@ -19,9 +19,15 @@
 
 pub mod amount_entry;
 pub mod asked_once;
+pub mod bank_details;
+pub mod bank_facts;
 pub mod categories;
 pub mod change;
 pub mod dates;
+pub mod depot_bank_details;
+pub mod depot_edit;
+pub mod depot_payments;
+pub mod depot_rows;
 pub mod detail_row;
 pub mod dev_mode;
 pub mod i18n;
@@ -37,6 +43,7 @@ pub mod saver;
 pub mod search_text;
 pub mod search_warmup;
 pub mod session;
+pub mod transaction_details;
 pub mod transaction_rows;
 pub mod undo;
 

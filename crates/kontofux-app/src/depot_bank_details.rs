@@ -25,15 +25,15 @@
 // for the industry and the place in its depot, and the positions and
 // movements that aren't counted.
 
-use gettextrs::{gettext, ngettext};
+use crate::i18n::{gettext, ngettext};
 use kontofux_core::depot::{Security, SecurityEntry, SnapshotPosition};
 use kontofux_core::extras::{keys, ExactAmount, Record};
 use kontofux_core::{BankExtras, Currency, Decimal, PriceUnit, Quantity, QuantityKind, SecurityPrice, Settings};
 
 use crate::bank_details::{exact_text, joined, lines, percent, plain_row, row, RATE_PLACES};
+use crate::dates::{format_date, format_moment};
 use crate::depot_rows::{decimal_text, price_text, quantity_text};
-use kontofux_app::dates::{format_date, format_moment};
-use kontofux_app::detail_row::DetailTexts;
+use crate::detail_row::DetailTexts;
 
 /// How many parts of a position are listed.
 const MAX_PARTS: usize = 10;
@@ -60,7 +60,7 @@ pub(crate) fn position_rows(
 }
 
 /// What the bank says about the movement `entry`.
-pub(crate) fn movement_rows(entry: &SecurityEntry, settings: Settings) -> Vec<DetailTexts> {
+pub fn movement_rows(entry: &SecurityEntry, settings: Settings) -> Vec<DetailTexts> {
     let extras = &entry.extras;
     let reason = extras.get(keys::MOVEMENT_KIND).and_then(|kind| match kind {
         // Translators: why securities moved in an account: a split, an
@@ -320,8 +320,11 @@ fn strike_text(value: Decimal, currency: Currency, settings: Settings) -> String
     exact_text(ExactAmount { value, currency }, settings)
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+// Also for the GNOME app's tests (feature `test-support`), which lay out
+// these rows and show them in its views: they use only the samples.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+pub mod tests {
     use kontofux_core::depot::{EntryKind, EntrySource, EntryState, PaymentLink, SecurityKind};
     use kontofux_core::extras::{ExtrasBuilder, Moment, RecordBuilder, TimeOfDay};
     use kontofux_core::{Date, Settings};
@@ -489,7 +492,7 @@ pub(crate) mod tests {
     }
 
     /// Rows for everything a bank may say, their titles translated.
-    pub(crate) fn everything(translate: &dyn Fn(&str) -> String) -> Vec<DetailTexts> {
+    pub fn everything(translate: &dyn Fn(&str) -> String) -> Vec<DetailTexts> {
         let rows = of_position(bond(), terms()).into_iter().chain(of_movement(movement()));
         let rows = rows.chain(of_position(said(|e| _ = e.records(keys::SUB_BALANCES, vec![available("1")])), terms()));
         rows.map(|row| DetailTexts { title: translate(&row.title), ..row }).collect()
