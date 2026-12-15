@@ -27,7 +27,7 @@ use kontofux_banking_app::sync::SyncScope;
 use kontofux_core::{BankConnection, ConnectionKind, Date, PinChange, PinStorage, Timestamp};
 
 use crate::application::KontofuxApplication;
-use crate::bank_service::{self, BankFailure};
+use crate::bank_service;
 use crate::bank_setup::{
     self, accounts_not_linked_text, action_button, connection_of, page, plain_row, show_failure, AccountLinkForm,
     TanMediumForm, TanMethodForm,
@@ -36,6 +36,7 @@ use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::alert;
 use crate::KontofuxWindow;
+use kontofux_app::bank_service::BankFailure;
 use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
 
@@ -294,7 +295,7 @@ impl Connections {
             let database = &session.as_ref()?.database;
             for link in database.account_links_of(id) {
                 if let Some(account) = database.account(link.account_id) {
-                    let sync = crate::bank_sync::last_sync_text(link.last_sync);
+                    let sync = kontofux_app::bank_sync::last_sync_text(link.last_sync);
                     let number = match (&link.iban, &link.account_number) {
                         (Some(iban), _) => Some(Piece::Iban(iban.clone())),
                         (None, number) => number.clone().map(Piece::Text),

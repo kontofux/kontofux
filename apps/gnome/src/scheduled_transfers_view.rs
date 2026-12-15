@@ -91,9 +91,9 @@ impl View {
                 self.transfers.replace(transfers);
                 self.refresh();
             }
-            Some(_) => self
-                .base
-                .show_fetch_failure(&crate::bank_service::BankFailure::Interrupted("unexpected response".into())),
+            Some(_) => self.base.show_fetch_failure(&kontofux_app::bank_service::BankFailure::Interrupted(
+                "unexpected response".into(),
+            )),
             None => {}
         }
     }

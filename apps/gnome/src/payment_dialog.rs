@@ -47,7 +47,7 @@ use kontofux_core::{
 
 use crate::address_book::{self, ContactDraft};
 use crate::application::KontofuxApplication;
-use crate::bank_service::{self, BankFailure};
+use crate::bank_service;
 use crate::bank_setup::{action_button, page};
 use crate::iban_text;
 use crate::order_review::{self, review_page};
@@ -59,6 +59,7 @@ use crate::payment_orders_view::{not_sent_text, state_label};
 use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
+use kontofux_app::bank_service::BankFailure;
 use kontofux_app::change::Change;
 use kontofux_app::dates::format_timestamp;
 use kontofux_app::iban_text::{IbanText, Piece};

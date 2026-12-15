@@ -25,16 +25,18 @@ use kontofux_banking_app::payments;
 use kontofux_core::{PaymentOrder, PaymentOrderKind};
 
 use crate::application::KontofuxApplication;
-use crate::bank_prompts::suspension_text;
-use crate::bank_service::{self, BankFailure};
+use crate::bank_service;
 use crate::bank_setup::{page, plain_row};
 use crate::payment_dialog::scrolled;
-use crate::payment_form::{format_amount, schedule_text};
+use crate::payment_form::format_amount;
 use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
+use kontofux_app::bank_prompts::suspension_text;
+use kontofux_app::bank_service::BankFailure;
 use kontofux_app::change::Change;
 use kontofux_app::dates::format_date;
+use kontofux_app::payment_form::schedule_text;
 
 /// Lets the backend prepare `order` for review (reserving its id first)
 /// and checks that the prepared order is `order`'s. On failure tells the
@@ -85,7 +87,7 @@ fn show_prepare_failure(
         }
         BankFailure::Bank(error) if error.kind == BankErrorKind::InvalidRequest => {
             let text = match error.problem {
-                Some(problem) => bank_service::request_problem_text(problem),
+                Some(problem) => kontofux_app::bank_service::request_problem_text(problem),
                 None => gettext(
                     "Your bank's rules for this account don't allow this order, for example because the names contain characters it doesn't accept or the purpose is too long.",
                 ),

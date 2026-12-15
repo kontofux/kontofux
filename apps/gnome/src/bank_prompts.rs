@@ -6,7 +6,8 @@
  */
 
 // Dialogs for the questions a bank operation asks (PIN, TAN, confirmations,
-// choices), one `AdwAlertDialog` each.
+// choices), one `AdwAlertDialog` each. What they say, and the order and
+// PIN contexts they restate, are `kontofux_app::bank_prompts`.
 //
 // Everything shown comes from the bank or the banking backend and is
 // untrusted: it is always displayed as plain text (labels, rows and dialog
@@ -46,173 +47,29 @@
 // banking app, and the name they entered with the account holder's.
 
 use adw::prelude::*;
-use gettextrs::{gettext, ngettext};
+use gettextrs::gettext;
 use kontofux_banking::hhd::FlickerCode;
 use kontofux_banking::prompt::text_fits;
 use kontofux_banking::{
-    Answer, ConnectionRef, DecoupledPrompt, OrderRequest, PayeeCheck, PayeeVerificationPrompt, PaymentKind, Prompt,
-    Request, Secret, SecretPrompt, TanChallenge, TanPrompt,
+    Answer, DecoupledPrompt, PayeeCheck, PayeeVerificationPrompt, Prompt, Secret, SecretPrompt, TanChallenge, TanPrompt,
 };
-use kontofux_core::{
-    ConnectionKind, Date, HeldPayment, Money, PayeeVerification, StandingOrderSchedule, StandingOrderSuspension,
-};
+use kontofux_core::{Money, PayeeVerification};
 
 use crate::application::KontofuxApplication;
 use crate::flicker::{self, FlickerView};
 use crate::plain_text;
 use crate::tan_image::TanImageView;
 use crate::widgets::boxed_list;
+use kontofux_app::bank_prompts::{
+    decoupled_texts, manual_entry_items, order_rows, payee_finding, payee_warning_texts, pin_texts, tan_instructions,
+    tan_medium_text, OrderContext, PinContext,
+};
 
 /// Response id of declining; also the close response of most dialogs.
 const CANCEL: &str = "cancel";
 const CONTINUE: &str = "continue";
 const CHECK_NOW: &str = "check-now";
 const SEND_ANYWAY: &str = "send-anyway";
-
-/// What an operation's order is, as the app sent it: the trusted facts the
-/// dialogs that authorise it restate.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OrderContext {
-    pub(crate) action: OrderAction,
-    pub(crate) payee_name: String,
-    /// Normalized.
-    pub(crate) payee_iban: String,
-    pub(crate) amount: Money,
-    pub(crate) execution: Execution,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OrderAction {
-    Transfer,
-    InstantTransfer,
-    NewStandingOrder,
-    ChangeStandingOrder,
-    SuspendStandingOrder(StandingOrderSuspension),
-    DeleteStandingOrder,
-    ChangeScheduledTransfer,
-    DeleteScheduledTransfer,
-}
-
-/// When the order is executed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Execution {
-    AsSoonAsPossible,
-    On(Date),
-    Schedule(StandingOrderSchedule),
-}
-
-impl OrderContext {
-    /// The order `request` sends, if it sends one.
-    pub(crate) fn of(request: &Request) -> Option<Self> {
-        let Request::SubmitOrder { order, .. } = request else { return None };
-        let held = |action, payment: &HeldPayment, execution| Self {
-            action,
-            payee_name: payment.payee_name.clone(),
-            payee_iban: payment.payee_iban.clone(),
-            amount: payment.amount,
-            execution,
-        };
-        Some(match order {
-            OrderRequest::Transfer(payment) | OrderRequest::ChangeScheduled { order: payment, .. } => Self {
-                action: match (order, payment.kind) {
-                    (OrderRequest::ChangeScheduled { .. }, _) => OrderAction::ChangeScheduledTransfer,
-                    (_, PaymentKind::Instant) => OrderAction::InstantTransfer,
-                    _ => OrderAction::Transfer,
-                },
-                payee_name: payment.payee_name.clone(),
-                payee_iban: payment.payee_iban.clone(),
-                amount: payment.amount,
-                execution: match payment.kind {
-                    PaymentKind::Scheduled(date) => Execution::On(date),
-                    PaymentKind::Standard | PaymentKind::Instant => Execution::AsSoonAsPossible,
-                },
-            },
-            OrderRequest::StandingOrder(standing) | OrderRequest::ChangeStandingOrder { order: standing, .. } => Self {
-                action: if matches!(order, OrderRequest::StandingOrder(_)) {
-                    OrderAction::NewStandingOrder
-                } else {
-                    OrderAction::ChangeStandingOrder
-                },
-                payee_name: standing.payee_name.clone(),
-                payee_iban: standing.payee_iban.clone(),
-                amount: standing.amount,
-                execution: Execution::Schedule(standing.schedule.clone()),
-            },
-            OrderRequest::SuspendStandingOrder { held: standing, suspension, .. } => held(
-                OrderAction::SuspendStandingOrder(*suspension),
-                &standing.payment,
-                Execution::Schedule(standing.schedule.clone()),
-            ),
-            OrderRequest::DeleteStandingOrder { held: standing, .. } => held(
-                OrderAction::DeleteStandingOrder,
-                &standing.payment,
-                Execution::Schedule(standing.schedule.clone()),
-            ),
-            OrderRequest::DeleteScheduled { held: transfer, .. } => {
-                held(OrderAction::DeleteScheduledTransfer, &transfer.payment, Execution::On(transfer.execution_date))
-            }
-        })
-    }
-}
-
-/// The rows restating `order` (title, value); `amount` is its amount as
-/// the user's number format shows it. With `entered_name_title`, the payee
-/// row is titled that way (the payee warning compares it with the account
-/// holder's name).
-pub(crate) fn order_rows(
-    order: &OrderContext,
-    amount: &str,
-    entered_name_title: Option<&str>,
-) -> Vec<(String, String)> {
-    let action = match order.action {
-        OrderAction::Transfer => gettext("Transfer"),
-        OrderAction::InstantTransfer => gettext("Instant transfer"),
-        OrderAction::NewStandingOrder => gettext("New standing order"),
-        OrderAction::ChangeStandingOrder => gettext("Standing order change"),
-        OrderAction::SuspendStandingOrder(suspension) => {
-            // Translators: {skipped} says which executions are skipped,
-            // e.g. "the next 2 executions".
-            gettext("Suspension of a standing order: {skipped}").replace("{skipped}", &suspension_text(suspension))
-        }
-        OrderAction::DeleteStandingOrder => gettext("Deletion of a standing order"),
-        OrderAction::ChangeScheduledTransfer => gettext("Change of a scheduled transfer"),
-        OrderAction::DeleteScheduledTransfer => gettext("Deletion of a scheduled transfer"),
-    };
-    let execution = match &order.execution {
-        Execution::AsSoonAsPossible => (gettext("Execution"), gettext("As soon as possible")),
-        Execution::On(date) => (gettext("Execution"), kontofux_app::dates::format_date(*date)),
-        Execution::Schedule(schedule) => {
-            let mut text = crate::payment_form::schedule_text(schedule);
-            if let Some(first) = schedule.first_execution {
-                text = format!(
-                    "{text} · {}",
-                    gettext("from {date}").replace("{date}", &kontofux_app::dates::format_date(first))
-                );
-            }
-            (gettext("Schedule"), text)
-        }
-    };
-    vec![
-        (gettext("Order"), action),
-        (entered_name_title.map_or_else(|| gettext("Recipient"), str::to_owned), order.payee_name.clone()),
-        (gettext("IBAN"), kontofux_core::sepa::normalize_iban(&order.payee_iban)),
-        (gettext("Amount"), amount.to_owned()),
-        execution,
-    ]
-}
-
-/// Which executions a suspension skips, as part of a sentence.
-pub(crate) fn suspension_text(suspension: StandingOrderSuspension) -> String {
-    match suspension {
-        StandingOrderSuspension::Executions(count) => {
-            ngettext("the next execution", "the next {n} executions", u32::from(count))
-                .replace("{n}", &count.to_string())
-        }
-        StandingOrderSuspension::Until(date) => {
-            gettext("every execution until {date}").replace("{date}", &kontofux_app::dates::format_date(date))
-        }
-    }
-}
 
 /// A boxed list of read-only rows (title, value), values plain text.
 fn detail_list(rows: &[(String, String)]) -> gtk::ListBox {
@@ -242,47 +99,6 @@ fn authorising_section(parent: &gtk::Widget, order: &OrderContext) -> gtk::Box {
     hint.add_css_class("dim-label");
     section.append(&hint);
     section
-}
-
-/// Whose PIN an operation's PIN dialog asks for: the operation's bank
-/// connection as the app knows it, never what the helper says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PinContext {
-    /// The connection's name in Kontofux, if it has one yet.
-    pub(crate) name: Option<String>,
-    pub(crate) bank_code: String,
-    pub(crate) login_name: String,
-}
-
-impl PinContext {
-    /// The context of `connection` (named `name` in Kontofux, if known).
-    pub(crate) fn of(connection: &ConnectionRef, name: Option<&str>) -> Self {
-        let ConnectionKind::FinTsPinTan(login) = &connection.kind;
-        Self {
-            name: name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned),
-            bank_code: login.bank_code.clone(),
-            login_name: login.user_id.clone(),
-        }
-    }
-}
-
-/// The heading and body of a PIN dialog, in Kontofux's own words: whose
-/// PIN it is. (No other secret is ever asked for: a backend can't put the
-/// question for, say, the database password into a dialog of Kontofux's.)
-pub(crate) fn pin_texts(context: Option<&PinContext>) -> (String, String) {
-    match context {
-        Some(context) => {
-            let whose = match &context.name {
-                Some(name) => gettext("The online banking PIN for “{connection}”.").replace("{connection}", name),
-                None => gettext("The online banking PIN for this bank connection."),
-            };
-            let login = gettext("Bank code {bank_code} · Login name {login_name}")
-                .replace("{bank_code}", &context.bank_code)
-                .replace("{login_name}", &context.login_name);
-            (gettext("Enter PIN"), format!("{whose}\n{login}"))
-        }
-        None => (gettext("Enter PIN"), gettext("The PIN of your online banking login.")),
-    }
 }
 
 /// An amount in the user's number format (with the currency).
@@ -450,47 +266,6 @@ async fn ask_secret_with(
     }
 }
 
-/// The dialog's heading and instructions for a kind of challenge: Kontofux
-/// words every challenge itself; the bank's text follows below.
-fn tan_instructions(challenge: &TanChallenge) -> (String, String) {
-    match challenge {
-        TanChallenge::Text => (gettext("Enter TAN"), gettext("Enter the TAN you received from your bank.")),
-        TanChallenge::ChipTanManual { .. } => (
-            gettext("Enter TAN from Your TAN Generator"),
-            gettext(
-                "Insert your bank card into the TAN generator and press “TAN”. Enter the start code and the other details from your bank, then type the TAN the generator displays.",
-            ),
-        ),
-        TanChallenge::Flicker { .. } => (
-            gettext("Scan the Flicker Code"),
-            gettext(
-                "Insert your bank card into the TAN generator, press “F”, and hold it against the flicker code with its arrows pointing at the triangles. Then type the TAN the generator displays.",
-            ),
-        ),
-        TanChallenge::Image { .. } => (
-            gettext("Scan the Image"),
-            gettext("Scan the image with your banking app or TAN reader, then type the TAN it displays."),
-        ),
-        TanChallenge::Unsupported => (
-            gettext("Enter TAN"),
-            gettext("Kontofux can't show this kind of TAN challenge. Follow your bank's instructions below, or cancel."),
-        ),
-    }
-}
-
-/// What to type into a TAN generator by hand: the start code, then each
-/// data element (`None` for an empty one), with their labels.
-pub(crate) fn manual_entry_items(code: &FlickerCode) -> Vec<(String, Option<String>)> {
-    let mut items = vec![(gettext("Start Code"), Some(code.start_code().to_owned()))];
-    for (index, element) in code.data_elements().iter().enumerate() {
-        // Translators: {} is the number of a detail to type into a chipTAN
-        // generator (1 to 3).
-        let label = gettext("Detail {}").replace("{}", &(index + 1).to_string());
-        items.push((label, Some(element.value().to_owned()).filter(|value| !value.is_empty())));
-    }
-    items
-}
-
 /// Rows with the start code and details to type in, values prominent and
 /// selectable.
 fn manual_entry_rows(code: &FlickerCode) -> Vec<adw::ActionRow> {
@@ -623,29 +398,6 @@ async fn ask_tan(
     }
 }
 
-/// Which TAN medium to use, in Kontofux's words; the medium's name is the
-/// bank's.
-pub(crate) fn tan_medium_text(medium: &str) -> String {
-    gettext("Use your TAN medium “{medium}”.").replace("{medium}", medium)
-}
-
-/// What the bank's payee check found, in one sentence.
-pub(crate) fn payee_finding(result: Option<&PayeeVerification>) -> String {
-    match result {
-        Some(PayeeVerification::Match) => gettext("The payee name matches the account."),
-        Some(PayeeVerification::CloseMatch { suggested_name: Some(name) }) => {
-            gettext("The payee name almost matches; the account holder is “{name}”.").replace("{name}", name)
-        }
-        Some(PayeeVerification::CloseMatch { suggested_name: None }) => gettext("The payee name almost matches."),
-        Some(PayeeVerification::NoMatch) => gettext("The payee name does not match the account."),
-        Some(PayeeVerification::NotPossible) => gettext("The payee name could not be checked."),
-        Some(PayeeVerification::NoDeviationReported) => {
-            gettext("Your bank reported no deviation of the payee name, but did not confirm it.")
-        }
-        None => gettext("Your bank checked the payee name."),
-    }
-}
-
 /// The payee check that came with a challenge: the finding, and the
 /// bank's own words about it.
 fn payee_check_section(check: &PayeeCheck) -> gtk::Box {
@@ -661,36 +413,6 @@ fn payee_check_section(check: &PayeeCheck) -> gtk::Box {
         section.append(&detail);
     }
     section
-}
-
-/// The heading, instructions and (for an order) the warning of a
-/// decoupled-approval dialog.
-pub(crate) fn decoupled_texts(prompt: &DecoupledPrompt, sends_order: bool) -> (String, String, Option<String>) {
-    let mut instructions = match (prompt.retry, prompt.automatic) {
-        (false, true) => gettext(
-            "Open your banking app and approve the request there. Kontofux notices the approval by itself; choose “Check Now” if you don't want to wait.",
-        ),
-        (false, false) => {
-            gettext("Open your banking app and approve the request there. Then choose “Check Now”.")
-        }
-        (true, true) => gettext(
-            "Your bank hasn't received the approval yet. Approve the request in your banking app; Kontofux keeps checking.",
-        ),
-        (true, false) => gettext(
-            "Your bank hasn't received the approval yet. Approve the request in your banking app, then choose “Check Now” again.",
-        ),
-    };
-    if let Some(left) = prompt.polls_left {
-        let checks = ngettext("Your bank allows {n} more check.", "Your bank allows {n} more checks.", left)
-            .replace("{n}", &left.to_string());
-        instructions = format!("{instructions}\n\n{checks}");
-    }
-    let warning = sends_order.then(|| {
-        gettext(
-            "If you cancel now, Kontofux can't tell whether your bank carries out the order: you may have approved it already. Check your account before sending it again.",
-        )
-    });
-    (gettext("Approve in Your Banking App"), instructions, warning)
 }
 
 async fn ask_decoupled(
@@ -739,37 +461,6 @@ async fn ask_decoupled(
     } else {
         Answer::Cancel
     }
-}
-
-/// The heading and explanation of a payee warning, by what the bank found.
-pub(crate) fn payee_warning_texts(result: Option<&PayeeVerification>) -> (String, String) {
-    let (heading, finding) = match result {
-        Some(PayeeVerification::NoMatch) => (
-            gettext("Payee Name Does Not Match"),
-            gettext("The name you entered does not match the holder of the account with this IBAN."),
-        ),
-        Some(PayeeVerification::CloseMatch { .. }) => (
-            gettext("Payee Name Almost Matches"),
-            gettext("The name you entered is similar to, but not the same as, the name of the account holder."),
-        ),
-        Some(PayeeVerification::NotPossible) => (
-            gettext("Payee Could Not Be Checked"),
-            gettext("The recipient's bank could not check whether the name matches the account."),
-        ),
-        Some(PayeeVerification::NoDeviationReported) => (
-            gettext("Payee Name Not Confirmed"),
-            gettext("Your bank reported no deviation of the payee name, but did not confirm that it matches."),
-        ),
-        Some(PayeeVerification::Match) => (
-            gettext("Confirm the Payee"),
-            gettext("The name you entered matches the account holder, but your bank asks you to confirm it."),
-        ),
-        None => (gettext("Check the Payee"), gettext("Your bank's check of the payee name found a problem.")),
-    };
-    let warning = gettext(
-        "If you send the payment anyway, the money may go to someone you didn't intend, and you may not get it back. Your bank no longer bears this risk.",
-    );
-    (heading, format!("{finding}\n\n{warning}"))
 }
 
 /// The bank's Verification of Payee objected: only an explicit "Send
@@ -828,249 +519,5 @@ async fn ask_payee(
         Answer::Approved
     } else {
         Answer::Cancel
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn payment(date: Option<Date>) -> kontofux_banking::PaymentRequest {
-        kontofux_banking::PaymentRequest {
-            order_ref: 1,
-            account: kontofux_banking::AccountRef::default(),
-            kind: date.map_or(PaymentKind::Standard, PaymentKind::Scheduled),
-            payee_name: "Erika Mustermann".into(),
-            payee_iban: "DE02120300000000202051".into(),
-            payee_bic: None,
-            amount: Money::from_minor(12_345, kontofux_core::Currency::EUR),
-            purpose: "Rent".into(),
-            end_to_end_reference: "KFX1".into(),
-        }
-    }
-
-    fn connection() -> kontofux_banking::ConnectionRef {
-        kontofux_banking::ConnectionRef {
-            kind: kontofux_core::ConnectionKind::FinTsPinTan(kontofux_core::FinTsPinTan {
-                bank_code: "12030000".into(),
-                bic: None,
-                server_url: "https://fints.example.com/".into(),
-                user_id: "login".into(),
-                customer_id: None,
-                tan_method: None,
-                tan_medium: None,
-            }),
-            backend_ref: None,
-        }
-    }
-
-    fn payment_request(date: Option<Date>) -> Request {
-        let payment = payment(date);
-        let prepared = kontofux_banking::PreparedOrder {
-            summary: kontofux_banking::OrderSummary {
-                kind: kontofux_banking::OrderKind::Transfer(payment.kind),
-                account_iban: None,
-                ordering_name: "Max".into(),
-                payee_name: payment.payee_name.clone(),
-                payee_iban: payment.payee_iban.clone(),
-                payee_bic: payment.payee_bic.clone(),
-                amount: payment.amount,
-                purpose: payment.purpose.clone(),
-                end_to_end_reference: Some(payment.end_to_end_reference.clone()),
-            },
-            conversions: vec![],
-            recipe: vec![1],
-        };
-        Request::SubmitOrder { connection: connection(), order: OrderRequest::Transfer(payment), prepared }
-    }
-
-    #[test]
-    fn the_order_is_restated_from_the_request_the_app_sent() {
-        let order = OrderContext::of(&payment_request(None)).unwrap();
-        let rows = order_rows(&order, "123,45 €", None);
-        let values: Vec<&str> = rows.iter().map(|(_, value)| value.as_str()).collect();
-        assert_eq!(
-            values,
-            ["Transfer", "Erika Mustermann", "DE02120300000000202051", "123,45 €", "As soon as possible"]
-        );
-        let dated = OrderContext::of(&payment_request(Some(Date::new(2026, 12, 1).unwrap()))).unwrap();
-        assert_eq!(dated.execution, Execution::On(Date::new(2026, 12, 1).unwrap()));
-        // The payee warning titles the name as the user's own entry.
-        let rows = order_rows(&order, "123,45 €", Some("You Entered"));
-        assert_eq!(rows[1], ("You Entered".to_owned(), "Erika Mustermann".to_owned()));
-        assert_eq!(OrderContext::of(&Request::Capabilities), None);
-    }
-
-    #[test]
-    fn a_standing_order_deletion_is_restated_with_its_schedule() {
-        let (connection, payment) = (connection(), payment(None));
-        let schedule = StandingOrderSchedule {
-            period: kontofux_core::StandingOrderPeriod::Monthly,
-            cycle: 1,
-            execution_day: 15,
-            first_execution: None,
-            last_execution: None,
-        };
-        let held = kontofux_core::HeldStandingOrder {
-            backend_ref: "STO-1".into(),
-            payment: HeldPayment {
-                payee_name: payment.payee_name,
-                payee_iban: payment.payee_iban,
-                payee_bic: None,
-                amount: payment.amount,
-                purpose: payment.purpose,
-                end_to_end_reference: None,
-            },
-            schedule: schedule.clone(),
-        };
-        let order = OrderRequest::DeleteStandingOrder { order_ref: 1, account: payment.account, held, effective: None };
-        let prepared = kontofux_banking::PreparedOrder {
-            summary: kontofux_banking::OrderSummary {
-                kind: order.kind(),
-                account_iban: None,
-                ordering_name: String::new(),
-                payee_name: "Erika Mustermann".into(),
-                payee_iban: "DE02120300000000202051".into(),
-                payee_bic: None,
-                amount: Money::from_minor(12_345, kontofux_core::Currency::EUR),
-                purpose: "Rent".into(),
-                end_to_end_reference: None,
-            },
-            conversions: vec![],
-            recipe: vec![],
-        };
-        let request = Request::SubmitOrder { connection, order, prepared };
-        let context = OrderContext::of(&request).unwrap();
-        assert_eq!(context.action, OrderAction::DeleteStandingOrder);
-        assert_eq!(context.execution, Execution::Schedule(schedule));
-        let rows = order_rows(&context, "123,45 €", None);
-        assert_eq!(rows.last().unwrap().1, "Every month on day 15");
-    }
-
-    #[test]
-    fn suspensions_say_which_executions_are_skipped() {
-        assert_eq!(suspension_text(StandingOrderSuspension::Executions(1)), "the next execution");
-        assert_eq!(suspension_text(StandingOrderSuspension::Executions(3)), "the next 3 executions");
-        let until = StandingOrderSuspension::Until(Date::new(2027, 3, 1).unwrap());
-        assert!(suspension_text(until).starts_with("every execution until "));
-        let order = OrderContext {
-            action: OrderAction::SuspendStandingOrder(StandingOrderSuspension::Executions(2)),
-            payee_name: "Erika".into(),
-            payee_iban: "DE02120300000000202051".into(),
-            amount: Money::from_minor(1, kontofux_core::Currency::EUR),
-            execution: Execution::AsSoonAsPossible,
-        };
-        assert!(order_rows(&order, "0,01 €", None)[0].1.contains("the next 2 executions"));
-    }
-
-    #[test]
-    fn manual_entry_lists_the_start_code_then_the_details() {
-        let code = FlickerCode::from_challenge("039870110490631098765432100812345678041,00").unwrap();
-        let items = manual_entry_items(&code);
-        let values: Vec<Option<&str>> = items.iter().map(|(_, value)| value.as_deref()).collect();
-        assert_eq!(values, [Some("1049063"), Some("9876543210"), Some("12345678"), Some("1,00")]);
-        assert_eq!(items[0].0, "Start Code");
-        assert_eq!(items[3].0, "Detail 3");
-    }
-
-    #[test]
-    fn empty_details_have_no_value() {
-        let code = FlickerCode::new(vec![0x01], "1234", &["", "5"]).unwrap();
-        let values: Vec<Option<String>> = manual_entry_items(&code).into_iter().map(|(_, value)| value).collect();
-        assert_eq!(values, [Some("1234".into()), None, Some("5".into())]);
-    }
-
-    #[test]
-    fn every_challenge_kind_has_its_own_instructions() {
-        let kinds = [
-            TanChallenge::Text,
-            TanChallenge::ChipTanManual { code: None },
-            TanChallenge::Flicker { code: String::new() },
-            TanChallenge::Image(kontofux_banking::image::TanImage::new(1, 1, vec![0; 4]).unwrap()),
-        ];
-        let instructions: Vec<String> = kinds.iter().map(|kind| tan_instructions(kind).1).collect();
-        for (index, text) in instructions.iter().enumerate() {
-            assert!(!text.is_empty());
-            assert!(!instructions[..index].contains(text), "{text}");
-        }
-    }
-
-    #[test]
-    fn every_payee_finding_has_its_own_heading_and_the_risk_is_always_explained() {
-        let results = [
-            Some(PayeeVerification::NoMatch),
-            Some(PayeeVerification::CloseMatch { suggested_name: None }),
-            Some(PayeeVerification::NotPossible),
-            Some(PayeeVerification::NoDeviationReported),
-            Some(PayeeVerification::Match),
-            None,
-        ];
-        let texts: Vec<(String, String)> = results.iter().map(|r| payee_warning_texts(r.as_ref())).collect();
-        for (index, (heading, body)) in texts.iter().enumerate() {
-            assert!(!texts[..index].iter().any(|(other, _)| other == heading), "{heading}");
-            assert!(body.contains("may go to someone"), "{body}");
-        }
-    }
-
-    #[test]
-    fn every_payee_finding_has_its_own_sentence_naming_the_account_holder() {
-        let results = [
-            Some(PayeeVerification::Match),
-            Some(PayeeVerification::CloseMatch { suggested_name: Some("Erika Musterfrau".into()) }),
-            Some(PayeeVerification::CloseMatch { suggested_name: None }),
-            Some(PayeeVerification::NoMatch),
-            Some(PayeeVerification::NotPossible),
-            Some(PayeeVerification::NoDeviationReported),
-            None,
-        ];
-        let findings: Vec<String> = results.iter().map(|result| payee_finding(result.as_ref())).collect();
-        for (index, finding) in findings.iter().enumerate() {
-            assert!(!findings[..index].contains(finding), "{finding}");
-        }
-        assert!(findings[1].contains("“Erika Musterfrau”"));
-    }
-
-    #[test]
-    fn the_tan_medium_is_named_as_the_bank_names_it() {
-        assert_eq!(tan_medium_text("Mein Handy"), "Use your TAN medium “Mein Handy”.");
-    }
-
-    fn approval(automatic: bool, retry: bool, polls_left: Option<u32>) -> DecoupledPrompt {
-        DecoupledPrompt { text: String::new(), polls_left, automatic, retry, payee_check: None }
-    }
-
-    #[test]
-    fn the_approval_dialog_says_who_checks_and_whether_the_bank_has_it_yet() {
-        let texts: Vec<String> = [(true, false), (false, false), (true, true), (false, true)]
-            .into_iter()
-            .map(|(automatic, retry)| decoupled_texts(&approval(automatic, retry, None), false).1)
-            .collect();
-        for (index, text) in texts.iter().enumerate() {
-            assert!(!texts[..index].contains(text), "{text}");
-        }
-        assert!(texts[0].contains("by itself") && texts[2].contains("keeps checking"));
-        assert!(texts[2].starts_with("Your bank hasn't received the approval yet"));
-    }
-
-    #[test]
-    fn the_approval_dialog_names_the_checks_left_and_warns_about_an_order() {
-        let (_, text, warning) = decoupled_texts(&approval(true, false, Some(3)), false);
-        assert!(text.ends_with("Your bank allows 3 more checks."), "{text}");
-        assert_eq!(warning, None);
-        let (_, _, warning) = decoupled_texts(&approval(true, false, None), true);
-        assert!(warning.unwrap().contains("can't tell whether your bank carries out the order"));
-    }
-
-    #[test]
-    fn the_pin_dialog_names_the_connection_from_the_apps_data() {
-        let connection = connection();
-        let context = PinContext::of(&connection, Some("Sparkasse "));
-        assert_eq!(context.name.as_deref(), Some("Sparkasse"));
-        let (heading, body) = pin_texts(Some(&context));
-        assert_eq!(heading, "Enter PIN");
-        assert_eq!(body, "The online banking PIN for “Sparkasse”.\nBank code 12030000 · Login name login");
-        // Before the connection has a name (during setup).
-        let unnamed = PinContext::of(&connection, Some("  "));
-        assert!(pin_texts(Some(&unnamed)).1.starts_with("The online banking PIN for this"));
     }
 }

@@ -29,11 +29,12 @@ use kontofux_core::{
 use crate::held_orders::{self, row_button, HeldOrdersView, ViewTexts};
 use crate::payment_dialog::{confirm_no_double_payment, PaymentFeature};
 use crate::payment_form::{
-    format_amount, problem_text, problems_label, schedule_text, show_form_problems, show_problems, validate_input,
-    DateRow, PayeeFields, PayeeValues, ScheduleFields,
+    format_amount, problems_label, show_form_problems, show_problems, validate_input, DateRow, PayeeFields,
+    PayeeValues, ScheduleFields,
 };
 use crate::plain_text;
 use crate::KontofuxWindow;
+use kontofux_app::payment_form::{problem_text, schedule_text};
 
 /// Opens the standing orders of `account_id`.
 pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
@@ -128,9 +129,9 @@ impl View {
                 self.orders.replace(orders);
                 self.refresh();
             }
-            Some(_) => self
-                .base
-                .show_fetch_failure(&crate::bank_service::BankFailure::Interrupted("unexpected response".into())),
+            Some(_) => self.base.show_fetch_failure(&kontofux_app::bank_service::BankFailure::Interrupted(
+                "unexpected response".into(),
+            )),
             None => {}
         }
     }

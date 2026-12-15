@@ -859,6 +859,8 @@ name = "kontofux-app"
 version = "0.0.4"
 dependencies = [
  "futures-channel",
+ "kontofux-banking",
+ "kontofux-banking-app",
  "kontofux-core",
  "kontofux-platform",
 ]

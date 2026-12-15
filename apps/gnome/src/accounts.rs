@@ -376,7 +376,8 @@ impl AccountRowWidgets {
             today,
         ));
         crate::style::mark_negative(&self.row, account.balance.is_negative());
-        let last_sync = marks.last_syncs.get(&account.id).map(|last_sync| crate::bank_sync::last_sync_text(*last_sync));
+        let last_sync =
+            marks.last_syncs.get(&account.id).map(|last_sync| kontofux_app::bank_sync::last_sync_text(*last_sync));
         self.row.set_tooltip_text(last_sync.as_deref());
         let unviewed = marks.statement_counts.get(&account.id).map_or(0, |counts| counts.unviewed);
         self.badge.set_visible(unviewed > 0);

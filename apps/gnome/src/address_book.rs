@@ -36,12 +36,13 @@ use kontofux_core::{sepa, PaymentProblem};
 use crate::application::UndoToken;
 use crate::iban_rows::{IbanHooks, IbanRows};
 use crate::iban_text;
-use crate::payment_form::{problem_text, problems_label, show_problems};
+use crate::payment_form::{problems_label, show_problems};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::mark_invalid;
 use crate::window::KontofuxWindow;
 use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
+use kontofux_app::payment_form::problem_text;
 
 // ---------------------------------------------------------------------------
 // Texts

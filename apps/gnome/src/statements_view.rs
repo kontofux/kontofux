@@ -25,11 +25,12 @@ use kontofux_core::{Attachment, AttachmentError, StatementInfo, Timestamp};
 
 use crate::accounts::AccountFilter;
 use crate::application::KontofuxApplication;
-use crate::bank_service::{self, BankFailure};
+use crate::bank_service;
 use crate::detail_row::detail_row;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::KontofuxWindow;
 use kontofux_app::bank_details::plain_row;
+use kontofux_app::bank_service::BankFailure;
 use kontofux_app::change::Change;
 use kontofux_app::dates::{format_date, format_timestamp, today};
 use kontofux_app::detail_row::DetailTexts;

@@ -25,7 +25,7 @@ use kontofux_banking_app::payments::{self, PaymentTarget};
 use kontofux_core::{AccountServices, PaymentOrder};
 
 use crate::application::KontofuxApplication;
-use crate::bank_service::{self, BankFailure};
+use crate::bank_service;
 use crate::order_review::{self, review_page};
 use crate::payment_dialog::{
     open_payment_dialog, result_page, scrolled, send_order, OrderSummary, PaymentDialog, PaymentFeature,
@@ -33,6 +33,7 @@ use crate::payment_dialog::{
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::{self, alert};
 use crate::KontofuxWindow;
+use kontofux_app::bank_service::BankFailure;
 
 /// The texts that tell one kind of view from the other.
 pub(crate) struct ViewTexts {

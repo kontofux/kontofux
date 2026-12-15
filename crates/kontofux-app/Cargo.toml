@@ -9,10 +9,15 @@ publish.workspace = true
 
 # App side (docs/architecture.md, "Crates"): no GUI toolkit, no gettext
 # library (translations come through `i18n`'s translator), no banking
-# library; portable to every system the app runs on.
+# library or backend; portable to every system the app runs on.
 [dependencies]
 # Answers from worker threads (asked_once.rs).
 futures-channel.workspace = true
+# Online banking's neutral layers (requests, prompts, failures; banking on
+# the database), never a backend: the texts and decisions of bank
+# operations (bank_service.rs, bank_prompts.rs, bank_sync.rs).
+kontofux-banking = { path = "../kontofux-banking" }
+kontofux-banking-app = { path = "../kontofux-banking-app" }
 kontofux-core = { path = "../kontofux-core" }
 kontofux-platform = { path = "../kontofux-platform" }
 
