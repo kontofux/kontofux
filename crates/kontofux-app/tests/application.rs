@@ -53,6 +53,12 @@ fn has_account(db: &Database, name: &str) -> bool {
     db.account_groups.iter().flat_map(|group| &group.accounts).any(|account| account.name == name)
 }
 
+/// What a session start says when it found `interrupted` payments and
+/// nothing else.
+fn plain_start(interrupted: usize) -> Unlocked {
+    Unlocked { interrupted_payments: interrupted, restored: None }
+}
+
 /// The database as it is on disk; the application must be locked.
 fn reopen(fixture: &Fixture, password: &str) -> Result<Database, DatabaseError> {
     kontofux_core::open_database(&fixture.app.dirs().database_path(), password).map(|unlocked| unlocked.database)
@@ -64,7 +70,7 @@ fn unlocking_starts_the_session_and_its_analysis() {
 
     let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
 
-    assert_eq!(unlocked, Ok(Some(Unlocked { interrupted_payments: 0 })));
+    assert_eq!(unlocked, Ok(Some(plain_start(0))));
     assert!(fixture.app.session().is_some());
     assert_eq!(fixture.recorder.heard(), ["session started: 0 interrupted"]);
     assert!(fixture.host.timers().contains(&DEBOUNCE), "the analysis is asked for");
@@ -110,7 +116,7 @@ fn payments_interrupted_last_time_are_told_with_the_start_of_the_session() {
 
     let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
 
-    assert_eq!(unlocked, Ok(Some(Unlocked { interrupted_payments: 1 })));
+    assert_eq!(unlocked, Ok(Some(plain_start(1))));
     assert_eq!(fixture.recorder.heard(), ["session started: 1 interrupted"], "the session's first news");
     assert_eq!(fixture.app.with_database(|db| payment_state(db, order)), Some(PaymentOrderState::Unknown));
     assert!(fixture.app.save_busy(), "the outcome's change is saved");
@@ -132,7 +138,7 @@ fn an_unlock_nobody_wants_any_more_leaves_the_database_untouched_and_locked() {
     assert!(fixture.host.timers().is_empty(), "no session's timers: {:?}", fixture.host.timers());
     assert_eq!(payment_state(&reopen(&fixture, PASSWORD).unwrap(), order), PaymentOrderState::Sending);
     let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
-    assert_eq!(unlocked, Ok(Some(Unlocked { interrupted_payments: 1 })), "the next unlock tells");
+    assert_eq!(unlocked, Ok(Some(plain_start(1))), "the next unlock tells");
 }
 
 #[test]
@@ -584,7 +590,7 @@ fn a_new_database_starts_its_session_with_demo_data_in_dev_mode() {
 
     let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), || true));
 
-    assert_eq!(created, Ok(Some(Unlocked { interrupted_payments: 0 })));
+    assert_eq!(created, Ok(Some(plain_start(0))));
     assert_eq!(fixture.recorder.heard()[0], "session started: 0 interrupted");
     assert_eq!(fixture.app.with_database(|db| !db.account_groups.is_empty()), Some(true), "demo data");
     assert!(fixture.app.dirs().database_path().exists());

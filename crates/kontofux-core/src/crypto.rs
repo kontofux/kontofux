@@ -229,6 +229,12 @@ impl DatabaseKey {
         Self::create(new_password, self.kdf_params().at_least(minimum))
     }
 
+    /// The same key (data key and key block) in memory of its own, for a
+    /// second owner (a backup opened with the session's key).
+    pub(crate) fn duplicate(&self) -> Self {
+        DatabaseKey { data_key: SecretKey::copy_of(&self.data_key.0), key_block: self.key_block }
+    }
+
     /// The bytes this key writes into the header after the envelope version.
     pub(crate) fn key_block(&self) -> &[u8; KEY_BLOCK_LEN] {
         &self.key_block
@@ -382,6 +388,42 @@ pub(crate) fn open(
     newest_schema: u32,
     minimum_kdf: KdfParams,
 ) -> Result<Opened, DatabaseError> {
+    let schema_version = check_versions(sealed, newest_schema)?;
+    let key = DatabaseKey::unlock(password, &sealed[..KEY_BLOCK_END])?;
+    let plaintext = decrypt_payload(&key, sealed)?;
+
+    // Opportunistic: if no stronger key can be made now, the old one still
+    // works and the next unlock tries again.
+    let (key, kdf_upgraded) = match key.with_kdf_at_least(password, minimum_kdf) {
+        Ok(Some(upgraded)) => (upgraded, true),
+        Ok(None) | Err(_) => (key, false),
+    };
+    Ok(Opened { key, kdf_upgraded, schema_version, plaintext })
+}
+
+/// Decrypts a file produced by [`seal`] with an already unlocked `key`,
+/// without the password and its key derivation: for a copy of the
+/// database (a backup) that still has `key`'s key block. A file with
+/// another key block (made before a password change) is refused with
+/// [`DatabaseError::WrongPassword`]: it opens only with its own password.
+/// Returns the schema version and the plaintext.
+pub(crate) fn open_with_key(
+    key: &DatabaseKey,
+    sealed: &[u8],
+    newest_schema: u32,
+) -> Result<(u32, Zeroizing<Vec<u8>>), DatabaseError> {
+    let schema_version = check_versions(sealed, newest_schema)?;
+    if file_key_block(sealed) != Some(key.key_block.as_slice()) {
+        return Err(DatabaseError::WrongPassword);
+    }
+    Ok((schema_version, decrypt_payload(key, sealed)?))
+}
+
+/// Checks the magic bytes, the envelope and the schema version of a sealed
+/// file before anything is derived or decrypted (a file from a newer
+/// Kontofux is reported as such, whatever the password); returns the
+/// schema version.
+fn check_versions(sealed: &[u8], newest_schema: u32) -> Result<u32, DatabaseError> {
     if sealed.len() < PREFIX_LEN || &sealed[..MAGIC.len()] != MAGIC {
         return Err(DatabaseError::NotADatabase);
     }
@@ -400,23 +442,19 @@ pub(crate) fn open(
     if schema_version > newest_schema {
         return Err(DatabaseError::UnsupportedVersion(FormatVersion::Schema(schema_version)));
     }
+    Ok(schema_version)
+}
 
-    let key = DatabaseKey::unlock(password, &sealed[..KEY_BLOCK_END])?;
+/// Decrypts the payload of `sealed` (checked by [`check_versions`]) with
+/// `key`'s data key.
+fn decrypt_payload(key: &DatabaseKey, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, DatabaseError> {
     let (header, ciphertext) = sealed.split_at(HEADER_LEN);
     let plaintext = key
         .data_key
         .cipher()
         .decrypt(nonce_ref(&header[PAYLOAD_NONCE_AT..]), Payload { msg: ciphertext, aad: header })
         .map_err(|_| DatabaseError::Corrupted(Corruption::Payload))?;
-    let plaintext = Zeroizing::new(plaintext);
-
-    // Opportunistic: if no stronger key can be made now, the old one still
-    // works and the next unlock tries again.
-    let (key, kdf_upgraded) = match key.with_kdf_at_least(password, minimum_kdf) {
-        Ok(Some(upgraded)) => (upgraded, true),
-        Ok(None) | Err(_) => (key, false),
-    };
-    Ok(Opened { key, kdf_upgraded, schema_version, plaintext })
+    Ok(Zeroizing::new(plaintext))
 }
 
 /// The payload nonce of a sealed file, which changes with every save:
@@ -625,6 +663,27 @@ mod tests {
         let opened = open_test(password, sealed)?;
         assert_eq!(opened.schema_version, SCHEMA);
         Ok(opened.plaintext.to_vec())
+    }
+
+    /// A copy with the key's own key block opens without the password;
+    /// one with another key block (an earlier password) is refused before
+    /// anything is decrypted, and a damaged payload is told as damage.
+    #[test]
+    fn a_file_with_the_keys_own_key_block_opens_with_the_key_alone() {
+        let key = DatabaseKey::create("pw", TEST_KDF).unwrap();
+        let mut sealed = seal(&key, SCHEMA, b"content").unwrap();
+
+        let (schema, plaintext) = open_with_key(&key, &sealed, SCHEMA).unwrap();
+        assert_eq!((schema, plaintext.as_slice()), (SCHEMA, b"content".as_slice()));
+
+        let other = DatabaseKey::create("pw", TEST_KDF).unwrap();
+        assert!(matches!(open_with_key(&other, &sealed, SCHEMA), Err(DatabaseError::WrongPassword)));
+        assert!(matches!(
+            open_with_key(&key, &sealed, SCHEMA - 1),
+            Err(DatabaseError::UnsupportedVersion(FormatVersion::Schema(SCHEMA)))
+        ));
+        *sealed.last_mut().unwrap() ^= 1;
+        assert!(matches!(open_with_key(&key, &sealed, SCHEMA), Err(DatabaseError::Corrupted(Corruption::Payload))));
     }
 
     /// Writes a fresh header check after a deliberate change to the key

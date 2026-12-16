@@ -20,6 +20,8 @@ crates/kontofux-app/src/address_book.rs
 crates/kontofux-app/src/amount_entry.rs
 apps/gnome/src/application.rs
 crates/kontofux-app/src/application.rs
+crates/kontofux-app/src/backups.rs
+apps/gnome/src/backups_page.rs
 apps/gnome/src/bank_connections.rs
 crates/kontofux-app/src/bank_connections.rs
 crates/kontofux-app/src/bank_details.rs

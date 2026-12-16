@@ -140,6 +140,9 @@ pub enum LockTrigger {
     ScreenLocked,
     /// The computer is about to suspend.
     Suspend,
+    /// A backup is being restored: the session ends, and starts again
+    /// from the restored database (`App::restore_backup`).
+    Restore,
 }
 
 /// What locking depends on.

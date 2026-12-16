@@ -21,8 +21,8 @@
 // The pages of `KontofuxWindow` before the database is unlocked: the
 // password page, the first-start setup page and the page for a missing
 // database next to an earlier one's backups, their busy states and error
-// messages, and the offer to restore the backup when the database file is
-// damaged or missing.
+// messages, and the offer to restore a backup (`crate::backups_page`) when
+// the database file is damaged or missing.
 //
 // Unlocking and creating run the deliberately slow password key
 // derivation on a worker thread (`App::unlock`, `App::create`). Passwords
@@ -38,10 +38,12 @@ use gtk::{gio, glib};
 
 use crate::plain_text::PlainDescriptionExt;
 use crate::window::KontofuxWindow;
+use kontofux_app::backups::RestoredBackup;
+use kontofux_app::message::UserMessage;
 use kontofux_app::unlock_page::{
-    missing_database_message, needs_weak_confirmation, password_strength, restore_backup_label,
-    restore_backup_question, start_over_label, strength_text, validate_new_password, weak_password_warning,
-    CreateError, FirstPage, NewPasswordError, PasswordStrength, RestoreReason, StartOverError,
+    missing_database_message, needs_weak_confirmation, password_strength, restore_backup_label, start_over_label,
+    strength_text, validate_new_password, weak_password_warning, CreateError, FirstPage, NewPasswordError,
+    PasswordStrength, StartOverError,
 };
 
 impl KontofuxWindow {
@@ -64,13 +66,13 @@ impl KontofuxWindow {
         let win = self.downgrade();
         imp.restore_backup_button.connect_clicked(move |_| {
             if let Some(w) = win.upgrade() {
-                w.confirm_restore_backup(RestoreReason::Damaged);
+                crate::backups_page::present_restore_dialog(&w);
             }
         });
         let win = self.downgrade();
         imp.recover_restore_button.connect_clicked(move |_| {
             if let Some(w) = win.upgrade() {
-                w.confirm_restore_backup(RestoreReason::Missing);
+                crate::backups_page::present_restore_dialog(&w);
             }
         });
         let win = self.downgrade();
@@ -150,7 +152,8 @@ impl KontofuxWindow {
                 FirstPage::Setup => imp.stack.set_visible_child_name("setup"),
                 FirstPage::Recover(left) => {
                     imp.recover_error_label.set_visible(false);
-                    imp.recover_restore_button.set_visible(left.backup);
+                    let backups = left.backup || left.migration_originals > 0 || left.backups > 0;
+                    imp.recover_restore_button.set_visible(backups);
                     imp.stack.set_visible_child_name("recover");
                 }
             }
@@ -243,11 +246,11 @@ impl KontofuxWindow {
 
     /// Shows the "Restore Backup…" button if there is a backup to restore.
     fn offer_backup(&self) {
-        let path = self.app().core().dirs().database_path();
+        let listing = self.app().core().backups();
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
-            let exists = gio::spawn_blocking(move || kontofux_core::database_backup_exists(&path)).await;
-            if let (Ok(true), Some(win)) = (exists, weak_win.upgrade()) {
+            let restorable = listing.await.is_ok_and(|list| list.rows.iter().any(|row| row.restorable));
+            if let (true, Some(win)) = (restorable, weak_win.upgrade()) {
                 win.imp().restore_backup_button.set_visible(true);
             }
         });
@@ -264,71 +267,19 @@ impl KontofuxWindow {
         });
     }
 
-    fn confirm_restore_backup(&self, reason: RestoreReason) {
-        let weak_win = self.downgrade();
-        crate::widgets::ask(self, &restore_backup_question(reason), move || {
-            if let Some(win) = weak_win.upgrade() {
-                win.restore_backup(reason);
-            }
-        });
-    }
-
-    /// Restores the backup; the password page then says how it went. A
-    /// failure from the page of a missing database is shown there, where
-    /// starting over stays possible.
-    fn restore_backup(&self, reason: RestoreReason) {
+    /// Shows on the password page that a backup is being restored (the
+    /// password field waits), or no longer.
+    pub(crate) fn show_restoring(&self, restoring: bool) {
         let imp = self.imp();
-        imp.restore_backup_button.set_visible(false);
-        imp.show_database_button.set_visible(false);
-        imp.login_error_label.set_visible(false);
-        imp.recover_error_label.set_visible(false);
-        imp.recover_restore_button.set_sensitive(false);
-        imp.recover_start_over_button.set_sensitive(false);
-        let path = self.app().core().dirs().database_path();
-        let weak_win = self.downgrade();
-        glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || kontofux_core::restore_database_backup(&path)).await;
-            let Some(win) = weak_win.upgrade() else {
-                return;
-            };
-            win.imp().recover_restore_button.set_sensitive(true);
-            win.imp().recover_start_over_button.set_sensitive(true);
-            let restored = matches!(result, Ok(Ok(_)));
-            if restored || reason == RestoreReason::Damaged {
-                win.imp().stack.set_visible_child_name("login");
-            }
-            let show_failure = |message: &str| match reason {
-                RestoreReason::Damaged => win.show_login_error(message),
-                RestoreReason::Missing => {
-                    win.imp().recover_error_label.set_label(message);
-                    win.imp().recover_error_label.set_visible(true);
-                }
-            };
-            match result {
-                Ok(Ok(set_aside)) => {
-                    // Below the data directory (in `backups/`).
-                    let data_dir = win.app().core().dirs().app_data_dir().to_path_buf();
-                    let kept = set_aside.as_ref().map(|path| path.strip_prefix(&data_dir).unwrap_or(path));
-                    let message = match kept {
-                        Some(kept) => gettext(
-                            "The backup was restored; the damaged file was kept as “{file}”. Enter your password to open the backup.",
-                        )
-                        .replace("{file}", &kept.display().to_string()),
-                        None => gettext("The backup was restored. Enter your password to open it."),
-                    };
-                    log::info!("Restored the database backup");
-                    win.show_login_error(&message);
-                }
-                Ok(Err(e)) => {
-                    log::error!("Failed to restore the database backup: {e}");
-                    show_failure(&gettext("The backup could not be restored."));
-                }
-                Err(_) => {
-                    log::error!("Failed to restore the database backup: the worker thread panicked");
-                    show_failure(&gettext("The backup could not be restored."));
-                }
-            }
-        });
+        if restoring {
+            imp.login_error_label.set_visible(false);
+            imp.restore_backup_button.set_visible(false);
+            imp.show_database_button.set_visible(false);
+            imp.stack.set_visible_child_name("login");
+        }
+        imp.password_entry.set_sensitive(!restoring);
+        imp.login_button.set_sensitive(!restoring);
+        imp.login_button.set_label(&if restoring { gettext("Restoring Backup…") } else { gettext("Unlock") });
     }
 
     /// Creates the database with the chosen password; a weak one only
@@ -496,17 +447,44 @@ impl KontofuxWindow {
     /// Tells the user that `count` payments were being sent when Kontofux
     /// stopped last time, so their outcome is unknown.
     pub(crate) fn report_interrupted_payments(&self, count: usize) {
-        let dialog = adw::AlertDialog::new(
-            Some(&gettext("Payment Outcome Unknown")),
-            Some(
-                &ngettext(
-                    "Kontofux stopped while sending a payment. Check your account to see whether the bank executed it before you send it again.",
-                    "Kontofux stopped while sending {n} payments. Check your account to see whether the bank executed them before you send them again.",
-                    u32::try_from(count).unwrap_or(u32::MAX),
-                )
-                .replace("{n}", &count.to_string()),
-            ),
-        );
+        let body = ngettext(
+            "Kontofux stopped while sending a payment. Check your account to see whether the bank executed it before you send it again.",
+            "Kontofux stopped while sending {n} payments. Check your account to see whether the bank executed them before you send them again.",
+            u32::try_from(count).unwrap_or(u32::MAX),
+        )
+        .replace("{n}", &count.to_string());
+        self.report_unknown_payments(&UserMessage::alert(gettext("Payment Outcome Unknown"), body));
+    }
+
+    /// Says that a backup was restored, offering to undo it, and tells of
+    /// the payment orders of it whose outcome is unknown now.
+    pub(crate) fn report_restored(&self, restored: &RestoredBackup) {
+        let message = restored.message();
+        let mut toast = crate::plain_text::toast_builder().title(message.body);
+        if let Some(before) = restored.before_restore.clone() {
+            toast = toast.button_label(RestoredBackup::undo_label());
+            let built = toast.build();
+            let weak = self.downgrade();
+            built.connect_button_clicked(move |_| {
+                if let Some(win) = weak.upgrade() {
+                    crate::backups_page::undo_restore(&win, before.clone());
+                }
+            });
+            self.add_toast(built);
+        } else {
+            self.add_toast(toast.build());
+        }
+        if let Some(orders) = restored.orders_message() {
+            self.report_unknown_payments(&orders);
+        }
+    }
+
+    /// An alert about payments whose outcome is unknown, offering the
+    /// payment orders.
+    fn report_unknown_payments(&self, message: &UserMessage) {
+        let dialog = adw::AlertDialog::new(message.heading.as_deref(), Some(&message.body));
+        dialog.set_heading_use_markup(false);
+        dialog.set_body_use_markup(false);
         dialog.add_response("close", &gettext("_Close"));
         dialog.add_response("orders", &gettext("_Payment Orders"));
         dialog.set_response_appearance("orders", adw::ResponseAppearance::Suggested);

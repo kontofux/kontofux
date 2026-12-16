@@ -214,6 +214,35 @@ impl BlobStore {
         }
     }
 
+    /// Retires (see [`Self::retire`]) every blob in the directory that is
+    /// not in `keep`, at `at`: for a restore, whose replaced version may
+    /// refer to any of them. Regular files named like blobs only, never
+    /// through a symlink. Returns how many were dated.
+    pub(crate) fn retire_all_but(&self, keep: &HashSet<BlobId>, at: SystemTime) -> io::Result<usize> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        let mut dated = 0;
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let blob = name.to_str().and_then(|name| name.strip_suffix(&format!(".{BLOB_EXTENSION}")));
+            if blob.and_then(BlobId::from_hex).is_none_or(|id| keep.contains(&id)) || !entry.file_type()?.is_file() {
+                continue;
+            }
+            fs_atomic::set_modified_durably(&entry.path(), at)?;
+            dated += 1;
+        }
+        Ok(dated)
+    }
+
+    /// Whether the blob `id` is there.
+    pub(crate) fn contains(&self, id: BlobId) -> bool {
+        self.path_of(id).is_file()
+    }
+
     /// Deletes a blob; one that doesn't exist counts as deleted.
     pub fn remove(&self, id: BlobId) -> Result<(), BlobError> {
         match fs::remove_file(self.path_of(id)) {

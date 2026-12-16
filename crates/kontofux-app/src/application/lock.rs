@@ -165,7 +165,7 @@ impl App {
         self.0.lock.locking.get()
     }
 
-    fn lock_state(&self) -> LockState {
+    pub(super) fn lock_state(&self) -> LockState {
         let request = &self.0.lock;
         LockState {
             bank_busy: request.unlock_holds.get() > 0,
@@ -242,7 +242,7 @@ impl App {
         }
     }
 
-    fn lock_now(&self, trigger: LockTrigger) {
+    pub(super) fn lock_now(&self, trigger: LockTrigger) {
         self.0.lock.save_retried.set(false);
         self.0.undo.borrow_mut().clear();
         self.0.idle.stop(self);

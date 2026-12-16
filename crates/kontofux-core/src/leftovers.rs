@@ -64,7 +64,7 @@ impl Leftovers {
 
 /// What kind of leftover a name is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Backup,
     MigrationOriginal,
     Damaged,
@@ -186,7 +186,7 @@ pub(crate) fn is_copy_beside(file_name: &str, name: &str) -> bool {
 }
 
 /// The kind of the regular file `name` next to the database `file_name`.
-fn file_kind(file_name: &str, name: &str) -> Option<Kind> {
+pub(crate) fn file_kind(file_name: &str, name: &str) -> Option<Kind> {
     // Temp files of the database, `.bak` and `.v<N>.bak` (`fs_atomic`).
     if name.strip_prefix('.').and_then(|rest| rest.strip_prefix(file_name)).is_some_and(|rest| {
         rest.strip_prefix('.').is_some_and(|rest| rest.starts_with("tmp-") || rest.contains(".tmp-"))

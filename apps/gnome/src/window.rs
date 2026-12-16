@@ -42,7 +42,7 @@ use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use kontofux_banking_app::sync::SyncScope;
-use kontofux_core::{GroupNameError, MoneyError};
+use kontofux_core::{BackupReason, GroupNameError, MoneyError};
 
 use crate::account_dialog::KontofuxAccountDialog;
 use crate::accounts;
@@ -1007,18 +1007,7 @@ impl KontofuxWindow {
     /// password page (the database is locking). Open dialogs close.
     pub(crate) fn show_locked(&self) {
         let imp = self.imp();
-        // Each round closes the topmost dialog; bounded in case one
-        // refuses to go.
-        for _ in 0..32 {
-            let Some(dialog) = self.visible_dialog() else {
-                break;
-            };
-            dialog.force_close();
-            if self.visible_dialog().as_ref() == Some(&dialog) {
-                log::warn!("A dialog did not close when the database locked");
-                break;
-            }
-        }
+        self.close_dialogs();
         imp.toast_overlay.dismiss_all();
         imp.rebuilding_sidebar.set(true);
         imp.sidebar_rows.borrow_mut().clear(&imp.account_list);
@@ -1037,6 +1026,22 @@ impl KontofuxWindow {
         self.clear_overview();
         self.set_save_failure(None);
         self.show_locked_page();
+    }
+
+    /// Closes the open dialogs.
+    pub(crate) fn close_dialogs(&self) {
+        // Each round closes the topmost dialog; bounded in case one
+        // refuses to go.
+        for _ in 0..32 {
+            let Some(dialog) = self.visible_dialog() else {
+                break;
+            };
+            dialog.force_close();
+            if self.visible_dialog().as_ref() == Some(&dialog) {
+                log::warn!("A dialog did not close when asked to");
+                break;
+            }
+        }
     }
 
     /// Opens the "New Account" dialog, offering the currently known group
@@ -1467,10 +1472,9 @@ impl KontofuxWindow {
             let Some(win) = weak_win.upgrade() else {
                 return;
             };
-            let deleted =
-                win.app()
-                    .core()
-                    .mutate_with_undo(Change::Ledger, |db| if db.remove_account(id) { Ok(()) } else { Err(()) });
+            let deleted = win.app().core().with_backup(BackupReason::BeforeAccountDeletion, |core| {
+                core.mutate_with_undo(Change::Ledger, |db| if db.remove_account(id) { Ok(()) } else { Err(()) })
+            });
             if let Some(Ok(((), token))) = deleted {
                 win.show_undo_toast(&gettext("“{name}” deleted").replace("{name}", &name), token);
             }

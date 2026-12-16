@@ -25,6 +25,7 @@
 // "Application layer". Locking is in `lock`, unlocking, creating and the
 // password change in `password`.
 
+mod backups;
 mod lock;
 mod password;
 
@@ -37,6 +38,8 @@ use std::sync::Arc;
 use kontofux_core::reports::Analysis;
 use kontofux_core::{Database, Date, FlickerSettings, Settings};
 
+use self::backups::BackupJobs;
+pub use self::backups::CheckedBackup;
 use self::lock::LockRequest;
 pub use self::lock::{OrderHold, UnlockHold};
 pub use self::password::Unlocked;
@@ -95,6 +98,8 @@ struct Inner {
     /// The time of a start over that failed part way, so that trying again
     /// moves the rest into the same folder (see [`App::plan_start_over`]).
     failed_start_over: Cell<Option<std::time::SystemTime>>,
+    /// Backups being written (see `backups`).
+    backup_jobs: BackupJobs,
     observers: Observers,
 }
 
@@ -223,6 +228,8 @@ pub enum Notice {
     /// The preferences could not be saved (shown where the user changes
     /// them, if that is open).
     SettingsNotSaved,
+    /// A backup was not made: the disk is almost full (once per session).
+    BackupSkipped,
 }
 
 impl Notice {
@@ -231,6 +238,7 @@ impl Notice {
             Notice::LocksAfterBankActivity => gettext("Kontofux locks once the bank operation has finished"),
             Notice::CantLockWhileUnsaved => gettext("Kontofux can't lock while your latest changes are not saved"),
             Notice::SettingsNotSaved => gettext("Preferences could not be saved and apply only until Kontofux quits"),
+            Notice::BackupSkipped => crate::backups::no_space_text(),
         })
     }
 }
@@ -305,6 +313,7 @@ impl App {
             lock: LockRequest::default(),
             session_inhibition: RefCell::default(),
             failed_start_over: Cell::new(None),
+            backup_jobs: BackupJobs::default(),
             observers: Observers::default(),
         }))
     }
@@ -341,8 +350,12 @@ impl App {
         if self.settings() == settings {
             return;
         }
+        let backups_changed = self.settings().backups != settings.backups;
         self.0.settings.set(settings);
         self.persist_settings(settings);
+        if backups_changed {
+            self.apply_backup_policy();
+        }
         self.0.observers.tell(|observer| observer.settings_changed(settings));
     }
 

@@ -455,7 +455,11 @@ impl Manager {
         dialog.connect_response(Some("delete"), move |_, _| {
             let Some(manager) = weak.upgrade() else { return };
             let reassign = choices.get(target_row.selected() as usize).copied().flatten();
-            if manager.change(|db| db.delete_category(id, reassign)) {
+            let Some(window) = manager.window() else { return };
+            let deleted = window.app().core().with_backup(kontofux_core::BackupReason::BeforeCategoryDeletion, |_| {
+                manager.change(|db| db.delete_category(id, reassign))
+            });
+            if deleted {
                 manager.toast(&gettext("“{name}” deleted").replace("{name}", &name));
             }
         });

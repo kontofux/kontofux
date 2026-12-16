@@ -24,6 +24,7 @@ mod address_book;
 mod amount_entry;
 mod application;
 mod auto_lock;
+mod backups_page;
 mod bank_connections;
 mod bank_progress;
 mod bank_prompts;

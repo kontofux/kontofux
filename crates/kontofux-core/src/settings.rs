@@ -166,6 +166,64 @@ impl Default for FlickerSettings {
     }
 }
 
+/// How often the automatic backup is made: at the first save after this
+/// much time since the last one (see `BackupSettings`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackupInterval {
+    #[default]
+    Daily,
+    Weekly,
+}
+
+impl BackupInterval {
+    /// Every choice, in the order of the dropdown.
+    pub const ALL: [BackupInterval; 2] = [BackupInterval::Daily, BackupInterval::Weekly];
+
+    /// The least time between two automatic backups: a little less than a
+    /// day (or week), so that the backup at the start of each day's work
+    /// isn't skipped because the last one was made later in the day.
+    pub const fn min_gap(self) -> Duration {
+        match self {
+            BackupInterval::Daily => Duration::from_secs(20 * 3600),
+            BackupInterval::Weekly => Duration::from_secs(6 * 86_400 + 20 * 3600),
+        }
+    }
+}
+
+/// The automatic backups of the database (in `backups/` next to it).
+/// Added in 0.0.6: older settings files have no such element and read as
+/// the defaults; an older build ignores it (and drops it on its next save).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct BackupSettings {
+    /// Whether backups are made automatically: the daily (or weekly) one
+    /// and those before risky changes (imports, deletions, restores).
+    pub automatic: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub interval: BackupInterval,
+    /// How many automatic backups are kept ([`Self::MIN_KEEP`] …
+    /// [`Self::MAX_KEEP`]).
+    pub keep: u8,
+}
+
+impl BackupSettings {
+    pub const MIN_KEEP: u8 = 2;
+    pub const MAX_KEEP: u8 = 50;
+
+    /// The settings with every value moved into its range (a hand-edited
+    /// settings file can hold anything).
+    pub fn clamped(self) -> Self {
+        Self { keep: self.keep.clamp(Self::MIN_KEEP, Self::MAX_KEEP), ..self }
+    }
+}
+
+impl Default for BackupSettings {
+    fn default() -> Self {
+        Self { automatic: true, interval: BackupInterval::default(), keep: 10 }
+    }
+}
+
 /// A missing element reads as its default, and an enum value this build
 /// doesn't know (from a newer build, or a typo) as that field's default:
 /// one bad element must not cost the user every other preference. Elements
@@ -185,6 +243,7 @@ pub struct Settings {
     pub auto_lock: AutoLock,
     #[serde(deserialize_with = "or_default")]
     pub color_palette: ColorPalette,
+    pub backups: BackupSettings,
 }
 
 impl Default for Settings {
@@ -196,6 +255,7 @@ impl Default for Settings {
             flicker: FlickerSettings::default(),
             auto_lock: AutoLock::default(),
             color_palette: ColorPalette::default(),
+            backups: BackupSettings::default(),
         }
     }
 }
@@ -289,7 +349,7 @@ pub(crate) fn load(path: &Path) -> Result<Settings, SettingsError> {
     }
     let xml = String::from_utf8(bytes).map_err(|e| SettingsError::Parse(e.to_string()))?;
     let settings: Settings = quick_xml::de::from_str(&xml).map_err(|e| SettingsError::Parse(e.to_string()))?;
-    Ok(Settings { flicker: settings.flicker.clamped(), ..settings })
+    Ok(Settings { flicker: settings.flicker.clamped(), backups: settings.backups.clamped(), ..settings })
 }
 
 pub(crate) fn save(path: &Path, settings: &Settings) -> Result<(), SettingsError> {
@@ -402,6 +462,7 @@ mod tests {
             flicker: FlickerSettings::default(),
             auto_lock: AutoLock::Never,
             color_palette: ColorPalette::default(),
+            backups: BackupSettings { automatic: false, interval: BackupInterval::Weekly, keep: 3 },
         };
         save(&path, &custom).unwrap();
 
@@ -422,6 +483,7 @@ mod tests {
             flicker: FlickerSettings { width: 300, frames_per_second: 20 },
             auto_lock: AutoLock::After1Hour,
             color_palette: ColorPalette::RedGreenSafe,
+            backups: BackupSettings { automatic: false, interval: BackupInterval::Weekly, keep: 50 },
         };
         save(&path, &settings).unwrap();
 
@@ -473,6 +535,7 @@ mod tests {
                     flicker: FlickerSettings { width: 300, frames_per_second: 20 },
                     auto_lock: AutoLock::After1Hour,
                     color_palette: ColorPalette::RedGreenSafe,
+                    backups: BackupSettings::default(),
                 },
                 "{value}"
             );
@@ -509,6 +572,38 @@ mod tests {
         let loaded = load(&path).unwrap().flicker;
         assert_eq!(loaded.width, FlickerSettings::MAX_WIDTH);
         assert_eq!(loaded.frames_per_second, FlickerSettings::MIN_FRAMES_PER_SECOND);
+    }
+
+    /// Settings files from before 0.0.6 have no `backups` element: the
+    /// defaults (automatic, daily, 10 kept); a partial or out-of-range one
+    /// keeps what it can.
+    #[test]
+    fn backup_settings_default_when_missing_and_are_kept_in_range() {
+        let dir = TempDir::new("settings-backups");
+        let path = dir.join("settings.xml");
+        let base = "<settings><language>english</language><auto-lock>never</auto-lock>";
+        fs::write(&path, format!("{base}</settings>")).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.backups, BackupSettings { automatic: true, interval: BackupInterval::Daily, keep: 10 });
+        assert_eq!(loaded.auto_lock, AutoLock::Never, "the rest is read");
+
+        fs::write(&path, format!("{base}<backups><automatic>false</automatic></backups></settings>")).unwrap();
+        assert_eq!(load(&path).unwrap().backups, BackupSettings { automatic: false, ..BackupSettings::default() });
+
+        let odd = "<backups><interval>hourly</interval><keep>200</keep></backups>";
+        fs::write(&path, format!("{base}{odd}</settings>")).unwrap();
+        let backups = load(&path).unwrap().backups;
+        assert_eq!((backups.interval, backups.keep), (BackupInterval::Daily, BackupSettings::MAX_KEEP));
+        fs::write(&path, format!("{base}<backups><keep>0</keep></backups></settings>")).unwrap();
+        assert_eq!(load(&path).unwrap().backups.keep, BackupSettings::MIN_KEEP);
+        assert_eq!(BackupSettings::default().clamped(), BackupSettings::default());
+    }
+
+    #[test]
+    fn a_weekly_backup_waits_longer_than_a_daily_one_and_both_less_than_their_period() {
+        assert!(BackupInterval::Daily.min_gap() < Duration::from_secs(86_400));
+        assert!(BackupInterval::Weekly.min_gap() < Duration::from_secs(7 * 86_400));
+        assert!(BackupInterval::Weekly.min_gap() > Duration::from_secs(6 * 86_400));
     }
 
     #[test]

@@ -5,42 +5,234 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! Where copies of the database are kept apart from `<name>.bak`: the
-//! `backups/` directory next to the database file, and the UTC time stamps
-//! their names (and the folder of set-aside leftovers) carry.
+//! The copies of the database kept apart from the file itself: the
+//! `backups/` directory next to it, with a UTC time and the reason in each
+//! name (`<time>-<reason>.kfxdb`), and the older copies next to the file
+//! (`<name>.bak`, `<name>.v<N>.bak`, `<name>.damaged[-<n>]`). Naming,
+//! listing, retention and deletion.
 //!
 //! Time stamps are `YYYY-MM-DDTHHMMSSZ`: UTC, so a clock or time-zone
 //! change never reorders them, and without colons, so they are valid file
 //! names on every system Kontofux may run on.
+//!
+//! A backup is a complete database file in the unchanged envelope: it
+//! carries its own key block, so it opens with the password it was made
+//! with, and older Kontofux versions can open it. Every backup's
+//! modification time is the time of its content (links share the file's,
+//! copies are given it, written snapshots are written then), which the
+//! collection of unused documents relies on (`attachments`).
+//!
+//! The user interface never passes paths: a [`BackupId`] made by
+//! [`list`] is the only handle, and it names a file in `backups/` or one
+//! of the copies next to the database, never anything else.
 
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::fs_atomic::{self, Placed};
+use crate::leftovers::{self, Kind};
 use crate::Date;
 
 /// Why a backup was made; the end of its name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reason {
-    /// The database file before a save that changed its key block (a new
-    /// password): opens with the password from before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BackupReason {
+    /// The automatic backup at the first save of a day (or of the
+    /// interval set): the file as it was before that save.
+    Daily,
+    /// The user asked for it ("Back Up Now").
+    Manual,
+    BeforeImport,
+    BeforeAccountDeletion,
+    BeforeCategoryDeletion,
+    /// The file before a save that changed its key block (a new password):
+    /// opens with the password from before.
     BeforePasswordChange,
-    /// A damaged database file a restore replaced.
+    /// The database a restore replaced.
+    BeforeRestore,
+    /// A damaged database file a restore replaced (until 0.0.6).
     SetAside,
+    /// A database file another program put in place, which a save
+    /// replaced.
+    Replaced,
 }
 
-impl Reason {
+impl BackupReason {
+    /// Every reason, for parsing.
+    const ALL: [BackupReason; 9] = [
+        BackupReason::Daily,
+        BackupReason::Manual,
+        BackupReason::BeforeImport,
+        BackupReason::BeforeAccountDeletion,
+        BackupReason::BeforeCategoryDeletion,
+        BackupReason::BeforePasswordChange,
+        BackupReason::BeforeRestore,
+        BackupReason::SetAside,
+        BackupReason::Replaced,
+    ];
+
     fn name(self) -> &'static str {
         match self {
-            Reason::BeforePasswordChange => "before-password-change",
-            Reason::SetAside => "set-aside",
+            BackupReason::Daily => "daily",
+            BackupReason::Manual => "manual",
+            BackupReason::BeforeImport => "before-import",
+            BackupReason::BeforeAccountDeletion => "before-account-deletion",
+            BackupReason::BeforeCategoryDeletion => "before-category-deletion",
+            BackupReason::BeforePasswordChange => "before-password-change",
+            BackupReason::BeforeRestore => "before-restore",
+            BackupReason::SetAside => "set-aside",
+            BackupReason::Replaced => "replaced",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.name() == name)
+    }
+
+    /// Which backups it is pruned with.
+    pub fn class(self) -> BackupClass {
+        match self {
+            BackupReason::Daily => BackupClass::Automatic,
+            BackupReason::BeforeImport
+            | BackupReason::BeforeAccountDeletion
+            | BackupReason::BeforeCategoryDeletion
+            | BackupReason::BeforePasswordChange
+            | BackupReason::BeforeRestore => BackupClass::BeforeChange,
+            BackupReason::Manual | BackupReason::SetAside | BackupReason::Replaced => BackupClass::Kept,
         }
     }
 }
 
+/// Backups that are pruned together (see [`prune`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BackupClass {
+    /// The automatic ones: the newest as many as the setting says stay.
+    Automatic,
+    /// Those made before a risky change: the newest
+    /// [`KEEP_BEFORE_CHANGE`] stay.
+    BeforeChange,
+    /// Never deleted automatically (the user's own, set-aside and replaced
+    /// files).
+    Kept,
+}
+
+/// How many backups made before a risky change are kept.
+pub const KEEP_BEFORE_CHANGE: usize = 5;
+
+/// What a listed backup is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BackupKind {
+    /// In `backups/`, made for this reason.
+    Made(BackupReason),
+    /// `<name>.bak`: the version the last session started from.
+    Previous,
+    /// `<name>.v<N>.bak`: the original of a database converted from the
+    /// older schema `N`.
+    Original { schema: u32 },
+    /// `<name>.damaged[-<n>]`: a damaged file a restore set aside (before
+    /// 0.0.6).
+    Damaged,
+    /// A file in `backups/` whose name Kontofux doesn't know: listed, never
+    /// deleted automatically.
+    Unknown,
+}
+
+impl BackupKind {
+    /// Which backups it is pruned with.
+    pub fn class(self) -> BackupClass {
+        match self {
+            BackupKind::Made(reason) => reason.class(),
+            _ => BackupClass::Kept,
+        }
+    }
+}
+
+/// Names one backup of the database (made by [`list`]): a file in
+/// `backups/` or a copy next to the database file. The only handle the
+/// user interface passes back, so it can't name anything else.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BackupId {
+    in_backups: bool,
+    name: String,
+}
+
+impl BackupId {
+    /// The backup named `name` in `backups/`.
+    pub(crate) fn in_backups(name: String) -> Self {
+        BackupId { in_backups: true, name }
+    }
+
+    /// A backup of that name in `backups/`, for the tests of the crates
+    /// that show backups (the core's list makes them otherwise).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_tests(name: &str) -> Self {
+        BackupId { in_backups: true, name: name.to_owned() }
+    }
+
+    /// The file's name (in `backups/`, or next to the database).
+    pub fn file_name(&self) -> &str {
+        &self.name
+    }
+
+    /// Where the backup of the database at `database_path` is; refuses a
+    /// name that is not one plain file name of a backup.
+    pub(crate) fn path(&self, database_path: &Path) -> io::Result<PathBuf> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "not the name of a backup");
+        let plain = Path::new(&self.name).file_name().is_some_and(|name| name == self.name.as_str())
+            && !self.name.starts_with('.');
+        if !plain {
+            return Err(invalid());
+        }
+        if self.in_backups {
+            return Ok(dir_beside(database_path).join(&self.name));
+        }
+        let file_name = database_path.file_name().and_then(|name| name.to_str()).ok_or_else(invalid)?;
+        match leftovers::file_kind(file_name, &self.name) {
+            Some(Kind::Backup | Kind::MigrationOriginal | Kind::Damaged) => {
+                Ok(database_path.with_file_name(&self.name))
+            }
+            _ => Err(invalid()),
+        }
+    }
+}
+
+/// Which password a backup opens with, compared with the database's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PasswordEra {
+    /// The same key block as the database: the current password (and the
+    /// session's key opens it without the password).
+    Current,
+    /// Another key block: the password the database had before it was
+    /// changed (each change makes a new one).
+    Earlier,
+    /// Not known: the file or the database is no database file, or could
+    /// not be read.
+    Unknown,
+}
+
+/// One backup, as [`list`] finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupEntry {
+    pub id: BackupId,
+    pub kind: BackupKind,
+    /// When its content was the database: the time in its name, else its
+    /// modification time.
+    pub made: SystemTime,
+    /// Its size in bytes (a hard link counts its full size).
+    pub size: u64,
+    /// Whether its header is a Kontofux database's (it may still be
+    /// damaged further in, or written by a newer version).
+    pub is_database: bool,
+    pub password: PasswordEra,
+}
+
 /// Most backups of one reason made in the same second (`-2` … `-9`).
 const MAX_SAME_SECOND: u32 = 9;
+
+/// A backup dated further in the future than this (a clock set back since)
+/// is never pruned and doesn't count as the newest automatic one.
+const FUTURE_TOLERANCE: Duration = Duration::from_secs(86_400);
 
 /// The directory of backups next to the database file at `database_path`.
 pub(crate) fn dir_beside(database_path: &Path) -> PathBuf {
@@ -50,28 +242,250 @@ pub(crate) fn dir_beside(database_path: &Path) -> PathBuf {
 /// The name of a backup made at `time` for `reason`, the `n`th of them in
 /// that second: `<stamp>-<reason>.kfxdb`, from the second on
 /// `<stamp>-<reason>-<n>.kfxdb`.
-fn file_name(time: SystemTime, reason: Reason, n: u32) -> String {
+fn file_name(time: SystemTime, reason: BackupReason, n: u32) -> String {
     match n {
         1 => format!("{}-{}.kfxdb", utc_stamp(time), reason.name()),
         n => format!("{}-{}-{n}.kfxdb", utc_stamp(time), reason.name()),
     }
 }
 
+/// The time and reason in a backup's file name made by [`file_name`];
+/// `None` for any other name.
+fn parse_name(name: &str) -> Option<(SystemTime, BackupReason)> {
+    let rest = name.strip_suffix(".kfxdb")?;
+    let (stamp, reason) = (rest.get(..STAMP_LEN)?, rest.get(STAMP_LEN..)?.strip_prefix('-')?);
+    let time = parse_stamp(stamp)?;
+    if let Some(reason) = BackupReason::from_name(reason) {
+        return Some((time, reason));
+    }
+    // `<reason>-<n>`, `n` one digit from 2 on.
+    let (reason, n) = reason.rsplit_once('-')?;
+    let numbered = n.len() == 1 && n.parse::<u32>().is_ok_and(|n| (2..=MAX_SAME_SECOND).contains(&n));
+    numbered.then_some((time, BackupReason::from_name(reason)?))
+}
+
+/// Length of a [`utc_stamp`].
+const STAMP_LEN: usize = "YYYY-MM-DDTHHMMSSZ".len();
+
+/// The time a [`utc_stamp`] names.
+fn parse_stamp(stamp: &str) -> Option<SystemTime> {
+    let (date, clock) = stamp.split_once('T')?;
+    let clock = clock.strip_suffix('Z')?;
+    if clock.len() != 6 || !clock.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let date = Date::parse_iso(date)?;
+    let field = |at: usize| clock[at..at + 2].parse::<u64>().ok();
+    let (hours, minutes, seconds) = (field(0)?, field(2)?, field(4)?);
+    if hours > 23 || minutes > 59 || seconds > 59 {
+        return None;
+    }
+    let days = u64::try_from(date.day_number()).ok()?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(days * 86_400 + hours * 3600 + minutes * 60 + seconds))
+}
+
 /// Keeps the database file at `database_path` as a backup made at `now`
 /// for `reason`, in [`dir_beside`] it (created owner-only): a hard link,
 /// else a copy (see [`fs_atomic::link_or_copy`]); never replacing another
 /// backup. Returns where it is.
-pub(crate) fn keep(database_path: &Path, now: SystemTime, reason: Reason) -> io::Result<PathBuf> {
+pub(crate) fn keep(database_path: &Path, now: SystemTime, reason: BackupReason) -> io::Result<PathBuf> {
+    place_numbered(database_path, now, reason, |target| {
+        fs_atomic::link_or_copy(database_path, target).map(|_: Placed| ())
+    })
+}
+
+/// Writes `sealed` (a complete database file, as of `now`) as a backup
+/// made at `now` for `reason`, never replacing another backup. Returns
+/// where it is.
+pub(crate) fn keep_bytes(
+    database_path: &Path,
+    now: SystemTime,
+    reason: BackupReason,
+    sealed: &[u8],
+) -> io::Result<PathBuf> {
+    place_numbered(database_path, now, reason, |target| fs_atomic::write_new_atomically(target, sealed))
+}
+
+/// Puts a backup in place with `place` under the first free name of
+/// [`file_name`] for `now` and `reason`.
+fn place_numbered(
+    database_path: &Path,
+    now: SystemTime,
+    reason: BackupReason,
+    mut place: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
     let dir = dir_beside(database_path);
     for n in 1..=MAX_SAME_SECOND {
         let target = dir.join(file_name(now, reason, n));
-        match fs_atomic::link_or_copy(database_path, &target) {
-            Ok(Placed::Linked | Placed::Copied) => return Ok(target),
+        match place(&target) {
+            Ok(()) => return Ok(target),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
     }
     Err(io::Error::from(io::ErrorKind::AlreadyExists))
+}
+
+/// The backups of the database at `database_path`, newest first: the
+/// regular files in `backups/` (but temp files of writes in flight) and
+/// the copies next to the database. Which password each opens with is told
+/// by comparing its key block with `reference_key_block` (the session's),
+/// or else with the database file's. Reads only the first bytes of each
+/// file, decrypts nothing.
+pub(crate) fn list(database_path: &Path, reference_key_block: Option<&[u8]>) -> io::Result<Vec<BackupEntry>> {
+    let main_header;
+    let reference = match reference_key_block {
+        Some(block) => Some(block),
+        None => {
+            main_header = read_header(database_path).ok().flatten();
+            main_header.as_deref().and_then(crate::crypto::file_key_block)
+        }
+    };
+    let mut entries = Vec::new();
+    for (name, metadata) in regular_entries(&dir_beside(database_path))? {
+        if is_temp_file(&name) {
+            continue;
+        }
+        let (kind, made) = match parse_name(&name) {
+            Some((made, reason)) => (BackupKind::Made(reason), made),
+            None => (BackupKind::Unknown, metadata.modified().unwrap_or(UNIX_EPOCH)),
+        };
+        let path = dir_beside(database_path).join(&name);
+        entries.push(entry(BackupId { in_backups: true, name }, kind, made, &metadata, &path, reference));
+    }
+    let file_name = database_path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    for (name, metadata) in regular_entries(database_path.parent().unwrap_or(Path::new("")))? {
+        let kind = match leftovers::file_kind(file_name, &name) {
+            Some(Kind::Backup) => BackupKind::Previous,
+            Some(Kind::MigrationOriginal) => {
+                let schema = name[file_name.len()..].trim_start_matches(".v").trim_end_matches(".bak").parse();
+                BackupKind::Original { schema: schema.unwrap_or(0) }
+            }
+            Some(Kind::Damaged) => BackupKind::Damaged,
+            _ => continue,
+        };
+        let made = metadata.modified().unwrap_or(UNIX_EPOCH);
+        let path = database_path.with_file_name(&name);
+        entries.push(entry(BackupId { in_backups: false, name }, kind, made, &metadata, &path, reference));
+    }
+    entries.sort_by(|a, b| b.made.cmp(&a.made).then_with(|| b.id.name.cmp(&a.id.name)));
+    Ok(entries)
+}
+
+fn entry(
+    id: BackupId,
+    kind: BackupKind,
+    made: SystemTime,
+    metadata: &fs::Metadata,
+    path: &Path,
+    reference: Option<&[u8]>,
+) -> BackupEntry {
+    let header = read_header(path).ok().flatten();
+    let key_block = header.as_deref().filter(|header| crate::crypto::payload_nonce(header).is_some());
+    let password = match (key_block.and_then(crate::crypto::file_key_block), reference) {
+        (Some(block), Some(reference)) if block == reference => PasswordEra::Current,
+        (Some(_), Some(_)) => PasswordEra::Earlier,
+        _ => PasswordEra::Unknown,
+    };
+    BackupEntry { id, kind, made, size: metadata.len(), is_database: key_block.is_some(), password }
+}
+
+/// The first bytes of the file at `path` (enough for its key block and
+/// payload nonce); `None` if it doesn't exist.
+pub(crate) fn read_header(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.take(crate::crypto::HEADER_BYTES as u64).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+/// The regular files in `dir` (never through a symlink) with UTF-8 names
+/// and their metadata; none if `dir` doesn't exist.
+fn regular_entries(dir: &Path) -> io::Result<Vec<(String, fs::Metadata)>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let metadata = entry.metadata()?;
+        if metadata.file_type().is_file() {
+            found.push((name, metadata));
+        }
+    }
+    Ok(found)
+}
+
+/// The time of the newest automatic backup of the database at
+/// `database_path` (by the time in its name), leaving out those dated more
+/// than a day after `now`; `None` without one.
+pub(crate) fn newest_automatic(database_path: &Path, now: SystemTime) -> io::Result<Option<SystemTime>> {
+    let latest = now + FUTURE_TOLERANCE;
+    Ok(regular_entries(&dir_beside(database_path))?
+        .into_iter()
+        .filter_map(|(name, _)| parse_name(&name))
+        .filter(|&(made, reason)| reason.class() == BackupClass::Automatic && made <= latest)
+        .map(|(made, _)| made)
+        .max())
+}
+
+/// Which of `made` (the times of the backups of one class, any order) to
+/// delete so that the newest `keep` stay: the indices of the older ones.
+/// The newest is never deleted (also with `keep` 0), nor one dated more
+/// than a day after `now` (the clock was set back; it is not counted
+/// either).
+pub(crate) fn to_prune(made: &[(SystemTime, &str)], keep: usize, now: SystemTime) -> Vec<usize> {
+    let latest = now + FUTURE_TOLERANCE;
+    let mut candidates: Vec<usize> = (0..made.len()).filter(|&i| made[i].0 <= latest).collect();
+    // Newest first; the name orders those of the same second.
+    candidates.sort_by(|&a, &b| made[b].cmp(&made[a]));
+    candidates.into_iter().skip(keep.max(1)).collect()
+}
+
+/// Deletes the backups of `class` in `backups/` of the database at
+/// `database_path` beyond the newest `keep` (see [`to_prune`]); never one
+/// of [`BackupClass::Kept`]. Returns how many were deleted.
+pub(crate) fn prune(database_path: &Path, class: BackupClass, keep: usize, now: SystemTime) -> io::Result<usize> {
+    if class == BackupClass::Kept {
+        return Ok(0);
+    }
+    let dir = dir_beside(database_path);
+    let found: Vec<(SystemTime, String)> = regular_entries(&dir)?
+        .into_iter()
+        .filter_map(|(name, _)| parse_name(&name).filter(|(_, reason)| reason.class() == class).map(|(t, _)| (t, name)))
+        .collect();
+    let made: Vec<(SystemTime, &str)> = found.iter().map(|(time, name)| (*time, name.as_str())).collect();
+    let mut deleted = 0;
+    for index in to_prune(&made, keep, now) {
+        match fs::remove_file(dir.join(made[index].1)) {
+            Ok(()) => deleted += 1,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if deleted > 0 {
+        fs_atomic::sync_dir(&dir)?;
+    }
+    Ok(deleted)
+}
+
+/// Deletes the backup `id` of the database at `database_path`, durably;
+/// one that is gone already counts as deleted.
+pub(crate) fn delete(database_path: &Path, id: &BackupId) -> io::Result<()> {
+    let path = id.path(database_path)?;
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    fs_atomic::sync_dir(path.parent().unwrap_or(Path::new("")))
 }
 
 /// The time of the oldest content any backup of the database at
@@ -163,13 +577,14 @@ mod tests {
         std::fs::write(&path, b"database").unwrap();
         let now = UNIX_EPOCH + Duration::from_secs(1_797_411_907);
 
-        let kept: Vec<PathBuf> = (0..MAX_SAME_SECOND).map(|_| keep(&path, now, Reason::SetAside).unwrap()).collect();
+        let kept: Vec<PathBuf> =
+            (0..MAX_SAME_SECOND).map(|_| keep(&path, now, BackupReason::SetAside).unwrap()).collect();
 
         assert_eq!(kept[0], dir.join("backups").join("2026-12-16T090507Z-set-aside.kfxdb"));
         assert_eq!(kept[1], dir.join("backups").join("2026-12-16T090507Z-set-aside-2.kfxdb"));
         assert_eq!(kept[8], dir.join("backups").join("2026-12-16T090507Z-set-aside-9.kfxdb"));
-        assert_eq!(keep(&path, now, Reason::SetAside).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-        let other = keep(&path, now, Reason::BeforePasswordChange).unwrap();
+        assert_eq!(keep(&path, now, BackupReason::SetAside).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        let other = keep(&path, now, BackupReason::BeforePasswordChange).unwrap();
         assert_eq!(other.file_name().unwrap(), "2026-12-16T090507Z-before-password-change.kfxdb");
         for kept in kept {
             assert_eq!(std::fs::read(kept).unwrap(), b"database");
@@ -228,6 +643,176 @@ mod tests {
         std::os::unix::fs::symlink(&target, dir.join("db.kfxdb.bak")).unwrap();
 
         assert_eq!(oldest_content_time(&path).unwrap(), Some(day_5));
+    }
+
+    #[test]
+    fn names_are_parsed_back_into_time_and_reason() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_797_411_907);
+        for reason in BackupReason::ALL {
+            for n in [1, 2, 9] {
+                assert_eq!(parse_name(&file_name(now, reason, n)), Some((now, reason)), "{reason:?} {n}");
+            }
+        }
+        for other in [
+            "2026-12-16T090507Z-daily",
+            "2026-12-16T090507Z-daily.kfxdb.bak",
+            "2026-12-16T090507Z-weekly.kfxdb",
+            "2026-12-16T090507Z-daily-1.kfxdb",
+            "2026-12-16T090507Z-daily-10.kfxdb",
+            "2026-12-16T090507Z-daily-02.kfxdb",
+            "2026-12-16T250507Z-daily.kfxdb",
+            "2026-13-16T090507Z-daily.kfxdb",
+            "2026-12-16 090507Z-daily.kfxdb",
+            "2026-12-16T090507-daily.kfxdb",
+            "2026-12-16T090507Zdaily.kfxdb",
+            ".2026-12-16T090507Z-daily.kfxdb.tmp-1-ab",
+            "",
+        ] {
+            assert_eq!(parse_name(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn every_reason_has_its_class() {
+        use BackupReason::*;
+        let classes: Vec<BackupClass> = BackupReason::ALL.into_iter().map(BackupReason::class).collect();
+        assert_eq!(classes.iter().filter(|&&class| class == BackupClass::Automatic).count(), 1);
+        assert_eq!(Daily.class(), BackupClass::Automatic);
+        for reason in [BeforeImport, BeforeAccountDeletion, BeforeCategoryDeletion, BeforePasswordChange, BeforeRestore]
+        {
+            assert_eq!(reason.class(), BackupClass::BeforeChange, "{reason:?}");
+        }
+        for reason in [Manual, SetAside, Replaced] {
+            assert_eq!(reason.class(), BackupClass::Kept, "{reason:?}");
+        }
+        for kind in [BackupKind::Previous, BackupKind::Original { schema: 1 }, BackupKind::Damaged, BackupKind::Unknown]
+        {
+            assert_eq!(kind.class(), BackupClass::Kept, "{kind:?}");
+        }
+    }
+
+    /// The newest `keep` stay, the newest always; a backup dated more than
+    /// a day ahead (the clock was set back) is never pruned nor counted.
+    #[test]
+    fn pruning_keeps_the_newest_and_never_one_from_the_future() {
+        let day = |n: u64| UNIX_EPOCH + Duration::from_secs(n * 86_400);
+        let made = [(day(3), "c"), (day(1), "a"), (day(5), "e"), (day(2), "b"), (day(4), "d")];
+        let pruned = |keep, now| {
+            let mut names: Vec<&str> = to_prune(&made, keep, now).into_iter().map(|i| made[i].1).collect();
+            names.sort_unstable();
+            names
+        };
+
+        assert_eq!(pruned(3, day(5)), ["a", "b"]);
+        assert_eq!(pruned(5, day(5)), Vec::<&str>::new());
+        assert_eq!(pruned(0, day(5)), ["a", "b", "c", "d"], "never the newest");
+        assert_eq!(pruned(2, day(2)), ["a"], "d and e are over a day ahead: c and b stay");
+        let same_second = [(day(1), "x-2"), (day(1), "x")];
+        assert_eq!(to_prune(&same_second, 1, day(1)), [1], "the name orders one second");
+    }
+
+    /// The list names every backup with its kind, time, size and password
+    /// era, newest first; temp files and directories are no backups.
+    #[test]
+    fn the_list_names_every_backup_and_its_password() {
+        use std::fs;
+
+        let dir = crate::test_util::TempDir::new("backups-list");
+        let path = dir.join("db.kfxdb");
+        let key = crate::crypto::DatabaseKey::create("pw", crate::crypto::TEST_KDF).unwrap();
+        let other = crate::crypto::DatabaseKey::create("old", crate::crypto::TEST_KDF).unwrap();
+        let sealed = |key| crate::crypto::seal(key, 3, b"x").unwrap();
+        fs::write(&path, sealed(&key)).unwrap();
+        fs::create_dir(dir.join("backups")).unwrap();
+        fs::write(dir.join("backups/2026-12-02T000000Z-daily.kfxdb"), sealed(&key)).unwrap();
+        fs::write(dir.join("backups/2026-12-01T000000Z-before-password-change.kfxdb"), sealed(&other)).unwrap();
+        fs::write(dir.join("backups/notes.txt"), b"mine").unwrap();
+        fs::write(dir.join("backups/.2026-12-03T000000Z-daily.kfxdb.tmp-1-ab"), b"half").unwrap();
+        fs::create_dir(dir.join("backups/folder")).unwrap();
+        fs::write(dir.join("db.kfxdb.bak"), sealed(&key)).unwrap();
+        fs::write(dir.join("db.kfxdb.v2.bak"), sealed(&other)).unwrap();
+        fs::write(dir.join("db.kfxdb.damaged"), b"broken").unwrap();
+        let old = UNIX_EPOCH + Duration::from_secs(86_400);
+        for name in ["db.kfxdb.bak", "db.kfxdb.v2.bak", "db.kfxdb.damaged", "backups/notes.txt"] {
+            File::options().write(true).open(dir.join(name)).unwrap().set_modified(old).unwrap();
+        }
+
+        let entries = list(&path, None).unwrap();
+
+        let summary: Vec<(&str, BackupKind, PasswordEra)> =
+            entries.iter().map(|entry| (entry.id.file_name(), entry.kind, entry.password)).collect();
+        assert_eq!(
+            summary[..2],
+            [
+                ("2026-12-02T000000Z-daily.kfxdb", BackupKind::Made(BackupReason::Daily), PasswordEra::Current),
+                (
+                    "2026-12-01T000000Z-before-password-change.kfxdb",
+                    BackupKind::Made(BackupReason::BeforePasswordChange),
+                    PasswordEra::Earlier
+                ),
+            ]
+        );
+        let mut rest = summary[2..].to_vec();
+        rest.sort_by_key(|entry| entry.0);
+        assert_eq!(
+            rest,
+            [
+                ("db.kfxdb.bak", BackupKind::Previous, PasswordEra::Current),
+                ("db.kfxdb.damaged", BackupKind::Damaged, PasswordEra::Unknown),
+                ("db.kfxdb.v2.bak", BackupKind::Original { schema: 2 }, PasswordEra::Earlier),
+                ("notes.txt", BackupKind::Unknown, PasswordEra::Unknown),
+            ]
+        );
+        assert_eq!(entries[0].made, parse_stamp("2026-12-02T000000Z").unwrap());
+        assert_eq!(entries[0].size, sealed(&key).len() as u64);
+        let databases: Vec<bool> = entries.iter().map(|entry| entry.is_database).collect();
+        assert_eq!(databases.iter().filter(|&&is| is).count(), 4, "all but the damaged file and notes.txt");
+        assert!(entries[2..].iter().all(|entry| entry.made == old), "the others by their time");
+        let with_other = list(&path, Some(other.key_block().as_slice())).unwrap();
+        assert_eq!(with_other[0].password, PasswordEra::Earlier, "compared with the given key block");
+    }
+
+    #[test]
+    fn only_listed_backups_can_be_deleted() {
+        let dir = crate::test_util::TempDir::new("backups-delete");
+        let path = dir.join("db.kfxdb");
+        std::fs::write(&path, b"database").unwrap();
+        std::fs::write(dir.join("db.kfxdb.bak"), b"previous").unwrap();
+        let kept = keep(&path, UNIX_EPOCH, BackupReason::Manual).unwrap();
+        let entries = list(&path, None).unwrap();
+        assert_eq!(entries.len(), 2);
+
+        for entry in &entries {
+            delete(&path, &entry.id).unwrap();
+        }
+        delete(&path, &entries[0].id).unwrap();
+
+        assert!(!kept.exists() && !dir.join("db.kfxdb.bak").exists());
+        assert!(path.exists());
+        for name in ["../db.kfxdb", "db.kfxdb", ".hidden", "", "a/b", "settings.xml"] {
+            for in_backups in [true, false] {
+                let id = BackupId { in_backups, name: name.into() };
+                let allowed = in_backups && ["db.kfxdb", "settings.xml"].contains(&name);
+                assert_eq!(id.path(&path).is_ok(), allowed, "{name} {in_backups}");
+            }
+        }
+        assert!(path.exists(), "the database next to the backups is none of them");
+    }
+
+    #[test]
+    fn the_newest_automatic_backup_is_found_by_its_name() {
+        let dir = crate::test_util::TempDir::new("backups-newest");
+        let path = dir.join("db.kfxdb");
+        let day = |n: u64| UNIX_EPOCH + Duration::from_secs(n * 86_400);
+        assert_eq!(newest_automatic(&path, day(10)).unwrap(), None);
+        std::fs::create_dir(dir.join("backups")).unwrap();
+        for name in
+            ["1970-01-03T000000Z-daily.kfxdb", "1970-01-05T000000Z-manual.kfxdb", "1970-01-30T000000Z-daily.kfxdb"]
+        {
+            std::fs::write(dir.join("backups").join(name), b"x").unwrap();
+        }
+        assert_eq!(newest_automatic(&path, day(10)).unwrap(), Some(day(2)), "the future one doesn't count");
+        assert_eq!(newest_automatic(&path, day(29)).unwrap(), Some(day(29)));
     }
 
     #[test]

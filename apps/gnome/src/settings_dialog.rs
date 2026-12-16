@@ -18,8 +18,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// The Preferences window: an `AdwPreferencesDialog` with the pages General
-// and Localization (it adapts to narrow windows itself).
+// The Preferences window: an `AdwPreferencesDialog` with the pages General,
+// Localization and Backups (`crate::backups_page`; it adapts to narrow
+// windows itself).
 // General holds when the database locks by itself and the colour-blind
 // palette (applied at once, see `style::set_palette`). Unlike the account
 // dialog, there's no explicit "Save" step — every change takes effect right
@@ -100,6 +101,7 @@ impl KontofuxSettingsDialog {
     fn setup(&self, app: &KontofuxApplication) {
         let imp = self.imp();
         imp.app.set(Some(app));
+        crate::backups_page::add_page(self, app);
         let settings = app.settings();
 
         let system = gettext("System Default");

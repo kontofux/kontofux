@@ -973,11 +973,10 @@ Files next to `database.kfxdb` (`storage.rs`):
   there as soon as the migrated database opened (where links are impossible,
   written before its first save; §6); a database converted twice keeps both.
   Never overwritten.
-- `backups/`: backups named `<UTC time>-<reason>.kfxdb` (`backups.rs`): the
-  file from before a save that changed the key block for a new password
-  (`before-password-change`) and a damaged file a restore replaced
-  (`set-aside`; a restore keeps it before it puts the backup in its place,
-  so there is a database file at every step).
+- `backups/`: backups named `<UTC time>-<reason>.kfxdb` (`backups.rs`; a
+  `-2` … `-9` after the reason for more in one second), each a complete
+  database file that opens with the password it was made with. See
+  "Backups" below.
 - No backup is rewritten or deleted because of a password or PIN change:
   each keeps the password and PINs it was made with until the user deletes
   it (threat model, "Disk").
@@ -1017,6 +1016,42 @@ Files next to `database.kfxdb` (`storage.rs`):
   symlink with such a name is one too: it is moved as a link, never
   followed (left in place, a new database would use, and collect, what it
   points to).
+
+### Backups
+
+- Kinds (the reason in the name): `daily` (automatic: the first save after
+  the interval, a day or a week as set, links the file it replaces; checked
+  at every save, the newest time read once per session), `before-import`,
+  `before-account-deletion`, `before-category-deletion` (the version before
+  the change, sealed from memory on a worker: `App::with_backup`),
+  `before-password-change` (a link, in the save that changes the key
+  block), `before-restore` (the database a restore replaced), `manual`
+  ("Back Up Now": saves, then links), and from earlier versions
+  `set-aside`; `replaced` is reserved for a file another program put in
+  place. The UI names a backup only by the `BackupId` the list made.
+- Retention (`backups::prune`, after a backup of that class): the newest
+  automatic ones as set (2–50, default 10), the newest 5 "before …" ones;
+  `manual`, `set-aside`, `replaced`, `.bak`, `.v<N>.bak`, `.damaged*` and
+  unknown files are never deleted automatically. The newest is never
+  pruned, nor one dated more than a day ahead (clock changes). One switch
+  ("Back Up Automatically") turns off the automatic and the "before …"
+  backups (not the one before a password change, which the save makes).
+- A backup is skipped (logged, told once per session) unless twice the
+  database's size is free on its disk (`kontofux_platform::disk`; unknown:
+  made). A backup never fails or delays a save.
+- The list reads only each file's header: a key block other than the
+  session's (or, locked, the database file's) means an earlier password.
+- Restore (`App::check_backup`, `App::restore_backup`): the backup is
+  decrypted first (with the session's key if it has its key block, else
+  with its own password) and summarised; then the app saves, ends the
+  session (`LockTrigger::Restore`), and core `restore_backup` keeps the
+  database file as `before-restore`, retires the documents the restored
+  version doesn't refer to, and puts the backup (sealed again with its own
+  key, in the current schema) in place by rename. The session starts from
+  it without a second key derivation; every unfinished payment order in it
+  gets an unknown outcome (`Database::settle_after_restore`): it may have
+  been sent after the backup was made. Restoring `before-restore` undoes
+  it. Refused while bank activity holds the database.
 
 The schema version sits in the authenticated header, *outside* the postcard
 encoding, so a reader knows which types to decode before decoding. Envelope

@@ -33,6 +33,7 @@ use kontofux_core::{BlobId, DatabaseError, DatabaseKey, UnlockedDatabase};
 use zeroize::Zeroizing;
 
 use super::App;
+use crate::backups::RestoredBackup;
 use crate::change::Change;
 use crate::password_dialog::{ChangePasswordError, PasswordChanged};
 use crate::session::Session;
@@ -40,20 +41,25 @@ use crate::unlock_page::{CreateError, FirstPage, StartOver, StartOverError, Unlo
 use crate::worker;
 
 /// How the session's database came to be open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Opened {
+#[derive(Debug)]
+pub(super) enum Opened {
     Unlocked,
     /// Just created: nothing in `attachments/` can be its own.
     Created,
+    /// A backup was restored (see `App::restore_backup`).
+    Restored(kontofux_core::Restored),
 }
 
 /// A database was unlocked or created, and its session started; what the
 /// session found left from the last run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unlocked {
     /// Payments the app stopped sending last time: their outcome is
     /// unknown, they are never resent; the user has to be told.
     pub interrupted_payments: usize,
+    /// The session started from a restored backup: tell the user (and
+    /// offer to undo it).
+    pub restored: Option<RestoredBackup>,
 }
 
 impl App {
@@ -259,19 +265,27 @@ impl App {
     /// found; old attachment files are collected, unless the database was
     /// just created: documents in the directory then belong to an earlier
     /// database, and referring to none of them must not delete them.
-    fn start_session(&self, unlocked: UnlockedDatabase, opened: Opened) -> Unlocked {
+    pub(super) fn start_session(&self, unlocked: UnlockedDatabase, opened: Opened) -> Unlocked {
         let referenced = unlocked.database.referenced_blobs();
         self.0.session.replace(Some(Session {
             database: Arc::new(unlocked.database),
             key: Arc::new(unlocked.key),
             file: Arc::new(unlocked.file),
         }));
+        self.apply_backup_policy();
+        self.reset_backup_notices();
         self.0.saver.begin_session(self);
         self.0.analysis.begin_session(self);
         self.0.idle.start(self);
-        let started = self.clean_up_last_run();
-        self.0.observers.tell(|observer| observer.session_started(started));
-        if opened == Opened::Unlocked {
+        let created = matches!(opened, Opened::Created);
+        let restored = match opened {
+            Opened::Restored(restored) => Some(restored),
+            Opened::Unlocked | Opened::Created => None,
+        };
+        let started = self.clean_up_last_run(restored);
+        let told = started.clone();
+        self.0.observers.tell(|observer| observer.session_started(told.clone()));
+        if !created {
             self.collect_attachment_garbage(referenced);
         }
         started
@@ -283,19 +297,28 @@ impl App {
     /// stopped before it finished (nothing refers to them any more). Saved
     /// like any change; observers hear of it only through
     /// `session_started`, which shows everything anew.
-    fn clean_up_last_run(&self) -> Unlocked {
+    /// After a restore (`restored`), every payment order that was not
+    /// finished in the backup gets an unknown outcome as well: it may have
+    /// been sent after the backup was made.
+    fn clean_up_last_run(&self, restored: Option<kontofux_core::Restored>) -> Unlocked {
+        let is_restore = restored.is_some();
         let cleaned = self.apply(|db| {
-            let interrupted = db.recover_interrupted_payments(kontofux_core::Timestamp::now()).len();
-            (interrupted, kontofux_banking_app::login_states::remove_unused(db))
+            let now = kontofux_core::Timestamp::now();
+            let unfinished = if is_restore { db.settle_after_restore(now) } else { 0 };
+            let interrupted = db.recover_interrupted_payments(now).len();
+            (interrupted, unfinished, kontofux_banking_app::login_states::remove_unused(db))
         });
-        let (interrupted, unused_logins) = cleaned.unwrap_or_default();
+        let (interrupted, unfinished, unused_logins) = cleaned.unwrap_or_default();
         if unused_logins > 0 {
             log::info!("Removed {unused_logins} bank login(s) no connection uses");
         }
-        if interrupted > 0 || unused_logins > 0 {
+        if interrupted > 0 || unfinished > 0 || unused_logins > 0 {
             self.record_change(&Change::Hidden.into());
         }
-        Unlocked { interrupted_payments: interrupted }
+        Unlocked {
+            interrupted_payments: interrupted,
+            restored: restored.map(|restored| super::backups::restored_backup(restored, unfinished)),
+        }
     }
 
     /// Replaces the session's key (after a password change) and saves

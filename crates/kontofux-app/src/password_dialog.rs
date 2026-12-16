@@ -59,10 +59,18 @@ pub enum PasswordChanged {
 }
 
 impl PasswordChanged {
+    /// The label of the toast's button that shows the backups (to delete
+    /// those with the old password), for [`Self::Saved`].
+    pub fn backups_label(self) -> Option<String> {
+        (self == PasswordChanged::Saved).then(|| gettext("_Backups"))
+    }
+
     /// A toast for [`Self::Saved`], an alert for [`Self::NotSavedYet`].
     pub fn message(self) -> UserMessage {
         match self {
-            PasswordChanged::Saved => UserMessage::text(gettext("Password changed")),
+            PasswordChanged::Saved => {
+                UserMessage::text(gettext("Password changed. Earlier backups still open with the old password."))
+            }
             PasswordChanged::NotSavedYet => UserMessage::alert(
                 gettext("New Password Not Saved Yet"),
                 gettext(

@@ -62,8 +62,9 @@ pub fn missing_database_message() -> UserMessage {
     )
 }
 
-/// The button of [`FirstPage::Recover`] that restores the backup (shown
-/// only if [`Leftovers::backup`]).
+/// The button that offers the backups to restore one (see
+/// `crate::backups`): on [`FirstPage::Recover`] if a backup was found, and
+/// for a damaged database.
 pub fn restore_backup_label() -> String {
     gettext("_Restore Backup…")
 }
@@ -72,34 +73,6 @@ pub fn restore_backup_label() -> String {
 /// creates a new database ([`StartOver`]).
 pub fn start_over_label() -> String {
     gettext("_Start Over…")
-}
-
-/// Why the backup (`<name>.bak`) is offered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RestoreReason {
-    /// The database file is damaged ([`UnlockError::Damaged`]).
-    Damaged,
-    /// The database file is missing ([`FirstPage::Recover`]).
-    Missing,
-}
-
-/// Asks before the backup replaces the database (or takes the place of
-/// the missing one).
-pub fn restore_backup_question(reason: RestoreReason) -> Question {
-    let body = match reason {
-        RestoreReason::Damaged => gettext(
-            "The database file is damaged. Kontofux keeps a backup of the database as it was when you last started working with it. Changes made after that are not in the backup.\n\nThe damaged file is kept in the “backups” folder next to the database, so nothing is deleted.",
-        ),
-        RestoreReason::Missing => gettext(
-            "Kontofux keeps a backup of the database as it was when you last started working with it. Changes made after that are not in the backup.",
-        ),
-    };
-    Question {
-        message: UserMessage::alert(gettext("Restore the Backup?"), body),
-        cancel: gettext("_Cancel"),
-        confirm: gettext("_Restore Backup"),
-        destructive: false,
-    }
 }
 
 /// Starting over with an empty database next to the leftovers of an
@@ -431,8 +404,6 @@ mod tests {
         assert_eq!((question.cancel.as_str(), question.confirm.as_str()), ("_Cancel", "_Start Over"));
         assert!(question.destructive);
         assert_eq!(missing_database_message().heading.as_deref(), Some("Your Database Is Missing"));
-        assert!(!restore_backup_question(RestoreReason::Missing).message.body.contains("damaged"));
-        assert!(restore_backup_question(RestoreReason::Damaged).message.body.contains("damaged"));
     }
 
     /// What decrypted fine but can't be read is no damage: restoring a

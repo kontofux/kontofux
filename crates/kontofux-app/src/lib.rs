@@ -25,6 +25,7 @@ pub mod analysis;
 pub mod application;
 pub mod asked_once;
 pub mod auto_lock;
+pub mod backups;
 pub mod bank_connections;
 pub mod bank_details;
 pub mod bank_facts;

@@ -320,7 +320,11 @@ impl Recorder {
 
 impl AppObserver for Recorder {
     fn session_started(&self, unlocked: Unlocked) {
-        self.note(format!("session started: {} interrupted", unlocked.interrupted_payments));
+        let restored = match &unlocked.restored {
+            Some(restored) => format!(", restored with {} unfinished", restored.unfinished_orders),
+            None => String::new(),
+        };
+        self.note(format!("session started: {} interrupted{restored}", unlocked.interrupted_payments));
     }
 
     fn database_changed(&self, change: Changed) {

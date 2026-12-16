@@ -439,7 +439,7 @@ impl Saver {
     pub(crate) fn save_at_exit(&self, app: &App) {
         let Some(Snapshot { file, key, database }) = app.save_snapshot() else { return };
         match self.gate.last_save(|| kontofux_core::save_database(&file, &key, &database)) {
-            Ok(()) => log::info!("Saved the latest changes while quitting"),
+            Ok(_) => log::info!("Saved the latest changes while quitting"),
             Err(e) => log::error!("Failed to save the latest changes while quitting: {e}"),
         }
     }
@@ -581,7 +581,13 @@ impl Saver {
         let host = app.host_rc();
         host.spawn(Box::pin(async move {
             let result = match saving.await {
-                Ok(Some(Ok(()))) => Ok(()),
+                Ok(Some(Ok(report))) => {
+                    // Best effort: the save itself succeeded.
+                    if let Some(Err(error)) = report.automatic_backup {
+                        app.backup_not_made(error);
+                    }
+                    Ok(())
+                }
                 // The process is ending: nobody is left to tell.
                 Ok(None) => Err(SaveFailure::Other),
                 Ok(Some(Err(e))) => {

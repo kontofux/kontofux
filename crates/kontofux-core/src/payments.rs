@@ -892,6 +892,26 @@ impl Database {
         recovered
     }
 
+    /// After a restore of a backup: every order that is not final (being
+    /// entered, ready to send, being sent) may have been sent since the
+    /// backup was made, in the history the restore replaced, so its
+    /// outcome becomes unknown: it is never sent (again) automatically, and
+    /// a later synchronization finds its booking or the user settles it.
+    /// Returns how many orders changed.
+    pub fn settle_after_restore(&mut self, at: Timestamp) -> usize {
+        let mut settled = 0;
+        for order in self.payment_orders.iter_mut().filter(|order| !order.state().is_final()) {
+            if *order.state() == PaymentOrderState::Unknown {
+                continue;
+            }
+            // Outside the lifecycle on purpose: an order that was ready to
+            // send may have been sent in the lost history.
+            order.history.push(PaymentOrderEvent { at, state: PaymentOrderState::Unknown });
+            settled += 1;
+        }
+        settled
+    }
+
     /// The stored orders the user should be reminded of before sending
     /// `order`: same account, payee IBAN and amount, and either still open
     /// (sending, unknown outcome; of any age) or accepted in the 24 hours

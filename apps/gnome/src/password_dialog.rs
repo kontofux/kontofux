@@ -214,9 +214,19 @@ impl PasswordDialog {
             Ok(changed) => {
                 self.dialog.close();
                 let message = changed.message();
-                match message.heading {
-                    Some(heading) => crate::widgets::alert(&window, &heading, &message.body),
-                    None => window.show_toast(&message.body),
+                match (message.heading, changed.backups_label()) {
+                    (Some(heading), _) => crate::widgets::alert(&window, &heading, &message.body),
+                    (None, Some(label)) => {
+                        let toast = crate::plain_text::toast_builder().title(message.body).button_label(label).build();
+                        let app = app.downgrade();
+                        toast.connect_button_clicked(move |_| {
+                            if let Some(app) = app.upgrade() {
+                                app.show_preferences_page("backups");
+                            }
+                        });
+                        window.add_toast(toast);
+                    }
+                    (None, None) => window.show_toast(&message.body),
                 }
             }
             Err(error) => match error.message() {

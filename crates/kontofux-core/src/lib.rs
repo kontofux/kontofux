@@ -80,6 +80,7 @@ pub use attachments::{
     content_hash, AttachmentError, BlobError, BlobStore, GarbageReport, NewStatement, StatementCounts, StoredBlob,
     MAX_ATTACHMENT_LEN, UNREFERENCED_BLOB_GRACE,
 };
+pub use backups::{BackupClass, BackupEntry, BackupId, BackupKind, BackupReason, PasswordEra, KEEP_BEFORE_CHANGE};
 pub use bank_link::{LinkDecision, LinkError, LinkProposal};
 pub use crypto::{BlobKey, DatabaseKey};
 pub use database::{AccountDeletion, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError};
@@ -103,8 +104,14 @@ pub use payments::{
     Reconciliation,
 };
 pub use reports::Category;
-pub use settings::{AutoLock, ColorPalette, DecimalSeparator, FlickerSettings, Language, Settings, SettingsError};
-pub use storage::{DatabaseFile, UnlockedDatabase};
+pub use settings::{
+    AutoLock, BackupInterval, BackupSettings, ColorPalette, DecimalSeparator, FlickerSettings, Language, Settings,
+    SettingsError,
+};
+pub use storage::{
+    BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, DatabaseFile, Restored, SaveReport,
+    UnlockedDatabase,
+};
 pub use sync::{
     BalanceUpdate, BankStatement, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions,
     MAX_DISMISSED_PER_ACCOUNT, MAX_STATEMENTS_PER_ACCOUNT,
@@ -226,13 +233,14 @@ pub fn change_password(
 }
 
 /// Encrypts `database` with the already unlocked `key` and atomically
-/// rewrites `file`, keeping the previous generation as backup (see
-/// [`DatabaseFile`]). No key derivation: fast enough to run after every
-/// change, though it still does file I/O and belongs off the UI thread.
+/// rewrites `file`, keeping the previous generation as backup (and the
+/// automatic backup when it is due, see [`DatabaseFile::set_backup_policy`]).
+/// No key derivation: fast enough to run after every change, though it
+/// still does file I/O and belongs off the UI thread.
 ///
 /// Refuses with [`DatabaseError::ChangedOnDisk`] to overwrite a file that
 /// something else replaced since this session read or last wrote it.
-pub fn save_database(file: &DatabaseFile, key: &DatabaseKey, database: &Database) -> Result<(), DatabaseError> {
+pub fn save_database(file: &DatabaseFile, key: &DatabaseKey, database: &Database) -> Result<SaveReport, DatabaseError> {
     file.save(key, database)
 }
 
@@ -254,23 +262,46 @@ pub fn oldest_backup_time(path: &Path) -> std::io::Result<Option<std::time::Syst
     backups::oldest_content_time(path)
 }
 
-/// Whether the database at `path` has a backup of an earlier version
-/// (`<name>.bak`: the version a session started from, written by its first
-/// save).
-pub fn database_backup_exists(path: &Path) -> bool {
-    storage::backup_exists(path)
+/// The backups of the database at `path`, newest first (see
+/// [`BackupEntry`]): those in `backups/` and the older copies next to the
+/// file (`.bak`, `.v<N>.bak`, `.damaged`). Which password each opens with
+/// is told by comparing its key block with `key`'s (the session's), or,
+/// while the database is locked, with the database file's. Reads only the
+/// first bytes of each file: call it off the UI thread.
+pub fn list_backups(path: &Path, key: Option<&DatabaseKey>) -> std::io::Result<Vec<BackupEntry>> {
+    backups::list(path, key.map(|key| key.key_block().as_slice()))
 }
 
-/// Makes the backup of the database at `path` the database again, for a
-/// file that can't be opened because it is damaged (or is missing). The
-/// damaged file is kept first, as `backups/<UTC time>-set-aside.kfxdb`
-/// (returned), never deleted, and the backup then replaces it atomically:
-/// there is a database file at every step. The backup stays.
-/// Changes made after the backup was written are not in it. Refuses with
-/// [`DatabaseError::Locked`] while the database is open. Does file I/O:
+/// Deletes the backup `id` of the database at `path`, durably (one that is
+/// gone already counts as deleted). Does file I/O: call it off the UI
+/// thread.
+pub fn delete_backup(path: &Path, id: &BackupId) -> std::io::Result<()> {
+    backups::delete(path, id)
+}
+
+/// Opens the backup `id` of the database at `path` to restore it (see
+/// [`restore_backup`]), changing nothing: decrypts it with the session's
+/// key or with the password it was made with ([`BackupUnlock`]), and
+/// decodes it. [`DatabaseError::Corrupted`] means it is damaged and can't
+/// be restored; [`DatabaseError::WrongPassword`] with a key means it was
+/// made with another password. Runs the key derivation for a password:
 /// call it off the UI thread.
-pub fn restore_database_backup(path: &Path) -> Result<Option<std::path::PathBuf>, DatabaseError> {
-    storage::restore_backup(path)
+pub fn open_backup(path: &Path, id: &BackupId, unlock: BackupUnlock<'_>) -> Result<BackupCandidate, DatabaseError> {
+    storage::open_backup(path, id, unlock)
+}
+
+/// Makes the opened backup `candidate` the database at `path` and returns
+/// it open, without a second key derivation: the current file is kept as a
+/// `before-restore` backup first (restoring that undoes it), and the
+/// backup replaces it atomically. Refuses with [`DatabaseError::Locked`]
+/// while a session has the database open; on failure the database file is
+/// unchanged. Does file I/O: call it off the UI thread.
+pub fn restore_backup(
+    path: &Path,
+    candidate: BackupCandidate,
+    now: std::time::SystemTime,
+) -> Result<(UnlockedDatabase, Restored), DatabaseError> {
+    storage::restore(path, candidate, now)
 }
 
 /// What an earlier database left next to the database file at `path`:
