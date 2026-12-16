@@ -42,7 +42,7 @@ msgstr "Allgemein"
 #: apps/gnome/resources/account-dialog.ui:48
 #: apps/gnome/src/categories_dialog.rs:338
 #: apps/gnome/src/categories_dialog.rs:381 apps/gnome/src/depot_dialogs.rs:1059
-#: apps/gnome/src/transfers_dialog.rs:457
+#: apps/gnome/src/transfers_dialog.rs:458
 msgid "Name"
 msgstr "Name"
 
@@ -104,7 +104,7 @@ msgstr "Währung"
 #: apps/gnome/resources/account-dialog.ui:138
 #: crates/kontofux-app/src/bank_prompts.rs:148 apps/gnome/src/iban_rows.rs:81
 #: apps/gnome/src/order_review.rs:188 apps/gnome/src/payment_orders_view.rs:383
-#: apps/gnome/src/transfers_dialog.rs:458
+#: apps/gnome/src/transfers_dialog.rs:459
 msgid "IBAN"
 msgstr "IBAN"
 
@@ -527,7 +527,7 @@ msgstr "Alle Konten synchronisieren"
 msgid "Main Menu"
 msgstr "Hauptmenü"
 
-#: apps/gnome/resources/window.ui:79 apps/gnome/src/saver.rs:125
+#: apps/gnome/resources/window.ui:79 crates/kontofux-app/src/saver.rs:346
 msgid "Your latest changes could not be saved"
 msgstr "Ihre letzten Änderungen konnten nicht gespeichert werden"
 
@@ -553,7 +553,7 @@ msgstr "Geben Sie Ihr Passwort ein, um die Datenbank zu entsperren"
 msgid "Password"
 msgstr "Passwort"
 
-#: apps/gnome/resources/window.ui:138 apps/gnome/src/unlock_page.rs:404
+#: apps/gnome/resources/window.ui:138 apps/gnome/src/unlock_page.rs:350
 msgid "Unlock"
 msgstr "Entsperren"
 
@@ -581,7 +581,7 @@ msgstr ""
 "Ein vergessenes Passwort lässt sich nicht wiederherstellen, und ohne es "
 "können Ihre Daten nicht geöffnet werden. Bewahren Sie es sicher auf."
 
-#: apps/gnome/resources/window.ui:275 apps/gnome/src/unlock_page.rs:423
+#: apps/gnome/resources/window.ui:275 apps/gnome/src/unlock_page.rs:369
 msgid "Create Database"
 msgstr "Datenbank erstellen"
 
@@ -591,8 +591,8 @@ msgstr "Datenbank erstellen"
 msgid "Accounts"
 msgstr "Konten"
 
-#: apps/gnome/resources/window.ui:322 apps/gnome/src/transfers_dialog.rs:406
-#: apps/gnome/src/transfers_dialog.rs:410
+#: apps/gnome/resources/window.ui:322 apps/gnome/src/transfers_dialog.rs:407
+#: apps/gnome/src/transfers_dialog.rs:411
 msgid "Add Account"
 msgstr "Konto hinzufügen"
 
@@ -688,9 +688,9 @@ msgstr "Elektronische Kontoauszüge _abrufen"
 msgid "_New Transfer…"
 msgstr "_Neue Überweisung …"
 
-#: apps/gnome/resources/window.ui:786 apps/gnome/src/payment_dialog.rs:628
+#: apps/gnome/resources/window.ui:786 apps/gnome/src/payment_dialog.rs:629
 #: apps/gnome/src/payment_orders_view.rs:127
-#: apps/gnome/src/payment_orders_view.rs:160 apps/gnome/src/unlock_page.rs:472
+#: apps/gnome/src/payment_orders_view.rs:160 apps/gnome/src/unlock_page.rs:418
 msgid "_Payment Orders"
 msgstr "_Zahlungsaufträge"
 
@@ -735,7 +735,7 @@ msgid "New Group…"
 msgstr "Neue Gruppe …"
 
 #: apps/gnome/src/account_dialog.rs:276 apps/gnome/src/transfers_dialog.rs:272
-#: apps/gnome/src/transfers_dialog.rs:491
+#: apps/gnome/src/transfers_dialog.rs:492
 msgid "Edit Account"
 msgstr "Konto bearbeiten"
 
@@ -773,7 +773,7 @@ msgid "Balance date"
 msgstr "Datum des Kontostands"
 
 #: apps/gnome/src/account_dialog.rs:549 apps/gnome/src/edit_group_dialog.rs:127
-#: apps/gnome/src/window.rs:1426
+#: apps/gnome/src/window.rs:1432
 msgid "Please enter a group name."
 msgstr "Bitte geben Sie einen Gruppennamen ein."
 
@@ -803,7 +803,7 @@ msgid "Investment"
 msgstr "Investition"
 
 #: crates/kontofux-app/src/account_dialog.rs:31
-#: apps/gnome/src/bank_setup.rs:416 apps/gnome/src/depot_dialogs.rs:1403
+#: apps/gnome/src/bank_setup.rs:416 apps/gnome/src/depot_dialogs.rs:1409
 msgid "Securities Account"
 msgstr "Depot"
 
@@ -887,7 +887,7 @@ msgstr "_Löschen …"
 msgid "Account Actions"
 msgstr "Kontoaktionen"
 
-#: crates/kontofux-app/src/accounts.rs:46 apps/gnome/src/statements_view.rs:383
+#: crates/kontofux-app/src/accounts.rs:46 apps/gnome/src/statements_view.rs:386
 msgid "{n} new statement"
 msgid_plural "{n} new statements"
 msgstr[0] "{n} neuer Kontoauszug"
@@ -975,28 +975,28 @@ msgstr ""
 #: apps/gnome/src/categories_dialog.rs:388
 #: apps/gnome/src/categories_dialog.rs:449 apps/gnome/src/depot_dialogs.rs:113
 #: apps/gnome/src/depot_dialogs.rs:865 apps/gnome/src/depot_dialogs.rs:953
-#: apps/gnome/src/depot_dialogs.rs:1245 apps/gnome/src/depot_dialogs.rs:1386
+#: apps/gnome/src/depot_dialogs.rs:1250 apps/gnome/src/depot_dialogs.rs:1392
 #: apps/gnome/src/payment_dialog.rs:488
 #: apps/gnome/src/payment_orders_view.rs:495
 #: apps/gnome/src/recurring_dialog.rs:147 apps/gnome/src/reports.rs:411
 #: apps/gnome/src/rule_dialog.rs:304 apps/gnome/src/salary_dialog.rs:80
-#: apps/gnome/src/transfers_dialog.rs:480 apps/gnome/src/unlock_page.rs:234
-#: apps/gnome/src/window.rs:1118 apps/gnome/src/window.rs:1315
-#: apps/gnome/src/window.rs:1445 apps/gnome/src/window.rs:1486
-#: apps/gnome/src/window.rs:1616
+#: apps/gnome/src/transfers_dialog.rs:481 apps/gnome/src/unlock_page.rs:193
+#: apps/gnome/src/window.rs:1123 apps/gnome/src/window.rs:1321
+#: apps/gnome/src/window.rs:1451 apps/gnome/src/window.rs:1494
+#: apps/gnome/src/window.rs:1624
 msgid "_Cancel"
 msgstr "_Abbrechen"
 
 #: apps/gnome/src/address_book.rs:362 apps/gnome/src/bank_connections.rs:415
 #: apps/gnome/src/bank_connections.rs:472 apps/gnome/src/budget_dialog.rs:85
 #: apps/gnome/src/depot_dialogs.rs:410 apps/gnome/src/depot_dialogs.rs:1111
-#: apps/gnome/src/depot_dialogs.rs:1317 apps/gnome/src/recurring_dialog.rs:148
-#: apps/gnome/src/rule_dialog.rs:305 apps/gnome/src/transfers_dialog.rs:481
+#: apps/gnome/src/depot_dialogs.rs:1322 apps/gnome/src/recurring_dialog.rs:148
+#: apps/gnome/src/rule_dialog.rs:305 apps/gnome/src/transfers_dialog.rs:482
 msgid "_Save"
 msgstr "_Speichern"
 
 #: apps/gnome/src/address_book.rs:362 apps/gnome/src/categories_dialog.rs:352
-#: apps/gnome/src/depot_dialogs.rs:1112 apps/gnome/src/transfers_dialog.rs:481
+#: apps/gnome/src/depot_dialogs.rs:1112 apps/gnome/src/transfers_dialog.rs:482
 msgid "_Add"
 msgstr "_Hinzufügen"
 
@@ -1019,7 +1019,7 @@ msgstr "„{name}“ hinzugefügt"
 #
 #. Translators: {name} is a contact of the address book.
 #. Translators: {name} an account outside Kontofux.
-#: apps/gnome/src/address_book.rs:473 apps/gnome/src/transfers_dialog.rs:358
+#: apps/gnome/src/address_book.rs:474 apps/gnome/src/transfers_dialog.rs:359
 msgid "“{name}” removed"
 msgstr "„{name}“ entfernt"
 
@@ -1083,44 +1083,16 @@ msgstr[1] "Höchstens {n} Nachkommastellen, zum Beispiel {example}."
 msgid "This amount is too large."
 msgstr "Dieser Betrag ist zu groß."
 
-#. Translators: why logging out or shutting down has to
-#. wait, as the desktop shows it next to the app's name.
-#: apps/gnome/src/application.rs:466
-msgid "An order is being sent to your bank"
-msgstr "Ein Auftrag wird an Ihre Bank gesendet"
-
-#. Translators: why logging out or shutting down has to
-#. wait, as the desktop shows it next to the app's name.
-#: apps/gnome/src/application.rs:469
-msgid "Saving your latest changes"
-msgstr "Ihre letzten Änderungen werden gespeichert"
-
-#: apps/gnome/src/application.rs:491
-msgid "Preferences could not be saved and apply only until Kontofux quits"
-msgstr ""
-"Die Einstellungen konnten nicht gespeichert werden und gelten nur, bis "
-"Kontofux beendet wird"
-
-#: apps/gnome/src/application.rs:578
-msgid "Kontofux locks once the bank operation has finished"
-msgstr "Kontofux sperrt, sobald der Bankvorgang abgeschlossen ist"
-
-#: apps/gnome/src/application.rs:643
-msgid "Kontofux can't lock while your latest changes are not saved"
-msgstr ""
-"Kontofux kann nicht sperren, solange Ihre letzten Änderungen nicht "
-"gespeichert sind"
-
 #. Translators: Replace "translator-credits" with your name/username, and optionally an email or URL.
-#: apps/gnome/src/application.rs:774
+#: apps/gnome/src/application.rs:412
 msgid "translator-credits"
 msgstr "Niklas Hoffmann <11975471+NHoff95@users.noreply.github.com>"
 
-#: apps/gnome/src/application.rs:791
+#: apps/gnome/src/application.rs:429
 msgid "Bank Directory"
 msgstr "Bankverzeichnis"
 
-#: apps/gnome/src/application.rs:794
+#: apps/gnome/src/application.rs:432
 msgid ""
 "Bank names and FinTS addresses are derived from the FinTS institute list of "
 "Die Deutsche Kreditwirtschaft. This data is not covered by Kontofux’s "
@@ -1130,7 +1102,7 @@ msgstr ""
 "Deutschen Kreditwirtschaft. Diese Daten fallen nicht unter die Lizenz von "
 "Kontofux."
 
-#: apps/gnome/src/application.rs:800
+#: apps/gnome/src/application.rs:438
 msgid ""
 "The font IBANs are shown in is derived from Adwaita Mono and covered by the "
 "<a href=\"https://openfontlicense.org\">SIL Open Font License, version 1.1</"
@@ -1139,6 +1111,34 @@ msgstr ""
 "Die Schrift, in der IBANs angezeigt werden, ist von Adwaita Mono abgeleitet "
 "und steht unter der <a href=\"https://openfontlicense.org\">SIL Open Font "
 "License, Version 1.1</a>."
+
+#: crates/kontofux-app/src/application.rs:219
+msgid "Kontofux locks once the bank operation has finished"
+msgstr "Kontofux sperrt, sobald der Bankvorgang abgeschlossen ist"
+
+#: crates/kontofux-app/src/application.rs:220
+msgid "Kontofux can't lock while your latest changes are not saved"
+msgstr ""
+"Kontofux kann nicht sperren, solange Ihre letzten Änderungen nicht "
+"gespeichert sind"
+
+#: crates/kontofux-app/src/application.rs:221
+msgid "Preferences could not be saved and apply only until Kontofux quits"
+msgstr ""
+"Die Einstellungen konnten nicht gespeichert werden und gelten nur, bis "
+"Kontofux beendet wird"
+
+#. Translators: why logging out or shutting down has to
+#. wait, as the desktop shows it next to the app's name.
+#: crates/kontofux-app/src/application.rs:231
+msgid "An order is being sent to your bank"
+msgstr "Ein Auftrag wird an Ihre Bank gesendet"
+
+#. Translators: why logging out or shutting down has to
+#. wait, as the desktop shows it next to the app's name.
+#: crates/kontofux-app/src/application.rs:234
+msgid "Saving your latest changes"
+msgstr "Ihre letzten Änderungen werden gespeichert"
 
 #: apps/gnome/src/bank_connections.rs:65 apps/gnome/src/bank_connections.rs:184
 msgid "Bank Connections"
@@ -1302,7 +1302,7 @@ msgstr "Konten konnten nicht verknüpft werden"
 msgid "Remove Bank Connection?"
 msgstr "Bankverbindung entfernen?"
 
-#: apps/gnome/src/bank_connections.rs:586 apps/gnome/src/depot_dialogs.rs:1246
+#: apps/gnome/src/bank_connections.rs:586 apps/gnome/src/depot_dialogs.rs:1251
 #: apps/gnome/src/payment_orders_view.rs:496
 msgid "_Remove"
 msgstr "_Entfernen"
@@ -2293,7 +2293,7 @@ msgstr ""
 "ankommen als beabsichtigt, und Sie erhalten es womöglich nicht zurück. "
 "Dieses Risiko trägt dann nicht mehr Ihre Bank."
 
-#: apps/gnome/src/bank_service.rs:555
+#: apps/gnome/src/bank_service.rs:561
 msgid ""
 "Online banking runs with reduced protection on this system. See About "
 "Kontofux → Troubleshooting."
@@ -2301,20 +2301,20 @@ msgstr ""
 "Onlinebanking läuft auf diesem System mit eingeschränktem Schutz. Siehe Info "
 "zu Kontofux → Fehlerbehebung."
 
-#: apps/gnome/src/bank_service.rs:571 apps/gnome/src/bank_service.rs:586
+#: apps/gnome/src/bank_service.rs:577 apps/gnome/src/bank_service.rs:592
 #: apps/gnome/src/bank_sync.rs:189 apps/gnome/src/payment_dialog.rs:203
 #: apps/gnome/src/payment_orders_view.rs:126
 #: apps/gnome/src/payment_orders_view.rs:159
-#: apps/gnome/src/statements_view.rs:445 apps/gnome/src/unlock_page.rs:471
+#: apps/gnome/src/statements_view.rs:448 apps/gnome/src/unlock_page.rs:417
 #: apps/gnome/src/widgets.rs:42
 msgid "_Close"
 msgstr "_Schließen"
 
-#: apps/gnome/src/bank_service.rs:581
+#: apps/gnome/src/bank_service.rs:587
 msgid "Stored PIN Deleted"
 msgstr "Gespeicherte PIN gelöscht"
 
-#: apps/gnome/src/bank_service.rs:583
+#: apps/gnome/src/bank_service.rs:589
 msgid ""
 "Your bank did not accept the stored PIN, so it has been deleted and will not "
 "be sent again. Enter the PIN the next time you are asked; with “Remember "
@@ -2325,7 +2325,7 @@ msgstr ""
 "nächste Mal danach gefragt werden; ist „PIN merken“ ausgewählt, wird die "
 "neue PIN gespeichert, sobald Ihre Bank sie annimmt."
 
-#: apps/gnome/src/bank_service.rs:1302
+#: apps/gnome/src/bank_service.rs:1312
 msgid "Your bank confirmed a payment order whose outcome was unknown."
 msgid_plural "Your bank confirmed payment orders whose outcome was unknown."
 msgstr[0] ""
@@ -2768,7 +2768,7 @@ msgstr "Bankverbindungen sind nicht verfügbar"
 msgid "_Connect"
 msgstr "_Verbinden"
 
-#: apps/gnome/src/bank_setup.rs:849 apps/gnome/src/window.rs:1618
+#: apps/gnome/src/bank_setup.rs:849 apps/gnome/src/window.rs:1626
 msgid "_Try Again"
 msgstr "_Erneut versuchen"
 
@@ -3180,7 +3180,7 @@ msgstr "Bitte geben Sie einen Betrag über null ein."
 msgid "Enter the amount as a number, for example {example}."
 msgstr "Geben Sie den Betrag als Zahl ein, zum Beispiel {example}."
 
-#: apps/gnome/src/budget_dialog.rs:158
+#: apps/gnome/src/budget_dialog.rs:162
 msgid "Budget saved"
 msgstr "Budget gespeichert"
 
@@ -3488,12 +3488,12 @@ msgid "Automatic"
 msgstr "Automatisch"
 
 #: apps/gnome/src/categories_dialog.rs:450 apps/gnome/src/depot_dialogs.rs:866
-#: apps/gnome/src/window.rs:1316 apps/gnome/src/window.rs:1446
+#: apps/gnome/src/window.rs:1322 apps/gnome/src/window.rs:1452
 msgid "_Delete"
 msgstr "_Löschen"
 
-#: apps/gnome/src/categories_dialog.rs:459 apps/gnome/src/window.rs:1253
-#: apps/gnome/src/window.rs:1459
+#: apps/gnome/src/categories_dialog.rs:459 apps/gnome/src/window.rs:1258
+#: apps/gnome/src/window.rs:1467
 msgid "“{name}” deleted"
 msgstr "„{name}“ gelöscht"
 
@@ -3506,7 +3506,7 @@ msgstr ""
 "„Immer …“, um eine anzulegen."
 
 #: apps/gnome/src/categories_dialog.rs:505
-#: apps/gnome/src/categories_dialog.rs:651
+#: apps/gnome/src/categories_dialog.rs:654
 msgid "{n} more rule; search to find it."
 msgid_plural "{n} more rules; search to find them."
 msgstr[0] "{n} weitere Regel; suchen Sie, um sie zu finden."
@@ -3521,15 +3521,15 @@ msgstr "Regel eingeschaltet"
 msgid "Delete Rule"
 msgstr "Regel löschen"
 
-#: apps/gnome/src/categories_dialog.rs:565
+#: apps/gnome/src/categories_dialog.rs:566
 msgid "Rule deleted"
 msgstr "Regel gelöscht"
 
-#: apps/gnome/src/categories_dialog.rs:631
+#: apps/gnome/src/categories_dialog.rs:632
 msgid "Its category was deleted"
 msgstr "Ihre Kategorie wurde gelöscht"
 
-#: apps/gnome/src/categories_dialog.rs:712
+#: apps/gnome/src/categories_dialog.rs:715
 msgid ""
 "Kontofux files transactions under these categories automatically. Your own "
 "choices and rules always win."
@@ -3537,52 +3537,52 @@ msgstr ""
 "Kontofux ordnet Transaktionen diesen Kategorien automatisch zu. Ihre eigene "
 "Wahl und Ihre Regeln haben immer Vorrang."
 
-#: apps/gnome/src/categories_dialog.rs:715
+#: apps/gnome/src/categories_dialog.rs:718
 msgid "_Add Category…"
 msgstr "Kategorie _hinzufügen …"
 
-#: apps/gnome/src/categories_dialog.rs:718
-#: apps/gnome/src/categories_dialog.rs:750
+#: apps/gnome/src/categories_dialog.rs:721
+#: apps/gnome/src/categories_dialog.rs:753
 msgid "Rules"
 msgstr "Regeln"
 
-#: apps/gnome/src/categories_dialog.rs:718
+#: apps/gnome/src/categories_dialog.rs:721
 msgid "Your rules and the built-in ones"
 msgstr "Ihre Regeln und die eingebauten"
 
-#: apps/gnome/src/categories_dialog.rs:724
+#: apps/gnome/src/categories_dialog.rs:727
 msgid "Your Rules"
 msgstr "Ihre Regeln"
 
-#: apps/gnome/src/categories_dialog.rs:728
 #: apps/gnome/src/categories_dialog.rs:731
+#: apps/gnome/src/categories_dialog.rs:734
 msgid "Add Rule"
 msgstr "Regel hinzufügen"
 
-#: apps/gnome/src/categories_dialog.rs:735
-#: apps/gnome/src/categories_dialog.rs:752
+#: apps/gnome/src/categories_dialog.rs:738
+#: apps/gnome/src/categories_dialog.rs:755
 msgid "Built-in Rules"
 msgstr "Eingebaute Regeln"
 
-#: apps/gnome/src/categories_dialog.rs:735
+#: apps/gnome/src/categories_dialog.rs:738
 msgid "Shops, services and booking codes Kontofux knows"
 msgstr "Geschäfte, Dienste und Buchungscodes, die Kontofux kennt"
 
-#: apps/gnome/src/categories_dialog.rs:739
+#: apps/gnome/src/categories_dialog.rs:742
 msgid "Search rules"
 msgstr "Regeln suchen"
 
-#: apps/gnome/src/categories_dialog.rs:743
+#: apps/gnome/src/categories_dialog.rs:746
 msgid "Switch off a built-in rule that files transactions wrongly."
 msgstr ""
 "Schalten Sie eine eingebaute Regel aus, die Transaktionen falsch zuordnet."
 
-#: apps/gnome/src/categories_dialog.rs:746
+#: apps/gnome/src/categories_dialog.rs:749
 msgid "Search built-in rules"
 msgstr "Eingebaute Regeln suchen"
 
-#: apps/gnome/src/categories_dialog.rs:749
-#: apps/gnome/src/categories_dialog.rs:757
+#: apps/gnome/src/categories_dialog.rs:752
+#: apps/gnome/src/categories_dialog.rs:760
 msgid "Categories and Rules"
 msgstr "Kategorien und Regeln"
 
@@ -4322,32 +4322,32 @@ msgstr "Keine Buchung und kein Kurs verwendet dieses Wertpapier."
 msgid "Add Security"
 msgstr "Wertpapier hinzufügen"
 
-#: apps/gnome/src/depot_dialogs.rs:1241
+#: apps/gnome/src/depot_dialogs.rs:1246
 msgid "Remove Security?"
 msgstr "Wertpapier entfernen?"
 
 #. Translators: {name} is a security's name.
-#: apps/gnome/src/depot_dialogs.rs:1243
+#: apps/gnome/src/depot_dialogs.rs:1248
 msgid "“{name}” is no longer offered for entries in any securities account."
 msgstr "„{name}“ wird in keinem Depot mehr für Buchungen angeboten."
 
-#: apps/gnome/src/depot_dialogs.rs:1259
+#: apps/gnome/src/depot_dialogs.rs:1264
 msgid "Security removed"
 msgstr "Wertpapier entfernt"
 
-#: apps/gnome/src/depot_dialogs.rs:1281
+#: apps/gnome/src/depot_dialogs.rs:1286
 msgid "This securities account holds nothing to price."
 msgstr "Dieses Depot enthält nichts, für das ein Kurs eingegeben werden kann."
 
-#: apps/gnome/src/depot_dialogs.rs:1285 apps/gnome/src/depot_dialogs.rs:1339
+#: apps/gnome/src/depot_dialogs.rs:1290 apps/gnome/src/depot_dialogs.rs:1344
 msgid "Date"
 msgstr "Datum"
 
-#: apps/gnome/src/depot_dialogs.rs:1290
+#: apps/gnome/src/depot_dialogs.rs:1295
 msgid "Prices"
 msgstr "Kurse"
 
-#: apps/gnome/src/depot_dialogs.rs:1292
+#: apps/gnome/src/depot_dialogs.rs:1297
 msgid ""
 "The value of each position is its quantity on that day times its price. A "
 "position left empty keeps its last price."
@@ -4355,19 +4355,19 @@ msgstr ""
 "Der Wert jeder Position ist ihre Stückzahl an diesem Tag mal ihr Kurs. Eine "
 "leer gelassene Position behält ihren letzten Kurs."
 
-#: apps/gnome/src/depot_dialogs.rs:1317
+#: apps/gnome/src/depot_dialogs.rs:1322
 msgid "Update Prices"
 msgstr "Kurse aktualisieren"
 
-#: apps/gnome/src/depot_dialogs.rs:1336
+#: apps/gnome/src/depot_dialogs.rs:1341
 msgid "Prices can’t be entered for a day still to come."
 msgstr "Kurse können nicht für einen künftigen Tag eingegeben werden."
 
-#: apps/gnome/src/depot_dialogs.rs:1380
+#: apps/gnome/src/depot_dialogs.rs:1386
 msgid "Get Older Movements From Bank"
 msgstr "Ältere Bewegungen von der Bank abrufen"
 
-#: apps/gnome/src/depot_dialogs.rs:1382
+#: apps/gnome/src/depot_dialogs.rs:1388
 msgid ""
 "Choose the first day to get purchases, sales and transfers for. Banks "
 "usually ask for a TAN to send movements older than 90 days, and many keep "
@@ -4378,7 +4378,7 @@ msgstr ""
 "Tage sind, verlangen Banken meist eine TAN, und viele bewahren sie nur "
 "begrenzte Zeit auf."
 
-#: apps/gnome/src/depot_dialogs.rs:1387
+#: apps/gnome/src/depot_dialogs.rs:1393
 msgid "_Get Movements"
 msgstr "Bewegungen _abrufen"
 
@@ -6024,23 +6024,23 @@ msgstr ""
 "Die Entwicklung des Werts erscheint hier, sobald es Kurse aus mindestens "
 "zwei Zeiträumen gibt."
 
-#: apps/gnome/src/password_dialog.rs:65
+#: apps/gnome/src/password_dialog.rs:63
 msgid "Change Password"
 msgstr "Passwort ändern"
 
-#: apps/gnome/src/password_dialog.rs:68
+#: apps/gnome/src/password_dialog.rs:66
 msgid "Current Password"
 msgstr "Aktuelles Passwort"
 
-#: apps/gnome/src/password_dialog.rs:69
+#: apps/gnome/src/password_dialog.rs:67
 msgid "New Password"
 msgstr "Neues Passwort"
 
-#: apps/gnome/src/password_dialog.rs:70
+#: apps/gnome/src/password_dialog.rs:68
 msgid "Confirm New Password"
 msgstr "Neues Passwort bestätigen"
 
-#: apps/gnome/src/password_dialog.rs:74
+#: apps/gnome/src/password_dialog.rs:72
 msgid ""
 "Your database and its stored statements stay encrypted; only the password "
 "that unlocks them changes. There is no way to recover a forgotten password."
@@ -6049,39 +6049,39 @@ msgstr ""
 "das Passwort, mit dem sie entsperrt werden, ändert sich. Ein vergessenes "
 "Passwort lässt sich nicht wiederherstellen."
 
-#: apps/gnome/src/password_dialog.rs:99
+#: apps/gnome/src/password_dialog.rs:97
 msgid "_Change Password"
 msgstr "Passwort ä_ndern"
 
-#: apps/gnome/src/password_dialog.rs:175
+#: apps/gnome/src/password_dialog.rs:173
 msgid "Please enter your current password."
 msgstr "Bitte geben Sie Ihr aktuelles Passwort ein."
 
-#: apps/gnome/src/password_dialog.rs:180
+#: apps/gnome/src/password_dialog.rs:178
 msgid "Please enter a new password."
 msgstr "Bitte geben Sie ein neues Passwort ein."
 
-#: apps/gnome/src/password_dialog.rs:183
+#: apps/gnome/src/password_dialog.rs:181
 msgid "The new passwords do not match."
 msgstr "Die neuen Passwörter stimmen nicht überein."
 
-#: apps/gnome/src/password_dialog.rs:223 apps/gnome/src/password_dialog.rs:234
-msgid "The password could not be changed."
-msgstr "Das Passwort konnte nicht geändert werden."
-
-#: apps/gnome/src/password_dialog.rs:230
+#: crates/kontofux-app/src/password_dialog.rs:44
 msgid "The current password is not correct."
 msgstr "Das aktuelle Passwort ist nicht korrekt."
 
-#: apps/gnome/src/password_dialog.rs:251
+#: crates/kontofux-app/src/password_dialog.rs:46
+msgid "The password could not be changed."
+msgstr "Das Passwort konnte nicht geändert werden."
+
+#: crates/kontofux-app/src/password_dialog.rs:65
 msgid "Password changed"
 msgstr "Passwort geändert"
 
-#: apps/gnome/src/password_dialog.rs:255
+#: crates/kontofux-app/src/password_dialog.rs:67
 msgid "New Password Not Saved Yet"
 msgstr "Neues Passwort noch nicht gespeichert"
 
-#: apps/gnome/src/password_dialog.rs:257
+#: crates/kontofux-app/src/password_dialog.rs:69
 msgid ""
 "Your database could not be saved, so it still opens with your old password. "
 "Kontofux saves it with the new password as soon as saving works again."
@@ -6166,17 +6166,17 @@ msgid "The order could not be stored, so it was not sent."
 msgstr ""
 "Der Auftrag konnte nicht gespeichert werden und wurde daher nicht gesendet."
 
-#: apps/gnome/src/payment_dialog.rs:535
+#: apps/gnome/src/payment_dialog.rs:536
 msgid "Your database could not be saved, so nothing was sent to the bank."
 msgstr ""
 "Ihre Datenbank konnte nicht gespeichert werden, daher wurde nichts an die "
 "Bank gesendet."
 
-#: apps/gnome/src/payment_dialog.rs:649
+#: apps/gnome/src/payment_dialog.rs:650
 msgid "_Done"
 msgstr "_Fertig"
 
-#: apps/gnome/src/payment_dialog.rs:679
+#: apps/gnome/src/payment_dialog.rs:680
 msgid "Save to _Address Book…"
 msgstr "Im _Adressbuch speichern …"
 
@@ -7174,16 +7174,16 @@ msgstr "Nächste Zahlung"
 msgid "The next payment must lie within the next four years."
 msgstr "Die nächste Zahlung muss in den nächsten vier Jahren liegen."
 
-#: apps/gnome/src/recurring_dialog.rs:208
+#: apps/gnome/src/recurring_dialog.rs:209
 msgid "“{payee}” saved"
 msgstr "„{payee}“ gespeichert"
 
-#: apps/gnome/src/recurring_dialog.rs:208
+#: apps/gnome/src/recurring_dialog.rs:209
 msgid "“{payee}” marked as recurring"
 msgstr "„{payee}“ als regelmäßig markiert"
 
 #. Translators: {payee} e.g. "Spotify AB".
-#: apps/gnome/src/recurring_dialog.rs:236
+#: apps/gnome/src/recurring_dialog.rs:237
 msgid "“{payee}” is no longer marked as recurring"
 msgstr "„{payee}“ ist nicht mehr als regelmäßig markiert"
 
@@ -7902,72 +7902,72 @@ msgstr ""
 "Jeder Zeitraum beginnt an diesem Tag des Monats, zum Beispiel am Tag, an dem "
 "Ihre Miete fällig ist."
 
-#: apps/gnome/src/reports.rs:438
+#: apps/gnome/src/reports.rs:440
 msgid "Salary confirmed"
 msgstr "Gehalt bestätigt"
 
-#: apps/gnome/src/reports.rs:469
+#: apps/gnome/src/reports.rs:471
 msgid "Budget removed"
 msgstr "Budget entfernt"
 
-#: apps/gnome/src/reports.rs:470
+#: apps/gnome/src/reports.rs:472
 msgid "Budget for “{category}” removed"
 msgstr "Budget für „{category}“ entfernt"
 
 #. Translators: {payee} e.g. "Spotify AB".
-#: apps/gnome/src/reports.rs:488
+#: apps/gnome/src/reports.rs:491
 msgid "“{payee}” isn’t treated as recurring any more"
 msgstr "„{payee}“ gilt nicht mehr als regelmäßig"
 
-#: apps/gnome/src/reports.rs:489
+#: apps/gnome/src/reports.rs:492
 msgid "“{payee}” marked as ended"
 msgstr "„{payee}“ als beendet markiert"
 
-#: apps/gnome/src/reports.rs:490
+#: apps/gnome/src/reports.rs:493
 msgid "“{payee}” counts as active again"
 msgstr "„{payee}“ gilt wieder als aktiv"
 
 #. Translators: {category} e.g. "Groceries".
-#: apps/gnome/src/reports.rs:529
+#: apps/gnome/src/reports.rs:533
 msgid "Categorised as “{category}”"
 msgstr "Als „{category}“ kategorisiert"
 
-#: apps/gnome/src/reports.rs:534 apps/gnome/src/reports.rs:642
+#: apps/gnome/src/reports.rs:538 apps/gnome/src/reports.rs:646
 msgid "_Always…"
 msgstr "_Immer …"
 
-#: apps/gnome/src/reports.rs:578
+#: apps/gnome/src/reports.rs:582
 msgid "{n} transaction categorised as “{category}”"
 msgid_plural "{n} transactions categorised as “{category}”"
 msgstr[0] "{n} Transaktion als „{category}“ kategorisiert"
 msgstr[1] "{n} Transaktionen als „{category}“ kategorisiert"
 
-#: apps/gnome/src/reports.rs:585
+#: apps/gnome/src/reports.rs:589
 msgid "{n} transaction left to the rules again"
 msgid_plural "{n} transactions left to the rules again"
 msgstr[0] "{n} Transaktion wieder den Regeln überlassen"
 msgstr[1] "{n} Transaktionen wieder den Regeln überlassen"
 
 #
-#: apps/gnome/src/reports.rs:614
+#: apps/gnome/src/reports.rs:618
 msgid "The selected transactions are already marked as transfers"
 msgstr "Die ausgewählten Transaktionen sind bereits als Umbuchungen markiert"
 
 #
-#: apps/gnome/src/reports.rs:616
+#: apps/gnome/src/reports.rs:620
 msgid "The selected transactions are already marked as no transfers"
 msgstr ""
 "Die ausgewählten Transaktionen sind bereits als keine Umbuchungen markiert"
 
 #
-#: apps/gnome/src/reports.rs:626 apps/gnome/src/transfers_dialog.rs:319
+#: apps/gnome/src/reports.rs:630 apps/gnome/src/transfers_dialog.rs:319
 msgid "{n} transaction marked as a transfer between your accounts"
 msgid_plural "{n} transactions marked as transfers between your accounts"
 msgstr[0] "{n} Transaktion als Umbuchung zwischen Ihren Konten markiert"
 msgstr[1] "{n} Transaktionen als Umbuchungen zwischen Ihren Konten markiert"
 
 #
-#: apps/gnome/src/reports.rs:631
+#: apps/gnome/src/reports.rs:635
 msgid "{n} transaction marked as no transfer"
 msgid_plural "{n} transactions marked as no transfer"
 msgstr[0] "{n} Transaktion als keine Umbuchung markiert"
@@ -8543,23 +8543,23 @@ msgstr "Ausführen am"
 msgid "Change Scheduled Transfer"
 msgstr "Terminüberweisung ändern"
 
-#: apps/gnome/src/saver.rs:119
+#: crates/kontofux-app/src/saver.rs:340
 msgid "Changes not saved: the database file was replaced outside Kontofux"
 msgstr ""
 "Änderungen nicht gespeichert: Die Datenbankdatei wurde außerhalb von "
 "Kontofux ersetzt"
 
-#: apps/gnome/src/saver.rs:120
+#: crates/kontofux-app/src/saver.rs:341
 msgid "Changes not saved: the disk is full"
 msgstr "Änderungen nicht gespeichert: Der Datenträger ist voll"
 
-#: apps/gnome/src/saver.rs:122
+#: crates/kontofux-app/src/saver.rs:343
 msgid "Changes not saved: Kontofux may not write to the database folder"
 msgstr ""
 "Änderungen nicht gespeichert: Kontofux darf nicht in den Datenbankordner "
 "schreiben"
 
-#: apps/gnome/src/saver.rs:124
+#: crates/kontofux-app/src/saver.rs:345
 msgid "Changes not saved: the disk is read-only"
 msgstr "Änderungen nicht gespeichert: Der Datenträger ist schreibgeschützt"
 
@@ -8753,43 +8753,43 @@ msgstr "Öffnen"
 msgid "Save As…"
 msgstr "Speichern unter …"
 
-#: apps/gnome/src/statements_view.rs:220 apps/gnome/src/statements_view.rs:238
+#: apps/gnome/src/statements_view.rs:220 apps/gnome/src/statements_view.rs:239
 msgid "The statement could not be opened."
 msgstr "Der Kontoauszug konnte nicht geöffnet werden."
 
-#: apps/gnome/src/statements_view.rs:253
+#: apps/gnome/src/statements_view.rs:254
 msgid "No app to show the statement was found."
 msgstr "Es wurde keine App zum Anzeigen des Kontoauszugs gefunden."
 
-#: apps/gnome/src/statements_view.rs:263
+#: apps/gnome/src/statements_view.rs:264
 msgid "Save Statement"
 msgstr "Kontoauszug speichern"
 
-#: apps/gnome/src/statements_view.rs:288
+#: apps/gnome/src/statements_view.rs:290
 msgid "Statement saved"
 msgstr "Kontoauszug gespeichert"
 
-#: apps/gnome/src/statements_view.rs:292
+#: apps/gnome/src/statements_view.rs:294
 msgid "The statement could not be saved."
 msgstr "Der Kontoauszug konnte nicht gespeichert werden."
 
-#: apps/gnome/src/statements_view.rs:324
+#: apps/gnome/src/statements_view.rs:327
 msgid "Could Not Fetch Statements"
 msgstr "Kontoauszüge konnten nicht abgerufen werden"
 
-#: apps/gnome/src/statements_view.rs:375
+#: apps/gnome/src/statements_view.rs:378
 msgid "Could Not Fetch All Statements"
 msgstr "Nicht alle Kontoauszüge konnten abgerufen werden"
 
-#: apps/gnome/src/statements_view.rs:381
+#: apps/gnome/src/statements_view.rs:384
 msgid "No new statements"
 msgstr "Keine neuen Kontoauszüge"
 
-#: apps/gnome/src/statements_view.rs:435
+#: apps/gnome/src/statements_view.rs:438
 msgid "Some Statements Stay at Your Bank"
 msgstr "Einige Kontoauszüge bleiben bei Ihrer Bank"
 
-#: apps/gnome/src/statements_view.rs:438
+#: apps/gnome/src/statements_view.rs:441
 msgid ""
 "Your bank offers {n} statement Kontofux can't store. It stays available in "
 "your online banking: download it there."
@@ -9379,11 +9379,11 @@ msgid "“{name}” won’t be suggested again"
 msgstr "„{name}“ wird nicht mehr vorgeschlagen"
 
 #
-#: apps/gnome/src/transfers_dialog.rs:393
+#: apps/gnome/src/transfers_dialog.rs:394
 msgid "Possible Transfers"
 msgstr "Mögliche Umbuchungen"
 
-#: apps/gnome/src/transfers_dialog.rs:395
+#: apps/gnome/src/transfers_dialog.rs:396
 msgid ""
 "Did these move money between your own accounts? Kontofux found them named "
 "like an account holder or described as transfers."
@@ -9393,11 +9393,11 @@ msgstr ""
 "beschrieben sind."
 
 #
-#: apps/gnome/src/transfers_dialog.rs:399
+#: apps/gnome/src/transfers_dialog.rs:400
 msgid "Your Other Accounts"
 msgstr "Ihre anderen Konten"
 
-#: apps/gnome/src/transfers_dialog.rs:401
+#: apps/gnome/src/transfers_dialog.rs:402
 msgid ""
 "Your accounts that aren’t in Kontofux, such as a depot or an account at "
 "another bank. Money moved to or from them isn’t income or spending."
@@ -9407,20 +9407,20 @@ msgstr ""
 "Einnahme noch Ausgabe."
 
 #
-#: apps/gnome/src/transfers_dialog.rs:421
+#: apps/gnome/src/transfers_dialog.rs:422
 msgid "Transfers Between Your Accounts"
 msgstr "Umbuchungen zwischen Ihren Konten"
 
 #
-#: apps/gnome/src/transfers_dialog.rs:460
+#: apps/gnome/src/transfers_dialog.rs:461
 msgid "Savings or Investments"
 msgstr "Sparen oder Anlegen"
 
-#: apps/gnome/src/transfers_dialog.rs:461
+#: apps/gnome/src/transfers_dialog.rs:462
 msgid "Money moved there counts as saved."
 msgstr "Dorthin umgebuchtes Geld zählt als gespart."
 
-#: apps/gnome/src/transfers_dialog.rs:472
+#: apps/gnome/src/transfers_dialog.rs:473
 msgid ""
 "Money to or from this IBAN then moves between your accounts, also in future "
 "transactions."
@@ -9429,28 +9429,20 @@ msgstr ""
 "auch bei künftigen Transaktionen."
 
 #
-#: apps/gnome/src/transfers_dialog.rs:491
+#: apps/gnome/src/transfers_dialog.rs:492
 msgid "Add Your Other Account"
 msgstr "Ihr anderes Konto hinzufügen"
 
 #
-#: apps/gnome/src/transfers_dialog.rs:518
+#: apps/gnome/src/transfers_dialog.rs:519
 msgid "Account saved"
 msgstr "Konto gespeichert"
 
-#: apps/gnome/src/unlock_page.rs:146
-msgid "The file is “{path}”."
-msgstr "Die Datei ist „{path}“."
-
-#: apps/gnome/src/unlock_page.rs:157 crates/kontofux-app/src/unlock_page.rs:31
-msgid "The database could not be opened."
-msgstr "Die Datenbank konnte nicht geöffnet werden."
-
-#: apps/gnome/src/unlock_page.rs:229
+#: apps/gnome/src/unlock_page.rs:188
 msgid "Restore the Backup?"
 msgstr "Sicherung wiederherstellen?"
 
-#: apps/gnome/src/unlock_page.rs:231
+#: apps/gnome/src/unlock_page.rs:190
 msgid ""
 "The database file is damaged. Kontofux keeps a backup of the database as it "
 "was when you last started working with it. Changes made after that are not "
@@ -9465,11 +9457,11 @@ msgstr ""
 "Die beschädigte Datei wird neben der Datenbank aufbewahrt, es wird also "
 "nichts gelöscht."
 
-#: apps/gnome/src/unlock_page.rs:235
+#: apps/gnome/src/unlock_page.rs:194
 msgid "_Restore Backup"
 msgstr "Sicherung _wiederherstellen"
 
-#: apps/gnome/src/unlock_page.rs:264
+#: apps/gnome/src/unlock_page.rs:223
 msgid ""
 "The backup was restored; the damaged file was kept as “{file}”. Enter your "
 "password to open the backup."
@@ -9477,42 +9469,37 @@ msgstr ""
 "Die Sicherung wurde wiederhergestellt; die beschädigte Datei wurde als "
 "„{file}“ aufbewahrt. Geben Sie Ihr Passwort ein, um die Sicherung zu öffnen."
 
-#: apps/gnome/src/unlock_page.rs:267
+#: apps/gnome/src/unlock_page.rs:226
 msgid "The backup was restored. Enter your password to open it."
 msgstr ""
 "Die Sicherung wurde wiederhergestellt. Geben Sie Ihr Passwort ein, um sie zu "
 "öffnen."
 
-#: apps/gnome/src/unlock_page.rs:274 apps/gnome/src/unlock_page.rs:278
+#: apps/gnome/src/unlock_page.rs:233 apps/gnome/src/unlock_page.rs:237
 msgid "The backup could not be restored."
 msgstr "Die Sicherung konnte nicht wiederhergestellt werden."
 
-#: apps/gnome/src/unlock_page.rs:294 crates/kontofux-app/src/unlock_page.rs:22
+#: apps/gnome/src/unlock_page.rs:253 crates/kontofux-app/src/unlock_page.rs:61
 msgid "Please enter a password."
 msgstr "Bitte geben Sie ein Passwort ein."
 
-#: apps/gnome/src/unlock_page.rs:295
+#: apps/gnome/src/unlock_page.rs:254
 msgid "Passwords do not match."
 msgstr "Die Passwörter stimmen nicht überein."
 
-#: apps/gnome/src/unlock_page.rs:371 apps/gnome/src/unlock_page.rs:375
-msgid "Could not create the database. Please try again."
-msgstr ""
-"Die Datenbank konnte nicht erstellt werden. Bitte versuchen Sie es erneut."
-
-#: apps/gnome/src/unlock_page.rs:404
+#: apps/gnome/src/unlock_page.rs:350
 msgid "Unlocking…"
 msgstr "Wird entsperrt …"
 
-#: apps/gnome/src/unlock_page.rs:423
+#: apps/gnome/src/unlock_page.rs:369
 msgid "Creating…"
 msgstr "Wird erstellt …"
 
-#: apps/gnome/src/unlock_page.rs:461
+#: apps/gnome/src/unlock_page.rs:407
 msgid "Payment Outcome Unknown"
 msgstr "Ergebnis der Zahlung unbekannt"
 
-#: apps/gnome/src/unlock_page.rs:464
+#: apps/gnome/src/unlock_page.rs:410
 msgid ""
 "Kontofux stopped while sending a payment. Check your account to see whether "
 "the bank executed it before you send it again."
@@ -9526,15 +9513,15 @@ msgstr[1] ""
 "Kontofux wurde beendet, während {n} Zahlungen gesendet wurden. Prüfen Sie "
 "Ihr Konto, ob die Bank sie ausgeführt hat, bevor Sie sie erneut senden."
 
-#: apps/gnome/src/unlock_page.rs:521
+#: apps/gnome/src/unlock_page.rs:442
 msgid "Password strength"
 msgstr "Passwortstärke"
 
-#: apps/gnome/src/unlock_page.rs:539
+#: apps/gnome/src/unlock_page.rs:461
 msgid "Use a Weak Password?"
 msgstr "Schwaches Passwort verwenden?"
 
-#: apps/gnome/src/unlock_page.rs:542
+#: apps/gnome/src/unlock_page.rs:464
 msgid ""
 "This password is easy to guess. Everything in Kontofux, including remembered "
 "bank PINs, is only as safe as it. A good password has at least {n} "
@@ -9545,19 +9532,19 @@ msgstr ""
 "mindestens {n} Zeichen; mehrere Wörter ohne Zusammenhang ergeben eines, das "
 "man sich leicht merken kann."
 
-#: apps/gnome/src/unlock_page.rs:547
+#: apps/gnome/src/unlock_page.rs:469
 msgid "_Choose Another"
 msgstr "_Anderes wählen"
 
-#: apps/gnome/src/unlock_page.rs:548
+#: apps/gnome/src/unlock_page.rs:470
 msgid "_Use Anyway"
 msgstr "Trotzdem _verwenden"
 
-#: crates/kontofux-app/src/unlock_page.rs:21
+#: crates/kontofux-app/src/unlock_page.rs:60
 msgid "Incorrect password. Please try again."
 msgstr "Falsches Passwort. Bitte versuchen Sie es erneut."
 
-#: crates/kontofux-app/src/unlock_page.rs:24
+#: crates/kontofux-app/src/unlock_page.rs:63
 msgid ""
 "This database was saved by a newer version of Kontofux. Please update "
 "Kontofux to open it."
@@ -9565,75 +9552,88 @@ msgstr ""
 "Diese Datenbank wurde von einer neueren Version von Kontofux gespeichert. "
 "Bitte aktualisieren Sie Kontofux, um sie zu öffnen."
 
-#: crates/kontofux-app/src/unlock_page.rs:27
+#: crates/kontofux-app/src/unlock_page.rs:68
 msgid "The database file is damaged and can’t be opened."
 msgstr "Die Datenbankdatei ist beschädigt und kann nicht geöffnet werden."
 
-#: crates/kontofux-app/src/unlock_page.rs:29
+#: crates/kontofux-app/src/unlock_page.rs:69
+msgid "The file is “{path}”."
+msgstr "Die Datei ist „{path}“."
+
+#: crates/kontofux-app/src/unlock_page.rs:71
 msgid "The database file could not be read."
 msgstr "Die Datenbankdatei konnte nicht gelesen werden."
 
-#: crates/kontofux-app/src/unlock_page.rs:30
+#: crates/kontofux-app/src/unlock_page.rs:72
 msgid "The database is already open in another Kontofux window or session."
 msgstr ""
 "Die Datenbank ist bereits in einem anderen Kontofux-Fenster oder einer "
 "anderen Sitzung geöffnet."
 
-#: crates/kontofux-app/src/unlock_page.rs:74
+#: crates/kontofux-app/src/unlock_page.rs:73
+msgid "The database could not be opened."
+msgstr "Die Datenbank konnte nicht geöffnet werden."
+
+#: crates/kontofux-app/src/unlock_page.rs:97
+msgid "Could not create the database. Please try again."
+msgstr ""
+"Die Datenbank konnte nicht erstellt werden. Bitte versuchen Sie es erneut."
+
+#: crates/kontofux-app/src/unlock_page.rs:142
 msgid "Weak password"
 msgstr "Schwaches Passwort"
 
-#: crates/kontofux-app/src/unlock_page.rs:75
+#: crates/kontofux-app/src/unlock_page.rs:143
 msgid "Fair password"
 msgstr "Mittelmäßiges Passwort"
 
-#: crates/kontofux-app/src/unlock_page.rs:76
+#: crates/kontofux-app/src/unlock_page.rs:144
 msgid "Good password"
 msgstr "Gutes Passwort"
 
-#: crates/kontofux-app/src/unlock_page.rs:77
+#: crates/kontofux-app/src/unlock_page.rs:145
 msgid "Strong password"
 msgstr "Starkes Passwort"
 
-#: apps/gnome/src/window.rs:1117
+#: apps/gnome/src/window.rs:1122
 msgid "Change Type?"
 msgstr "Typ ändern?"
 
-#: apps/gnome/src/window.rs:1119
+#: apps/gnome/src/window.rs:1124
 msgid "C_hange Type"
 msgstr "Typ ä_ndern"
 
-#: apps/gnome/src/window.rs:1251
+#: apps/gnome/src/window.rs:1256
 msgid "Transaction deleted"
 msgstr "Transaktion gelöscht"
 
-#: apps/gnome/src/window.rs:1273
+#: apps/gnome/src/window.rs:1278
 msgid "The selected transactions are already marked as reviewed"
 msgstr "Die ausgewählten Transaktionen sind bereits als geprüft markiert"
 
-#: apps/gnome/src/window.rs:1275
+#: apps/gnome/src/window.rs:1280
 msgid "The selected transactions are already marked as unreviewed"
 msgstr "Die ausgewählten Transaktionen sind bereits als ungeprüft markiert"
 
-#: apps/gnome/src/window.rs:1285
+#: apps/gnome/src/window.rs:1291
 msgid "{n} transaction marked as reviewed"
 msgid_plural "{n} transactions marked as reviewed"
 msgstr[0] "{n} Transaktion als geprüft markiert"
 msgstr[1] "{n} Transaktionen als geprüft markiert"
 
-#: apps/gnome/src/window.rs:1287
+#: apps/gnome/src/window.rs:1293
 msgid "{n} transaction marked as unreviewed"
 msgid_plural "{n} transactions marked as unreviewed"
 msgstr[0] "{n} Transaktion als ungeprüft markiert"
 msgstr[1] "{n} Transaktionen als ungeprüft markiert"
 
-#: apps/gnome/src/window.rs:1307
+#: apps/gnome/src/window.rs:1313
 msgid "Delete {n} Transaction?"
 msgid_plural "Delete {n} Transactions?"
 msgstr[0] "{n} Transaktion löschen?"
 msgstr[1] "{n} Transaktionen löschen?"
 
-#: apps/gnome/src/window.rs:1311
+#: apps/gnome/src/window.rs:1317
 msgid ""
 "Bookings from your bank don’t come back with the next synchronization. You "
 "can undo this right afterwards."
@@ -9641,33 +9641,33 @@ msgstr ""
 "Buchungen Ihrer Bank kommen mit der nächsten Synchronisierung nicht zurück. "
 "Sie können das direkt danach rückgängig machen."
 
-#: apps/gnome/src/window.rs:1327
+#: apps/gnome/src/window.rs:1333
 msgid "{n} transaction deleted"
 msgid_plural "{n} transactions deleted"
 msgstr[0] "{n} Transaktion gelöscht"
 msgstr[1] "{n} Transaktionen gelöscht"
 
-#: apps/gnome/src/window.rs:1352
+#: apps/gnome/src/window.rs:1358
 msgid "_Show"
 msgstr "_Anzeigen"
 
-#: apps/gnome/src/window.rs:1386
+#: apps/gnome/src/window.rs:1392
 msgid "_Undo"
 msgstr "_Rückgängig"
 
-#: apps/gnome/src/window.rs:1395
+#: apps/gnome/src/window.rs:1401
 msgid "Can't undo: other changes were made since"
 msgstr "Rückgängig nicht möglich: Seitdem wurde anderes geändert"
 
-#: apps/gnome/src/window.rs:1425
+#: apps/gnome/src/window.rs:1431
 msgid "A group with this name already exists."
 msgstr "Es gibt bereits eine Gruppe mit diesem Namen."
 
-#: apps/gnome/src/window.rs:1444
+#: apps/gnome/src/window.rs:1450
 msgid "Delete Account?"
 msgstr "Konto löschen?"
 
-#: apps/gnome/src/window.rs:1478
+#: apps/gnome/src/window.rs:1486
 msgid ""
 "Kontofux keeps {n} transaction you deleted from “{name}” from being imported "
 "again from your bank or a statement file. If you allow it again, the next "
@@ -9699,15 +9699,15 @@ msgstr[1] ""
 "Kontofux merkt sich bis zu {max} gelöschte Transaktionen pro Konto; darüber "
 "hinaus werden die ältesten vergessen."
 
-#: apps/gnome/src/window.rs:1485
+#: apps/gnome/src/window.rs:1493
 msgid "Allow Deleted Transactions Again?"
 msgstr "Gelöschte Transaktionen wieder zulassen?"
 
-#: apps/gnome/src/window.rs:1487
+#: apps/gnome/src/window.rs:1495
 msgid "_Allow Again"
 msgstr "Wieder _zulassen"
 
-#: apps/gnome/src/window.rs:1559
+#: apps/gnome/src/window.rs:1567
 msgid ""
 "Kontofux is still sending an order to your bank, which may already have "
 "received it. If you close Kontofux now, it can't tell whether the order will "
@@ -9718,7 +9718,7 @@ msgstr ""
 "feststellen, ob der Auftrag ausgeführt wird: Prüfen Sie Ihr Konto, bevor Sie "
 "ihn erneut senden."
 
-#: apps/gnome/src/window.rs:1563
+#: apps/gnome/src/window.rs:1571
 msgid ""
 "Kontofux is still communicating with your bank. If you close it now, the "
 "operation is cancelled and may remain incomplete."
@@ -9726,29 +9726,29 @@ msgstr ""
 "Kontofux kommuniziert noch mit Ihrer Bank. Wenn Sie es jetzt schließen, wird "
 "der Vorgang abgebrochen und bleibt möglicherweise unvollständig."
 
-#: apps/gnome/src/window.rs:1566
+#: apps/gnome/src/window.rs:1574
 msgid "Cancel the Bank Operation?"
 msgstr "Bankvorgang abbrechen?"
 
-#: apps/gnome/src/window.rs:1567
+#: apps/gnome/src/window.rs:1575
 msgid "_Keep Running"
 msgstr "_Weiterlaufen lassen"
 
-#: apps/gnome/src/window.rs:1568
+#: apps/gnome/src/window.rs:1576
 msgid "_Cancel Operation and Close"
 msgstr "Vorgang _abbrechen und schließen"
 
-#: apps/gnome/src/window.rs:1614
+#: apps/gnome/src/window.rs:1622
 msgid "{cause}. If you close Kontofux now, your latest changes will be lost."
 msgstr ""
 "{cause}. Wenn Sie Kontofux jetzt schließen, gehen Ihre letzten Änderungen "
 "verloren."
 
-#: apps/gnome/src/window.rs:1615
+#: apps/gnome/src/window.rs:1623
 msgid "Unsaved Changes"
 msgstr "Nicht gespeicherte Änderungen"
 
-#: apps/gnome/src/window.rs:1617
+#: apps/gnome/src/window.rs:1625
 msgid "Close _Without Saving"
 msgstr "_Ohne Speichern schließen"
 

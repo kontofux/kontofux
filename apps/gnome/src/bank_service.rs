@@ -6,7 +6,8 @@
  */
 
 // The app's side of online banking: runs bank operations in the bank
-// helper process (`kontofux-bank-helper`, see config::BANK_HELPER).
+// helper process (`kontofux-bank-helper`, see config::BANK_HELPER, passed
+// to the application in `paths::app_dirs`).
 //
 // For each operation the helper is started with `gio::Subprocess`, and the
 // protocol of `kontofux-banking` is driven from the GTK main loop with
@@ -94,10 +95,10 @@ use kontofux_banking_app::remembered_pin::{login_outcome, PinKeeper, PinPrompt};
 use kontofux_core::{BackendId, BackendState, Database, PinStorage, Timestamp};
 use zeroize::Zeroizing;
 
-use crate::application::{KontofuxApplication, OrderHold};
+use crate::application::KontofuxApplication;
 use crate::bank_progress::{CancelWarning, InlineProgress, ProgressDisplay};
 use crate::bank_prompts::RememberOffer;
-use crate::config::BANK_HELPER;
+use kontofux_app::application::OrderHold;
 use kontofux_app::asked_once::AskedOnce;
 use kontofux_app::bank_progress::{step_subtitle, UserTurn};
 use kontofux_app::bank_prompts::{OrderContext, PinContext};
@@ -527,6 +528,9 @@ async fn run_with_pin(
     };
     active.pin.replace(setup_pin);
     service.active.replace(Some(Rc::clone(&active)));
+    // Keeps the database unlocked while the operation runs. On the stack,
+    // so that it ends with this function even if its future is dropped.
+    let hold = app.core().hold_unlocked();
     let result = drive(app, &active, request, hooks).await;
     active.close_dialogs();
     // The series' progress, which stays open, must not cover these notices.
@@ -538,6 +542,8 @@ async fn run_with_pin(
     show_bank_messages(app, &active.bank_messages.take(), series);
     active.shut_down().await;
     service.active.take();
+    // A lock that waited for the operation is tried once this returned.
+    drop(hold);
     service.notify_idle();
     app.on_bank_operation_finished();
     if let Err(failure) = &result {
@@ -673,14 +679,16 @@ impl Active {
         mode: HelperMode,
     ) -> Result<Rc<Self>, String> {
         let args = helper_arguments(request, &mode);
+        let core = app.core();
+        let helper = core.dirs().bank_helper();
         let argv: Vec<&OsStr> =
-            std::iter::once(OsStr::new(BANK_HELPER)).chain(args.iter().map(OsString::as_os_str)).collect();
+            std::iter::once(helper.as_os_str()).chain(args.iter().map(OsString::as_os_str)).collect();
         let flags =
             gio::SubprocessFlags::STDIN_PIPE | gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE;
         let launcher = gio::SubprocessLauncher::new(flags);
         launcher.set_environ(&helper_environment(std::env::vars_os()));
         launcher.set_cwd("/");
-        let process = launcher.spawn(&argv).map_err(|e| format!("can't start {BANK_HELPER}: {e}"))?;
+        let process = launcher.spawn(&argv).map_err(|e| format!("can't start {}: {e}", helper.display()))?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (process.stdin_pipe(), process.stdout_pipe(), process.stderr_pipe())
         else {
@@ -844,7 +852,7 @@ impl Active {
         };
         let Some(app) = self.app.upgrade() else { return };
         // Saved only if it changed something.
-        app.try_mutate(Change::Hidden, |database| {
+        app.core().try_mutate(Change::Hidden, |database| {
             if pin.keeper.apply_changes(database, connection_id) {
                 Ok(())
             } else {
@@ -1224,12 +1232,14 @@ async fn checkpoint(
     // The state is stored either way: it may hold more than what the
     // documents need.
     if let Some(state) = state {
-        if app.mutate(Change::Hidden, |db| finished::store_state(db, state, new_login)) != Some(StateStored::Stored) {
+        if app.core().mutate(Change::Hidden, |db| finished::store_state(db, state, new_login))
+            != Some(StateStored::Stored)
+        {
             log::error!("A bank operation's checkpoint state could not be stored");
             return false;
         }
     }
-    let saved = app.saver().flush(app).await;
+    let saved = app.core().flush().await;
     if !saved {
         log::warn!("A bank operation's checkpoint could not be saved; the backend does not go on");
     }
@@ -1260,7 +1270,7 @@ fn finish(
         in_flight: context.in_flight,
     };
     let mut outcome = outcome;
-    let applied = app.mutate(Change::Hidden, |database| {
+    let applied = app.core().mutate(Change::Hidden, |database| {
         let applied = finished::apply(database, request, Timestamp::now());
         if applied.state == Some(StateStored::LoginInUse) {
             outcome = Err(BankError::new(BankErrorKind::InvalidState, "the bank login is already set up"));
@@ -1279,7 +1289,7 @@ fn finish(
     };
     // What the bank said (an order's outcome, the backend's state) is
     // saved at once, not after the delay for edits.
-    app.saver().hurry(app);
+    app.core().hurry_save();
     if applied.state == Some(StateStored::LoginInUse) {
         log::error!("The backend state of a new login would replace a login in use; it is not stored");
     }
@@ -1535,6 +1545,6 @@ mod tests {
 
     #[test]
     fn the_helper_path_is_absolute() {
-        assert!(Path::new(BANK_HELPER).is_absolute());
+        assert!(Path::new(crate::config::BANK_HELPER).is_absolute());
     }
 }

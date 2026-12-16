@@ -508,13 +508,13 @@ pub(crate) async fn send_order(
 ) -> SendResult {
     let now = Timestamp::now();
     // Its outcome is recorded before the database may lock.
-    let _unlocked = app.hold_unlocked();
+    let _unlocked = app.core().hold_unlocked();
     // From the moment it is stored as being sent, the end of the session
     // would leave it with an unknown outcome, also while it waits for a TAN
     // or an approval: the bank has it by then. Answering or cancelling there
     // gives it a known one.
-    let session = app.hold_session_for_order();
-    let begun = app.try_mutate(Change::Hidden, |db| payments::begin_sending(db, order, prepared, now));
+    let session = app.core().hold_session_for_order();
+    let begun = app.core().try_mutate(Change::Hidden, |db| payments::begin_sending(db, order, prepared, now));
     let (id, request) = match begun {
         Some(Ok(begun)) => begun,
         Some(Err(BeginError::NotReviewed(what))) => {
@@ -528,9 +528,10 @@ pub(crate) async fn send_order(
         None => return SendResult::NotStored(gettext("Unlock your database first.")),
     };
     dialog.set_can_close(false);
-    if !app.saver().flush(app).await {
+    if !app.core().flush().await {
         log::error!("The database could not be saved before sending a payment; not sending it");
-        app.mutate(Change::Hidden, |db| payments::finish_sending(db, id, Delivery::NotStarted, Timestamp::now()));
+        app.core()
+            .mutate(Change::Hidden, |db| payments::finish_sending(db, id, Delivery::NotStarted, Timestamp::now()));
         dialog.set_can_close(true);
         return SendResult::NotStored(gettext("Your database could not be saved, so nothing was sent to the bank."));
     }
@@ -547,7 +548,7 @@ pub(crate) async fn send_order(
         // No answer at all: nothing was sent, or the outcome is unknown.
         None => {
             let (delivery, _) = delivery_of(result);
-            app.mutate(Change::Hidden, |db| payments::finish_sending(db, id, delivery, Timestamp::now()))
+            app.core().mutate(Change::Hidden, |db| payments::finish_sending(db, id, delivery, Timestamp::now()))
         }
     };
     dialog.set_can_close(true);
@@ -692,7 +693,7 @@ fn save_payee_button(
             let Some(window) = toast_window.upgrade() else { return };
             let Some(toasts) = toasts.upgrade() else {
                 // The payment dialog closed meanwhile: no toast to undo with.
-                window.app().forget_undo(token);
+                window.app().core().forget_undo(token);
                 return;
             };
             let toast = window.undo_toast(&message, token);

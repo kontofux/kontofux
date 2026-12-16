@@ -22,7 +22,7 @@
 // top-level category counts as, delete with its transactions moved
 // elsewhere), the user's rules (search, switch on and off, edit, delete)
 // and the built-in rules (switch off). Every change goes through
-// `KontofuxApplication::try_mutate`; the pages follow the database after
+// `App::try_mutate`; the pages follow the database after
 // each one.
 //
 // Long lists stay cheap: the categories page (up to 1,000) changes only
@@ -168,7 +168,7 @@ impl Manager {
         f: impl FnOnce(&mut Database) -> Result<T, kontofux_core::reports::ReportDataError>,
     ) -> bool {
         let Some(window) = self.window() else { return false };
-        match window.app().try_mutate(Change::Categorisation, f) {
+        match window.app().core().try_mutate(Change::Categorisation, f) {
             Some(Ok(_)) => {
                 // Not from inside the handler of a row about to be replaced.
                 let weak = Rc::downgrade(self);
@@ -546,6 +546,7 @@ impl Manager {
             let Some(window) = manager.window() else { return };
             let result = window
                 .app()
+                .core()
                 .try_mutate(Change::Categorisation, |db| db.update_rule(CategoryRule { enabled, ..rule.clone() }));
             if let Some(Err(error)) = result {
                 manager.toast(&kontofux_app::reports::report_error_message(error));
@@ -636,8 +637,10 @@ impl Manager {
                 if let Some(manager) = weak.upgrade() {
                     let enabled = row.is_active();
                     let Some(window) = manager.window() else { return };
-                    let result =
-                        window.app().try_mutate(Change::Categorisation, |db| db.set_builtin_rule_enabled(id, enabled));
+                    let result = window
+                        .app()
+                        .core()
+                        .try_mutate(Change::Categorisation, |db| db.set_builtin_rule_enabled(id, enabled));
                     if let Some(Err(error)) = result {
                         manager.toast(&kontofux_app::reports::report_error_message(error));
                     }

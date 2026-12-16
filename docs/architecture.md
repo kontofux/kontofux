@@ -53,9 +53,9 @@ kontofux-gnome                              composition root: serve(adapter)
 |-------|----------------|
 | `kontofux-model` | The value types both processes share: exact money and currencies, dates, a bank connection's identity and settings (`BackendId`, `ConnectionKind`, `BackendState`, …), standing order schedules, what banks say beyond the fields (`extras`, §2), the SEPA and FinTS input rules, shared limits, and what the demo database and the offline demo backend share (`offline_demo`). No cryptography, no file access, no database. |
 | `kontofux-core` | Domain model, the encrypted database file (format, encryption, versioning), the merge of synced and imported statements, payment orders, settings; builds on `kontofux-model` and re-exports it. No UI, no C dependencies, no banking-backend names or types; everything is unit-testable. |
-| `kontofux-app` | The application without a toolkit, shared by every app: the user-visible texts and their translation facade (`i18n`: gettext's functions, answered by the translator the app installs; the language list), date formatting, category names, purpose lines, texts that show an IBAN (`IbanText`), what a change touched (`change`), the transaction list's rows, columns and search texts and the list model (`row_list::RowList`, built for 150,000 transactions), the texts of a transaction's details and of what banks say beyond the fields (`transaction_details`, `bank_details`, `bank_facts`), the securities accounts' rows, details, entry forms and payments (`depot_rows`, `depot_bank_details`, `depot_edit`, `depot_payments`), reading typed amounts (`amount_entry`), the Reports tab's words (`report_text`), the colour palette, undo, the saver's scheduling rules (`SaverState`), the close and lock decisions (`lifecycle`), dev mode, `VERSION`. The rules and texts of the dialogs and views, in modules named like the GNOME app's that show them: bank operations (`bank_service`: `BankFailure` and its texts, the sandbox verdict, the helper's environment allow list, mode and arguments; `bank_prompts`: what the PIN, TAN, approval and payee questions say, `OrderContext`, `PinContext`; `bank_progress`: `ProgressGate`; `bank_sync`: `SyncReport`; `bank_setup`, `bank_connections`), payments (`payment_form::validate_input`, `recipient_picker`, `iban_rows`, `address_book`, `payment_dialog`, `payment_orders_view`, `order_review`), the other forms (`account_dialog`, `import_dialog`, `rule_dialog`, `budget_dialog`, `salary_dialog`, `recurring_dialog`, `settings_dialog`, `unlock_page`), views (`accounts`, `statements_view`, `reports`, `category_picker`, `categorise_dialog`, `categories_dialog`, `window`), the charts' data and pan arithmetic (`chart`, `report_charts`, `forecast_chart`, `chart_pan`), the IBAN fields' rules (`iban_text`) and the TAN graphics' geometry (`flicker`, `tan_image`). Depends on `kontofux-core`, `kontofux-banking`, `kontofux-banking-app` (never a backend), `kontofux-platform`, `futures-channel`, `log`, `zeroize`. No `unsafe`, no GUI toolkit, no gettext library; tested without a display, on Linux, macOS and Windows. Feature `test-support` (only for other crates' tests): dev mode always on, sample data. |
+| `kontofux-app` | The application without a toolkit, shared by every app: the application itself (`application::App`, see "Application layer" below: settings, the session, the savers, undo, the report analysis, locking, the end of the desktop session, unlocking, creating and the password change; `host::Host`, what a shell provides; `paths::AppDirs`, the file names), the user-visible texts and their translation facade (`i18n`: gettext's functions, answered by the translator the app installs; the language list), date formatting, category names, purpose lines, texts that show an IBAN (`IbanText`), what a change touched (`change`), the transaction list's rows, columns and search texts and the list model (`row_list::RowList`, built for 150,000 transactions), the texts of a transaction's details and of what banks say beyond the fields (`transaction_details`, `bank_details`, `bank_facts`), the securities accounts' rows, details, entry forms and payments (`depot_rows`, `depot_bank_details`, `depot_edit`, `depot_payments`), reading typed amounts (`amount_entry`), the Reports tab's words (`report_text`), the colour palette, undo, the saver and its scheduling rules (`SaverState`), the analysis service, the close and lock decisions (`lifecycle`), dev mode, `VERSION`. The rules and texts of the dialogs and views, in modules named like the GNOME app's that show them: bank operations (`bank_service`: `BankFailure` and its texts, the sandbox verdict, the helper's environment allow list, mode and arguments; `bank_prompts`: what the PIN, TAN, approval and payee questions say, `OrderContext`, `PinContext`; `bank_progress`: `ProgressGate`; `bank_sync`: `SyncReport`; `bank_setup`, `bank_connections`), payments (`payment_form::validate_input`, `recipient_picker`, `iban_rows`, `address_book`, `payment_dialog`, `payment_orders_view`, `order_review`), the other forms (`account_dialog`, `import_dialog`, `rule_dialog`, `budget_dialog`, `salary_dialog`, `recurring_dialog`, `settings_dialog`, `unlock_page`), views (`accounts`, `statements_view`, `reports`, `category_picker`, `categorise_dialog`, `categories_dialog`, `window`), the charts' data and pan arithmetic (`chart`, `report_charts`, `forecast_chart`, `chart_pan`), the IBAN fields' rules (`iban_text`) and the TAN graphics' geometry (`flicker`, `tan_image`). Depends on `kontofux-core`, `kontofux-banking`, `kontofux-banking-app` (never a backend), `kontofux-platform`, `futures-channel`, `log`, `zeroize`. No `unsafe`, no GUI toolkit, no gettext library; tested without a display, on Linux, macOS and Windows. Feature `test-support` (only for other crates' tests): dev mode always on, sample data. |
 | `kontofux-platform` | What the app needs from the operating system beyond `std`, one implementation per system chosen at compile time: the local date and time (`time`: `localtime_r` on Unix, `localtime_s` on Windows). Depends only on `kontofux-model` and `libc`; derives no paths, keeps no state. |
-| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary, in `apps/gnome`): windows, dialogs, the session, the background saver, gettext set-up, app-data paths, and the client side of online banking (starts and drives the bank helper, prompt and progress dialogs); what it shows, checks and decides without widgets comes from `kontofux-app`. Depends on `kontofux-app`, `kontofux-banking` and `kontofux-banking-app` — never on an adapter. |
+| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary, in `apps/gnome`): a shell over `App` (`KontofuxApplication` implements its `Host` with GLib and forwards its announcements to the windows), windows, dialogs, gettext set-up, the base directories (GLib, the environment), the private directory for opened documents, and the client side of online banking (starts and drives the bank helper, prompt and progress dialogs); what it shows, checks and decides without widgets comes from `kontofux-app`. Depends on `kontofux-app`, `kontofux-banking` and `kontofux-banking-app` — never on an adapter. |
 | `kontofux-banking` | Backend-neutral online banking (§9, §10): the `BankBackend` trait and neutral data types, Kontofux's prompt/event model (the `Operation` records what the user answered), the protocol and its framing, the service loop (helper side), the client session logic (app side), the capability model, log forwarding, image decoding for the helper (feature `decode`), and the rules every backend shares: what was reviewed is what is sent (`PreparedOrder::check_describes`), flicker codes (`hhd`). Depends on `kontofux-model`, not on `kontofux-core`. |
 | `kontofux-banking-app` | The app's side of online banking, on the database: planning and applying sync, payments and their orders, the backend's tracked orders, electronic statements, imported statement files, login states, account services, remembered PINs. App only. |
 | `kontofux-banking-fints` | Implements `BankBackend` with the kontofux-fints library: the library's state per login as `BackendState`, challenges as prompts, prepared and submitted orders, the order record, statement mapping (sync and file import), the HTTPS connector (dev mode: the demo bank only). |
@@ -136,6 +136,167 @@ Known gaps, port work for a Windows or macOS app (not needed by Linux):
   `MoveFileExW` without replacing on Windows would avoid the second name.
 - macOS: `File::sync_all` is `fcntl(F_FULLFSYNC)`, also for the directory
   fsync; CI's macOS job runs the storage tests against it.
+
+### Application layer
+
+`kontofux_app::application::App` is the application without a toolkit:
+what the GNOME app's `KontofuxApplication` held that isn't GTK. One `App`
+exists per process. It owns the settings and their saver, the session (the
+unlocked database, its key and file; `session::Session`), the database's
+saver, undo, the report analysis, locking and the end of the desktop
+session. A shell (today only the GNOME app) creates it, implements `Host`
+for it and registers an observer; everything else is calls into `App`.
+GTK, GLib and gettext types appear nowhere in its API.
+
+**Threading.** `App` is a cheap handle (`Rc`) that lives on the UI thread
+and is `!Send`, like everything it hands out; it is never locked, so a
+re-entrant mistake panics with a backtrace instead of deadlocking. Heavy
+work runs on worker threads that `App` starts itself (`std::thread`):
+deriving keys (unlock, create, change password), saves, settings writes,
+the analysis, removing unused attachments. Only `Send` data crosses; the
+result comes back through a `futures-channel` oneshot to a future the host
+runs on the UI thread. No public call blocks, except `shutdown`, which
+saves on the UI thread as the last thing the process does, and
+`StartSettings::load`, which reads the small settings file before there is
+a window. A worker that panics or can't start counts as a failure of its
+job (the same as before). Workers get an 8 MiB stack, as GLib's thread pool
+threads had on Linux (Rust's default is 2 MiB): an overflow would end the
+process.
+
+**What the shell provides: `Host`** (`host.rs`), called on the UI thread:
+
+| Method | GTK | Used for |
+|---|---|---|
+| `now() -> Instant` | `Instant::now()` | every time the saver and the inactivity check decide by; tests run a manual clock |
+| `spawn(LocalFuture)` | `glib::spawn_future_local` | completing worker results, the flows below |
+| `call_later(Duration, Box<dyn FnOnce()>) -> TimerId`, `cancel(TimerId)` | `glib::timeout_add_local_once`, `SourceId::remove` | a due save, a save's retry, the analysis debounce, the inactivity check |
+| `call_when_idle(Box<dyn FnOnce()>)` | `glib::idle_add_local_once` | a lock that waited: tried once the main loop is idle, never in the middle of what just finished (a bank operation's caller stores its results first); a zero-delay timer would run before other pending work |
+| `keep_alive() -> KeepAlive` | `gio::Application::hold` | the process can't end while a save runs or is due, or settings are written |
+| `inhibit_session_end(reason) -> Option<SessionEndInhibitor>`, `release_session_end(SessionEndInhibitor)` | `GtkApplication::inhibit(LOGOUT)`, `uninhibit` | an order on its way to the bank, a save at the end of the desktop session |
+
+`TimerId` and `SessionEndInhibitor` are ids (`u64`) the host chooses;
+`KeepAlive` is a guard that releases when dropped. `now()` is not in the
+plan's list: it is the one clock of `App`, so tests can fake it (the state
+machines already take the time as a parameter). The local date stays
+`dates::today()`.
+
+**Observers** (`AppObserver`, every method with an owned argument and an
+empty default): `session_started(Unlocked)` (the first thing observers hear
+of a session; `Unlocked` says what it found left from the last run, which
+the shell tells once), `database_changed(Changed)`,
+`analysis_published(Touched)`, `save_finished(SaveFinished)` (whether it
+succeeded, why the newest save failed, whether no save runs or is due any
+more), `settings_changed(Settings)`, `lock_refused()` (an automatic lock was
+refused while changes are unsaved), `locked(LockTrigger)` and
+`notice(Notice)` (a message for the user; `Notice::message()` gives its
+`UserMessage`, and the kind tells the shell where to show it).
+`add_observer(&Rc<dyn AppObserver>) -> ObserverToken` keeps only a weak
+reference; `remove_observer(token)` removes it. Observers are called on the
+UI thread with no borrow of `App` held, so they may call back into it and
+read the database; one removed while a notification runs is not called any
+more. Changing the database from `database_changed` or `locked` is not
+supported: undo records its point after the observers heard of the change,
+and a nested change would reach later observers before the one they are
+hearing of. While observers hear `locked`, `mutate` and the others refuse
+(`None`, as when locked): the change could not be saved any more. A foreign observer (FFI) is kept alive by the FFI crate,
+not by `App`, and holds the app weakly: a strong back reference would be a
+cycle no garbage collector sees.
+
+The order of one change is fixed: the database changes → the saver is told
+→ undo is told → the analysis is asked for (if reports show the change) →
+observers are told. `locked` is told as the session ends but before its data
+is dropped: undo, the inactivity check, the save timers and the analysis
+end first, then the shell closes dialogs and clears its views, then key and
+database go.
+
+**Commands and the migration API.** The API a shell calls is named commands
+with owned arguments: `unlock(Zeroizing<String>, still_wanted)`, `create(…)`,
+`change_password(current, new)`, `update_settings(Settings)`,
+`set_flicker_settings`, `request_lock(LockTrigger)`, `note_activity()`,
+`session_ending()`, `hurry_save()`, `retry_save()`, `flush()`, `undo(token)`,
+`forget_undo(token)`, `refresh_analysis_if_outdated(today)`, `shutdown()`,
+and reads (`settings()`, `database() -> Option<Arc<Database>>`,
+`analysis()`, `save_busy()`, `has_unsaved_changes()`, `save_failure()`).
+For Rust callers there are also borrowed forms (`session() ->
+Ref<Option<Session>>`, `with_database(read)`, and `dirs() -> &AppDirs`;
+`AppDirs` is `Clone` and its paths are `Path`s to copy) and the
+closures over `&mut Database` the GNOME app's modules still use:
+`mutate(change, f) -> Option<R>`, `try_mutate(change, f) ->
+Option<Result<T, E>>` and `mutate_with_undo(change, f) -> Option<Result<(T,
+UndoToken), E>>` (`None`: locked). They are not part of what an FFI crate
+exports; a test in the GNOME app (`change_ratchet.rs`) keeps the number of
+their call sites from growing, and it goes down as modules move to named
+commands.
+
+Known issue (kept as it is; to be fixed with the backups work): a
+`try_mutate` or `mutate_with_undo` whose closure changed the database and
+then returned `Err` leaves that partial change in memory; it is neither
+announced nor saved on its own, but the next change's save writes it. Both
+go through one private function (`change_database`), so the fix, putting
+the version from before back, is local to it.
+
+**Undo**: an undoable change returns an `UndoToken`; the shell shows its own
+toast and calls `undo(token) -> UndoOutcome` or `forget_undo(token)`
+(`undo::UndoState`, unchanged).
+
+**Holds.** `hold_unlocked() -> UnlockHold` keeps the database from locking
+during bank activity: the GNOME app's bank service holds one while an
+operation runs, a synchronization, payment or statement fetch for its
+whole series. A lock asked for meanwhile happens once the last hold is
+dropped. `hold_session_for_order() -> OrderHold` makes the end of the
+desktop session wait for an order (see §7). Both are guards with a weak
+reference to the app.
+
+**Asynchronous flows** are methods that return a `'static` future (it holds
+its own handle to the app, so an FFI crate can run it on the UI thread and
+deliver the result to a completion callback): `unlock` and `create` (key
+derivation on a worker, then the session starts: the saver, analysis and
+inactivity check begin, payments interrupted last time are marked unknown
+and unused logins removed, observers hear `session_started`, old
+attachment files are collected) return `Some(Unlocked {
+interrupted_payments })`. Their `still_wanted` is asked once the key is
+derived: what asked may be gone (the GNOME app: the window was closed
+meanwhile). If it says no, the database is closed again untouched and the
+result is `None`: nothing unlocks, and the next unlock finds what the last
+run left, as before. The GNOME app shows the session in every window and
+the interrupted payments' alert once, in the active window; before, the
+window that unlocked showed it, which is the active one unless the user
+switched windows during the second the key derivation takes.
+`change_password` waits for the new key, then saves with it and says
+whether that reached the disk. Passwords enter only as `Zeroizing<String>`
+and are moved into the worker, never copied.
+
+**Errors and messages.** `UserMessage { heading, body }` is what a person
+reads, translated through `i18n`. Errors are typed enums with a
+`message()`: `unlock_page::UnlockError` (wrong or empty password, newer
+version, damaged — with the file's path, where the shell offers the backup
+—, unreadable, already open, failed), `unlock_page::CreateError`,
+`password_dialog::ChangePasswordError` (its `Locked` has no message: locking
+closed the dialog), `saver::SaveFailure`, and `Notice`. Log records stay
+English and are written where the error is decided, inside `App`.
+
+**Directories.** `paths::AppDirs` is built by the shell from what its
+system says: the user's data directory (GTK: `glib::user_data_dir()`, which
+follows `$XDG_DATA_HOME` and the Flatpak), the private runtime directory
+(`$XDG_RUNTIME_DIR`, only if absolute) and the bank helper's path (from the
+build). `kontofux-app` appends the names: `kontofux` or, in dev mode,
+`kontofux_dev` (decided when the `AppDirs` is built, so `dev_mode::init`
+runs first), then `database.kfxdb`, `settings.xml`, `attachments/` beside
+the database, `documents/` in the runtime directory. Tests of every crate
+that uses `kontofux-app` are in dev mode (feature `test-support`), so no
+test can reach a real data directory; `kontofux-app` and the GNOME app
+check this. `application::StartSettings::load` reads the settings before
+the app exists (the language must be known before translations are set up).
+
+**What stays in the GNOME app**: `KontofuxApplication` is a GObject that
+holds the `App`, implements `Host` (`GtkHost`) and one observer that
+forwards to its windows (and the palette, and the documents' removal at
+lock), and keeps the GTK actions, About, Preferences, windows, the input
+event controller that counts activity, the screen-lock notification and
+the logind watch for suspend (each calls `request_lock`), and the private
+directory for opened documents. Bank operations still run in the GNOME
+app's `BankService`, which reaches the session, the saver and the holds
+through `App`.
 
 ## 2. Data model (schema 3)
 
@@ -542,11 +703,11 @@ count on today), then:
 
 ### Reports in the GNOME app
 
-- **Analysis service** (`apps/gnome/src/analysis.rs`, owned by the
-  application): unlocking and every change whose `Change::views()` include
+- **Analysis service** (`kontofux-app/src/analysis.rs`, owned by `App`):
+  unlocking and every change whose `Change::views()` include
   `reports` (`Ledger`, `Categorisation`, `ReportSettings`) ask for a rebuild.
   The first request starts a 150 ms timer, later ones join it; at most one
-  `Analysis::build` runs, in `gio::spawn_blocking` on an `Arc` clone of the
+  `Analysis::build` runs, on a worker thread on an `Arc` clone of the
   database (one extra copy at most if the database changes meanwhile, as with
   saves), and requests during it start one follow-up. Builds are keyed by the
   saver's generation and a session epoch: a result is published only for the
@@ -723,7 +884,7 @@ arithmetic.
 
 ## 4. Database file format
 
-One file, `database.kfxdb`, in the app-data directory (`paths.rs`:
+One file, `database.kfxdb`, in the app-data directory (`paths::AppDirs`:
 `$XDG_DATA_HOME/kontofux`, `kontofux_dev` with `--dev`). Written atomically
 (§7). Layout of envelope version 1 (`crypto.rs`, all integers little-endian):
 
@@ -941,8 +1102,8 @@ Every format change follows this procedure:
 ## 7. Saving model
 
 - All persistence goes through the application-owned `Saver`
-  (`apps/gnome/src/saver.rs`). Every change goes through
-  `KontofuxApplication::mutate` (`try_mutate` for changes that may be
+  (`kontofux-app/src/saver.rs`). Every change goes through
+  `App::mutate` (`try_mutate` for changes that may be
   refused, `mutate_with_undo` for ones an "Undo" toast can revert): it applies
   the change, tells the saver and refreshes in every window only the views the
   change touched (`change.rs`: `Change` → sidebar, overview, transaction list,
@@ -985,11 +1146,11 @@ Every format change follows this procedure:
   the latest 3 s after the first unsaved change (`MAX_SAVE_DELAY`): a burst of
   edits (reviewing or categorising one transaction after another) is one
   save, not one per edit. At most one save runs at a time
-  (`gio::spawn_blocking`); changes arriving meanwhile are coalesced — one
+  (on a worker thread); changes arriving meanwhile are coalesced — one
   follow-up save writes the newest version. What must not wait doesn't:
-  `Saver::flush` saves at once and waits until the change is on disk (before
+  `App::flush` saves at once and waits until the change is on disk (before
   a payment is sent, at a bank operation's checkpoint, after a password
-  change); `Saver::hurry` saves at once without waiting (a window closing,
+  change); `App::hurry_save` saves at once without waiting (a window closing,
   which includes quitting, the database locking for any reason, including a
   suspend, and a bank operation's results). Either way follow-up saves then
   start at once too, until everything is on disk. The scheduling rules
@@ -1001,9 +1162,9 @@ Every format change follows this procedure:
   stops the main loop at once, whatever holds the application. So the
   announcement starts a due save, saves changes that failed to save once
   more, and inhibits the logout until that ended
-  (`lifecycle::session_end_decision`, `KontofuxApplication::session_ending`).
+  (`lifecycle::session_end_decision`, `App::session_ending`).
   If the session ends anyway, `shutdown` writes the newest version on the
-  main thread (`Saver::save_at_exit`), after a running save and instead of
+  main thread (`App::shutdown`), after a running save and instead of
   any that hasn't started (`SaveGate`), so no older version can land last.
   An order on its way to the bank (a transfer, standing order or scheduled
   transfer sent, changed or deleted) inhibits the logout all along, whether
@@ -1026,7 +1187,8 @@ Every format change follows this procedure:
   must survive one is flushed (payments, bank checkpoints) or saved at once
   (bank results).
 - While a save is running or due the application is held
-  (`gio::Application::hold`), so the process can't exit with data in flight.
+  (`Host::keep_alive`; GTK: `gio::Application::hold`), so the process
+  can't exit with data in flight.
 - Failures reveal an `AdwBanner` naming the cause (disk full, no permission,
   read-only, file replaced outside Kontofux) with "Try Again" until a later
   save succeeds; failed saves are retried with growing delays (5 s doubling to
@@ -1036,9 +1198,10 @@ Every format change follows this procedure:
   the newest changes failed to save, an alert offers Try Again / Close Without
   Saving / Cancel. The decisions are pure functions in `lifecycle.rs` with
   table tests.
-- Locking (`KontofuxApplication::request_lock`; the Lock action, inactivity,
-  screen lock, suspend — `auto_lock.rs`) waits for bank activity (a running
-  operation or an `UnlockHold` of a sync, payment or statement fetch) and the
+- Locking (`App::request_lock`; the Lock action, inactivity
+  (`kontofux-app/src/auto_lock.rs`), screen lock, suspend — the GNOME app's
+  `auto_lock.rs`) waits for bank activity (an `UnlockHold`: of a running
+  operation, or of a sync, payment or statement fetch) and the
   running save (a due one is started at once); changes that could not be
   saved are saved once more first, and if that fails too the lock is refused
   (an automatic one with a toast that stays until dismissed). It closes
@@ -1047,7 +1210,7 @@ Every format change follows this procedure:
 - The plain settings file is written the same way off the main thread
   (`SettingsSaver`: one write at a time, newest settings next, app held
   meanwhile; a failure is logged and shown as a toast, and the settings apply
-  for this run). `KontofuxApplication::update_settings` changes the cached
+  for this run). `App::update_settings` changes the cached
   settings and submits them; Preferences and the flicker code size/speed use
   it.
 - Files are written atomically (`fs_atomic.rs`): uniquely named temp file
@@ -1687,7 +1850,7 @@ database is the only place for bank data at rest; the helper keeps nothing.
   it leaves, settling orders, discarding a challenge). During a request that
   may checkpoint, such a write goes out as `State` + `Checkpoint { id }`;
   the app stores everything received so far (state, statements), waits for
-  `Saver::flush` and answers `CheckpointDone { id, stored }`
+  `App::flush` and answers `CheckpointDone { id, stored }`
   (`Operation::checkpoint`; ids increasing, ≤ 256 per request, 60 s timeout
   → not stored). If it wasn't stored, the write fails with `NotSaved` and
   the library sends nothing; the operation hands the *old* record back, so
@@ -2565,7 +2728,7 @@ bank's rules, unsettled orders, stale, cancelled, other).
    same). The library refuses a recipe prepared under other bank
    parameters (`Stale` → "review again").
 5. `begin_sending` stores the order as `Sending` and the app **waits until
-   the database is on disk** (`Saver::flush`); if saving fails, nothing is
+   the database is on disk** (`App::flush`); if saving fails, nothing is
    sent and the order is recorded as not sent.
 6. `Request::SubmitOrder` (the order and its prepared order): the adapter
    logs in, settles tracked orders, and submits exactly the recipe; the

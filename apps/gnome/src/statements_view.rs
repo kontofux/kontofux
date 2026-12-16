@@ -216,7 +216,7 @@ impl View {
         let (Some(app), Some(window)) = (self.app.upgrade(), self.window.upgrade()) else {
             return;
         };
-        let Some(dir) = crate::paths::opened_documents_dir() else {
+        let Some(dir) = app.core().dirs().opened_documents_dir() else {
             self.toast(&gettext("The statement could not be opened."));
             return;
         };
@@ -225,8 +225,9 @@ impl View {
         }
         let (id, name) = (attachment.id, attachment.file_name.clone());
         let target = dir.clone();
+        let store = app.core().dirs().attachment_store();
         let result = gio::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
-            let data = crate::paths::attachment_store().read(&attachment).map_err(|e| e.to_string())?;
+            let data = store.read(&attachment).map_err(|e| e.to_string())?;
             crate::documents::write_private_copy(&target, &name, &data).map_err(|e| e.to_string())
         })
         .await
@@ -270,7 +271,8 @@ impl View {
             return;
         }
         let id = attachment.id;
-        let data = gio::spawn_blocking(move || crate::paths::attachment_store().read(&attachment))
+        let store = app.core().dirs().attachment_store();
+        let data = gio::spawn_blocking(move || store.read(&attachment))
             .await
             .map_err(|_| "worker thread panicked".to_string())
             .and_then(|result| result.map_err(|e| e.to_string()));
@@ -296,7 +298,8 @@ impl View {
 
     /// Marks a statement as seen (no longer "New") and saves.
     fn mark_viewed(self: &Rc<Self>, app: &KontofuxApplication, id: u64) {
-        let marked = app.try_mutate(Change::Sidebar, |db| if db.mark_statement_viewed(id) { Ok(()) } else { Err(()) });
+        let marked =
+            app.core().try_mutate(Change::Sidebar, |db| if db.mark_statement_viewed(id) { Ok(()) } else { Err(()) });
         if marked == Some(Ok(())) {
             self.refresh();
         }
@@ -317,7 +320,7 @@ pub(crate) struct Fetched {
 pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: StatementScope) -> Option<Fetched> {
     let app = window.application().and_downcast::<KontofuxApplication>()?;
     // What the bank sends is stored before the database may lock.
-    let _unlocked = app.hold_unlocked();
+    let _unlocked = app.core().hold_unlocked();
     let capabilities = match bank_service::capabilities(&app).await {
         Ok(capabilities) => capabilities,
         Err(failure) => {
@@ -460,7 +463,8 @@ async fn store(app: &KontofuxApplication, received: Vec<ReceivedStatement>) -> (
             return (stored, failed + (total - index));
         }
         let ReceivedStatement { statement, data } = statement;
-        let blob = gio::spawn_blocking(move || crate::paths::attachment_store().write(&data)).await;
+        let store = app.core().dirs().attachment_store();
+        let blob = gio::spawn_blocking(move || store.write(&data)).await;
         let blob = match blob {
             Ok(Ok(blob)) => blob,
             Ok(Err(e)) => {
@@ -475,7 +479,7 @@ async fn store(app: &KontofuxApplication, received: Vec<ReceivedStatement>) -> (
             }
         };
         let blob_id = blob.id;
-        let added = app.try_mutate(Change::Sidebar, |db| db.add_statement(statement, blob, Timestamp::now()));
+        let added = app.core().try_mutate(Change::Sidebar, |db| db.add_statement(statement, blob, Timestamp::now()));
         match recorded(added) {
             Recorded::Stored => {
                 stored += 1;
@@ -484,7 +488,7 @@ async fn store(app: &KontofuxApplication, received: Vec<ReceivedStatement>) -> (
             Recorded::AlreadyStored => {}
             Recorded::NotKept => failed += 1,
         }
-        if let Err(e) = crate::paths::attachment_store().remove(blob_id) {
+        if let Err(e) = app.core().dirs().attachment_store().remove(blob_id) {
             log::warn!("Could not remove an unused statement file: {e}");
         }
     }

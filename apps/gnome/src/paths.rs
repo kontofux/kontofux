@@ -18,77 +18,40 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Where Kontofux's on-disk files live. Both the (encrypted) database and
-// the (plain) settings file share one app-data directory, so their paths
-// are kept together here rather than duplicated in window.rs/application.rs.
+// Where Kontofux's files are, as GLib and the environment say: the base
+// directories handed to `kontofux_app::paths::AppDirs`, which appends the
+// names (`kontofux`, `kontofux_dev` for `--dev`):
 //
-// The directory sits under the XDG data directory (`glib::user_data_dir()`)
-// rather than directly in `$HOME`:
+// - the data directory is the XDG one (`glib::user_data_dir()`), not
+//   `$HOME`: natively `~/.local/share/kontofux`, in the Flatpak
+//   `~/.var/app/io.github.kontofux.Kontofux/data/kontofux` (Flatpak points
+//   `XDG_DATA_HOME` into the app's own sandbox directory, so this works
+//   there without any filesystem permission; a plain `$HOME` path would be
+//   unwritable inside the sandbox);
+// - the runtime directory is `$XDG_RUNTIME_DIR`, the user's private,
+//   memory-backed one (in the Flatpak a private one of the sandbox); unlike
+//   `glib::user_runtime_dir()` there is deliberately no fallback to a
+//   disk-backed or shared directory (viewing documents is then unavailable);
+// - the bank helper is the one the build installed (`config::BANK_HELPER`).
 //
-// - natively:  `~/.local/share/kontofux` (`kontofux_dev` for `--dev`)
-// - Flatpak:   `~/.var/app/io.github.kontofux.Kontofux/data/kontofux` (likewise)
-//
-// Flatpak points `XDG_DATA_HOME` into the app's own sandbox directory, so
-// this works there without any filesystem permission. A plain `$HOME` path
-// would be unwritable inside the sandbox.
+// Also the checks of a private directory, for the copies of opened
+// documents (`crate::documents`).
 
-use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use gtk::glib;
+use kontofux_app::paths::AppDirs;
 
-/// Name of the app-data directory: `kontofux`, or `kontofux_dev` for a
-/// `--dev` run (see `dev_mode`), which keeps development and testing
-/// entirely separate from a real user's data.
-fn dir_name() -> &'static str {
-    if kontofux_app::dev_mode::is_dev_mode() {
-        "kontofux_dev"
-    } else {
-        "kontofux"
-    }
-}
-
-/// The app-data directory. A future version may let the user pick a
-/// custom location instead.
-pub(crate) fn app_data_dir() -> PathBuf {
-    glib::user_data_dir().join(dir_name())
-}
-
-/// The path of the (encrypted) database file.
-///
-/// `.kfxdb`, not the shorter `.kfx`: `.kfx` is already Amazon's extension
-/// for Kindle format books, and sharing it invites file-manager/"Open With"
-/// confusion with an unrelated app.
-pub(crate) fn database_path() -> PathBuf {
-    app_data_dir().join("database.kfxdb")
-}
-
-/// The path of the (plain XML) settings file.
-pub(crate) fn settings_path() -> PathBuf {
-    app_data_dir().join("settings.xml")
-}
-
-/// Kontofux's private runtime directory: `$XDG_RUNTIME_DIR/kontofux`
-/// (`kontofux_dev` for `--dev`). `$XDG_RUNTIME_DIR` is the user's private,
-/// memory-backed runtime directory (in the Flatpak a private one of the
-/// sandbox). It holds [`opened_documents_dir`] and nothing else.
-///
-/// `None` if it isn't set: unlike `glib::user_runtime_dir()`, there is
-/// deliberately no fallback to a disk-backed or shared directory (viewing
-/// documents is then unavailable).
-fn runtime_dir() -> Option<PathBuf> {
-    runtime_dir_below(std::env::var_os("XDG_RUNTIME_DIR"))
-}
-
-/// Where documents (e.g. statements) are decrypted to while the user views
-/// them in another app: `documents` below [`runtime_dir`] — private,
-/// memory-backed and gone at logout. The bank helper's sandbox hides it.
-/// Kontofux empties it when it quits and when it starts.
-pub(crate) fn opened_documents_dir() -> Option<PathBuf> {
-    runtime_dir().map(|dir| documents_dir_in(&dir))
+/// Kontofux's directories; `dev_mode::init` must have run.
+pub(crate) fn app_dirs() -> AppDirs {
+    AppDirs::new(
+        glib::user_data_dir(),
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        PathBuf::from(crate::config::BANK_HELPER),
+    )
 }
 
 /// Creates `dir` (0700) if needed, with any missing parents (0700 as
@@ -116,44 +79,25 @@ pub(crate) fn check_private(metadata: &fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
-/// The encrypted attachment blobs, next to the database.
-pub(crate) fn attachment_store() -> kontofux_core::BlobStore {
-    kontofux_core::BlobStore::beside_database(&database_path())
-}
-
-fn runtime_dir_below(xdg_runtime_dir: Option<OsString>) -> Option<PathBuf> {
-    let base = PathBuf::from(xdg_runtime_dir?);
-    base.is_absolute().then(|| base.join(dir_name()))
-}
-
-fn documents_dir_in(runtime_dir: &Path) -> PathBuf {
-    runtime_dir.join("documents")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The whole point of `dev_mode::is_dev_mode()` being hardcoded `true`
-    /// under `cfg!(test)` is that paths like this one automatically point
-    /// away from a real user's data during `cargo test` — this is that
-    /// guarantee, checked directly rather than just trusted.
+    /// The whole point of `dev_mode::is_dev_mode()` being always `true`
+    /// in tests (this crate enables kontofux-app's `test-support`) is that
+    /// the paths automatically point away from a real user's data during
+    /// `cargo test`: this is that guarantee, checked directly rather than
+    /// just trusted, with the directories this app really passes.
     #[test]
     fn paths_use_the_dev_directory_under_test() {
+        let dirs = app_dirs();
         let dev_dir = glib::user_data_dir().join("kontofux_dev");
-        assert_eq!(app_data_dir(), dev_dir);
-        assert_eq!(database_path(), dev_dir.join("database.kfxdb"));
-        assert_eq!(settings_path(), dev_dir.join("settings.xml"));
-    }
 
-    #[test]
-    fn the_runtime_dir_needs_an_absolute_xdg_runtime_dir() {
-        assert_eq!(
-            runtime_dir_below(Some("/run/user/1000".into())),
-            Some(PathBuf::from("/run/user/1000/kontofux_dev"))
-        );
-        assert_eq!(runtime_dir_below(None), None);
-        assert_eq!(runtime_dir_below(Some("".into())), None);
-        assert_eq!(runtime_dir_below(Some("relative".into())), None);
+        assert_eq!(dirs.app_data_dir(), dev_dir);
+        assert_eq!(dirs.database_path(), dev_dir.join("database.kfxdb"));
+        assert_eq!(dirs.settings_path(), dev_dir.join("settings.xml"));
+        if let Some(runtime_dir) = dirs.runtime_dir() {
+            assert!(runtime_dir.ends_with("kontofux_dev"), "{}", runtime_dir.display());
+        }
     }
 }

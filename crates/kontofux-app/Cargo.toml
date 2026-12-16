@@ -21,10 +21,13 @@ kontofux-banking-app = { path = "../kontofux-banking-app" }
 kontofux-core = { path = "../kontofux-core" }
 kontofux-platform = { path = "../kontofux-platform" }
 log.workspace = true
-# Passwords are checked in wiped memory (unlock_page.rs).
+# Passwords arrive, stay and are checked in wiped memory
+# (application/password.rs, unlock_page.rs).
 zeroize.workspace = true
 
 [dev-dependencies]
+# Dev mode always on in the tests of tests/ too (src/dev_mode.rs).
+kontofux-app = { path = ".", features = ["test-support"] }
 # Big generated databases for the tests of the transaction list.
 kontofux-core = { path = "../kontofux-core", features = ["test-support"] }
 

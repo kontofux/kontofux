@@ -22,7 +22,7 @@
 // by Kontofux itself and by the libraries it uses (including the banking
 // backend's), goes to GLib's structured logging, which writes to the systemd
 // journal (or stderr) like the rest of the GNOME stack. Domains are the log
-// targets (e.g. `kontofux::saver`).
+// targets (e.g. `kontofux_app::saver`).
 //
 // Which messages are passed on is decided here, per target, from defaults
 // plus the `KONTOFUX_LOG` environment variable. Kontofux's own code logs at

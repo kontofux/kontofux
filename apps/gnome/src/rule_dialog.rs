@@ -207,7 +207,7 @@ impl Editor {
         let Some(window) = self.window.upgrade() else { return };
         let rule = self.rule();
         let new = rule.id == 0;
-        let result = window.app().try_mutate(Change::Categorisation, |db| {
+        let result = window.app().core().try_mutate(Change::Categorisation, |db| {
             if new {
                 db.add_rule(rule).map(|_| ())
             } else {

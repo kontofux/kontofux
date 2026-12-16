@@ -233,7 +233,7 @@ impl Transfers {
             return false;
         };
         let payment = PaymentLink::Chosen(suggestion.transaction);
-        match window.app().mutate_with_undo(Change::Ledger, |db| db.set_entry_payment(entry, payment)) {
+        match window.app().core().mutate_with_undo(Change::Ledger, |db| db.set_entry_payment(entry, payment)) {
             Some(Ok(((), token))) => {
                 self.toasts.add_toast(window.undo_toast(&gettext("Payment linked"), token));
                 true
@@ -251,7 +251,7 @@ impl Transfers {
     fn reject_payment(self: &Rc<Self>, suggestion: &DepotPaymentSuggestion) -> bool {
         let Some(window) = self.window.upgrade() else { return false };
         let (depot, transaction) = (suggestion.depot, suggestion.transaction);
-        match window.app().mutate_with_undo(Change::Ledger, |db| db.reject_depot_payment(depot, transaction)) {
+        match window.app().core().mutate_with_undo(Change::Ledger, |db| db.reject_depot_payment(depot, transaction)) {
             Some(Ok(((), token))) => {
                 let message = gettext("This transaction won’t be suggested again");
                 self.toasts.add_toast(window.undo_toast(&message, token));
@@ -311,7 +311,7 @@ impl Transfers {
             Change::of_transfer_marks(kontofux_app::transaction_rows::RowNames::has_depots(database))
         });
         let Some(change) = change else { return false };
-        let result = window.app().mutate_with_undo(change.on(ids.iter().copied()), |db| {
+        let result = window.app().core().mutate_with_undo(change.on(ids.iter().copied()), |db| {
             Ok::<_, std::convert::Infallible>(db.set_transfer_marks(&ids, Some(TransferMark::Transfer)))
         });
         if let Some(Ok((changed, token))) = result {
@@ -332,7 +332,7 @@ impl Transfers {
     fn reject(self: &Rc<Self>, suggestion: &TransferSuggestion) -> bool {
         let Some(window) = self.window.upgrade() else { return false };
         let key = suggestion.key.clone();
-        match window.app().mutate_with_undo(Change::Categorisation, |db| db.set_transfer_rejected(key, true)) {
+        match window.app().core().mutate_with_undo(Change::Categorisation, |db| db.set_transfer_rejected(key, true)) {
             Some(Ok((_, token))) => {
                 // Translators: {name} a payee.
                 let message = gettext("“{name}” won’t be suggested again").replace("{name}", &suggestion.name);
@@ -352,6 +352,7 @@ impl Transfers {
         // Not found (removed meanwhile): nothing changed, nothing to undo.
         let result = window
             .app()
+            .core()
             .mutate_with_undo(Change::Categorisation, |db| db.remove_other_account(id).then_some(()).ok_or(()));
         if let Some(Ok(((), token))) = result {
             // Translators: {name} an account outside Kontofux.
@@ -508,7 +509,7 @@ pub(crate) fn present_other_account(
         let (Some(dialog), Some(window)) = (weak_dialog.upgrade(), weak_window.upgrade()) else { return };
         let kind = if savings_row.is_active() { OtherAccountKind::Savings } else { OtherAccountKind::Everyday };
         let (name, iban) = (name_row.text(), iban_row.text());
-        let result = window.app().try_mutate(Change::Categorisation, |db| match editing {
+        let result = window.app().core().try_mutate(Change::Categorisation, |db| match editing {
             Some(id) => db.update_other_account(id, &name, &iban, kind).map(|()| id),
             None => db.add_other_account(&name, &iban, kind),
         });

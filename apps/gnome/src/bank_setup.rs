@@ -625,7 +625,7 @@ impl Assistant {
         else {
             return;
         };
-        app.try_mutate(Change::Hidden, |database| {
+        app.core().try_mutate(Change::Hidden, |database| {
             let removable = !login_states::is_in_use(database, &backend, &login.backend_ref);
             match removable && database.remove_backend_state(&backend, &login.backend_ref) {
                 true => Ok(()),
@@ -1136,7 +1136,7 @@ impl Assistant {
         }
         let backend_ref = login.backend_ref.clone();
         let pin = self.pin.borrow().clone();
-        let result = app.try_mutate(Change::Ledger, |database| {
+        let result = app.core().try_mutate(Change::Ledger, |database| {
             let id = database.add_bank_connection(name, kind, backend, Some(backend_ref));
             if let Some(connection) = database.bank_connection_mut(id) {
                 connection.pin = pin;

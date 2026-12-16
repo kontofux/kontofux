@@ -152,7 +152,11 @@ pub(crate) fn present(window: &KontofuxWindow, category: Option<u64>) {
             }
         };
         let rollover = rollover_row.is_active();
-        match window.app().try_mutate(Change::ReportSettings, |db| db.set_budget(category, amount, from, rollover)) {
+        match window
+            .app()
+            .core()
+            .try_mutate(Change::ReportSettings, |db| db.set_budget(category, amount, from, rollover))
+        {
             Some(Ok(_)) => {
                 dialog.close();
                 window.show_toast(&gettext("Budget saved"));

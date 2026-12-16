@@ -19,10 +19,9 @@
  */
 
 // What a change to the session database touched, so that each window
-// refreshes only the views that show it (see the GNOME app's
-// `KontofuxApplication::mutate`), and, where the change knows them, which
-// transactions: the Transactions tab then updates only their rows (see
-// `crate::row_list`).
+// refreshes only the views that show it (see `App::mutate`), and, where
+// the change knows them, which transactions: the Transactions tab then
+// updates only their rows (see `crate::row_list`).
 
 use std::collections::HashSet;
 use std::rc::Rc;

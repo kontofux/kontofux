@@ -20,8 +20,8 @@
 
 // The decisions that keep data safe when a window closes or the database
 // locks, as plain functions of the current state so they can be tested
-// without a display. The GNOME app's `KontofuxWindow` and
-// `KontofuxApplication` carry them out.
+// without a display. `App` (locking, the end of the desktop session) and
+// the GNOME app's `KontofuxWindow` (closing) carry them out.
 //
 // Closing a window:
 //   - A running bank operation is never left behind silently: a quick
@@ -127,6 +127,19 @@ pub fn close_after_save(succeeded: bool, dialog_visible: bool) -> CloseAction {
     } else {
         CloseAction::AskAboutUnsavedChanges
     }
+}
+
+/// What asked for the database to lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockTrigger {
+    /// The "Lock" action.
+    User,
+    /// Kontofux went unused for the configured time.
+    Inactivity,
+    /// The screen locked.
+    ScreenLocked,
+    /// The computer is about to suspend.
+    Suspend,
 }
 
 /// What locking depends on.

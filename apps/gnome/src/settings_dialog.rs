@@ -23,7 +23,7 @@
 // General holds when the database locks by itself and the colour-blind
 // palette (applied at once, see `style::set_palette`). Unlike the account
 // dialog, there's no explicit "Save" step — every change takes effect right
-// away and is saved in the background (`KontofuxApplication::update_settings`).
+// away and is saved in the background (`App::update_settings`).
 // The choices and their labels are `kontofux_app::settings_dialog`.
 
 use adw::prelude::*;
@@ -175,6 +175,6 @@ impl KontofuxSettingsDialog {
             color_palette: palette_for(imp.color_palette_row.is_active()),
             ..app.settings()
         };
-        app.update_settings(settings);
+        app.core().update_settings(settings);
     }
 }
