@@ -878,6 +878,10 @@
         <attribute name="action">win.change-password</attribute>
       </item>
       <item>
+        <attribute name="label" translatable="yes">Sa_ve a Copy…</attribute>
+        <attribute name="action">win.save-copy</attribute>
+      </item>
+      <item>
         <attribute name="label" translatable="yes">_Lock</attribute>
         <attribute name="action">win.lock</attribute>
       </item>

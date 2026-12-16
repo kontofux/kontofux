@@ -82,6 +82,7 @@ const SESSION_ACTIONS: &[&str] = &[
     "payment-orders",
     "address-book",
     "change-password",
+    "save-copy",
     "lock",
     "find",
     "add-account",
@@ -500,6 +501,9 @@ impl KontofuxWindow {
         let change_password_action = gio::ActionEntry::builder("change-password")
             .activate(move |win: &Self, _, _| crate::password_dialog::present(win))
             .build();
+        let save_copy_action = gio::ActionEntry::builder("save-copy")
+            .activate(move |win: &Self, _, _| crate::save_copy::present(win))
+            .build();
         let lock_action = gio::ActionEntry::builder("lock")
             .activate(move |win: &Self, _, _| win.app().core().request_lock(LockTrigger::User))
             .build();
@@ -532,6 +536,7 @@ impl KontofuxWindow {
             payment_orders_action,
             address_book_action,
             change_password_action,
+            save_copy_action,
             lock_action,
             find_action,
             add_account_action,

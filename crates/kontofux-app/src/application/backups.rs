@@ -13,12 +13,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
+use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use futures_channel::oneshot;
 use kontofux_core::{
-    BackupCandidate, BackupError, BackupId, BackupReason, BackupSource, BackupUnlock, DatabaseError, ReplacedFile,
+    BackupCandidate, BackupError, BackupId, BackupReason, BackupSource, BackupUnlock, CopyError, DatabaseError,
+    ReplacedFile,
 };
 use zeroize::Zeroizing;
 
@@ -27,6 +30,7 @@ use super::{App, Notice};
 use crate::backups::{BackupList, BackupNowError, RestoreError, RestoreSummary, RestoredBackup};
 use crate::host::KeepAlive;
 use crate::lifecycle::{lock_decision, LockDecision, LockTrigger};
+use crate::save_copy::SaveCopyError;
 use crate::saver::{KeepMyVersionError, Snapshot};
 use crate::worker;
 
@@ -198,6 +202,40 @@ impl App {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(BackupError::NoSpace)) => Err(BackupNowError::NoSpace),
                 Ok(Err(_)) | Err(_) => Err(BackupNowError::Failed),
+            }
+        }
+    }
+
+    /// Saves, then copies the database file to `destination`, a file the
+    /// user chose ("Save a Copy…"; see [`kontofux_core::DatabaseFile::copy_to`]).
+    pub fn save_copy(&self, destination: PathBuf) -> impl Future<Output = Result<(), SaveCopyError>> + 'static {
+        let app = self.clone();
+        async move {
+            if !app.flush().await {
+                return Err(SaveCopyError::NotSaved);
+            }
+            let Some(Snapshot { file, .. }) = app.save_snapshot() else {
+                return Err(SaveCopyError::Locked);
+            };
+            // Holds the file (and its lock): a restore waits for it.
+            app.0.backup_jobs.started();
+            let keep_alive = app.host().keep_alive();
+            let copied = worker::run("kontofux-copy", move || file.copy_to(&destination)).await;
+            app.0.backup_jobs.ended();
+            drop(keep_alive);
+            match copied {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(CopyError::Changed)) => Err(SaveCopyError::Changed),
+                Ok(Err(CopyError::IntoDataFolder)) => Err(SaveCopyError::IntoDataFolder),
+                Ok(Err(CopyError::Io(e))) => {
+                    log::warn!("Could not save a copy of the database: {e}");
+                    let full = matches!(e.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded);
+                    Err(if full { SaveCopyError::DiskFull } else { SaveCopyError::Failed })
+                }
+                Err(_) => {
+                    log::warn!("Could not save a copy of the database: the worker thread failed");
+                    Err(SaveCopyError::Failed)
+                }
             }
         }
     }

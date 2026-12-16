@@ -24,6 +24,7 @@ use kontofux_app::host::Host;
 use kontofux_app::backups::{BackupList, BackupRow, RestoreError};
 use kontofux_app::change::Change;
 use kontofux_app::lifecycle::LockTrigger;
+use kontofux_app::save_copy::SaveCopyError;
 use kontofux_app::saver::{SaveFailure, SaveRemedy, MAX_SAVE_DELAY};
 use kontofux_core::{
     AccountType, BackupKind, BackupReason, BackupSettings, Currency, Database, Money, PasswordEra, PaymentDraft,
@@ -539,4 +540,26 @@ fn keeping_my_version_saves_over_a_file_replaced_from_outside() {
     let kept = names_in_backups(&fixture).into_iter().find(|name| name.ends_with("-replaced.kfxdb")).unwrap();
     assert_eq!(std::fs::read(path.with_file_name("backups").join(kept)).unwrap(), outside);
     assert_ne!(std::fs::read(&path).unwrap(), outside, "saved over");
+}
+
+/// "Save a Copy…" saves the latest change first and copies the file, but
+/// never into the data folder.
+#[test]
+fn a_copy_holds_the_latest_change() {
+    let fixture = Fixture::unlocked("backups-copy");
+    let elsewhere = support::TempDir::new("backups-copy-to");
+    let path = fixture.app.dirs().database_path();
+    let before = std::fs::read(&path).unwrap();
+    add_account(&fixture, "Unsaved");
+    let destination = elsewhere.path().join("copy.kfxdb");
+
+    let copied = fixture.host.wait(fixture.app.save_copy(destination.clone()));
+
+    assert_eq!(copied, Ok(()));
+    let copy = std::fs::read(&destination).unwrap();
+    assert_eq!(copy, std::fs::read(&path).unwrap());
+    assert_ne!(copy, before, "saved first, then copied");
+    let inside = path.with_file_name("copy.kfxdb");
+    assert_eq!(fixture.host.wait(fixture.app.save_copy(inside.clone())), Err(SaveCopyError::IntoDataFolder));
+    assert!(!inside.exists());
 }

@@ -77,6 +77,7 @@ mod row_model;
 mod row_stack;
 mod rule_dialog;
 mod salary_dialog;
+mod save_copy;
 mod scheduled_transfers_view;
 mod secure_text;
 mod settings_dialog;

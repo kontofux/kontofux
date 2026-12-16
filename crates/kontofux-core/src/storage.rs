@@ -67,7 +67,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, TryLockError};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -199,6 +199,30 @@ pub enum BackupError {
     Failed,
 }
 
+/// Why [`DatabaseFile::copy_to`] made no copy.
+#[derive(Debug)]
+pub enum CopyError {
+    /// The database file is not what this session last wrote (replaced
+    /// from outside, or changed while it was copied).
+    Changed,
+    /// The destination is in the database's own folder (it would replace
+    /// the database, a backup or a document).
+    IntoDataFolder,
+    Io(io::Error),
+}
+
+impl fmt::Display for CopyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CopyError::Changed => f.write_str("the database file is not what was last written"),
+            CopyError::IntoDataFolder => f.write_str("the destination is in the database's folder"),
+            CopyError::Io(e) => write!(f, "failed to copy the database file: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for CopyError {}
+
 /// What [`DatabaseFile::adopt_outside_version`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutsideVersion {
@@ -308,6 +332,48 @@ impl DatabaseFile {
         let made = made.map_err(|e| failed(&e))?;
         self.prune(&mut state, reason.class(), taken, &made);
         Ok(())
+    }
+
+    /// Copies the database file to `destination` ("Save a Copy"), a file
+    /// the user chose outside the data folder: written in place (a file
+    /// portal grants that one file, no temp file beside it), owner-only
+    /// where it is created, synced. Only a file that is exactly what this
+    /// session last wrote is copied ([`CopyError::Changed`] otherwise),
+    /// and the copy is checked as it is written; a failed copy is deleted.
+    /// A destination that already holds this very file (the database
+    /// itself, or a link to it) is left as it is. Serialised with the
+    /// saves: flush the changes first, and call it off the UI thread.
+    pub fn copy_to(&self, destination: &Path) -> Result<(), CopyError> {
+        if is_inside(destination, parent(&self.path).map_err(CopyError::Io)?) {
+            return Err(CopyError::IntoDataFolder);
+        }
+        let state = self.state();
+        // Verified before the destination is touched: a destination that
+        // is the database file itself must never be truncated.
+        if hash_file(&self.path).map_err(CopyError::Io)? != Some(state.hash) {
+            return Err(CopyError::Changed);
+        }
+        let mut target = fs_atomic::open_owner_only(destination).map_err(CopyError::Io)?;
+        if hash_stream(&mut target, |_| Ok(())).map_err(CopyError::Io)? == state.hash {
+            return target.sync_all().map_err(CopyError::Io);
+        }
+        let copied = (|| {
+            target.set_len(0)?;
+            target.seek(io::SeekFrom::Start(0))?;
+            let hash = hash_stream(&mut File::open(&self.path)?, |chunk| target.write_all(chunk))?;
+            target.sync_all()?;
+            Ok(hash)
+        })();
+        let result = match copied {
+            Ok(hash) if hash == state.hash => return Ok(()),
+            Ok(_) => CopyError::Changed,
+            Err(e) => CopyError::Io(e),
+        };
+        drop(target);
+        if let Err(e) = fs::remove_file(destination) {
+            log::warn!("Could not delete a failed copy of the database: {e}");
+        }
+        Err(result)
     }
 
     /// Lets this session save over a database file that was replaced from
@@ -585,6 +651,22 @@ enum PasswordChange {
     NoBackup,
 }
 
+/// Whether `path` is `folder` or below it, with symlinks resolved (a path
+/// that can't be resolved counts as outside: then it can't be the
+/// database's either).
+fn is_inside(path: &Path, folder: &Path) -> bool {
+    let Ok(folder) = fs::canonicalize(folder) else { return false };
+    let resolved = match fs::canonicalize(path) {
+        Ok(resolved) => resolved,
+        // Not there yet: where it would be created.
+        Err(_) => match (path.parent().map(fs::canonicalize), path.file_name()) {
+            (Some(Ok(parent)), Some(name)) => parent.join(name),
+            _ => return false,
+        },
+    };
+    resolved.starts_with(folder)
+}
+
 /// The header of the current file (enough for its payload nonce and
 /// schema version); `None` if it doesn't exist.
 fn read_header(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -610,12 +692,21 @@ fn hash_file(path: &Path) -> io::Result<Option<FileHash>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    hash_stream(&mut file, |_| Ok(())).map(Some)
+}
+
+/// The hash of what `source` reads to its end, in chunks, each also handed
+/// to `sink` (which may fail it).
+fn hash_stream(source: &mut impl Read, mut sink: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<FileHash> {
     let mut hasher = Blake2s256::new();
     let mut chunk = vec![0; 64 << 10];
     loop {
-        match file.read(&mut chunk) {
-            Ok(0) => return Ok(Some(hasher.finalize().into())),
-            Ok(read) => hasher.update(&chunk[..read]),
+        match source.read(&mut chunk) {
+            Ok(0) => return Ok(hasher.finalize().into()),
+            Ok(read) => {
+                hasher.update(&chunk[..read]);
+                sink(&chunk[..read])?;
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
@@ -1923,6 +2014,87 @@ mod tests {
 
         assert!(matches!(unlocked.file.save(&unlocked.key, &unlocked.database), Err(DatabaseError::ChangedOnDisk)));
         assert_eq!(fs::read(&path).unwrap(), outside);
+    }
+
+    /// "Save a Copy": the file as last written, byte for byte, owner-only
+    /// where it is created; an older file there is replaced.
+    #[test]
+    fn a_copy_is_the_database_file_as_last_written() {
+        let dir = TempDir::new("storage-copy");
+        let elsewhere = TempDir::new("storage-copy-to");
+        let path = dir.join("db.kfxdb");
+        let mut unlocked = create_test(&path, "pw");
+        unlocked.database.add_account("Group", "Mine".to_string(), AccountType::Cash, eur(0));
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        let copy = elsewhere.join("copy.kfxdb");
+        let older = elsewhere.join("older.kfxdb");
+        fs::write(&older, b"an older copy, longer than nothing").unwrap();
+
+        unlocked.file.copy_to(&copy).unwrap();
+        unlocked.file.copy_to(&older).unwrap();
+
+        assert_eq!(fs::read(&copy).unwrap(), fs::read(&path).unwrap());
+        assert_eq!(fs::read(&older).unwrap(), fs::read(&path).unwrap());
+        assert_eq!(open_copy(&copy, "pw").unwrap(), unlocked.database);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&copy).unwrap().permissions()) & 0o777, 0o600);
+    }
+
+    /// Nothing in the data folder is replaced by a copy: not the database,
+    /// a backup or a document.
+    #[test]
+    fn a_copy_is_never_made_into_the_data_folder() {
+        let dir = TempDir::new("storage-copy-inside");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        let before = fs::read(&path).unwrap();
+        fs::create_dir(dir.join("backups")).unwrap();
+
+        for destination in [path.clone(), dir.join("copy.kfxdb"), dir.join("backups").join("copy.kfxdb")] {
+            let copied = unlocked.file.copy_to(&destination);
+            assert!(matches!(copied, Err(CopyError::IntoDataFolder)), "{destination:?}: {copied:?}");
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!dir.join("copy.kfxdb").exists());
+    }
+
+    /// A file replaced from outside is not copied, and the destination is
+    /// not even created.
+    #[test]
+    fn a_replaced_database_file_is_not_copied() {
+        let dir = TempDir::new("storage-copy-replaced");
+        let elsewhere = TempDir::new("storage-copy-replaced-to");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        replace_from_outside(&path, "other");
+
+        let copied = unlocked.file.copy_to(&elsewhere.join("copy.kfxdb"));
+
+        assert!(matches!(copied, Err(CopyError::Changed)), "{copied:?}");
+        assert!(!elsewhere.join("copy.kfxdb").exists());
+    }
+
+    /// A destination that is the database file under another name (a hard
+    /// link) is left as it is: truncating it would destroy the database.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_onto_a_link_to_the_database_leaves_it_alone() {
+        let dir = TempDir::new("storage-copy-link");
+        let elsewhere = TempDir::new("storage-copy-link-to");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        let before = fs::read(&path).unwrap();
+        let link = elsewhere.join("link.kfxdb");
+        fs::hard_link(&path, &link).unwrap();
+
+        unlocked.file.copy_to(&link).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(inode(&link), inode(&path));
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
     }
 
     /// Writes a database file over `path` as another program would (with

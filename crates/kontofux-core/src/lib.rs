@@ -110,8 +110,8 @@ pub use settings::{
     SettingsError,
 };
 pub use storage::{
-    BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, Conversion, DatabaseFile, OutsideVersion,
-    ReplacedFile, Restored, SaveReport, UnlockedDatabase,
+    BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, Conversion, CopyError, DatabaseFile,
+    OutsideVersion, ReplacedFile, Restored, SaveReport, UnlockedDatabase,
 };
 pub use sync::{
     BalanceUpdate, BankStatement, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions,

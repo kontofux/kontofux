@@ -75,6 +75,7 @@ pub mod row_columns;
 pub mod row_list;
 pub mod rule_dialog;
 pub mod salary_dialog;
+pub mod save_copy;
 pub mod saver;
 pub mod search_text;
 pub mod search_warmup;
