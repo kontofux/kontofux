@@ -114,7 +114,7 @@ pub fn start(program: &Path, args: &[OsString], environment: &[(OsString, OsStri
     let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let process = Process::watch(child)?;
     let channels = match pipes {
-        (Some(stdin), Some(stdout), Some(stderr)) => Input::start(stdin).and_then(|input| {
+        (Some(stdin), Some(stdout), Some(stderr)) => Input::from_writer(stdin).and_then(|input| {
             Ok((input, Output::start("helper-stdout", stdout)?, Output::start("helper-stderr", stderr)?))
         }),
         _ => Err(io::Error::other("the helper's pipes are missing")),
@@ -139,7 +139,10 @@ pub struct Input {
 }
 
 impl Input {
-    fn start(writer: impl Write + Send + 'static) -> io::Result<Self> {
+    /// An input that writes to `writer` (the helper's standard input, or
+    /// in tests the writing end of an in-process pipe) on a writer thread
+    /// of its own, as [`start`] does for a helper's.
+    pub fn from_writer(writer: impl Write + Send + 'static) -> io::Result<Self> {
         let (queue, queued) = mpsc::channel();
         thread::Builder::new().name("helper-stdin".into()).spawn(move || write_queued(writer, queued))?;
         Ok(Self { queue: RefCell::new(Some(queue)) })
@@ -206,6 +209,15 @@ impl Pending {
 }
 
 impl Output {
+    /// An output read from `reader` (in tests the reading end of an
+    /// in-process pipe) by a reader thread of its own, as [`start`] does
+    /// for a helper's standard output and error. `reader` is dropped only
+    /// once the reader thread is done: by then what it gave, and its end,
+    /// can be read from the output.
+    pub fn from_reader(reader: impl Read + Send + 'static) -> io::Result<Self> {
+        Self::start("helper-output", reader)
+    }
+
     fn start(name: &str, reader: impl Read + Send + 'static) -> io::Result<Self> {
         let (sender, chunks) = chunk_channel::channel(CHUNKS_AHEAD);
         thread::Builder::new().name(name.into()).spawn(move || forward_chunks(reader, sender))?;
@@ -243,7 +255,9 @@ impl Output {
 
 /// A reader thread: hands what `reader` gives to `chunks` until the end of
 /// the stream, a read error (handed over too) or until nobody reads any
-/// more. Waits while [`CHUNKS_AHEAD`] chunks are unread.
+/// more. Waits while [`CHUNKS_AHEAD`] chunks are unread. `reader` is
+/// dropped after `chunks` (parameters drop in reverse order), so after the
+/// end was handed over (see [`Output::from_reader`]).
 fn forward_chunks(mut reader: impl Read, mut chunks: chunk_channel::Sender<Chunk>) {
     let mut buffer = Zeroizing::new(vec![0u8; CHUNK_LEN]);
     loop {

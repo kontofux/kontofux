@@ -38,7 +38,7 @@ use kontofux_app::change::{Changed, Touched};
 use kontofux_app::host::{Host, KeepAlive, LocalFuture, SessionEndInhibitor, TimerId};
 use kontofux_app::lifecycle::LockTrigger;
 use kontofux_app::paths::AppDirs;
-use kontofux_core::Settings;
+use kontofux_core::{Date, Settings};
 
 /// The password of the test databases.
 pub const PASSWORD: &str = "correct horse battery staple";
@@ -380,7 +380,15 @@ impl Fixture {
 
     /// Unlocks the database; nothing heard so far is kept.
     pub fn unlocked(label: &str) -> Self {
-        let fixture = Fixture::new(label);
+        Fixture::unlocked_with(label, None)
+    }
+
+    /// [`Fixture::unlocked`] on a database with the demo data up to
+    /// `demo_data_until`, if given.
+    pub fn unlocked_with(label: &str, demo_data_until: Option<Date>) -> Self {
+        let fixture = Fixture::without_database(label, Settings::default());
+        let path = fixture.app.dirs().database_path();
+        drop(kontofux_core::create_database(&path, PASSWORD, demo_data_until).expect("a database"));
         let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
         assert!(matches!(unlocked, Ok(Some(_))), "unlocked: {unlocked:?}");
         fixture.recorder.forget();

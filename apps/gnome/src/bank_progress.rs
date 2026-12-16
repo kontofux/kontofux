@@ -6,66 +6,35 @@
  */
 
 // The progress dialog of a running bank operation: what the backend is
-// doing, its messages, and a button to cancel (Escape cancels too). Shown
-// once an operation takes noticeable time or reports something. A series of
-// operations (see `bank_service::ProgressScope`) shares one dialog, which
-// names the current step; or the caller shows the progress itself
-// (`InlineProgress`). Bank text is shown as plain text only; what the
-// backend itself reports comes as typed events, worded here in the user's
-// language (`kontofux_app::bank_progress`, which also holds the
-// `ProgressGate`).
+// doing, its messages, and a button to cancel (Escape cancels too). A
+// series of operations (see `kontofux_app::bank_service::ProgressScope`)
+// shares one dialog, which names the current step. Bank text is shown as
+// plain text only; what the backend itself reports comes as typed events,
+// worded in the user's language by `kontofux_app::bank_progress`.
 //
-// The dialog never covers what the user has to deal with: a question of the
-// operation (PIN, TAN, approval, payee warning), a notice between the
-// operations of a series, or the window's question whether to cancel.
-// `ProgressDisplay` alone presents and closes it, and only when its
-// `ProgressGate` says so: never while such a dialog is open or about to
-// open, whatever timer or event makes the progress due. A question asked
-// while the dialog is shown opens on top of it (dialogs on a window stack,
-// the newest on top), so the question is always the one the user can reach,
-// and its Cancel cancels the operation.
+// When the dialog is presented and closed is decided by
+// `kontofux_app::bank_service` (its `ProgressGate`): once an operation takes
+// noticeable time or reports something, and never on top of what the user
+// has to deal with (a question of the operation, a notice between the
+// operations of a series, the window's question whether to cancel). A
+// question asked while the dialog is shown opens on top of it (dialogs on a
+// window stack, the newest on top), so the question is always the one the
+// user can reach, and its Cancel cancels the operation.
 
 use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_app::bank_progress::{default_status, log_line, GateStep, ProgressGate, UserTurn};
-use kontofux_banking::{Event, Severity};
+use kontofux_app::bank_progress::{default_status, CancelWarning};
+use kontofux_app::bank_service::ProgressView;
+use kontofux_banking::Severity;
+
+use crate::application::KontofuxApplication;
 
 /// Most log lines kept in the dialog.
 const MAX_LOG_LINES: usize = 200;
-
-/// Progress shown by the caller instead of a dialog: what the backend
-/// reports (not the bank's own log lines) goes to `show`.
-pub(crate) struct InlineProgress {
-    show: Box<dyn Fn(&str)>,
-}
-
-impl InlineProgress {
-    pub(crate) fn new(show: impl Fn(&str) + 'static) -> Self {
-        Self { show: Box::new(show) }
-    }
-
-    pub(crate) fn apply(&self, event: &Event) {
-        if matches!(event, Event::LeftOut(_) | Event::AnswerNotDelivered) {
-            if let Some((_, text)) = log_line(event) {
-                (self.show)(&text);
-            }
-        }
-    }
-}
-
-/// What to warn about before an operation is cancelled from the dialog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CancelWarning {
-    /// Cancel right away.
-    None,
-    /// The operation sends an order the bank may already have received:
-    /// cancelling leaves its outcome unknown, so the user confirms first.
-    OrderOutcome,
-}
 
 pub(crate) struct ProgressDialog {
     dialog: adw::Dialog,
@@ -238,22 +207,15 @@ impl ProgressDialog {
     }
 
     /// Names the operation of a series that runs, or nothing.
-    pub(crate) fn set_subtitle(&self, text: Option<&str>) {
+    fn set_subtitle(&self, text: Option<&str>) {
         self.subtitle.set_text(text.unwrap_or_default());
         self.subtitle.set_visible(text.is_some_and(|text| !text.is_empty()));
     }
 
     /// Shows that cancellation was requested.
-    pub(crate) fn set_cancelling(&self) {
+    fn set_cancelling(&self) {
         self.cancel.set_sensitive(false);
         self.status.set_text(&gettext("Cancelling…"));
-    }
-
-    /// Adds what `event` reports to the log; "Cancelling…" stays shown.
-    pub(crate) fn apply(&self, event: &Event) {
-        if let Some((severity, text)) = log_line(event) {
-            self.add_log_line(severity, &text);
-        }
     }
 
     fn add_log_line(&self, severity: Severity, text: &str) {
@@ -312,110 +274,48 @@ fn is_at_end(adjustment: &gtk::Adjustment) -> bool {
     adjustment.value() + adjustment.page_size() >= adjustment.upper() - 1.0
 }
 
-/// The progress of an operation, or of a series of them: the one owner of
-/// its [`ProgressDialog`], which it presents and closes as its
-/// [`ProgressGate`] says.
-pub(crate) struct ProgressDisplay {
-    app: glib::WeakRef<gtk::Application>,
-    gate: RefCell<ProgressGate>,
+/// The progress dialog as the bank operation driver presents it (see
+/// [`ProgressView`]): on the application's active window.
+pub(crate) struct GtkProgress {
+    app: glib::WeakRef<KontofuxApplication>,
     dialog: Rc<ProgressDialog>,
-    next_dialog: Cell<u64>,
 }
 
-impl ProgressDisplay {
-    /// A display whose dialog is presented on `app`'s active window and
-    /// calls `on_cancel` when the user asks to cancel (see
+impl GtkProgress {
+    /// A dialog that calls `on_cancel` when the user asks to cancel (see
     /// [`ProgressDialog::new`]).
     pub(crate) fn new(
-        app: &impl IsA<gtk::Application>,
+        app: &glib::WeakRef<KontofuxApplication>,
         warning: CancelWarning,
         on_cancel: impl Fn() + 'static,
     ) -> Rc<Self> {
-        Rc::new(Self {
-            app: app.upcast_ref::<gtk::Application>().downgrade(),
-            gate: RefCell::default(),
-            dialog: ProgressDialog::new(warning, on_cancel),
-            next_dialog: Cell::new(0),
-        })
-    }
-
-    /// The dialog, for what it says; presenting and closing it is the
-    /// display's alone.
-    pub(crate) fn dialog(&self) -> &ProgressDialog {
-        &self.dialog
-    }
-
-    /// See [`ProgressGate::make_due`].
-    pub(crate) fn make_due(&self) {
-        let step = self.gate.borrow_mut().make_due();
-        self.take(step);
-    }
-
-    /// See [`ProgressGate::begin_turn`].
-    pub(crate) fn begin_turn(&self, turn: UserTurn) {
-        self.gate.borrow_mut().begin_turn(turn);
-    }
-
-    /// See [`ProgressGate::end_turn`].
-    pub(crate) fn end_turn(&self, turn: UserTurn) {
-        let step = self.gate.borrow_mut().end_turn(turn);
-        self.take(step);
-    }
-
-    /// See [`ProgressGate::end_operation`].
-    pub(crate) fn end_operation(&self) {
-        self.gate.borrow_mut().end_operation();
-    }
-
-    /// Another operation of a series begins: shown as running again,
-    /// cancelled with `warning`'s confirmation (unless the series is being
-    /// cancelled, which keeps showing "Cancelling…").
-    pub(crate) fn begin_run(&self, warning: Option<CancelWarning>) {
-        if let Some(warning) = warning {
-            self.dialog.begin_run(warning);
-        }
-        let step = self.gate.borrow_mut().begin_run();
-        self.take(step);
-    }
-
-    /// `dialog` is shown to the user: the progress is not presented on top
-    /// of it until it is closed.
-    pub(crate) fn hold_while_open(self: &Rc<Self>, dialog: &impl IsA<adw::Dialog>) {
-        let turn = UserTurn::Dialog(self.next_dialog.get());
-        self.next_dialog.set(self.next_dialog.get().wrapping_add(1));
-        self.begin_turn(turn);
-        let weak: Weak<Self> = Rc::downgrade(self);
-        dialog.connect_closed(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.end_turn(turn);
-            }
-        });
-    }
-
-    /// See [`ProgressGate::end`].
-    pub(crate) fn end(&self) {
-        let step = self.gate.borrow_mut().end();
-        self.take(step);
-    }
-
-    fn take(&self, step: GateStep) {
-        match step {
-            GateStep::Keep => {}
-            GateStep::Present => {
-                let parent = self.app.upgrade().and_then(|app| app.active_window());
-                self.dialog.present(parent.as_ref());
-            }
-            GateStep::Close => self.dialog.close(),
-        }
+        Rc::new(Self { app: app.clone(), dialog: ProgressDialog::new(warning, on_cancel) })
     }
 }
 
-impl Drop for ProgressDisplay {
-    fn drop(&mut self) {
-        // Whoever forgot to end it: the dialog must not outlive its
-        // operation.
-        if self.gate.get_mut().end() == GateStep::Close {
-            self.dialog.close();
-        }
+impl ProgressView for GtkProgress {
+    fn present(&self) {
+        let parent = self.app.upgrade().and_then(|app| app.active_window());
+        self.dialog.present(parent.as_ref());
+    }
+
+    fn close(&self) {
+        self.dialog.close();
+    }
+
+    fn begin_run(&self, warning: CancelWarning) {
+        self.dialog.begin_run(warning);
+    }
+
+    fn set_subtitle(&self, text: Option<String>) {
+        self.dialog.set_subtitle(text.as_deref());
+    }
+
+    fn set_cancelling(&self) {
+        self.dialog.set_cancelling();
+    }
+
+    fn add_line(&self, severity: Severity, text: String) {
+        self.dialog.add_log_line(severity, &text);
     }
 }

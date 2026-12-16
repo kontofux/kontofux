@@ -75,6 +75,15 @@
   </branding>
 
   <releases>
+    <release version="0.0.5" date="2026-12-16" type="stable">
+      <description translate="no">
+        <p>Groundwork for apps on other systems, and a small fix for online banking.</p>
+        <ul>
+          <li>Everything but the GNOME user interface can now be shared with apps for other systems; Kontofux looks and works as before</li>
+          <li>A PIN or TAN dialog no longer appears for a bank operation that has already failed</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.0.4" date="2026-12-13" type="stable">
       <description translate="no">
         <p>An address book, all your bank says about a transaction, and a faster transaction list.</p>

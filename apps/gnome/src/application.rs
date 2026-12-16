@@ -39,11 +39,12 @@ use gtk::{gio, glib};
 use kontofux_core::Database;
 
 use crate::auto_lock::SleepWatch;
-use crate::bank_service::BankService;
+use crate::bank_service::GtkBankShell;
 use crate::config::{APP_ID, RESOURCE_BASE_PATH};
 use crate::settings_dialog::KontofuxSettingsDialog;
 use crate::KontofuxWindow;
 use kontofux_app::application::{App, AppObserver, Notice, SaveFinished, StartSettings, Unlocked};
+use kontofux_app::bank_service::BankService;
 use kontofux_app::change::{Changed, Touched};
 use kontofux_app::host::{Host, KeepAlive, LocalFuture, SessionEndInhibitor, TimerId};
 pub(crate) use kontofux_app::lifecycle::LockTrigger;
@@ -65,8 +66,9 @@ mod imp {
         /// only weakly.
         pub(super) observer: OnceCell<Rc<dyn AppObserver>>,
 
-        /// Runs bank operations in the bank helper; see `crate::bank_service`.
-        pub(crate) bank_service: BankService,
+        /// Runs bank operations in the bank helper, asking and showing
+        /// progress through `crate::bank_service`. Set once, in `new`.
+        pub(super) bank_service: OnceCell<Rc<BankService>>,
 
         /// Locks before the computer suspends; see `crate::auto_lock`.
         pub(crate) sleep_watch: RefCell<Option<SleepWatch>>,
@@ -329,8 +331,14 @@ impl KontofuxApplication {
         let observer: Rc<dyn AppObserver> = Rc::new(WindowsObserver { app: app.downgrade() });
         // For the whole run: the observer goes with the application.
         let _ = core.add_observer(&observer);
+        let bank_service = BankService::new(&core, Rc::new(GtkBankShell::new(&app)));
         let imp = app.imp();
-        assert!(imp.core.set(core).is_ok() && imp.observer.set(observer).is_ok(), "a new application");
+        assert!(
+            imp.core.set(core).is_ok()
+                && imp.observer.set(observer).is_ok()
+                && imp.bank_service.set(bank_service).is_ok(),
+            "a new application"
+        );
         app
     }
 
@@ -366,8 +374,8 @@ impl KontofuxApplication {
     }
 
     /// The application's bank service.
-    pub(crate) fn bank_service(&self) -> &BankService {
-        &self.imp().bank_service
+    pub(crate) fn bank_service(&self) -> &Rc<BankService> {
+        self.imp().bank_service.get().expect("set in KontofuxApplication::new")
     }
 
     /// Called by the bank service when an operation (and its helper

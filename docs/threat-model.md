@@ -67,6 +67,16 @@ user's TAN device.
  └──────────────────────────────────────────────────────────────────── bank server ─────────┘
 ```
 
+The app process is the GTK shell (`kontofux-gnome`) over the application
+layer (`kontofux-app`): `kontofux-app`'s `BankService` drives the helper
+(the protocol checks of `kontofux_banking::client`, the sandbox verdict,
+the helper's mode and arguments, the PIN keeper, checkpoints, storing a
+request's results) and `kontofux-platform` starts it. The shell only asks
+the questions the driver hands it, with the order and connection as the
+app knows them, and shows the progress and notices (`BankShell`): what
+reaches the helper and what is decided about its messages doesn't depend
+on the toolkit.
+
 - **B1 – files the user opens**: statement files (CAMT 052/053/054,
   MT940/MT942). The app reads the file and sends its bytes to a helper
   started offline (no network at all, no backend state, no prompts), which

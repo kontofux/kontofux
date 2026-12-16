@@ -30,7 +30,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The call sites there are now.
-const MOST_CALLS: usize = 64;
+const MOST_CALLS: usize = 61;
 
 const CLOSURE_CALLS: [&str; 3] = [".mutate(", ".try_mutate(", ".mutate_with_undo("];
 

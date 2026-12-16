@@ -5,13 +5,28 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// What the app's side of online banking decides and says, whatever runs
-// the bank helper (the GNOME app's `bank_service` does, on its main loop):
-// why an operation failed and how to tell the user (`BankFailure`), the
-// bank's messages, whether a helper may run after its sandbox report
-// (`sandbox_verdict`), and how a helper is started for a request: its
-// environment (an allow list), its mode (the offline demo backend and the
-// demo bank only in dev mode) and its arguments.
+// The app's side of online banking. `BankService` (in `driver`) runs bank
+// operations in the bank helper on the UI thread; the shell asks the
+// user's questions and shows the progress for it (`BankShell`, in
+// `shell`). This module itself holds what that decides and says without
+// running anything: why an operation failed and how to tell the user
+// (`BankFailure`), the bank's messages, whether a helper may run after its
+// sandbox report (`sandbox_verdict`), and how a helper is started for a
+// request: its environment (an allow list), its mode (the offline demo
+// backend and the demo bank only in dev mode) and its arguments.
+
+mod driver;
+mod launcher;
+mod progress;
+mod shell;
+
+pub use self::driver::{BankService, DocumentStore, OutcomeRecorder, ProgressCancel, ProgressScope, SyncGuard};
+// The tests' way of running helpers in-process (`BankService::with_launcher`);
+// the app always starts the installed one (`PlatformLauncher`).
+#[cfg(any(test, feature = "test-support"))]
+pub use self::launcher::{HelperChannels, HelperLauncher, HelperProcess};
+pub use self::progress::ProgressHold;
+pub use self::shell::{Answering, BankNotice, BankShell, InlineStatus, ProgressView, Question, Reply};
 
 use std::ffi::OsString;
 use std::fmt;
@@ -50,6 +65,9 @@ pub enum BankFailure {
     NoSandbox,
     /// The user cancelled before the request was sent: nothing was.
     CancelledBeforeStart,
+    /// An order was to be sent without the recorder of its outcome (only
+    /// `BankService::run_recording` sends one): nothing was started.
+    UnrecordedOrder,
     /// The request's connection was set up with another banking backend
     /// than the helper runs: only that one can read its login, so it was
     /// not sent (docs/architecture.md §10). Set the connection up again.
@@ -82,6 +100,7 @@ impl fmt::Display for BankFailure {
                 f.write_str("online banking unavailable: the bank helper can't be sandboxed here")
             }
             BankFailure::CancelledBeforeStart => f.write_str("cancelled before the request was sent"),
+            BankFailure::UnrecordedOrder => f.write_str("an order is sent only with its outcome recorder; not sent"),
             BankFailure::OtherBackend => f.write_str("the connection belongs to another banking backend"),
             BankFailure::StateMismatch(detail) => write!(f, "the login state doesn't fit the request: {detail}"),
             BankFailure::Interrupted(detail) => write!(f, "bank operation interrupted: {detail}"),
@@ -110,6 +129,7 @@ impl BankFailure {
                 "Online banking is not available: this system cannot isolate the bank helper from your files. See About Kontofux → Troubleshooting.",
             ),
             BankFailure::CancelledBeforeStart => gettext("The operation was cancelled."),
+            BankFailure::UnrecordedOrder => gettext("The order could not be stored, so it was not sent."),
             BankFailure::OtherBackend => gettext(
                 "This bank connection was set up with another online banking component than Kontofux uses now. Remove the connection and set it up again; your accounts and transactions stay.",
             ),
@@ -258,6 +278,7 @@ impl BankFailure {
             | BankFailure::DemoOnly
             | BankFailure::NoSandbox
             | BankFailure::CancelledBeforeStart
+            | BankFailure::UnrecordedOrder
             | BankFailure::OtherBackend
             | BankFailure::StateMismatch(_) => true,
             BankFailure::Interrupted(_) | BankFailure::NotResponding | BankFailure::Bank(_) => false,
@@ -551,6 +572,7 @@ mod tests {
             BankFailure::DemoOnly,
             BankFailure::NoSandbox,
             BankFailure::CancelledBeforeStart,
+            BankFailure::UnrecordedOrder,
             BankFailure::OtherBackend,
             BankFailure::StateMismatch("detail".into()),
             BankFailure::Interrupted("detail".into()),

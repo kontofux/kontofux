@@ -53,9 +53,9 @@ kontofux-gnome                              composition root: serve(adapter)
 |-------|----------------|
 | `kontofux-model` | The value types both processes share: exact money and currencies, dates, a bank connection's identity and settings (`BackendId`, `ConnectionKind`, `BackendState`, …), standing order schedules, what banks say beyond the fields (`extras`, §2), the SEPA and FinTS input rules, shared limits, and what the demo database and the offline demo backend share (`offline_demo`). No cryptography, no file access, no database. |
 | `kontofux-core` | Domain model, the encrypted database file (format, encryption, versioning), the merge of synced and imported statements, payment orders, settings; builds on `kontofux-model` and re-exports it. No UI, no C dependencies, no banking-backend names or types; everything is unit-testable. |
-| `kontofux-app` | The application without a toolkit, shared by every app: the application itself (`application::App`, see "Application layer" below: settings, the session, the savers, undo, the report analysis, locking, the end of the desktop session, unlocking, creating and the password change; `host::Host`, what a shell provides; `paths::AppDirs`, the file names), the user-visible texts and their translation facade (`i18n`: gettext's functions, answered by the translator the app installs; the language list), date formatting, category names, purpose lines, texts that show an IBAN (`IbanText`), what a change touched (`change`), the transaction list's rows, columns and search texts and the list model (`row_list::RowList`, built for 150,000 transactions), the texts of a transaction's details and of what banks say beyond the fields (`transaction_details`, `bank_details`, `bank_facts`), the securities accounts' rows, details, entry forms and payments (`depot_rows`, `depot_bank_details`, `depot_edit`, `depot_payments`), reading typed amounts (`amount_entry`), the Reports tab's words (`report_text`), the colour palette, undo, the saver and its scheduling rules (`SaverState`), the analysis service, the close and lock decisions (`lifecycle`), dev mode, `VERSION`. The rules and texts of the dialogs and views, in modules named like the GNOME app's that show them: bank operations (`bank_service`: `BankFailure` and its texts, the sandbox verdict, the helper's environment allow list, mode and arguments; `bank_prompts`: what the PIN, TAN, approval and payee questions say, `OrderContext`, `PinContext`; `bank_progress`: `ProgressGate`; `bank_sync`: `SyncReport`; `bank_setup`, `bank_connections`), payments (`payment_form::validate_input`, `recipient_picker`, `iban_rows`, `address_book`, `payment_dialog`, `payment_orders_view`, `order_review`), the other forms (`account_dialog`, `import_dialog`, `rule_dialog`, `budget_dialog`, `salary_dialog`, `recurring_dialog`, `settings_dialog`, `unlock_page`), views (`accounts`, `statements_view`, `reports`, `category_picker`, `categorise_dialog`, `categories_dialog`, `window`), the charts' data and pan arithmetic (`chart`, `report_charts`, `forecast_chart`, `chart_pan`), the IBAN fields' rules (`iban_text`) and the TAN graphics' geometry (`flicker`, `tan_image`). Depends on `kontofux-core`, `kontofux-banking`, `kontofux-banking-app` (never a backend), `kontofux-platform`, `futures-channel`, `log`, `zeroize`. No `unsafe`, no GUI toolkit, no gettext library; tested without a display, on Linux, macOS and Windows. Feature `test-support` (only for other crates' tests): dev mode always on, sample data. |
-| `kontofux-platform` | What the app needs from the operating system beyond `std`, one implementation per system chosen at compile time: the local date and time (`time`: `localtime_r` on Unix, `localtime_s` on Windows), the private copies of opened documents (`documents`: Unix; unavailable elsewhere) and starting the bank helper (`helper`: exact environment, working directory, three pipes, threads that keep its I/O off the UI thread, kill and wait; see §9 "Bank helper process"). Depends only on `kontofux-model`, `libc`, `futures-channel`, `getrandom`, `log` and `zeroize`; derives no paths, keeps no state. |
-| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary, in `apps/gnome`): a shell over `App` (`KontofuxApplication` implements its `Host` with GLib and forwards its announcements to the windows), windows, dialogs, gettext set-up, the base directories (GLib, the environment), and the client side of online banking (drives the bank helper, which `kontofux-platform` starts; prompt and progress dialogs); what it shows, checks and decides without widgets comes from `kontofux-app`. Depends on `kontofux-app`, `kontofux-banking` and `kontofux-banking-app` — never on an adapter. |
+| `kontofux-app` | The application without a toolkit, shared by every app: the application itself (`application::App`, see "Application layer" below: settings, the session, the savers, undo, the report analysis, locking, the end of the desktop session, unlocking, creating and the password change; `host::Host`, what a shell provides; `paths::AppDirs`, the file names), the user-visible texts and their translation facade (`i18n`: gettext's functions, answered by the translator the app installs; the language list), date formatting, category names, purpose lines, texts that show an IBAN (`IbanText`), what a change touched (`change`), the transaction list's rows, columns and search texts and the list model (`row_list::RowList`, built for 150,000 transactions), the texts of a transaction's details and of what banks say beyond the fields (`transaction_details`, `bank_details`, `bank_facts`), the securities accounts' rows, details, entry forms and payments (`depot_rows`, `depot_bank_details`, `depot_edit`, `depot_payments`), reading typed amounts (`amount_entry`), the Reports tab's words (`report_text`), the colour palette, undo, the saver and its scheduling rules (`SaverState`), the analysis service, the close and lock decisions (`lifecycle`), dev mode, `VERSION`. The rules and texts of the dialogs and views, in modules named like the GNOME app's that show them: bank operations (`bank_service`: `BankService`, which runs them in the bank helper through the shell's `BankShell`, see §9; `BankFailure` and its texts, the sandbox verdict, the helper's environment allow list, mode and arguments; `bank_prompts`: what the PIN, TAN, approval and payee questions say, `OrderContext`, `PinContext`; `bank_progress`: `ProgressGate`; `bank_sync`: `SyncReport`; `bank_setup`, `bank_connections`), payments (`payment_form::validate_input`, `recipient_picker`, `iban_rows`, `address_book`, `payment_dialog`, `payment_orders_view`, `order_review`), the other forms (`account_dialog`, `import_dialog`, `rule_dialog`, `budget_dialog`, `salary_dialog`, `recurring_dialog`, `settings_dialog`, `unlock_page`), views (`accounts`, `statements_view`, `reports`, `category_picker`, `categorise_dialog`, `categories_dialog`, `window`), the charts' data and pan arithmetic (`chart`, `report_charts`, `forecast_chart`, `chart_pan`), the IBAN fields' rules (`iban_text`) and the TAN graphics' geometry (`flicker`, `tan_image`). Depends on `kontofux-core`, `kontofux-banking`, `kontofux-banking-app` (never a backend; the offline demo backend only for its tests), `kontofux-platform`, `futures-channel`, `log`, `zeroize`. No `unsafe`, no GUI toolkit, no gettext library; tested without a display, on Linux, macOS and Windows. Feature `test-support` (only for other crates' tests): dev mode always on, sample data. |
+| `kontofux-platform` | What the app needs from the operating system beyond `std`, one implementation per system chosen at compile time: the local date and time (`time`: `localtime_r` on Unix, `localtime_s` on Windows), the private copies of opened documents (`documents`: written on Linux only, removed on every Unix system; unavailable elsewhere) and starting the bank helper (`helper`: exact environment, working directory, three pipes, threads that keep its I/O off the UI thread, kill and wait; see §9 "Bank helper process"). Depends only on `kontofux-model`, `libc`, `futures-channel`, `getrandom`, `log` and `zeroize`; derives no paths, keeps no state. |
+| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary, in `apps/gnome`): a shell over `App` (`KontofuxApplication` implements its `Host` with GLib and forwards its announcements to the windows), windows, dialogs, gettext set-up, the base directories (GLib, the environment), and the dialogs of online banking (`GtkBankShell`: questions, progress, notices, for `kontofux-app`'s `BankService`); what it shows, checks and decides without widgets comes from `kontofux-app`. Depends on `kontofux-app`, `kontofux-banking` and `kontofux-banking-app` — never on an adapter. |
 | `kontofux-banking` | Backend-neutral online banking (§9, §10): the `BankBackend` trait and neutral data types, Kontofux's prompt/event model (the `Operation` records what the user answered), the protocol and its framing, the service loop (helper side), the client session logic (app side), the capability model, log forwarding, image decoding for the helper (feature `decode`), and the rules every backend shares: what was reviewed is what is sent (`PreparedOrder::check_describes`), flicker codes (`hhd`). Depends on `kontofux-model`, not on `kontofux-core`. |
 | `kontofux-banking-app` | The app's side of online banking, on the database: planning and applying sync, payments and their orders, the backend's tracked orders, electronic statements, imported statement files, login states, account services, remembered PINs. App only. |
 | `kontofux-banking-fints` | Implements `BankBackend` with the kontofux-fints library: the library's state per login as `BackendState`, challenges as prompts, prepared and submitted orders, the order record, statement mapping (sync and file import), the HTTPS connector (dev mode: the demo bank only). |
@@ -184,9 +184,9 @@ process.
 |---|---|---|
 | `now() -> Instant` | `Instant::now()` | every time the saver and the inactivity check decide by; tests run a manual clock |
 | `spawn(LocalFuture)` | `glib::spawn_future_local` | completing worker results, the flows below |
-| `call_later(Duration, Box<dyn FnOnce()>) -> TimerId`, `cancel(TimerId)` | `glib::timeout_add_local_once`, `SourceId::remove` | a due save, a save's retry, the analysis debounce, the inactivity check |
-| `call_when_idle(Box<dyn FnOnce()>)` | `glib::idle_add_local_once` | a lock that waited: tried once the main loop is idle, never in the middle of what just finished (a bank operation's caller stores its results first); a zero-delay timer would run before other pending work |
-| `keep_alive() -> KeepAlive` | `gio::Application::hold` | the process can't end while a save runs or is due, or settings are written |
+| `call_later(Duration, Box<dyn FnOnce()>) -> TimerId`, `cancel(TimerId)` | `glib::timeout_add_local_once`, `SourceId::remove` | a due save, a save's retry, the analysis debounce, the inactivity check; a bank operation's progress delay, deadlines and the helper's start and exit timeouts |
+| `call_when_idle(Box<dyn FnOnce()>)` | `glib::idle_add_local_once` | a lock that waited: tried once the main loop is idle, never in the middle of what just finished (a bank operation's caller stores its results first); a zero-delay timer would run before other pending work. The bank helper's log lines, handled only when nothing more urgent waits (they ran at idle priority) |
+| `keep_alive() -> KeepAlive` | `gio::Application::hold` | the process can't end while a save runs or is due, settings are written, or a bank helper runs |
 | `inhibit_session_end(reason) -> Option<SessionEndInhibitor>`, `release_session_end(SessionEndInhibitor)` | `GtkApplication::inhibit(LOGOUT)`, `uninhibit` | an order on its way to the bank, a save at the end of the desktop session |
 
 `TimerId` and `SessionEndInhibitor` are ids (`u64`) the host chooses;
@@ -281,6 +281,32 @@ switched windows during the second the key derivation takes.
 whether that reached the disk. Passwords enter only as `Zeroizing<String>`
 and are moved into the worker, never copied.
 
+**Bank operations** run in `bank_service::BankService`, which the shell
+makes once (`BankService::new(&app, shell)`) next to the `App`; it holds the
+`App` and the shell's `BankShell`, and the shell keeps it in an `Rc` (it
+isn't owned by `App`, which needs nothing of it: bank activity keeps the
+database unlocked through the `UnlockHold` each operation holds while it
+runs). Its flows (`run`, `run_recording`, `run_storing`, `setup`,
+`setup_with_pin`, `capabilities`, `lookup_bank`) are `async` methods on
+`Rc<BankService>` with owned requests; a wrapper clones the `Rc` to get a
+`'static` future. Where they need the user they ask the shell through
+`BankShell` and await the reply (§9 "Components"): PINs and TANs come back
+only as `kontofux_banking::Secret`. `run_recording` and `run_storing` take
+the caller's `OutcomeRecorder` and `DocumentStore` borrowed for the call
+(Rust callers; an FFI crate would hand in its own). Only `run_recording`
+sends an order: the others refuse one before any helper starts
+(`BankFailure::UnrecordedOrder`). A shell runs these futures to their end
+(GTK's `spawn_future_local` does). One dropped before (a cancelled task of
+another language's runtime) stops its operation at once: the helper is
+killed, its questions and progress close, the service is free again and the
+database may lock. Nothing more of it is stored then: an order stays as it
+was stored before it was sent (`Sending`, its outcome unknown, which the
+next unlock records as such), as its recorder belongs to the dropped caller
+and the database isn't changed from a destructor. Helpers are started only
+by `kontofux-platform` (`PlatformLauncher`); the launcher trait that lets the
+driver's tests run them in-process is there only with the crate's
+`test-support` feature.
+
 **Errors and messages.** `UserMessage { heading, body }` is what a person
 reads, translated through `i18n`. Errors are typed enums with a
 `message()`: `unlock_page::UnlockError` (wrong or empty password, newer
@@ -310,9 +336,10 @@ lock), and keeps the GTK actions, About, Preferences, windows, the input
 event controller that counts activity, the screen-lock notification and
 the logind watch for suspend (each calls `request_lock`). The copies of
 opened documents are written and removed by `kontofux_platform::documents`.
-Bank operations still run in the GNOME app's `BankService`, which reaches
-the session, the saver and the holds through `App` and starts the helper
-with `kontofux_platform::helper`.
+Bank operations run in `kontofux_app::bank_service::BankService`, which
+the GNOME app makes once next to the `App` with its `BankShell`
+(`GtkBankShell`: the question, progress and notice dialogs; see §9
+"Components").
 
 ## 2. Data model (schema 3)
 
@@ -1595,7 +1622,9 @@ knows the library; it uses the library's stable application API alone
 ### Components
 
 ```
-kontofux-gnome ──protocol──► kontofux-bank-helper (one process per operation, sandboxed)
+kontofux-gnome (dialogs: BankShell)
+   │
+kontofux-app ──protocol──► kontofux-bank-helper (one process per operation, sandboxed)
    │      │                       │ composition root: FintsBackend + HttpsConnector
    │      │                       │ (dev mode, --demo-offline: kontofux-banking-demo)
    │      ▼                       ▼
@@ -1638,24 +1667,45 @@ kontofux-model (BackendId, ConnectionKind, BackendState, AccountServices, Tracke
   (`tracked.rs`), what the bank offers per account (`services.rs`), errors
   (`errors.rs`), dev mode's demo bank (`demo.rs`).
 - **kontofux-bank-helper**: the helper executable, the composition root.
-- **kontofux-app**: what the app side decides and says without running
-  anything, in modules named like the GNOME app's: the failures and their
-  texts, the sandbox verdict and the helper's environment, mode and
-  arguments (`bank_service.rs`), what the questions say (`bank_prompts.rs`),
-  the progress texts and `ProgressGate` (`bank_progress.rs`), the
-  synchronization's report (`bank_sync.rs`).
+- **kontofux-app**: runs bank operations, for every app alike:
+  `bank_service::BankService` (`bank_service/driver.rs`) starts the helper
+  of each request (through a `HelperLauncher`, `kontofux-platform`'s in the
+  app), drives the protocol, keeps the PIN keeper, the capabilities and
+  bank lookups of the run, the sandbox verdict, checkpoints and the end of
+  a request (backend state, report and the caller's outcome in one change),
+  and decides what the user is asked, shown and told; the progress and
+  when it shows (`bank_service/progress.rs`, `ProgressScope` for a series).
+  Besides, what that decides and says without running anything: the
+  failures and their texts, the sandbox verdict and the helper's
+  environment, mode and arguments (`bank_service.rs`), what the questions
+  say (`bank_prompts.rs`), the progress texts and `ProgressGate`
+  (`bank_progress.rs`), the synchronization's report (`bank_sync.rs`).
+- **The shell's part, `BankShell`** (`bank_service/shell.rs`, implemented
+  once per app; called on the UI thread with owned values, answers as
+  futures): `ask(id, question)` asks a `Question` (the backend's `Prompt`
+  with the app's own `OrderContext`, `PinContext` and the "Remember PIN"
+  offer) and returns a `Reply` (a PIN or TAN only as the wiped `Secret`;
+  declined if nobody can be asked); `withdraw(id)` closes a question that
+  became moot; `progress_view` makes the progress dialog of an operation
+  or series (`ProgressView`: present, close, a new run, subtitle,
+  cancelling, log lines; its Cancel calls `ProgressCancel`); `tell` shows a
+  `BankNotice` (reduced protection, the bank's messages, a deleted stored
+  PIN, reconciled payment orders) and resolves once it is closed;
+  `operation_finished` lets what waited for the operation go on.
 - **kontofux-platform**: starting the helper (`helper`): the process, its
   pipes and the threads that read and write them.
-- **kontofux-gnome**: the client loop (`bank_service.rs`), prompt dialogs (`bank_prompts.rs`: PIN with
-  `AdwAlertDialog` + `GtkPasswordEntry`, worded by Kontofux and naming the
-  connection from the app's data, the backend's text below; TAN dialogs per
-  challenge kind with the flicker renderer (`flicker.rs`) and the TAN image
-  view (`tan_image.rs`); the approval dialog; the payee check), the
-  progress dialog with Cancel (`bank_progress.rs`; `kontofux-app`'s words
-  the backend's typed reports), the bank's messages after an operation, and
-  the troubleshooting information in About → Troubleshooting (the banking
+- **kontofux-gnome**: the `BankShell` (`GtkBankShell` in
+  `bank_service.rs`) with the existing dialogs: questions
+  (`bank_prompts.rs`: PIN with `AdwAlertDialog` + `GtkPasswordEntry`,
+  worded by Kontofux and naming the connection from the app's data, the
+  backend's text below; TAN dialogs per challenge kind with the flicker
+  renderer (`flicker.rs`) and the TAN image view (`tan_image.rs`); the
+  approval dialog; the payee check), the progress dialog with Cancel
+  (`bank_progress.rs`; `kontofux-app`'s words the backend's typed reports),
+  the bank's messages after an operation, the toasts, and the
+  troubleshooting information in About → Troubleshooting (the banking
   library's version from the cached `Capabilities` and the helper's last
-  sandbox report, `bank_service::debug_info`).
+  sandbox report, `BankService::debug_info`).
 
 ### Bank helper process
 
@@ -1672,7 +1722,7 @@ and the app never links rustls, aws-lc or the library. The price is the
 protocol and that a challenge can't outlive its operation (see
 "Challenges").
 
-- **One helper per operation.** `bank_service::run` starts the helper with
+- **One helper per operation.** `BankService::run` starts the helper with
   `kontofux_platform::helper::start` (stdin/stdout/stderr pipes) for each
   request and ends it afterwards, so no library state survives between operations and a hung
   helper only affects its own operation. Arguments (strict):
@@ -1703,22 +1753,27 @@ protocol and that a challenge can't outlive its operation (see
   the library's cancel token, which interrupts a blocking call), answers a
   request arriving during an operation with `Busy`, and forwards answers to
   the waiting prompt.
-- **App side.** Everything runs on the GTK main loop
-  (`glib::spawn_future_local`); no blocking calls. The launcher's threads do
+- **App side.** `kontofux-app`'s `BankService` runs everything on the UI
+  thread, through the shell's `Host` (GTK: the main loop; its timers for
+  the deadlines, keeping the process alive while a helper runs); no
+  blocking calls. The helper's log is handled when the UI thread is idle.
+  The launcher's threads do
   the blocking work: a writer thread writes the queued frames in order (and
   closes the pipe after them), a reader thread per output pipe hands chunks
   of up to 64 KiB to the main loop through a bounded channel (a helper that
   writes faster than the app reads waits on its pipe), and a waiter thread
   notices the helper's end and reaps it only while no kill can run, so a
   kill never reaches a process that got its id. Frames and chunks are wiped
-  when dropped. The app is held while the helper runs.
-  Prompts open `AdwAlertDialog`s; a prompt that expires or outlives its
-  operation is closed. Progress appears in a dialog after a short delay (not
+  when dropped.
+  Questions are asked through the shell's `BankShell` (GTK:
+  `AdwAlertDialog`s); a question that expires or outlives its operation is
+  withdrawn. Progress appears in a dialog after a short delay (not
   for quick queries), but never on top of what the user has to deal with:
-  while a prompt, a notice between the operations of a series or the
+  while a question, a notice between the operations of a series or the
   window's "Cancel the Bank Operation?" question is open, it waits until
-  that is closed; a prompt asked while it shows opens on top of it. One
-  owner (`ProgressDisplay` in `bank_progress.rs`) presents and closes it.
+  that is closed (`BankService::hold_progress`); a question asked while it
+  shows opens on top of it. One owner (`ProgressDisplay` in
+  `kontofux-app`'s `bank_service/progress.rs`) presents and closes it.
   Cancel sends `Cancel`; if the helper hasn't finished
   10 s later it is killed. Closing a window during an operation asks first
   ("Cancel the Bank Operation?"), except for quick queries (capabilities),
@@ -2037,7 +2092,7 @@ stored. Threats and accepted risk: `docs/threat-model.md`.
   `Event::PinChecked { login, accepted }` reports the bank's verdict on the
   PIN given last for a login.
 - **App logic (`kontofux_banking_app::remembered_pin::PinKeeper`, I/O-free).**
-  `bank_service::run` finds the keeper of the request's connection
+  `BankService::run` finds the keeper of the request's connection
   (`PinKeeper::for_request`: same backend, `backend_ref` and login — bank
   code, login name, customer id). For each prompt: a PIN prompt naming
   exactly that login, not a repeated request, and the stored PIN not yet
@@ -2537,7 +2592,7 @@ as delivered that the app hasn't stored:
   were left at the bank (`AccountStatements { left_at_bank }`, the most of
   one fetch).
 - App (`kontofux_banking_app::statements::{pair, receive}`,
-  `bank_service::run_storing` with a `DocumentStore`): at each checkpoint
+  `BankService::run_storing` with a `DocumentStore`): at each checkpoint
   the new documents are written as encrypted blobs, added with
   `Database::add_statement` and flushed; `stored: true` only if every new
   document is kept (one whose account was removed meanwhile is not). A
@@ -2790,7 +2845,7 @@ bank's rules, unsettled orders, stale, cancelled, other).
    closing the window) warns that the bank may already have the order.
 7. `finish_sending` records the outcome, in the same change of the
    database as the backend's state and login report of the request
-   (`bank_service::run_recording`, `kontofux_banking_app::finished`), so
+   (`BankService::run_recording`, `kontofux_banking_app::finished`), so
    one save holds all of them and a crash can't keep the record's definite
    answer while the order stays `Sending`. An unknown outcome is shown as such
    ("check with your bank before sending again") and never retried. Orders
@@ -3065,8 +3120,10 @@ kontofux-fints is today's backend, but Kontofux's data, sync logic and UI
 must not depend on it. The boundary:
 
 ```
-kontofux-gnome ──protocol──► helper process
-      │                          │  composition root: picks the adapter
+kontofux-app ──protocol──► helper process
+(BankService; the apps:          │  composition root: picks the adapter
+ its BankShell)                  │
+      │                          │
       ▼                          ▼
 kontofux-banking ◄──implements── kontofux-banking-<backend>
 (BankBackend, Operation,         (the only crate that knows the backend
@@ -3080,7 +3137,8 @@ kontofux-model (BackendId, ConnectionKind, backend_ref, BackendState, AccountSer
 Rules that keep the backend replaceable:
 
 - `kontofux-model`, `kontofux-core`, `kontofux-banking`,
-  `kontofux-banking-app` and `kontofux-gnome` contain no backend names,
+  `kontofux-banking-app`, `kontofux-app` and `kontofux-gnome` contain no
+  backend names,
   types or concepts. Protocol concepts (FinTS bank code, user id, TAN
   method, HHD_UC) are fine: every implementation of the protocol has them.
   `crates/kontofux-bank-helper/tests/dependencies.rs` checks that the app's
@@ -3109,6 +3167,9 @@ Rules that keep the backend replaceable:
   of orders reaches the app as `TrackedOrder`s.
 - Tests of the neutral layer use a fake `BankBackend`; each adapter tests its own mapping (the
   kontofux-fints adapter against the library's mock bank, no network).
+  The app's driver (`BankService`) is tested headlessly against the bank
+  service in-process (`crates/kontofux-app/tests/bank_service.rs`: a test
+  backend with the offline demo backend's answers, over pipes).
 
 To add or switch to another backend:
 
@@ -3137,8 +3198,8 @@ To add or switch to another backend:
    — no more. The sandbox's defaults are FinTS's (`sandbox::
    DEFAULT_CONNECT_PORTS`: 443 and 53), and its tests connect through the
    adapter's `HttpsConnector`.
-4. Nothing in `kontofux-core`, `kontofux-banking-app` or `kontofux-gnome`
-   changes, and neither does the file format. Existing connections keep
+4. Nothing in `kontofux-core`, `kontofux-banking-app`, `kontofux-app` or
+   `kontofux-gnome` changes, and neither does the file format. Existing connections keep
    naming the backend that created them (`BankConnection::backend`); moving
    a connection to the new backend means setting it up again there —
    accounts, transactions and history stay, and account links re-match

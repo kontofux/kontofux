@@ -37,7 +37,6 @@ use kontofux_banking_app::import as file_import;
 use kontofux_core::{Database, ImportSummary, ParsedStatement};
 
 use crate::application::KontofuxApplication;
-use crate::bank_service;
 use crate::bank_setup::{action_button, page};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::KontofuxWindow;
@@ -256,7 +255,7 @@ impl Import {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let capabilities = match bank_service::capabilities(&app).await {
+        let capabilities = match app.bank_service().capabilities().await {
             Ok(capabilities) => capabilities,
             Err(failure) => return self.show_error(&failure.user_message()),
         };
@@ -264,7 +263,7 @@ impl Import {
             return self.show_error(&gettext("Statement files can't be read on this system."));
         }
         // The data is kept in case the user has to name the format.
-        let read = bank_service::run(&app, file_import::request(format, data.clone())).await;
+        let read = app.bank_service().run(file_import::request(format, data.clone())).await;
         match read {
             Ok(Response::Imported(file)) if file.accounts.is_empty() => {
                 self.show_error(&gettext("The file contains no statements."));

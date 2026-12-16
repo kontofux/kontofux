@@ -62,7 +62,7 @@ use crate::tan_image::TanImageView;
 use crate::widgets::boxed_list;
 use kontofux_app::bank_prompts::{
     decoupled_texts, manual_entry_items, order_rows, payee_finding, payee_warning_texts, pin_texts, tan_instructions,
-    tan_medium_text, OrderContext, PinContext,
+    tan_medium_text, OrderContext, PinContext, RememberOffer,
 };
 
 /// Response id of declining; also the close response of most dialogs.
@@ -183,16 +183,6 @@ fn focus_when_shown(widget: &impl IsA<gtk::Widget>) {
     widget.connect_map(|widget| {
         widget.grab_focus();
     });
-}
-
-/// The "Remember PIN" choice offered with a PIN prompt of a bank
-/// connection (see `kontofux_banking_app::remembered_pin`).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct RememberOffer {
-    /// The box starts checked.
-    pub(crate) remember: bool,
-    /// The bank has just rejected the stored PIN (now deleted): say so.
-    pub(crate) stored_rejected: bool,
 }
 
 /// Asks for a connection's PIN with "Remember PIN"; returns the answer and

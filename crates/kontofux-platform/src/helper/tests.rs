@@ -418,7 +418,7 @@ impl Read for Script {
 fn chunks_of_any_size_are_read_whole_and_in_order() {
     let data: Vec<u8> = (0..300_000u32).map(|byte| (byte % 251) as u8).collect();
     let sizes = vec![1, CHUNK_LEN, 3, 70_000, 2];
-    let output = Output::start("test-reader", Script { data: data.clone(), sizes, fail_at_end: false }).unwrap();
+    let output = Output::from_reader(Script { data: data.clone(), sizes, fail_at_end: false }).unwrap();
 
     assert_eq!(read_to_end(&output, 999), data);
 }
@@ -426,7 +426,7 @@ fn chunks_of_any_size_are_read_whole_and_in_order() {
 #[test]
 fn a_read_error_arrives_after_the_data_and_ends_the_stream() {
     let script = Script { data: b"partial".to_vec(), sizes: vec![], fail_at_end: true };
-    let output = Output::start("test-reader", script).unwrap();
+    let output = Output::from_reader(script).unwrap();
     let mut buffer = [0u8; 64];
 
     assert_eq!(block_on(output.read(&mut buffer)).unwrap(), 7);
@@ -460,8 +460,7 @@ impl Drop for Endless {
 #[test]
 fn the_reader_waits_for_the_app_and_ends_without_it() {
     let (reads, dropped) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
-    let output =
-        Output::start("test-reader", Endless { reads: Arc::clone(&reads), dropped: Arc::clone(&dropped) }).unwrap();
+    let output = Output::from_reader(Endless { reads: Arc::clone(&reads), dropped: Arc::clone(&dropped) }).unwrap();
 
     thread::sleep(Duration::from_millis(200));
     // The channel's slots, the reader thread's own one, the one it waits with.
@@ -507,7 +506,7 @@ impl Drop for Recorder {
 fn input_is_written_in_order_and_closed_after_the_queue() {
     let recorder = Recorder::default();
     let (written, closed) = (Arc::clone(&recorder.written), Arc::clone(&recorder.closed));
-    let input = Input::start(recorder).unwrap();
+    let input = Input::from_writer(recorder).unwrap();
 
     for frame in [&b"first "[..], b"second ", b"third"] {
         input.send(Zeroizing::new(frame.to_vec()));
@@ -525,7 +524,7 @@ fn nothing_is_written_after_a_failed_write() {
     let mut recorder = Recorder::default();
     recorder.fail_from = Some(1);
     let (written, closed) = (Arc::clone(&recorder.written), Arc::clone(&recorder.closed));
-    let input = Input::start(recorder).unwrap();
+    let input = Input::from_writer(recorder).unwrap();
 
     input.send(Zeroizing::new(b"first".to_vec()));
     input.send(Zeroizing::new(b"second".to_vec()));

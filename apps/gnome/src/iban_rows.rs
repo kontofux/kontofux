@@ -172,10 +172,11 @@ impl IbanRows {
         glib::spawn_future_local(async move {
             // A quick local query: a payment check started meanwhile waits
             // for it instead of failing as busy.
-            let entry = crate::bank_service::lookup_bank(&app, "de", &bank_code).await.unwrap_or_else(|failure| {
-                log::info!("Bank lookup failed: {failure}");
-                None
-            });
+            let entry =
+                app.bank_service().lookup_bank("de".to_owned(), bank_code.clone()).await.unwrap_or_else(|failure| {
+                    log::info!("Bank lookup failed: {failure}");
+                    None
+                });
             let Some(rows) = weak.upgrade() else {
                 return;
             };

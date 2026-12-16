@@ -26,7 +26,6 @@ use kontofux_banking_app::payments;
 use kontofux_core::{PaymentOrder, PaymentOrderKind};
 
 use crate::application::KontofuxApplication;
-use crate::bank_service;
 use crate::bank_setup::{page, plain_row};
 use crate::payment_dialog::scrolled;
 use crate::plain_text;
@@ -55,7 +54,7 @@ pub(crate) async fn prepare(
         alert(parent, heading, &gettext("This account is no longer linked to a bank connection."));
         return None;
     };
-    let failure = match bank_service::run(app, request).await {
+    let failure = match app.bank_service().run(request).await {
         Ok(Response::Prepared(prepared)) => {
             let checked =
                 app.session().as_ref().map(|session| payments::check_prepared(&session.database, order, &prepared));
