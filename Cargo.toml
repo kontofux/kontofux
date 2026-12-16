@@ -11,6 +11,21 @@ members = [
     "crates/kontofux-fuzz",
     "crates/kontofux-sandbox",
 ]
+# The portable set: the crates that build and pass their tests on Linux,
+# macOS and Windows (CI job `portable`; docs/development.md, "Portability").
+# A plain `cargo build`/`cargo test` builds only these, on every system; the
+# app, the bank helper, the sandbox and the kontofux-fints backend need
+# `--workspace` (Linux: CI, Meson and the docs always pass it). The
+# portability test (crates/kontofux-core/tests/portability.rs) checks these
+# crates' sources and dependencies.
+default-members = [
+    "crates/kontofux-model",
+    "crates/kontofux-core",
+    "crates/kontofux-banking",
+    "crates/kontofux-banking-app",
+    "crates/kontofux-banking-demo",
+    "crates/kontofux-fuzz",
+]
 # Dependency versions are chosen to suit `rust-version`, like the library's.
 resolver = "3"
 

@@ -36,8 +36,8 @@ use std::time::SystemTime;
 /// the final rename stays on one filesystem and concurrent writers never
 /// share a temp file), fsyncs its contents, atomically renames it over
 /// `path`, and fsyncs the containing directory so the rename itself survives
-/// a crash. Creates `path`'s directory first if needed (see
-/// [`ensure_parent_dir`]).
+/// a crash (on Unix; Windows has no directory fsync, see `sync_dir`).
+/// Creates `path`'s directory first if needed (see [`ensure_parent_dir`]).
 ///
 /// An error from that last directory fsync is returned although the file is
 /// already in place: the write may not survive a crash. A crash before the
@@ -160,11 +160,25 @@ fn write_via_temp_file(
 
 /// Makes the rename durable. Filesystems that can't fsync a directory say
 /// so with `EINVAL`; that is not an error.
+#[cfg(unix)]
 fn sync_dir(dir: &Path) -> io::Result<()> {
     match File::open(dir).and_then(|dir_file| dir_file.sync_all()) {
         Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => Ok(()),
         result => result,
     }
+}
+
+/// Nothing to do, and nothing that could be done with `std`: Windows has no
+/// directory fsync (a directory opens only with `FILE_FLAG_BACKUP_SEMANTICS`,
+/// and `File::open` without it fails with "access denied"). NTFS journals
+/// its metadata, so a rename survives a crash as a whole or not at all: the
+/// file is never torn, but a rename just before a power loss may be undone,
+/// leaving the previous complete version. Making it durable at once needs
+/// `MoveFileExW` with `MOVEFILE_WRITE_THROUGH` instead of `fs::rename`
+/// (docs/architecture.md, "Portability").
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Moves `tmp_path` to `path` unless `path` exists: `renameat2` with
@@ -183,6 +197,7 @@ fn publish_without_replacing(tmp_path: &Path, path: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)] // the crate's only unsafe code (lib.rs)
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -224,6 +239,18 @@ fn is_unsupported(error: &io::Error) -> bool {
         return matches!(code, libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP | libc::EPERM);
     }
     error.kind() == io::ErrorKind::Unsupported
+}
+
+/// Opens `path` for reading and writing without truncating it, creating it
+/// owner-only (0600) if it doesn't exist (an existing file keeps its
+/// permissions). For files that are opened, never replaced, such as the
+/// database's lock file.
+pub(crate) fn open_owner_only(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 #[cfg(unix)]

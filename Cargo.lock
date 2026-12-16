@@ -872,6 +872,7 @@ dependencies = [
 name = "kontofux-banking"
 version = "0.0.4"
 dependencies = [
+ "kontofux-banking",
  "kontofux-core",
  "kontofux-fuzz",
  "kontofux-model",

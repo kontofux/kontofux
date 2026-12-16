@@ -6,7 +6,7 @@
  */
 
 //! A remembered login PIN the way the app handles it: one service session
-//! per request over a socket pair, driven through `ClientSession`, with a
+//! per request over a pair of pipes, driven through `ClientSession`, with a
 //! `PinKeeper` deciding which PIN prompts are answered from the stored PIN
 //! and what changes in the database. The fake bank checks PINs per login,
 //! reports its verdict like the kontofux-fints backend does (once per
@@ -14,7 +14,6 @@
 //! gets, so the tests can tell that a rejected PIN is never sent again.
 
 use std::collections::HashMap;
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -23,6 +22,7 @@ use kontofux_banking::client::{ClientEvent, ClientSession};
 use kontofux_banking::framing;
 use kontofux_banking::protocol::{ClientMessage, ServiceMessage};
 use kontofux_banking::service::{serve, ServiceConfig};
+use kontofux_banking::testing::duplex_pipe;
 use kontofux_banking::{
     Answer, BankBackend, BankError, BankErrorKind, Capabilities, ClientInfo, ConnectionProtocol, ConnectionRef, Event,
     LoginInfo, LoginStatus, Operation, Prompt, Request, Response, Secret, SecretPrompt, SetupRequest, SetupResponse,
@@ -259,7 +259,7 @@ impl App {
             None => (None, setup_keeper),
         };
 
-        let (mut client, service) = UnixStream::pair().unwrap();
+        let (mut client, service) = duplex_pipe().unwrap();
         let config = ServiceConfig {
             handshake_timeout: Duration::from_secs(5),
             prompt_timeout: Duration::from_secs(5),
@@ -267,8 +267,8 @@ impl App {
         };
         let backend = FakeBackend { bank: Arc::clone(&self.bank) };
         let thread = thread::spawn(move || {
-            let reader = service.try_clone().unwrap();
-            serve(backend, reader, service, config)
+            let (input, output) = service.into_split();
+            serve(backend, input, output, config)
         });
         let mut session = ClientSession::new();
         framing::write_frame(&mut client, &framing::frame_bytes(&ClientSession::handshake()).unwrap()).unwrap();

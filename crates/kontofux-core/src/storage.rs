@@ -23,7 +23,7 @@
 // crash-safe file writes (`fs_atomic`).
 //
 // Files next to `database.kfxdb`:
-//   - `database.kfxdb.lock`: `flock`ed for as long as a session has the
+//   - `database.kfxdb.lock`: locked (`File::try_lock`) for as long as a session has the
 //     database open, so a second Kontofux process gets `Locked` instead of
 //     overwriting the first one's changes. Never deleted (deleting a lock
 //     file races with whoever opens it next).
@@ -50,7 +50,7 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -281,41 +281,20 @@ fn secrets_tag(key_block: &[u8], database: &Database) -> SecretsTag {
     hasher.finalize().into()
 }
 
-/// Takes the lock for the database at `path` (its directory must exist).
+/// Takes the lock for the database at `path` (its directory must exist):
+/// an exclusive lock on the lock file (`flock` on Linux and macOS,
+/// `LockFileEx` on Windows), held until the returned file is closed.
 fn lock(path: &Path) -> Result<File, DatabaseError> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options.open(sibling(path, ".lock")).map_err(|source| {
+    let file = fs_atomic::open_owner_only(&sibling(path, ".lock")).map_err(|source| {
         // No directory, so no database either.
         let action = if source.kind() == io::ErrorKind::NotFound { IoAction::Read } else { IoAction::Lock };
         DatabaseError::Io { action, source }
     })?;
-    try_lock_exclusive(&file)?;
-    Ok(file)
-}
-
-#[cfg(unix)]
-fn try_lock_exclusive(file: &File) -> Result<(), DatabaseError> {
-    use std::os::fd::AsRawFd;
-
-    // SAFETY: `file` is an open descriptor for the duration of the call;
-    // flock only changes the lock state of its open file description.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(());
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(DatabaseError::Locked),
+        Err(TryLockError::Error(source)) => Err(DatabaseError::Io { action: IoAction::Lock, source }),
     }
-    let source = io::Error::last_os_error();
-    if source.kind() == io::ErrorKind::WouldBlock {
-        Err(DatabaseError::Locked)
-    } else {
-        Err(DatabaseError::Io { action: IoAction::Lock, source })
-    }
-}
-
-#[cfg(not(unix))]
-fn try_lock_exclusive(_file: &File) -> Result<(), DatabaseError> {
-    Ok(())
 }
 
 pub(crate) fn create(

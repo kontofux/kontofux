@@ -6,11 +6,13 @@
  */
 
 //! Test support: a scripted [`Interaction`] for testing backends without a
-//! user or a client. Only built for this crate's tests and with the
-//! `testing` feature (enable it in an adapter's `[dev-dependencies]`).
+//! user or a client, and an in-process [`DuplexPipe`] for running the bank
+//! service against a client. Only built for this crate's tests and with the
+//! `testing` feature (enable it in `[dev-dependencies]`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -197,5 +199,94 @@ impl Interaction for ScriptedInteraction {
             script.stored_statements.extend(statements);
         }
         reply
+    }
+}
+
+/// One end of an in-process, two-way byte channel, like one end of a socket
+/// pair, but made of two pipes ([`std::io::pipe`]) so it works on every
+/// system: what one end writes, the other end reads. Once an end, or its
+/// writing half, is dropped, the other end reads end of file.
+///
+/// ```
+/// # use std::io::{Read, Write};
+/// let (mut client, service) = kontofux_banking::testing::duplex_pipe().unwrap();
+/// let (mut input, output) = service.into_split();
+/// client.write_all(b"ping").unwrap();
+/// drop((client, output));
+/// let mut received = Vec::new();
+/// input.read_to_end(&mut received).unwrap();
+/// assert_eq!(received, b"ping");
+/// ```
+#[derive(Debug)]
+pub struct DuplexPipe {
+    reader: PipeReader,
+    writer: PipeWriter,
+}
+
+/// The two connected ends of a new [`DuplexPipe`].
+pub fn duplex_pipe() -> io::Result<(DuplexPipe, DuplexPipe)> {
+    let (first_reader, second_writer) = io::pipe()?;
+    let (second_reader, first_writer) = io::pipe()?;
+    Ok((
+        DuplexPipe { reader: first_reader, writer: first_writer },
+        DuplexPipe { reader: second_reader, writer: second_writer },
+    ))
+}
+
+impl DuplexPipe {
+    /// The reading and the writing half, e.g. as the bank service's input
+    /// and output. Dropping the writing half alone is the pipe's
+    /// counterpart of shutting down a socket for writing.
+    pub fn into_split(self) -> (PipeReader, PipeWriter) {
+        (self.reader, self.writer)
+    }
+}
+
+impl Read for DuplexPipe {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl Write for DuplexPipe {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.writer.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_end_reads_what_the_other_writes() {
+        let (mut first, mut second) = duplex_pipe().unwrap();
+
+        first.write_all(b"to second").unwrap();
+        second.write_all(b"to first").unwrap();
+
+        let mut buf = [0; 9];
+        second.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"to second");
+        let mut buf = [0; 8];
+        first.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"to first");
+    }
+
+    #[test]
+    fn dropping_the_writing_half_ends_the_other_ends_reading() {
+        let (first, mut second) = duplex_pipe().unwrap();
+        let (_reader, mut writer) = first.into_split();
+        writer.write_all(b"last").unwrap();
+
+        drop(writer);
+
+        let mut received = Vec::new();
+        second.read_to_end(&mut received).unwrap();
+        assert_eq!(received, b"last");
     }
 }

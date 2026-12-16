@@ -59,6 +59,60 @@ alone. A test checks
 both on the resolved dependency graph
 (`crates/kontofux-bank-helper/tests/dependencies.rs`).
 
+### Portability
+
+Kontofux ships for Linux. The crates that a macOS or Windows app would share
+are kept working there now, so that such an app can be built on them later:
+
+- **The portable set** is the workspace's `default-members` in `Cargo.toml`:
+  `kontofux-model`, `kontofux-core`, `kontofux-banking`,
+  `kontofux-banking-app`, `kontofux-banking-demo`, `kontofux-fuzz`. CI
+  builds them with clippy and runs their tests on Windows (x64) and macOS
+  (arm64) as well (job `portable`), and the kontofux-fints backend
+  (`kontofux-banking-fints`) against the library's mock bank (job
+  `portable-banking`); the macOS runs are informational, a clippy
+  cross-check for macOS on Linux is required (docs/development.md,
+  "Portability"). The app (`kontofux-gnome`), the bank helper and
+  `kontofux-sandbox` are Linux only; CI also builds and tests the whole
+  workspace on arm64 Linux (job `linux-arm64`).
+- **No system-specific code in the portable set**: no `unsafe`, no `libc`,
+  no `std::os`, no `cfg(unix)`, `cfg(windows)` or `cfg(target_os)`, no GUI
+  toolkit. The exceptions are `kontofux-core/src/fs_atomic.rs` (durable,
+  owner-only writes and the database's lock file belong to the storage
+  format's guarantees; its `renameat2` call is core's only `unsafe` code,
+  under `#![deny(unsafe_code)]`), a few Unix-only tests (permissions,
+  symlinks) and `kontofux-fuzz`'s allocation-tracking allocator (test only).
+  `kontofux-model`, `kontofux-banking`, `kontofux-banking-app` and
+  `kontofux-banking-demo` `#![forbid(unsafe_code)]`.
+  `crates/kontofux-core/tests/portability.rs` checks the sources (with an
+  allow list of file and pattern) and that the portable crates link no GTK,
+  GLib or gettext crate.
+- **What `std` provides is used as it is**: the database lock is
+  `File::try_lock` (`flock` on Linux and macOS, `LockFileEx` on Windows);
+  the bank service's tests talk over `std::io::pipe()`s
+  (`kontofux_banking::testing::DuplexPipe`), not Unix sockets.
+- **Line endings**: `.gitattributes` (`* -text`) checks every file out
+  byte for byte, so fixtures stay byte-exact on Windows.
+
+Known gaps, port work for a Windows or macOS app (not needed by Linux):
+
+- Windows: files and directories get no owner-only permissions (the mode
+  bits are Unix only); the protection there is the profile directory's ACL
+  (user, SYSTEM, Administrators), to be checked when the app is ported.
+- Windows: there is no directory fsync (`fs_atomic.rs`, `sync_dir`), and
+  `fs::rename` doesn't write through. NTFS journals the rename, so a file
+  is never torn, but a save just before a power loss may be undone (the
+  previous complete version stays). `MoveFileExW` with
+  `MOVEFILE_WRITE_THROUGH` would make it durable at once. A rename over a
+  file another program holds open (a virus scanner, a backup tool) fails;
+  the saver's retry covers that.
+- New files are published without replacing (`write_new_atomically`) by
+  `renameat2(RENAME_NOREPLACE)` on Linux and by a hard link elsewhere
+  (APFS and NTFS have them); `renamex_np(RENAME_EXCL)` on macOS and
+  `MoveFileExW` without replacing on Windows would avoid the second name.
+- macOS: `File::sync_all` is `fcntl(F_FULLFSYNC)`, also for the directory
+  fsync; CI's macOS job runs the storage tests against it.
+
 ## 2. Data model (schema 3)
 
 The whole database is one in-memory value, `kontofux_core::Database`, loaded
@@ -671,9 +725,11 @@ are never used.
 
 Files next to `database.kfxdb` (`storage.rs`):
 
-- `database.kfxdb.lock`: `flock`ed (exclusive, non-blocking) while a session
-  has the database open (`DatabaseFile`); a second Kontofux process gets
-  `DatabaseError::Locked` before any key derivation. Never deleted.
+- `database.kfxdb.lock`: locked (exclusive, non-blocking:
+  `File::try_lock`, which is `flock` on Linux and macOS and `LockFileEx` on
+  Windows) while a session has the database open (`DatabaseFile`); a second
+  Kontofux process gets `DatabaseError::Locked` before any key derivation.
+  Never deleted.
 - `database.kfxdb.bak`: the previous generation. The first save of a session
   copies the version the session started from there. When a save changes the
   key block (password change, KDF upgrade) or the remembered PINs, the backup
@@ -2926,8 +2982,10 @@ is never enabled. Failures reach the journal through their error's
   cargo-deny (licences, bans, sources), REUSE, the release files (the
   version's statements agree, the Flatpak repository's public key), the
   Flatpak in the GNOME
-  runtime container, and one aggregate status `CI OK`; `scheduled.yml`
-  weekly — RustSec advisories and the mutation tests with a new seed;
+  runtime container, and one aggregate status `CI OK` (every job
+  succeeded); `macos.yml` on pull requests, informational — the portable
+  crates and the backend on macOS; `scheduled.yml` weekly — RustSec
+  advisories, the mutation tests with a new seed and `macos.yml`;
   `release.yml` on `v*` tags — the tag against the version, the checks
   with advisories, `meson dist`, the release bundle with the FinTS product
   registration (environment `release`), checksums, build-provenance

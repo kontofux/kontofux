@@ -7,13 +7,12 @@
 
 //! Every kind of TAN challenge end to end, the way the app sees it: a fake
 //! backend asks for strong authentication through the `Operation`, the
-//! service sends the prompt over a socket, the app's `ClientSession`
+//! service sends the prompt over a pipe, the app's `ClientSession`
 //! receives it, the "user" reads the challenge (flicker code, image, …) and
 //! answers or cancels, and the backend gets the answer back. A decoupled
 //! approval stays open while the backend checks with the bank, until the
 //! backend closes it.
 
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -24,6 +23,7 @@ use kontofux_banking::hhd::FlickerCode;
 use kontofux_banking::image::TanImage;
 use kontofux_banking::protocol::{ClientMessage, ServiceMessage};
 use kontofux_banking::service::{serve, ServiceConfig};
+use kontofux_banking::testing::duplex_pipe;
 use kontofux_banking::{
     Answer, BankBackend, BankError, BankErrorKind, Capabilities, ClientInfo, ConnectionProtocol, ConnectionRef,
     DecoupledPrompt, Event, Operation, Prompt, Request, Response, Secret, SetupRequest, SetupResponse,
@@ -179,15 +179,15 @@ enum Act {
 fn run(sca: Sca, request: Request, mut reply: impl FnMut(&Prompt) -> Act) -> (Run, Arc<Mutex<Bank>>) {
     let bank = Arc::new(Mutex::new(Bank::default()));
     let backend = FakeBackend { sca, bank: Arc::clone(&bank) };
-    let (mut client, service) = UnixStream::pair().unwrap();
+    let (mut client, service) = duplex_pipe().unwrap();
     let config = ServiceConfig {
         handshake_timeout: Duration::from_secs(5),
         prompt_timeout: Duration::from_secs(5),
         ..ServiceConfig::default()
     };
     let thread = thread::spawn(move || {
-        let reader = service.try_clone().unwrap();
-        serve(backend, reader, service, config)
+        let (input, output) = service.into_split();
+        serve(backend, input, output, config)
     });
 
     let mut session = ClientSession::new();

@@ -7,12 +7,11 @@
 
 //! Balance and transaction sync the way the app runs it: plan from the
 //! database, one service session per connection driven through
-//! `ClientSession` over a socket pair, a fake FinTS-like backend that asks
+//! `ClientSession` over a pair of pipes, a fake FinTS-like backend that asks
 //! for PIN (and TAN for old transactions), then the results applied to the
 //! database account by account. A depot's holdings and movements take the
 //! same way.
 
-use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::Duration;
 
@@ -20,6 +19,7 @@ use kontofux_banking::client::{ClientEvent, ClientSession};
 use kontofux_banking::framing;
 use kontofux_banking::protocol::{ClientMessage, ServiceMessage};
 use kontofux_banking::service::{serve, ServiceConfig};
+use kontofux_banking::testing::duplex_pipe;
 use kontofux_banking::types::{
     MovementDirection, MovementIndicator, RemoteDepotMovements, RemoteHoldings, RemotePosition, RemoteSecurity,
     RemoteSecurityMovement,
@@ -281,15 +281,15 @@ fn user(pin: &'static str, tan: &'static str) -> impl FnMut(&Prompt) -> Reply {
 /// Runs `request` in a fresh service session and returns the outcome and
 /// the prompts shown.
 fn run(request: Request, mut reply: impl FnMut(&Prompt) -> Reply) -> (Result<Response, BankError>, Vec<Prompt>) {
-    let (mut client, service) = UnixStream::pair().unwrap();
+    let (mut client, service) = duplex_pipe().unwrap();
     let config = ServiceConfig {
         handshake_timeout: Duration::from_secs(5),
         prompt_timeout: Duration::from_secs(5),
         ..ServiceConfig::default()
     };
     let thread = thread::spawn(move || {
-        let reader = service.try_clone().unwrap();
-        serve(FakeBackend, reader, service, config)
+        let (input, output) = service.into_split();
+        serve(FakeBackend, input, output, config)
     });
     let mut session = ClientSession::new();
     framing::write_frame(&mut client, &framing::frame_bytes(&ClientSession::handshake()).unwrap()).unwrap();

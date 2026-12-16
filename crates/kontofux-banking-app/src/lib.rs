@@ -28,6 +28,8 @@
 //! use for the database, its keys or the stored PINs (see
 //! docs/architecture.md, "Crates").
 
+#![forbid(unsafe_code)]
+
 pub mod finished;
 pub mod import;
 pub mod login_states;

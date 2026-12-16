@@ -8,12 +8,11 @@
 //! Sending a transfer the way the app does it: validate the draft, let the
 //! backend prepare it for review (offline), check what it prepared, store
 //! the order as `Sending`, submit the reviewed order in a service session
-//! over a socket pair against a fake FinTS bank with Verification of Payee,
+//! over a pair of pipes against a fake FinTS bank with Verification of Payee,
 //! and record the outcome. Covers acceptance, rejection, the payee warning (cancel / send
 //! anyway) and every way the outcome can become unknown — which must never
 //! lead to a second attempt.
 
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -23,6 +22,7 @@ use kontofux_banking::client::{ClientEvent, ClientSession};
 use kontofux_banking::framing;
 use kontofux_banking::protocol::{ClientMessage, ServiceMessage};
 use kontofux_banking::service::{serve, ServiceConfig};
+use kontofux_banking::testing::duplex_pipe;
 use kontofux_banking::{
     Answer, BankBackend, BankError, BankErrorKind, Capabilities, ClientInfo, ConnectionProtocol, ConnectionRef,
     DecoupledPrompt, FieldConversion, Operation, OrderField, OrderRequest, OrderResult, OrderSummary, PayeeCheck,
@@ -270,7 +270,7 @@ fn answer(reply: Reply, prompt: &Prompt) -> Option<Answer> {
 /// Runs `request` against a fresh fake bank; returns the delivery as the
 /// app sees it and the prompts shown.
 fn run(request: Request, reply: Reply, sent: &Arc<AtomicUsize>) -> (Delivery, Vec<Prompt>) {
-    let (mut client, service) = UnixStream::pair().unwrap();
+    let (mut client, service) = duplex_pipe().unwrap();
     let config = ServiceConfig {
         handshake_timeout: Duration::from_secs(5),
         prompt_timeout: Duration::from_secs(5),
@@ -278,8 +278,8 @@ fn run(request: Request, reply: Reply, sent: &Arc<AtomicUsize>) -> (Delivery, Ve
     };
     let bank = FakeBank { sent: Arc::clone(sent) };
     let thread = thread::spawn(move || {
-        let reader = service.try_clone().unwrap();
-        serve(bank, reader, service, config)
+        let (input, output) = service.into_split();
+        serve(bank, input, output, config)
     });
     let mut session = ClientSession::new();
     framing::write_frame(&mut client, &framing::frame_bytes(&ClientSession::handshake()).unwrap()).unwrap();

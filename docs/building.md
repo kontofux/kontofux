@@ -90,10 +90,13 @@ banking operation; the banking library runs only there, never in the app
 (see [architecture](architecture.md), "Bank helper process"). The helper is
 not meant to be run by hand.
 
-A plain `cargo build` / `cargo test` is enough for day-to-day work, but the
-binary it produces only runs from a Meson install: it loads its resources,
-translations and the bank helper from the install prefix, which Meson passes
-to the build (`apps/gnome/src/config.rs`).
+`cargo build --workspace` / `cargo test --workspace` is enough for
+day-to-day work (without `--workspace`, cargo builds only the portable
+crates, the workspace's `default-members`; see
+[development.md](development.md#project-layout)), but the binary it produces
+only runs from a Meson install: it loads its resources, translations and the
+bank helper from the install prefix, which Meson passes to the build
+(`apps/gnome/src/config.rs`).
 
 ## The kontofux-fints library
 
@@ -116,7 +119,7 @@ manifest
 the repository (CI does that, and the release workflow); the Flatpak build
 fetches the same. To move to a newer library, check it out in
 `../kontofux-fints`, run `cargo update -p kontofux-fints-banking` (or a
-plain `cargo build`) once, and commit the changed lockfile together with the
+plain `cargo build --workspace`) once, and commit the changed lockfile together with the
 new commit id in the manifest.
 
 The library uses no C library of the system: its TLS is rustls with aws-lc,

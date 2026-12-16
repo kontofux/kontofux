@@ -41,7 +41,9 @@ default libexecdir), where the app expects it.
 
 Checks out the kontofux-fints library next to this repository
 (`../kontofux-fints`) at the URL and commit the Flatpak manifest names, for
-CI, which starts from a clean checkout. Never replaces an existing
+CI, which starts from a clean checkout, also on macOS and Windows (there
+under Git's bash, with `PYTHON` naming a Python 3.11 or newer); the
+checkout converts no line endings. Never replaces an existing
 `../kontofux-fints`.
 
 ## `trim-build-dirs.py`
@@ -80,6 +82,13 @@ Checks that `flatpak/kontofux.gpg` is exactly one binary OpenPGP public key,
 not expired or revoked, without secret key material, using an empty
 temporary GnuPG home. CI runs it on every change (a missing file is fine
 there); the release workflow requires the file (`--required`).
+
+## `ci/install-rust.sh`
+
+Installs Rust with rustup in CI's Debian containers (x86_64 and arm64): the
+rustup-init version and SHA-256 pinned in the script for the machine's
+architecture, then the toolchain the workflow names. The macOS and Windows
+jobs use the runner image's rustup instead.
 
 ## `ci/install-cargo-deny.sh`
 

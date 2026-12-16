@@ -59,6 +59,12 @@ cargo deny check            # dependencies, see deny.toml
 reuse lint                  # licensing information, see REUSE.toml
 ```
 
+Pass `--workspace` as above: without it cargo builds and tests only the
+portable crates (the workspace's `default-members`). CI also runs clippy and
+the tests on arm64 Linux, and those of the portable crates on macOS and
+Windows; keep system-specific code out of them
+([docs/development.md](docs/development.md#portability)).
+
 ## Tests: never real data, never a real bank
 
 - Tests must never read or write a real Kontofux data directory

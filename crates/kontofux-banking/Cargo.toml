@@ -25,6 +25,9 @@ zune-jpeg = { workspace = true, optional = true }
 [dev-dependencies]
 # Linking a set-up login to accounts in the database (tests/setup_flow.rs).
 kontofux-core = { path = "../kontofux-core" }
+# This crate itself with its test support (`testing::duplex_pipe`) for the
+# integration tests in tests/.
+kontofux-banking = { path = ".", features = ["testing"] }
 # Mutation tests of the decoders (tests/robustness.rs).
 kontofux-fuzz = { path = "../kontofux-fuzz" }
 
@@ -32,6 +35,6 @@ kontofux-fuzz = { path = "../kontofux-fuzz" }
 # Decoding TAN images (`image::decode`), pure Rust. Only for the bank helper's
 # backend: the app never decodes images from the bank.
 decode = ["dep:png", "dep:zune-jpeg"]
-# Test support for adapter crates (a scripted `Interaction`); enable it in
-# `[dev-dependencies]` only.
+# Test support (a scripted `Interaction`, an in-process channel to the bank
+# service); enable it in `[dev-dependencies]` only.
 testing = []

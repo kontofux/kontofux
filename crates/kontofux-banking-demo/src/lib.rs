@@ -32,6 +32,8 @@
 //! backend serves only the demo connection ([`serves`]): a real connection
 //! that reached it by mistake gets an error, never a made-up result.
 
+#![forbid(unsafe_code)]
+
 pub mod orders;
 pub mod payee;
 

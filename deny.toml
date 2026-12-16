@@ -4,9 +4,20 @@
 # "Checks", and docs/threat-model.md, "Supply chain".
 
 [graph]
-# Kontofux is a Linux desktop app: dependencies of other platforms (Windows,
-# macOS, WASI) are never built and needn't pass the checks.
-targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+# The systems Kontofux is built for: Linux today; macOS and Windows, for
+# which the portable crates are built and tested already (CI job
+# `portable`) and which their apps will add. What these pull in
+# (windows-sys, the platform verifier's macOS and Windows dependencies, …)
+# must pass the checks too; other platforms' dependencies (WASI, Android,
+# …) are never built.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
 all-features = true
 
 [advisories]

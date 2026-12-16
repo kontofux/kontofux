@@ -1,6 +1,8 @@
 # Weekly checks of main that need no change to fail: new RustSec advisories,
-# and the mutation tests with a new seed and more inputs (the regular runs
-# replay the same inputs every time). They never block a pull request.
+# the mutation tests with a new seed and more inputs (the regular runs
+# replay the same inputs every time), and the macOS tests (macos.yml), which
+# pull requests run only informationally, so that a macOS regression shows
+# even when their runs found no runner. They never block a pull request.
 name: Scheduled checks
 
 on:
@@ -87,3 +89,11 @@ jobs:
         env:
           KONTOFUX_FUZZ_ITERATIONS: "30000"
           KONTOFUX_TEST_REQUIRE_SANDBOX: "1"
+
+  # The portable crates and the kontofux-fints backend on macOS arm64.
+  macos:
+    name: macOS
+    permissions:
+      contents: read
+    # actionlint doesn't know the `$/` self-repository form zizmor suggests.
+    uses: ./.github/workflows/macos.yml # zizmor: ignore[self-repository]
