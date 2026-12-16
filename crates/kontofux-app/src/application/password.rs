@@ -37,7 +37,7 @@ use crate::backups::RestoredBackup;
 use crate::change::Change;
 use crate::password_dialog::{ChangePasswordError, PasswordChanged};
 use crate::session::Session;
-use crate::unlock_page::{CreateError, FirstPage, StartOver, StartOverError, UnlockError};
+use crate::unlock_page::{Converted, CreateError, FirstPage, StartOver, StartOverError, UnlockError, UnlockStage};
 use crate::worker;
 
 /// How the session's database came to be open.
@@ -60,6 +60,9 @@ pub struct Unlocked {
     /// The session started from a restored backup: tell the user (and
     /// offer to undo it).
     pub restored: Option<RestoredBackup>,
+    /// The database was converted from an older format: tell the user
+    /// once, and where the old file is.
+    pub converted: Option<Converted>,
 }
 
 impl App {
@@ -128,14 +131,22 @@ impl App {
     /// gone meanwhile (the user closed the window). If not, the database
     /// is closed again untouched and the result is `Ok(None)`: nothing
     /// unlocks, and the next unlock finds what the last run left.
+    /// `on_stage` hears once, before the key derivation, whether the
+    /// database is also converted from an older format (from its header,
+    /// unauthenticated: only for the label).
     pub fn unlock(
         &self,
         password: Zeroizing<String>,
         still_wanted: impl FnOnce() -> bool + 'static,
+        on_stage: impl FnOnce(UnlockStage) + 'static,
     ) -> impl Future<Output = Result<Option<Unlocked>, UnlockError>> + 'static {
         let app = self.clone();
         async move {
             let path = app.dirs().database_path();
+            let header_path = path.clone();
+            let schema = worker::run("kontofux-unlock", move || kontofux_core::peek_schema_version(&header_path)).await;
+            let older = matches!(schema, Ok(Ok(Some(version))) if version < kontofux_core::CURRENT_SCHEMA_VERSION);
+            on_stage(if older { UnlockStage::Converting } else { UnlockStage::Unlocking });
             let opened = worker::run("kontofux-unlock", move || {
                 let opened = kontofux_core::open_database(&path, &password);
                 // Which version wrote what can't be read, for the report.
@@ -267,6 +278,14 @@ impl App {
     /// database, and referring to none of them must not delete them.
     pub(super) fn start_session(&self, unlocked: UnlockedDatabase, opened: Opened) -> Unlocked {
         let referenced = unlocked.database.referenced_blobs();
+        let converted = unlocked.conversion.as_ref().map(|conversion| Converted {
+            from_schema: conversion.from_schema,
+            original: conversion
+                .original
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        });
         self.0.session.replace(Some(Session {
             database: Arc::new(unlocked.database),
             key: Arc::new(unlocked.key),
@@ -282,7 +301,15 @@ impl App {
             Opened::Restored(restored) => Some(restored),
             Opened::Unlocked | Opened::Created => None,
         };
-        let started = self.clean_up_last_run(restored);
+        let mut started = self.clean_up_last_run(restored);
+        if let Some(converted) = &converted {
+            log::info!("Converted the database from schema version {}", converted.from_schema);
+            // Saved in the new format at once: the old one stays as it is
+            // (and is written beside it, where it could not be linked).
+            self.record_change(&Change::Hidden.into());
+            self.hurry_save();
+        }
+        started.converted = converted;
         let told = started.clone();
         self.0.observers.tell(|observer| observer.session_started(told.clone()));
         if !created {
@@ -318,6 +345,7 @@ impl App {
         Unlocked {
             interrupted_payments: interrupted,
             restored: restored.map(|restored| super::backups::restored_backup(restored, unfinished)),
+            converted: None,
         }
     }
 

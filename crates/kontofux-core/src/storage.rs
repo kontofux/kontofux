@@ -87,6 +87,21 @@ pub struct UnlockedDatabase {
     pub database: Database,
     pub key: DatabaseKey,
     pub file: DatabaseFile,
+    /// The file was written by an older schema and converted when it was
+    /// read: the first save writes the new format.
+    pub conversion: Option<Conversion>,
+}
+
+/// A database file written by an older Kontofux, converted when it was
+/// opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversion {
+    /// The schema version it was written with.
+    pub from_schema: u32,
+    /// Where the original file is kept (`<name>.v<N>.bak`; written before
+    /// the first save where it could not be linked when opening). Older
+    /// Kontofux versions can still open it.
+    pub original: PathBuf,
 }
 
 /// The database file of an unlocked session: holds the lock that keeps
@@ -594,7 +609,7 @@ pub(crate) fn create_with_kdf(
         _ => DatabaseError::Io { action: IoAction::Write, source },
     })?;
     let file = DatabaseFile::new(path, lock, &sealed, &database, None);
-    Ok(UnlockedDatabase { database, key, file })
+    Ok(UnlockedDatabase { database, key, file, conversion: None })
 }
 
 pub(crate) fn open(path: &Path, password: &str) -> Result<UnlockedDatabase, DatabaseError> {
@@ -636,7 +651,11 @@ pub(crate) fn open_with_minimum_kdf(
         // writes it.
         let _ = file.save_at(&opened.key, &database, SystemTime::now(), PasswordChange::NoBackup);
     }
-    Ok(UnlockedDatabase { database, key: opened.key, file })
+    let conversion = (opened.schema_version < schema::CURRENT_VERSION).then(|| Conversion {
+        from_schema: opened.schema_version,
+        original: migration_backup_path(path, opened.schema_version),
+    });
+    Ok(UnlockedDatabase { database, key: opened.key, file, conversion })
 }
 
 /// Moves the leftovers of an earlier database next to the missing file at
@@ -852,7 +871,10 @@ fn restore_with(
     let file = DatabaseFile::new(path, lock, &sealed, &database, None);
     // The restored version is the start of this session: its first save
     // keeps it as `.bak`.
-    Ok((UnlockedDatabase { database, key, file }, Restored { before_restore, missing_documents }))
+    // A backup of an older schema is converted, but it stays as it is: no
+    // `.v<N>.bak` of its own.
+    let restored = UnlockedDatabase { database, key, file, conversion: None };
+    Ok((restored, Restored { before_restore, missing_documents }))
 }
 
 pub(crate) fn change_password(
@@ -1057,7 +1079,7 @@ mod tests {
     fn a_damaged_database_is_replaced_by_a_backup_and_kept_before_it() {
         let dir = TempDir::new("storage-restore-backup");
         let path = dir.join("db.kfxdb");
-        let UnlockedDatabase { mut database, key, file } = create_test(&path, "pw");
+        let UnlockedDatabase { mut database, key, file, .. } = create_test(&path, "pw");
         let start = database.clone();
         database.add_account("Group", "First".to_string(), AccountType::Cash, eur(1));
         file.save(&key, &database).unwrap();
@@ -1291,7 +1313,7 @@ mod tests {
     fn a_version_is_backed_up_before_a_change_and_five_such_backups_stay() {
         let dir = TempDir::new("storage-before-change");
         let path = dir.join("db.kfxdb");
-        let UnlockedDatabase { mut database, key, file } = create_test(&path, "pw");
+        let UnlockedDatabase { mut database, key, file, .. } = create_test(&path, "pw");
         database.add_account("Group", "Unsaved".to_string(), AccountType::Cash, eur(1));
 
         for second in 1..=7 {
@@ -1328,7 +1350,7 @@ mod tests {
         let dir = TempDir::new("storage-backup");
         let path = dir.join("db.kfxdb");
         let backup = dir.join("db.kfxdb.bak");
-        let UnlockedDatabase { mut database, key, file } = create_test(&path, "pw");
+        let UnlockedDatabase { mut database, key, file, .. } = create_test(&path, "pw");
         let start = database.clone();
         assert!(!backup.exists());
 
@@ -1699,7 +1721,7 @@ mod tests {
     fn save_with_the_cached_key_persists_changes_without_the_password() {
         let dir = TempDir::new("storage-save");
         let path = dir.join("test.kfxdb");
-        let UnlockedDatabase { mut database, key, file } =
+        let UnlockedDatabase { mut database, key, file, .. } =
             create_with_kdf(&path, "s3cr3t", Some(DEMO_DAY), TEST_KDF).unwrap();
 
         database.add_account("New Group", "New Account".to_string(), AccountType::Cash, eur(4_200));
@@ -2001,6 +2023,7 @@ mod tests {
         fs::write(&path, &fixture).unwrap();
         let unlocked = open_test(&path, FIXTURE_PASSWORD).unwrap();
         assert_eq!(unlocked.database, sample_database_v1_migrated());
+        assert_eq!(unlocked.conversion, Some(Conversion { from_schema: 1, original: v1_backup(&path) }));
         unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
         assert_eq!(fs::read(v1_backup(&path)).unwrap(), fixture);
     }
@@ -2015,6 +2038,7 @@ mod tests {
         fs::write(&path, &fixture).unwrap();
         let unlocked = open_test(&path, FIXTURE_PASSWORD).unwrap();
         assert_eq!(unlocked.database, sample_database_v2_migrated());
+        assert_eq!(unlocked.conversion.as_ref().map(|conversion| conversion.from_schema), Some(2));
         unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
         assert_eq!(fs::read(sibling(&path, ".v2.bak")).unwrap(), fixture);
         assert!(!v1_backup(&path).exists(), "only the version it was written with");
@@ -2061,6 +2085,19 @@ mod tests {
         assert!(!opened.kdf_upgraded, "written with the recommended parameters");
         assert_eq!(opened.schema_version, schema::CURRENT_VERSION);
         assert_eq!(schema::decode(opened.schema_version, &opened.plaintext).unwrap(), sample_database());
+    }
+
+    /// A database of the current schema is no conversion.
+    #[test]
+    fn the_current_fixture_opens_without_a_conversion() {
+        let dir = TempDir::new("storage-current-fixture");
+        let path = dir.join("db.kfxdb");
+        fs::copy(current_format_fixture(), &path).unwrap();
+
+        let unlocked = open_test(&path, FIXTURE_PASSWORD).unwrap();
+
+        assert_eq!(unlocked.conversion, None);
+        assert_eq!(create_test(&dir.join("new.kfxdb"), "pw").conversion, None);
     }
 
     /// The in-memory representation may change without the format

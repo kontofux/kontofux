@@ -134,6 +134,48 @@ impl StartOverError {
     }
 }
 
+/// What unlocking does while the password page waits (see
+/// [`crate::application::App::unlock`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnlockStage {
+    Unlocking,
+    /// The database was written by an older Kontofux: it is converted
+    /// (once, and the old file is kept).
+    Converting,
+}
+
+impl UnlockStage {
+    /// The busy password button's label.
+    pub fn label(self) -> String {
+        match self {
+            UnlockStage::Unlocking => gettext("Unlocking…"),
+            UnlockStage::Converting => gettext("Converting Database…"),
+        }
+    }
+}
+
+/// The database was converted from an older format when it was unlocked;
+/// told once, after the session started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Converted {
+    /// The schema version it was written with.
+    pub from_schema: u32,
+    /// The old file, kept: its name (it is next to the database).
+    pub original: String,
+}
+
+impl Converted {
+    pub fn message(&self) -> UserMessage {
+        UserMessage::alert(
+            gettext("Database Converted"),
+            gettext(
+                "Kontofux converted your database for this version. The old file is kept as “{file}”; earlier versions of Kontofux can still open it.",
+            )
+            .replace("{file}", &self.original),
+        )
+    }
+}
+
 /// Why the database could not be unlocked ([`crate::application::App::unlock`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnlockError {
@@ -404,6 +446,15 @@ mod tests {
         assert_eq!((question.cancel.as_str(), question.confirm.as_str()), ("_Cancel", "_Start Over"));
         assert!(question.destructive);
         assert_eq!(missing_database_message().heading.as_deref(), Some("Your Database Is Missing"));
+    }
+
+    #[test]
+    fn a_conversion_names_the_kept_file() {
+        assert_eq!(UnlockStage::Converting.label(), "Converting Database…");
+        assert_eq!(UnlockStage::Unlocking.label(), "Unlocking…");
+        let message = Converted { from_schema: 1, original: "database.kfxdb.v1.bak".into() }.message();
+        assert_eq!(message.heading.as_deref(), Some("Database Converted"));
+        assert!(message.body.contains("kept as “database.kfxdb.v1.bak”"), "{}", message.body);
     }
 
     /// What decrypted fine but can't be read is no damage: restoring a

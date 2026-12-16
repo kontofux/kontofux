@@ -245,6 +245,9 @@ impl AppObserver for WindowsObserver {
         if let Some(restored) = &unlocked.restored {
             window.report_restored(restored);
         }
+        if let Some(converted) = &unlocked.converted {
+            window.report_converted(converted);
+        }
     }
 
     fn database_changed(&self, change: Changed) {

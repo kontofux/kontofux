@@ -1237,7 +1237,12 @@ Every format change follows this procedure:
    migrated database opened (written before its first save where links are
    impossible). It is never overwritten (a later migration of the same file
    keeps the first copy) and, like every backup, not deleted when the
-   password or the remembered PINs change (§4).
+   password or the remembered PINs change (§4). The user sees it happen:
+   unlocking reads the schema version from the header first and the
+   password page says "Converting Database…" (`UnlockStage`); the session
+   then saves the new format at once and tells once where the old file is
+   (`Unlocked::converted`; if that save fails, the next unlock converts and
+   tells again).
 6. Update this document and `tests/fixtures/README.md`.
 
 ## 7. Saving model

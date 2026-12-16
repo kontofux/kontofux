@@ -398,7 +398,7 @@ impl Fixture {
         let fixture = Fixture::without_database(label, Settings::default());
         let path = fixture.app.dirs().database_path();
         drop(kontofux_core::create_database(&path, PASSWORD, demo_data_until).expect("a database"));
-        let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
+        let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true, |_| {}));
         assert!(matches!(unlocked, Ok(Some(_))), "unlocked: {unlocked:?}");
         fixture.recorder.forget();
         fixture

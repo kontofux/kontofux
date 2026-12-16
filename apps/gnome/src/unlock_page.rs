@@ -43,7 +43,7 @@ use kontofux_app::message::UserMessage;
 use kontofux_app::unlock_page::{
     missing_database_message, needs_weak_confirmation, password_strength, restore_backup_label, start_over_label,
     strength_text, validate_new_password, weak_password_warning, CreateError, FirstPage, NewPasswordError,
-    PasswordStrength, StartOverError,
+    PasswordStrength, StartOverError, UnlockStage,
 };
 
 impl KontofuxWindow {
@@ -201,9 +201,15 @@ impl KontofuxWindow {
         imp.login_error_label.set_visible(false);
         imp.restore_backup_button.set_visible(false);
         imp.show_database_button.set_visible(false);
-        self.set_login_busy(true);
+        self.set_login_busy(Some(UnlockStage::Unlocking));
 
-        let unlocking = self.app().core().unlock(password, self.still_open());
+        let weak_win = self.downgrade();
+        let on_stage = move |stage| {
+            if let (UnlockStage::Converting, Some(win)) = (stage, weak_win.upgrade()) {
+                win.set_login_busy(Some(stage));
+            }
+        };
+        let unlocking = self.app().core().unlock(password, self.still_open(), on_stage);
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
             let result = unlocking.await;
@@ -211,7 +217,7 @@ impl KontofuxWindow {
             let Some(win) = weak_win.upgrade() else {
                 return;
             };
-            win.set_login_busy(false);
+            win.set_login_busy(None);
             match result {
                 // The application's observer shows the session, and what
                 // it found, in every window.
@@ -382,17 +388,37 @@ impl KontofuxWindow {
     /// so disabling that same still-focused entry inline would be exactly
     /// the reentrancy that trips GTK's "did not receive a focus-out event"
     /// warning. Deferring to the next main-loop iteration sidesteps that.
-    fn set_login_busy(&self, busy: bool) {
+    ///
+    /// A database that is converted shows a spinner next to the label: it
+    /// takes longer. The stages arrive in order, each deferred alike.
+    fn set_login_busy(&self, busy: Option<UnlockStage>) {
         let win = self.downgrade();
         glib::idle_add_local_once(move || {
             let Some(win) = win.upgrade() else {
                 return;
             };
             let imp = win.imp();
-            imp.password_entry.set_sensitive(!busy);
-            imp.login_button.set_sensitive(!busy);
-            imp.login_button.set_label(&if busy { gettext("Unlocking…") } else { gettext("Unlock") });
+            imp.password_entry.set_sensitive(busy.is_none());
+            imp.login_button.set_sensitive(busy.is_none());
+            match busy {
+                None => imp.login_button.set_label(&gettext("Unlock")),
+                Some(UnlockStage::Unlocking) => imp.login_button.set_label(&UnlockStage::Unlocking.label()),
+                Some(stage @ UnlockStage::Converting) => {
+                    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    content.set_halign(gtk::Align::Center);
+                    content.append(&adw::Spinner::new());
+                    content.append(&gtk::Label::new(Some(&stage.label())));
+                    imp.login_button.set_child(Some(&content));
+                }
+            }
         });
+    }
+
+    /// Tells once that the database was converted, and where the old file
+    /// is.
+    pub(crate) fn report_converted(&self, converted: &kontofux_app::unlock_page::Converted) {
+        let message = converted.message();
+        crate::widgets::alert(self, message.heading.as_deref().unwrap_or_default(), &message.body);
     }
 
     /// Enables/disables the setup form and shows progress on its button

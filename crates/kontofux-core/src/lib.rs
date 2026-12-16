@@ -109,8 +109,8 @@ pub use settings::{
     SettingsError,
 };
 pub use storage::{
-    BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, DatabaseFile, Restored, SaveReport,
-    UnlockedDatabase,
+    BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, Conversion, DatabaseFile, Restored,
+    SaveReport, UnlockedDatabase,
 };
 pub use sync::{
     BalanceUpdate, BankStatement, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions,
@@ -252,6 +252,10 @@ pub fn save_database(file: &DatabaseFile, key: &DatabaseKey, database: &Database
 pub fn peek_schema_version(path: &Path) -> std::io::Result<Option<u32>> {
     storage::peek_schema_version(path)
 }
+
+/// The schema version this build writes; a database file with an older
+/// one is converted when it is opened (see [`peek_schema_version`]).
+pub const CURRENT_SCHEMA_VERSION: u32 = schema::CURRENT_VERSION;
 
 /// The time of the oldest content any backup of the database at `path`
 /// holds (`.bak`, `.v<N>.bak`, legacy `.damaged` files, `backups/`), for
