@@ -700,8 +700,8 @@ you change your password: delete them if you think an old password became
 known. If `database.kfxdb` is ever damaged, the password page offers
 **Restore Backup…**: it keeps the damaged file in `backups/` and then puts
 the backup in its place. Changes made after the backup was written are not
-in it. If `database.kfxdb` is missing but backups of it are there,
-Kontofux says so instead of creating a new database, and offers to restore
+in it. If `database.kfxdb` is missing but backups or documents of it are
+there, Kontofux says so instead of creating a new database, and offers to restore
 the backup or to start over (the backups and documents found are moved to
 a folder `orphaned-<date and time>`, nothing is deleted).
 

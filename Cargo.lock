@@ -953,6 +953,7 @@ dependencies = [
  "postcard",
  "quick-xml",
  "serde",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

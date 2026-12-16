@@ -22,6 +22,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::attachments::DATED_MARKER;
 use crate::{backups, fs_atomic};
 
 /// The leftovers of an earlier database next to a database file (counts
@@ -40,6 +41,10 @@ pub struct Leftovers {
     pub backups: usize,
     /// Entries in `attachments/` (the encrypted documents).
     pub attachments: usize,
+    /// `.<name>.tmp-*` and the temp files of `.bak` and `.v<N>.bak`: copies
+    /// of the database a crash left while they were being written (often
+    /// complete).
+    pub unfinished: usize,
 }
 
 impl Leftovers {
@@ -48,10 +53,12 @@ impl Leftovers {
         *self == Leftovers::default()
     }
 
-    /// Whether a new database must not be created next to them: its saves
-    /// would replace or mix with backups of the earlier one.
+    /// Whether a new database must not be created next to them: any
+    /// leftover. Its saves would replace or mix with backups of the earlier
+    /// one, its collection of unused documents would delete the earlier
+    /// one's, and opening it would delete the crash's copies.
     pub fn block_creating(&self) -> bool {
-        self.backup || self.backups > 0
+        !self.is_empty()
     }
 }
 
@@ -61,6 +68,7 @@ enum Kind {
     Backup,
     MigrationOriginal,
     Damaged,
+    Unfinished,
     BackupsDir,
     AttachmentsDir,
 }
@@ -74,6 +82,7 @@ pub(crate) fn find(database_path: &Path) -> io::Result<Leftovers> {
             Kind::Backup => found.backup = true,
             Kind::MigrationOriginal => found.migration_originals += 1,
             Kind::Damaged => found.damaged += 1,
+            Kind::Unfinished => found.unfinished += 1,
             Kind::BackupsDir => found.backups = entries,
             Kind::AttachmentsDir => found.attachments = entries,
         }
@@ -111,7 +120,10 @@ pub fn folder_name(now: SystemTime) -> String {
     format!("orphaned-{}", backups::utc_stamp(now))
 }
 
-/// The leftovers' names, kinds and (for directories) entry counts.
+/// The leftovers' names, kinds and (for directories) entry counts. A
+/// symlink with a leftover's name is one too (counted as one entry, as
+/// what it points to is never looked at): moving it renames the link
+/// itself, and left in place a new database would use what it points to.
 fn scan(database_path: &Path) -> io::Result<Vec<(OsString, Kind, usize)>> {
     let (Some(dir), Some(file_name)) = (database_path.parent(), database_path.file_name().and_then(|n| n.to_str()))
     else {
@@ -130,22 +142,22 @@ fn scan(database_path: &Path) -> io::Result<Vec<(OsString, Kind, usize)>> {
         let name = entry.file_name();
         // The entry's own type: a symlink is never followed.
         let file_type = entry.file_type()?;
-        let kind = if file_type.is_file() {
+        let symlink = file_type.is_symlink();
+        let (is_file, is_dir) = (symlink || file_type.is_file(), symlink || file_type.is_dir());
+        let kind = if name == backups_name {
+            is_dir.then_some(Kind::BackupsDir)
+        } else if name == "attachments" {
+            is_dir.then_some(Kind::AttachmentsDir)
+        } else if is_file {
             name.to_str().and_then(|name| file_kind(file_name, name))
-        } else if file_type.is_dir() {
-            if name == backups_name {
-                Some(Kind::BackupsDir)
-            } else if name == "attachments" {
-                Some(Kind::AttachmentsDir)
-            } else {
-                None
-            }
         } else {
             None
         };
         let Some(kind) = kind else { continue };
         let entries = match kind {
-            Kind::BackupsDir | Kind::AttachmentsDir => fs::read_dir(entry.path())?.count(),
+            _ if symlink => 1,
+            Kind::BackupsDir => fs::read_dir(entry.path())?.count(),
+            Kind::AttachmentsDir => count_documents(&entry.path())?,
             _ => 1,
         };
         if entries > 0 {
@@ -155,14 +167,32 @@ fn scan(database_path: &Path) -> io::Result<Vec<(OsString, Kind, usize)>> {
     Ok(found)
 }
 
+/// The entries of the blob directory `dir`, without the marker the
+/// collection of unused documents writes there (`attachments.rs`).
+fn count_documents(dir: &Path) -> io::Result<usize> {
+    let mut count = 0;
+    for entry in fs::read_dir(dir)? {
+        if entry?.file_name() != DATED_MARKER {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 /// Whether the regular file `name` next to the database `file_name` is a
-/// copy of it: `.bak`, `.v<N>.bak` or `.damaged[-<n>]`.
+/// backup of it: `.bak`, `.v<N>.bak` or `.damaged[-<n>]`.
 pub(crate) fn is_copy_beside(file_name: &str, name: &str) -> bool {
-    file_kind(file_name, name).is_some()
+    file_kind(file_name, name).is_some_and(|kind| kind != Kind::Unfinished)
 }
 
 /// The kind of the regular file `name` next to the database `file_name`.
 fn file_kind(file_name: &str, name: &str) -> Option<Kind> {
+    // Temp files of the database, `.bak` and `.v<N>.bak` (`fs_atomic`).
+    if name.strip_prefix('.').and_then(|rest| rest.strip_prefix(file_name)).is_some_and(|rest| {
+        rest.strip_prefix('.').is_some_and(|rest| rest.starts_with("tmp-") || rest.contains(".tmp-"))
+    }) {
+        return Some(Kind::Unfinished);
+    }
     let suffix = name.strip_prefix(file_name)?;
     let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     if suffix == ".bak" {
@@ -197,7 +227,15 @@ mod tests {
 
     /// Every kind of leftover once, plus what is no leftover.
     fn leave_everything(dir: &TempDir) {
-        for name in ["db.kfxdb.bak", "db.kfxdb.v1.bak", "db.kfxdb.v2.bak", "db.kfxdb.damaged", "db.kfxdb.damaged-2"] {
+        for name in [
+            "db.kfxdb.bak",
+            "db.kfxdb.v1.bak",
+            "db.kfxdb.v2.bak",
+            "db.kfxdb.damaged",
+            "db.kfxdb.damaged-2",
+            ".db.kfxdb.tmp-1-ab",
+            ".db.kfxdb.bak.tmp-2-cd",
+        ] {
             fs::write(dir.join(name), name).unwrap();
         }
         fs::create_dir(dir.join("backups")).unwrap();
@@ -206,10 +244,11 @@ mod tests {
         for blob in ["a.kfxblob", "b.kfxblob"] {
             fs::write(dir.join("attachments").join(blob), b"blob").unwrap();
         }
+        fs::write(dir.join("attachments").join(DATED_MARKER), b"").unwrap();
         for name in [
             "db.kfxdb.lock",
             "settings.xml",
-            ".db.kfxdb.tmp-1-ab",
+            ".other.kfxdb.tmp-1-ab",
             "db.kfxdb.vx.bak",
             "db.kfxdb.damaged-",
             "other.kfxdb.bak",
@@ -225,7 +264,9 @@ mod tests {
 
         let found = find(&dir.join("db.kfxdb")).unwrap();
 
-        assert_eq!(found, Leftovers { backup: true, migration_originals: 2, damaged: 2, backups: 1, attachments: 2 });
+        let expected =
+            Leftovers { backup: true, migration_originals: 2, damaged: 2, backups: 1, attachments: 2, unfinished: 2 };
+        assert_eq!(found, expected);
         assert!(found.block_creating());
     }
 
@@ -235,17 +276,27 @@ mod tests {
         assert!(find(&dir.join("absent").join("db.kfxdb")).unwrap().is_empty(), "no directory");
         fs::create_dir(dir.join("backups")).unwrap();
         fs::create_dir(dir.join("attachments")).unwrap();
+        fs::write(dir.join("attachments").join(DATED_MARKER), b"").unwrap();
         fs::write(dir.join("settings.xml"), b"settings").unwrap();
 
         assert!(find(&dir.join("db.kfxdb")).unwrap().is_empty());
     }
 
+    /// Documents too: a new database's collection of unused documents
+    /// would delete the earlier one's.
     #[test]
-    fn only_backups_block_creating() {
-        let documents = Leftovers { attachments: 3, damaged: 1, migration_originals: 1, ..Leftovers::default() };
-        assert!(!documents.block_creating());
-        assert!(Leftovers { backups: 1, ..documents }.block_creating());
-        assert!(Leftovers { backup: true, ..documents }.block_creating());
+    fn any_leftover_blocks_creating() {
+        assert!(!Leftovers::default().block_creating());
+        for one in [
+            Leftovers { backup: true, ..Leftovers::default() },
+            Leftovers { migration_originals: 1, ..Leftovers::default() },
+            Leftovers { damaged: 1, ..Leftovers::default() },
+            Leftovers { backups: 1, ..Leftovers::default() },
+            Leftovers { attachments: 1, ..Leftovers::default() },
+            Leftovers { unfinished: 1, ..Leftovers::default() },
+        ] {
+            assert!(one.block_creating(), "{one:?}");
+        }
     }
 
     #[test]
@@ -259,6 +310,8 @@ mod tests {
         let folder = folder.expect("something was moved");
         assert_eq!(folder, dir.join("orphaned-2026-12-16T090507Z"));
         let moved = [
+            ".db.kfxdb.bak.tmp-2-cd",
+            ".db.kfxdb.tmp-1-ab",
             "attachments",
             "backups",
             "db.kfxdb.bak",
@@ -273,7 +326,7 @@ mod tests {
         left.sort();
         assert_eq!(names(dir.path()), left);
         assert_eq!(fs::read(folder.join("db.kfxdb.bak")).unwrap(), b"db.kfxdb.bak", "renamed, not rewritten");
-        assert_eq!(names(&folder.join("attachments")), ["a.kfxblob", "b.kfxblob"]);
+        assert_eq!(names(&folder.join("attachments")), [DATED_MARKER, "a.kfxblob", "b.kfxblob"]);
         assert!(find(&dir.join("db.kfxdb")).unwrap().is_empty());
         assert_eq!(set_aside(&dir.join("db.kfxdb"), now()).unwrap(), None, "nothing left to move");
     }
@@ -289,7 +342,7 @@ mod tests {
 
         assert_eq!(set_aside(&dir.join("db.kfxdb"), now()).unwrap(), Some(folder.clone()));
 
-        assert_eq!(names(&folder).len(), 7);
+        assert_eq!(names(&folder).len(), 9);
     }
 
     #[test]
@@ -307,9 +360,13 @@ mod tests {
         assert_eq!(fs::read(dir.join("db.kfxdb.bak")).unwrap(), b"the leftover");
     }
 
+    /// A symlink with a leftover's name (documents moved to another disk)
+    /// is a leftover: left in place, a new database would use, and collect,
+    /// what it points to. It is moved as a link; what it points to is never
+    /// looked at or touched.
     #[cfg(unix)]
     #[test]
-    fn symlinks_are_neither_counted_nor_moved_nor_followed() {
+    fn symlinks_are_counted_and_moved_but_never_followed() {
         let dir = TempDir::new("leftovers-symlinks");
         let elsewhere = TempDir::new("leftovers-symlink-targets");
         fs::write(elsewhere.join("file"), b"not ours").unwrap();
@@ -317,15 +374,20 @@ mod tests {
         fs::write(elsewhere.join("dir").join("blob"), b"not ours").unwrap();
         std::os::unix::fs::symlink(elsewhere.join("file"), dir.join("db.kfxdb.bak")).unwrap();
         std::os::unix::fs::symlink(elsewhere.join("dir"), dir.join("attachments")).unwrap();
-        fs::write(dir.join("db.kfxdb.damaged"), b"damaged").unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("absent"), dir.join("backups")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("file"), dir.join("settings.xml")).unwrap();
 
-        assert_eq!(find(&dir.join("db.kfxdb")).unwrap(), Leftovers { damaged: 1, ..Leftovers::default() });
+        let found = find(&dir.join("db.kfxdb")).unwrap();
+
+        assert_eq!(found, Leftovers { backup: true, backups: 1, attachments: 1, ..Leftovers::default() });
         let folder = set_aside(&dir.join("db.kfxdb"), now()).unwrap().unwrap();
-
-        assert_eq!(names(&folder), ["db.kfxdb.damaged"]);
-        assert!(fs::symlink_metadata(dir.join("db.kfxdb.bak")).unwrap().file_type().is_symlink());
-        assert!(fs::symlink_metadata(dir.join("attachments")).unwrap().file_type().is_symlink());
+        assert_eq!(names(&folder), ["attachments", "backups", "db.kfxdb.bak"]);
+        for name in ["attachments", "backups", "db.kfxdb.bak"] {
+            assert!(fs::symlink_metadata(folder.join(name)).unwrap().file_type().is_symlink(), "{name}");
+        }
+        assert!(fs::symlink_metadata(dir.join("settings.xml")).is_ok(), "no leftover");
         assert_eq!(fs::read(elsewhere.join("file")).unwrap(), b"not ours");
         assert_eq!(names(&elsewhere.join("dir")), ["blob"]);
+        assert!(find(&dir.join("db.kfxdb")).unwrap().is_empty());
     }
 }

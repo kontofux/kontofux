@@ -268,25 +268,41 @@ impl KontofuxWindow {
         let weak_win = self.downgrade();
         crate::widgets::ask(self, &restore_backup_question(reason), move || {
             if let Some(win) = weak_win.upgrade() {
-                win.restore_backup();
+                win.restore_backup(reason);
             }
         });
     }
 
-    /// Restores the backup; the password page then says how it went (from
-    /// the page of a missing database too).
-    fn restore_backup(&self) {
+    /// Restores the backup; the password page then says how it went. A
+    /// failure from the page of a missing database is shown there, where
+    /// starting over stays possible.
+    fn restore_backup(&self, reason: RestoreReason) {
         let imp = self.imp();
         imp.restore_backup_button.set_visible(false);
         imp.show_database_button.set_visible(false);
         imp.login_error_label.set_visible(false);
-        imp.stack.set_visible_child_name("login");
+        imp.recover_error_label.set_visible(false);
+        imp.recover_restore_button.set_sensitive(false);
+        imp.recover_start_over_button.set_sensitive(false);
         let path = self.app().core().dirs().database_path();
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || kontofux_core::restore_database_backup(&path)).await;
             let Some(win) = weak_win.upgrade() else {
                 return;
+            };
+            win.imp().recover_restore_button.set_sensitive(true);
+            win.imp().recover_start_over_button.set_sensitive(true);
+            let restored = matches!(result, Ok(Ok(_)));
+            if restored || reason == RestoreReason::Damaged {
+                win.imp().stack.set_visible_child_name("login");
+            }
+            let show_failure = |message: &str| match reason {
+                RestoreReason::Damaged => win.show_login_error(message),
+                RestoreReason::Missing => {
+                    win.imp().recover_error_label.set_label(message);
+                    win.imp().recover_error_label.set_visible(true);
+                }
             };
             match result {
                 Ok(Ok(set_aside)) => {
@@ -305,11 +321,11 @@ impl KontofuxWindow {
                 }
                 Ok(Err(e)) => {
                     log::error!("Failed to restore the database backup: {e}");
-                    win.show_login_error(&gettext("The backup could not be restored."));
+                    show_failure(&gettext("The backup could not be restored."));
                 }
                 Err(_) => {
                     log::error!("Failed to restore the database backup: the worker thread panicked");
-                    win.show_login_error(&gettext("The backup could not be restored."));
+                    show_failure(&gettext("The backup could not be restored."));
                 }
             }
         });

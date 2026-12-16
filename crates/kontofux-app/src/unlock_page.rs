@@ -57,7 +57,7 @@ pub fn missing_database_message() -> UserMessage {
     UserMessage::alert(
         gettext("Your Database Is Missing"),
         gettext(
-            "Kontofux found backups of an earlier database, but not the database itself. It may have been moved or deleted.",
+            "Kontofux found backups or documents of an earlier database, but not the database itself. It may have been moved or deleted.",
         ),
     )
 }
@@ -88,7 +88,7 @@ pub enum RestoreReason {
 pub fn restore_backup_question(reason: RestoreReason) -> Question {
     let body = match reason {
         RestoreReason::Damaged => gettext(
-            "The database file is damaged. Kontofux keeps a backup of the database as it was when you last started working with it. Changes made after that are not in the backup.\n\nThe damaged file is kept next to the database, so nothing is deleted.",
+            "The database file is damaged. Kontofux keeps a backup of the database as it was when you last started working with it. Changes made after that are not in the backup.\n\nThe damaged file is kept in the “backups” folder next to the database, so nothing is deleted.",
         ),
         RestoreReason::Missing => gettext(
             "Kontofux keeps a backup of the database as it was when you last started working with it. Changes made after that are not in the backup.",
@@ -239,8 +239,8 @@ impl UnlockError {
 pub enum CreateError {
     /// Another Kontofux has the file open (it was created meanwhile).
     AlreadyOpen,
-    /// Backups of an earlier database appeared next to the missing file
-    /// meanwhile: the first page is decided again ([`FirstPage::Recover`]).
+    /// Backups or documents of an earlier database appeared next to the
+    /// missing file meanwhile: the first page is decided again ([`FirstPage::Recover`]).
     LeftoversFound,
     Failed,
 }
@@ -251,7 +251,7 @@ impl CreateError {
         match self {
             CreateError::AlreadyOpen => UnlockError::AlreadyOpen.message(),
             CreateError::LeftoversFound => UserMessage::text(gettext(
-                "Kontofux found backups of an earlier database, so it did not create a new one.",
+                "Kontofux found backups or documents of an earlier database, so it did not create a new one.",
             )),
             CreateError::Failed => UserMessage::text(gettext("Could not create the database. Please try again.")),
         }

@@ -26,18 +26,22 @@ use std::process::Command;
 /// System-specific code the portable crates may contain: (file relative to
 /// the workspace, pattern, why).
 const ALLOWED: &[(&str, &str, &str)] = &[
-    ("crates/kontofux-core/src/fs_atomic.rs", "libc", "renameat2(RENAME_NOREPLACE) on Linux"),
-    ("crates/kontofux-core/src/fs_atomic.rs", "std::os", "renameat2's paths, owner-only permissions on Unix"),
-    ("crates/kontofux-core/src/fs_atomic.rs", "cfg(target_os)", "renameat2 on Linux"),
-    ("crates/kontofux-core/src/fs_atomic.rs", "cfg(unix)", "permissions and directory fsync, Unix tests"),
-    ("crates/kontofux-core/src/storage.rs", "cfg(unix)", "test of the files' permissions"),
-    ("crates/kontofux-core/src/storage.rs", "std::os", "test of the files' permissions"),
+    ("crates/kontofux-core/src/fs_atomic.rs", "libc", "renames that never replace on Linux and macOS"),
+    ("crates/kontofux-core/src/fs_atomic.rs", "windows_sys", "MoveFileExW, the rename that never replaces"),
+    ("crates/kontofux-core/src/fs_atomic.rs", "std::os", "the renames' paths, owner-only permissions on Unix"),
+    ("crates/kontofux-core/src/fs_atomic.rs", "cfg(target_os)", "the renames on Linux and macOS"),
+    ("crates/kontofux-core/src/fs_atomic.rs", "cfg(unix)", "permissions, times and directory fsync, Unix tests"),
+    ("crates/kontofux-core/src/fs_atomic.rs", "cfg(windows)", "MoveFileExW on Windows"),
+    ("crates/kontofux-core/src/storage.rs", "cfg(unix)", "tests of the files' permissions, a symlinked database"),
+    ("crates/kontofux-core/src/storage.rs", "std::os", "tests of the files' permissions, a symlinked database"),
+    ("crates/kontofux-core/src/backups.rs", "cfg(unix)", "test that symlinked backups count"),
+    ("crates/kontofux-core/src/backups.rs", "std::os", "test that symlinked backups count"),
     ("crates/kontofux-core/src/test_util.rs", "cfg(unix)", "owner-only test directories"),
     ("crates/kontofux-core/src/test_util.rs", "std::os", "owner-only test directories"),
     ("crates/kontofux-core/src/attachments.rs", "cfg(unix)", "test that symlinks are never followed"),
     ("crates/kontofux-core/src/attachments.rs", "std::os", "test that symlinks are never followed"),
-    ("crates/kontofux-core/src/leftovers.rs", "cfg(unix)", "test that symlinks are never followed"),
-    ("crates/kontofux-core/src/leftovers.rs", "std::os", "test that symlinks are never followed"),
+    ("crates/kontofux-core/src/leftovers.rs", "cfg(unix)", "test that symlinks are moved, never followed"),
+    ("crates/kontofux-core/src/leftovers.rs", "std::os", "test that symlinks are moved, never followed"),
     ("crates/kontofux-platform/src/time.rs", "libc", "the C library's local time (std knows no time zones)"),
     ("crates/kontofux-platform/src/time.rs", "cfg(unix)", "localtime_r on Unix, the time zone test"),
     ("crates/kontofux-platform/src/time.rs", "cfg(windows)", "localtime_s on Windows"),
@@ -250,7 +254,7 @@ fn identifiers(code: &str) -> Vec<(usize, &str)> {
 }
 
 /// The system-specific patterns in `source` (Rust code), each with the line
-/// it is on: `libc`, `std::os`, `cfg(unix)` (and the other predicates of
+/// it is on: `libc`, `windows_sys`, `std::os`, `cfg(unix)` (and the other predicates of
 /// [`SYSTEM_PREDICATES`], also inside `cfg!`, `cfg_attr`, `not`, `any`), and
 /// toolkit paths such as `gtk::`.
 fn system_specific_code(source: &str) -> Vec<(usize, String)> {
@@ -263,7 +267,7 @@ fn system_specific_code(source: &str) -> Vec<(usize, String)> {
         let path_continues = after.starts_with("::");
         let next_word = words.get(index + 1).map(|&(_, next)| next);
         let pattern = match word {
-            "libc" => Some("libc".to_owned()),
+            "libc" | "windows_sys" => Some(word.to_owned()),
             "os" if path_continues && next_word.is_some_and(|next| OS_MODULES.contains(&next)) => {
                 Some("std::os".to_owned())
             }
@@ -348,6 +352,7 @@ use std::{fs, os::windows::io::AsRawHandle};
 #[cfg(not(unix))]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn f() { if cfg!(windows) { unsafe { libc::sync() }; } let window = gtk::Window::new(); }
+use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 "#;
     let found = system_specific_code(source);
     let expected = [
@@ -358,6 +363,7 @@ fn f() { if cfg!(windows) { unsafe { libc::sync() }; } let window = gtk::Window:
         (6, "cfg(windows)"),
         (6, "libc"),
         (6, "gtk::"),
+        (7, "windows_sys"),
     ];
     assert_eq!(found, expected.map(|(line, pattern)| (line, pattern.to_owned())));
 }

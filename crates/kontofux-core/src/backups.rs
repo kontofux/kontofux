@@ -79,7 +79,8 @@ pub(crate) fn keep(database_path: &Path, now: SystemTime, reason: Reason) -> io:
 /// `.v<N>.bak`, `.damaged[-<n>]` and of every file in `backups/` (the time
 /// of a backup's content: links share it, copies are given it). `None`
 /// without backups; the epoch if a backup's time can't be read, so that
-/// nothing a backup may need is taken for unneeded. Symlinks don't count.
+/// nothing a backup may need is taken for unneeded. A symlink of such a
+/// name counts with the time of what it points to (a dangling one not).
 pub(crate) fn oldest_content_time(database_path: &Path) -> io::Result<Option<SystemTime>> {
     let file_name = database_path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     let beside = regular_files(database_path.parent().unwrap_or(Path::new("")), |name| {
@@ -89,8 +90,9 @@ pub(crate) fn oldest_content_time(database_path: &Path) -> io::Result<Option<Sys
     Ok(beside.into_iter().chain(in_backups).map(|modified| modified.unwrap_or(UNIX_EPOCH)).min())
 }
 
-/// The modification times of the regular files in `dir` whose names
-/// `wanted` accepts (none if `dir` doesn't exist).
+/// The modification times of the files in `dir` whose names `wanted`
+/// accepts, symlinks to files with their target's (none if `dir` doesn't
+/// exist).
 fn regular_files(dir: &Path, wanted: impl Fn(&str) -> bool) -> io::Result<Vec<Option<SystemTime>>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -103,8 +105,19 @@ fn regular_files(dir: &Path, wanted: impl Fn(&str) -> bool) -> io::Result<Vec<Op
         if !entry.file_name().to_str().is_some_and(&wanted) {
             continue;
         }
-        // The entry itself, not a symlink's target.
-        let metadata = entry.metadata()?;
+        // The entry itself, then a symlink's target (only read).
+        let mut metadata = entry.metadata()?;
+        if metadata.file_type().is_symlink() {
+            metadata = match std::fs::metadata(entry.path()) {
+                Ok(target) => target,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                // Unknown: counts as the oldest.
+                Err(_) => {
+                    times.push(None);
+                    continue;
+                }
+            };
+        }
         if metadata.file_type().is_file() {
             times.push(metadata.modified().ok());
         }
@@ -194,6 +207,27 @@ mod tests {
         assert_eq!(oldest_content_time(&path).unwrap(), Some(day(20)));
         write("backups/unknown file", day(10));
         assert_eq!(oldest_content_time(&path).unwrap(), Some(day(10)), "whatever is in backups/");
+    }
+
+    /// A symlinked backup (into a sync folder) counts with the time of
+    /// what it points to; a dangling one is nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_backup_counts_with_its_targets_time() {
+        use std::fs::{self, File};
+
+        let dir = crate::test_util::TempDir::new("backups-oldest-symlink");
+        let path = dir.join("db.kfxdb");
+        let target = dir.join("elsewhere");
+        fs::write(&target, b"x").unwrap();
+        let day_5 = UNIX_EPOCH + Duration::from_secs(5 * 86_400);
+        File::options().write(true).open(&target).unwrap().set_modified(day_5).unwrap();
+        std::os::unix::fs::symlink(dir.join("absent"), dir.join("db.kfxdb.v1.bak")).unwrap();
+        assert_eq!(oldest_content_time(&path).unwrap(), None, "dangling");
+
+        std::os::unix::fs::symlink(&target, dir.join("db.kfxdb.bak")).unwrap();
+
+        assert_eq!(oldest_content_time(&path).unwrap(), Some(day_5));
     }
 
     #[test]

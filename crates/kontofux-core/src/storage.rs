@@ -66,7 +66,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use blake2::{Blake2s256, Digest};
 
@@ -123,9 +123,12 @@ struct FileState {
     /// Whether this session's first save happened (it rotates the version
     /// the session started from to `.bak`; later saves leave `.bak` alone).
     first_save_done: bool,
-    /// The key block a save already kept the file from before for (a save
-    /// that failed after keeping it is retried without another copy).
-    kept_before_key: Option<Vec<u8>>,
+    /// A key block whose saves keep no file from before in `backups/`:
+    /// one a save already kept it for (a save that failed after keeping it
+    /// is retried without another copy), or the open-time KDF upgrade's
+    /// (the same password; its save may have failed, leaving the change to
+    /// the next save).
+    no_backup_for_key: Option<Vec<u8>>,
     /// The original of a database this session migrated from an older
     /// schema, if it could not be linked when opening: written before the
     /// first save.
@@ -161,7 +164,7 @@ impl DatabaseFile {
                 hash: Blake2s256::digest(sealed).into(),
                 key_block: crypto::file_key_block(sealed).unwrap_or_default().to_vec(),
                 first_save_done: false,
-                kept_before_key: None,
+                no_backup_for_key: None,
                 pending_original,
                 blobs: database.referenced_blobs(),
             }),
@@ -185,17 +188,18 @@ impl DatabaseFile {
         now: SystemTime,
         password_change: PasswordChange,
     ) -> Result<(), DatabaseError> {
-        self.save_with(key, database, now, password_change, |tmp, path| fs::rename(tmp, path))
+        self.save_with(key, database, now, password_change, hash_file, |tmp, path| fs::rename(tmp, path))
     }
 
-    /// [`Self::save_at`], publishing the written file with `publish` (tests
-    /// make it fail).
+    /// [`Self::save_at`], hashing the file on disk with `hash_on_disk` and
+    /// publishing the written file with `publish` (tests make them fail).
     fn save_with(
         &self,
         key: &DatabaseKey,
         database: &Database,
         now: SystemTime,
         password_change: PasswordChange,
+        hash_on_disk: impl FnOnce(&Path) -> io::Result<Option<FileHash>>,
         publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
     ) -> Result<(), DatabaseError> {
         let blobs = database.referenced_blobs();
@@ -213,26 +217,33 @@ impl DatabaseFile {
         }
         let rotate = !state.first_save_done;
         let new_key_block = key.key_block().as_slice();
-        let changes_password = password_change == PasswordChange::KeepBackup
-            && state.key_block != new_key_block
-            && state.kept_before_key.as_deref() != Some(new_key_block);
+        if password_change == PasswordChange::NoBackup {
+            state.no_backup_for_key = Some(new_key_block.to_vec());
+        }
+        let changes_password =
+            state.key_block != new_key_block && state.no_backup_for_key.as_deref() != Some(new_key_block);
         if on_disk.is_some() && (rotate || changes_password) {
-            if hash_file(&self.path).map_err(read_error)? == Some(state.hash) {
-                if changes_password {
-                    // Best effort: a backup never fails a save.
-                    match backups::keep(&self.path, now, Reason::BeforePasswordChange) {
-                        Ok(_) => state.kept_before_key = Some(new_key_block.to_vec()),
-                        Err(e) => log::warn!("Could not keep the database from before the password change: {e}"),
+            // A file that can't be read whole is no backup, but the save
+            // replaces it all the same: failing would keep every later
+            // save of the session from reaching the disk.
+            match hash_on_disk(&self.path) {
+                Ok(Some(hash)) if hash == state.hash => {
+                    if changes_password {
+                        // Best effort: a backup never fails a save.
+                        match backups::keep(&self.path, now, Reason::BeforePasswordChange) {
+                            Ok(_) => state.no_backup_for_key = Some(new_key_block.to_vec()),
+                            Err(e) => log::warn!("Could not keep the database from before the password change: {e}"),
+                        }
+                    }
+                    if rotate {
+                        fs_atomic::replace_with_link_or_copy(&self.path, &sibling(&self.path, ".bak"))
+                            .map_err(write_error)?;
                     }
                 }
-                if rotate {
-                    fs_atomic::replace_with_link_or_copy(&self.path, &sibling(&self.path, ".bak"))
-                        .map_err(write_error)?;
-                }
-            } else {
-                log::warn!(
+                Ok(_) => log::warn!(
                     "The database file is not what was last read or written, although its version is: not keeping it as a backup"
-                );
+                ),
+                Err(e) => log::warn!("Could not read the database file to keep it as a backup: {e}"),
             }
         }
         state.first_save_done = true;
@@ -250,10 +261,17 @@ impl DatabaseFile {
 
         // Before publishing: a crash afterwards only leaves a blob dated
         // later than it had to be, never one that looks older than the
-        // backups that may still refer to it.
+        // backups that may still refer to it. A blob that can't be dated
+        // fails no save (that would keep every later one from reaching the
+        // disk); it keeps the time it was written, as before 0.0.6, and may
+        // be collected while an older backup still refers to it.
         let store = BlobStore::beside_database(&self.path);
+        let replaced = on_disk.as_ref().and_then(|_| fs::metadata(&self.path).and_then(|m| m.modified()).ok());
+        let retired_at = retire_time(now, replaced);
         for &dropped in state.blobs.difference(&blobs) {
-            store.retire(dropped, now).map_err(write_error)?;
+            if let Err(e) = store.retire(dropped, retired_at) {
+                log::warn!("Could not date a document the database no longer refers to: {e}");
+            }
         }
 
         let written = fs_atomic::write_via_temp_file(&self.path, &sealed, publish);
@@ -268,6 +286,14 @@ impl DatabaseFile {
         written.map_err(write_error)?;
         Ok(())
     }
+}
+
+/// When a save at `now` retires the blobs it drops: later than the content
+/// of the file it replaces (last modified at `replaced`), also when the
+/// clock was set back, as every backup that may refer to them has that
+/// content's time or an earlier one.
+fn retire_time(now: SystemTime, replaced: Option<SystemTime>) -> SystemTime {
+    replaced.and_then(|replaced| replaced.checked_add(Duration::from_secs(1))).map_or(now, |after| now.max(after))
 }
 
 /// Whether a save that changes the key block keeps the file from before
@@ -457,11 +483,14 @@ pub(crate) fn peek_schema_version(path: &Path) -> io::Result<Option<u32>> {
 /// (just read as `sealed`, decoded fine) as `<name>.v<from_version>.bak`
 /// by linking the file, unless such a file exists (an earlier migration of
 /// the same file kept it). Returns the original to write before the first
-/// save if it could not be linked (no hard links, or the file changed
-/// since it was read).
+/// save if it could not be linked (no hard links, a symlink, or the file
+/// changed since it was read).
 fn keep_migration_original(path: &Path, from_version: u32, sealed: &[u8]) -> Option<MigrationOriginal> {
     let target = migration_backup_path(path, from_version);
-    let unchanged = hash_file(path).ok().flatten() == Some(Blake2s256::digest(sealed).into());
+    // A hard link of a symlink would be another symlink (on Linux), not
+    // the original's bytes.
+    let regular = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file());
+    let unchanged = regular && hash_file(path).ok().flatten() == Some(Blake2s256::digest(sealed).into());
     let linked = unchanged && fs::hard_link(path, &target).and_then(|()| fs_atomic::sync_dir(parent(path)?)).is_ok();
     let exists = fs::symlink_metadata(&target).is_ok();
     (!linked && !exists).then(|| MigrationOriginal { from_version, bytes: sealed.to_vec() })
@@ -636,8 +665,14 @@ mod tests {
         let fail = |_: &Path, _: &Path| Err(io::Error::other("injected"));
 
         for second in 10..13 {
-            let failed =
-                unlocked.file.save_with(&new_key, &unlocked.database, at(second), PasswordChange::KeepBackup, fail);
+            let failed = unlocked.file.save_with(
+                &new_key,
+                &unlocked.database,
+                at(second),
+                PasswordChange::KeepBackup,
+                hash_file,
+                fail,
+            );
             assert!(failed.is_err());
         }
         unlocked.file.save_at(&new_key, &unlocked.database, at(20), PasswordChange::KeepBackup).unwrap();
@@ -847,20 +882,145 @@ mod tests {
         };
         let attachment = unlocked.database.add_statement(statement, blob, Timestamp(1)).unwrap();
         unlocked.file.save_at(&unlocked.key, &unlocked.database, at(100), PasswordChange::KeepBackup).unwrap();
+        // The file's own time, as if the clock had said `at(100)` then.
+        File::options().write(true).open(&path).unwrap().set_modified(at(100)).unwrap();
         File::options().write(true).open(&blob_file).unwrap().set_modified(at(5)).unwrap();
         unlocked.database.remove_attachment(attachment);
 
-        let failed =
-            unlocked.file.save_with(&unlocked.key, &unlocked.database, at(200), PasswordChange::KeepBackup, |_, _| {
+        let failed = unlocked.file.save_with(
+            &unlocked.key,
+            &unlocked.database,
+            at(200),
+            PasswordChange::KeepBackup,
+            hash_file,
+            |_, _| {
                 assert_eq!(modified(&blob_file), at(200), "retired before publishing");
                 Err(io::Error::other("injected"))
-            });
+            },
+        );
 
         assert!(failed.is_err());
         unlocked.file.save_at(&unlocked.key, &unlocked.database, at(300), PasswordChange::KeepBackup).unwrap();
         assert_eq!(modified(&blob_file), at(300), "still referenced on disk until then");
         unlocked.file.save_at(&unlocked.key, &unlocked.database, at(400), PasswordChange::KeepBackup).unwrap();
         assert_eq!(modified(&blob_file), at(300), "retired once");
+    }
+
+    /// A database with one statement, saved; the statement's attachment
+    /// and its blob file.
+    fn database_with_a_document(path: &Path) -> (UnlockedDatabase, u64, PathBuf) {
+        let mut unlocked = create_test(path, "pw");
+        let blob = BlobStore::beside_database(path).write(b"statement").unwrap();
+        let blob_file = path.with_file_name("attachments").join(format!("{}.kfxblob", blob.id.to_hex()));
+        let account = unlocked.database.add_account("Bank", "Giro".into(), AccountType::Checking, eur(0));
+        let statement = NewStatement {
+            account_id: account,
+            file_name: "statement.pdf".into(),
+            media_type: "application/pdf".into(),
+            info: StatementInfo::default(),
+        };
+        let attachment = unlocked.database.add_statement(statement, blob, Timestamp(1)).unwrap();
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        (unlocked, attachment, blob_file)
+    }
+
+    /// With the clock set back (a dead RTC before NTP), a blob is still
+    /// retired after the content of the file the save replaces, which its
+    /// backups share.
+    #[test]
+    fn a_clock_set_back_retires_after_the_replaced_file() {
+        let dir = TempDir::new("storage-retire-clock");
+        let path = dir.join("db.kfxdb");
+        let (mut unlocked, attachment, blob_file) = database_with_a_document(&path);
+        File::options().write(true).open(&path).unwrap().set_modified(at(1_000)).unwrap();
+        unlocked.database.remove_attachment(attachment);
+
+        unlocked.file.save_at(&unlocked.key, &unlocked.database, at(200), PasswordChange::KeepBackup).unwrap();
+
+        assert_eq!(modified(&blob_file), at(1_001));
+    }
+
+    #[test]
+    fn the_retire_time_is_now_unless_the_replaced_file_is_newer() {
+        assert_eq!(retire_time(at(200), None), at(200));
+        assert_eq!(retire_time(at(200), Some(at(100))), at(200));
+        assert_eq!(retire_time(at(200), Some(at(199))), at(200));
+        assert_eq!(retire_time(at(200), Some(at(200))), at(201));
+        assert_eq!(retire_time(at(200), Some(at(500))), at(501));
+    }
+
+    /// A blob that can't be dated (another owner, a read-only file on
+    /// Windows) fails no save: that would keep every later save of the
+    /// session from reaching the disk. It keeps its time (logged).
+    #[test]
+    fn a_blob_that_cant_be_retired_fails_no_save() {
+        let dir = TempDir::new("storage-retire-fails");
+        let path = dir.join("db.kfxdb");
+        let (mut unlocked, attachment, _) = database_with_a_document(&path);
+        // Nothing can be opened below a file (on Windows: "not found").
+        fs::rename(dir.join("attachments"), dir.join("moved")).unwrap();
+        fs::write(dir.join("attachments"), b"no directory").unwrap();
+        unlocked.database.remove_attachment(attachment);
+
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+
+        assert_eq!(open_copy(&path, "pw").unwrap(), unlocked.database);
+    }
+
+    /// A file on disk that can't be read whole (a bad sector, a network
+    /// hiccup) is no backup, but the save replaces it all the same, as
+    /// does every later save of the session.
+    #[test]
+    fn a_file_that_cant_be_read_whole_is_no_backup_and_still_saved_over() {
+        let dir = TempDir::new("storage-unreadable");
+        let path = dir.join("db.kfxdb");
+        let backup = dir.join("db.kfxdb.bak");
+        let unlocked = create_test(&path, "pw");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        drop(unlocked);
+        let old_backup = fs::read(&backup).unwrap();
+        let mut unlocked = open_test(&path, "pw").unwrap();
+        let unreadable = |_: &Path| -> io::Result<Option<FileHash>> { Err(io::Error::other("injected read error")) };
+        let new_key = change_password_test(&unlocked.key, "pw", "new").unwrap();
+        let rename = |tmp: &Path, path: &Path| fs::rename(tmp, path);
+
+        for (second, name) in [(10, "First"), (20, "Second")] {
+            unlocked.database.add_account("Group", name.to_string(), AccountType::Cash, eur(1));
+            let saved = unlocked.file.save_with(
+                &new_key,
+                &unlocked.database,
+                at(second),
+                PasswordChange::KeepBackup,
+                unreadable,
+                rename,
+            );
+            assert!(saved.is_ok(), "{name}: {saved:?}");
+            assert_eq!(open_copy(&path, "new").unwrap(), unlocked.database, "{name}");
+        }
+
+        assert_eq!(fs::read(&backup).unwrap(), old_backup, "not rotated");
+        assert!(!dir.join("backups").exists(), "nothing linked");
+    }
+
+    /// The open-time KDF upgrade keeps the password: if its save fails, the
+    /// next save writes the new key block and keeps no file "from before
+    /// the password change".
+    #[test]
+    fn a_failed_kdf_upgrade_save_is_no_password_change_later() {
+        let dir = TempDir::new("storage-kdf-upgrade-failed");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        // Another key block for the same password, as the upgrade makes.
+        let upgraded = change_password_test(&unlocked.key, "pw", "pw").unwrap();
+        let fail = |_: &Path, _: &Path| Err(io::Error::other("injected"));
+        let failed =
+            unlocked.file.save_with(&upgraded, &unlocked.database, at(10), PasswordChange::NoBackup, hash_file, fail);
+        assert!(failed.is_err());
+
+        unlocked.file.save_at(&upgraded, &unlocked.database, at(20), PasswordChange::KeepBackup).unwrap();
+
+        assert!(!dir.join("backups").exists(), "no password change");
+        assert_eq!(crypto::file_key_block(&fs::read(&path).unwrap()), Some(upgraded.key_block().as_slice()));
     }
 
     #[test]
@@ -1108,13 +1268,18 @@ mod tests {
         }
     }
 
+    /// Its collection of unused documents would delete the earlier
+    /// database's.
     #[test]
-    fn documents_alone_do_not_keep_a_database_from_being_created() {
+    fn documents_too_keep_a_database_from_being_created() {
         let dir = TempDir::new("storage-create-documents");
         fs::create_dir(dir.join("attachments")).unwrap();
         fs::write(dir.join("attachments").join("blob.kfxblob"), b"blob").unwrap();
 
-        assert!(create_with_kdf(&dir.join("db.kfxdb"), "pw", None, TEST_KDF).is_ok());
+        let created = create_with_kdf(&dir.join("db.kfxdb"), "pw", None, TEST_KDF);
+
+        assert!(matches!(created, Err(DatabaseError::LeftoversExist)), "{created:?}");
+        assert!(!dir.join("db.kfxdb").exists());
     }
 
     #[test]
@@ -1206,6 +1371,39 @@ mod tests {
         unlocked.file.save(&new_key, &unlocked.database).unwrap();
 
         assert_eq!(fs::read(v1_backup(&path)).unwrap(), original, "also when the first save changes the password");
+    }
+
+    /// The file changed between being read and being linked (it can't, under
+    /// the lock, but a file-sync tool or bit rot might): the bytes that were
+    /// read are kept instead, written before the first save.
+    #[test]
+    fn an_original_that_changed_on_disk_is_not_linked() {
+        let dir = TempDir::new("storage-migration-backup-changed");
+        let path = dir.join("db.kfxdb");
+        let original = write_v1_database(&path, "pw");
+        fs::write(&path, b"something else").unwrap();
+
+        let pending = keep_migration_original(&path, 1, &original).expect("kept for the first save");
+
+        assert_eq!(pending.bytes, original);
+        assert!(!v1_backup(&path).exists(), "nothing linked");
+    }
+
+    /// A database file that is a symlink (into a sync folder): its original
+    /// is kept as bytes, not as a link of the symlink.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_database_keeps_its_original_as_bytes() {
+        let dir = TempDir::new("storage-migration-backup-symlink");
+        let real = dir.join("elsewhere.kfxdb");
+        let original = write_v1_database(&real, "pw");
+        let path = dir.join("db.kfxdb");
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+
+        let pending = keep_migration_original(&path, 1, &original).expect("kept for the first save");
+
+        assert_eq!(pending.bytes, original);
+        assert!(fs::symlink_metadata(v1_backup(&path)).is_err(), "no symlink as backup");
     }
 
     #[test]

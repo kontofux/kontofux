@@ -150,9 +150,16 @@ fn a_created_database_nobody_wants_any_more_stays_locked() {
 /// Leaves what an earlier database leaves next to its file: the backup
 /// and an old document nothing refers to.
 fn leave_an_earlier_database(fixture: &Fixture) -> std::path::PathBuf {
-    let data = fixture.app.dirs().app_data_dir().to_path_buf();
-    std::fs::create_dir_all(data.join("attachments")).unwrap();
+    let data = fixture.app.dirs().app_data_dir();
+    std::fs::create_dir_all(data).unwrap();
     std::fs::write(data.join("database.kfxdb.bak"), b"the backup").unwrap();
+    leave_an_old_document(data)
+}
+
+/// Leaves a month-old document nothing refers to in `data`'s
+/// `attachments/`; its file.
+fn leave_an_old_document(data: &std::path::Path) -> std::path::PathBuf {
+    std::fs::create_dir_all(data.join("attachments")).unwrap();
     let blob = data.join("attachments").join(format!("{}.kfxblob", "ab".repeat(16)));
     std::fs::write(&blob, b"a document").unwrap();
     let month_ago = std::time::SystemTime::now() - Duration::from_secs(30 * 86_400);
@@ -192,13 +199,19 @@ fn starting_over_sets_the_leftovers_aside_and_then_a_database_can_be_created() {
     assert!(matches!(created, Ok(Some(_))), "{created:?}");
 }
 
+/// Documents that appear next to a database while it is created (a
+/// file-sync tool restoring the folder) belong to an earlier one: the
+/// created database's session must not collect them.
 #[test]
 fn a_created_database_collects_no_documents_it_never_had() {
     let fixture = Fixture::without_database("create-no-gc", Settings::default());
-    let blob = leave_an_earlier_database(&fixture);
-    std::fs::remove_file(fixture.app.dirs().app_data_dir().join("database.kfxdb.bak")).unwrap();
+    let data = fixture.app.dirs().app_data_dir().to_path_buf();
+    let blob = data.join("attachments").join(format!("{}.kfxblob", "ab".repeat(16)));
 
-    let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), || true));
+    let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), move || {
+        leave_an_old_document(&data);
+        true
+    }));
 
     assert!(matches!(created, Ok(Some(_))), "{created:?}");
     // A collection would be a task waiting for its worker.
@@ -217,23 +230,52 @@ fn leave_a_blob(fixture: &Fixture, id: u8, days_ago: u64) -> std::path::PathBuf 
     blob
 }
 
+/// Leaves a backup in `backups/` whose content is `days_ago` old.
+fn leave_a_backup(fixture: &Fixture, days_ago: u64) {
+    let dir = fixture.app.dirs().app_data_dir().join("backups");
+    std::fs::create_dir_all(&dir).unwrap();
+    let backup = dir.join("2026-11-01T000000Z-manual.kfxdb");
+    std::fs::write(&backup, b"an old backup").unwrap();
+    let modified = std::time::SystemTime::now() - Duration::from_secs(days_ago * 86_400);
+    std::fs::File::options().write(true).open(&backup).unwrap().set_modified(modified).unwrap();
+}
+
+/// The marker a Kontofux from 0.0.6 on keeps in `attachments/`: every
+/// document there that the database dropped is dated by when it did.
+fn mark_documents_dated(fixture: &Fixture) {
+    std::fs::write(fixture.app.dirs().app_data_dir().join("attachments").join(".dated"), b"").unwrap();
+}
+
 #[test]
 fn unlocking_collects_only_documents_no_backup_may_need() {
     let fixture = Fixture::new("gc-backups");
-    let data = fixture.app.dirs().app_data_dir().to_path_buf();
-    std::fs::create_dir(data.join("backups")).unwrap();
-    let backup = data.join("backups").join("2026-11-01T000000Z-manual.kfxdb");
-    std::fs::write(&backup, b"an old backup").unwrap();
-    let backup_time = std::time::SystemTime::now() - Duration::from_secs(45 * 86_400);
-    std::fs::File::options().write(true).open(&backup).unwrap().set_modified(backup_time).unwrap();
+    leave_a_backup(&fixture, 45);
     let before_backup = leave_a_blob(&fixture, 1, 60);
     let after_backup = leave_a_blob(&fixture, 2, 30);
+    mark_documents_dated(&fixture);
 
     let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
 
     assert!(matches!(unlocked, Ok(Some(_))), "{unlocked:?}");
     fixture.host.run_until(|| fixture.host.tasks() == 0 && !before_backup.exists());
     assert!(after_backup.exists(), "retired after the oldest backup: it may need it");
+}
+
+/// Kontofux before 0.0.6 left a document it dropped with the time it was
+/// written: a backup from before the upgrade may still need it, so the
+/// first unlock dates it instead of collecting it.
+#[test]
+fn the_first_unlock_after_the_upgrade_keeps_documents_the_backups_may_need() {
+    let fixture = Fixture::new("gc-upgrade");
+    leave_a_backup(&fixture, 10);
+    let dropped_before_the_upgrade = leave_a_blob(&fixture, 1, 60);
+    let marker = fixture.app.dirs().app_data_dir().join("attachments").join(".dated");
+
+    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
+
+    assert!(matches!(unlocked, Ok(Some(_))), "{unlocked:?}");
+    fixture.host.run_until(|| fixture.host.tasks() == 0 && marker.exists());
+    assert!(dropped_before_the_upgrade.exists());
 }
 
 #[test]

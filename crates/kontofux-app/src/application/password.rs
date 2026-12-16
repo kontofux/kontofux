@@ -182,7 +182,7 @@ impl App {
                 Ok(Ok(unlocked)) => Ok(app.start_session_if(unlocked, Opened::Created, still_wanted)),
                 Ok(Err(DatabaseError::Locked)) => Err(CreateError::AlreadyOpen),
                 Ok(Err(DatabaseError::LeftoversExist)) => {
-                    log::warn!("Did not create a database: backups of an earlier one are next to it");
+                    log::warn!("Did not create a database: backups or documents of an earlier one are next to it");
                     Err(CreateError::LeftoversFound)
                 }
                 Ok(Err(e)) => {

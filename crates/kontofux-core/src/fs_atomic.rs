@@ -182,8 +182,10 @@ pub(crate) fn replace_with_link_or_copy(src: &Path, dst: &Path) -> io::Result<Pl
 }
 
 /// Links `src` to a temp name next to `dst` with `link` (any error: copies
-/// instead), then moves it to `dst` with `publish`. `link` is a parameter
-/// so tests can make it fail.
+/// instead), then moves it to `dst` with `publish`. `link` and `publish`
+/// are parameters so tests can make them fail. A symlink at `src` is
+/// copied, never linked: a hard link to it would be another symlink (on
+/// Linux), not the file's content.
 fn place_via_temp_file(
     src: &Path,
     dst: &Path,
@@ -195,12 +197,12 @@ fn place_via_temp_file(
     let tmp_path = temp_path(dir, file_name)?;
 
     let placed = (|| -> io::Result<Placed> {
-        let placed = match link(src, &tmp_path) {
-            Ok(()) => Placed::Linked,
-            Err(_) => {
-                copy_to_new_file(src, &tmp_path)?;
-                Placed::Copied
-            }
+        let linked = !fs::symlink_metadata(src)?.file_type().is_symlink() && link(src, &tmp_path).is_ok();
+        let placed = if linked {
+            Placed::Linked
+        } else {
+            copy_to_new_file(src, &tmp_path)?;
+            Placed::Copied
         };
         publish(&tmp_path, dst)?;
         Ok(placed)
@@ -208,7 +210,11 @@ fn place_via_temp_file(
     // Also after publishing: renaming a name onto another link of the same
     // file does nothing, leaving the temp name.
     match fs::remove_file(&tmp_path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound && placed.is_ok() => return Err(e),
+        // Published: the temp name is only a leftover, removed under the
+        // lock at the next unlock.
+        Err(e) if e.kind() != io::ErrorKind::NotFound && placed.is_ok() => {
+            log::warn!("Could not remove the temp name of a file just put in place: {e}");
+        }
         _ => {}
     }
     let placed = placed?;
@@ -230,6 +236,28 @@ fn copy_to_new_file(src: &Path, tmp_path: &Path) -> io::Result<()> {
     file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     file.set_modified(modified)?;
     file.sync_all()
+}
+
+/// Sets the modification time of the existing file at `path` to `time`,
+/// synced (a directory fsync would not make another inode's times
+/// durable, e.g. on btrfs). The content is not touched.
+pub(crate) fn set_modified_durably(path: &Path, time: SystemTime) -> io::Result<()> {
+    let file = open_to_set_times(path)?;
+    file.set_modified(time)?;
+    file.sync_all()
+}
+
+/// Opened read-only: the owner may set a file's times without write
+/// permission (a document restored read-only still gets them).
+#[cfg(unix)]
+fn open_to_set_times(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+/// Opened for writing: setting times and flushing need write access.
+#[cfg(not(unix))]
+fn open_to_set_times(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).open(path)
 }
 
 /// Deletes leftover temp files in `dir` whose names `is_temp` accepts
@@ -287,10 +315,16 @@ pub(crate) fn sync_dir(_dir: &Path) -> io::Result<()> {
 /// the caller syncs the directories.
 pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     match rename_no_replace(from, to) {
-        Ok(()) => return Ok(()),
-        Err(e) if !is_unsupported(&e) => return Err(e),
-        Err(_) => {}
+        Ok(()) => Ok(()),
+        Err(e) if !is_unsupported(&e) => Err(e),
+        Err(_) => rename_if_absent(from, to),
     }
+}
+
+/// Renames `from` to `to` if nothing (also no symlink) is at `to`, checked
+/// just before: not atomic, so only for names only Kontofux writes, under
+/// the database's lock (or unguessable ones).
+fn rename_if_absent(from: &Path, to: &Path) -> io::Result<()> {
     match fs::symlink_metadata(to) {
         Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
@@ -303,10 +337,7 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 /// file, a symlink, also one to a directory) fails with
 /// [`io::ErrorKind::AlreadyExists`].
 pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    match builder.create(dir) {
+    match owner_only_dir_builder().create(dir) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             if fs::symlink_metadata(dir)?.file_type().is_dir() {
                 Ok(())
@@ -318,30 +349,63 @@ pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Moves `tmp_path` to `path` unless `path` exists: `renameat2` with
-/// `RENAME_NOREPLACE` where the kernel and filesystem support it, else a
-/// hard link (which never replaces either) and removal of the temp name.
+/// A builder of directories that are owner-only (0700) from the start.
+#[cfg(unix)]
+fn owner_only_dir_builder() -> fs::DirBuilder {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder
+}
+
+/// No mode bits off Unix (docs/architecture.md, "Portability").
+#[cfg(not(unix))]
+fn owner_only_dir_builder() -> fs::DirBuilder {
+    fs::DirBuilder::new()
+}
+
+/// Moves `tmp_path` to `path` unless `path` exists, failing with
+/// [`io::ErrorKind::AlreadyExists`] then. Atomically where the system
+/// offers a rename that never replaces ([`rename_no_replace`]), else by a
+/// hard link (which never replaces either) and removal of the temp name;
+/// where there are no hard links either (FAT, exFAT, some network and FUSE
+/// file systems), by a rename checked just before ([`rename_if_absent`]:
+/// every caller writes under the database's lock or an unguessable name).
 fn publish_without_replacing(tmp_path: &Path, path: &Path) -> io::Result<()> {
+    publish_without_replacing_with(tmp_path, path, rename_no_replace, |tmp, path| fs::hard_link(tmp, path))
+}
+
+/// [`publish_without_replacing`] with the system's rename that never
+/// replaces and its hard link as parameters, so tests can take them away.
+fn publish_without_replacing_with(
+    tmp_path: &Path,
+    path: &Path,
+    rename_no_replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    hard_link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     match rename_no_replace(tmp_path, path) {
         Ok(()) => return Ok(()),
         Err(e) if !is_unsupported(&e) => return Err(e),
         Err(_) => {}
     }
-    fs::hard_link(tmp_path, path)?;
-    // Published; a temp name that can't be removed is only a leftover.
-    let _ = fs::remove_file(tmp_path);
-    Ok(())
+    match hard_link(tmp_path, path) {
+        Ok(()) => {
+            // Published; a temp name that can't be removed is only a leftover.
+            let _ = fs::remove_file(tmp_path);
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => rename_if_absent(tmp_path, path),
+    }
 }
 
+/// Renames `from` to `to`, failing with [`io::ErrorKind::AlreadyExists`]
+/// instead of replacing anything at `to` (also a symlink), atomically:
+/// `renameat2(RENAME_NOREPLACE)` on Linux.
 #[cfg(target_os = "linux")]
-#[allow(unsafe_code)] // the crate's only unsafe code (lib.rs)
+#[allow(unsafe_code)] // core's unsafe code is in this file's system calls (lib.rs)
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
-    let c_path = |path: &Path| {
-        CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
-    };
     let (from, to) = (c_path(from)?, c_path(to)?);
     // SAFETY: both paths are valid NUL-terminated strings that outlive the
     // call; AT_FDCWD resolves them like `rename` does. The raw syscall (not
@@ -363,17 +427,78 @@ fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Renames `from` to `to` unless something is at `to`, atomically:
+/// `renamex_np(RENAME_EXCL)` on macOS (APFS and HFS+ support it; other file
+/// systems fail with `ENOTSUP`).
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // core's unsafe code is in this file's system calls (lib.rs)
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both paths are valid NUL-terminated strings that outlive the
+    // call; renamex_np only reads them.
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Renames `from` to `to` unless something is at `to`, atomically:
+/// `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` (`fs::rename` always
+/// replaces), which every Windows file system supports; written through,
+/// as Windows has no directory fsync ([`sync_dir`]). Like `fs::rename`, it
+/// renames a symlink itself. Paths longer than `MAX_PATH` need Windows'
+/// long path support (Kontofux's data directory is far shorter).
+#[cfg(windows)]
+#[allow(unsafe_code)] // core's unsafe code is in this file's system calls (lib.rs)
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+
+    let wide = |path: &Path| -> io::Result<Vec<u16>> {
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        wide.push(0);
+        Ok(wide)
+    };
+    let (from, to) = (wide(from)?, wide(to)?);
+    // SAFETY: both are valid NUL-terminated UTF-16 strings that outlive the
+    // call; MoveFileExW only reads them.
+    let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+    if moved != 0 {
+        Ok(())
+    } else {
+        // ERROR_ALREADY_EXISTS and ERROR_FILE_EXISTS are `AlreadyExists`.
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn rename_no_replace(_from: &Path, _to: &Path) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
-/// Whether `renameat2(RENAME_NOREPLACE)` failed only because the kernel,
-/// the filesystem or a seccomp filter doesn't offer it.
+/// `path` as a C string, for the system calls above.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+
+    std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+/// Whether [`rename_no_replace`] failed only because the kernel, the file
+/// system or a seccomp filter doesn't offer it.
 fn is_unsupported(error: &io::Error) -> bool {
     #[cfg(target_os = "linux")]
     if let Some(code) = error.raw_os_error() {
         return matches!(code, libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP | libc::EPERM);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(code) = error.raw_os_error() {
+        return matches!(code, libc::ENOTSUP | libc::EINVAL);
     }
     error.kind() == io::ErrorKind::Unsupported
 }
@@ -604,6 +729,151 @@ mod tests {
         let copied_again = place_via_temp_file(&src, &dst, no_links, publish_without_replacing);
         assert_eq!(copied_again.unwrap_err().kind(), io::ErrorKind::AlreadyExists, "a copy never replaces either");
         assert_eq!(leftover_temp_files(&dir), Vec::<String>::new());
+    }
+
+    fn unsupported(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// FAT, exFAT and many network file systems: no hard links, and (on
+    /// Linux) maybe no `RENAME_NOREPLACE` either. The copy is published
+    /// all the same, still never replacing.
+    #[test]
+    fn without_hard_links_or_a_no_replace_rename_the_copy_is_still_published() {
+        let dir = TempDir::new("atomic-copy-plain-rename");
+        let (src, week_ago) = content_from_a_week_ago(&dir);
+        let dst = dir.join("copy.kfxdb");
+        let publish = |tmp: &Path, dst: &Path| publish_without_replacing_with(tmp, dst, unsupported, unsupported);
+
+        let placed = place_via_temp_file(&src, &dst, unsupported, publish).unwrap();
+
+        assert_eq!(placed, Placed::Copied);
+        assert_eq!(fs::read(&dst).unwrap(), b"content");
+        assert_eq!(modified(&dst), week_ago);
+        fs::write(&src, b"newer content").unwrap();
+        let again = place_via_temp_file(&src, &dst, unsupported, publish);
+        assert_eq!(again.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&dst).unwrap(), b"content", "never replaced");
+        assert_eq!(leftover_temp_files(&dir), Vec::<String>::new());
+    }
+
+    /// Systems without a rename that never replaces publish by a hard link.
+    #[test]
+    fn without_a_no_replace_rename_a_hard_link_publishes() {
+        let dir = TempDir::new("atomic-publish-link");
+        let (tmp, dst) = (dir.join(".file.tmp-1-ab"), dir.join("file"));
+        fs::write(&tmp, b"new").unwrap();
+        let link = |tmp: &Path, dst: &Path| fs::hard_link(tmp, dst);
+
+        publish_without_replacing_with(&tmp, &dst, unsupported, link).unwrap();
+
+        assert_eq!(fs::read(&dst).unwrap(), b"new");
+        assert!(!tmp.exists(), "the temp name is gone");
+        fs::write(&tmp, b"newer").unwrap();
+        let error = publish_without_replacing_with(&tmp, &dst, unsupported, link).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&dst).unwrap(), b"new");
+    }
+
+    /// The system's own rename that never replaces (Linux, macOS, Windows;
+    /// a file system may lack it, then there is nothing to check here).
+    #[test]
+    fn the_systems_no_replace_rename_never_replaces() {
+        let dir = TempDir::new("atomic-no-replace");
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        fs::write(&from, b"from").unwrap();
+        fs::write(&to, b"to").unwrap();
+
+        match rename_no_replace(&from, &to) {
+            Err(e) if is_unsupported(&e) => return,
+            result => assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists),
+        }
+        assert_eq!(fs::read(&to).unwrap(), b"to");
+
+        fs::remove_file(&to).unwrap();
+        rename_no_replace(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"from");
+        assert!(!from.exists());
+        fs::create_dir(dir.join("folder")).unwrap();
+        rename_no_replace(&dir.join("folder"), &dir.join("moved")).unwrap();
+        assert!(dir.join("moved").is_dir(), "directories too");
+    }
+
+    #[test]
+    fn without_hard_links_the_rolling_backup_is_replaced_by_a_copy() {
+        let dir = TempDir::new("atomic-replace-copy");
+        let (src, week_ago) = content_from_a_week_ago(&dir);
+        let dst = dir.join("db.kfxdb.bak");
+        fs::write(&dst, b"older backup").unwrap();
+
+        let placed = place_via_temp_file(&src, &dst, unsupported, |tmp, dst| fs::rename(tmp, dst)).unwrap();
+
+        assert_eq!(placed, Placed::Copied);
+        assert_eq!(fs::read(&dst).unwrap(), b"content");
+        assert_eq!(modified(&dst), week_ago);
+        assert_eq!(leftover_temp_files(&dir), Vec::<String>::new());
+    }
+
+    /// Once the file is in place, a temp name that can't be removed is only
+    /// a leftover (removed at the next unlock), no failure.
+    #[test]
+    fn a_temp_name_left_after_publishing_is_no_failure() {
+        let dir = TempDir::new("atomic-temp-left");
+        let (src, _) = content_from_a_week_ago(&dir);
+        let dst = dir.join("db.kfxdb.bak");
+        // A directory where the temp name was can't be removed as a file.
+        let publish = |tmp: &Path, dst: &Path| fs::rename(tmp, dst).and_then(|()| fs::create_dir(tmp));
+
+        let placed = place_via_temp_file(&src, &dst, |src, tmp| fs::hard_link(src, tmp), publish);
+
+        assert_eq!(placed.unwrap(), Placed::Linked);
+        assert_eq!(fs::read(&dst).unwrap(), b"content");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_source_is_copied_not_linked() {
+        let dir = TempDir::new("atomic-symlink-source");
+        let (target, week_ago) = content_from_a_week_ago(&dir);
+        let src = dir.join("link.kfxdb");
+        std::os::unix::fs::symlink(&target, &src).unwrap();
+        let dst = dir.join("backups").join("copy.kfxdb");
+
+        assert_eq!(link_or_copy(&src, &dst).unwrap(), Placed::Copied);
+
+        assert!(fs::symlink_metadata(&dst).unwrap().file_type().is_file(), "the content, not a second symlink");
+        assert_eq!(fs::read(&dst).unwrap(), b"content");
+        assert_eq!(modified(&dst), week_ago, "the content's time");
+    }
+
+    #[test]
+    fn setting_a_files_time_keeps_its_content() {
+        let dir = TempDir::new("atomic-set-time");
+        let path = dir.join("blob");
+        fs::write(&path, b"content").unwrap();
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+
+        set_modified_durably(&path, at).unwrap();
+
+        assert_eq!(modified(&path), at);
+        assert_eq!(fs::read(&path).unwrap(), b"content");
+        assert_eq!(set_modified_durably(&dir.join("absent"), at).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_file_still_gets_its_time() {
+        let dir = TempDir::new("atomic-set-time-read-only");
+        let path = dir.join("blob");
+        fs::write(&path, b"content").unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+
+        set_modified_durably(&path, at).unwrap();
+
+        assert_eq!(modified(&path), at);
     }
 
     #[test]

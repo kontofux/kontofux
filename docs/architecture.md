@@ -97,8 +97,9 @@ are kept working there now, so that such an app can be built on them later:
   no `std::os`, no `cfg(unix)`, `cfg(windows)` or `cfg(target_os)`, no GUI
   toolkit. The exceptions are `kontofux-core/src/fs_atomic.rs` (durable,
   owner-only writes and the database's lock file belong to the storage
-  format's guarantees; its `renameat2` call is core's only `unsafe` code,
-  under `#![deny(unsafe_code)]`), `kontofux-platform`, whose functions are
+  format's guarantees; its renames that never replace, `renameat2` on
+  Linux, `renamex_np` on macOS and `MoveFileExW` on Windows, are core's only
+  `unsafe` code, under `#![deny(unsafe_code)]`), `kontofux-platform`, whose functions are
   the per-system implementations of what `std` lacks (`time.rs`: the C
   library's local time; `documents.rs`: the private directory's checks;
   `helper/`: starting the bank helper; all its `unsafe` code is in these
@@ -131,10 +132,15 @@ Known gaps, port work for a Windows or macOS app (not needed by Linux):
   `MOVEFILE_WRITE_THROUGH` would make it durable at once. A rename over a
   file another program holds open (a virus scanner, a backup tool) fails;
   the saver's retry covers that.
-- New files are published without replacing (`write_new_atomically`) by
-  `renameat2(RENAME_NOREPLACE)` on Linux and by a hard link elsewhere
-  (APFS and NTFS have them); `renamex_np(RENAME_EXCL)` on macOS and
-  `MoveFileExW` without replacing on Windows would avoid the second name.
+- New files (`write_new_atomically`, backups in `backups/`) are published
+  without replacing by `renameat2(RENAME_NOREPLACE)` on Linux,
+  `renamex_np(RENAME_EXCL)` on macOS (APFS, HFS+) and `MoveFileExW` without
+  `MOVEFILE_REPLACE_EXISTING` (written through) on Windows. Where the file
+  system lacks that (some Linux and macOS file systems), by a hard link, and
+  where there are no hard links either (FAT, exFAT, some network and FUSE
+  mounts), by a rename checked just before: not atomic, but every caller
+  writes under the database's lock or an unguessable name. `MoveFileExW`
+  needs Windows' long path support for paths over `MAX_PATH`.
 - macOS: `File::sync_all` is `fcntl(F_FULLFSYNC)`, also for the directory
   fsync; CI's macOS job runs the storage tests against it.
 - Windows: the bank helper launcher (`kontofux_platform::helper`) only
@@ -980,8 +986,12 @@ Files next to `database.kfxdb` (`storage.rs`):
   nothing until the next save. Before the file on disk is linked or rotated
   its bytes are compared with what the session last read or wrote (a
   BLAKE2s hash kept with the session, the file hashed in 64 KiB chunks): a
-  file that rotted on disk or was edited in place keeps the older `.bak` and
-  makes no backup; the save itself goes on and replaces it.
+  file that rotted on disk, was edited in place or can't be read whole (an
+  I/O error) keeps the older `.bak` and makes no backup; the save itself
+  goes on and replaces it.
+- The database file should be a regular file. If it is a symlink (into a
+  sync folder), backups and `.v<N>.bak` get a copy of what it points to,
+  never a link of the symlink.
 - Leftover `.database.kfxdb.tmp-*`, `.database.kfxdb.bak.tmp-*`,
   `.database.kfxdb.v<N>.bak.tmp-*` and `backups/.*.kfxdb.tmp-*` files of
   interrupted saves (complete old copies) are deleted after the next
@@ -1000,8 +1010,13 @@ Files next to `database.kfxdb` (`storage.rs`):
 - When the main file is missing but backups or documents of an earlier
   database are next to it (`leftovers.rs`), the app never offers a new
   database: it offers to restore the backup or to move the leftovers into
-  `orphaned-<UTC time>/` first (by rename); `create` refuses while a `.bak`
-  or a non-empty `backups/` exists.
+  `orphaned-<UTC time>/` first (by rename); `create` refuses while any
+  leftover exists. Leftovers are `.bak`, `.v<N>.bak`, `.damaged*`, the
+  temp files of the database and its backups (a crash's, often complete,
+  copies), a non-empty `backups/` and an `attachments/` with documents. A
+  symlink with such a name is one too: it is moved as a link, never
+  followed (left in place, a new database would use, and collect, what it
+  points to).
 
 The schema version sits in the authenticated header, *outside* the postcard
 encoding, so a reader knows which types to decode before decoding. Envelope
@@ -1095,6 +1110,19 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
   removes its attachments; their blobs go a week later, or once the backups
   from before are gone. The cost: blobs retired after the oldest kept
   backup stay as long as that backup.
+- The retire time is the save's time, but at least a second after the
+  modification time of the file the save replaces (a clock set back must
+  not date a blob before backups that share that file's time), and it is
+  synced to disk before the new version is published. A blob that can't be
+  dated fails no save (every later save would fail too); it keeps its time
+  and is logged.
+- Kontofux before 0.0.6 did not retire blobs. The first collection in an
+  `attachments/` without the marker file `.dated` (while there are
+  backups) retires every blob it would have deleted instead, then writes
+  the marker: the documents a backup from before the upgrade refers to
+  stay as long as that backup. Older versions ignore the marker.
+- An `attachments/` that is a symlink (documents moved to another disk) is
+  never collected: its documents may belong to another database.
 - Viewing: the blob is decrypted on a worker thread into a 0600 file with a
   random name in `$XDG_RUNTIME_DIR/kontofux[_dev]/documents` (0700,
   memory-backed, outside the bank helper's directory) and opened with
@@ -1293,7 +1321,8 @@ Every format change follows this procedure:
   it.
 - Files are written atomically (`fs_atomic.rs`): uniquely named temp file
   (pid + 64 random bits) in the same directory, fsync, rename (no-clobber
-  creation: `renameat2(RENAME_NOREPLACE)`, else a hard link), directory fsync
+  creation: a rename that never replaces, else a hard link, else a rename
+  checked just before; see "Portability"), directory fsync
   (a failure is reported); 0600 files. A directory the write creates is 0700
   from the start; an existing one is left as it is. Paths without a directory
   part are refused.
