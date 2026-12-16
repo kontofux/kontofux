@@ -65,7 +65,7 @@ use kontofux_core::{Database, DatabaseError, DatabaseFile, DatabaseKey, Settings
 
 use crate::application::{App, Notice};
 use crate::host::{KeepAlive, TimerId};
-use crate::message::UserMessage;
+use crate::message::{Question, UserMessage};
 use crate::worker;
 
 use crate::i18n::gettext;
@@ -340,6 +340,14 @@ impl SaveFailure {
         self != SaveFailure::ChangedOnDisk
     }
 
+    /// What the user is offered to do about it.
+    pub fn remedy(self) -> SaveRemedy {
+        match self {
+            SaveFailure::ChangedOnDisk => SaveRemedy::KeepMyVersion,
+            _ => SaveRemedy::TryAgain,
+        }
+    }
+
     /// One line for the banner that tells the user.
     pub fn message(self) -> UserMessage {
         UserMessage::text(match self {
@@ -351,6 +359,77 @@ impl SaveFailure {
             SaveFailure::ReadOnly => gettext("Changes not saved: the disk is read-only"),
             SaveFailure::Other => gettext("Your latest changes could not be saved"),
         })
+    }
+}
+
+/// What the user can do about a failed save, offered with the failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveRemedy {
+    /// Save again ([`crate::App::retry_save`]).
+    TryAgain,
+    /// Save over the file replaced from outside, keeping that one as a
+    /// backup ([`crate::App::keep_my_version`]; ask first with
+    /// [`keep_my_version_question`] where the user didn't see why).
+    KeepMyVersion,
+}
+
+impl SaveRemedy {
+    /// The label of the banner's button (no mnemonic).
+    pub fn banner_label(self) -> String {
+        match self {
+            SaveRemedy::TryAgain => gettext("Try Again"),
+            SaveRemedy::KeepMyVersion => gettext("Keep My Version…"),
+        }
+    }
+
+    /// The label of an alert's response (with a mnemonic); "Keep My
+    /// Version…" asks first.
+    pub fn response_label(self) -> String {
+        match self {
+            SaveRemedy::TryAgain => gettext("_Try Again"),
+            SaveRemedy::KeepMyVersion => gettext("_Keep My Version…"),
+        }
+    }
+}
+
+/// Asks before the session's version is saved over a database file that
+/// was replaced from outside.
+pub fn keep_my_version_question() -> Question {
+    Question {
+        message: UserMessage::alert(
+            gettext("Keep Your Version?"),
+            gettext(
+                "Another program replaced the database file. Your version is saved over it; the other version is kept as a backup, so nothing is lost.",
+            ),
+        ),
+        cancel: gettext("_Cancel"),
+        confirm: gettext("_Keep My Version"),
+        destructive: false,
+    }
+}
+
+/// Why "Keep My Version" did nothing ([`crate::App::keep_my_version`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepMyVersionError {
+    /// The database is locked.
+    Locked,
+    /// The other version could not be kept (logged): it was not saved over.
+    Failed,
+}
+
+impl KeepMyVersionError {
+    pub fn message(self) -> UserMessage {
+        match self {
+            KeepMyVersionError::Locked => {
+                UserMessage::text(gettext("Your version was not saved: the database is locked"))
+            }
+            KeepMyVersionError::Failed => UserMessage::alert(
+                gettext("Your Version Was Not Saved"),
+                gettext(
+                    "The other version of the database file could not be kept as a backup, so Kontofux did not save over it.",
+                ),
+            ),
+        }
     }
 }
 
@@ -1025,6 +1104,8 @@ mod tests {
         assert_eq!(SaveFailure::of(&DatabaseError::Encryption), SaveFailure::Other);
         assert!(!SaveFailure::ChangedOnDisk.is_retryable(), "saving again would hit the same refusal");
         assert!(SaveFailure::DiskFull.is_retryable());
+        assert_eq!(SaveFailure::ChangedOnDisk.remedy(), SaveRemedy::KeepMyVersion, "retrying can't help");
+        assert_eq!(SaveFailure::DiskFull.remedy(), SaveRemedy::TryAgain);
         let messages = [
             SaveFailure::ChangedOnDisk,
             SaveFailure::DiskFull,

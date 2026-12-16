@@ -62,7 +62,7 @@ use kontofux_app::depot_edit;
 use kontofux_app::depot_rows::{self, ScopeContent};
 use kontofux_app::lifecycle::{close_after_save, close_decision, CloseAction, CloseState, PendingClose};
 use kontofux_app::row_list::Pending;
-use kontofux_app::saver::SaveFailure;
+use kontofux_app::saver::{keep_my_version_question, SaveFailure, SaveRemedy};
 use kontofux_app::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use kontofux_app::transaction_rows::transfer_of;
 use kontofux_app::window::{
@@ -367,9 +367,18 @@ mod imp {
             self.lock_refused_banner.connect_button_clicked(|banner| banner.set_revealed(false));
             let win = obj.downgrade();
             self.save_error_banner.connect_button_clicked(move |_| {
-                if let Some(win) = win.upgrade() {
-                    let app = win.app();
-                    app.core().retry_save();
+                let Some(win) = win.upgrade() else { return };
+                let app = win.app();
+                match app.core().save_failure().map(SaveFailure::remedy) {
+                    Some(SaveRemedy::KeepMyVersion) => {
+                        let weak = win.downgrade();
+                        crate::widgets::ask(&win, &keep_my_version_question(), move || {
+                            if let Some(win) = weak.upgrade() {
+                                win.keep_my_version();
+                            }
+                        });
+                    }
+                    Some(SaveRemedy::TryAgain) | None => app.core().retry_save(),
                 }
             });
 
@@ -1516,12 +1525,36 @@ impl KontofuxWindow {
         dialog.present(Some(self));
     }
 
+    /// Saves this session's version over a database file replaced from
+    /// outside, keeping that one as a backup (the user agreed); says so if
+    /// it can't. A close that waits for the save goes on once it is saved,
+    /// and is given up if nothing could be saved.
+    fn keep_my_version(&self) {
+        let keeping = self.app().core().keep_my_version();
+        let weak = self.downgrade();
+        glib::spawn_future_local(async move {
+            let kept = keeping.await;
+            let Some(win) = weak.upgrade() else { return };
+            if let Err(error) = kept {
+                if win.imp().pending_close.get() == PendingClose::Save {
+                    win.imp().pending_close.set(PendingClose::Nothing);
+                }
+                let message = error.message();
+                match message.heading {
+                    Some(heading) => crate::widgets::alert(&win, &heading, &message.body),
+                    None => win.show_toast(&message.body),
+                }
+            }
+        });
+    }
+
     /// Shows or hides the "changes could not be saved" banner, with the
-    /// cause in its title.
+    /// cause in its title and what can be done about it on its button.
     pub(crate) fn set_save_failure(&self, failure: Option<SaveFailure>) {
         let banner = &self.imp().save_error_banner;
         if let Some(failure) = failure {
             banner.set_title(&failure.message().body);
+            banner.set_button_label(Some(&failure.remedy().banner_label()));
         } else {
             // Saved after all: nothing keeps the database from locking.
             self.imp().lock_refused_banner.set_revealed(false);
@@ -1629,16 +1662,17 @@ impl KontofuxWindow {
     }
 
     fn confirm_close_with_unsaved_changes(&self) {
-        let cause = self.app().core().save_failure().unwrap_or(SaveFailure::Other).message().body;
-        let body =
-            gettext("{cause}. If you close Kontofux now, your latest changes will be lost.").replace("{cause}", &cause);
+        let failure = self.app().core().save_failure().unwrap_or(SaveFailure::Other);
+        let remedy = failure.remedy();
+        let body = gettext("{cause}. If you close Kontofux now, your latest changes will be lost.")
+            .replace("{cause}", &failure.message().body);
         let dialog = adw::AlertDialog::new(Some(&gettext("Unsaved Changes")), Some(&body));
         dialog.add_response("cancel", &gettext("_Cancel"));
         dialog.add_response("discard", &gettext("Close _Without Saving"));
-        dialog.add_response("retry", &gettext("_Try Again"));
+        dialog.add_response("remedy", &remedy.response_label());
         dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-        dialog.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some("retry"));
+        dialog.set_response_appearance("remedy", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("remedy"));
         dialog.set_close_response("cancel");
 
         let weak_win = self.downgrade();
@@ -1646,13 +1680,22 @@ impl KontofuxWindow {
             let Some(win) = weak_win.upgrade() else {
                 return;
             };
-            match response {
-                "retry" => {
+            match (response, remedy) {
+                ("remedy", SaveRemedy::TryAgain) => {
                     win.imp().pending_close.set(PendingClose::Save);
                     let app = win.app();
                     app.core().retry_save();
                 }
-                "discard" => {
+                ("remedy", SaveRemedy::KeepMyVersion) => {
+                    let weak = win.downgrade();
+                    crate::widgets::ask(&win, &keep_my_version_question(), move || {
+                        if let Some(win) = weak.upgrade() {
+                            win.imp().pending_close.set(PendingClose::Save);
+                            win.keep_my_version();
+                        }
+                    });
+                }
+                ("discard", _) => {
                     win.imp().discard_unsaved.set(true);
                     win.close();
                 }

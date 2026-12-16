@@ -24,7 +24,7 @@ use kontofux_app::host::Host;
 use kontofux_app::backups::{BackupList, BackupRow, RestoreError};
 use kontofux_app::change::Change;
 use kontofux_app::lifecycle::LockTrigger;
-use kontofux_app::saver::MAX_SAVE_DELAY;
+use kontofux_app::saver::{SaveFailure, SaveRemedy, MAX_SAVE_DELAY};
 use kontofux_core::{
     AccountType, BackupKind, BackupReason, BackupSettings, Currency, Database, Money, PasswordEra, PaymentDraft,
     PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, Settings, Timestamp,
@@ -72,6 +72,7 @@ const MANUAL: BackupKind = BackupKind::Made(BackupReason::Manual);
 const BEFORE_IMPORT: BackupKind = BackupKind::Made(BackupReason::BeforeImport);
 const BEFORE_RESTORE: BackupKind = BackupKind::Made(BackupReason::BeforeRestore);
 const SET_ASIDE: BackupKind = BackupKind::Made(BackupReason::SetAside);
+const REPLACED: BackupKind = BackupKind::Made(BackupReason::Replaced);
 const NEW_PASSWORD: &str = "new password";
 
 /// Restores `checked`, with a window that still wants it.
@@ -508,4 +509,34 @@ fn unfinished_orders_of_a_restored_backup_get_an_unknown_outcome() {
     assert!(fixture.recorder.has_heard("session started: 0 interrupted, restored with 1 unfinished, undo"));
     let state = fixture.app.with_database(|db| db.payment_order(order).map(|order| order.state().clone()));
     assert_eq!(state, Some(Some(PaymentOrderState::Unknown)));
+}
+
+/// A database file replaced from outside: the saves are refused until the
+/// user keeps their version; the other file is then kept as a backup, byte
+/// for byte, and the change reaches the disk.
+#[test]
+fn keeping_my_version_saves_over_a_file_replaced_from_outside() {
+    let fixture = Fixture::unlocked("backups-keep-mine");
+    add_account(&fixture, "Before");
+    save(&fixture);
+    let path = fixture.app.dirs().database_path();
+    // Another program puts the previous version back.
+    let outside = std::fs::read(path.with_file_name("database.kfxdb.bak")).unwrap();
+    std::fs::write(&path, &outside).unwrap();
+    add_account(&fixture, "Mine");
+    fixture.recorder.forget();
+    fixture.host.advance(MAX_SAVE_DELAY);
+    fixture.wait_to_hear("saved: false");
+    assert_eq!(fixture.app.save_failure(), Some(SaveFailure::ChangedOnDisk));
+    assert_eq!(fixture.app.save_failure().map(SaveFailure::remedy), Some(SaveRemedy::KeepMyVersion));
+
+    fixture.recorder.forget();
+    assert_eq!(fixture.host.wait(fixture.app.keep_my_version()), Ok(()));
+    fixture.wait_to_hear("saved: true");
+
+    assert_eq!(fixture.app.save_failure(), None);
+    assert_eq!(count(&fixture, REPLACED), 1);
+    let kept = names_in_backups(&fixture).into_iter().find(|name| name.ends_with("-replaced.kfxdb")).unwrap();
+    assert_eq!(std::fs::read(path.with_file_name("backups").join(kept)).unwrap(), outside);
+    assert_ne!(std::fs::read(&path).unwrap(), outside, "saved over");
 }

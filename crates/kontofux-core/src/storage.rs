@@ -49,8 +49,10 @@
 //     (`backups.rs`): the automatic one, linked by the first save of a day
 //     (`<time>-daily.kfxdb`, see `BackupPolicy`), those made before risky
 //     changes (`DatabaseFile::back_up`), the file before a save that
-//     changed its password (`<time>-before-password-change.kfxdb`) and the
-//     database a restore replaced (`<time>-before-restore.kfxdb`).
+//     changed its password (`<time>-before-password-change.kfxdb`), the
+//     database a restore replaced (`<time>-before-restore.kfxdb`) and a
+//     file replaced from outside that a session then saved over
+//     (`<time>-replaced.kfxdb`, `DatabaseFile::adopt_outside_version`).
 //   - `.database.kfxdb.tmp-*` (and `.database.kfxdb.bak.tmp-*`,
 //     `.database.kfxdb.v<N>.bak.tmp-*`, `backups/.*.kfxdb.tmp-*`): temp files
 //     of writes in flight; leftovers of a crash are complete old copies and
@@ -197,6 +199,17 @@ pub enum BackupError {
     Failed,
 }
 
+/// What [`DatabaseFile::adopt_outside_version`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutsideVersion {
+    /// The file replaced from outside is kept in `backups/`; the next save
+    /// replaces it.
+    Kept,
+    /// The file on disk is this session's own version, or there is none:
+    /// nothing to keep.
+    NotReplaced,
+}
+
 /// What a backup made with [`DatabaseFile::back_up`] holds.
 #[derive(Debug, Clone, Copy)]
 pub enum BackupSource<'a> {
@@ -295,6 +308,52 @@ impl DatabaseFile {
         let made = made.map_err(|e| failed(&e))?;
         self.prune(&mut state, reason.class(), taken, &made);
         Ok(())
+    }
+
+    /// Lets this session save over a database file that was replaced from
+    /// outside (the saves refuse it with [`DatabaseError::ChangedOnDisk`]):
+    /// keeps that file in `backups/` (`<time>-replaced.kfxdb`, a link, else
+    /// a copy; never deleted automatically, restorable with its own
+    /// password) and takes it as the version on disk, so the next save
+    /// replaces it. Nothing changes if keeping it fails: the file is never
+    /// saved over without a copy.
+    ///
+    /// The kept copy, not the path, is what is adopted: a file replaced
+    /// once more meanwhile has another nonce, and the next save refuses it
+    /// again. `database` is the version the next save writes: the
+    /// documents only it refers to are left alone, every other one is
+    /// dated `now` (the outside version may refer to any of them, see
+    /// [`BlobStore::retire`]). Serialised with the saves; does file I/O:
+    /// call it off the UI thread.
+    pub fn adopt_outside_version(&self, database: &Database, now: SystemTime) -> Result<OutsideVersion, DatabaseError> {
+        let read_error = |source| DatabaseError::Io { action: IoAction::Read, source };
+        let mut state = self.state();
+        match read_header(&self.path).map_err(read_error)? {
+            Some(header) if crypto::payload_nonce(&header) != state.payload_nonce => {}
+            // Gone (the next save writes it anew) or this session's own.
+            _ => return Ok(OutsideVersion::NotReplaced),
+        }
+        let kept = backups::keep(&self.path, now, BackupReason::Replaced)
+            .map_err(|source| DatabaseError::Io { action: IoAction::Write, source })?;
+        let header = backups::read_header(&kept).map_err(read_error)?;
+        let hash = hash_file(&kept).map_err(read_error)?;
+        let (Some(header), Some(hash)) = (header, hash) else {
+            return Err(read_error(io::Error::from(io::ErrorKind::NotFound)));
+        };
+
+        let blobs = database.referenced_blobs();
+        let replaced = fs::metadata(&kept).and_then(|metadata| metadata.modified()).ok();
+        if let Err(e) = BlobStore::beside_database(&self.path).retire_all_but(&blobs, retire_time(now, replaced)) {
+            log::warn!("Could not date the documents the replaced database may refer to: {e}");
+        }
+        state.payload_nonce = crypto::payload_nonce(&header);
+        state.hash = hash;
+        state.blobs = blobs;
+        // The version the session started from is gone: `.bak` keeps the
+        // one it has, the replaced version is in `backups/`.
+        state.first_save_done = true;
+        log::info!("Kept the database file replaced from outside as a backup; the next save replaces it");
+        Ok(OutsideVersion::Kept)
     }
 
     /// [`BackupError::NoSpace`] unless twice `size` is free where the
@@ -1853,6 +1912,113 @@ mod tests {
 
         assert!(matches!(unlocked.file.save(&unlocked.key, &unlocked.database), Err(DatabaseError::ChangedOnDisk)));
         assert_eq!(fs::read(&path).unwrap(), outside);
+    }
+
+    /// Writes a database file over `path` as another program would (with
+    /// another password); returns its bytes.
+    fn replace_from_outside(path: &Path, password: &str) -> Vec<u8> {
+        let elsewhere = TempDir::new("storage-outside");
+        let other = elsewhere.join("other.kfxdb");
+        let mut unlocked = create_test(&other, password);
+        unlocked.database.add_account("Group", "Outside".to_string(), AccountType::Cash, eur(0));
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        drop(unlocked);
+        let bytes = fs::read(&other).unwrap();
+        fs::write(path, &bytes).unwrap();
+        bytes
+    }
+
+    /// "Keep My Version": the file replaced from outside goes into
+    /// `backups/` byte for byte (restorable with its own password), the
+    /// session's version is saved over it, and `.bak` keeps what it had.
+    #[test]
+    fn keeping_my_version_saves_over_the_replaced_file_and_keeps_that_as_a_backup() {
+        let dir = TempDir::new("storage-keep-mine");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        drop(unlocked);
+        let mut unlocked = open_test(&path, "pw").unwrap();
+        let bak = fs::read(path.with_file_name("db.kfxdb.bak")).unwrap();
+        unlocked.database.add_account("Group", "Mine".to_string(), AccountType::Cash, eur(0));
+        let outside = replace_from_outside(&path, "other");
+        assert!(matches!(unlocked.file.save(&unlocked.key, &unlocked.database), Err(DatabaseError::ChangedOnDisk)));
+
+        let adopted = unlocked.file.adopt_outside_version(&unlocked.database, at(1000)).unwrap();
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+
+        assert_eq!(adopted, OutsideVersion::Kept);
+        assert_eq!(names_in_backups(&dir), ["1970-01-01T001640Z-replaced.kfxdb"]);
+        assert_eq!(fs::read(dir.join("backups/1970-01-01T001640Z-replaced.kfxdb")).unwrap(), outside);
+        let replaced = listed(&path, BackupKind::Made(BackupReason::Replaced));
+        assert!(open_backup_test(&path, &replaced, "other").is_ok(), "restorable with its own password");
+        assert_eq!(open_copy(&path, "pw").unwrap(), unlocked.database);
+        assert_eq!(fs::read(path.with_file_name("db.kfxdb.bak")).unwrap(), bak, "not the outside version");
+    }
+
+    /// The kept copy is what was adopted: a file replaced once more is
+    /// refused again, and kept again on request.
+    #[test]
+    fn a_file_replaced_again_after_keeping_my_version_is_refused_again() {
+        let dir = TempDir::new("storage-keep-mine-twice");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        replace_from_outside(&path, "other");
+        unlocked.file.adopt_outside_version(&unlocked.database, at(1000)).unwrap();
+
+        let again = replace_from_outside(&path, "third");
+
+        assert!(matches!(unlocked.file.save(&unlocked.key, &unlocked.database), Err(DatabaseError::ChangedOnDisk)));
+        assert_eq!(unlocked.file.adopt_outside_version(&unlocked.database, at(2000)).unwrap(), OutsideVersion::Kept);
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        assert_eq!(names_in_backups(&dir).len(), 2);
+        assert_eq!(fs::read(dir.join("backups/1970-01-01T003320Z-replaced.kfxdb")).unwrap(), again);
+    }
+
+    /// Nothing to keep when the file is the session's own or gone: no
+    /// backup, and the saves go on as before.
+    #[test]
+    fn keeping_my_version_without_a_replaced_file_keeps_nothing() {
+        let dir = TempDir::new("storage-keep-mine-nothing");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+
+        assert_eq!(
+            unlocked.file.adopt_outside_version(&unlocked.database, at(1000)).unwrap(),
+            OutsideVersion::NotReplaced
+        );
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            unlocked.file.adopt_outside_version(&unlocked.database, at(1000)).unwrap(),
+            OutsideVersion::NotReplaced
+        );
+
+        assert!(names_in_backups(&dir).is_empty());
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+    }
+
+    /// The outside version may refer to any document: every one the
+    /// session's version doesn't refer to is dated, so the collection keeps
+    /// it while the kept copy exists.
+    #[test]
+    fn keeping_my_version_dates_the_documents_only_the_outside_version_may_need() {
+        let dir = TempDir::new("storage-keep-mine-blobs");
+        let path = dir.join("db.kfxdb");
+        let (unlocked, _, mine) = database_with_a_document(&path);
+        let theirs = BlobStore::beside_database(&path).write(b"their statement").unwrap();
+        let theirs = dir.join("attachments").join(format!("{}.kfxblob", theirs.id.to_hex()));
+        for blob in [&mine, &theirs] {
+            File::options().write(true).open(blob).unwrap().set_modified(at(5)).unwrap();
+        }
+        replace_from_outside(&path, "other");
+
+        unlocked.file.adopt_outside_version(&unlocked.database, at(1000)).unwrap();
+
+        assert_eq!(modified(&mine), at(5), "still referenced");
+        let kept = fs::metadata(dir.join("backups/1970-01-01T001640Z-replaced.kfxdb")).unwrap().modified().unwrap();
+        assert!(modified(&theirs) > kept, "dated after the kept copy's content");
     }
 
     #[test]

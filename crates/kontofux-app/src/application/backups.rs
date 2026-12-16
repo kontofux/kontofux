@@ -27,7 +27,7 @@ use super::{App, Notice};
 use crate::backups::{BackupList, BackupNowError, RestoreError, RestoreSummary, RestoredBackup};
 use crate::host::KeepAlive;
 use crate::lifecycle::{lock_decision, LockDecision, LockTrigger};
-use crate::saver::Snapshot;
+use crate::saver::{KeepMyVersionError, Snapshot};
 use crate::worker;
 
 /// Backups being written on workers, so that a restore can wait for them
@@ -198,6 +198,42 @@ impl App {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(BackupError::NoSpace)) => Err(BackupNowError::NoSpace),
                 Ok(Err(_)) | Err(_) => Err(BackupNowError::Failed),
+            }
+        }
+    }
+
+    /// Saves the session's version over a database file that was replaced
+    /// from outside ([`crate::saver::SaveFailure::ChangedOnDisk`]): that
+    /// file is kept as a backup first (never deleted automatically), then
+    /// the saves go on at once. If it can't be kept, nothing is saved over
+    /// it. A file replaced once more meanwhile is refused again.
+    pub fn keep_my_version(&self) -> impl Future<Output = Result<(), KeepMyVersionError>> + 'static {
+        let app = self.clone();
+        async move {
+            let Some(Snapshot { file, database, .. }) = app.save_snapshot() else {
+                return Err(KeepMyVersionError::Locked);
+            };
+            // Holds the file (and its lock): a restore waits for it.
+            app.0.backup_jobs.started();
+            let keep_alive = app.host().keep_alive();
+            let now = SystemTime::now();
+            let adopted = worker::run("kontofux-backup", move || file.adopt_outside_version(&database, now)).await;
+            app.0.backup_jobs.ended();
+            drop(keep_alive);
+            match adopted {
+                Ok(Ok(found)) => {
+                    log::info!("Keeping this session's version: {found:?}");
+                    app.retry_save();
+                    Ok(())
+                }
+                Ok(Err(e)) => {
+                    log::error!("Could not keep the database file replaced from outside: {e}");
+                    Err(KeepMyVersionError::Failed)
+                }
+                Err(_) => {
+                    log::error!("Could not keep the database file replaced from outside: the worker thread failed");
+                    Err(KeepMyVersionError::Failed)
+                }
             }
         }
     }
