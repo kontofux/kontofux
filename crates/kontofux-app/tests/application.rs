@@ -667,7 +667,9 @@ fn a_database_of_an_older_format_is_converted_and_told_once() {
     assert_eq!(*stages.borrow(), [UnlockStage::Converting]);
     let converted = unlocked.unwrap().unwrap().converted;
     assert_eq!(converted, Some(Converted { from_schema: 1, original: "database.kfxdb.v1.bak".into() }));
-    assert!(fixture.app.save_busy(), "saved in the new format at once");
+    // At once: the manual clock never moves, so a save that waited for the
+    // usual delay would never start. (Whether it still runs when the
+    // unlock ends depends on the worker's speed.)
     fixture.wait_to_hear("saved: true");
     assert_eq!(kontofux_core::peek_schema_version(&path).unwrap(), Some(kontofux_core::CURRENT_SCHEMA_VERSION));
     assert!(path.with_file_name("database.kfxdb.v1.bak").is_file());
