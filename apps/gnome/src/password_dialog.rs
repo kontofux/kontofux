@@ -29,7 +29,7 @@ use crate::application::KontofuxApplication;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::unlock_page::{confirm_weak_password, prepare_strength, show_strength};
 use crate::KontofuxWindow;
-use kontofux_app::unlock_page::{password_strength, validate_new_password, NewPasswordError, PasswordStrength};
+use kontofux_app::unlock_page::{needs_weak_confirmation, validate_new_password, NewPasswordError};
 
 struct PasswordDialog {
     dialog: adw::Dialog,
@@ -183,7 +183,7 @@ impl PasswordDialog {
             }
             return;
         }
-        if !confirmed_weak && password_strength(&new) == PasswordStrength::Weak {
+        if needs_weak_confirmation(&new, confirmed_weak) {
             let weak = Rc::downgrade(self);
             confirm_weak_password(&self.dialog, move || {
                 if let Some(this) = weak.upgrade() {

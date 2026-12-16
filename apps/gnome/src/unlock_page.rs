@@ -38,9 +38,9 @@ use gtk::{gio, glib};
 
 use crate::window::KontofuxWindow;
 use kontofux_app::unlock_page::{
-    missing_database_message, password_strength, restore_backup_label, restore_backup_question, start_over_label,
-    strength_text, validate_new_password, CreateError, FirstPage, NewPasswordError, PasswordStrength, RestoreReason,
-    MIN_PASSWORD_LEN,
+    missing_database_message, needs_weak_confirmation, password_strength, restore_backup_label,
+    restore_backup_question, start_over_label, strength_text, validate_new_password, weak_password_warning,
+    CreateError, FirstPage, NewPasswordError, PasswordStrength, RestoreReason,
 };
 
 impl KontofuxWindow {
@@ -348,7 +348,7 @@ impl KontofuxWindow {
         }
 
         drop(confirm);
-        if !confirmed_weak && password_strength(&password) == PasswordStrength::Weak {
+        if needs_weak_confirmation(&password, confirmed_weak) {
             drop(password);
             // Asked from the next main-loop iteration: Enter in the confirm
             // entry lands here from within its own handler.
@@ -514,7 +514,7 @@ pub(crate) fn prepare_strength(bar: &gtk::LevelBar) {
 }
 
 /// Shows how strong the password in `entry` is (nothing while it is
-/// empty).
+/// empty); the text of a weak one in the error colour, a warning.
 pub(crate) fn show_strength(bar: &gtk::LevelBar, label: &gtk::Label, entry: &impl IsA<gtk::Editable>) {
     let password = crate::secure_text::read_text(entry);
     let strength = (!password.is_empty()).then(|| password_strength(&password));
@@ -523,25 +523,19 @@ pub(crate) fn show_strength(bar: &gtk::LevelBar, label: &gtk::Label, entry: &imp
     if let Some(strength) = strength {
         bar.set_value(f64::from(strength as u8 + 1));
         label.set_text(&strength_text(strength));
+        let weak = strength == PasswordStrength::Weak;
+        // Dimmed, the error colour would be hard to read.
+        for (class, on) in [("error", weak), ("dim-label", !weak)] {
+            if on {
+                label.add_css_class(class);
+            } else {
+                label.remove_css_class(class);
+            }
+        }
     }
 }
 
 /// Asks whether to use a weak password anyway; `on_use` runs if so.
 pub(crate) fn confirm_weak_password(parent: &impl IsA<gtk::Widget>, on_use: impl Fn() + 'static) {
-    let dialog = adw::AlertDialog::new(
-        Some(&gettext("Use a Weak Password?")),
-        Some(
-            &gettext(
-                "This password is easy to guess. Everything in Kontofux, including remembered bank PINs, is only as safe as it. A good password has at least {n} characters; several unrelated words make one that is easy to remember.",
-            )
-            .replace("{n}", &MIN_PASSWORD_LEN.to_string()),
-        ),
-    );
-    dialog.add_response("change", &gettext("_Choose Another"));
-    dialog.add_response("use", &gettext("_Use Anyway"));
-    dialog.set_response_appearance("use", adw::ResponseAppearance::Destructive);
-    dialog.set_default_response(Some("change"));
-    dialog.set_close_response("change");
-    dialog.connect_response(Some("use"), move |_, _| on_use());
-    dialog.present(Some(parent));
+    crate::widgets::ask(parent, &weak_password_warning(), on_use);
 }

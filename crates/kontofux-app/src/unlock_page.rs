@@ -296,6 +296,30 @@ pub fn password_strength(password: &Zeroizing<String>) -> PasswordStrength {
     }
 }
 
+/// Whether `password` may be used only after the user answered
+/// [`weak_password_warning`] (`confirmed`): a weak one is never refused,
+/// only asked about.
+pub fn needs_weak_confirmation(password: &Zeroizing<String>, confirmed: bool) -> bool {
+    !confirmed && password_strength(password) == PasswordStrength::Weak
+}
+
+/// Asks whether to use a weak password anyway (creating the database or
+/// changing its password); choosing another is the default.
+pub fn weak_password_warning() -> Question {
+    Question {
+        message: UserMessage::alert(
+            gettext("Use a Weak Password?"),
+            gettext(
+                "This password is easy to guess. Everything in Kontofux, including remembered bank PINs, is only as safe as it. A good password has at least {n} characters; several unrelated words make one that is easy to remember.",
+            )
+            .replace("{n}", &MIN_PASSWORD_LEN.to_string()),
+        ),
+        cancel: gettext("_Choose Another"),
+        confirm: gettext("_Use Anyway"),
+        destructive: true,
+    }
+}
+
 pub fn strength_text(strength: PasswordStrength) -> String {
     match strength {
         PasswordStrength::Weak => gettext("Weak password"),
@@ -442,6 +466,30 @@ mod tests {
         assert!(password_strength(&wiped("Tr0ub4dour&3x!")) >= PasswordStrength::Good);
         // Characters, not bytes: seven umlauts are still short.
         assert_eq!(password_strength(&wiped("äöüäöüä")), PasswordStrength::Weak);
+    }
+
+    #[test]
+    fn only_a_weak_password_is_asked_about_and_only_until_confirmed() {
+        for (password, confirmed, asks) in [
+            ("hunter2", false, true),
+            ("hunter2", true, false),
+            ("Passw0rd!", false, false),
+            ("correct horse battery staple", false, false),
+            ("correct horse battery staple", true, false),
+        ] {
+            assert_eq!(needs_weak_confirmation(&wiped(password), confirmed), asks, "{password} {confirmed}");
+        }
+    }
+
+    #[test]
+    fn the_weak_password_warning_says_why_and_defaults_to_another_password() {
+        let warning = weak_password_warning();
+
+        assert_eq!(warning.message.heading.as_deref(), Some("Use a Weak Password?"));
+        assert!(warning.message.body.contains("including remembered bank PINs"), "{}", warning.message.body);
+        assert!(warning.message.body.contains("at least 8 characters"), "{}", warning.message.body);
+        assert_eq!((warning.cancel.as_str(), warning.confirm.as_str()), ("_Choose Another", "_Use Anyway"));
+        assert!(warning.destructive);
     }
 
     #[test]
