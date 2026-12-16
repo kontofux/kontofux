@@ -6,8 +6,8 @@
  */
 
 //! The free space of a file system, for the check before a backup: through
-//! `statvfs` on Unix. Other systems don't say yet (`None`): backups are made
-//! there without the check.
+//! `statvfs` on Unix and `GetDiskFreeSpaceExW` on Windows. Other systems
+//! don't say (`None`): backups are made there without the check.
 
 use std::path::Path;
 
@@ -39,12 +39,32 @@ fn system_available_space(dir: &Path) -> Option<u64> {
     Some(blocks.saturating_mul(block_size))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn system_available_space(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let mut wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return None;
+    }
+    wide.push(0);
+    let mut free_to_caller: u64 = 0;
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string that lives for the
+    // call; `free_to_caller` is valid for writes, and the two other
+    // results are not asked for (null is allowed for them).
+    let succeeded =
+        unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free_to_caller, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (succeeded != 0).then_some(free_to_caller)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn system_available_space(_dir: &Path) -> Option<u64> {
     None
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
 

@@ -109,6 +109,12 @@ impl KdfParams {
     /// can brute-force the password offline without limit, so the KDF is
     /// deliberately expensive (roughly half a second on typical desktop
     /// hardware).
+    ///
+    /// Raising it gives every database a new key block at its next unlock,
+    /// with the same password: its backups would then count as having
+    /// another password (`backups::PasswordEra`), ask for "the password
+    /// this backup was made with" and be offered for the bulk delete. Teach
+    /// the backups which key blocks share the password first.
     pub(crate) const RECOMMENDED: KdfParams = KdfParams { m_cost_kib: 64 * 1024, t_cost: 3, p_cost: 4 };
 
     /// Upper bounds for parameters read from a file. The parameters are
@@ -986,6 +992,11 @@ mod tests {
     #[test]
     fn recommended_parameters_are_within_the_bounds() {
         assert!(KdfParams::RECOMMENDED.to_argon2().is_some());
+        // See RECOMMENDED: a change needs the backups to know it first.
+        assert_eq!(
+            (KdfParams::RECOMMENDED.m_cost_kib, KdfParams::RECOMMENDED.t_cost, KdfParams::RECOMMENDED.p_cost),
+            (64 * 1024, 3, 4)
+        );
     }
 
     #[test]

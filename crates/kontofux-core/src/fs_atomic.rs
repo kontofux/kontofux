@@ -53,6 +53,16 @@ pub(crate) fn write_new_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> 
     write_via_temp_file(path, bytes, publish_without_replacing)
 }
 
+/// [`write_new_atomically`], with `modified` as the file's modification
+/// time from the moment it appears (set on the temp file before it is
+/// published).
+pub(crate) fn write_new_atomically_dated(path: &Path, bytes: &[u8], modified: SystemTime) -> io::Result<()> {
+    write_via_temp_file(path, bytes, |tmp_path, path| {
+        set_modified_durably(tmp_path, modified)?;
+        publish_without_replacing(tmp_path, path)
+    })
+}
+
 /// The directory `path` is in, created owner-only (0700) if it doesn't
 /// exist yet: it holds nothing but the user's own data, and restrictive
 /// permissions keep other local users from even listing it. Missing

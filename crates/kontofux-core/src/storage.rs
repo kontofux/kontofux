@@ -68,7 +68,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use blake2::{Blake2s256, Digest};
 
@@ -78,7 +78,7 @@ use crate::error::{DatabaseError, IoAction};
 use crate::fs_atomic::{self, write_new_atomically};
 use crate::leftovers;
 use crate::schema;
-use crate::{BlobId, BlobStore, Database, Date};
+use crate::{BlobId, BlobStore, Database, Date, Timestamp};
 
 /// An opened database together with the key needed to save it again and
 /// the file it is saved to.
@@ -252,13 +252,21 @@ impl DatabaseFile {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keeps a backup made at `now` for `reason` in `backups/` (see
-    /// [`BackupSource`]), unless the disk is almost full; then deletes the
-    /// oldest of its class beyond those kept ([`backups::KEEP_BEFORE_CHANGE`],
-    /// the policy's number of automatic ones). Never replaces a backup.
-    /// Serialised with the saves; does file I/O (a [`BackupSource::Version`]
-    /// also encrypts): call it off the UI thread.
-    pub fn back_up(&self, reason: BackupReason, now: SystemTime, source: BackupSource<'_>) -> Result<(), BackupError> {
+    /// Keeps a backup for `reason` in `backups/` (see [`BackupSource`]),
+    /// unless the disk is almost full; then deletes the oldest of its class
+    /// beyond those kept ([`backups::KEEP_BEFORE_CHANGE`], the policy's
+    /// number of automatic ones), never the new one. `taken` is when the
+    /// version was the database (for [`BackupSource::Version`]: when its
+    /// snapshot was taken, before the change it is kept for): the backup's
+    /// name and time. Never replaces a backup. Serialised with the saves;
+    /// does file I/O (a [`BackupSource::Version`] also encrypts): call it
+    /// off the UI thread.
+    pub fn back_up(
+        &self,
+        reason: BackupReason,
+        taken: SystemTime,
+        source: BackupSource<'_>,
+    ) -> Result<(), BackupError> {
         let sealed = match source {
             BackupSource::File => None,
             BackupSource::Version { key, database } => {
@@ -270,7 +278,7 @@ impl DatabaseFile {
         let made = match &sealed {
             Some(sealed) => {
                 self.check_space(&state, sealed.len() as u64)?;
-                backups::keep_bytes(&self.path, now, reason, sealed).map(drop)
+                backups::keep_bytes(&self.path, taken, reason, sealed)
             }
             None => {
                 let current = read_header(&self.path).ok().flatten().and_then(|header| crypto::payload_nonce(&header));
@@ -281,11 +289,11 @@ impl DatabaseFile {
                     return Err(BackupError::Changed);
                 }
                 self.check_space(&state, fs::metadata(&self.path).map_or(0, |metadata| metadata.len()))?;
-                backups::keep(&self.path, now, reason).map(drop)
+                backups::keep(&self.path, taken, reason)
             }
         };
-        made.map_err(|e| failed(&e))?;
-        self.prune(&mut state, reason.class(), now);
+        let made = made.map_err(|e| failed(&e))?;
+        self.prune(&mut state, reason.class(), taken, &made);
         Ok(())
     }
 
@@ -302,15 +310,15 @@ impl DatabaseFile {
         }
     }
 
-    /// Deletes the oldest backups of `class` beyond those kept (logged, a
-    /// failure changes nothing else).
-    fn prune(&self, state: &mut FileState, class: BackupClass, now: SystemTime) {
+    /// Deletes the oldest backups of `class` beyond those kept, never
+    /// `just_made` (logged, a failure changes nothing else).
+    fn prune(&self, state: &mut FileState, class: BackupClass, now: SystemTime, just_made: &Path) {
         let keep = match class {
             BackupClass::Automatic => state.policy.map_or(usize::MAX, |policy| policy.keep),
             BackupClass::BeforeChange => backups::KEEP_BEFORE_CHANGE,
             BackupClass::Kept => return,
         };
-        match backups::prune(&self.path, class, keep, now) {
+        match backups::prune(&self.path, class, keep, now, just_made) {
             Ok(0) => {}
             Ok(deleted) => log::info!("Deleted {deleted} old backups ({class:?})"),
             Err(e) => log::warn!("Could not delete old backups: {e}"),
@@ -340,9 +348,9 @@ impl DatabaseFile {
     /// wrote) as the automatic backup at `now`.
     fn keep_automatic_backup(&self, state: &mut FileState, now: SystemTime) -> Result<(), BackupError> {
         self.check_space(state, fs::metadata(&self.path).map_or(0, |metadata| metadata.len()))?;
-        backups::keep(&self.path, now, BackupReason::Daily).map_err(|e| failed(&e))?;
+        let made = backups::keep(&self.path, now, BackupReason::Daily).map_err(|e| failed(&e))?;
         state.newest_automatic = Some(Some(now));
-        self.prune(state, BackupClass::Automatic, now);
+        self.prune(state, BackupClass::Automatic, now, &made);
         Ok(())
     }
 
@@ -415,9 +423,9 @@ impl DatabaseFile {
                     if changes_password && state.policy.is_none_or(|policy| policy.automatic) {
                         // Best effort: a backup never fails a save.
                         match backups::keep(&self.path, now, BackupReason::BeforePasswordChange) {
-                            Ok(_) => {
+                            Ok(made) => {
                                 state.no_backup_for_key = Some(new_key_block.to_vec());
-                                self.prune(&mut state, BackupClass::BeforeChange, now);
+                                self.prune(&mut state, BackupClass::BeforeChange, now, &made);
                             }
                             Err(e) => log::warn!("Could not keep the database from before the password change: {e}"),
                         }
@@ -740,11 +748,21 @@ impl BackupCandidate {
         self.schema_version
     }
 
-    /// Whether it opens with another password than `key`'s (it was made
-    /// before a password change): the restored database then has that
-    /// password, and the PINs remembered then.
-    pub fn has_other_password(&self, key: Option<&DatabaseKey>) -> bool {
-        key.is_none_or(|key| key.key_block() != self.key.key_block())
+    /// Whether it opens with another password than the database at
+    /// `database_path`: than `key` (the session's), or without a session
+    /// than the database file's key block (from its header; a missing or
+    /// unreadable file counts as another password). The restored database
+    /// then has the backup's password, and the PINs remembered with it.
+    /// Reads the file's header without `key`: call it off the UI thread.
+    pub fn has_other_password(&self, database_path: &Path, key: Option<&DatabaseKey>) -> bool {
+        let own = self.key.key_block().as_slice();
+        match key {
+            Some(key) => key.key_block().as_slice() != own,
+            None => {
+                let header = read_header(database_path).ok().flatten();
+                header.as_deref().and_then(crypto::file_key_block) != Some(own)
+            }
+        }
     }
 }
 
@@ -807,32 +825,54 @@ fn open_backup_with_minimum_kdf(
     Ok(BackupCandidate { id: id.clone(), database, key, schema_version })
 }
 
+/// What the database file a restore replaces is, as far as the caller
+/// knows: it decides how the file is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplacedFile {
+    /// The session that had it open just saved it: a good database, kept
+    /// as a `before-restore` backup (pruned with the other "before …"
+    /// ones), and restoring it undoes the restore.
+    Saved,
+    /// No session opened it (it is damaged, or a newer version wrote it):
+    /// kept as a `set-aside` file, never deleted automatically, as it may
+    /// hold the latest data.
+    NotOpened,
+}
+
 /// What [`crate::restore_backup`] did besides making the backup the database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restored {
     /// The database the restore replaced, kept as a backup
-    /// (`before-restore`); `None` if there was no database file.
+    /// (`before-restore`), to undo the restore; `None` if there was no
+    /// database file, or one that was set aside ([`ReplacedFile::NotOpened`]).
     pub before_restore: Option<BackupId>,
+    /// Payment orders that were not finished in the backup: their outcome
+    /// is unknown now (see [`Database::settle_after_restore`]).
+    pub unfinished_orders: usize,
     /// Documents the restored database refers to whose files are missing.
     pub missing_documents: usize,
 }
 
 /// Makes the verified backup `candidate` the database at `path`, under
 /// the database's lock (refused with [`DatabaseError::Locked`] while a
-/// session has it open): the current file is kept first as
+/// session has it open): the current file is kept first, as
 /// `backups/<time>-before-restore.kfxdb` (a restore can be undone by
-/// restoring that), the documents only the replaced version may refer to
-/// are retired (dated now, so they stay while that backup does), then the
-/// backup's database, sealed again with its own key, replaces the file
-/// atomically: there is a database file at every step, and on failure the
-/// old one is untouched. Returns the restored database, open, with what
-/// it did. The backup itself stays.
+/// restoring that) or `<time>-set-aside.kfxdb` (see [`ReplacedFile`]), the
+/// documents only the replaced version may refer to are retired (dated
+/// now, so they stay while that backup does), the backup's payment orders
+/// that were not finished get an unknown outcome
+/// ([`Database::settle_after_restore`]), then the backup's database, sealed
+/// again with its own key, replaces the file atomically: there is a
+/// database file at every step, and on failure the old one is untouched.
+/// Returns the restored database, open, with what it did. The backup
+/// itself stays.
 pub(crate) fn restore(
     path: &Path,
     candidate: BackupCandidate,
+    replaced: ReplacedFile,
     now: SystemTime,
 ) -> Result<(UnlockedDatabase, Restored), DatabaseError> {
-    restore_with(path, candidate, now, |tmp, path| fs::rename(tmp, path))
+    restore_with(path, candidate, replaced, now, |tmp, path| fs::rename(tmp, path))
 }
 
 /// [`restore`], publishing the restored file with `publish` (tests make it
@@ -840,23 +880,29 @@ pub(crate) fn restore(
 fn restore_with(
     path: &Path,
     candidate: BackupCandidate,
+    replaced_file: ReplacedFile,
     now: SystemTime,
     publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> Result<(UnlockedDatabase, Restored), DatabaseError> {
     let lock = lock(path)?;
     let write_error = |source| DatabaseError::Io { action: IoAction::Write, source };
-    let BackupCandidate { database, key, .. } = candidate;
+    let BackupCandidate { mut database, key, .. } = candidate;
+    // In the file the restore publishes: no moment in which an order of
+    // the backup could be sent again.
+    let seconds = now.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    let unfinished_orders = database.settle_after_restore(Timestamp(i64::try_from(seconds).unwrap_or(i64::MAX)));
     let sealed = crypto::seal(&key, schema::CURRENT_VERSION, &schema::encode(&database)?)?;
     let replaced = match fs::symlink_metadata(path) {
         Ok(metadata) => Some(metadata.modified().ok()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(DatabaseError::Io { action: IoAction::Read, source: e }),
     };
-    let before_restore = match replaced {
-        Some(_) => {
-            let kept = backups::keep(path, now, BackupReason::BeforeRestore).map_err(write_error)?;
-            kept.file_name().and_then(|name| name.to_str()).map(|name| BackupId::in_backups(name.to_owned()))
-        }
+    let reason = match replaced_file {
+        ReplacedFile::Saved => BackupReason::BeforeRestore,
+        ReplacedFile::NotOpened => BackupReason::SetAside,
+    };
+    let kept = match replaced {
+        Some(_) => Some(backups::keep(path, now, reason).map_err(write_error)?),
         None => None,
     };
 
@@ -868,21 +914,28 @@ fn restore_with(
         log::warn!("Could not date the documents the replaced database may refer to: {e}");
     }
     fs_atomic::write_via_temp_file(path, &sealed, publish).map_err(write_error)?;
-    if before_restore.is_some() {
-        match backups::prune(path, BackupClass::BeforeChange, backups::KEEP_BEFORE_CHANGE, now) {
+    if let (Some(kept), BackupReason::BeforeRestore) = (&kept, reason) {
+        // Never the copy just kept: undoing the restore needs it.
+        match backups::prune(path, BackupClass::BeforeChange, backups::KEEP_BEFORE_CHANGE, now, kept) {
             Ok(_) => {}
             Err(e) => log::warn!("Could not delete old backups: {e}"),
         }
     }
+    let before_restore = kept
+        .filter(|_| reason == BackupReason::BeforeRestore)
+        .and_then(|kept| kept.file_name().and_then(|name| name.to_str()).map(str::to_owned))
+        .map(BackupId::in_backups);
 
     let missing_documents = blobs.iter().filter(|&&id| !store.contains(id)).count();
     let file = DatabaseFile::new(path, lock, &sealed, &database, None);
-    // The restored version is the start of this session: its first save
-    // keeps it as `.bak`.
+    // The restored version is a backup already (and the replaced one is
+    // kept above): the session's first save leaves `.bak` alone, which
+    // may be the newest good copy (the restore from a damaged database).
+    file.state().first_save_done = true;
     // A backup of an older schema is converted, but it stays as it is: no
     // `.v<N>.bak` of its own.
     let restored = UnlockedDatabase { database, key, file, conversion: None };
-    Ok((restored, Restored { before_restore, missing_documents }))
+    Ok((restored, Restored { before_restore, unfinished_orders, missing_documents }))
 }
 
 pub(crate) fn change_password(
@@ -1079,12 +1132,19 @@ mod tests {
         open_backup_with_minimum_kdf(path, id, BackupUnlock::Password(password), TEST_KDF)
     }
 
-    fn restore_test(path: &Path, candidate: BackupCandidate, now: SystemTime) -> (UnlockedDatabase, Restored) {
-        restore_with(path, candidate, now, |tmp, path| fs::rename(tmp, path)).unwrap()
+    fn restore_test(
+        path: &Path,
+        candidate: BackupCandidate,
+        replaced: ReplacedFile,
+        now: SystemTime,
+    ) -> (UnlockedDatabase, Restored) {
+        restore_with(path, candidate, replaced, now, |tmp, path| fs::rename(tmp, path)).unwrap()
     }
 
+    /// A damaged database (no session opened it) is set aside for good:
+    /// never pruned with the "before ..." backups, and offered for no undo.
     #[test]
-    fn a_damaged_database_is_replaced_by_a_backup_and_kept_before_it() {
+    fn a_damaged_database_is_replaced_by_a_backup_and_set_aside_for_good() {
         let dir = TempDir::new("storage-restore-backup");
         let path = dir.join("db.kfxdb");
         let UnlockedDatabase { mut database, key, file, .. } = create_test(&path, "pw");
@@ -1093,7 +1153,8 @@ mod tests {
         file.save(&key, &database).unwrap();
         let previous = listed(&path, BackupKind::Previous);
         let candidate = open_backup_test(&path, &previous, "pw").unwrap();
-        assert!(matches!(restore(&path, candidate, at(59)), Err(DatabaseError::Locked)), "not while open");
+        let refused = restore(&path, candidate, ReplacedFile::NotOpened, at(59));
+        assert!(matches!(refused, Err(DatabaseError::Locked)), "not while open");
         drop(file);
         let mut damaged = fs::read(&path).unwrap();
         let last = damaged.len() - 1;
@@ -1103,15 +1164,128 @@ mod tests {
 
         let candidate = open_backup_test(&path, &previous, "pw").unwrap();
         assert_eq!(candidate.database(), &start);
-        let (restored, report) = restore_test(&path, candidate, at(60));
+        let (restored, report) = restore_test(&path, candidate, ReplacedFile::NotOpened, at(60));
 
         assert_eq!(restored.database, start);
-        let kept = "1970-01-01T000100Z-before-restore.kfxdb";
-        assert_eq!(report, Restored { before_restore: Some(BackupId::in_backups(kept.into())), missing_documents: 0 });
-        assert_eq!(fs::read(dir.join("backups").join(kept)).unwrap(), damaged, "the damaged file is kept");
+        assert_eq!(report, Restored { before_restore: None, unfinished_orders: 0, missing_documents: 0 }, "no undo");
+        let kept = dir.join("backups").join("1970-01-01T000100Z-set-aside.kfxdb");
+        assert_eq!(fs::read(&kept).unwrap(), damaged, "the damaged file is kept");
+        for second in 61..=61 + KEEP_BEFORE_CHANGE as u64 {
+            let source = BackupSource::Version { key: &restored.key, database: &restored.database };
+            restored.file.back_up(BackupReason::BeforeImport, at(second), source).unwrap();
+        }
+        assert!(kept.is_file(), "never pruned");
         drop(restored);
         assert_eq!(open_test(&path, "pw").unwrap().database, start);
         assert!(path.with_file_name("db.kfxdb.bak").is_file(), "the backup stays");
+    }
+
+    /// The database a session saved before the restore is kept as
+    /// `before-restore`, to undo the restore.
+    #[test]
+    fn a_saved_database_is_kept_before_the_restore_to_undo_it() {
+        let dir = TempDir::new("storage-restore-saved");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        drop(unlocked);
+        let saved = fs::read(&path).unwrap();
+        let previous = listed(&path, BackupKind::Previous);
+
+        let (_, report) =
+            restore_test(&path, open_backup_test(&path, &previous, "pw").unwrap(), ReplacedFile::Saved, at(60));
+
+        let kept = "1970-01-01T000100Z-before-restore.kfxdb";
+        assert_eq!(report.before_restore, Some(BackupId::in_backups(kept.into())));
+        assert_eq!(fs::read(dir.join("backups").join(kept)).unwrap(), saved);
+    }
+
+    /// The first save after a restore leaves `.bak` (maybe the newest good
+    /// copy) alone: the restored version is a backup already.
+    #[test]
+    fn the_first_save_after_a_restore_keeps_the_previous_backup() {
+        let dir = TempDir::new("storage-restore-keeps-bak");
+        let path = dir.join("db.kfxdb");
+        let mut unlocked = create_test(&path, "pw");
+        unlocked.file.set_backup_policy(policy(10, |_| None));
+        unlocked.file.save_at(&unlocked.key, &unlocked.database, at(HOUR), PasswordChange::KeepBackup).unwrap();
+        unlocked.database.add_account("Group", "Later".to_string(), AccountType::Cash, eur(1));
+        unlocked.file.save_at(&unlocked.key, &unlocked.database, at(30 * HOUR), PasswordChange::KeepBackup).unwrap();
+        drop(unlocked);
+        let bak = fs::read(path.with_file_name("db.kfxdb.bak")).unwrap();
+        let daily = listed(&path, BackupKind::Made(BackupReason::Daily));
+        let (mut restored, _) =
+            restore_test(&path, open_backup_test(&path, &daily, "pw").unwrap(), ReplacedFile::Saved, at(31 * HOUR));
+
+        restored.database.add_account("Group", "After".to_string(), AccountType::Cash, eur(1));
+        restored.file.save_at(&restored.key, &restored.database, at(32 * HOUR), PasswordChange::KeepBackup).unwrap();
+
+        assert_eq!(fs::read(path.with_file_name("db.kfxdb.bak")).unwrap(), bak);
+    }
+
+    /// The backup made just now stays, also when the clock is behind the
+    /// times of the other "before ..." backups: undoing the restore needs it.
+    #[test]
+    fn a_restore_never_prunes_the_database_it_replaced() {
+        let dir = TempDir::new("storage-restore-clock-behind");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        // Five imports while the clock was two hours ahead.
+        for second in 0..KEEP_BEFORE_CHANGE as u64 {
+            let source = BackupSource::Version { key: &unlocked.key, database: &unlocked.database };
+            unlocked.file.back_up(BackupReason::BeforeImport, at(100 * HOUR + 2 * HOUR + second), source).unwrap();
+        }
+        drop(unlocked);
+        let previous = listed(&path, BackupKind::Previous);
+
+        let candidate = open_backup_test(&path, &previous, "pw").unwrap();
+        let (_, report) = restore_test(&path, candidate, ReplacedFile::Saved, at(100 * HOUR));
+
+        let kept = report.before_restore.expect("kept");
+        assert!(dir.join("backups").join(kept.file_name()).is_file(), "{:?}", names_in_backups(&dir));
+        assert_eq!(names_in_backups(&dir).len(), KEEP_BEFORE_CHANGE);
+    }
+
+    /// A backup's unfinished payment orders get an unknown outcome in the
+    /// file the restore publishes, before any session sees it.
+    #[test]
+    fn a_restored_file_has_no_unfinished_orders() {
+        let dir = TempDir::new("storage-restore-orders");
+        let path = dir.join("db.kfxdb");
+        let mut unlocked = create_test(&path, "pw");
+        let order = add_sending_order(&mut unlocked.database);
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        unlocked.file.back_up(BackupReason::Manual, at(1), BackupSource::File).unwrap();
+        drop(unlocked);
+        let manual = listed(&path, BackupKind::Made(BackupReason::Manual));
+
+        let candidate = open_backup_test(&path, &manual, "pw").unwrap();
+        let (restored, report) = restore_test(&path, candidate, ReplacedFile::Saved, at(60));
+        drop(restored);
+
+        assert_eq!(report.unfinished_orders, 1);
+        let on_disk = open_copy(&path, "pw").unwrap();
+        assert_eq!(on_disk.payment_order(order).map(|order| order.state().clone()), Some(PaymentOrderState::Unknown));
+    }
+
+    /// Stores a payment order that is being sent.
+    fn add_sending_order(database: &mut Database) -> u64 {
+        let account_id = database.add_account("Bank", "Giro".into(), AccountType::Checking, eur(0));
+        let draft = PaymentDraft {
+            account_id,
+            kind: PaymentOrderKind::Transfer,
+            payee_name: "Erika Mustermann".into(),
+            payee_iban: "DE02120300000000202051".into(),
+            payee_bic: None,
+            amount: eur(12_345),
+            purpose: "Rechnung 4711".into(),
+            end_to_end_reference: None,
+            requested_execution_date: None,
+        };
+        let rules = PaymentRules { today: DEMO_DAY, instant_transfers: false, dated_transfers: false };
+        let order = PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, Timestamp(1)).unwrap();
+        database.add_payment_order(order, Timestamp(1)).unwrap()
     }
 
     /// The database is kept before the backup replaces it, by rename: at
@@ -1127,7 +1301,7 @@ mod tests {
         fs::write(&path, b"damaged").unwrap();
 
         let candidate = open_backup_test(&path, &previous, "pw").unwrap();
-        let failed = restore_with(&path, candidate, at(60), |_, path| {
+        let failed = restore_with(&path, candidate, ReplacedFile::NotOpened, at(60), |_, path| {
             assert_eq!(fs::read(path).unwrap(), b"damaged", "still there while the backup is published");
             Err(io::Error::other("injected"))
         });
@@ -1136,7 +1310,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"damaged");
         assert!(fs::read_dir(dir.path()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains(".tmp-")));
         let candidate = open_backup_test(&path, &previous, "pw").unwrap();
-        drop(restore_test(&path, candidate, at(61)));
+        drop(restore_test(&path, candidate, ReplacedFile::NotOpened, at(61)));
         assert!(open_test(&path, "pw").is_ok(), "and again");
     }
 
@@ -1150,7 +1324,8 @@ mod tests {
         fs::remove_file(&path).unwrap();
         let previous = listed(&path, BackupKind::Previous);
 
-        let (restored, report) = restore_test(&path, open_backup_test(&path, &previous, "pw").unwrap(), at(60));
+        let candidate = open_backup_test(&path, &previous, "pw").unwrap();
+        let (restored, report) = restore_test(&path, candidate, ReplacedFile::NotOpened, at(60));
 
         assert_eq!(report.before_restore, None);
         drop(restored);
@@ -1188,8 +1363,10 @@ mod tests {
         let unlocked = create_test(&path, "old");
         unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
         let previous = listed(&path, BackupKind::Previous);
-        let current = open_backup_with_minimum_kdf(&path, &previous, BackupUnlock::Key(&unlocked.key), TEST_KDF);
-        assert!(!current.unwrap().has_other_password(Some(&unlocked.key)));
+        let current =
+            open_backup_with_minimum_kdf(&path, &previous, BackupUnlock::Key(&unlocked.key), TEST_KDF).unwrap();
+        assert!(!current.has_other_password(&path, Some(&unlocked.key)));
+        assert!(!current.has_other_password(&path, None), "the database file's password, while locked");
 
         let new_key = change_password_test(&unlocked.key, "old", "new").unwrap();
         unlocked.file.save_at(&new_key, &unlocked.database, at(10), PasswordChange::KeepBackup).unwrap();
@@ -1199,8 +1376,10 @@ mod tests {
         assert!(matches!(with_key, Err(DatabaseError::WrongPassword)));
         assert!(matches!(open_backup_test(&path, &earlier, "new"), Err(DatabaseError::WrongPassword)));
         let candidate = open_backup_test(&path, &earlier, "old").unwrap();
-        assert!(candidate.has_other_password(Some(&new_key)));
-        assert!(candidate.has_other_password(None), "unknown while locked");
+        assert!(candidate.has_other_password(&path, Some(&new_key)));
+        assert!(candidate.has_other_password(&path, None), "the database file has the new one");
+        assert!(current.has_other_password(&path, None));
+        assert!(candidate.has_other_password(&dir.join("missing.kfxdb"), None), "no database file: not known");
     }
 
     /// A restore dates the documents only the replaced version may refer
@@ -1218,9 +1397,13 @@ mod tests {
         assert_eq!(candidate.schema_version(), 1);
         let before = modified(&blob);
 
-        let (restored, report) = restore_test(&path, candidate, before + std::time::Duration::from_secs(3600));
+        let later = before + std::time::Duration::from_secs(3600);
+        let (restored, report) = restore_test(&path, candidate, ReplacedFile::Saved, later);
 
-        assert_eq!(restored.database, sample_database_v1_migrated());
+        let mut settled = sample_database_v1_migrated();
+        let seconds = later.duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(report.unfinished_orders, settled.settle_after_restore(Timestamp(seconds as i64)));
+        assert_eq!(restored.database, settled);
         assert_eq!(modified(&blob), before + std::time::Duration::from_secs(3600), "retired at the restore");
         let referenced = sample_database_v1_migrated().referenced_blobs().len();
         assert_eq!(report.missing_documents, referenced, "the sample's documents were never written here");
@@ -1334,7 +1517,7 @@ mod tests {
         drop(unlocked);
         let previous = listed(&path, BackupKind::Previous);
         let candidate = open_backup_test(&path, &previous, "old").unwrap();
-        drop(restore_test(&path, candidate, at(30)));
+        drop(restore_test(&path, candidate, ReplacedFile::Saved, at(30)));
 
         let names = names_in_backups(&dir);
         assert_eq!(names.len(), KEEP_BEFORE_CHANGE, "{names:?}");
@@ -1361,7 +1544,30 @@ mod tests {
         assert_eq!(names[0], "1970-01-01T000003Z-before-import.kfxdb", "the oldest went");
         let newest = dir.join("backups").join(&names[4]);
         assert_eq!(open_copy(&newest, "pw").unwrap(), database);
-        assert_eq!(modified(&newest), modified(&newest).max(at(7)), "written now: its content's time");
+        assert_eq!(modified(&newest), at(7), "the time its version was taken");
+    }
+
+    /// A backup of a version taken before a change is dated when it was
+    /// taken, not when it is written: a save of the change that drops a
+    /// document and runs first retires it no earlier than the backup, so
+    /// the document stays while the backup does.
+    #[test]
+    fn a_backup_written_after_the_save_of_its_change_is_dated_before_it() {
+        let dir = TempDir::new("storage-backup-content-time");
+        let path = dir.join("db.kfxdb");
+        let (mut unlocked, attachment, blob_file) = database_with_a_document(&path);
+        File::options().write(true).open(&path).unwrap().set_modified(at(1_000)).unwrap();
+        let taken = unlocked.database.clone();
+        unlocked.database.remove_attachment(attachment);
+        unlocked.file.save_at(&unlocked.key, &unlocked.database, at(2_000), PasswordChange::KeepBackup).unwrap();
+
+        // Written now (in 2026), long after the save "at 2000".
+        let source = BackupSource::Version { key: &unlocked.key, database: &taken };
+        unlocked.file.back_up(BackupReason::BeforeAccountDeletion, at(1_500), source).unwrap();
+
+        let backup = dir.join("backups").join("1970-01-01T002500Z-before-account-deletion.kfxdb");
+        assert_eq!(modified(&backup), at(1_500));
+        assert!(modified(&backup) <= modified(&blob_file), "the blob is retired after the backup's content");
     }
 
     /// The file is linked only while it is what this session last wrote.

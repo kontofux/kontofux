@@ -135,7 +135,7 @@ pub enum ColorPalette {
 /// How the chipTAN flicker code is shown. Users adjust it until their TAN
 /// generator reads it reliably, so it is remembered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", from = "LenientFlickerSettings")]
 pub struct FlickerSettings {
     /// Width of the flicker graphic in logical pixels, matching the
     /// distance of the TAN generator's markers.
@@ -195,12 +195,12 @@ impl BackupInterval {
 /// Added in 0.0.6: older settings files have no such element and read as
 /// the defaults; an older build ignores it (and drops it on its next save).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", from = "LenientBackupSettings")]
 pub struct BackupSettings {
     /// Whether backups are made automatically: the daily (or weekly) one
-    /// and those before risky changes (imports, deletions, restores).
+    /// and those before risky changes (imports, deletions, password
+    /// changes).
     pub automatic: bool,
-    #[serde(deserialize_with = "or_default")]
     pub interval: BackupInterval,
     /// How many automatic backups are kept ([`Self::MIN_KEEP`] …
     /// [`Self::MAX_KEEP`]).
@@ -222,6 +222,98 @@ impl Default for BackupSettings {
     fn default() -> Self {
         Self { automatic: true, interval: BackupInterval::default(), keep: 10 }
     }
+}
+
+/// [`FlickerSettings`] as the file has them: a value that is no number
+/// reads as its default (one bad element must not cost the user every other
+/// preference, see [`Settings`]); out of range is clamped when loaded.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "kebab-case")]
+struct LenientFlickerSettings {
+    width: Option<String>,
+    frames_per_second: Option<String>,
+}
+
+impl From<LenientFlickerSettings> for FlickerSettings {
+    fn from(read: LenientFlickerSettings) -> Self {
+        let default = FlickerSettings::default();
+        FlickerSettings {
+            width: saturating_number(read.width.as_deref()).unwrap_or(default.width),
+            frames_per_second: saturating_number(read.frames_per_second.as_deref())
+                .unwrap_or(default.frames_per_second),
+        }
+    }
+}
+
+/// [`BackupSettings`] as the file has them: a value this build can't read
+/// reads as its default (as for [`LenientFlickerSettings`]).
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "kebab-case")]
+struct LenientBackupSettings {
+    automatic: Option<String>,
+    interval: Option<String>,
+    keep: Option<String>,
+}
+
+impl From<LenientBackupSettings> for BackupSettings {
+    fn from(read: LenientBackupSettings) -> Self {
+        let default = BackupSettings::default();
+        BackupSettings {
+            automatic: read.automatic.as_deref().and_then(boolean).unwrap_or(default.automatic),
+            interval: read.interval.as_deref().and_then(named).unwrap_or(default.interval),
+            keep: saturating_number(read.keep.as_deref()).unwrap_or(default.keep),
+        }
+    }
+}
+
+/// A whole number, `None` if `text` is none; beyond `T`'s range the
+/// nearest value it has (the settings clamp it further).
+fn saturating_number<T: TryFrom<u64> + Bounded>(text: Option<&str>) -> Option<T> {
+    let text = text?.trim();
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if negative {
+        return Some(T::MIN);
+    }
+    // Only digits: too large for u64 is the only failure left.
+    Some(digits.parse::<u64>().ok().and_then(|number| T::try_from(number).ok()).unwrap_or(T::MAX))
+}
+
+/// The unsigned integers [`saturating_number`] reads.
+trait Bounded {
+    const MIN: Self;
+    const MAX: Self;
+}
+
+impl Bounded for u8 {
+    const MIN: Self = u8::MIN;
+    const MAX: Self = u8::MAX;
+}
+
+impl Bounded for u32 {
+    const MIN: Self = u32::MIN;
+    const MAX: Self = u32::MAX;
+}
+
+/// `true`/`false` (as written) or `1`/`0`.
+fn boolean(text: &str) -> Option<bool> {
+    match text.trim() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// The unit enum value named `name`; `None` for a name this build doesn't
+/// know.
+fn named<T: DeserializeOwned>(name: &str) -> Option<T> {
+    let name: serde::de::value::StrDeserializer<'_, serde::de::value::Error> = name.trim().into_deserializer();
+    T::deserialize(name).ok()
 }
 
 /// A missing element reads as its default, and an enum value this build
@@ -572,6 +664,17 @@ mod tests {
         let loaded = load(&path).unwrap().flicker;
         assert_eq!(loaded.width, FlickerSettings::MAX_WIDTH);
         assert_eq!(loaded.frames_per_second, FlickerSettings::MIN_FRAMES_PER_SECOND);
+
+        // Values that are no numbers, or beyond any range, cost nothing else.
+        let odd =
+            "<flicker><width>wide</width><frames-per-second>99999999999999999999999</frames-per-second></flicker>";
+        fs::write(&path, format!("{base}{odd}<auto-lock>never</auto-lock></settings>")).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.flicker.width, FlickerSettings::default().width);
+        assert_eq!(loaded.flicker.frames_per_second, FlickerSettings::MAX_FRAMES_PER_SECOND);
+        assert_eq!(loaded.auto_lock, AutoLock::Never, "the rest is read");
+        fs::write(&path, format!("{base}<flicker><width>-5</width></flicker></settings>")).unwrap();
+        assert_eq!(load(&path).unwrap().flicker.width, FlickerSettings::MIN_WIDTH);
     }
 
     /// Settings files from before 0.0.6 have no `backups` element: the
@@ -596,6 +699,16 @@ mod tests {
         assert_eq!((backups.interval, backups.keep), (BackupInterval::Daily, BackupSettings::MAX_KEEP));
         fs::write(&path, format!("{base}<backups><keep>0</keep></backups></settings>")).unwrap();
         assert_eq!(load(&path).unwrap().backups.keep, BackupSettings::MIN_KEEP);
+
+        // One value this build can't read costs only that value.
+        let odd = "<backups><automatic>yes</automatic><keep>300</keep></backups>";
+        fs::write(&path, format!("{base}{odd}</settings>")).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.backups, BackupSettings { keep: BackupSettings::MAX_KEEP, ..BackupSettings::default() });
+        assert_eq!(loaded.auto_lock, AutoLock::Never, "the rest is read");
+        let odd = "<backups><automatic>0</automatic><keep>many</keep></backups>";
+        fs::write(&path, format!("{base}{odd}</settings>")).unwrap();
+        assert_eq!(load(&path).unwrap().backups, BackupSettings { automatic: false, ..BackupSettings::default() });
         assert_eq!(BackupSettings::default().clamped(), BackupSettings::default());
     }
 

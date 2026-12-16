@@ -269,6 +269,12 @@ impl<W> SaverState<W> {
         !self.is_busy() && self.saved < self.changed
     }
 
+    /// Whether every change is on disk: none is unsaved, and no save runs
+    /// or is due.
+    pub fn all_saved(&self) -> bool {
+        !self.is_busy() && self.saved >= self.changed
+    }
+
     /// Generation of the newest change.
     pub fn generation(&self) -> u64 {
         self.changed
@@ -475,6 +481,11 @@ impl Saver {
     /// due.
     pub(crate) fn has_unsaved_changes(&self) -> bool {
         self.state.borrow().has_unsaved_changes()
+    }
+
+    /// Whether every change is on disk (see [`SaverState::all_saved`]).
+    pub(crate) fn all_saved(&self) -> bool {
+        self.state.borrow().all_saved()
     }
 
     /// Why the most recent save failed, if it did.
@@ -731,6 +742,23 @@ mod tests {
         assert_eq!(state.finish(true, at(DELAY + 50)).next, Next::Nothing);
         assert!(!state.is_busy());
         assert!(!state.has_unsaved_changes());
+    }
+
+    /// Everything is saved only with no change in memory, due or being
+    /// written: a backup may link the file then instead of writing a copy.
+    #[test]
+    fn all_is_saved_only_once_the_newest_change_is_on_disk() {
+        let mut state = SaverState::<()>::default();
+        assert!(state.all_saved(), "a new session");
+        state.change(at(0));
+        assert!(!state.all_saved(), "due");
+        assert_eq!(state.tick(at(DELAY)), Next::Save(1));
+        assert!(!state.all_saved(), "being written");
+        state.finish(false, at(DELAY + 10));
+        assert!(!state.all_saved(), "failed");
+        assert_eq!(state.retry(at(DELAY + 20)), Next::Save(1));
+        state.finish(true, at(DELAY + 30));
+        assert!(state.all_saved());
     }
 
     /// Changes at `times` (ms) and then the timer, as the app drives it;

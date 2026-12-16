@@ -18,12 +18,11 @@ use std::rc::Rc;
 use std::time::SystemTime;
 
 use adw::prelude::*;
-use gettextrs::gettext;
 use gtk::{gio, glib};
 use kontofux_app::application::CheckedBackup;
 use kontofux_app::backups::{
-    backed_up_message, delete_earlier_question, delete_failed_message, delete_question, deleted_earlier_message,
-    interval_label, list_failed_message, password_question, BackupList, BackupRow, RestoreError,
+    backed_up_message, delete_failed_message, delete_other_question, delete_question, deleted_other_message,
+    interval_label, list_failed_message, password_question, BackupList, BackupRow, BackupsPageTexts, RestoreError,
 };
 use kontofux_core::{BackupId, BackupInterval, BackupSettings, PasswordEra, Settings};
 
@@ -34,17 +33,18 @@ use crate::KontofuxWindow;
 
 /// Adds the Backups page to the Preferences `dialog`.
 pub(crate) fn add_page(dialog: &KontofuxSettingsDialog, app: &KontofuxApplication) {
+    let texts = BackupsPageTexts::new();
     let page = adw::PreferencesPage::builder().name("backups").icon_name("document-save-symbolic").build();
-    page.set_title(&gettext("Backups"));
+    page.set_title(&texts.title);
     let weak_dialog = dialog.downgrade();
     let list = BackupsList::new(app, true, move |message| {
         if let Some(dialog) = weak_dialog.upgrade() {
             dialog.show_toast(message);
         }
     });
-    page.add(&settings_group(app, &list));
+    page.add(&settings_group(app, &list, &texts));
     page.add(&list.group);
-    page.add(&list.earlier_group);
+    page.add(&list.other_password_group);
     list.refresh();
     dialog.add(&page);
     crate::widgets::keep_until_closed(dialog, list);
@@ -67,7 +67,7 @@ pub(crate) fn present_restore_dialog(window: &KontofuxWindow) {
     view.add_top_bar(&adw::HeaderBar::new());
     view.set_content(Some(&overlay));
     let dialog = adw::Dialog::builder().content_width(520).content_height(560).child(&view).build();
-    dialog.set_title(&gettext("Restore Backup"));
+    dialog.set_title(&BackupsPageTexts::new().restore_dialog_title);
     list.refresh();
     crate::widgets::keep_until_closed(&dialog, list);
     dialog.present(Some(window));
@@ -75,23 +75,25 @@ pub(crate) fn present_restore_dialog(window: &KontofuxWindow) {
 
 /// The settings of the automatic backups, where they are, and "Back Up
 /// Now" (which shows the new backup in `list`).
-fn settings_group(app: &KontofuxApplication, list: &Rc<BackupsList>) -> adw::PreferencesGroup {
-    let group = plain_text::preferences_group(&gettext("Automatic Backups"), "");
+fn settings_group(
+    app: &KontofuxApplication,
+    list: &Rc<BackupsList>,
+    texts: &BackupsPageTexts,
+) -> adw::PreferencesGroup {
+    let group = plain_text::preferences_group(&texts.automatic_group, "");
     let current = app.settings().backups;
 
-    let automatic = plain_text::switch_row(&gettext("Back Up Automatically"));
-    automatic.set_subtitle(&gettext(
-        "When you first change something each day or week, and before imports, deletions and restores",
-    ));
+    let automatic = plain_text::switch_row(&texts.automatic);
+    automatic.set_subtitle(&texts.automatic_subtitle);
     automatic.set_active(current.automatic);
-    let interval = plain_text::combo_row(&gettext("How Often"));
+    let interval = plain_text::combo_row(&texts.interval);
     let labels: Vec<String> = BackupInterval::ALL.into_iter().map(interval_label).collect();
     let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
     interval.set_model(Some(&gtk::StringList::new(&label_refs)));
     let selected = BackupInterval::ALL.iter().position(|choice| *choice == current.interval).unwrap_or(0);
     interval.set_selected(u32::try_from(selected).unwrap_or(0));
     let keep = plain_text::spin_row(
-        &gettext("Automatic Backups Kept"),
+        &texts.keep,
         f64::from(BackupSettings::MIN_KEEP),
         f64::from(BackupSettings::MAX_KEEP),
         1.0,
@@ -127,10 +129,10 @@ fn settings_group(app: &KontofuxApplication, list: &Rc<BackupsList>) -> adw::Pre
     keep.connect_value_notify(move |_| update());
 
     let backups_dir = app.core().dirs().app_data_dir().join("backups");
-    let location = plain_text::action_row(&gettext("Location"), &backups_dir.display().to_string());
+    let location = plain_text::action_row(&texts.location, &backups_dir.display().to_string());
     let open = gtk::Button::builder().icon_name("folder-open-symbolic").valign(gtk::Align::Center).build();
     open.add_css_class("flat");
-    crate::widgets::set_tooltip_of_new(&open, &gettext("Open Folder"));
+    crate::widgets::set_tooltip_of_new(&open, &texts.open_folder);
     let data_dir = app.core().dirs().app_data_dir().to_path_buf();
     open.connect_clicked(move |button| {
         // The folder exists once the first backup was made.
@@ -148,7 +150,7 @@ fn settings_group(app: &KontofuxApplication, list: &Rc<BackupsList>) -> adw::Pre
     });
     location.add_suffix(&open);
 
-    let back_up_now = plain_text::button_row(&gettext("Back Up Now"));
+    let back_up_now = plain_text::button_row(&texts.back_up_now);
     back_up_now.set_start_icon_name(Some("document-save-symbolic"));
     back_up_now.set_visible(app.session().is_some());
     let weak_list = Rc::downgrade(list);
@@ -182,15 +184,16 @@ fn settings_group(app: &KontofuxApplication, list: &Rc<BackupsList>) -> adw::Pre
 }
 
 /// The list of backups: a row per backup with "Restore…" and, when
-/// `manage`, a delete button, and the deletion of those with an earlier
+/// `manage`, a delete button, and the deletion of those with another
 /// password.
 struct BackupsList {
     app: glib::WeakRef<KontofuxApplication>,
+    texts: BackupsPageTexts,
     /// The backups.
     group: adw::PreferencesGroup,
-    /// "Delete Backups With an Earlier Password…", shown when there are.
-    earlier_group: adw::PreferencesGroup,
-    delete_earlier: adw::ButtonRow,
+    /// "Delete Backups With Another Password…", shown when there are.
+    other_password_group: adw::PreferencesGroup,
+    delete_other: adw::ButtonRow,
     spinner: adw::Spinner,
     rows: RefCell<Vec<adw::ActionRow>>,
     /// Backups can be made and deleted here (the Preferences), not only
@@ -203,19 +206,21 @@ struct BackupsList {
 
 impl BackupsList {
     fn new(app: &KontofuxApplication, manage: bool, toast: impl Fn(&str) + 'static) -> Rc<Self> {
-        let group = plain_text::preferences_group(&gettext("Backups"), "");
+        let texts = BackupsPageTexts::new();
+        let group = plain_text::preferences_group(&texts.title, "");
         let spinner = adw::Spinner::new();
         group.set_header_suffix(Some(&spinner));
-        let earlier_group = adw::PreferencesGroup::new();
-        let delete_earlier = plain_text::button_row(&gettext("Delete Backups With an Earlier Password…"));
-        delete_earlier.add_css_class("destructive-action");
-        earlier_group.add(&delete_earlier);
-        earlier_group.set_visible(false);
+        let other_password_group = adw::PreferencesGroup::new();
+        let delete_other = plain_text::button_row(&texts.delete_with_other_password);
+        delete_other.add_css_class("destructive-action");
+        other_password_group.add(&delete_other);
+        other_password_group.set_visible(false);
         let list = Rc::new(BackupsList {
             app: app.downgrade(),
+            texts,
             group,
-            earlier_group,
-            delete_earlier,
+            other_password_group,
+            delete_other,
             spinner,
             rows: RefCell::default(),
             manage,
@@ -223,9 +228,9 @@ impl BackupsList {
             loads: Cell::new(0),
         });
         let weak = Rc::downgrade(&list);
-        list.delete_earlier.connect_activated(move |_| {
+        list.delete_other.connect_activated(move |_| {
             if let Some(list) = weak.upgrade() {
-                list.confirm_delete_earlier();
+                list.confirm_delete_other();
             }
         });
         list
@@ -235,7 +240,7 @@ impl BackupsList {
     fn refresh(self: &Rc<Self>) {
         let Some(app) = self.app.upgrade() else { return };
         if self.manage && app.session().is_none() {
-            self.group.set_plain_description(&gettext("Unlock Kontofux to manage its backups"));
+            self.group.set_plain_description(&self.texts.unlock_to_manage);
             self.spinner.set_visible(false);
             return;
         }
@@ -268,14 +273,14 @@ impl BackupsList {
             self.group.add(row);
         }
         self.rows.replace(rows);
-        self.earlier_group.set_visible(self.manage && backups.with_earlier_password > 0);
+        self.other_password_group.set_visible(self.manage && backups.with_other_password > 0);
     }
 
     fn row(self: &Rc<Self>, backup: &BackupRow) -> adw::ActionRow {
         let row = plain_text::action_row(&backup.title, &backup.subtitle);
         if backup.restorable {
             let restore_button = gtk::Button::builder().valign(gtk::Align::Center).use_underline(true).build();
-            restore_button.set_label(&gettext("_Restore…"));
+            restore_button.set_label(&self.texts.restore);
             let weak = Rc::downgrade(self);
             let target = Target {
                 id: backup.id.clone(),
@@ -291,7 +296,7 @@ impl BackupsList {
         if self.manage {
             let delete = gtk::Button::builder().icon_name("user-trash-symbolic").valign(gtk::Align::Center).build();
             delete.add_css_class("flat");
-            crate::widgets::set_tooltip_of_new(&delete, &gettext("Delete Backup"));
+            crate::widgets::set_tooltip_of_new(&delete, &self.texts.delete);
             let weak = Rc::downgrade(self);
             let id = backup.id.clone();
             delete.connect_clicked(move |button| {
@@ -322,9 +327,9 @@ impl BackupsList {
         });
     }
 
-    /// Asks before deleting the backups with an earlier password, counted
+    /// Asks before deleting the backups with another password, counted
     /// anew (the list shown may be old).
-    fn confirm_delete_earlier(self: &Rc<Self>) {
+    fn confirm_delete_other(self: &Rc<Self>) {
         let Some(app) = self.app.upgrade() else { return };
         let counting = app.core().backups();
         let weak = Rc::downgrade(self);
@@ -332,23 +337,24 @@ impl BackupsList {
             let Ok(backups) = counting.await else { return };
             let Some(list) = weak.upgrade() else { return };
             let weak = Rc::downgrade(&list);
-            crate::widgets::ask(&list.group, &delete_earlier_question(backups.with_earlier_password), move || {
+            let question = delete_other_question(backups.with_other_password, backups.other_password_kept);
+            crate::widgets::ask(&list.group, &question, move || {
                 if let Some(list) = weak.upgrade() {
-                    list.delete_earlier();
+                    list.delete_other();
                 }
             });
         });
     }
 
-    fn delete_earlier(self: &Rc<Self>) {
+    fn delete_other(self: &Rc<Self>) {
         let Some(app) = self.app.upgrade() else { return };
-        let deleting = app.core().delete_backups_with_earlier_password();
+        let deleting = app.core().delete_backups_with_other_password();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let deleted = deleting.await;
             let Some(list) = weak.upgrade() else { return };
             match deleted {
-                Ok(count) => (list.toast)(&deleted_earlier_message(count).body),
+                Ok(count) => (list.toast)(&deleted_other_message(count).body),
                 Err(()) => (list.toast)(&delete_failed_message().body),
             }
             list.refresh();
@@ -361,7 +367,7 @@ impl BackupsList {
 pub(crate) struct Target {
     pub(crate) id: BackupId,
     pub(crate) made: SystemTime,
-    /// It opens only with its own password (an earlier one, or the
+    /// It opens only with its own password (another one, or the
     /// database is locked): ask for it first.
     pub(crate) needs_password: bool,
 }
@@ -383,7 +389,7 @@ fn ask_password(parent: &gtk::Widget, app: &KontofuxApplication, target: Target,
     dialog.set_heading_use_markup(false);
     dialog.set_body_use_markup(false);
     let entry = gtk::PasswordEntry::builder().show_peek_icon(true).activates_default(true).build();
-    entry.update_property(&[gtk::accessible::Property::Label(&gettext("Password"))]);
+    entry.update_property(&[gtk::accessible::Property::Label(&BackupsPageTexts::new().password)]);
     dialog.set_extra_child(Some(&entry));
     dialog.add_response("cancel", &question.cancel);
     dialog.add_response("confirm", &question.confirm);
@@ -451,7 +457,13 @@ fn start(app: &KontofuxApplication, checked: CheckedBackup) {
             window.show_restoring(true);
         }
     }
-    let restoring = app.core().restore_backup(checked);
+    // Started only while a window shows it (the last one may close
+    // meanwhile): else the restored database stays closed.
+    let still_wanted = {
+        let app = app.downgrade();
+        move || app.upgrade().is_some_and(|app| !app.kontofux_windows().is_empty())
+    };
+    let restoring = app.core().restore_backup(checked, still_wanted);
     let app = app.downgrade();
     glib::spawn_future_local(async move {
         let restored = restoring.await;

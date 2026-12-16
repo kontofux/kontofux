@@ -32,6 +32,71 @@ pub fn policy(settings: BackupSettings) -> BackupPolicy {
     }
 }
 
+/// What the backups page (and the restore dialog of the pages before
+/// unlocking) says besides the rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupsPageTexts {
+    /// The page's title, and the list's.
+    pub title: String,
+    /// The title of the dialog that offers the backups to restore one.
+    pub restore_dialog_title: String,
+    pub automatic_group: String,
+    pub automatic: String,
+    /// What the switch covers.
+    pub automatic_subtitle: String,
+    pub interval: String,
+    pub keep: String,
+    pub location: String,
+    /// The tooltip and accessible label of the button that opens the
+    /// backups' folder.
+    pub open_folder: String,
+    pub back_up_now: String,
+    /// The list while the database is locked.
+    pub unlock_to_manage: String,
+    pub delete_with_other_password: String,
+    /// A row's button that restores it.
+    pub restore: String,
+    /// The tooltip and accessible label of a row's delete button.
+    pub delete: String,
+    /// The accessible label of the entry for a backup's password.
+    pub password: String,
+}
+
+impl BackupsPageTexts {
+    pub fn new() -> Self {
+        BackupsPageTexts {
+            title: gettext("Backups"),
+            restore_dialog_title: gettext("Restore Backup"),
+            automatic_group: gettext("Automatic Backups"),
+            automatic: gettext("Back Up Automatically"),
+            automatic_subtitle: gettext(
+                "When you first change something each day or week, and before imports, deletions and password changes",
+            ),
+            interval: gettext("How Often"),
+            keep: gettext("Automatic Backups Kept"),
+            location: gettext("Location"),
+            open_folder: gettext("Open Folder"),
+            back_up_now: gettext("Back Up Now"),
+            unlock_to_manage: gettext("Unlock Kontofux to manage its backups"),
+            delete_with_other_password: gettext("Delete Backups With Another Password…"),
+            restore: gettext("_Restore…"),
+            delete: gettext("Delete Backup"),
+            password: gettext("Password"),
+        }
+    }
+}
+
+impl Default for BackupsPageTexts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// What the password page's button says while a backup is restored.
+pub fn restoring_label() -> String {
+    gettext("Restoring Backup…")
+}
+
 /// The dropdown entry for `interval`.
 pub fn interval_label(interval: BackupInterval) -> String {
     match interval {
@@ -83,6 +148,27 @@ pub fn format_made(made: SystemTime) -> String {
     crate::dates::format_timestamp(Timestamp(i64::try_from(seconds).unwrap_or(i64::MAX)))
 }
 
+/// Whether "Delete Backups With Another Password…" deletes `entry`: a
+/// backup that opens with another password than the database (for a user
+/// who thinks that password is known to someone else), but no copy of
+/// what a restore replaced (`before-restore`, `set-aside`, a legacy
+/// `.damaged` file: after a restore of a backup with an earlier password,
+/// that is the newer data) and no file Kontofux didn't make. Those are
+/// deleted one by one.
+pub fn deleted_with_other_password(entry: &BackupEntry) -> bool {
+    entry.password == PasswordEra::Other && !replaced_or_unknown(entry.kind)
+}
+
+/// A copy of what a restore replaced, or a file Kontofux didn't make.
+fn replaced_or_unknown(kind: BackupKind) -> bool {
+    matches!(
+        kind,
+        BackupKind::Made(BackupReason::BeforeRestore | BackupReason::SetAside)
+            | BackupKind::Damaged
+            | BackupKind::Unknown
+    )
+}
+
 /// One row of the backup list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupRow {
@@ -91,7 +177,7 @@ pub struct BackupRow {
     pub made: SystemTime,
     /// When it was made, for people.
     pub title: String,
-    /// Why, how big, and whether it has an earlier password.
+    /// Why, how big, and whether it has another password.
     pub subtitle: String,
     pub password: PasswordEra,
     /// Whether it is a database file that can be offered for restoring
@@ -106,8 +192,12 @@ pub struct BackupList {
     pub rows: Vec<BackupRow>,
     /// "{n} backups, {size}"; "No backups" without any.
     pub summary: String,
-    /// How many open with an earlier password (offered for deletion).
-    pub with_earlier_password: usize,
+    /// How many open with another password and are offered for deletion
+    /// together ([`deleted_with_other_password`]).
+    pub with_other_password: usize,
+    /// How many others open with another password, but are deleted only
+    /// one by one.
+    pub other_password_kept: usize,
 }
 
 impl BackupList {
@@ -117,8 +207,8 @@ impl BackupList {
             .iter()
             .map(|entry| {
                 let mut parts = vec![kind_label(entry.kind), format_size(entry.size, separator)];
-                if entry.password == PasswordEra::Earlier {
-                    parts.push(gettext("Earlier password"));
+                if entry.password == PasswordEra::Other {
+                    parts.push(gettext("Other password"));
                 }
                 BackupRow {
                     id: entry.id.clone(),
@@ -141,8 +231,10 @@ impl BackupList {
                 .replace("{n}", &entries.len().to_string())
                 .replace("{size}", &format_size(total, separator))
         };
-        let with_earlier_password = entries.iter().filter(|entry| entry.password == PasswordEra::Earlier).count();
-        BackupList { rows, summary, with_earlier_password }
+        let with_other_password = entries.iter().filter(|entry| deleted_with_other_password(entry)).count();
+        let other_password_kept =
+            entries.iter().filter(|entry| entry.password == PasswordEra::Other).count() - with_other_password;
+        BackupList { rows, summary, with_other_password, other_password_kept }
     }
 }
 
@@ -156,18 +248,29 @@ pub fn delete_question() -> Question {
     }
 }
 
-/// Asks before the `count` backups with an earlier password are deleted.
-pub fn delete_earlier_question(count: usize) -> Question {
-    Question {
-        message: UserMessage::alert(
-            gettext("Delete Backups With an Earlier Password?"),
-            ngettext(
-                "{n} backup opens with a password your database had before, and holds the bank PINs remembered then. Delete it if someone else may know that password. It can’t be restored afterwards.",
-                "{n} backups open with a password your database had before, and hold the bank PINs remembered then. Delete them if someone else may know that password. They can’t be restored afterwards.",
-                u32::try_from(count).unwrap_or(u32::MAX),
+/// Asks before the `count` backups with another password are deleted
+/// together; `kept` more with another password stay (see
+/// [`deleted_with_other_password`]).
+pub fn delete_other_question(count: usize, kept: usize) -> Question {
+    let mut body = ngettext(
+        "{n} backup opens with another password than your database has now, and holds the bank PINs remembered with it. Delete it if someone else may know that password. It can’t be restored afterwards.",
+        "{n} backups open with another password than your database has now, and hold the bank PINs remembered with it. Delete them if someone else may know that password. They can’t be restored afterwards.",
+        saturating_u32(count),
+    )
+    .replace("{n}", &count.to_string());
+    if kept > 0 {
+        body.push_str("\n\n");
+        body.push_str(
+            &ngettext(
+                "{n} more with another password stays: a copy of what a restore replaced, or a file Kontofux didn’t make. Delete it on its own if needed.",
+                "{n} more with another password stay: copies of what a restore replaced, or files Kontofux didn’t make. Delete them on their own if needed.",
+                saturating_u32(kept),
             )
-            .replace("{n}", &count.to_string()),
-        ),
+            .replace("{n}", &kept.to_string()),
+        );
+    }
+    Question {
+        message: UserMessage::alert(gettext("Delete Backups With Another Password?"), body),
         cancel: gettext("_Cancel"),
         confirm: gettext("_Delete"),
         destructive: true,
@@ -197,10 +300,11 @@ pub struct RestoreSummary {
     pub transactions: usize,
     /// The newest booking date of its transactions.
     pub newest_booking: Option<Date>,
-    /// Payment orders not finished in it: they become "outcome unknown".
+    /// Payment orders not finished in it: they become "outcome unknown"
+    /// (those whose outcome is unknown already are not counted).
     pub unfinished_orders: usize,
-    /// It opens with another password than the database (or the database
-    /// is locked, so it is not known).
+    /// It opens with another password than the database (or there is no
+    /// database file to compare it with).
     pub other_password: bool,
 }
 
@@ -212,7 +316,7 @@ impl RestoreSummary {
             accounts: database.account_groups.iter().map(|group| group.accounts.len()).sum(),
             transactions: database.transactions.len(),
             newest_booking: database.transactions.iter().map(|transaction| transaction.booking_date).max(),
-            unfinished_orders: database.payment_orders().filter(|order| !order.state().is_final()).count(),
+            unfinished_orders: database.orders_settled_by_a_restore(),
             other_password,
         }
     }
@@ -309,7 +413,7 @@ impl RestoredBackup {
             UserMessage::alert(
                 gettext("Payment Outcome Unknown"),
                 ngettext(
-                    "A payment order of the restored backup was not finished. It may have been sent after the backup was made, so it is never sent again: check your account to see whether the bank executed it.",
+                    "{n} payment order of the restored backup was not finished. It may have been sent after the backup was made, so it is never sent again: check your account to see whether the bank executed it.",
                     "{n} payment orders of the restored backup were not finished. They may have been sent after the backup was made, so they are never sent again: check your account to see whether the bank executed them.",
                     saturating_u32(self.unfinished_orders),
                 )
@@ -404,8 +508,8 @@ pub fn delete_failed_message() -> UserMessage {
     UserMessage::text(gettext("The backup could not be deleted."))
 }
 
-/// The toast after the backups with an earlier password were deleted.
-pub fn deleted_earlier_message(count: usize) -> UserMessage {
+/// The toast after the backups with another password were deleted.
+pub fn deleted_other_message(count: usize) -> UserMessage {
     UserMessage::text(
         ngettext("{n} backup deleted", "{n} backups deleted", saturating_u32(count)).replace("{n}", &count.to_string()),
     )
@@ -482,16 +586,67 @@ mod tests {
         let list = BackupList::of(
             &[
                 entry(BackupKind::Made(BackupReason::Daily), PasswordEra::Current),
-                entry(BackupKind::Made(BackupReason::BeforePasswordChange), PasswordEra::Earlier),
+                entry(BackupKind::Made(BackupReason::BeforePasswordChange), PasswordEra::Other),
             ],
             DecimalSeparator::Period,
         );
 
         assert_eq!(list.rows[0].subtitle, "Automatic · 2.5 MB");
-        assert_eq!(list.rows[1].subtitle, "Before a password change · 2.5 MB · Earlier password");
+        assert_eq!(list.rows[1].subtitle, "Before a password change · 2.5 MB · Other password");
         assert_eq!(list.summary, "2 backups, 5.0 MB");
-        assert_eq!(list.with_earlier_password, 1);
+        assert_eq!((list.with_other_password, list.other_password_kept), (1, 0));
         assert_eq!(BackupList::of(&[], DecimalSeparator::Period).summary, "No backups");
+    }
+
+    /// Only backups with another password are deleted together, and not
+    /// what a restore replaced (after the restore of a backup with an
+    /// earlier password: the newer data) nor files Kontofux didn't make.
+    #[test]
+    fn the_bulk_delete_takes_only_made_backups_with_another_password() {
+        let entry = |kind, password| BackupEntry {
+            id: listed_id(),
+            kind,
+            made: UNIX_EPOCH,
+            size: 1,
+            is_database: true,
+            password,
+        };
+        let made = |reason| BackupKind::Made(reason);
+        let deleted = [
+            made(BackupReason::Daily),
+            made(BackupReason::Manual),
+            made(BackupReason::BeforeImport),
+            made(BackupReason::BeforePasswordChange),
+            made(BackupReason::Replaced),
+            BackupKind::Previous,
+            BackupKind::Original { schema: 1 },
+        ];
+        let kept =
+            [made(BackupReason::BeforeRestore), made(BackupReason::SetAside), BackupKind::Damaged, BackupKind::Unknown];
+        for kind in deleted {
+            assert!(deleted_with_other_password(&entry(kind, PasswordEra::Other)), "{kind:?}");
+        }
+        for kind in deleted.into_iter().chain(kept) {
+            for password in [PasswordEra::Current, PasswordEra::Unknown] {
+                assert!(!deleted_with_other_password(&entry(kind, password)), "{kind:?} {password:?}");
+            }
+        }
+        for kind in kept {
+            assert!(!deleted_with_other_password(&entry(kind, PasswordEra::Other)), "{kind:?}");
+        }
+
+        let list = BackupList::of(
+            &[
+                entry(made(BackupReason::Daily), PasswordEra::Other),
+                entry(made(BackupReason::BeforeRestore), PasswordEra::Other),
+            ],
+            DecimalSeparator::Period,
+        );
+        assert_eq!((list.with_other_password, list.other_password_kept), (1, 1));
+        let question = delete_other_question(list.with_other_password, list.other_password_kept);
+        assert!(question.message.body.starts_with("1 backup opens with another password"), "{:?}", question.message);
+        assert!(question.message.body.contains("1 more with another password stays"));
+        assert!(!delete_other_question(2, 0).message.body.contains("more"));
     }
 
     fn listed_id() -> BackupId {
@@ -533,6 +688,6 @@ mod tests {
         assert_eq!(restored.orders_message(), None);
         let missing = RestoredBackup { missing_documents: 2, unfinished_orders: 1, ..restored };
         assert_eq!(missing.message().body, "Backup restored; 2 of its documents are missing");
-        assert!(missing.orders_message().unwrap().body.starts_with("A payment order of the restored backup"));
+        assert!(missing.orders_message().unwrap().body.starts_with("1 payment order of the restored backup"));
     }
 }

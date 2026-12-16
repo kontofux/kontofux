@@ -1054,6 +1054,7 @@ dependencies = [
  "kontofux-model",
  "libc",
  "log",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

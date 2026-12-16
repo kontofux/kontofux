@@ -15,7 +15,11 @@
 #[allow(dead_code)]
 mod support;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
+
+use kontofux_app::host::Host;
 
 use kontofux_app::backups::{BackupList, BackupRow, RestoreError};
 use kontofux_app::change::Change;
@@ -67,6 +71,26 @@ const DAILY: BackupKind = BackupKind::Made(BackupReason::Daily);
 const MANUAL: BackupKind = BackupKind::Made(BackupReason::Manual);
 const BEFORE_IMPORT: BackupKind = BackupKind::Made(BackupReason::BeforeImport);
 const BEFORE_RESTORE: BackupKind = BackupKind::Made(BackupReason::BeforeRestore);
+const SET_ASIDE: BackupKind = BackupKind::Made(BackupReason::SetAside);
+const NEW_PASSWORD: &str = "new password";
+
+/// Restores `checked`, with a window that still wants it.
+fn restore(fixture: &Fixture, checked: kontofux_app::application::CheckedBackup) -> Result<(), RestoreError> {
+    fixture.host.wait(fixture.app.restore_backup(checked, || true))
+}
+
+fn change_password(fixture: &Fixture, from: &str, to: &str) {
+    let changed = fixture.host.wait(fixture.app.change_password(from.to_owned().into(), to.to_owned().into()));
+    assert!(changed.is_ok(), "{changed:?}");
+}
+
+fn names_in_backups(fixture: &Fixture) -> Vec<String> {
+    let dir = fixture.app.dirs().database_path().with_file_name("backups");
+    let mut names: Vec<String> =
+        std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
 
 /// Waits until a backup of `kind` was written (on a worker).
 fn wait_for_backup(fixture: &Fixture, kind: BackupKind) {
@@ -118,8 +142,22 @@ fn a_risky_change_keeps_the_version_before_it() {
     assert!(has_account(candidate.database(), "Before"), "the unsaved change before is in it");
     assert!(!has_account(candidate.database(), "Imported"));
 
-    let refused: Option<Result<(), ()>> =
-        fixture.app.with_backup(BackupReason::BeforeAccountDeletion, |app| app.try_mutate(Change::Ledger, |_| Err(())));
+    // Everything saved: the file itself is kept (a link, no copy written).
+    save(&fixture);
+    let saved = std::fs::read(&path).unwrap();
+    fixture.app.with_backup(BackupReason::BeforeAccountDeletion, |app| add_account_to(app, "Deleted later"));
+    wait_for_backup(&fixture, BackupKind::Made(BackupReason::BeforeAccountDeletion));
+    let entry = kontofux_core::list_backups(&path, None)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.kind == BackupKind::Made(BackupReason::BeforeAccountDeletion))
+        .unwrap();
+    let kept = path.with_file_name("backups").join(entry.id.file_name());
+    assert_eq!(std::fs::read(kept).unwrap(), saved, "the saved file, not a new seal of it");
+
+    let refused: Option<Result<(), ()>> = fixture
+        .app
+        .with_backup(BackupReason::BeforeCategoryDeletion, |app| app.try_mutate(Change::Ledger, |_| Err(())));
     assert_eq!(refused, Some(Err(())));
     let settings = fixture.app.settings();
     fixture
@@ -130,7 +168,6 @@ fn a_risky_change_keeps_the_version_before_it() {
     std::thread::sleep(Duration::from_millis(200));
     fixture.host.run_ready();
     let reasons: Vec<BackupKind> = kontofux_core::list_backups(&path, None).unwrap().iter().map(|e| e.kind).collect();
-    assert!(!reasons.contains(&BackupKind::Made(BackupReason::BeforeAccountDeletion)), "{reasons:?}");
     assert!(!reasons.contains(&BackupKind::Made(BackupReason::BeforeCategoryDeletion)), "{reasons:?}");
 }
 
@@ -154,33 +191,93 @@ fn back_up_now_saves_first_and_keeps_the_file() {
     assert!(has_account(candidate.database(), "Unsaved"), "saved before");
 }
 
-/// After a password change, the backups from before open with the old
-/// password: they are listed as such, and can be deleted together.
+/// After a password change, the backups from before open with another
+/// password: they are listed as such, and deleted together; not a backup
+/// that can't be read, nor a file Kontofux didn't make, nor a damaged file
+/// set aside, also when they have that password.
 #[test]
-fn backups_with_an_earlier_password_are_told_apart_and_deleted_together() {
-    let fixture = Fixture::unlocked("backups-earlier");
+fn backups_with_another_password_are_told_apart_and_deleted_together() {
+    let fixture = Fixture::unlocked("backups-other");
     assert_eq!(fixture.host.wait(fixture.app.back_up_now()), Ok(()));
-    let changed =
-        fixture.host.wait(fixture.app.change_password(PASSWORD.to_owned().into(), "new password".to_owned().into()));
-    assert!(changed.is_ok(), "{changed:?}");
+    let old_manual = newest(&fixture, MANUAL);
+    change_password(&fixture, PASSWORD, NEW_PASSWORD);
     assert_eq!(fixture.host.wait(fixture.app.back_up_now()), Ok(()));
+    let path = fixture.app.dirs().database_path();
+    let backups_dir = path.with_file_name("backups");
+    let old_bytes = std::fs::read(backups_dir.join(old_manual.id.file_name())).unwrap();
+    std::fs::write(backups_dir.join("notes.txt"), b"mine").unwrap();
+    std::fs::write(backups_dir.join("my copy.kfxdb"), &old_bytes).unwrap();
+    std::fs::write(backups_dir.join("2026-01-01T000000Z-daily.kfxdb"), b"broken").unwrap();
+    std::fs::write(path.with_file_name("database.kfxdb.damaged"), &old_bytes).unwrap();
 
     let list = backups(&fixture);
-    let earlier: Vec<&BackupRow> = list.rows.iter().filter(|row| row.password == PasswordEra::Earlier).collect();
-    assert!(earlier.len() >= 2, "the manual one and the one before the change: {list:?}");
-    assert_eq!(list.with_earlier_password, earlier.len());
-    assert!(earlier.iter().all(|row| row.subtitle.contains("Earlier password")));
+    let other: Vec<&BackupRow> = list.rows.iter().filter(|row| row.password == PasswordEra::Other).collect();
+    assert!(other.iter().all(|row| row.subtitle.contains("Other password")));
+    assert!(list
+        .rows
+        .iter()
+        .filter(|row| row.password != PasswordEra::Other)
+        .all(|row| !row.subtitle.contains("password")));
+    assert_eq!(list.other_password_kept, 2, "the copy and the damaged file: {list:?}");
+    assert_eq!(list.with_other_password, other.len() - 2);
+    assert!(list.with_other_password >= 3, "the manual one, the one before the change, .bak: {list:?}");
+    let untouched: Vec<String> = list
+        .rows
+        .iter()
+        .filter(|row| row.password != PasswordEra::Other)
+        .map(|row| row.id.file_name().to_owned())
+        .collect();
 
-    let deleted = fixture.host.wait(fixture.app.delete_backups_with_earlier_password());
+    let deleted = fixture.host.wait(fixture.app.delete_backups_with_other_password());
 
-    assert_eq!(deleted, Ok(earlier.len()));
+    assert_eq!(deleted, Ok(list.with_other_password));
     let list = backups(&fixture);
-    assert_eq!(list.with_earlier_password, 0);
-    assert_eq!(list.rows.iter().filter(|row| row.title.is_empty()).count(), 0);
-    assert!(!list.rows.is_empty(), "those with the current password stay");
+    assert_eq!((list.with_other_password, list.other_password_kept), (0, 2));
+    let mut left: Vec<String> = list.rows.iter().map(|row| row.id.file_name().to_owned()).collect();
+    left.sort();
+    let mut expected = untouched;
+    expected.extend(["my copy.kfxdb".to_owned(), "database.kfxdb.damaged".to_owned()]);
+    expected.sort();
+    assert_eq!(left, expected, "those with the current password and the others stay");
+    assert!(left.iter().any(|name| name == "notes.txt") && left.iter().any(|name| name.ends_with("daily.kfxdb")));
     let id = list.rows[0].id.clone();
     assert_eq!(fixture.host.wait(fixture.app.delete_backup(id.clone())), Ok(()));
     assert!(backups(&fixture).rows.iter().all(|row| row.id != id));
+}
+
+/// After the restore of a backup with an earlier password, the database
+/// it replaced has another password, but the bulk delete leaves it: it
+/// holds the newer data, and undoing the restore needs it.
+#[test]
+fn the_bulk_delete_keeps_what_a_restore_of_an_earlier_password_replaced() {
+    let fixture = Fixture::unlocked("backups-other-after-restore");
+    assert_eq!(fixture.host.wait(fixture.app.back_up_now()), Ok(()));
+    let old = newest(&fixture, MANUAL);
+    change_password(&fixture, PASSWORD, NEW_PASSWORD);
+    add_account(&fixture, "Newer");
+    assert_eq!(fixture.host.wait(fixture.app.back_up_now()), Ok(()));
+    let checked =
+        fixture.host.wait(fixture.app.check_backup(old.id, old.made, Some(PASSWORD.to_owned().into()))).unwrap();
+    assert_eq!(restore(&fixture, checked), Ok(()));
+    let before = newest(&fixture, BEFORE_RESTORE);
+    assert_eq!(before.password, PasswordEra::Other);
+    assert!(before.subtitle.contains("Other password"), "not \"earlier\": {}", before.subtitle);
+
+    // The manual backup with the new password goes: the question says
+    // "another password", which it has.
+    let list = backups(&fixture);
+    assert_eq!((list.with_other_password, list.other_password_kept), (1, 1), "{list:?}");
+    assert_eq!(fixture.host.wait(fixture.app.delete_backups_with_other_password()), Ok(1));
+
+    let before = newest(&fixture, BEFORE_RESTORE);
+    let without = fixture.host.wait(fixture.app.check_backup(before.id.clone(), before.made, None));
+    assert_eq!(without.unwrap_err(), RestoreError::NeedsPassword);
+    let checked = fixture
+        .host
+        .wait(fixture.app.check_backup(before.id, before.made, Some(NEW_PASSWORD.to_owned().into())))
+        .unwrap();
+    assert_eq!(restore(&fixture, checked), Ok(()));
+    assert_eq!(fixture.app.with_database(|db| has_account(db, "Newer")), Some(true), "undone");
 }
 
 /// Restoring ends the session, makes the backup the database, starts the
@@ -199,13 +296,13 @@ fn a_restore_restarts_the_session_and_can_be_undone() {
     assert!(!checked.summary().other_password);
     assert!(checked.summary().question().message.body.contains("kept as a backup first"));
     fixture.recorder.forget();
-    let restored = fixture.host.wait(fixture.app.restore_backup(checked));
+    let restored = restore(&fixture, checked);
 
     assert_eq!(restored, Ok(()));
     let heard = fixture.recorder.heard();
     assert_eq!(
         heard[..2],
-        ["locked: Restore".to_owned(), "session started: 0 interrupted, restored with 0 unfinished".to_owned()]
+        ["locked: Restore".to_owned(), "session started: 0 interrupted, restored with 0 unfinished, undo".to_owned()]
     );
     assert_eq!(
         fixture.app.with_database(|db| (has_account(db, "Kept"), has_account(db, "Later"))),
@@ -214,8 +311,50 @@ fn a_restore_restarts_the_session_and_can_be_undone() {
 
     let before = newest(&fixture, BEFORE_RESTORE);
     let checked = fixture.host.wait(fixture.app.check_backup(before.id, before.made, None)).unwrap();
-    assert_eq!(fixture.host.wait(fixture.app.restore_backup(checked)), Ok(()));
+    assert_eq!(restore(&fixture, checked), Ok(()));
     assert_eq!(fixture.app.with_database(|db| has_account(db, "Later")), Some(true), "undone");
+}
+
+/// A restore right after "Back Up Now" waits for that backup (it holds the
+/// database file) instead of finding the database open elsewhere.
+#[test]
+fn a_restore_waits_for_back_up_now() {
+    let fixture = Fixture::unlocked("backups-restore-after-now");
+    assert_eq!(fixture.host.wait(fixture.app.back_up_now()), Ok(()));
+    let manual = newest(&fixture, MANUAL);
+    let checked = fixture.host.wait(fixture.app.check_backup(manual.id, manual.made, None)).unwrap();
+    let made = Rc::new(RefCell::new(None));
+    let backing_up = fixture.app.back_up_now();
+    let slot = Rc::clone(&made);
+    fixture.host.spawn(Box::pin(async move {
+        *slot.borrow_mut() = Some(backing_up.await);
+    }));
+
+    assert_eq!(restore(&fixture, checked), Ok(()));
+
+    fixture.host.run_until(|| made.borrow().is_some());
+    assert_eq!(*made.borrow(), Some(Ok(())));
+}
+
+/// The last window closed while the backup was restored: the restored
+/// database is in place (its unfinished orders settled), but no session
+/// starts for it.
+#[test]
+fn a_restore_nothing_waits_for_leaves_the_database_closed() {
+    let fixture = Fixture::unlocked("backups-restore-unwanted");
+    add_account(&fixture, "Kept");
+    assert_eq!(fixture.host.wait(fixture.app.back_up_now()), Ok(()));
+    let manual = newest(&fixture, MANUAL);
+    add_account(&fixture, "Later");
+    let checked = fixture.host.wait(fixture.app.check_backup(manual.id, manual.made, None)).unwrap();
+    fixture.recorder.forget();
+
+    assert_eq!(fixture.host.wait(fixture.app.restore_backup(checked, || false)), Ok(()));
+
+    assert!(fixture.app.session().is_none());
+    assert!(!fixture.recorder.heard().iter().any(|line| line.starts_with("session started")));
+    let reopened = kontofux_core::open_database(&fixture.app.dirs().database_path(), PASSWORD).unwrap();
+    assert!(has_account(&reopened.database, "Kept") && !has_account(&reopened.database, "Later"));
 }
 
 /// A backup from before a password change asks for its own password; the
@@ -232,14 +371,14 @@ fn a_backup_with_an_earlier_password_is_restored_with_it() {
     let without = fixture.host.wait(fixture.app.check_backup(old.id.clone(), old.made, None));
     assert_eq!(without.unwrap_err(), RestoreError::NeedsPassword);
     let wrong =
-        fixture.host.wait(fixture.app.check_backup(old.id.clone(), old.made, Some("new password".to_owned().into())));
+        fixture.host.wait(fixture.app.check_backup(old.id.clone(), old.made, Some(NEW_PASSWORD.to_owned().into())));
     assert_eq!(wrong.unwrap_err(), RestoreError::WrongPassword);
     let checked =
         fixture.host.wait(fixture.app.check_backup(old.id, old.made, Some(PASSWORD.to_owned().into()))).unwrap();
     assert!(checked.summary().other_password);
     assert!(checked.summary().question().message.body.contains("opens with the password it had then"));
 
-    assert_eq!(fixture.host.wait(fixture.app.restore_backup(checked)), Ok(()));
+    assert_eq!(restore(&fixture, checked), Ok(()));
     fixture.app.request_lock(LockTrigger::User);
     fixture.wait_to_hear("locked: User");
     let path = fixture.app.dirs().database_path();
@@ -254,7 +393,7 @@ fn no_restore_while_a_bank_operation_holds_the_database() {
     let checked = fixture.host.wait(fixture.app.check_backup(manual.id, manual.made, None)).unwrap();
     let hold = fixture.app.hold_unlocked();
 
-    let refused = fixture.host.wait(fixture.app.restore_backup(checked));
+    let refused = restore(&fixture, checked);
 
     assert_eq!(refused, Err(RestoreError::BankBusy));
     assert!(fixture.app.session().is_some(), "the session goes on");
@@ -277,12 +416,59 @@ fn a_backup_is_restored_while_locked_with_its_password() {
     assert_eq!(without.unwrap_err(), RestoreError::NeedsPassword);
     let checked =
         fixture.host.wait(fixture.app.check_backup(manual.id, manual.made, Some(PASSWORD.to_owned().into()))).unwrap();
-    assert!(checked.summary().other_password, "not known while locked");
+    assert!(checked.summary().other_password, "no database file to compare it with");
     fixture.recorder.forget();
 
-    assert_eq!(fixture.host.wait(fixture.app.restore_backup(checked)), Ok(()));
+    assert_eq!(restore(&fixture, checked), Ok(()));
     assert_eq!(fixture.recorder.heard()[0], "session started: 0 interrupted, restored with 0 unfinished");
     assert_eq!(fixture.app.with_database(|db| has_account(db, "Kept")), Some(true));
+}
+
+/// A damaged database a restore replaces (from the page for it, locked) is
+/// set aside for good: never pruned, and no undo is offered for it.
+#[test]
+fn a_damaged_database_replaced_by_a_restore_is_set_aside() {
+    let fixture = Fixture::unlocked("backups-restore-damaged");
+    add_account(&fixture, "Kept");
+    assert_eq!(fixture.host.wait(fixture.app.back_up_now()), Ok(()));
+    let manual = newest(&fixture, MANUAL);
+    fixture.app.request_lock(LockTrigger::User);
+    fixture.wait_to_hear("locked: User");
+    let path = fixture.app.dirs().database_path();
+    let mut damaged = std::fs::read(&path).unwrap();
+    *damaged.last_mut().unwrap() ^= 0xff;
+    // Replaced, not written in place: the manual backup is a link of it.
+    let replacement = path.with_file_name("replacement");
+    std::fs::write(&replacement, &damaged).unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    let checked =
+        fixture.host.wait(fixture.app.check_backup(manual.id, manual.made, Some(PASSWORD.to_owned().into()))).unwrap();
+    assert!(!checked.summary().other_password, "the damaged file's header has the same password");
+    fixture.recorder.forget();
+
+    assert_eq!(restore(&fixture, checked), Ok(()));
+
+    assert_eq!(fixture.recorder.heard()[0], "session started: 0 interrupted, restored with 0 unfinished");
+    assert_eq!(
+        (count(&fixture, SET_ASIDE), count(&fixture, BEFORE_RESTORE)),
+        (1, 0),
+        "{:?}",
+        names_in_backups(&fixture)
+    );
+    // As many as are kept: one more of their class would have pruned it.
+    for name in ["One", "Two", "Three", "Four", "Five"] {
+        fixture.app.with_backup(BackupReason::BeforeImport, |app| add_account_to(app, name));
+        save(&fixture);
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while count(&fixture, BEFORE_IMPORT) < kontofux_core::KEEP_BEFORE_CHANGE {
+        assert!(std::time::Instant::now() < deadline, "{:?}", names_in_backups(&fixture));
+        fixture.host.run_ready();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let set_aside = newest(&fixture, SET_ASIDE);
+    let kept = path.with_file_name("backups").join(set_aside.id.file_name());
+    assert_eq!(std::fs::read(kept).unwrap(), damaged, "kept, never pruned");
 }
 
 /// An order not finished in the backup may have been sent after it was
@@ -317,9 +503,9 @@ fn unfinished_orders_of_a_restored_backup_get_an_unknown_outcome() {
     assert_eq!(checked.summary().unfinished_orders, 1);
     fixture.recorder.forget();
 
-    assert_eq!(fixture.host.wait(fixture.app.restore_backup(checked)), Ok(()));
+    assert_eq!(restore(&fixture, checked), Ok(()));
 
-    assert!(fixture.recorder.has_heard("session started: 0 interrupted, restored with 1 unfinished"));
+    assert!(fixture.recorder.has_heard("session started: 0 interrupted, restored with 1 unfinished, undo"));
     let state = fixture.app.with_database(|db| db.payment_order(order).map(|order| order.state().clone()));
     assert_eq!(state, Some(Some(PaymentOrderState::Unknown)));
 }

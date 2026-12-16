@@ -578,7 +578,9 @@ fn changing_the_password_saves_the_database_with_the_new_one() {
 
     let changed = host.wait(app.change_password(PASSWORD.to_owned().into(), new.to_owned().into()));
 
-    assert_eq!(changed, Ok(PasswordChanged::Saved));
+    // The file from before the change: before the password change, as the
+    // day's automatic backup, and as `.bak`.
+    assert_eq!(changed, Ok(PasswordChanged::Saved { with_earlier_password: 3 }));
     app.request_lock(LockTrigger::User);
     assert!(app.session().is_none());
     assert!(reopen(&fixture, new).is_ok());

@@ -522,6 +522,7 @@ fn a_restore_makes_every_unfinished_order_unknown() {
     let accepted = db.add_payment_order(checked(&draft()), NOW).unwrap();
     db.record_payment_outcome(accepted, outcome(PaymentOrderState::Accepted), NOW).unwrap();
     let unknown_history = db.payment_order(unknown).unwrap().history().len();
+    assert_eq!(db.orders_settled_by_a_restore(), 1, "counted as settled: the already unknown one not");
 
     assert_eq!(db.settle_after_restore(Timestamp(NOW.0 + 100)), 1);
 
@@ -531,6 +532,7 @@ fn a_restore_makes_every_unfinished_order_unknown() {
     assert_eq!(db.payment_order(unknown).unwrap().history().len(), unknown_history, "already unknown");
     assert_eq!(*db.payment_order(accepted).unwrap().state(), PaymentOrderState::Accepted);
     assert_eq!(db.settle_after_restore(Timestamp(NOW.0 + 200)), 0);
+    assert_eq!(db.orders_settled_by_a_restore(), 0);
 }
 
 #[test]

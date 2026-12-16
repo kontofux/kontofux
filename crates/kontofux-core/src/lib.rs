@@ -109,8 +109,8 @@ pub use settings::{
     SettingsError,
 };
 pub use storage::{
-    BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, Conversion, DatabaseFile, Restored,
-    SaveReport, UnlockedDatabase,
+    BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, Conversion, DatabaseFile, ReplacedFile,
+    Restored, SaveReport, UnlockedDatabase,
 };
 pub use sync::{
     BalanceUpdate, BankStatement, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions,
@@ -295,17 +295,20 @@ pub fn open_backup(path: &Path, id: &BackupId, unlock: BackupUnlock<'_>) -> Resu
 }
 
 /// Makes the opened backup `candidate` the database at `path` and returns
-/// it open, without a second key derivation: the current file is kept as a
-/// `before-restore` backup first (restoring that undoes it), and the
-/// backup replaces it atomically. Refuses with [`DatabaseError::Locked`]
-/// while a session has the database open; on failure the database file is
-/// unchanged. Does file I/O: call it off the UI thread.
+/// it open, without a second key derivation: the current file is kept
+/// first (as `replaced` says: a `before-restore` backup, whose restore
+/// undoes it, or a `set-aside` file), the backup's unfinished payment
+/// orders get an unknown outcome, and the backup replaces the file
+/// atomically. Refuses with [`DatabaseError::Locked`] while a session has
+/// the database open; on failure the database file is unchanged. Does file
+/// I/O: call it off the UI thread.
 pub fn restore_backup(
     path: &Path,
     candidate: BackupCandidate,
+    replaced: ReplacedFile,
     now: std::time::SystemTime,
 ) -> Result<(UnlockedDatabase, Restored), DatabaseError> {
-    storage::restore(path, candidate, now)
+    storage::restore(path, candidate, replaced, now)
 }
 
 /// What an earlier database left next to the database file at `path`:

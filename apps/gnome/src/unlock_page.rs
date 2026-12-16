@@ -285,7 +285,11 @@ impl KontofuxWindow {
         }
         imp.password_entry.set_sensitive(!restoring);
         imp.login_button.set_sensitive(!restoring);
-        imp.login_button.set_label(&if restoring { gettext("Restoring Backup…") } else { gettext("Unlock") });
+        imp.login_button.set_label(&if restoring {
+            kontofux_app::backups::restoring_label()
+        } else {
+            gettext("Unlock")
+        });
     }
 
     /// Creates the database with the chosen password; a weak one only
@@ -474,7 +478,7 @@ impl KontofuxWindow {
     /// stopped last time, so their outcome is unknown.
     pub(crate) fn report_interrupted_payments(&self, count: usize) {
         let body = ngettext(
-            "Kontofux stopped while sending a payment. Check your account to see whether the bank executed it before you send it again.",
+            "Kontofux stopped while sending {n} payment. Check your account to see whether the bank executed it before you send it again.",
             "Kontofux stopped while sending {n} payments. Check your account to see whether the bank executed them before you send them again.",
             u32::try_from(count).unwrap_or(u32::MAX),
         )

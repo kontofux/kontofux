@@ -249,15 +249,20 @@ impl App {
             if !app.replace_session_key(Arc::new(new_key)) {
                 return Err(ChangePasswordError::Locked);
             }
-            let saved = app.flush().await;
-            Ok(if saved { PasswordChanged::Saved } else { PasswordChanged::NotSavedYet })
+            if !app.flush().await {
+                return Ok(PasswordChanged::NotSavedYet);
+            }
+            // Every backup is older than the change: one with another
+            // password has an earlier one.
+            let with_earlier_password = app.count_backups_with_other_password().await.unwrap_or(0);
+            Ok(PasswordChanged::Saved { with_earlier_password })
         }
     }
 
     /// Starts the session of the just-opened database, unless
     /// `still_wanted` says no: then dropping it closes the file (and
     /// wipes the key), as if it had never been opened.
-    fn start_session_if(
+    pub(super) fn start_session_if(
         &self,
         unlocked: UnlockedDatabase,
         opened: Opened,
@@ -324,27 +329,25 @@ impl App {
     /// stopped before it finished (nothing refers to them any more). Saved
     /// like any change; observers hear of it only through
     /// `session_started`, which shows everything anew.
-    /// After a restore (`restored`), every payment order that was not
-    /// finished in the backup gets an unknown outcome as well: it may have
-    /// been sent after the backup was made.
+    /// After a restore (`restored`), the payment orders that were not
+    /// finished in the backup have an unknown outcome already (the restore
+    /// wrote them so): they are reported with it.
     fn clean_up_last_run(&self, restored: Option<kontofux_core::Restored>) -> Unlocked {
-        let is_restore = restored.is_some();
         let cleaned = self.apply(|db| {
             let now = kontofux_core::Timestamp::now();
-            let unfinished = if is_restore { db.settle_after_restore(now) } else { 0 };
             let interrupted = db.recover_interrupted_payments(now).len();
-            (interrupted, unfinished, kontofux_banking_app::login_states::remove_unused(db))
+            (interrupted, kontofux_banking_app::login_states::remove_unused(db))
         });
-        let (interrupted, unfinished, unused_logins) = cleaned.unwrap_or_default();
+        let (interrupted, unused_logins) = cleaned.unwrap_or_default();
         if unused_logins > 0 {
             log::info!("Removed {unused_logins} bank login(s) no connection uses");
         }
-        if interrupted > 0 || unfinished > 0 || unused_logins > 0 {
+        if interrupted > 0 || unused_logins > 0 {
             self.record_change(&Change::Hidden.into());
         }
         Unlocked {
             interrupted_payments: interrupted,
-            restored: restored.map(|restored| super::backups::restored_backup(restored, unfinished)),
+            restored: restored.map(super::backups::restored_backup),
             converted: None,
         }
     }

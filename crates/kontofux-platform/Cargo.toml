@@ -22,3 +22,7 @@ libc.workspace = true
 log.workspace = true
 # What passes through the bank helper's pipes is wiped (src/helper.rs).
 zeroize.workspace = true
+
+# GetDiskFreeSpaceExW, the free space before a backup (src/disk.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }

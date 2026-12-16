@@ -18,7 +18,7 @@ use std::time::SystemTime;
 
 use futures_channel::oneshot;
 use kontofux_core::{
-    BackupCandidate, BackupError, BackupId, BackupReason, BackupSource, BackupUnlock, DatabaseError, PasswordEra,
+    BackupCandidate, BackupError, BackupId, BackupReason, BackupSource, BackupUnlock, DatabaseError, ReplacedFile,
 };
 use zeroize::Zeroizing;
 
@@ -102,28 +102,42 @@ impl App {
 
     /// Runs `change` (one of the `mutate` commands); if it changed the
     /// database, the version from before is kept as a backup for `reason`
-    /// (written on a worker), when automatic backups are on. For the risky
+    /// (made on a worker), when automatic backups are on. For the risky
     /// changes: imports and deletions.
     pub fn with_backup<R>(&self, reason: BackupReason, change: impl FnOnce(&App) -> R) -> R {
+        // The version's time, before the change: a save of the change that
+        // drops a document may run before the backup is written, and must
+        // date the document after the backup (see `DatabaseFile::back_up`).
+        let taken = SystemTime::now();
         let before = self.settings().backups.automatic.then(|| self.save_snapshot()).flatten();
+        // Nothing unsaved: the file on disk is that version, and a link of
+        // it costs no space.
+        let saved = self.saver().all_saved();
         let generation = self.saver().generation();
         let result = change(self);
         if let Some(before) = before {
             if self.saver().generation() != generation {
-                self.spawn_backup(reason, before);
+                self.spawn_backup(reason, before, taken, saved);
             }
         }
         result
     }
 
-    /// Writes the version `snapshot` holds as a backup for `reason`.
-    fn spawn_backup(&self, reason: BackupReason, snapshot: Snapshot) {
+    /// Keeps the version `snapshot` holds, taken at `taken`, as a backup
+    /// for `reason`: a link of the file if `saved` (it is on disk) and the
+    /// file is still that version, else written.
+    fn spawn_backup(&self, reason: BackupReason, snapshot: Snapshot, taken: SystemTime, saved: bool) {
         let jobs = &self.0.backup_jobs;
         jobs.started();
         let keep_alive: KeepAlive = self.host().keep_alive();
         let writing = worker::run("kontofux-backup", move || {
             let Snapshot { file, key, database } = snapshot;
-            file.back_up(reason, SystemTime::now(), BackupSource::Version { key: &key, database: &database })
+            let version = BackupSource::Version { key: &key, database: &database };
+            match saved.then(|| file.back_up(reason, taken, BackupSource::File)) {
+                // Saved over meanwhile (or changed): the version itself.
+                None | Some(Err(BackupError::Changed)) => file.back_up(reason, taken, version),
+                Some(made) => made,
+            }
         });
         let app = self.clone();
         self.host().spawn(Box::pin(async move {
@@ -160,23 +174,26 @@ impl App {
             if !app.flush().await {
                 return Err(BackupNowError::NotSaved);
             }
+            let taken = SystemTime::now();
             let Some(snapshot) = app.save_snapshot() else {
                 return Err(BackupNowError::Locked);
             };
+            // Holds the file (and its lock): a restore waits for it.
+            app.0.backup_jobs.started();
             let made = worker::run("kontofux-backup", move || {
                 let Snapshot { file, key, database } = snapshot;
-                let now = SystemTime::now();
-                match file.back_up(BackupReason::Manual, now, BackupSource::File) {
+                match file.back_up(BackupReason::Manual, taken, BackupSource::File) {
                     // The file is not what was written: the version itself.
                     Err(BackupError::Changed) => file.back_up(
                         BackupReason::Manual,
-                        now,
+                        taken,
                         BackupSource::Version { key: &key, database: &database },
                     ),
                     made => made,
                 }
             })
             .await;
+            app.0.backup_jobs.ended();
             match made {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(BackupError::NoSpace)) => Err(BackupNowError::NoSpace),
@@ -228,10 +245,12 @@ impl App {
         }
     }
 
-    /// Deletes every backup that opens with another password than the
-    /// session's (one the database had before); how many. Only while
-    /// unlocked: the comparison needs the session's key.
-    pub fn delete_backups_with_earlier_password(&self) -> impl Future<Output = Result<usize, ()>> + 'static {
+    /// Deletes the backups that open with another password than the
+    /// session's, but those kept for what a restore replaced and files
+    /// Kontofux didn't make (see [`crate::backups::deleted_with_other_password`]);
+    /// how many. Only while unlocked: the comparison needs the session's
+    /// key.
+    pub fn delete_backups_with_other_password(&self) -> impl Future<Output = Result<usize, ()>> + 'static {
         let path = self.dirs().database_path();
         let key = self.session().as_ref().map(|session| Arc::clone(&session.key));
         async move {
@@ -239,7 +258,7 @@ impl App {
             let deleted = worker::run("kontofux-backups", move || -> std::io::Result<usize> {
                 let mut deleted = 0;
                 for entry in kontofux_core::list_backups(&path, Some(&key))? {
-                    if entry.password == PasswordEra::Earlier {
+                    if crate::backups::deleted_with_other_password(&entry) {
                         kontofux_core::delete_backup(&path, &entry.id)?;
                         deleted += 1;
                     }
@@ -249,14 +268,36 @@ impl App {
             .await;
             match deleted {
                 Ok(Ok(deleted)) => {
-                    log::info!("Deleted {deleted} backups with an earlier password");
+                    log::info!("Deleted {deleted} backups with another password");
                     Ok(deleted)
                 }
                 Ok(Err(e)) => {
-                    log::warn!("Could not delete the backups with an earlier password: {e}");
+                    log::warn!("Could not delete the backups with another password: {e}");
                     Err(())
                 }
                 Err(_) => Err(()),
+            }
+        }
+    }
+
+    /// How many backups open with another password than the session's
+    /// (after a password change: an earlier one); `None` while locked or if
+    /// they can't be read.
+    pub(super) fn count_backups_with_other_password(&self) -> impl Future<Output = Option<usize>> + 'static {
+        let path = self.dirs().database_path();
+        let key = self.session().as_ref().map(|session| Arc::clone(&session.key));
+        async move {
+            let key = key?;
+            let listed = worker::run("kontofux-backups", move || kontofux_core::list_backups(&path, Some(&key))).await;
+            match listed {
+                Ok(Ok(entries)) => {
+                    Some(entries.iter().filter(|entry| entry.password == kontofux_core::PasswordEra::Other).count())
+                }
+                Ok(Err(e)) => {
+                    log::warn!("Could not list the backups: {e}");
+                    None
+                }
+                Err(_) => None,
             }
         }
     }
@@ -284,7 +325,7 @@ impl App {
                     (None, Some(key)) => kontofux_core::open_backup(&path, &id, BackupUnlock::Key(key)),
                     (None, None) => Err(DatabaseError::WrongPassword),
                 }?;
-                let other_password = candidate.has_other_password(key.as_deref());
+                let other_password = candidate.has_other_password(&path, key.as_deref());
                 let summary = RestoreSummary::of(candidate.database(), made, other_password);
                 Ok::<_, DatabaseError>(CheckedBackup { candidate, summary })
             })
@@ -308,30 +349,46 @@ impl App {
 
     /// Makes the checked backup the database. While unlocked: saves first,
     /// ends the session ([`LockTrigger::Restore`]: what shows the data
-    /// closes) and starts it again from the restored database; observers
-    /// hear [`super::AppObserver::session_started`] with what the restore
-    /// did ([`super::Unlocked::restored`]). The database the restore
-    /// replaced is kept as a backup first (restoring that undoes it).
-    /// Refused while a bank operation holds the database; on failure the
-    /// database file is unchanged (and locked).
-    pub fn restore_backup(&self, checked: CheckedBackup) -> impl Future<Output = Result<(), RestoreError>> + 'static {
+    /// closes) and starts it again from the restored database, if
+    /// `still_wanted` says so once it is restored (else the restored
+    /// database stays closed, as after an unlock nothing waits for);
+    /// observers hear [`super::AppObserver::session_started`] with what the
+    /// restore did ([`super::Unlocked::restored`]). The database the
+    /// restore replaced is kept first: as a backup whose restore undoes it
+    /// if this session saved it, else (locked: a damaged file) set aside
+    /// for good. Refused while a bank operation holds the database; on
+    /// failure the database file is unchanged (and locked).
+    pub fn restore_backup(
+        &self,
+        checked: CheckedBackup,
+        still_wanted: impl FnOnce() -> bool + 'static,
+    ) -> impl Future<Output = Result<(), RestoreError>> + 'static {
         let app = self.clone();
+        // A window closed meanwhile must not end the app before the
+        // restored file is in place.
+        let keep_alive: KeepAlive = self.host().keep_alive();
         async move {
-            if app.session().is_some() {
+            let replaced = if app.session().is_some() {
                 app.end_session_for_restore().await?;
-            }
+                ReplacedFile::Saved
+            } else {
+                // The pages before unlocking offer a restore only for a
+                // damaged (or missing) database.
+                ReplacedFile::NotOpened
+            };
             // Every backup of the session is written (it held the file).
             app.0.backup_jobs.idle().await;
             let path = app.dirs().database_path();
             let candidate = checked.candidate;
             let restored = worker::run("kontofux-restore", move || {
-                kontofux_core::restore_backup(&path, candidate, SystemTime::now())
+                kontofux_core::restore_backup(&path, candidate, replaced, SystemTime::now())
             })
             .await;
+            drop(keep_alive);
             match restored {
                 Ok(Ok((unlocked, restored))) => {
                     log::info!("Restored a backup");
-                    app.start_session(unlocked, Opened::Restored(restored));
+                    app.start_session_if(unlocked, Opened::Restored(restored), still_wanted);
                     Ok(())
                 }
                 Ok(Err(DatabaseError::Locked)) => Err(RestoreError::AlreadyOpen),
@@ -374,10 +431,10 @@ impl App {
 }
 
 /// What the session start says about a restore.
-pub(super) fn restored_backup(restored: kontofux_core::Restored, unfinished_orders: usize) -> RestoredBackup {
+pub(super) fn restored_backup(restored: kontofux_core::Restored) -> RestoredBackup {
     RestoredBackup {
         before_restore: restored.before_restore,
-        unfinished_orders,
+        unfinished_orders: restored.unfinished_orders,
         missing_documents: restored.missing_documents,
     }
 }

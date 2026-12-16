@@ -900,16 +900,19 @@ impl Database {
     /// Returns how many orders changed.
     pub fn settle_after_restore(&mut self, at: Timestamp) -> usize {
         let mut settled = 0;
-        for order in self.payment_orders.iter_mut().filter(|order| !order.state().is_final()) {
-            if *order.state() == PaymentOrderState::Unknown {
-                continue;
-            }
+        for order in self.payment_orders.iter_mut().filter(|order| settled_by_a_restore(order.state())) {
             // Outside the lifecycle on purpose: an order that was ready to
             // send may have been sent in the lost history.
             order.history.push(PaymentOrderEvent { at, state: PaymentOrderState::Unknown });
             settled += 1;
         }
         settled
+    }
+
+    /// How many orders [`Self::settle_after_restore`] would change: those
+    /// not final whose outcome is not unknown already.
+    pub fn orders_settled_by_a_restore(&self) -> usize {
+        self.payment_orders().filter(|order| settled_by_a_restore(order.state())).count()
     }
 
     /// The stored orders the user should be reminded of before sending
@@ -1087,6 +1090,11 @@ impl PaymentOrder {
     pub(crate) fn without_extras(self) -> Self {
         Self { extras: BankExtras::default(), ..self }
     }
+}
+
+/// Whether a restore makes the outcome of an order in this state unknown.
+fn settled_by_a_restore(state: &PaymentOrderState) -> bool {
+    !state.is_final() && *state != PaymentOrderState::Unknown
 }
 
 #[cfg(test)]

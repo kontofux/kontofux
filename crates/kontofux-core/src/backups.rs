@@ -19,8 +19,8 @@
 //! carries its own key block, so it opens with the password it was made
 //! with, and older Kontofux versions can open it. Every backup's
 //! modification time is the time of its content (links share the file's,
-//! copies are given it, written snapshots are written then), which the
-//! collection of unused documents relies on (`attachments`).
+//! copies are given it, written snapshots get the time they were taken),
+//! which the collection of unused documents relies on (`attachments`).
 //!
 //! The user interface never passes paths: a [`BackupId`] made by
 //! [`list`] is the only handle, and it names a file in `backups/` or one
@@ -49,9 +49,11 @@ pub enum BackupReason {
     /// The file before a save that changed its key block (a new password):
     /// opens with the password from before.
     BeforePasswordChange,
-    /// The database a restore replaced.
+    /// The database a restore replaced, as the session that had it open
+    /// last saved it.
     BeforeRestore,
-    /// A damaged database file a restore replaced (until 0.0.6).
+    /// A database file a restore replaced that no session had open (it is
+    /// damaged, or a newer version wrote it): kept for good.
     SetAside,
     /// A database file another program put in place, which a save
     /// replaced.
@@ -204,9 +206,11 @@ pub enum PasswordEra {
     /// The same key block as the database: the current password (and the
     /// session's key opens it without the password).
     Current,
-    /// Another key block: the password the database had before it was
-    /// changed (each change makes a new one).
-    Earlier,
+    /// Another key block: another password than the database's now (each
+    /// password change makes a new one). Not necessarily an older one: a
+    /// restored backup brings back the password it was made with, so the
+    /// backups made since have another one.
+    Other,
     /// Not known: the file or the database is no database file, or could
     /// not be read.
     Unknown,
@@ -295,16 +299,19 @@ pub(crate) fn keep(database_path: &Path, now: SystemTime, reason: BackupReason) 
     })
 }
 
-/// Writes `sealed` (a complete database file, as of `now`) as a backup
-/// made at `now` for `reason`, never replacing another backup. Returns
-/// where it is.
+/// Writes `sealed` (a complete database file, the database as it was at
+/// `taken`) as a backup made at `taken` for `reason`, never replacing
+/// another backup. Its modification time is `taken`, not the time it is
+/// written: a save that drops a document after `taken` but before the
+/// backup is written must not date it before the backup (it would be
+/// collected while the backup still needs it). Returns where it is.
 pub(crate) fn keep_bytes(
     database_path: &Path,
-    now: SystemTime,
+    taken: SystemTime,
     reason: BackupReason,
     sealed: &[u8],
 ) -> io::Result<PathBuf> {
-    place_numbered(database_path, now, reason, |target| fs_atomic::write_new_atomically(target, sealed))
+    place_numbered(database_path, taken, reason, |target| fs_atomic::write_new_atomically_dated(target, sealed, taken))
 }
 
 /// Puts a backup in place with `place` under the first free name of
@@ -385,7 +392,7 @@ fn entry(
     let key_block = header.as_deref().filter(|header| crate::crypto::payload_nonce(header).is_some());
     let password = match (key_block.and_then(crate::crypto::file_key_block), reference) {
         (Some(block), Some(reference)) if block == reference => PasswordEra::Current,
-        (Some(_), Some(_)) => PasswordEra::Earlier,
+        (Some(_), Some(_)) => PasswordEra::Other,
         _ => PasswordEra::Unknown,
     };
     BackupEntry { id, kind, made, size: metadata.len(), is_database: key_block.is_some(), password }
@@ -439,32 +446,44 @@ pub(crate) fn newest_automatic(database_path: &Path, now: SystemTime) -> io::Res
 
 /// Which of `made` (the times of the backups of one class, any order) to
 /// delete so that the newest `keep` stay: the indices of the older ones.
-/// The newest is never deleted (also with `keep` 0), nor one dated more
-/// than a day after `now` (the clock was set back; it is not counted
-/// either).
-pub(crate) fn to_prune(made: &[(SystemTime, &str)], keep: usize, now: SystemTime) -> Vec<usize> {
+/// The one named `just_made` (the backup that called for the pruning)
+/// is never deleted and counts as the newest, whatever its time says (a
+/// clock set back dates it before older ones). Nor is the newest of the
+/// others deleted (also with `keep` 0), nor one dated more than a day
+/// after `now` (the clock was set back; it is not counted either).
+pub(crate) fn to_prune(made: &[(SystemTime, &str)], keep: usize, now: SystemTime, just_made: &str) -> Vec<usize> {
     let latest = now + FUTURE_TOLERANCE;
-    let mut candidates: Vec<usize> = (0..made.len()).filter(|&i| made[i].0 <= latest).collect();
+    let is_just_made = |i: usize| made[i].1 == just_made;
+    let keep_others = if (0..made.len()).any(is_just_made) { keep.saturating_sub(1) } else { keep };
+    let mut candidates: Vec<usize> = (0..made.len()).filter(|&i| made[i].0 <= latest && !is_just_made(i)).collect();
     // Newest first; the name orders those of the same second.
     candidates.sort_by(|&a, &b| made[b].cmp(&made[a]));
-    candidates.into_iter().skip(keep.max(1)).collect()
+    candidates.into_iter().skip(keep_others.max(1)).collect()
 }
 
 /// Deletes the backups of `class` in `backups/` of the database at
-/// `database_path` beyond the newest `keep` (see [`to_prune`]); never one
-/// of [`BackupClass::Kept`]. Returns how many were deleted.
-pub(crate) fn prune(database_path: &Path, class: BackupClass, keep: usize, now: SystemTime) -> io::Result<usize> {
+/// `database_path` beyond the newest `keep` (see [`to_prune`]), after the
+/// backup at `just_made` was made (never deleted); never one of
+/// [`BackupClass::Kept`]. Returns how many were deleted.
+pub(crate) fn prune(
+    database_path: &Path,
+    class: BackupClass,
+    keep: usize,
+    now: SystemTime,
+    just_made: &Path,
+) -> io::Result<usize> {
     if class == BackupClass::Kept {
         return Ok(0);
     }
     let dir = dir_beside(database_path);
+    let just_made = just_made.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     let found: Vec<(SystemTime, String)> = regular_entries(&dir)?
         .into_iter()
         .filter_map(|(name, _)| parse_name(&name).filter(|(_, reason)| reason.class() == class).map(|(t, _)| (t, name)))
         .collect();
     let made: Vec<(SystemTime, &str)> = found.iter().map(|(time, name)| (*time, name.as_str())).collect();
     let mut deleted = 0;
-    for index in to_prune(&made, keep, now) {
+    for index in to_prune(&made, keep, now, just_made) {
         match fs::remove_file(dir.join(made[index].1)) {
             Ok(()) => deleted += 1,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -699,7 +718,7 @@ mod tests {
         let day = |n: u64| UNIX_EPOCH + Duration::from_secs(n * 86_400);
         let made = [(day(3), "c"), (day(1), "a"), (day(5), "e"), (day(2), "b"), (day(4), "d")];
         let pruned = |keep, now| {
-            let mut names: Vec<&str> = to_prune(&made, keep, now).into_iter().map(|i| made[i].1).collect();
+            let mut names: Vec<&str> = to_prune(&made, keep, now, "").into_iter().map(|i| made[i].1).collect();
             names.sort_unstable();
             names
         };
@@ -709,7 +728,27 @@ mod tests {
         assert_eq!(pruned(0, day(5)), ["a", "b", "c", "d"], "never the newest");
         assert_eq!(pruned(2, day(2)), ["a"], "d and e are over a day ahead: c and b stay");
         let same_second = [(day(1), "x-2"), (day(1), "x")];
-        assert_eq!(to_prune(&same_second, 1, day(1)), [1], "the name orders one second");
+        assert_eq!(to_prune(&same_second, 1, day(1), ""), [1], "the name orders one second");
+    }
+
+    /// The backup just made stays and counts as the newest, also when a
+    /// clock set back dates it before the others.
+    #[test]
+    fn pruning_never_deletes_the_backup_just_made() {
+        let hour = |n: u64| UNIX_EPOCH + Duration::from_secs(n * 3600);
+        // Five made "later" (by a clock that was ahead), then "new" at hour 10.
+        let made =
+            [(hour(12), "a"), (hour(12), "b"), (hour(13), "c"), (hour(13), "d"), (hour(14), "e"), (hour(10), "new")];
+        let pruned = |keep| {
+            let mut names: Vec<&str> = to_prune(&made, keep, hour(10), "new").into_iter().map(|i| made[i].1).collect();
+            names.sort_unstable();
+            names
+        };
+
+        assert_eq!(pruned(5), ["a"], "the oldest of the others goes, the new one counts as newest");
+        assert_eq!(pruned(1), ["a", "b", "c", "d"], "the newest of the others stays too");
+        assert_eq!(pruned(0), ["a", "b", "c", "d"]);
+        assert_eq!(to_prune(&made, 6, hour(10), "new"), Vec::<usize>::new());
     }
 
     /// The list names every backup with its kind, time, size and password
@@ -749,7 +788,7 @@ mod tests {
                 (
                     "2026-12-01T000000Z-before-password-change.kfxdb",
                     BackupKind::Made(BackupReason::BeforePasswordChange),
-                    PasswordEra::Earlier
+                    PasswordEra::Other
                 ),
             ]
         );
@@ -760,7 +799,7 @@ mod tests {
             [
                 ("db.kfxdb.bak", BackupKind::Previous, PasswordEra::Current),
                 ("db.kfxdb.damaged", BackupKind::Damaged, PasswordEra::Unknown),
-                ("db.kfxdb.v2.bak", BackupKind::Original { schema: 2 }, PasswordEra::Earlier),
+                ("db.kfxdb.v2.bak", BackupKind::Original { schema: 2 }, PasswordEra::Other),
                 ("notes.txt", BackupKind::Unknown, PasswordEra::Unknown),
             ]
         );
@@ -770,7 +809,7 @@ mod tests {
         assert_eq!(databases.iter().filter(|&&is| is).count(), 4, "all but the damaged file and notes.txt");
         assert!(entries[2..].iter().all(|entry| entry.made == old), "the others by their time");
         let with_other = list(&path, Some(other.key_block().as_slice())).unwrap();
-        assert_eq!(with_other[0].password, PasswordEra::Earlier, "compared with the given key block");
+        assert_eq!(with_other[0].password, PasswordEra::Other, "compared with the given key block");
     }
 
     #[test]
