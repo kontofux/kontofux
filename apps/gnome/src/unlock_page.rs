@@ -36,11 +36,12 @@ use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 
+use crate::plain_text::PlainDescriptionExt;
 use crate::window::KontofuxWindow;
 use kontofux_app::unlock_page::{
     missing_database_message, needs_weak_confirmation, password_strength, restore_backup_label,
     restore_backup_question, start_over_label, strength_text, validate_new_password, weak_password_warning,
-    CreateError, FirstPage, NewPasswordError, PasswordStrength, RestoreReason,
+    CreateError, FirstPage, NewPasswordError, PasswordStrength, RestoreReason, StartOverError,
 };
 
 impl KontofuxWindow {
@@ -80,7 +81,7 @@ impl KontofuxWindow {
         });
         let message = missing_database_message();
         imp.recover_status_page.set_title(message.heading.as_deref().unwrap_or_default());
-        imp.recover_status_page.set_description(Some(&glib::markup_escape_text(&message.body)));
+        imp.recover_status_page.set_plain_description(&message.body);
         imp.recover_restore_button.set_label(&restore_backup_label());
         imp.recover_start_over_button.set_label(&start_over_label());
         let win = self.downgrade();
@@ -178,6 +179,8 @@ impl KontofuxWindow {
                 imp.recover_start_over_button.set_sensitive(true);
                 match result {
                     Ok(()) => imp.stack.set_visible_child_name("setup"),
+                    // Unlock it instead.
+                    Err(StartOverError::DatabaseFound) => win.show_first_page(),
                     Err(error) => {
                         imp.recover_error_label.set_label(&error.message().body);
                         imp.recover_error_label.set_visible(true);
