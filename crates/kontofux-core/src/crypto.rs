@@ -68,7 +68,7 @@ use std::mem::MaybeUninit;
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use blake2::{Blake2s256, Digest};
-use chacha20poly1305::aead::{Aead, Payload};
+use chacha20poly1305::aead::{Aead, AeadInOut, Payload};
 use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -338,24 +338,33 @@ pub(crate) struct Opened {
 
 /// Encrypts `plaintext` (encoded with schema `schema_version`) under `key`
 /// with a fresh nonce, returning the complete file contents.
+///
+/// Allocates exactly one buffer of the file's size and encrypts in it, in
+/// place: a database of S bytes costs S here, not a ciphertext and a copy
+/// of it besides. The buffer holds plaintext until it is encrypted, so it
+/// is wiped if encrypting fails.
 pub(crate) fn seal(key: &DatabaseKey, schema_version: u32, plaintext: &[u8]) -> Result<Vec<u8>, DatabaseError> {
     let nonce: [u8; NONCE_LEN] = random_array().map_err(|_| DatabaseError::Randomness)?;
 
-    let mut sealed = Vec::with_capacity(HEADER_LEN + plaintext.len() + TAG_LEN);
+    let mut sealed = Zeroizing::new(Vec::with_capacity(HEADER_LEN + plaintext.len() + TAG_LEN));
     sealed.extend_from_slice(MAGIC);
     sealed.push(ENVELOPE_CURRENT);
     sealed.extend_from_slice(&key.key_block);
     sealed.extend_from_slice(&schema_version.to_le_bytes());
     sealed.extend_from_slice(&nonce);
     debug_assert_eq!(sealed.len(), HEADER_LEN);
+    sealed.extend_from_slice(plaintext);
 
-    let ciphertext = key
+    let (header, payload) = sealed.split_at_mut(HEADER_LEN);
+    let tag = key
         .data_key
         .cipher()
-        .encrypt(nonce_ref(&nonce), Payload { msg: plaintext, aad: &sealed })
+        .encrypt_inout_detached(nonce_ref(&nonce), header, payload.into())
         .map_err(|_| DatabaseError::Encryption)?;
-    sealed.extend_from_slice(&ciphertext);
-    Ok(sealed)
+    sealed.extend_from_slice(&tag);
+    debug_assert_eq!(sealed.len(), sealed.capacity());
+    // Encrypted now: nothing left to wipe.
+    Ok(std::mem::take(&mut *sealed))
 }
 
 /// Decrypts a file produced by [`seal`].
@@ -623,6 +632,26 @@ mod tests {
     fn fix_header_check(sealed: &mut [u8]) {
         let check = header_check(&sealed[..WRAPPED_END]);
         sealed[WRAPPED_END..KEY_BLOCK_END].copy_from_slice(&check);
+    }
+
+    /// One buffer of exactly the file's size, never grown (which would
+    /// copy it, leaving an unwiped plaintext copy behind), and still the
+    /// envelope `open` reads.
+    #[test]
+    fn sealing_allocates_one_buffer_of_the_files_size() {
+        let key = DatabaseKey::create("pw", TEST_KDF).unwrap();
+        for len in [0, 1, 4096, 1 << 20] {
+            let plaintext = vec![0x5a; len];
+
+            let sealed = seal(&key, SCHEMA, &plaintext).unwrap();
+
+            assert_eq!(sealed.len(), HEADER_LEN + len + TAG_LEN, "{len}");
+            assert_eq!(sealed.capacity(), sealed.len(), "{len}");
+            assert_eq!(open_plaintext("pw", &sealed).unwrap(), plaintext, "{len}");
+            if len > 64 {
+                assert!(!sealed.windows(64).any(|window| window == &plaintext[..64]), "encrypted: {len}");
+            }
+        }
     }
 
     fn data_key_of(key: &DatabaseKey) -> [u8; KEY_LEN] {

@@ -691,13 +691,19 @@ book. Contacts are kept only in your encrypted database.
 version from before your last session, as protection against damage),
 `database.kfxdb.v1.bak` and `database.kfxdb.v2.bak` (if you used Kontofux
 0.0.1 or 0.0.2: your database as that version left it, kept when a newer
-version first saved it, until you change your password or the remembered
-PINs), `attachments/` (encrypted statements) and `settings.xml` (preferences, not
-secret). Back up the directory to back up Kontofux; the backup is as safe as
-your password. If `database.kfxdb` is ever damaged, the password page
-offers **Restore Backup…**: it puts the backup in its place and keeps the
-damaged file as `database.kfxdb.damaged`. Changes made after the backup was
-written are not in it.
+version first opened it), `backups/` (e.g. your database from before a
+password change), `attachments/` (encrypted statements) and `settings.xml`
+(preferences, not secret). Back up the directory to back up Kontofux; the
+backup is as safe as your password. Copies Kontofux keeps open with the
+password they were made with and hold the PINs remembered then, also after
+you change your password: delete them if you think an old password became
+known. If `database.kfxdb` is ever damaged, the password page offers
+**Restore Backup…**: it keeps the damaged file in `backups/` and then puts
+the backup in its place. Changes made after the backup was written are not
+in it. If `database.kfxdb` is missing but backups of it are there,
+Kontofux says so instead of creating a new database, and offers to restore
+the backup or to start over (the backups and documents found are moved to
+a folder `orphaned-<date and time>`, nothing is deleted).
 
 ## Trying Kontofux with demo data
 

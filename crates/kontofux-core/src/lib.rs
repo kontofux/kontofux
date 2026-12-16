@@ -212,9 +212,11 @@ pub fn create_database(
 /// Nothing is written: the change takes effect when the database is next
 /// saved with the returned key, which replaces the file atomically (until
 /// then it still opens with the current password; afterwards only with the
-/// new one) and replaces the backup. Attachment blobs stay readable: each
-/// has its own key, stored in the database. Runs the key derivation twice,
-/// so call it off the UI thread.
+/// new one) and first keeps the file from before in `backups/`. Backups
+/// are never rewritten: each still opens with the password it was made
+/// with. Attachment blobs stay readable: each has its own key, stored in
+/// the database. Runs the key derivation twice, so call it off the UI
+/// thread.
 pub fn change_password(
     key: &DatabaseKey,
     current_password: &str,
@@ -251,8 +253,10 @@ pub fn database_backup_exists(path: &Path) -> bool {
 }
 
 /// Makes the backup of the database at `path` the database again, for a
-/// file that can't be opened because it is damaged. The damaged file is
-/// kept as `<name>.damaged` (returned), never deleted; the backup stays.
+/// file that can't be opened because it is damaged (or is missing). The
+/// damaged file is kept first, as `backups/<UTC time>-set-aside.kfxdb`
+/// (returned), never deleted, and the backup then replaces it atomically:
+/// there is a database file at every step. The backup stays.
 /// Changes made after the backup was written are not in it. Refuses with
 /// [`DatabaseError::Locked`] while the database is open. Does file I/O:
 /// call it off the UI thread.

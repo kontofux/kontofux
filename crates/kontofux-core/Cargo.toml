@@ -18,6 +18,9 @@ blake2 = "0.10.6"
 chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
 getrandom = { workspace = true, features = ["std"] }
 kontofux-model = { path = "../kontofux-model" }
+# Warnings about backups a save skipped (storage.rs): a save never fails
+# for a backup.
+log.workspace = true
 postcard.workspace = true
 quick-xml = { version = "0.41.0", features = ["serialize"] }
 serde = { workspace = true, features = ["derive"] }

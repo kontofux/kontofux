@@ -959,26 +959,49 @@ Files next to `database.kfxdb` (`storage.rs`):
   Kontofux process gets `DatabaseError::Locked` before any key derivation.
   Never deleted.
 - `database.kfxdb.bak`: the previous generation. The first save of a session
-  copies the version the session started from there. When a save changes the
-  key block (password change, KDF upgrade) or the remembered PINs, the backup
-  is deleted *before* the new file is published and replaced by a copy of it
-  afterwards, so it never keeps an old password or a forgotten PIN alive; a
-  crash in between leaves no backup, never a stale one. To use it, rename it
-  to `database.kfxdb` while Kontofux is closed.
+  moves the version the session started from there (a hard link renamed over
+  the older one; a copy where the file system has no links). To use it,
+  rename it to `database.kfxdb` while Kontofux is closed.
 - `database.kfxdb.v<N>.bak`: the original file of a database an older Kontofux
-  wrote with schema version N (`.v1.bak`: 0.0.1, `.v2.bak`: 0.0.2), copied
-  byte for byte before the migrated database is first saved (§6); a
-  database converted twice keeps both. Never overwritten; deleted together with the
-  backup above when a save changes the secrets, for the same reason, and
-  never made if the first save already changes them (a key derivation
-  upgraded when opening, a password or PIN change as the first action).
-- Leftover `.database.kfxdb.tmp-*`, `.database.kfxdb.bak.tmp-*` and
-  `.database.kfxdb.v<N>.bak.tmp-*` files of
+  wrote with schema version N (`.v1.bak`: 0.0.1, `.v2.bak`: 0.0.2), linked
+  there as soon as the migrated database opened (where links are impossible,
+  written before its first save; §6); a database converted twice keeps both.
+  Never overwritten.
+- `backups/`: backups named `<UTC time>-<reason>.kfxdb` (`backups.rs`): the
+  file from before a save that changed the key block for a new password
+  (`before-password-change`) and a damaged file a restore replaced
+  (`set-aside`; a restore keeps it before it puts the backup in its place,
+  so there is a database file at every step).
+- No backup is rewritten or deleted because of a password or PIN change:
+  each keeps the password and PINs it was made with until the user deletes
+  it (threat model, "Disk").
+- Kontofux never edits the database file in place, it replaces it by
+  rename; a hard link therefore keeps one version for good and costs
+  nothing until the next save. Before the file on disk is linked or rotated
+  its bytes are compared with what the session last read or wrote (a
+  BLAKE2s hash kept with the session, the file hashed in 64 KiB chunks): a
+  file that rotted on disk or was edited in place keeps the older `.bak` and
+  makes no backup; the save itself goes on and replaces it.
+- Leftover `.database.kfxdb.tmp-*`, `.database.kfxdb.bak.tmp-*`,
+  `.database.kfxdb.v<N>.bak.tmp-*` and `backups/.*.kfxdb.tmp-*` files of
   interrupted saves (complete old copies) are deleted after the next
   successful unlock, under the lock.
 - A save refuses (`ChangedOnDisk`) to overwrite a file whose payload nonce
   differs from the one this session read or last wrote (restored or synced
-  from outside while the app runs).
+  from outside while the app runs). The check and the rename that follows
+  are two steps: a file replaced from outside in between is overwritten.
+  Only another program can do that (other Kontofux processes are kept out
+  by the lock), and it would have to write in the milliseconds of a save.
+- The lock is advisory and local: on network file systems (NFS, SMB) the
+  server may not pass `flock`/`LockFileEx` on to other machines, so two
+  computers opening the same database file there are not kept apart.
+  Kontofux keeps its data in the local app-data directory; a database on a
+  network share is not supported.
+- When the main file is missing but backups or documents of an earlier
+  database are next to it (`leftovers.rs`), the app never offers a new
+  database: it offers to restore the backup or to move the leftovers into
+  `orphaned-<UTC time>/` first (by rename); `create` refuses while a `.bak`
+  or a non-empty `backups/` exists.
 
 The schema version sits in the authenticated header, *outside* the postcard
 encoding, so a reader knows which types to decode before decoding. Envelope
@@ -1133,13 +1156,12 @@ Every format change follows this procedure:
    each newer migration.
 5. At runtime, keep a byte-identical backup of the original file before the
    migrated database is first saved, and never drop data silently: values
-   that can't be represented are reported to the user. `storage` copies the
-   original to `<name>.v<N>.bak` (e.g. `database.kfxdb.v1.bak`) before the
-   first save of a migrated database. It is never overwritten (a later
-   migration of the same file keeps the first copy) and is deleted only
-   together with the rolling backup, by a save that changes the secrets
-   (password, key derivation parameters, remembered PINs; §4): a backup must
-   not keep alive what the user revoked.
+   that can't be represented are reported to the user. `storage` links the
+   original to `<name>.v<N>.bak` (e.g. `database.kfxdb.v1.bak`) as soon as a
+   migrated database opened (written before its first save where links are
+   impossible). It is never overwritten (a later migration of the same file
+   keeps the first copy) and, like every backup, not deleted when the
+   password or the remembered PINs change (§4).
 6. Update this document and `tests/fixtures/README.md`.
 
 ## 7. Saving model

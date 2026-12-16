@@ -26,7 +26,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Writes `bytes` to `path` without ever leaving a partially-written or
@@ -107,18 +107,6 @@ pub(crate) fn remove_stale_temp_files(path: &Path, modified_before: Option<Syste
     Ok(removed)
 }
 
-/// Deletes `path` if it exists, and fsyncs its directory before returning
-/// (also when it was already gone: an earlier deletion may not be durable
-/// yet). A write published afterwards can then never reach the disk while
-/// the deletion doesn't, e.g. a new database file without the deletion of a
-/// backup that still opens with the old password.
-pub(crate) fn remove_durably(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => sync_dir(parent_of(path)?),
-    }
-}
-
 fn parent_of(path: &Path) -> io::Result<&Path> {
     path.parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -131,18 +119,16 @@ fn file_name_of(path: &Path) -> io::Result<&str> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no UTF-8 file name"))
 }
 
-fn write_via_temp_file(
+/// [`write_atomically`] with `publish` moving the finished temp file to
+/// `path` (e.g. `fs::rename`), for tests that make it fail.
+pub(crate) fn write_via_temp_file(
     path: &Path,
     bytes: &[u8],
     publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let file_name = file_name_of(path)?;
     let dir = ensure_parent_dir(path)?;
-
-    let mut random = [0u8; 8];
-    getrandom::fill(&mut random).map_err(io::Error::other)?;
-    let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-    let tmp_path = dir.join(format!(".{file_name}.tmp-{}-{suffix}", std::process::id()));
+    let tmp_path = temp_path(dir, file_name)?;
 
     let written = (|| -> io::Result<()> {
         let mut tmp_file = create_owner_only_file(&tmp_path)?;
@@ -156,6 +142,118 @@ fn write_via_temp_file(
         return Err(e);
     }
     sync_dir(dir)
+}
+
+/// A unique temp file name for `file_name` in `dir`: `.<file name>.tmp-<pid>-<random>`.
+fn temp_path(dir: &Path, file_name: &str) -> io::Result<PathBuf> {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(io::Error::other)?;
+    let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(dir.join(format!(".{file_name}.tmp-{}-{suffix}", std::process::id())))
+}
+
+/// How [`link_or_copy`] put the file in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Placed {
+    /// A hard link: the same file under a second name, no bytes written.
+    Linked,
+    /// A copy (where the file system has no hard links, or `src` is on
+    /// another one): a reflink where the file system offers one, else the
+    /// bytes.
+    Copied,
+}
+
+/// Puts the content of `src` at `dst`, which must not exist (also not as
+/// a symlink; [`io::ErrorKind::AlreadyExists`] then): a hard link where
+/// possible, else a copy whose modification time is `src`'s, so either way
+/// `dst`'s modification time is the time of its content. Durable when it
+/// returns (file and directory synced); creates `dst`'s directory
+/// owner-only if needed. Safe for files that are only ever replaced by
+/// rename, never edited in place, as Kontofux's are: a later replacement
+/// of `src` leaves `dst` alone.
+pub(crate) fn link_or_copy(src: &Path, dst: &Path) -> io::Result<Placed> {
+    place_via_temp_file(src, dst, |src, tmp| fs::hard_link(src, tmp), publish_without_replacing)
+}
+
+/// [`link_or_copy`], but replacing `dst` if it exists (atomically, by
+/// rename): for the rolling backup.
+pub(crate) fn replace_with_link_or_copy(src: &Path, dst: &Path) -> io::Result<Placed> {
+    place_via_temp_file(src, dst, |src, tmp| fs::hard_link(src, tmp), |tmp, dst| fs::rename(tmp, dst))
+}
+
+/// Links `src` to a temp name next to `dst` with `link` (any error: copies
+/// instead), then moves it to `dst` with `publish`. `link` is a parameter
+/// so tests can make it fail.
+fn place_via_temp_file(
+    src: &Path,
+    dst: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<Placed> {
+    let file_name = file_name_of(dst)?;
+    let dir = ensure_parent_dir(dst)?;
+    let tmp_path = temp_path(dir, file_name)?;
+
+    let placed = (|| -> io::Result<Placed> {
+        let placed = match link(src, &tmp_path) {
+            Ok(()) => Placed::Linked,
+            Err(_) => {
+                copy_to_new_file(src, &tmp_path)?;
+                Placed::Copied
+            }
+        };
+        publish(&tmp_path, dst)?;
+        Ok(placed)
+    })();
+    // Also after publishing: renaming a name onto another link of the same
+    // file does nothing, leaving the temp name.
+    match fs::remove_file(&tmp_path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound && placed.is_ok() => return Err(e),
+        _ => {}
+    }
+    let placed = placed?;
+    sync_dir(dir)?;
+    Ok(placed)
+}
+
+/// Copies `src` to `tmp_path` (which must not exist), owner-only, with
+/// `src`'s modification time, synced. `fs::copy` uses the system's copy
+/// call (`copy_file_range` on Linux, `fclonefileat`/`fcopyfile` on macOS),
+/// which shares the blocks where the file system can (a reflink).
+fn copy_to_new_file(src: &Path, tmp_path: &Path) -> io::Result<()> {
+    let modified = fs::metadata(src)?.modified()?;
+    // Created owner-only first, so it never exists with wider permissions.
+    drop(create_owner_only_file(tmp_path)?);
+    fs::copy(src, tmp_path)?;
+    let file = OpenOptions::new().write(true).open(tmp_path)?;
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    file.set_modified(modified)?;
+    file.sync_all()
+}
+
+/// Deletes leftover temp files in `dir` whose names `is_temp` accepts
+/// (regular files only, never through a symlink). Only call this when no
+/// write in `dir` can be in flight. Returns how many were removed.
+pub(crate) fn remove_temp_files_in(dir: &Path, is_temp: impl Fn(&str) -> bool) -> io::Result<usize> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_name().to_str().is_some_and(&is_temp) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(removed)
 }
 
 /// Makes the rename durable. Filesystems that can't fsync a directory say
@@ -444,6 +542,101 @@ mod tests {
 
         assert!(fs::symlink_metadata(&link).is_ok());
         assert_eq!(fs::read(&target).unwrap(), b"not ours to delete");
+    }
+
+    fn modified(path: &Path) -> SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    #[cfg(unix)]
+    fn inode(path: &Path) -> u64 {
+        std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap())
+    }
+
+    fn content_from_a_week_ago(dir: &TempDir) -> (PathBuf, SystemTime) {
+        let src = dir.join("db.kfxdb");
+        fs::write(&src, b"content").unwrap();
+        let week_ago = SystemTime::now() - std::time::Duration::from_secs(7 * 86_400);
+        File::options().write(true).open(&src).unwrap().set_modified(week_ago).unwrap();
+        (src, week_ago)
+    }
+
+    #[test]
+    fn link_or_copy_links_where_it_can_and_never_replaces() {
+        let dir = TempDir::new("atomic-link");
+        let (src, week_ago) = content_from_a_week_ago(&dir);
+        let dst = dir.join("backups").join("copy.kfxdb");
+
+        assert_eq!(link_or_copy(&src, &dst).unwrap(), Placed::Linked);
+
+        assert_eq!(fs::read(&dst).unwrap(), b"content");
+        assert_eq!(modified(&dst), week_ago, "the content's time");
+        #[cfg(unix)]
+        assert_eq!(inode(&dst), inode(&src), "the same file");
+        let error = link_or_copy(&src, &dst).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(leftover_temp_files(&dir).is_empty());
+        assert!(fs::read_dir(dir.join("backups")).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".tmp-")));
+    }
+
+    #[test]
+    fn without_hard_links_the_file_is_copied_with_its_time() {
+        let dir = TempDir::new("atomic-copy");
+        let (src, week_ago) = content_from_a_week_ago(&dir);
+        let dst = dir.join("copy.kfxdb");
+        let no_links = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::Unsupported));
+
+        let placed = place_via_temp_file(&src, &dst, no_links, publish_without_replacing).unwrap();
+
+        assert_eq!(placed, Placed::Copied);
+        assert_eq!(fs::read(&dst).unwrap(), b"content");
+        assert_eq!(modified(&dst), week_ago);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_ne!(inode(&dst), inode(&src), "a copy");
+            assert_eq!(fs::metadata(&dst).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let copied_again = place_via_temp_file(&src, &dst, no_links, publish_without_replacing);
+        assert_eq!(copied_again.unwrap_err().kind(), io::ErrorKind::AlreadyExists, "a copy never replaces either");
+        assert_eq!(leftover_temp_files(&dir), Vec::<String>::new());
+    }
+
+    #[test]
+    fn replace_with_link_or_copy_replaces_the_target() {
+        let dir = TempDir::new("atomic-replace-link");
+        let (src, week_ago) = content_from_a_week_ago(&dir);
+        let dst = dir.join("db.kfxdb.bak");
+        fs::write(&dst, b"older backup").unwrap();
+
+        assert_eq!(replace_with_link_or_copy(&src, &dst).unwrap(), Placed::Linked);
+        assert_eq!(fs::read(&dst).unwrap(), b"content");
+        assert_eq!(modified(&dst), week_ago);
+
+        // Again while both names are the same file: no temp name is left.
+        assert_eq!(replace_with_link_or_copy(&src, &dst).unwrap(), Placed::Linked);
+        assert!(leftover_temp_files(&dir).is_empty(), "{:?}", leftover_temp_files(&dir));
+    }
+
+    #[test]
+    fn temp_files_in_a_directory_are_removed_by_name() {
+        let dir = TempDir::new("atomic-temp-in-dir");
+        for name in [".a.kfxdb.tmp-1-ab", ".b.kfxdb.tmp-2-cd", "c.kfxdb", ".d.kfxdb"] {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        fs::create_dir(dir.join(".e.kfxdb.tmp-3-dir")).unwrap();
+
+        let removed = remove_temp_files_in(dir.path(), |name| name.starts_with('.') && name.contains(".tmp-")).unwrap();
+
+        assert_eq!(removed, 2);
+        assert!(
+            dir.join("c.kfxdb").exists() && dir.join(".d.kfxdb").exists() && dir.join(".e.kfxdb.tmp-3-dir").exists()
+        );
+        assert_eq!(remove_temp_files_in(&dir.join("absent"), |_| true).unwrap(), 0);
     }
 
     #[test]

@@ -287,11 +287,14 @@ impl KontofuxWindow {
             };
             match result {
                 Ok(Ok(set_aside)) => {
-                    let message = match set_aside.as_ref().and_then(|path| path.file_name()) {
-                        Some(name) => gettext(
+                    // Below the data directory (in `backups/`).
+                    let data_dir = win.app().core().dirs().app_data_dir().to_path_buf();
+                    let kept = set_aside.as_ref().map(|path| path.strip_prefix(&data_dir).unwrap_or(path));
+                    let message = match kept {
+                        Some(kept) => gettext(
                             "The backup was restored; the damaged file was kept as “{file}”. Enter your password to open the backup.",
                         )
-                        .replace("{file}", &name.to_string_lossy()),
+                        .replace("{file}", &kept.display().to_string()),
                         None => gettext("The backup was restored. Enter your password to open it."),
                     };
                     log::info!("Restored the database backup");
