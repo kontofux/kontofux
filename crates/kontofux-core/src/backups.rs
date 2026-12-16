@@ -104,7 +104,8 @@ impl BackupReason {
     }
 }
 
-/// Backups that are pruned together (see [`prune`]).
+/// Backups that are pruned together: once a new one is made, the oldest
+/// beyond those kept are deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BackupClass {
     /// The automatic ones: the newest as many as the setting says stay.
@@ -148,7 +149,7 @@ impl BackupKind {
     }
 }
 
-/// Names one backup of the database (made by [`list`]): a file in
+/// Names one backup of the database (made by [`crate::list_backups`]): a file in
 /// `backups/` or a copy next to the database file. The only handle the
 /// user interface passes back, so it can't name anything else.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -211,7 +212,7 @@ pub enum PasswordEra {
     Unknown,
 }
 
-/// One backup, as [`list`] finds it.
+/// One backup, as [`crate::list_backups`] finds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupEntry {
     pub id: BackupId,

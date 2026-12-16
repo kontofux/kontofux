@@ -705,7 +705,7 @@ fn parent(path: &Path) -> io::Result<&Path> {
 }
 
 /// A backup that decrypted with the password (or key) it was made with
-/// and decoded: ready to be restored ([`restore`]). Holds the decrypted
+/// and decoded: ready to be restored ([`crate::restore_backup`]). Holds the decrypted
 /// database and its key; dropping it wipes the key.
 pub struct BackupCandidate {
     id: BackupId,
@@ -805,7 +805,7 @@ fn open_backup_with_minimum_kdf(
     Ok(BackupCandidate { id: id.clone(), database, key, schema_version })
 }
 
-/// What [`restore`] did besides making the backup the database.
+/// What [`crate::restore_backup`] did besides making the backup the database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restored {
     /// The database the restore replaced, kept as a backup

@@ -44,11 +44,10 @@ fn system_available_space(_dir: &Path) -> Option<u64> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_directory_has_some_space_and_a_missing_one_none() {
         let dir = std::env::current_dir().unwrap();
