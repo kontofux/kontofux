@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 21:11+0100\n"
-"PO-Revision-Date: 2026-12-07 12:00+0100\n"
+"POT-Creation-Date: 2026-12-16 14:03+0100\n"
+"PO-Revision-Date: 2026-12-16 12:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
 "Language-Team: German\n"
@@ -181,13 +181,13 @@ msgstr "_Bestätigen"
 msgid "Needs Attention"
 msgstr "Zu beachten"
 
-#: apps/gnome/resources/reports-view.ui:271 apps/gnome/resources/window.ui:416
+#: apps/gnome/resources/reports-view.ui:271 apps/gnome/resources/window.ui:481
 #: crates/kontofux-app/src/categories_dialog.rs:36
 #: apps/gnome/src/reports_view.rs:421
 msgid "Income"
 msgstr "Einnahmen"
 
-#: apps/gnome/resources/reports-view.ui:305 apps/gnome/resources/window.ui:441
+#: apps/gnome/resources/reports-view.ui:305 apps/gnome/resources/window.ui:506
 #: crates/kontofux-app/src/categories_dialog.rs:35
 #: apps/gnome/src/reports_view.rs:422
 msgid "Spending"
@@ -527,11 +527,11 @@ msgstr "Alle Konten synchronisieren"
 msgid "Main Menu"
 msgstr "Hauptmenü"
 
-#: apps/gnome/resources/window.ui:79 crates/kontofux-app/src/saver.rs:346
+#: apps/gnome/resources/window.ui:79 crates/kontofux-app/src/saver.rs:360
 msgid "Your latest changes could not be saved"
 msgstr "Ihre letzten Änderungen konnten nicht gespeichert werden"
 
-#: apps/gnome/resources/window.ui:80
+#: apps/gnome/resources/window.ui:80 crates/kontofux-app/src/saver.rs:380
 msgid "Try Again"
 msgstr "Erneut versuchen"
 
@@ -545,35 +545,37 @@ msgstr ""
 msgid "Dismiss"
 msgstr "Schließen"
 
-#: apps/gnome/resources/window.ui:117
+#: apps/gnome/resources/window.ui:128
 msgid "Enter your password to unlock the database"
 msgstr "Geben Sie Ihr Passwort ein, um die Datenbank zu entsperren"
 
-#: apps/gnome/resources/window.ui:131 apps/gnome/resources/window.ui:225
+#: apps/gnome/resources/window.ui:142 apps/gnome/resources/window.ui:290
+#: crates/kontofux-app/src/backups.rs:84
 msgid "Password"
 msgstr "Passwort"
 
-#: apps/gnome/resources/window.ui:138 apps/gnome/src/unlock_page.rs:353
+#: apps/gnome/resources/window.ui:149 apps/gnome/src/unlock_page.rs:291
+#: apps/gnome/src/unlock_page.rs:408
 msgid "Unlock"
 msgstr "Entsperren"
 
-#: apps/gnome/resources/window.ui:161
+#: apps/gnome/resources/window.ui:172 crates/kontofux-app/src/unlock_page.rs:69
 msgid "_Restore Backup…"
 msgstr "Sicherung _wiederherstellen …"
 
-#: apps/gnome/resources/window.ui:174
+#: apps/gnome/resources/window.ui:185
 msgid "Show in _Files"
 msgstr "In _Dateien anzeigen"
 
-#: apps/gnome/resources/window.ui:211
+#: apps/gnome/resources/window.ui:276
 msgid "Choose a password to protect your new database"
 msgstr "Wählen Sie ein Passwort, um Ihre neue Datenbank zu schützen"
 
-#: apps/gnome/resources/window.ui:247
+#: apps/gnome/resources/window.ui:312
 msgid "Confirm Password"
 msgstr "Passwort bestätigen"
 
-#: apps/gnome/resources/window.ui:255
+#: apps/gnome/resources/window.ui:320
 msgid ""
 "There is no way to recover a forgotten password, and without it your data "
 "can't be opened. Keep it somewhere safe."
@@ -581,58 +583,58 @@ msgstr ""
 "Ein vergessenes Passwort lässt sich nicht wiederherstellen, und ohne es "
 "können Ihre Daten nicht geöffnet werden. Bewahren Sie es sicher auf."
 
-#: apps/gnome/resources/window.ui:275 apps/gnome/src/unlock_page.rs:372
+#: apps/gnome/resources/window.ui:340 apps/gnome/src/unlock_page.rs:443
 msgid "Create Database"
 msgstr "Datenbank erstellen"
 
-#: apps/gnome/resources/window.ui:311 apps/gnome/src/bank_connections.rs:570
+#: apps/gnome/resources/window.ui:376 apps/gnome/src/bank_connections.rs:570
 #: apps/gnome/src/bank_setup.rs:396 apps/gnome/src/bank_setup.rs:1054
 #: apps/gnome/src/bank_setup.rs:1081
 msgid "Accounts"
 msgstr "Konten"
 
-#: apps/gnome/resources/window.ui:322 apps/gnome/src/transfers_dialog.rs:407
+#: apps/gnome/resources/window.ui:387 apps/gnome/src/transfers_dialog.rs:407
 #: apps/gnome/src/transfers_dialog.rs:411
 msgid "Add Account"
 msgstr "Konto hinzufügen"
 
-#: apps/gnome/resources/window.ui:360
+#: apps/gnome/resources/window.ui:425
 msgid "Overview"
 msgstr "Übersicht"
 
-#: apps/gnome/resources/window.ui:484
+#: apps/gnome/resources/window.ui:549
 msgid "Total Balance"
 msgstr "Gesamtsaldo"
 
-#: apps/gnome/resources/window.ui:526 apps/gnome/src/overview.rs:191
+#: apps/gnome/resources/window.ui:591 apps/gnome/src/overview.rs:191
 msgid "Financial Development"
 msgstr "Finanzielle Entwicklung"
 
-#: apps/gnome/resources/window.ui:542
+#: apps/gnome/resources/window.ui:607
 msgid "Day"
 msgstr "Tag"
 
-#: apps/gnome/resources/window.ui:548
+#: apps/gnome/resources/window.ui:613
 msgid "Week"
 msgstr "Woche"
 
-#: apps/gnome/resources/window.ui:554
+#: apps/gnome/resources/window.ui:619
 msgid "Month"
 msgstr "Monat"
 
-#: apps/gnome/resources/window.ui:560
+#: apps/gnome/resources/window.ui:625
 msgid "Quarter"
 msgstr "Quartal"
 
-#: apps/gnome/resources/window.ui:566
+#: apps/gnome/resources/window.ui:631
 msgid "Year"
 msgstr "Jahr"
 
-#: apps/gnome/resources/window.ui:602
+#: apps/gnome/resources/window.ui:667
 msgid "Balance chart"
 msgstr "Kontostandsdiagramm"
 
-#: apps/gnome/resources/window.ui:630 apps/gnome/src/overview.rs:192
+#: apps/gnome/resources/window.ui:695 apps/gnome/src/overview.rs:192
 msgid ""
 "Your balance’s development shows here once there are transactions in at "
 "least two periods."
@@ -640,23 +642,23 @@ msgstr ""
 "Die Entwicklung Ihres Kontostands erscheint hier, sobald es Umsätze in "
 "mindestens zwei Zeiträumen gibt."
 
-#: apps/gnome/resources/window.ui:659 apps/gnome/src/holdings_view.rs:398
+#: apps/gnome/resources/window.ui:724 apps/gnome/src/holdings_view.rs:398
 msgid "Holdings"
 msgstr "Bestand"
 
-#: apps/gnome/resources/window.ui:674
+#: apps/gnome/resources/window.ui:739
 msgid "Transactions"
 msgstr "Transaktionen"
 
-#: apps/gnome/resources/window.ui:688
+#: apps/gnome/resources/window.ui:753
 msgid "Reports"
 msgstr "Auswertungen"
 
-#: apps/gnome/resources/window.ui:706
+#: apps/gnome/resources/window.ui:771
 msgid "No Accounts Yet"
 msgstr "Noch keine Konten"
 
-#: apps/gnome/resources/window.ui:707
+#: apps/gnome/resources/window.ui:772
 msgid ""
 "Connect your bank to fetch your accounts and transactions, add an account to "
 "keep by hand, or import transactions from a file."
@@ -664,69 +666,73 @@ msgstr ""
 "Verbinden Sie Ihre Bank, um Ihre Konten und Umsätze abzurufen, legen Sie ein "
 "Konto zur Pflege von Hand an oder importieren Sie Umsätze aus einer Datei."
 
-#: apps/gnome/resources/window.ui:715
+#: apps/gnome/resources/window.ui:780
 msgid "_Connect Your Bank…"
 msgstr "Ihre Bank _verbinden …"
 
-#: apps/gnome/resources/window.ui:726
+#: apps/gnome/resources/window.ui:791
 msgid "_Add Account…"
 msgstr "Konto _hinzufügen …"
 
-#: apps/gnome/resources/window.ui:736 apps/gnome/resources/window.ui:776
+#: apps/gnome/resources/window.ui:801 apps/gnome/resources/window.ui:841
 msgid "_Import Transactions from File…"
 msgstr "Transaktionen aus Datei i_mportieren …"
 
-#: apps/gnome/resources/window.ui:768
+#: apps/gnome/resources/window.ui:833
 msgid "_Statements"
 msgstr "_Kontoauszüge"
 
-#: apps/gnome/resources/window.ui:772
+#: apps/gnome/resources/window.ui:837
 msgid "_Fetch Electronic Statements"
 msgstr "Elektronische Kontoauszüge _abrufen"
 
-#: apps/gnome/resources/window.ui:782
+#: apps/gnome/resources/window.ui:847
 msgid "_New Transfer…"
 msgstr "_Neue Überweisung …"
 
-#: apps/gnome/resources/window.ui:786 apps/gnome/src/payment_dialog.rs:629
+#: apps/gnome/resources/window.ui:851 apps/gnome/src/payment_dialog.rs:629
 #: apps/gnome/src/payment_orders_view.rs:127
-#: apps/gnome/src/payment_orders_view.rs:160 apps/gnome/src/unlock_page.rs:421
+#: apps/gnome/src/payment_orders_view.rs:160 apps/gnome/src/unlock_page.rs:519
 msgid "_Payment Orders"
 msgstr "_Zahlungsaufträge"
 
-#: apps/gnome/resources/window.ui:790
+#: apps/gnome/resources/window.ui:855
 msgid "A_ddress Book"
 msgstr "A_dressbuch"
 
-#: apps/gnome/resources/window.ui:796
+#: apps/gnome/resources/window.ui:861
 msgid "_Bank Connections"
 msgstr "_Bankverbindungen"
 
-#: apps/gnome/resources/window.ui:800
+#: apps/gnome/resources/window.ui:865
 msgid "_Add Bank Connection…"
 msgstr "Bankverbindung _hinzufügen …"
 
-#: apps/gnome/resources/window.ui:806
+#: apps/gnome/resources/window.ui:871
 msgid "_Find Transactions"
 msgstr "Transaktionen s_uchen"
 
-#: apps/gnome/resources/window.ui:812
+#: apps/gnome/resources/window.ui:877
 msgid "_Change Password…"
 msgstr "_Passwort ändern …"
 
-#: apps/gnome/resources/window.ui:816
+#: apps/gnome/resources/window.ui:881
+msgid "Sa_ve a Copy…"
+msgstr "K_opie speichern …"
+
+#: apps/gnome/resources/window.ui:885
 msgid "_Lock"
 msgstr "_Sperren"
 
-#: apps/gnome/resources/window.ui:822
+#: apps/gnome/resources/window.ui:891
 msgid "_Preferences"
 msgstr "_Einstellungen"
 
-#: apps/gnome/resources/window.ui:826
+#: apps/gnome/resources/window.ui:895
 msgid "_Keyboard Shortcuts"
 msgstr "_Tastenkürzel"
 
-#: apps/gnome/resources/window.ui:830
+#: apps/gnome/resources/window.ui:899
 msgid "_About Kontofux"
 msgstr "_Info zu Kontofux"
 
@@ -773,7 +779,7 @@ msgid "Balance date"
 msgstr "Datum des Kontostands"
 
 #: apps/gnome/src/account_dialog.rs:549 apps/gnome/src/edit_group_dialog.rs:127
-#: apps/gnome/src/window.rs:1432
+#: apps/gnome/src/window.rs:1459
 msgid "Please enter a group name."
 msgstr "Bitte geben Sie einen Gruppennamen ein."
 
@@ -967,7 +973,11 @@ msgstr ""
 "Eine neue Überweisung an diesen Kontakt beginnt mit dem Standard-"
 "Verwendungszweck. Die Notiz ist nur für Sie."
 
-#: apps/gnome/src/address_book.rs:361 apps/gnome/src/bank_connections.rs:381
+#: apps/gnome/src/address_book.rs:361 crates/kontofux-app/src/backups.rs:245
+#: crates/kontofux-app/src/backups.rs:274
+#: crates/kontofux-app/src/backups.rs:288
+#: crates/kontofux-app/src/backups.rs:366
+#: apps/gnome/src/bank_connections.rs:381
 #: apps/gnome/src/bank_connections.rs:584 apps/gnome/src/bank_progress.rs:103
 #: apps/gnome/src/bank_prompts.rs:144 apps/gnome/src/bank_prompts.rs:441
 #: apps/gnome/src/bank_setup.rs:1189 apps/gnome/src/budget_dialog.rs:84
@@ -980,10 +990,11 @@ msgstr ""
 #: apps/gnome/src/payment_orders_view.rs:495
 #: apps/gnome/src/recurring_dialog.rs:147 apps/gnome/src/reports.rs:411
 #: apps/gnome/src/rule_dialog.rs:304 apps/gnome/src/salary_dialog.rs:80
-#: apps/gnome/src/transfers_dialog.rs:481 apps/gnome/src/unlock_page.rs:196
-#: apps/gnome/src/window.rs:1123 apps/gnome/src/window.rs:1321
-#: apps/gnome/src/window.rs:1451 apps/gnome/src/window.rs:1494
-#: apps/gnome/src/window.rs:1624
+#: crates/kontofux-app/src/save_copy.rs:29 crates/kontofux-app/src/saver.rs:405
+#: apps/gnome/src/transfers_dialog.rs:481
+#: crates/kontofux-app/src/unlock_page.rs:102 apps/gnome/src/window.rs:1150
+#: apps/gnome/src/window.rs:1348 apps/gnome/src/window.rs:1478
+#: apps/gnome/src/window.rs:1520 apps/gnome/src/window.rs:1675
 msgid "_Cancel"
 msgstr "_Abbrechen"
 
@@ -1084,15 +1095,15 @@ msgid "This amount is too large."
 msgstr "Dieser Betrag ist zu groß."
 
 #. Translators: Replace "translator-credits" with your name/username, and optionally an email or URL.
-#: apps/gnome/src/application.rs:430
+#: apps/gnome/src/application.rs:446
 msgid "translator-credits"
 msgstr "Niklas Hoffmann <11975471+NHoff95@users.noreply.github.com>"
 
-#: apps/gnome/src/application.rs:447
+#: apps/gnome/src/application.rs:463
 msgid "Bank Directory"
 msgstr "Bankverzeichnis"
 
-#: apps/gnome/src/application.rs:450
+#: apps/gnome/src/application.rs:466
 msgid ""
 "Bank names and FinTS addresses are derived from the FinTS institute list of "
 "Die Deutsche Kreditwirtschaft. This data is not covered by Kontofux’s "
@@ -1102,7 +1113,7 @@ msgstr ""
 "Deutschen Kreditwirtschaft. Diese Daten fallen nicht unter die Lizenz von "
 "Kontofux."
 
-#: apps/gnome/src/application.rs:456
+#: apps/gnome/src/application.rs:472
 msgid ""
 "The font IBANs are shown in is derived from Adwaita Mono and covered by the "
 "<a href=\"https://openfontlicense.org\">SIL Open Font License, version 1.1</"
@@ -1112,17 +1123,17 @@ msgstr ""
 "und steht unter der <a href=\"https://openfontlicense.org\">SIL Open Font "
 "License, Version 1.1</a>."
 
-#: crates/kontofux-app/src/application.rs:228
+#: crates/kontofux-app/src/application.rs:238
 msgid "Kontofux locks once the bank operation has finished"
 msgstr "Kontofux sperrt, sobald der Bankvorgang abgeschlossen ist"
 
-#: crates/kontofux-app/src/application.rs:229
+#: crates/kontofux-app/src/application.rs:239
 msgid "Kontofux can't lock while your latest changes are not saved"
 msgstr ""
 "Kontofux kann nicht sperren, solange Ihre letzten Änderungen nicht "
 "gespeichert sind"
 
-#: crates/kontofux-app/src/application.rs:230
+#: crates/kontofux-app/src/application.rs:240
 msgid "Preferences could not be saved and apply only until Kontofux quits"
 msgstr ""
 "Die Einstellungen konnten nicht gespeichert werden und gelten nur, bis "
@@ -1130,15 +1141,422 @@ msgstr ""
 
 #. Translators: why logging out or shutting down has to
 #. wait, as the desktop shows it next to the app's name.
-#: crates/kontofux-app/src/application.rs:240
+#: crates/kontofux-app/src/application.rs:251
 msgid "An order is being sent to your bank"
 msgstr "Ein Auftrag wird an Ihre Bank gesendet"
 
 #. Translators: why logging out or shutting down has to
 #. wait, as the desktop shows it next to the app's name.
-#: crates/kontofux-app/src/application.rs:243
+#: crates/kontofux-app/src/application.rs:254
 msgid "Saving your latest changes"
 msgstr "Ihre letzten Änderungen werden gespeichert"
+
+#: crates/kontofux-app/src/backups.rs:68
+msgid "Backups"
+msgstr "Sicherungen"
+
+#: crates/kontofux-app/src/backups.rs:69
+msgid "Restore Backup"
+msgstr "Sicherung wiederherstellen"
+
+#: crates/kontofux-app/src/backups.rs:70
+msgid "Automatic Backups"
+msgstr "Automatische Sicherungen"
+
+#: crates/kontofux-app/src/backups.rs:71
+msgid "Back Up Automatically"
+msgstr "Automatisch sichern"
+
+#: crates/kontofux-app/src/backups.rs:73
+msgid ""
+"When you first change something each day or week, and before imports, "
+"deletions and password changes"
+msgstr ""
+"Bei der ersten Änderung jedes Tages oder jeder Woche und vor Importen, "
+"Löschungen und Passwortänderungen"
+
+#: crates/kontofux-app/src/backups.rs:75
+msgid "How Often"
+msgstr "Wie oft"
+
+#: crates/kontofux-app/src/backups.rs:76
+msgid "Automatic Backups Kept"
+msgstr "Aufbewahrte automatische Sicherungen"
+
+#: crates/kontofux-app/src/backups.rs:77
+msgid "Location"
+msgstr "Speicherort"
+
+#: crates/kontofux-app/src/backups.rs:78
+msgid "Open Folder"
+msgstr "Ordner öffnen"
+
+#: crates/kontofux-app/src/backups.rs:79
+msgid "Back Up Now"
+msgstr "Jetzt sichern"
+
+#: crates/kontofux-app/src/backups.rs:80
+msgid "Unlock Kontofux to manage its backups"
+msgstr "Entsperren Sie Kontofux, um seine Sicherungen zu verwalten"
+
+#: crates/kontofux-app/src/backups.rs:81
+msgid "Delete Backups With Another Password…"
+msgstr "Sicherungen mit anderem Passwort löschen …"
+
+#: crates/kontofux-app/src/backups.rs:82
+msgid "_Restore…"
+msgstr "_Wiederherstellen …"
+
+#: crates/kontofux-app/src/backups.rs:83
+msgid "Delete Backup"
+msgstr "Sicherung löschen"
+
+#: crates/kontofux-app/src/backups.rs:97
+msgid "Restoring Backup…"
+msgstr "Sicherung wird wiederhergestellt …"
+
+#: crates/kontofux-app/src/backups.rs:103
+msgid "Every Day"
+msgstr "Jeden Tag"
+
+#: crates/kontofux-app/src/backups.rs:104
+msgid "Every Week"
+msgstr "Jede Woche"
+
+#: crates/kontofux-app/src/backups.rs:112
+#: apps/gnome/src/categories_dialog.rs:438
+#: crates/kontofux-app/src/category_picker.rs:46
+#: apps/gnome/src/transaction_dialog.rs:138
+msgid "Automatic"
+msgstr "Automatisch"
+
+#: crates/kontofux-app/src/backups.rs:113
+msgid "Made by you"
+msgstr "Von Ihnen angelegt"
+
+#: crates/kontofux-app/src/backups.rs:114
+msgid "Before an import"
+msgstr "Vor einem Import"
+
+#: crates/kontofux-app/src/backups.rs:115
+msgid "Before deleting an account"
+msgstr "Vor dem Löschen eines Kontos"
+
+#: crates/kontofux-app/src/backups.rs:116
+msgid "Before deleting a category"
+msgstr "Vor dem Löschen einer Kategorie"
+
+#: crates/kontofux-app/src/backups.rs:117
+msgid "Before a password change"
+msgstr "Vor einer Passwortänderung"
+
+#: crates/kontofux-app/src/backups.rs:118
+msgid "Before a restore"
+msgstr "Vor einer Wiederherstellung"
+
+#: crates/kontofux-app/src/backups.rs:119
+msgid "Damaged file, set aside"
+msgstr "Beschädigte Datei, beiseitegelegt"
+
+#: crates/kontofux-app/src/backups.rs:120
+msgid "Replaced by another program"
+msgstr "Von einem anderen Programm ersetzt"
+
+#: crates/kontofux-app/src/backups.rs:122
+msgid "Start of the last session"
+msgstr "Beginn der letzten Sitzung"
+
+#: crates/kontofux-app/src/backups.rs:123
+msgid "Before the database was converted"
+msgstr "Vor der Umwandlung der Datenbank"
+
+#: crates/kontofux-app/src/backups.rs:124
+msgid "Damaged file"
+msgstr "Beschädigte Datei"
+
+#: crates/kontofux-app/src/backups.rs:125
+msgid "Unknown file"
+msgstr "Unbekannte Datei"
+
+#. Translators: a size in bytes, e.g. "512 bytes".
+#: crates/kontofux-app/src/backups.rs:135
+msgid "{n} byte"
+msgid_plural "{n} bytes"
+msgstr[0] "{n} Byte"
+msgstr[1] "{n} Byte"
+
+#. Translators: a size, e.g. "12.3 MB"; {unit} is kB, MB or GB.
+#: crates/kontofux-app/src/backups.rs:142
+msgid "{number} {unit}"
+msgstr "{number} {unit}"
+
+#: crates/kontofux-app/src/backups.rs:211
+msgid "Other password"
+msgstr "Anderes Passwort"
+
+#. Translators: separates the parts of a backup's
+#. description (why it was made, its size, …).
+#: crates/kontofux-app/src/backups.rs:219
+msgid " · "
+msgstr " · "
+
+#: crates/kontofux-app/src/backups.rs:228
+msgid "No backups"
+msgstr "Keine Sicherungen"
+
+#: crates/kontofux-app/src/backups.rs:230
+msgid "{n} backup, {size}"
+msgid_plural "{n} backups, {size}"
+msgstr[0] "{n} Sicherung, {size}"
+msgstr[1] "{n} Sicherungen, {size}"
+
+#: crates/kontofux-app/src/backups.rs:244
+msgid "Delete This Backup?"
+msgstr "Diese Sicherung löschen?"
+
+#: crates/kontofux-app/src/backups.rs:244
+msgid "It can’t be restored afterwards."
+msgstr "Sie kann danach nicht wiederhergestellt werden."
+
+#: crates/kontofux-app/src/backups.rs:246
+#: crates/kontofux-app/src/backups.rs:275
+#: apps/gnome/src/categories_dialog.rs:450 apps/gnome/src/depot_dialogs.rs:866
+#: apps/gnome/src/window.rs:1349 apps/gnome/src/window.rs:1479
+msgid "_Delete"
+msgstr "_Löschen"
+
+#: crates/kontofux-app/src/backups.rs:256
+msgid ""
+"{n} backup opens with another password than your database has now, and holds "
+"the bank PINs remembered with it. Delete it if someone else may know that "
+"password. It can’t be restored afterwards."
+msgid_plural ""
+"{n} backups open with another password than your database has now, and hold "
+"the bank PINs remembered with it. Delete them if someone else may know that "
+"password. They can’t be restored afterwards."
+msgstr[0] ""
+"{n} Sicherung lässt sich mit einem anderen Passwort öffnen, als Ihre "
+"Datenbank jetzt hat, und enthält die damit gespeicherten PINs Ihrer Banken. "
+"Löschen Sie sie, wenn jemand anderes dieses Passwort kennen könnte. Sie kann "
+"danach nicht wiederhergestellt werden."
+msgstr[1] ""
+"{n} Sicherungen lassen sich mit einem anderen Passwort öffnen, als Ihre "
+"Datenbank jetzt hat, und enthalten die damit gespeicherten PINs Ihrer "
+"Banken. Löschen Sie sie, wenn jemand anderes dieses Passwort kennen könnte. "
+"Sie können danach nicht wiederhergestellt werden."
+
+#: crates/kontofux-app/src/backups.rs:265
+msgid ""
+"{n} more with another password stays: a copy of what a restore replaced, or "
+"a file Kontofux didn’t make. Delete it on its own if needed."
+msgid_plural ""
+"{n} more with another password stay: copies of what a restore replaced, or "
+"files Kontofux didn’t make. Delete them on their own if needed."
+msgstr[0] ""
+"{n} weitere mit anderem Passwort bleibt: eine Kopie dessen, was eine "
+"Wiederherstellung ersetzt hat, oder eine Datei, die Kontofux nicht angelegt "
+"hat. Löschen Sie sie bei Bedarf einzeln."
+msgstr[1] ""
+"{n} weitere mit anderem Passwort bleiben: Kopien dessen, was eine "
+"Wiederherstellung ersetzt hat, oder Dateien, die Kontofux nicht angelegt "
+"hat. Löschen Sie sie bei Bedarf einzeln."
+
+#: crates/kontofux-app/src/backups.rs:273
+msgid "Delete Backups With Another Password?"
+msgstr "Sicherungen mit anderem Passwort löschen?"
+
+#: crates/kontofux-app/src/backups.rs:285
+msgid "Password of the Backup"
+msgstr "Passwort der Sicherung"
+
+#: crates/kontofux-app/src/backups.rs:286
+#: crates/kontofux-app/src/backups.rs:452
+msgid "Enter the password this backup was made with."
+msgstr "Geben Sie das Passwort ein, mit dem diese Sicherung angelegt wurde."
+
+#: crates/kontofux-app/src/backups.rs:289 apps/gnome/src/bank_prompts.rs:145
+#: apps/gnome/src/held_orders.rs:269 apps/gnome/src/import_dialog.rs:237
+#: apps/gnome/src/payment_dialog.rs:289
+msgid "_Continue"
+msgstr "_Weiter"
+
+#: crates/kontofux-app/src/backups.rs:326
+msgid "{n} account"
+msgid_plural "{n} accounts"
+msgstr[0] "{n} Konto"
+msgstr[1] "{n} Konten"
+
+#: crates/kontofux-app/src/backups.rs:330
+msgid "{accounts}, {n} transaction, the newest booked on {date}."
+msgid_plural "{accounts}, {n} transactions, the newest booked on {date}."
+msgstr[0] "{accounts}, {n} Transaktion, gebucht am {date}."
+msgstr[1] "{accounts}, {n} Transaktionen, die neueste gebucht am {date}."
+
+#: crates/kontofux-app/src/backups.rs:336
+msgid "{accounts}, no transactions."
+msgstr "{accounts}, keine Transaktionen."
+
+#: crates/kontofux-app/src/backups.rs:342
+msgid ""
+"Changes made after that are replaced. Your current data is kept as a backup "
+"first, so you can go back."
+msgstr ""
+"Danach vorgenommene Änderungen werden ersetzt. Ihre jetzigen Daten werden "
+"vorher als Sicherung aufbewahrt, sodass Sie zu ihnen zurückkehren können."
+
+#: crates/kontofux-app/src/backups.rs:347
+msgid ""
+"The restored database opens with the password it had then and has the bank "
+"PINs remembered then."
+msgstr ""
+"Die wiederhergestellte Datenbank lässt sich mit dem damaligen Passwort "
+"öffnen und enthält die damals gespeicherten PINs Ihrer Banken."
+
+#: crates/kontofux-app/src/backups.rs:353
+msgid ""
+"{n} payment order in it was not finished. Its outcome is marked as unknown "
+"and it is never sent again: check it with your bank."
+msgid_plural ""
+"{n} payment orders in it were not finished. Their outcome is marked as "
+"unknown and they are never sent again: check them with your bank."
+msgstr[0] ""
+"{n} Zahlungsauftrag darin war nicht abgeschlossen. Sein Ergebnis wird als "
+"unbekannt markiert, und er wird nie erneut gesendet: Prüfen Sie ihn bei "
+"Ihrer Bank."
+msgstr[1] ""
+"{n} Zahlungsaufträge darin waren nicht abgeschlossen. Ihr Ergebnis wird als "
+"unbekannt markiert, und sie werden nie erneut gesendet: Prüfen Sie sie bei "
+"Ihrer Bank."
+
+#: crates/kontofux-app/src/backups.rs:360
+msgid "The next synchronization fetches the bookings since then."
+msgstr "Die nächste Synchronisierung ruft die Buchungen seitdem ab."
+
+#: crates/kontofux-app/src/backups.rs:363
+msgid "Restore the Backup of {date}?"
+msgstr "Sicherung vom {date} wiederherstellen?"
+
+#: crates/kontofux-app/src/backups.rs:367
+msgid "_Restore"
+msgstr "_Wiederherstellen"
+
+#: crates/kontofux-app/src/backups.rs:393
+msgid "Backup restored"
+msgstr "Sicherung wiederhergestellt"
+
+#: crates/kontofux-app/src/backups.rs:396
+msgid "Backup restored; {n} of its documents is missing"
+msgid_plural "Backup restored; {n} of its documents are missing"
+msgstr[0] "Sicherung wiederhergestellt; {n} ihrer Dokumente fehlt"
+msgstr[1] "Sicherung wiederhergestellt; {n} ihrer Dokumente fehlen"
+
+#: crates/kontofux-app/src/backups.rs:407 apps/gnome/src/window.rs:1419
+msgid "_Undo"
+msgstr "_Rückgängig"
+
+#: crates/kontofux-app/src/backups.rs:414 apps/gnome/src/unlock_page.rs:486
+msgid "Payment Outcome Unknown"
+msgstr "Ergebnis der Zahlung unbekannt"
+
+#: crates/kontofux-app/src/backups.rs:416
+msgid ""
+"{n} payment order of the restored backup was not finished. It may have been "
+"sent after the backup was made, so it is never sent again: check your "
+"account to see whether the bank executed it."
+msgid_plural ""
+"{n} payment orders of the restored backup were not finished. They may have "
+"been sent after the backup was made, so they are never sent again: check "
+"your account to see whether the bank executed them."
+msgstr[0] ""
+"{n} Zahlungsauftrag der wiederhergestellten Sicherung war nicht "
+"abgeschlossen. Er wurde womöglich nach dem Anlegen der Sicherung gesendet "
+"und wird daher nie erneut gesendet: Prüfen Sie Ihr Konto, ob die Bank ihn "
+"ausgeführt hat."
+msgstr[1] ""
+"{n} Zahlungsaufträge der wiederhergestellten Sicherung waren nicht "
+"abgeschlossen. Sie wurden womöglich nach dem Anlegen der Sicherung gesendet "
+"und werden daher nie erneut gesendet: Prüfen Sie Ihr Konto, ob die Bank sie "
+"ausgeführt hat."
+
+#: crates/kontofux-app/src/backups.rs:453
+msgid "This is not the password of the backup."
+msgstr "Das ist nicht das Passwort der Sicherung."
+
+#: crates/kontofux-app/src/backups.rs:454
+msgid "The backup is damaged and can’t be restored."
+msgstr "Die Sicherung ist beschädigt und kann nicht wiederhergestellt werden."
+
+#: crates/kontofux-app/src/backups.rs:456
+msgid ""
+"The backup was made by a newer version of Kontofux. Please update Kontofux "
+"to restore it."
+msgstr ""
+"Die Sicherung wurde von einer neueren Version von Kontofux angelegt. Bitte "
+"aktualisieren Sie Kontofux, um sie wiederherzustellen."
+
+#: crates/kontofux-app/src/backups.rs:458
+msgid "Restore the backup when the bank operation has finished."
+msgstr ""
+"Stellen Sie die Sicherung wieder her, wenn der Bankvorgang abgeschlossen ist."
+
+#: crates/kontofux-app/src/backups.rs:460
+msgid "Your latest changes could not be saved, so the backup was not restored."
+msgstr ""
+"Ihre letzten Änderungen konnten nicht gespeichert werden, daher wurde die "
+"Sicherung nicht wiederhergestellt."
+
+#: crates/kontofux-app/src/backups.rs:462
+msgid "Kontofux is busy. Please try again in a moment."
+msgstr "Kontofux ist beschäftigt. Bitte versuchen Sie es gleich noch einmal."
+
+#: crates/kontofux-app/src/backups.rs:463
+#: crates/kontofux-app/src/unlock_page.rs:255
+msgid "The database is already open in another Kontofux window or session."
+msgstr ""
+"Die Datenbank ist bereits in einem anderen Kontofux-Fenster oder einer "
+"anderen Sitzung geöffnet."
+
+#: crates/kontofux-app/src/backups.rs:464
+msgid "The backup could not be restored. Your database was not changed."
+msgstr ""
+"Die Sicherung konnte nicht wiederhergestellt werden. Ihre Datenbank wurde "
+"nicht verändert."
+
+#: crates/kontofux-app/src/backups.rs:466
+msgid "Backup Not Restored"
+msgstr "Sicherung nicht wiederhergestellt"
+
+#: crates/kontofux-app/src/backups.rs:485
+msgid "The backup could not be made."
+msgstr "Die Sicherung konnte nicht angelegt werden."
+
+#: crates/kontofux-app/src/backups.rs:486
+msgid "No backup made: your latest changes could not be saved."
+msgstr ""
+"Keine Sicherung angelegt: Ihre letzten Änderungen konnten nicht gespeichert "
+"werden."
+
+#: crates/kontofux-app/src/backups.rs:494
+msgid "No backup made: the disk is almost full."
+msgstr "Keine Sicherung angelegt: Der Datenträger ist fast voll."
+
+#: crates/kontofux-app/src/backups.rs:499
+msgid "Backup made"
+msgstr "Sicherung angelegt"
+
+#: crates/kontofux-app/src/backups.rs:504
+msgid "The backups could not be read."
+msgstr "Die Sicherungen konnten nicht gelesen werden."
+
+#: crates/kontofux-app/src/backups.rs:508
+msgid "The backup could not be deleted."
+msgstr "Die Sicherung konnte nicht gelöscht werden."
+
+#: crates/kontofux-app/src/backups.rs:514
+msgid "{n} backup deleted"
+msgid_plural "{n} backups deleted"
+msgstr[0] "{n} Sicherung gelöscht"
+msgstr[1] "{n} Sicherungen gelöscht"
 
 #: apps/gnome/src/bank_connections.rs:64 apps/gnome/src/bank_connections.rs:183
 msgid "Bank Connections"
@@ -1885,11 +2303,6 @@ msgstr ""
 "Vergleichen Sie dies mit der Anzeige Ihres TAN-Generators oder Ihrer Banking-"
 "App. Brechen Sie ab, wenn etwas abweicht."
 
-#: apps/gnome/src/bank_prompts.rs:145 apps/gnome/src/held_orders.rs:269
-#: apps/gnome/src/import_dialog.rs:237 apps/gnome/src/payment_dialog.rs:289
-msgid "_Continue"
-msgstr "_Weiter"
-
 #: apps/gnome/src/bank_prompts.rs:223
 msgid ""
 "Your bank did not accept the stored PIN, so it has been deleted. Please "
@@ -2305,7 +2718,7 @@ msgstr ""
 #: apps/gnome/src/bank_sync.rs:189 apps/gnome/src/payment_dialog.rs:203
 #: apps/gnome/src/payment_orders_view.rs:126
 #: apps/gnome/src/payment_orders_view.rs:159
-#: apps/gnome/src/statements_view.rs:449 apps/gnome/src/unlock_page.rs:420
+#: apps/gnome/src/statements_view.rs:449 apps/gnome/src/unlock_page.rs:518
 #: apps/gnome/src/widgets.rs:42
 msgid "_Close"
 msgstr "_Schließen"
@@ -2774,7 +3187,7 @@ msgstr "Bankverbindungen sind nicht verfügbar"
 msgid "_Connect"
 msgstr "_Verbinden"
 
-#: apps/gnome/src/bank_setup.rs:850 apps/gnome/src/window.rs:1626
+#: apps/gnome/src/bank_setup.rs:850 crates/kontofux-app/src/saver.rs:389
 msgid "_Try Again"
 msgstr "_Erneut versuchen"
 
@@ -3487,23 +3900,12 @@ msgstr "„{name}“ löschen?"
 msgid "Move Transactions To"
 msgstr "Transaktionen verschieben nach"
 
-#: apps/gnome/src/categories_dialog.rs:438
-#: crates/kontofux-app/src/category_picker.rs:46
-#: apps/gnome/src/transaction_dialog.rs:138
-msgid "Automatic"
-msgstr "Automatisch"
-
-#: apps/gnome/src/categories_dialog.rs:450 apps/gnome/src/depot_dialogs.rs:866
-#: apps/gnome/src/window.rs:1322 apps/gnome/src/window.rs:1452
-msgid "_Delete"
-msgstr "_Löschen"
-
-#: apps/gnome/src/categories_dialog.rs:459 apps/gnome/src/window.rs:1258
-#: apps/gnome/src/window.rs:1467
+#: apps/gnome/src/categories_dialog.rs:463 apps/gnome/src/window.rs:1285
+#: apps/gnome/src/window.rs:1493
 msgid "“{name}” deleted"
 msgstr "„{name}“ gelöscht"
 
-#: apps/gnome/src/categories_dialog.rs:493
+#: apps/gnome/src/categories_dialog.rs:497
 msgid ""
 "No rules yet. Choose a transaction’s category and select “Always…” to add "
 "one."
@@ -3511,31 +3913,31 @@ msgstr ""
 "Noch keine Regeln. Wählen Sie die Kategorie einer Transaktion und dann "
 "„Immer …“, um eine anzulegen."
 
-#: apps/gnome/src/categories_dialog.rs:505
-#: apps/gnome/src/categories_dialog.rs:654
+#: apps/gnome/src/categories_dialog.rs:509
+#: apps/gnome/src/categories_dialog.rs:658
 msgid "{n} more rule; search to find it."
 msgid_plural "{n} more rules; search to find them."
 msgstr[0] "{n} weitere Regel; suchen Sie, um sie zu finden."
 msgstr[1] "{n} weitere Regeln; suchen Sie, um sie zu finden."
 
-#: apps/gnome/src/categories_dialog.rs:525
+#: apps/gnome/src/categories_dialog.rs:529
 msgid "Rule Enabled"
 msgstr "Regel eingeschaltet"
 
-#: apps/gnome/src/categories_dialog.rs:529
-#: apps/gnome/src/categories_dialog.rs:532
+#: apps/gnome/src/categories_dialog.rs:533
+#: apps/gnome/src/categories_dialog.rs:536
 msgid "Delete Rule"
 msgstr "Regel löschen"
 
-#: apps/gnome/src/categories_dialog.rs:566
+#: apps/gnome/src/categories_dialog.rs:570
 msgid "Rule deleted"
 msgstr "Regel gelöscht"
 
-#: apps/gnome/src/categories_dialog.rs:632
+#: apps/gnome/src/categories_dialog.rs:636
 msgid "Its category was deleted"
 msgstr "Ihre Kategorie wurde gelöscht"
 
-#: apps/gnome/src/categories_dialog.rs:715
+#: apps/gnome/src/categories_dialog.rs:719
 msgid ""
 "Kontofux files transactions under these categories automatically. Your own "
 "choices and rules always win."
@@ -3543,52 +3945,52 @@ msgstr ""
 "Kontofux ordnet Transaktionen diesen Kategorien automatisch zu. Ihre eigene "
 "Wahl und Ihre Regeln haben immer Vorrang."
 
-#: apps/gnome/src/categories_dialog.rs:718
+#: apps/gnome/src/categories_dialog.rs:722
 msgid "_Add Category…"
 msgstr "Kategorie _hinzufügen …"
 
-#: apps/gnome/src/categories_dialog.rs:721
-#: apps/gnome/src/categories_dialog.rs:753
+#: apps/gnome/src/categories_dialog.rs:725
+#: apps/gnome/src/categories_dialog.rs:757
 msgid "Rules"
 msgstr "Regeln"
 
-#: apps/gnome/src/categories_dialog.rs:721
+#: apps/gnome/src/categories_dialog.rs:725
 msgid "Your rules and the built-in ones"
 msgstr "Ihre Regeln und die eingebauten"
 
-#: apps/gnome/src/categories_dialog.rs:727
+#: apps/gnome/src/categories_dialog.rs:731
 msgid "Your Rules"
 msgstr "Ihre Regeln"
 
-#: apps/gnome/src/categories_dialog.rs:731
-#: apps/gnome/src/categories_dialog.rs:734
+#: apps/gnome/src/categories_dialog.rs:735
+#: apps/gnome/src/categories_dialog.rs:738
 msgid "Add Rule"
 msgstr "Regel hinzufügen"
 
-#: apps/gnome/src/categories_dialog.rs:738
-#: apps/gnome/src/categories_dialog.rs:755
+#: apps/gnome/src/categories_dialog.rs:742
+#: apps/gnome/src/categories_dialog.rs:759
 msgid "Built-in Rules"
 msgstr "Eingebaute Regeln"
 
-#: apps/gnome/src/categories_dialog.rs:738
+#: apps/gnome/src/categories_dialog.rs:742
 msgid "Shops, services and booking codes Kontofux knows"
 msgstr "Geschäfte, Dienste und Buchungscodes, die Kontofux kennt"
 
-#: apps/gnome/src/categories_dialog.rs:742
+#: apps/gnome/src/categories_dialog.rs:746
 msgid "Search rules"
 msgstr "Regeln suchen"
 
-#: apps/gnome/src/categories_dialog.rs:746
+#: apps/gnome/src/categories_dialog.rs:750
 msgid "Switch off a built-in rule that files transactions wrongly."
 msgstr ""
 "Schalten Sie eine eingebaute Regel aus, die Transaktionen falsch zuordnet."
 
-#: apps/gnome/src/categories_dialog.rs:749
+#: apps/gnome/src/categories_dialog.rs:753
 msgid "Search built-in rules"
 msgstr "Eingebaute Regeln suchen"
 
-#: apps/gnome/src/categories_dialog.rs:752
-#: apps/gnome/src/categories_dialog.rs:760
+#: apps/gnome/src/categories_dialog.rs:756
+#: apps/gnome/src/categories_dialog.rs:764
 msgid "Categories and Rules"
 msgstr "Kategorien und Regeln"
 
@@ -6079,15 +6481,30 @@ msgstr "Das aktuelle Passwort ist nicht korrekt."
 msgid "The password could not be changed."
 msgstr "Das Passwort konnte nicht geändert werden."
 
-#: crates/kontofux-app/src/password_dialog.rs:65
+#: crates/kontofux-app/src/password_dialog.rs:67
+msgid "_Backups"
+msgstr "_Sicherungen"
+
+#: crates/kontofux-app/src/password_dialog.rs:73
 msgid "Password changed"
 msgstr "Passwort geändert"
 
-#: crates/kontofux-app/src/password_dialog.rs:67
+#: crates/kontofux-app/src/password_dialog.rs:76
+msgid "Password changed. {n} backup still opens with an earlier password."
+msgid_plural ""
+"Password changed. {n} backups still open with an earlier password."
+msgstr[0] ""
+"Passwort geändert. {n} Sicherung lässt sich weiterhin mit einem früheren "
+"Passwort öffnen."
+msgstr[1] ""
+"Passwort geändert. {n} Sicherungen lassen sich weiterhin mit einem früheren "
+"Passwort öffnen."
+
+#: crates/kontofux-app/src/password_dialog.rs:83
 msgid "New Password Not Saved Yet"
 msgstr "Neues Passwort noch nicht gespeichert"
 
-#: crates/kontofux-app/src/password_dialog.rs:69
+#: crates/kontofux-app/src/password_dialog.rs:85
 msgid ""
 "Your database could not be saved, so it still opens with your old password. "
 "Kontofux saves it with the new password as soon as saving works again."
@@ -8486,6 +8903,126 @@ msgstr "Gehalt wählen"
 msgid "About {amount}, usually {pay_day}; last on {date}"
 msgstr "Etwa {amount}, meist {pay_day}; zuletzt am {date}"
 
+#: crates/kontofux-app/src/save_copy.rs:24
+msgid "Save a Copy of Your Database?"
+msgstr "Eine Kopie Ihrer Datenbank speichern?"
+
+#: crates/kontofux-app/src/save_copy.rs:26
+msgid ""
+"The copy opens with your current password, also after you change it, and "
+"contains the remembered bank PINs. Keep it somewhere safe."
+msgstr ""
+"Die Kopie lässt sich mit Ihrem jetzigen Passwort öffnen, auch nachdem Sie es "
+"geändert haben, und enthält die gespeicherten PINs Ihrer Banken. Bewahren "
+"Sie sie sicher auf."
+
+#: crates/kontofux-app/src/save_copy.rs:30
+msgid "_Choose Location…"
+msgstr "_Speicherort wählen …"
+
+#: crates/kontofux-app/src/save_copy.rs:37
+msgid "Save a Copy"
+msgstr "Kopie speichern"
+
+#: crates/kontofux-app/src/save_copy.rs:47
+msgid "Copy saved"
+msgstr "Kopie gespeichert"
+
+#: crates/kontofux-app/src/save_copy.rs:71
+msgid "The copy could not be saved."
+msgstr "Die Kopie konnte nicht gespeichert werden."
+
+#: crates/kontofux-app/src/save_copy.rs:72
+msgid "No copy saved: your latest changes could not be saved."
+msgstr ""
+"Keine Kopie gespeichert: Ihre letzten Änderungen konnten nicht gespeichert "
+"werden."
+
+#: crates/kontofux-app/src/save_copy.rs:73
+msgid "No copy saved: the database file was replaced outside Kontofux."
+msgstr ""
+"Keine Kopie gespeichert: Die Datenbankdatei wurde außerhalb von Kontofux "
+"ersetzt."
+
+#: crates/kontofux-app/src/save_copy.rs:75
+msgid ""
+"No copy saved: choose a folder outside the one Kontofux keeps its data in."
+msgstr ""
+"Keine Kopie gespeichert: Wählen Sie einen Ordner außerhalb des Ordners, in "
+"dem Kontofux seine Daten aufbewahrt."
+
+#: crates/kontofux-app/src/save_copy.rs:78
+msgid ""
+"No copy saved: Kontofux can only save the copy to a file on this computer."
+msgstr ""
+"Keine Kopie gespeichert: Kontofux kann die Kopie nur in eine Datei auf "
+"diesem Computer speichern."
+
+#: crates/kontofux-app/src/save_copy.rs:80
+msgid "No copy saved: the disk is full."
+msgstr "Keine Kopie gespeichert: Der Datenträger ist voll."
+
+#: crates/kontofux-app/src/saver.rs:354
+msgid "Changes not saved: the database file was replaced outside Kontofux"
+msgstr ""
+"Änderungen nicht gespeichert: Die Datenbankdatei wurde außerhalb von "
+"Kontofux ersetzt"
+
+#: crates/kontofux-app/src/saver.rs:355
+msgid "Changes not saved: the disk is full"
+msgstr "Änderungen nicht gespeichert: Der Datenträger ist voll"
+
+#: crates/kontofux-app/src/saver.rs:357
+msgid "Changes not saved: Kontofux may not write to the database folder"
+msgstr ""
+"Änderungen nicht gespeichert: Kontofux darf nicht in den Datenbankordner "
+"schreiben"
+
+#: crates/kontofux-app/src/saver.rs:359
+msgid "Changes not saved: the disk is read-only"
+msgstr "Änderungen nicht gespeichert: Der Datenträger ist schreibgeschützt"
+
+#: crates/kontofux-app/src/saver.rs:381
+msgid "Keep My Version…"
+msgstr "Meine Version behalten …"
+
+#: crates/kontofux-app/src/saver.rs:390
+msgid "_Keep My Version…"
+msgstr "Meine Version _behalten …"
+
+#: crates/kontofux-app/src/saver.rs:400
+msgid "Keep Your Version?"
+msgstr "Ihre Version behalten?"
+
+#: crates/kontofux-app/src/saver.rs:402
+msgid ""
+"Another program replaced the database file. Your version is saved over it; "
+"the other version is kept as a backup, so nothing is lost."
+msgstr ""
+"Ein anderes Programm hat die Datenbankdatei ersetzt. Ihre Version wird "
+"darüber gespeichert; die andere Version wird als Sicherung aufbewahrt, es "
+"geht also nichts verloren."
+
+#: crates/kontofux-app/src/saver.rs:406
+msgid "_Keep My Version"
+msgstr "Meine Version _behalten"
+
+#: crates/kontofux-app/src/saver.rs:424
+msgid "Your version was not saved: the database is locked"
+msgstr "Ihre Version wurde nicht gespeichert: Die Datenbank ist gesperrt"
+
+#: crates/kontofux-app/src/saver.rs:427
+msgid "Your Version Was Not Saved"
+msgstr "Ihre Version wurde nicht gespeichert"
+
+#: crates/kontofux-app/src/saver.rs:429
+msgid ""
+"The other version of the database file could not be kept as a backup, so "
+"Kontofux did not save over it."
+msgstr ""
+"Die andere Version der Datenbankdatei konnte nicht als Sicherung aufbewahrt "
+"werden, daher hat Kontofux nicht darüber gespeichert."
+
 #: apps/gnome/src/scheduled_transfers_view.rs:43
 msgid "Your bank doesn't offer scheduled transfers for this account."
 msgstr "Ihre Bank bietet für dieses Konto keine Terminüberweisungen an."
@@ -8544,27 +9081,7 @@ msgstr "Ausführen am"
 msgid "Change Scheduled Transfer"
 msgstr "Terminüberweisung ändern"
 
-#: crates/kontofux-app/src/saver.rs:340
-msgid "Changes not saved: the database file was replaced outside Kontofux"
-msgstr ""
-"Änderungen nicht gespeichert: Die Datenbankdatei wurde außerhalb von "
-"Kontofux ersetzt"
-
-#: crates/kontofux-app/src/saver.rs:341
-msgid "Changes not saved: the disk is full"
-msgstr "Änderungen nicht gespeichert: Der Datenträger ist voll"
-
-#: crates/kontofux-app/src/saver.rs:343
-msgid "Changes not saved: Kontofux may not write to the database folder"
-msgstr ""
-"Änderungen nicht gespeichert: Kontofux darf nicht in den Datenbankordner "
-"schreiben"
-
-#: crates/kontofux-app/src/saver.rs:345
-msgid "Changes not saved: the disk is read-only"
-msgstr "Änderungen nicht gespeichert: Der Datenträger ist schreibgeschützt"
-
-#: apps/gnome/src/settings_dialog.rs:105
+#: apps/gnome/src/settings_dialog.rs:107
 msgid "System Default"
 msgstr "Systemvorgabe"
 
@@ -9439,90 +9956,165 @@ msgstr "Ihr anderes Konto hinzufügen"
 msgid "Account saved"
 msgstr "Konto gespeichert"
 
-#: apps/gnome/src/unlock_page.rs:191
-msgid "Restore the Backup?"
-msgstr "Sicherung wiederherstellen?"
-
-#: apps/gnome/src/unlock_page.rs:193
-msgid ""
-"The database file is damaged. Kontofux keeps a backup of the database as it "
-"was when you last started working with it. Changes made after that are not "
-"in the backup.\n"
-"\n"
-"The damaged file is kept next to the database, so nothing is deleted."
-msgstr ""
-"Die Datenbankdatei ist beschädigt. Kontofux bewahrt eine Sicherung der "
-"Datenbank auf, wie sie war, als Sie zuletzt mit der Arbeit begonnen haben. "
-"Danach vorgenommene Änderungen sind nicht in der Sicherung enthalten.\n"
-"\n"
-"Die beschädigte Datei wird neben der Datenbank aufbewahrt, es wird also "
-"nichts gelöscht."
-
-#: apps/gnome/src/unlock_page.rs:197
-msgid "_Restore Backup"
-msgstr "Sicherung _wiederherstellen"
-
-#: apps/gnome/src/unlock_page.rs:226
-msgid ""
-"The backup was restored; the damaged file was kept as “{file}”. Enter your "
-"password to open the backup."
-msgstr ""
-"Die Sicherung wurde wiederhergestellt; die beschädigte Datei wurde als "
-"„{file}“ aufbewahrt. Geben Sie Ihr Passwort ein, um die Sicherung zu öffnen."
-
-#: apps/gnome/src/unlock_page.rs:229
-msgid "The backup was restored. Enter your password to open it."
-msgstr ""
-"Die Sicherung wurde wiederhergestellt. Geben Sie Ihr Passwort ein, um sie zu "
-"öffnen."
-
-#: apps/gnome/src/unlock_page.rs:236 apps/gnome/src/unlock_page.rs:240
-msgid "The backup could not be restored."
-msgstr "Die Sicherung konnte nicht wiederhergestellt werden."
-
-#: apps/gnome/src/unlock_page.rs:256 crates/kontofux-app/src/unlock_page.rs:61
+#: apps/gnome/src/unlock_page.rs:305 crates/kontofux-app/src/unlock_page.rs:237
 msgid "Please enter a password."
 msgstr "Bitte geben Sie ein Passwort ein."
 
-#: apps/gnome/src/unlock_page.rs:257
+#: apps/gnome/src/unlock_page.rs:306
 msgid "Passwords do not match."
 msgstr "Die Passwörter stimmen nicht überein."
 
-#: apps/gnome/src/unlock_page.rs:353
-msgid "Unlocking…"
-msgstr "Wird entsperrt …"
-
-#: apps/gnome/src/unlock_page.rs:372
+#: apps/gnome/src/unlock_page.rs:443
 msgid "Creating…"
 msgstr "Wird erstellt …"
 
-#: apps/gnome/src/unlock_page.rs:410
-msgid "Payment Outcome Unknown"
-msgstr "Ergebnis der Zahlung unbekannt"
-
-#: apps/gnome/src/unlock_page.rs:413
+#: apps/gnome/src/unlock_page.rs:481
 msgid ""
-"Kontofux stopped while sending a payment. Check your account to see whether "
-"the bank executed it before you send it again."
+"Kontofux stopped while sending {n} payment. Check your account to see "
+"whether the bank executed it before you send it again."
 msgid_plural ""
 "Kontofux stopped while sending {n} payments. Check your account to see "
 "whether the bank executed them before you send them again."
 msgstr[0] ""
-"Kontofux wurde beendet, während eine Zahlung gesendet wurde. Prüfen Sie Ihr "
+"Kontofux wurde beendet, während {n} Zahlung gesendet wurde. Prüfen Sie Ihr "
 "Konto, ob die Bank sie ausgeführt hat, bevor Sie sie erneut senden."
 msgstr[1] ""
 "Kontofux wurde beendet, während {n} Zahlungen gesendet wurden. Prüfen Sie "
 "Ihr Konto, ob die Bank sie ausgeführt hat, bevor Sie sie erneut senden."
 
-#: apps/gnome/src/unlock_page.rs:445
+#: apps/gnome/src/unlock_page.rs:543
 msgid "Password strength"
 msgstr "Passwortstärke"
 
-#: apps/gnome/src/unlock_page.rs:464
+#: crates/kontofux-app/src/unlock_page.rs:58
+msgid "Your Database Is Missing"
+msgstr "Ihre Datenbank fehlt"
+
+#: crates/kontofux-app/src/unlock_page.rs:60
+msgid ""
+"Kontofux found backups or documents of an earlier database, but not the "
+"database itself. It may have been moved or deleted."
+msgstr ""
+"Kontofux hat Sicherungen oder Dokumente einer früheren Datenbank gefunden, "
+"aber nicht die Datenbank selbst. Sie wurde womöglich verschoben oder "
+"gelöscht."
+
+#: crates/kontofux-app/src/unlock_page.rs:75
+msgid "_Start Over…"
+msgstr "_Neu beginnen …"
+
+#: crates/kontofux-app/src/unlock_page.rs:98
+msgid "Start Over With an Empty Database?"
+msgstr "Mit einer leeren Datenbank neu beginnen?"
+
+#: crates/kontofux-app/src/unlock_page.rs:99
+msgid ""
+"The backups and documents found are moved to the folder “{folder}”. Nothing "
+"is deleted."
+msgstr ""
+"Die gefundenen Sicherungen und Dokumente werden in den Ordner „{folder}“ "
+"verschoben. Es wird nichts gelöscht."
+
+#: crates/kontofux-app/src/unlock_page.rs:103
+msgid "_Start Over"
+msgstr "_Neu beginnen"
+
+#: crates/kontofux-app/src/unlock_page.rs:128
+msgid "The database file is there again. Enter your password to open it."
+msgstr ""
+"Die Datenbankdatei ist wieder da. Geben Sie Ihr Passwort ein, um sie zu "
+"öffnen."
+
+#: crates/kontofux-app/src/unlock_page.rs:131
+msgid ""
+"The backups and documents could not be moved aside. Nothing was deleted."
+msgstr ""
+"Die Sicherungen und Dokumente konnten nicht beiseitegelegt werden. Es wurde "
+"nichts gelöscht."
+
+#: crates/kontofux-app/src/unlock_page.rs:151
+msgid "Unlocking…"
+msgstr "Wird entsperrt …"
+
+#: crates/kontofux-app/src/unlock_page.rs:152
+msgid "Converting Database…"
+msgstr "Datenbank wird umgewandelt …"
+
+#: crates/kontofux-app/src/unlock_page.rs:170
+msgid "Database Converted"
+msgstr "Datenbank umgewandelt"
+
+#: crates/kontofux-app/src/unlock_page.rs:172
+msgid ""
+"Kontofux converted your database for this version. The old file is kept as "
+"“{file}”; earlier versions of Kontofux can still open it."
+msgstr ""
+"Kontofux hat Ihre Datenbank für diese Version umgewandelt. Die alte Datei "
+"wird als „{file}“ aufbewahrt; frühere Versionen von Kontofux können sie "
+"weiterhin öffnen."
+
+#: crates/kontofux-app/src/unlock_page.rs:236
+msgid "Incorrect password. Please try again."
+msgstr "Falsches Passwort. Bitte versuchen Sie es erneut."
+
+#: crates/kontofux-app/src/unlock_page.rs:239
+msgid ""
+"This database was saved by a newer version of Kontofux. Please update "
+"Kontofux to open it."
+msgstr ""
+"Diese Datenbank wurde von einer neueren Version von Kontofux gespeichert. "
+"Bitte aktualisieren Sie Kontofux, um sie zu öffnen."
+
+#: crates/kontofux-app/src/unlock_page.rs:244
+msgid "The database file is damaged and can’t be opened."
+msgstr "Die Datenbankdatei ist beschädigt und kann nicht geöffnet werden."
+
+#: crates/kontofux-app/src/unlock_page.rs:245
+msgid "The file is “{path}”."
+msgstr "Die Datei ist „{path}“."
+
+#: crates/kontofux-app/src/unlock_page.rs:248
+msgid ""
+"This version of Kontofux can’t read your database. The file was not changed. "
+"Please report this problem."
+msgstr ""
+"Diese Version von Kontofux kann Ihre Datenbank nicht lesen. Die Datei wurde "
+"nicht verändert. Bitte melden Sie dieses Problem."
+
+#: crates/kontofux-app/src/unlock_page.rs:250
+msgid "The database file could not be read."
+msgstr "Die Datenbankdatei konnte nicht gelesen werden."
+
+#: crates/kontofux-app/src/unlock_page.rs:252
+msgid ""
+"The data folder is read-only, so Kontofux can’t open the database. The "
+"folder is “{path}”."
+msgstr ""
+"Der Datenordner ist schreibgeschützt, daher kann Kontofux die Datenbank "
+"nicht öffnen. Der Ordner ist „{path}“."
+
+#: crates/kontofux-app/src/unlock_page.rs:256
+msgid "The database could not be opened."
+msgstr "Die Datenbank konnte nicht geöffnet werden."
+
+#: crates/kontofux-app/src/unlock_page.rs:284
+msgid ""
+"Kontofux found backups or documents of an earlier database, so it did not "
+"create a new one."
+msgstr ""
+"Kontofux hat Sicherungen oder Dokumente einer früheren Datenbank gefunden "
+"und daher keine neue angelegt."
+
+#: crates/kontofux-app/src/unlock_page.rs:286
+msgid "Could not create the database. Please try again."
+msgstr ""
+"Die Datenbank konnte nicht erstellt werden. Bitte versuchen Sie es erneut."
+
+#: crates/kontofux-app/src/unlock_page.rs:341
 msgid "Use a Weak Password?"
 msgstr "Schwaches Passwort verwenden?"
 
-#: apps/gnome/src/unlock_page.rs:467
+#: crates/kontofux-app/src/unlock_page.rs:343
 msgid ""
 "This password is easy to guess. Everything in Kontofux, including remembered "
 "bank PINs, is only as safe as it. A good password has at least {n} "
@@ -9533,108 +10125,69 @@ msgstr ""
 "mindestens {n} Zeichen; mehrere Wörter ohne Zusammenhang ergeben eines, das "
 "man sich leicht merken kann."
 
-#: apps/gnome/src/unlock_page.rs:472
+#: crates/kontofux-app/src/unlock_page.rs:347
 msgid "_Choose Another"
 msgstr "_Anderes wählen"
 
-#: apps/gnome/src/unlock_page.rs:473
+#: crates/kontofux-app/src/unlock_page.rs:348
 msgid "_Use Anyway"
 msgstr "Trotzdem _verwenden"
 
-#: crates/kontofux-app/src/unlock_page.rs:60
-msgid "Incorrect password. Please try again."
-msgstr "Falsches Passwort. Bitte versuchen Sie es erneut."
-
-#: crates/kontofux-app/src/unlock_page.rs:63
-msgid ""
-"This database was saved by a newer version of Kontofux. Please update "
-"Kontofux to open it."
-msgstr ""
-"Diese Datenbank wurde von einer neueren Version von Kontofux gespeichert. "
-"Bitte aktualisieren Sie Kontofux, um sie zu öffnen."
-
-#: crates/kontofux-app/src/unlock_page.rs:68
-msgid "The database file is damaged and can’t be opened."
-msgstr "Die Datenbankdatei ist beschädigt und kann nicht geöffnet werden."
-
-#: crates/kontofux-app/src/unlock_page.rs:69
-msgid "The file is “{path}”."
-msgstr "Die Datei ist „{path}“."
-
-#: crates/kontofux-app/src/unlock_page.rs:71
-msgid "The database file could not be read."
-msgstr "Die Datenbankdatei konnte nicht gelesen werden."
-
-#: crates/kontofux-app/src/unlock_page.rs:72
-msgid "The database is already open in another Kontofux window or session."
-msgstr ""
-"Die Datenbank ist bereits in einem anderen Kontofux-Fenster oder einer "
-"anderen Sitzung geöffnet."
-
-#: crates/kontofux-app/src/unlock_page.rs:73
-msgid "The database could not be opened."
-msgstr "Die Datenbank konnte nicht geöffnet werden."
-
-#: crates/kontofux-app/src/unlock_page.rs:97
-msgid "Could not create the database. Please try again."
-msgstr ""
-"Die Datenbank konnte nicht erstellt werden. Bitte versuchen Sie es erneut."
-
-#: crates/kontofux-app/src/unlock_page.rs:142
+#: crates/kontofux-app/src/unlock_page.rs:355
 msgid "Weak password"
 msgstr "Schwaches Passwort"
 
-#: crates/kontofux-app/src/unlock_page.rs:143
+#: crates/kontofux-app/src/unlock_page.rs:356
 msgid "Fair password"
 msgstr "Mittelmäßiges Passwort"
 
-#: crates/kontofux-app/src/unlock_page.rs:144
+#: crates/kontofux-app/src/unlock_page.rs:357
 msgid "Good password"
 msgstr "Gutes Passwort"
 
-#: crates/kontofux-app/src/unlock_page.rs:145
+#: crates/kontofux-app/src/unlock_page.rs:358
 msgid "Strong password"
 msgstr "Starkes Passwort"
 
-#: apps/gnome/src/window.rs:1122
+#: apps/gnome/src/window.rs:1149
 msgid "Change Type?"
 msgstr "Typ ändern?"
 
-#: apps/gnome/src/window.rs:1124
+#: apps/gnome/src/window.rs:1151
 msgid "C_hange Type"
 msgstr "Typ ä_ndern"
 
-#: apps/gnome/src/window.rs:1256
+#: apps/gnome/src/window.rs:1283
 msgid "Transaction deleted"
 msgstr "Transaktion gelöscht"
 
-#: apps/gnome/src/window.rs:1278
+#: apps/gnome/src/window.rs:1305
 msgid "The selected transactions are already marked as reviewed"
 msgstr "Die ausgewählten Transaktionen sind bereits als geprüft markiert"
 
-#: apps/gnome/src/window.rs:1280
+#: apps/gnome/src/window.rs:1307
 msgid "The selected transactions are already marked as unreviewed"
 msgstr "Die ausgewählten Transaktionen sind bereits als ungeprüft markiert"
 
-#: apps/gnome/src/window.rs:1291
+#: apps/gnome/src/window.rs:1318
 msgid "{n} transaction marked as reviewed"
 msgid_plural "{n} transactions marked as reviewed"
 msgstr[0] "{n} Transaktion als geprüft markiert"
 msgstr[1] "{n} Transaktionen als geprüft markiert"
 
-#: apps/gnome/src/window.rs:1293
+#: apps/gnome/src/window.rs:1320
 msgid "{n} transaction marked as unreviewed"
 msgid_plural "{n} transactions marked as unreviewed"
 msgstr[0] "{n} Transaktion als ungeprüft markiert"
 msgstr[1] "{n} Transaktionen als ungeprüft markiert"
 
-#: apps/gnome/src/window.rs:1313
+#: apps/gnome/src/window.rs:1340
 msgid "Delete {n} Transaction?"
 msgid_plural "Delete {n} Transactions?"
 msgstr[0] "{n} Transaktion löschen?"
 msgstr[1] "{n} Transaktionen löschen?"
 
-#: apps/gnome/src/window.rs:1317
+#: apps/gnome/src/window.rs:1344
 msgid ""
 "Bookings from your bank don’t come back with the next synchronization. You "
 "can undo this right afterwards."
@@ -9642,33 +10195,29 @@ msgstr ""
 "Buchungen Ihrer Bank kommen mit der nächsten Synchronisierung nicht zurück. "
 "Sie können das direkt danach rückgängig machen."
 
-#: apps/gnome/src/window.rs:1333
+#: apps/gnome/src/window.rs:1360
 msgid "{n} transaction deleted"
 msgid_plural "{n} transactions deleted"
 msgstr[0] "{n} Transaktion gelöscht"
 msgstr[1] "{n} Transaktionen gelöscht"
 
-#: apps/gnome/src/window.rs:1358
+#: apps/gnome/src/window.rs:1385
 msgid "_Show"
 msgstr "_Anzeigen"
 
-#: apps/gnome/src/window.rs:1392
-msgid "_Undo"
-msgstr "_Rückgängig"
-
-#: apps/gnome/src/window.rs:1401
+#: apps/gnome/src/window.rs:1428
 msgid "Can't undo: other changes were made since"
 msgstr "Rückgängig nicht möglich: Seitdem wurde anderes geändert"
 
-#: apps/gnome/src/window.rs:1431
+#: apps/gnome/src/window.rs:1458
 msgid "A group with this name already exists."
 msgstr "Es gibt bereits eine Gruppe mit diesem Namen."
 
-#: apps/gnome/src/window.rs:1450
+#: apps/gnome/src/window.rs:1477
 msgid "Delete Account?"
 msgstr "Konto löschen?"
 
-#: apps/gnome/src/window.rs:1486
+#: apps/gnome/src/window.rs:1512
 msgid ""
 "Kontofux keeps {n} transaction you deleted from “{name}” from being imported "
 "again from your bank or a statement file. If you allow it again, the next "
@@ -9700,15 +10249,15 @@ msgstr[1] ""
 "Kontofux merkt sich bis zu {max} gelöschte Transaktionen pro Konto; darüber "
 "hinaus werden die ältesten vergessen."
 
-#: apps/gnome/src/window.rs:1493
+#: apps/gnome/src/window.rs:1519
 msgid "Allow Deleted Transactions Again?"
 msgstr "Gelöschte Transaktionen wieder zulassen?"
 
-#: apps/gnome/src/window.rs:1495
+#: apps/gnome/src/window.rs:1521
 msgid "_Allow Again"
 msgstr "Wieder _zulassen"
 
-#: apps/gnome/src/window.rs:1567
+#: apps/gnome/src/window.rs:1617
 msgid ""
 "Kontofux is still sending an order to your bank, which may already have "
 "received it. If you close Kontofux now, it can't tell whether the order will "
@@ -9719,7 +10268,7 @@ msgstr ""
 "feststellen, ob der Auftrag ausgeführt wird: Prüfen Sie Ihr Konto, bevor Sie "
 "ihn erneut senden."
 
-#: apps/gnome/src/window.rs:1571
+#: apps/gnome/src/window.rs:1621
 msgid ""
 "Kontofux is still communicating with your bank. If you close it now, the "
 "operation is cancelled and may remain incomplete."
@@ -9727,29 +10276,29 @@ msgstr ""
 "Kontofux kommuniziert noch mit Ihrer Bank. Wenn Sie es jetzt schließen, wird "
 "der Vorgang abgebrochen und bleibt möglicherweise unvollständig."
 
-#: apps/gnome/src/window.rs:1574
+#: apps/gnome/src/window.rs:1624
 msgid "Cancel the Bank Operation?"
 msgstr "Bankvorgang abbrechen?"
 
-#: apps/gnome/src/window.rs:1575
+#: apps/gnome/src/window.rs:1625
 msgid "_Keep Running"
 msgstr "_Weiterlaufen lassen"
 
-#: apps/gnome/src/window.rs:1576
+#: apps/gnome/src/window.rs:1626
 msgid "_Cancel Operation and Close"
 msgstr "Vorgang _abbrechen und schließen"
 
-#: apps/gnome/src/window.rs:1622
+#: apps/gnome/src/window.rs:1672
 msgid "{cause}. If you close Kontofux now, your latest changes will be lost."
 msgstr ""
 "{cause}. Wenn Sie Kontofux jetzt schließen, gehen Ihre letzten Änderungen "
 "verloren."
 
-#: apps/gnome/src/window.rs:1623
+#: apps/gnome/src/window.rs:1674
 msgid "Unsaved Changes"
 msgstr "Nicht gespeicherte Änderungen"
 
-#: apps/gnome/src/window.rs:1625
+#: apps/gnome/src/window.rs:1676
 msgid "Close _Without Saving"
 msgstr "_Ohne Speichern schließen"
 
