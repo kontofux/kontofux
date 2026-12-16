@@ -211,7 +211,9 @@ impl Pending {
 impl Output {
     /// An output read from `reader` (in tests the reading end of an
     /// in-process pipe) by a reader thread of its own, as [`start`] does
-    /// for a helper's standard output and error.
+    /// for a helper's standard output and error. `reader` is dropped only
+    /// once the reader thread is done: by then what it gave, and its end,
+    /// can be read from the output.
     pub fn from_reader(reader: impl Read + Send + 'static) -> io::Result<Self> {
         Self::start("helper-output", reader)
     }
@@ -253,7 +255,9 @@ impl Output {
 
 /// A reader thread: hands what `reader` gives to `chunks` until the end of
 /// the stream, a read error (handed over too) or until nobody reads any
-/// more. Waits while [`CHUNKS_AHEAD`] chunks are unread.
+/// more. Waits while [`CHUNKS_AHEAD`] chunks are unread. `reader` is
+/// dropped after `chunks` (parameters drop in reverse order), so after the
+/// end was handed over (see [`Output::from_reader`]).
 fn forward_chunks(mut reader: impl Read, mut chunks: chunk_channel::Sender<Chunk>) {
     let mut buffer = Zeroizing::new(vec![0u8; CHUNK_LEN]);
     loop {

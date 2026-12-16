@@ -26,6 +26,7 @@ use std::future::{poll_fn, Future};
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 use std::thread;
@@ -298,6 +299,12 @@ struct ProcessState {
     stdout: Option<PipeWriter>,
 }
 
+impl ProcessState {
+    fn ended(&self) -> bool {
+        self.gone || self.code.is_some()
+    }
+}
+
 /// The service thread, as the driver handles a helper process. A thread
 /// can't be killed: a kill (or a death the test causes) makes it look
 /// ended and closes its output, and the thread is left to end once its
@@ -305,6 +312,9 @@ struct ProcessState {
 #[derive(Clone, Default)]
 struct FakeProcess {
     state: Arc<Mutex<ProcessState>>,
+    /// The driver's reader thread handed over all of the protocol, its end
+    /// included (see [`DriverEnd`]).
+    read_to_end: Arc<AtomicBool>,
 }
 
 impl FakeProcess {
@@ -338,8 +348,7 @@ impl HelperProcess for FakeProcess {
     }
 
     fn has_ended(&self) -> bool {
-        let state = lock(&self.state);
-        state.gone || state.code.is_some()
+        lock(&self.state).ended()
     }
 
     fn exit_code(&self) -> Option<i32> {
@@ -350,12 +359,40 @@ impl HelperProcess for FakeProcess {
     fn wait(&self) -> Pin<Box<dyn Future<Output = ()>>> {
         let process = self.clone();
         Box::pin(poll_fn(move |context| {
-            if process.has_ended() {
+            // Checked and registered under one lock: an end in between would
+            // wake nobody, and the driver would wait forever (the test's
+            // clock, which would fire its timeout, stands still).
+            let mut state = lock(&process.state);
+            if state.ended() {
                 return Poll::Ready(());
             }
-            lock(&process.state).waiting.push(context.waker().clone());
+            if !state.waiting.iter().any(|waker| waker.will_wake(context.waker())) {
+                state.waiting.push(context.waker().clone());
+            }
             Poll::Pending
         }))
+    }
+}
+
+/// The driver's end of the protocol from a "helper", which its reader
+/// thread drops once it handed over the end of the stream (it drops its
+/// channel to the driver first: `kontofux_platform::helper`'s
+/// `forward_chunks`); then the driver sees that end when it next reads.
+struct DriverEnd {
+    pipe: PipeReader,
+    /// Not the process: its state holds the other end of the pipe.
+    read_to_end: Arc<AtomicBool>,
+}
+
+impl Read for DriverEnd {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.pipe.read(buffer)
+    }
+}
+
+impl Drop for DriverEnd {
+    fn drop(&mut self) {
+        self.read_to_end.store(true, Ordering::Release);
     }
 }
 
@@ -445,7 +482,8 @@ impl HelperLauncher for InProcessLauncher {
         }
         Ok(HelperChannels {
             input: Input::from_writer(to_service).map_err(|e| e.to_string())?,
-            output: Output::from_reader(output).map_err(|e| e.to_string())?,
+            output: Output::from_reader(DriverEnd { pipe: output, read_to_end: Arc::clone(&process.read_to_end) })
+                .map_err(|e| e.to_string())?,
             log: Output::from_reader(log).map_err(|e| e.to_string())?,
             process: Box::new(process),
         })
@@ -652,6 +690,17 @@ impl Banking {
         while waypoint.reached.try_recv().is_err() {
             assert!(Instant::now() < deadline, "the bank never got there");
             self.fixture.host.run_ready();
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Waits, without running the application, until the driver's reader
+    /// thread handed over all the last helper's output, its end included.
+    fn until_read_to_end(&self) {
+        let deadline = Instant::now() + PATIENCE;
+        let read_to_end = Arc::clone(&self.process().read_to_end);
+        while !read_to_end.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "the output was never read to its end");
             thread::sleep(Duration::from_millis(1));
         }
     }
@@ -1078,7 +1127,7 @@ fn the_question_of_a_helper_that_ended_meanwhile_is_not_asked() {
     // before the app looks again.
     gone.go_on();
     gone.reached.recv_timeout(PATIENCE).unwrap();
-    thread::sleep(Duration::from_millis(50));
+    banking.until_read_to_end();
     host.run_until(|| result.borrow().is_some());
 
     let failure = result.take().unwrap().unwrap_err();
