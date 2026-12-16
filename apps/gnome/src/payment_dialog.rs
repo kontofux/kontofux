@@ -49,9 +49,7 @@ use crate::address_book::{self, ContactDraft};
 use crate::application::KontofuxApplication;
 use crate::bank_service::{self, BankFailure};
 use crate::bank_setup::{action_button, page};
-use crate::change::Change;
-use crate::dates::format_timestamp;
-use crate::iban_text::{self, IbanText, Piece};
+use crate::iban_text;
 use crate::order_review::{self, review_page};
 use crate::payment_form::{
     business_day_hint, format_amount, problems_label, show_form_problems, show_problems, validate_input, DateRow,
@@ -61,6 +59,9 @@ use crate::payment_orders_view::{not_sent_text, state_label};
 use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
+use kontofux_app::change::Change;
+use kontofux_app::dates::format_timestamp;
+use kontofux_app::iban_text::{IbanText, Piece};
 
 // ---------------------------------------------------------------------------
 // Availability
@@ -402,7 +403,7 @@ impl TransferDialog {
         let kind =
             if self.instant.is_active() { PaymentOrderKind::InstantTransfer } else { PaymentOrderKind::Transfer };
         let rules = PaymentRules {
-            today: crate::dates::today(),
+            today: kontofux_app::dates::today(),
             instant_transfers: self.instant.is_visible(),
             dated_transfers: self.execute_on.row.is_visible(),
         };

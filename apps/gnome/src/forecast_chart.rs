@@ -37,7 +37,7 @@ use kontofux_core::{Date, NumberFormat, Settings};
 use crate::chart::{format_k, nice_grid_values};
 use crate::chart_style::ChartStyle;
 use crate::report_charts::ValueScale;
-use crate::report_text::{day_text, money_text};
+use kontofux_app::report_text::{day_text, money_text};
 
 /// Width of the value labels on the left.
 const AXIS_WIDTH: f64 = 52.0;

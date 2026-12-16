@@ -19,7 +19,7 @@
  */
 
 // What a change to the session database touched, so that each window
-// refreshes only the views that show it (see
+// refreshes only the views that show it (see the GNOME app's
 // `KontofuxApplication::mutate`), and, where the change knows them, which
 // transactions: the Transactions tab then updates only their rows (see
 // `crate::row_list`).
@@ -29,7 +29,7 @@ use std::rc::Rc;
 
 /// The kind of a change to the session database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Change {
+pub enum Change {
     /// Accounts, groups, transactions or securities account data, and with
     /// them balances: everything the main window shows may differ.
     Ledger,
@@ -52,7 +52,7 @@ pub(crate) enum Change {
 
 /// Which transactions a change touched.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Touched {
+pub enum Touched {
     /// Not known: any transaction, and what rows show besides them
     /// (category and account names), may differ.
     Any,
@@ -64,9 +64,9 @@ pub(crate) enum Touched {
 /// A change to the session database: its kind and the transactions it
 /// touched.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Changed {
-    pub(crate) kind: Change,
-    pub(crate) transactions: Touched,
+pub struct Changed {
+    pub kind: Change,
+    pub transactions: Touched,
 }
 
 impl From<Change> for Changed {
@@ -80,7 +80,7 @@ impl Changed {
     /// they are changed only as [`Change::Hidden`], and a change of the
     /// whole ledger (an undo restores everything) may bring them back.
     /// An open address book lists them anew only then.
-    pub(crate) fn may_touch_contacts(&self) -> bool {
+    pub fn may_touch_contacts(&self) -> bool {
         match self.kind {
             Change::Hidden => true,
             Change::Ledger => self.transactions == Touched::Any,
@@ -91,21 +91,21 @@ impl Changed {
 
 /// Which parts of the main window need refreshing.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Views {
-    pub(crate) sidebar: bool,
+pub struct Views {
+    pub sidebar: bool,
     /// The summary and the balance chart.
-    pub(crate) overview: bool,
-    pub(crate) transactions: bool,
+    pub overview: bool,
+    pub transactions: bool,
     /// The Holdings tab of a securities account.
-    pub(crate) holdings: bool,
-    /// The Reports tab, which shows the analysis (`crate::analysis`): a
+    pub holdings: bool,
+    /// The Reports tab, which shows the analysis (the GNOME app's
+    /// `analysis`): a
     /// change it shows needs a new one.
-    pub(crate) reports: bool,
+    pub reports: bool,
 }
 
 impl Views {
-    pub(crate) const ALL: Views =
-        Views { sidebar: true, overview: true, transactions: true, holdings: true, reports: true };
+    pub const ALL: Views = Views { sidebar: true, overview: true, transactions: true, holdings: true, reports: true };
 }
 
 impl Change {
@@ -113,7 +113,7 @@ impl Change {
     /// securities account, a mark can also link or unlink the payment of
     /// one of its entries (`Database::match_depot_payments`), which its
     /// Holdings tab shows.
-    pub(crate) fn of_transfer_marks(has_depots: bool) -> Change {
+    pub fn of_transfer_marks(has_depots: bool) -> Change {
         if has_depots {
             Change::Ledger
         } else {
@@ -123,12 +123,12 @@ impl Change {
 
     /// This change, made to the transactions `ids` only (see
     /// [`Touched::Only`]).
-    pub(crate) fn on(self, ids: impl IntoIterator<Item = u64>) -> Changed {
+    pub fn on(self, ids: impl IntoIterator<Item = u64>) -> Changed {
         Changed { kind: self, transactions: Touched::Only(Rc::new(ids.into_iter().collect())) }
     }
 
     /// The views that show what this change touched.
-    pub(crate) fn views(self) -> Views {
+    pub fn views(self) -> Views {
         match self {
             Change::Ledger => Views::ALL,
             // The transaction list shows each transaction's category.

@@ -35,7 +35,7 @@
 //     arrives.
 //
 // A lock never interrupts bank activity or drops unsaved changes; it waits
-// or is skipped instead (see `crate::lifecycle`).
+// or is skipped instead (see `kontofux_app::lifecycle`).
 
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};

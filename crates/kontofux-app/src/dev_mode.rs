@@ -18,10 +18,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Whether this run is a `--dev` one — see `main()`, which parses the flag
-// and calls `init` with it before anything else happens. Kept as a small
-// global rather than threaded through every call site that needs it
-// (`paths::app_data_dir`, the window title, which `Database` constructor
+// Whether this run is a `--dev` one — see the GNOME app's `main()`, which
+// parses the flag and calls `init` with it before anything else happens.
+// Kept as a small global rather than threaded through every call site that
+// needs it (its `paths::app_data_dir`, the window title, which `Database` constructor
 // `perform_setup` uses, ...) since those live in otherwise-unrelated
 // modules with no natural shared owner to carry a `bool` through.
 //
@@ -38,12 +38,13 @@ static DEV_MODE: OnceLock<bool> = OnceLock::new();
 /// exactly once, before anything else in the app calls [`is_dev_mode`] —
 /// `main()` does this as its very first action, ahead of even parsing
 /// locale/gettext setup, so nothing can observe an uninitialized value.
-pub(crate) fn init(dev: bool) {
+pub fn init(dev: bool) {
     DEV_MODE.set(dev).expect("dev_mode::init() called more than once");
 }
 
 /// Whether this run should treat itself as a development run: use a
-/// `kontofux_dev` app-data directory instead of `kontofux` (see `paths`),
+/// `kontofux_dev` app-data directory instead of `kontofux` (see the GNOME
+/// app's `paths`),
 /// seed a freshly created database with demo data, and show a "DEMO"
 /// prefix in the window title.
 ///
@@ -51,10 +52,14 @@ pub(crate) fn init(dev: bool) {
 /// `cargo test` run, regardless of `init()` ever having been called) —
 /// nobody running the test suite should have to remember to opt into
 /// isolation from their own real app data first; it's the default
-/// nothing can accidentally bypass. Outside of tests, this reflects
-/// whichever value `init()` was called with — see `--dev` in `main()`.
-pub(crate) fn is_dev_mode() -> bool {
-    if cfg!(test) {
+/// nothing can accidentally bypass. `cfg!(test)` holds only for this
+/// crate's own tests, so the crates that use this one enable the
+/// `test-support` feature in their `[dev-dependencies]`, which does the
+/// same for their tests (the GNOME app checks it in `paths`). Outside of
+/// tests, this reflects whichever value `init()` was called with — see
+/// `--dev` in `main()`.
+pub fn is_dev_mode() -> bool {
+    if cfg!(any(test, feature = "test-support")) {
         return true;
     }
     *DEV_MODE.get().expect("dev_mode::init() must run before is_dev_mode() is called")

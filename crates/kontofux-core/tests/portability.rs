@@ -9,9 +9,11 @@
 //! the crates of the workspace's `default-members`, which CI builds and
 //! tests on Linux, macOS and Windows, contain no system-specific code and
 //! link no GUI toolkit. System-specific code lives in `fs_atomic.rs` (durable
-//! writes are part of the storage format's guarantees) and in a few
-//! Unix-only tests, listed in [`ALLOWED`]; everything else that needs the
-//! operating system belongs to an app or to the bank helper's crates.
+//! writes are part of the storage format's guarantees), in
+//! `kontofux-platform`'s functions (one implementation per system of what
+//! `std` doesn't give) and in a few Unix-only tests, listed in [`ALLOWED`];
+//! everything else that needs the operating system belongs to an app or to
+//! the bank helper's crates.
 //!
 //! The source check reads the code only: comments and string literals are
 //! left out, so they may name anything.
@@ -34,6 +36,9 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("crates/kontofux-core/src/test_util.rs", "std::os", "owner-only test directories"),
     ("crates/kontofux-core/src/attachments.rs", "cfg(unix)", "test that symlinks are never followed"),
     ("crates/kontofux-core/src/attachments.rs", "std::os", "test that symlinks are never followed"),
+    ("crates/kontofux-platform/src/time.rs", "libc", "the C library's local time (std knows no time zones)"),
+    ("crates/kontofux-platform/src/time.rs", "cfg(unix)", "localtime_r on Unix, the time zone test"),
+    ("crates/kontofux-platform/src/time.rs", "cfg(windows)", "localtime_s on Windows"),
 ];
 
 /// Configuration predicates that select an operating system.

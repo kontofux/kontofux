@@ -2,6 +2,8 @@
 members = [
     "crates/kontofux-model",
     "crates/kontofux-core",
+    "crates/kontofux-app",
+    "crates/kontofux-platform",
     "apps/gnome",
     "crates/kontofux-banking",
     "crates/kontofux-banking-app",
@@ -14,13 +16,15 @@ members = [
 # The portable set: the crates that build and pass their tests on Linux,
 # macOS and Windows (CI job `portable`; docs/development.md, "Portability").
 # A plain `cargo build`/`cargo test` builds only these, on every system; the
-# app, the bank helper, the sandbox and the kontofux-fints backend need
+# GNOME app, the bank helper, the sandbox and the kontofux-fints backend need
 # `--workspace` (Linux: CI, Meson and the docs always pass it). The
 # portability test (crates/kontofux-core/tests/portability.rs) checks these
 # crates' sources and dependencies.
 default-members = [
     "crates/kontofux-model",
     "crates/kontofux-core",
+    "crates/kontofux-app",
+    "crates/kontofux-platform",
     "crates/kontofux-banking",
     "crates/kontofux-banking-app",
     "crates/kontofux-banking-demo",
@@ -48,6 +52,7 @@ publish = false
 
 # Versions shared by several crates, so they can't drift apart.
 [workspace.dependencies]
+futures-channel = "0.3.32"
 getrandom = "0.4.3"
 # TAN image decoding in the bank helper (kontofux-banking's feature `decode`).
 png = "0.18.1"

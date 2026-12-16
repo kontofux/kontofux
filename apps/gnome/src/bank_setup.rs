@@ -55,10 +55,11 @@ use kontofux_core::{
 
 use crate::application::KontofuxApplication;
 use crate::bank_service::{self, BankFailure, ProgressScope};
-use crate::change::Change;
-use crate::iban_text::{self, IbanText, Piece};
+use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::{alert, close_alert, mark_invalid, release_focus_within};
+use kontofux_app::change::Change;
+use kontofux_app::iban_text::{IbanText, Piece};
 
 // ---------------------------------------------------------------------------
 // Small building blocks

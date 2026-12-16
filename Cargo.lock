@@ -855,6 +855,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kontofux-app"
+version = "0.0.4"
+dependencies = [
+ "futures-channel",
+ "kontofux-core",
+ "kontofux-platform",
+]
+
+[[package]]
 name = "kontofux-bank-helper"
 version = "0.0.4"
 dependencies = [
@@ -1008,6 +1017,7 @@ dependencies = [
  "gettext-rs",
  "glib",
  "gtk4",
+ "kontofux-app",
  "kontofux-banking",
  "kontofux-banking-app",
  "kontofux-core",
@@ -1026,6 +1036,14 @@ version = "0.0.4"
 dependencies = [
  "postcard",
  "serde",
+]
+
+[[package]]
+name = "kontofux-platform"
+version = "0.0.4"
+dependencies = [
+ "kontofux-model",
+ "libc",
 ]
 
 [[package]]

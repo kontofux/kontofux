@@ -15,10 +15,24 @@ crate, `kontofux-gnome`, lives in `apps/gnome` with everything only that app
 needs (UI files, its meson build, desktop and AppStream data). Translations
 (`po/`) and the IBAN font (`assets/fonts/`) are in the repository root.
 
+The application itself is being moved out of the GNOME crate into
+`kontofux-app`, which uses no toolkit, so that a native app for another
+system can be a shell over the same code: what the GNOME crate holds that
+names no toolkit and no operating system (texts, view models, validation,
+rules) moves there unchanged, while widgets, drawing and the desktop's
+services stay in `apps/gnome`. A module that holds both is split, and keeps
+its name in both crates (e.g. `dates`: the formatting in `kontofux-app`, the
+conversions from and to GLib for `GtkCalendar` in the GNOME app).
+
 ```
 kontofux (app)                              kontofux-bank-helper (separate process)
 kontofux-gnome                              composition root: serve(adapter)
-  │   │                                            │                │
+  │   │   │                                        │                │
+  │   │   └──► kontofux-app ──► kontofux-platform  │                │
+  │   │        (texts, view       (local time)     │                │
+  │   │         models, rules)                     │                │
+  │   │             └─────────────────────┐        │                │
+  │   │                                   ▼        │                │
   │   └──► kontofux-banking-app ──► kontofux-core  │                │
   │        (sync, payments, statements,  │         │                │
   │         import, remembered PINs)     │         │                │
@@ -39,7 +53,9 @@ kontofux-gnome                              composition root: serve(adapter)
 |-------|----------------|
 | `kontofux-model` | The value types both processes share: exact money and currencies, dates, a bank connection's identity and settings (`BackendId`, `ConnectionKind`, `BackendState`, …), standing order schedules, what banks say beyond the fields (`extras`, §2), the SEPA and FinTS input rules, shared limits, and what the demo database and the offline demo backend share (`offline_demo`). No cryptography, no file access, no database. |
 | `kontofux-core` | Domain model, the encrypted database file (format, encryption, versioning), the merge of synced and imported statements, payment orders, settings; builds on `kontofux-model` and re-exports it. No UI, no C dependencies, no banking-backend names or types; everything is unit-testable. |
-| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary, in `apps/gnome`): windows, dialogs, the session, the background saver, i18n, dev mode and app-data paths, and the client side of online banking (starts the bank helper, prompt and progress dialogs). Depends on `kontofux-banking` and `kontofux-banking-app` only — never on an adapter. |
+| `kontofux-app` | The application without a toolkit, shared by every app: the user-visible texts and their translation facade (`i18n`: gettext's functions, answered by the translator the app installs; the language list), date formatting, category names, purpose lines, texts that show an IBAN (`IbanText`), what a change touched (`change`), the transaction list's rows, columns and search texts and the list model (`row_list::RowList`, built for 150,000 transactions), the texts of a transaction's details and of what banks say beyond the fields (`transaction_details`, `bank_details`, `bank_facts`), the securities accounts' rows, details, entry forms and payments (`depot_rows`, `depot_bank_details`, `depot_edit`, `depot_payments`), reading typed amounts (`amount_entry`), the Reports tab's words (`report_text`), the colour palette, undo, the saver's scheduling rules (`SaverState`), the close and lock decisions (`lifecycle`), dev mode, `VERSION`. No `unsafe`, no GUI toolkit, no gettext library; tested without a display, on Linux, macOS and Windows. Feature `test-support` (only for other crates' tests): dev mode always on, sample data. |
+| `kontofux-platform` | What the app needs from the operating system beyond `std`, one implementation per system chosen at compile time: the local date and time (`time`: `localtime_r` on Unix, `localtime_s` on Windows). Depends only on `kontofux-model` and `libc`; derives no paths, keeps no state. |
+| `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary, in `apps/gnome`): windows, dialogs, the session, the background saver, gettext set-up, app-data paths, and the client side of online banking (starts the bank helper, prompt and progress dialogs); the rest of what it shows comes from `kontofux-app`. Depends on `kontofux-app`, `kontofux-banking` and `kontofux-banking-app` — never on an adapter. |
 | `kontofux-banking` | Backend-neutral online banking (§9, §10): the `BankBackend` trait and neutral data types, Kontofux's prompt/event model (the `Operation` records what the user answered), the protocol and its framing, the service loop (helper side), the client session logic (app side), the capability model, log forwarding, image decoding for the helper (feature `decode`), and the rules every backend shares: what was reviewed is what is sent (`PreparedOrder::check_describes`), flicker codes (`hhd`). Depends on `kontofux-model`, not on `kontofux-core`. |
 | `kontofux-banking-app` | The app's side of online banking, on the database: planning and applying sync, payments and their orders, the backend's tracked orders, electronic statements, imported statement files, login states, account services, remembered PINs. App only. |
 | `kontofux-banking-fints` | Implements `BankBackend` with the kontofux-fints library: the library's state per login as `BackendState`, challenges as prompts, prepared and submitted orders, the order record, statement mapping (sync and file import), the HTTPS connector (dev mode: the demo bank only). |
@@ -48,8 +64,9 @@ kontofux-gnome                              composition root: serve(adapter)
 | `kontofux-sandbox` | Linux process hardening shared by both programs: no core dumps (app and helper); for the helper also non-dumpable, no new privileges, resource limits, closing inherited descriptors, Landlock and a seccomp deny list (raw system calls through `libc`). |
 | `kontofux-fuzz` | Test-only: deterministic mutation harness (seeded mutator, XML value generator, allocation-tracking global allocator) for the `robustness` tests of every untrusted-input parser. No dependencies. |
 
-Dependency direction always points towards `kontofux-model`. Core never
-depends on GTK, gettext, a banking backend or the filesystem layout of the
+Dependency direction always points towards `kontofux-model`. GTK,
+libadwaita, GLib and the gettext library are used only by `apps/gnome`.
+Core never depends on GTK, gettext, a banking backend or the filesystem layout of the
 app (paths are passed in). The crate graph follows the process boundary: the
 app and the helper share only `kontofux-banking` and `kontofux-model`; the
 helper links no code that derives keys or opens, decrypts or writes the
@@ -65,8 +82,9 @@ Kontofux ships for Linux. The crates that a macOS or Windows app would share
 are kept working there now, so that such an app can be built on them later:
 
 - **The portable set** is the workspace's `default-members` in `Cargo.toml`:
-  `kontofux-model`, `kontofux-core`, `kontofux-banking`,
-  `kontofux-banking-app`, `kontofux-banking-demo`, `kontofux-fuzz`. CI
+  `kontofux-model`, `kontofux-core`, `kontofux-app`, `kontofux-platform`,
+  `kontofux-banking`, `kontofux-banking-app`, `kontofux-banking-demo`,
+  `kontofux-fuzz`. CI
   builds them with clippy and runs their tests on Windows (x64) and macOS
   (arm64) as well (job `portable`), and the kontofux-fints backend
   (`kontofux-banking-fints`) against the library's mock bank (job
@@ -80,13 +98,18 @@ are kept working there now, so that such an app can be built on them later:
   toolkit. The exceptions are `kontofux-core/src/fs_atomic.rs` (durable,
   owner-only writes and the database's lock file belong to the storage
   format's guarantees; its `renameat2` call is core's only `unsafe` code,
-  under `#![deny(unsafe_code)]`), a few Unix-only tests (permissions,
-  symlinks) and `kontofux-fuzz`'s allocation-tracking allocator (test only).
-  `kontofux-model`, `kontofux-banking`, `kontofux-banking-app` and
-  `kontofux-banking-demo` `#![forbid(unsafe_code)]`.
+  under `#![deny(unsafe_code)]`), `kontofux-platform`, whose functions are
+  the per-system implementations of what `std` lacks (`time.rs`: the C
+  library's local time, its only `unsafe` code, under
+  `#![deny(unsafe_code)]`), a few Unix-only tests (permissions, symlinks,
+  time zones) and `kontofux-fuzz`'s allocation-tracking allocator (test
+  only). `kontofux-model`, `kontofux-app`, `kontofux-banking`,
+  `kontofux-banking-app` and `kontofux-banking-demo`
+  `#![forbid(unsafe_code)]`.
   `crates/kontofux-core/tests/portability.rs` checks the sources (with an
   allow list of file and pattern) and that the portable crates link no GTK,
-  GLib or gettext crate.
+  GLib or gettext crate. The process-boundary test counts `kontofux-app`
+  and `kontofux-platform` as the app's side.
 - **What `std` provides is used as it is**: the database lock is
   `File::try_lock` (`flock` on Linux and macOS, `LockFileEx` on Windows);
   the bank service's tests talk over `std::io::pipe()`s

@@ -33,11 +33,11 @@ use crate::transaction_rows::amount_text;
 
 /// The list is at most this wide (in sp) to be [`WidthClass::Tight`]: the
 /// least window, as soon as text is larger than normal.
-pub(crate) const TIGHT_MAX_WIDTH: f64 = 340.0;
+pub const TIGHT_MAX_WIDTH: f64 = 340.0;
 /// The list is at most this wide (in sp) to be [`WidthClass::Narrow`].
-pub(crate) const NARROW_MAX_WIDTH: f64 = 600.0;
+pub const NARROW_MAX_WIDTH: f64 = 600.0;
 /// The list is at most this wide (in sp) to be [`WidthClass::Medium`].
-pub(crate) const MEDIUM_MAX_WIDTH: f64 = 760.0;
+pub const MEDIUM_MAX_WIDTH: f64 = 760.0;
 
 /// The amount column has room for at least this many characters
 /// ("-1.234,56 €" has 11), so switching between accounts with everyday
@@ -46,7 +46,7 @@ const MIN_AMOUNT_CHARS: usize = 11;
 
 /// How much room the list has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum WidthClass {
+pub enum WidthClass {
     /// As narrow, and no room for a menu button's column either: the menu
     /// button is under the amount, too.
     Tight,
@@ -59,10 +59,10 @@ pub(crate) enum WidthClass {
 
 /// The columns every transaction row has now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Columns {
-    pub(crate) width: WidthClass,
+pub struct Columns {
+    pub width: WidthClass,
     /// The amount column's width in characters.
-    pub(crate) amount_chars: i32,
+    pub amount_chars: i32,
 }
 
 impl Default for Columns {
@@ -73,21 +73,21 @@ impl Default for Columns {
 
 /// Which parts of a row's category are there (and take up their room).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CategoryParts {
-    pub(crate) category: bool,
+pub struct CategoryParts {
+    pub category: bool,
     /// The place of the transfer icon before the text.
-    pub(crate) icon_slot: bool,
+    pub icon_slot: bool,
 }
 
 impl Columns {
     /// Whether the menu button has a column of its own, after the amount.
-    pub(crate) fn menu_column(self) -> bool {
+    pub fn menu_column(self) -> bool {
         self.width != WidthClass::Tight
     }
 
     /// The category column's width in characters; `None` if there is no
     /// such column and the category is under the amount.
-    pub(crate) fn category_chars(self) -> Option<i32> {
+    pub fn category_chars(self) -> Option<i32> {
         match self.width {
             WidthClass::Tight | WidthClass::Narrow => None,
             WidthClass::Medium => Some(16),
@@ -98,7 +98,7 @@ impl Columns {
     /// What a row shows of its category: a column keeps its room (and the
     /// transfer icon's, so the texts line up) whatever the row has; under
     /// the amount only what is there takes a line.
-    pub(crate) fn category_parts(self, has_category: bool, is_transfer: bool) -> CategoryParts {
+    pub fn category_parts(self, has_category: bool, is_transfer: bool) -> CategoryParts {
         let column = self.category_chars().is_some();
         CategoryParts { category: column || has_category, icon_slot: column || is_transfer }
     }
@@ -107,13 +107,13 @@ impl Columns {
 /// The least and greatest amount of each currency in the list: the widest
 /// one is among them, as figures get longer away from zero.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct AmountRange {
+pub struct AmountRange {
     /// A list has one currency, rarely a few.
     by_currency: Vec<(Currency, i64, i64)>,
 }
 
 impl AmountRange {
-    pub(crate) fn of(amounts: impl Iterator<Item = Money>) -> Self {
+    pub fn of(amounts: impl Iterator<Item = Money>) -> Self {
         let mut range = AmountRange::default();
         amounts.for_each(|amount| range.include(amount));
         range
@@ -132,7 +132,7 @@ impl AmountRange {
 
     /// The width of a column with room for every amount as `settings`
     /// formats it, in characters.
-    pub(crate) fn chars(&self, settings: Settings) -> i32 {
+    pub fn chars(&self, settings: Settings) -> i32 {
         let widest = self
             .by_currency
             .iter()

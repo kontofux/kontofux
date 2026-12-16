@@ -19,7 +19,7 @@
 // All of it is what the bank sent: untrusted text, shown as plain text. An
 // account number or a bank code is only shown, never used for a transfer.
 
-use gettextrs::{gettext, ngettext};
+use crate::i18n::{gettext, ngettext};
 use kontofux_core::extras::{keys, ExactAmount, Key, Moment, Record};
 use kontofux_core::{BankExtras, Currency, Decimal, Settings, Transaction};
 
@@ -43,7 +43,7 @@ pub(crate) fn row(title: String, value: Option<&str>) -> Option<DetailTexts> {
 }
 
 /// The row `title` for a text that is no IBAN even if it looks like one.
-pub(crate) fn plain_row(title: String, value: Option<&str>) -> Option<DetailTexts> {
+pub fn plain_row(title: String, value: Option<&str>) -> Option<DetailTexts> {
     let texts = row(title, value)?;
     Some(DetailTexts { value: IbanText::plain(texts.value.text), ..texts })
 }
@@ -342,11 +342,11 @@ fn card_number(masked: &str) -> String {
 
 /// Rows behind a heading, shown when it is opened.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Section {
-    pub(crate) title: String,
-    pub(crate) subtitle: String,
+pub struct Section {
+    pub title: String,
+    pub subtitle: String,
     /// Nothing is shown of a section without rows.
-    pub(crate) rows: Vec<DetailTexts>,
+    pub rows: Vec<DetailTexts>,
 }
 
 /// Whether `reference` is one Kontofux gave a payment of a batch the bank
@@ -584,8 +584,11 @@ fn labelled<'a>(records: &'a [Record], key: Key<str>, unnamed: &'a str) -> impl 
         .filter_map(move |record| plain_row(record.text(keys::LABEL).unwrap_or(unnamed).to_owned(), record.text(key)))
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+// Also for the GNOME app's tests (feature `test-support`), which lay out
+// these rows and show them in its views: they use only the samples.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+pub mod tests {
     use kontofux_core::extras::{RecordBuilder, TimeOfDay};
     use kontofux_core::{Date, Money};
 
@@ -646,7 +649,7 @@ pub(crate) mod tests {
     }
 
     /// With everything a bank may say, as long as it usually is.
-    pub(crate) fn everything() -> BankExtras {
+    pub fn everything() -> BankExtras {
         let text = |label: &str, reference: &str| {
             record(|r| _ = r.text(keys::LABEL, label).text(keys::REFERENCE, reference).text(keys::CONTENT, reference))
         };
@@ -793,9 +796,9 @@ pub(crate) mod tests {
     }
 
     /// Every row, as long as banks usually make them, with their notes; and
-    /// the other forms of the batch, fees, interest and invoices.
-    #[test]
-    fn every_row_fits_the_least_window_and_wraps_only_where_needed() {
+    /// the other forms of the batch, fees, interest and invoices: for the
+    /// GNOME app's test that they fit the least window (`detail_row`).
+    pub fn every_row() -> Vec<DetailTexts> {
         let money_in = |set: fn(&mut kontofux_core::extras::ExtrasBuilder)| {
             let mut tx = tx(set);
             tx.amount = Money::from_minor(12_345_678, Currency::EUR);
@@ -837,12 +840,12 @@ pub(crate) mod tests {
         .flat_map(all_rows)
         .collect();
         others.extend(rows);
-        let (ours, named): (Vec<DetailTexts>, Vec<DetailTexts>) = others
-            .into_iter()
-            .partition(|row| row.title.is_empty() || crate::display_test::german(&row.title).is_some());
-        assert!(named.len() < 10, "{named:?}");
-        crate::display_test::assert_rows_fit(ours);
-        crate::display_test::assert_named_rows_fit(named);
+        others
+    }
+
+    #[test]
+    fn every_row_is_made() {
+        assert!(every_row().len() > 40);
     }
 
     #[test]

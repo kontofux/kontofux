@@ -24,7 +24,7 @@
 
 use std::collections::HashMap;
 
-use gettextrs::pgettext;
+use crate::i18n::pgettext;
 use kontofux_core::reports::BuiltinCategory;
 use kontofux_core::Category;
 
@@ -87,7 +87,7 @@ pub(crate) fn builtin_label(key: BuiltinCategory) -> String {
 }
 
 /// The name a category shows: the user's, else the translated default.
-pub(crate) fn display_name(category: &Category) -> String {
+pub fn display_name(category: &Category) -> String {
     match (&category.name, category.builtin) {
         (Some(name), _) => name.clone(),
         (None, Some(key)) => builtin_label(key),
@@ -101,7 +101,7 @@ pub(crate) fn display_name(category: &Category) -> String {
 /// children, both in stored order. A child whose parent is missing, and
 /// one nested deeper or in a cycle (only in a hand-made file), comes last,
 /// like a top-level category: every category is listed once.
-pub(crate) fn tree_order(categories: &[Category]) -> Vec<&Category> {
+pub fn tree_order(categories: &[Category]) -> Vec<&Category> {
     let ids: std::collections::HashSet<u64> = categories.iter().map(|c| c.id).collect();
     let mut children: HashMap<u64, Vec<&Category>> = HashMap::new();
     for category in categories {
@@ -126,7 +126,7 @@ pub(crate) fn tree_order(categories: &[Category]) -> Vec<&Category> {
 
 /// Every category's full name ("Groceries › Supermarket" for a child),
 /// by id: what lists, details and the search show.
-pub(crate) fn full_names(categories: &[Category]) -> HashMap<u64, String> {
+pub fn full_names(categories: &[Category]) -> HashMap<u64, String> {
     let names: HashMap<u64, String> = categories.iter().map(|c| (c.id, display_name(c))).collect();
     categories
         .iter()
@@ -143,7 +143,7 @@ pub(crate) fn full_names(categories: &[Category]) -> HashMap<u64, String> {
 
 /// The full name of the category `id` (see [`full_names`]), without
 /// naming every other category; `None` if there is none.
-pub(crate) fn full_name(categories: &[Category], id: u64) -> Option<String> {
+pub fn full_name(categories: &[Category], id: u64) -> Option<String> {
     let find = |id: u64| categories.iter().find(|category| category.id == id);
     let category = find(id)?;
     let own = display_name(category);

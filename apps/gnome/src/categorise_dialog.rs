@@ -44,10 +44,10 @@ use gtk::{gio, glib};
 use kontofux_core::reports::{Analysis, ReportScope, UncategorisedGroup, UncategorisedGroups};
 use kontofux_core::{MoneyError, Settings};
 
-use crate::change::Change;
 use crate::plain_text::{self, PlainDescriptionExt};
-use crate::report_text::money_text;
 use crate::window::KontofuxWindow;
+use kontofux_app::change::Change;
+use kontofux_app::report_text::money_text;
 
 /// Most groups listed.
 const MAX_GROUPS: usize = 200;
@@ -61,7 +61,7 @@ pub(crate) fn group_subtitle(group: &UncategorisedGroup, settings: Settings) -> 
         ngettext("{n} transaction", "{n} transactions", count).replace("{n}", &group.count.to_string()),
         money_text(settings, group.total),
         // Translators: {date} the newest transaction's date.
-        gettext("latest {date}").replace("{date}", &crate::dates::format_date(group.latest)),
+        gettext("latest {date}").replace("{date}", &kontofux_app::dates::format_date(group.latest)),
     ];
     if group.others > 0 {
         parts.push(

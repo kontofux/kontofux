@@ -12,13 +12,15 @@ path = "src/main.rs"
 
 [dependencies]
 # Unguessable names for decrypted document copies (src/documents.rs).
-futures-channel = "0.3.32"
+futures-channel.workspace = true
 getrandom = { workspace = true, features = ["std"] }
 gettext-rs = { version = "0.9", features = ["gettext-system"] }
 # Only for its `log` feature (GlibLogger, see src/logging.rs); the same glib
 # that gtk4 re-exports as `gtk::glib`.
 glib = { version = "0.20", features = ["log"] }
 gtk = { version = "0.9", package = "gtk4", features = ["gnome_47"] }
+# The application without a toolkit: texts, view models, rules.
+kontofux-app = { path = "../../crates/kontofux-app" }
 # Online banking through the bank helper process. Only the backend-neutral
 # crates: the app never links a banking backend (see docs/architecture.md).
 kontofux-banking = { path = "../../crates/kontofux-banking" }
@@ -37,6 +39,9 @@ pangocairo = "0.20"
 zeroize.workspace = true
 
 [dev-dependencies]
+# Dev mode always on in this crate's tests too (src/dev_mode.rs in
+# kontofux-app), and the app crate's sample data for the display tests.
+kontofux-app = { path = "../../crates/kontofux-app", features = ["test-support"] }
 # Big generated databases for the tests of the transaction list.
 kontofux-core = { path = "../../crates/kontofux-core", features = ["test-support"] }
 

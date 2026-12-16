@@ -20,7 +20,7 @@
 
 // The application's report analysis (`kontofux_core::reports::Analysis`),
 // rebuilt in the background whenever the session database changes in a way
-// reports show (see `crate::change`):
+// reports show (see `kontofux_app::change`):
 //
 //   - A change only asks for a rebuild; the first request starts a short
 //     timer (`DEBOUNCE`), and every request until it fires is coalesced
@@ -54,7 +54,7 @@ use gtk::{gio, glib};
 use kontofux_core::reports::Analysis;
 
 use crate::application::KontofuxApplication;
-use crate::change::Touched;
+use kontofux_app::change::Touched;
 
 /// How long a change waits for more before the analysis is rebuilt.
 pub(crate) const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -162,7 +162,7 @@ impl AnalysisState {
 
 /// The result of a build: the analysis and, if one was published before,
 /// that one and the transactions whose rows may show differently now (see
-/// `crate::transaction_rows::analysis_changes`).
+/// `kontofux_app::transaction_rows::analysis_changes`).
 struct Built {
     analysis: Arc<Analysis>,
     changes: Option<(Arc<Analysis>, HashSet<u64>)>,
@@ -237,7 +237,7 @@ impl AnalysisService {
             let _ = self.state.borrow_mut().finished(job);
             return;
         };
-        let today = crate::dates::today();
+        let today = kontofux_app::dates::today();
         let previous = self.current();
         // A strong reference is fine: the application object lives until
         // the process exits.
@@ -248,7 +248,7 @@ impl AnalysisService {
                 // What the new analysis changes for the transaction list,
                 // found here rather than on the main thread.
                 let changes = previous.map(|previous| {
-                    let changes = crate::transaction_rows::analysis_changes(&database, &previous, &analysis);
+                    let changes = kontofux_app::transaction_rows::analysis_changes(&database, &previous, &analysis);
                     (previous, changes)
                 });
                 Built { analysis, changes }

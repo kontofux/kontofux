@@ -32,21 +32,22 @@ use gtk::glib;
 use kontofux_banking_app::orders::{self, UnrecognisedOrder};
 use kontofux_core::extras::keys;
 use kontofux_core::{
-    BankExtras, InstantStatus, NotSentReason, PaymentOrder, PaymentOrderKind, PaymentOrderState, Timestamp,
-    TrackedStatus,
+    BankExtras, InstantStatus, NotSentReason, PaymentOrder, PaymentOrderState, Timestamp, TrackedStatus,
 };
 
 use crate::application::KontofuxApplication;
-use crate::bank_details::plain_row as plain_row_of;
 use crate::bank_setup::plain_row;
-use crate::change::Change;
-use crate::dates::{format_date, format_timestamp};
-use crate::detail_row::{detail_row, DetailTexts};
+use crate::detail_row::detail_row;
 use crate::payment_dialog::payee_result_text;
 use crate::payment_form::{format_amount, schedule_text};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets;
 use crate::KontofuxWindow;
+use kontofux_app::bank_details::plain_row as plain_row_of;
+use kontofux_app::change::Change;
+use kontofux_app::dates::{format_date, format_timestamp};
+use kontofux_app::detail_row::DetailTexts;
+use kontofux_app::payment_orders_view::kind_label;
 
 /// A state's label.
 pub(crate) fn state_label(state: &PaymentOrderState) -> String {
@@ -111,19 +112,6 @@ pub(crate) fn executed_despite_text(previous: &PaymentOrderState) -> String {
         "Kontofux had recorded this order as “{state}”, but its booking arrived: your bank executed it. If you sent it again, check your account for a double payment.",
     )
     .replace("{state}", &state_label(previous))
-}
-
-pub(crate) fn kind_label(kind: &PaymentOrderKind) -> String {
-    match kind {
-        PaymentOrderKind::Transfer => gettext("Transfer"),
-        PaymentOrderKind::InstantTransfer => gettext("Instant transfer"),
-        PaymentOrderKind::StandingOrder(_) => gettext("New standing order"),
-        PaymentOrderKind::StandingOrderChange { .. } => gettext("Standing order change"),
-        PaymentOrderKind::StandingOrderSuspension { .. } => gettext("Standing order suspension"),
-        PaymentOrderKind::StandingOrderDeletion { .. } => gettext("Standing order deletion"),
-        PaymentOrderKind::ScheduledTransferChange { .. } => gettext("Scheduled transfer change"),
-        PaymentOrderKind::ScheduledTransferDeletion { .. } => gettext("Scheduled transfer deletion"),
-    }
 }
 
 /// Opens the payment order history.
@@ -661,6 +649,8 @@ fn reference_rows(extras: &BankExtras) -> Vec<DetailTexts> {
 
 #[cfg(test)]
 mod tests {
+    use kontofux_core::PaymentOrderKind;
+
     use super::*;
 
     #[test]
@@ -847,7 +837,7 @@ mod tests {
             shown,
             [("Bank’s Order ID", "DE02120300000000202051"), ("Processing Reference", "20261211-TRANSFER-0001")]
         );
-        assert!(rows[0].value == crate::iban_text::IbanText::plain("DE02120300000000202051"), "no IBAN");
+        assert!(rows[0].value == kontofux_app::iban_text::IbanText::plain("DE02120300000000202051"), "no IBAN");
         assert!(reference_rows(&BankExtras::default()).is_empty());
         crate::display_test::assert_rows_fit(rows);
     }

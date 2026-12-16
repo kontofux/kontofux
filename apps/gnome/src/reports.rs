@@ -41,7 +41,6 @@ use kontofux_core::reports::{
 };
 use kontofux_core::Database;
 
-use crate::change::{Change, Touched};
 use crate::plain_text;
 use crate::reports_view::{
     CategoryDisplay, DrillDown, DrillTarget, RecurringChoice, ReportInput, ReportsCallbacks, SeriesEdit,
@@ -49,6 +48,7 @@ use crate::reports_view::{
 use crate::transactions::TransactionSelection;
 use crate::widgets;
 use crate::window::KontofuxWindow;
+use kontofux_app::change::{Change, Touched};
 
 /// The `win.report-period` state of a period mode.
 pub(crate) fn period_mode_name(mode: PeriodMode) -> &'static str {
@@ -284,7 +284,7 @@ impl KontofuxWindow {
         let app = self.app();
         // Also when nothing changed: the app may have stayed open past
         // midnight, and "today" moves the current period.
-        app.analysis_service().refresh_if_outdated(&app, crate::dates::today());
+        app.analysis_service().refresh_if_outdated(&app, kontofux_app::dates::today());
         if !imp.reports_dirty.get() {
             return;
         }
@@ -305,7 +305,7 @@ impl KontofuxWindow {
                 categories: Rc::new(category_displays(database.categories())),
                 trend_choices: Rc::new(trend_choices(database.categories())),
                 budgeted: Rc::new(database.budgets().iter().map(|budget| budget.category_id).collect()),
-                accounts: Rc::new(crate::report_text::account_names(database)),
+                accounts: Rc::new(kontofux_app::report_text::account_names(database)),
                 settings: app.settings(),
             }
         };
@@ -472,7 +472,7 @@ impl KontofuxWindow {
                 .iter()
                 .find(|budget| budget.id == id)
                 .and_then(|budget| database.category(budget.category_id))
-                .map(crate::categories::display_name)
+                .map(kontofux_app::categories::display_name)
         };
         let result = app.mutate_with_undo(Change::ReportSettings, |db| {
             if db.remove_budget(id) {
@@ -541,7 +541,7 @@ impl KontofuxWindow {
             let session = app.session();
             session
                 .as_ref()
-                .and_then(|session| crate::categories::full_name(session.database.categories(), category))
+                .and_then(|session| kontofux_app::categories::full_name(session.database.categories(), category))
                 .unwrap_or_default()
         };
         // Translators: {category} e.g. "Groceries".
@@ -587,7 +587,9 @@ impl KontofuxWindow {
                     let session = app.session();
                     session
                         .as_ref()
-                        .and_then(|session| crate::categories::full_name(session.database.categories(), category))
+                        .and_then(|session| {
+                            kontofux_app::categories::full_name(session.database.categories(), category)
+                        })
                         .unwrap_or_default()
                 };
                 // Translators: {category} e.g. "Groceries".
@@ -622,7 +624,7 @@ impl KontofuxWindow {
             let database = &session.database;
             let would_change = database.transactions_with_ids(&ids).any(|tx| tx.transfer != Some(mark));
             let single = ids.len() == 1;
-            let change = Change::of_transfer_marks(crate::transaction_rows::RowNames::has_depots(database));
+            let change = Change::of_transfer_marks(kontofux_app::transaction_rows::RowNames::has_depots(database));
             ((transfer && single).then(|| always_account(database, &ids)).flatten(), would_change, change)
         };
         // Nothing to change: no copy of the database, no undo point.
@@ -718,7 +720,7 @@ pub(crate) fn category_displays(categories: &[kontofux_core::Category]) -> HashM
         .iter()
         .map(|category| {
             let display = CategoryDisplay {
-                name: crate::categories::display_name(category),
+                name: kontofux_app::categories::display_name(category),
                 color: category.color,
                 role: category.role,
             };
@@ -730,8 +732,8 @@ pub(crate) fn category_displays(categories: &[kontofux_core::Category]) -> HashM
 /// Every category in tree order with its full name ("Groceries ›
 /// Supermarket"), for choosing one.
 pub(crate) fn trend_choices(categories: &[kontofux_core::Category]) -> Vec<(u64, String)> {
-    let mut names = crate::categories::full_names(categories);
-    crate::categories::tree_order(categories)
+    let mut names = kontofux_app::categories::full_names(categories);
+    kontofux_app::categories::tree_order(categories)
         .into_iter()
         .map(|category| (category.id, names.remove(&category.id).unwrap_or_default()))
         .collect()

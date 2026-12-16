@@ -256,7 +256,8 @@ impl View {
             ),
             None => (PaymentOrderKind::StandingOrder(schedule_value), gettext("Standing Order Not Possible")),
         };
-        let rules = PaymentRules { today: crate::dates::today(), instant_transfers: false, dated_transfers: false };
+        let rules =
+            PaymentRules { today: kontofux_app::dates::today(), instant_transfers: false, dated_transfers: false };
         let validated = validate_input(
             fields.input(),
             kind,
@@ -368,7 +369,7 @@ impl View {
         problems: Option<&gtk::Label>,
     ) {
         let kind = PaymentOrderKind::StandingOrderDeletion { held, effective };
-        match PaymentOrder::for_held_order(self.base.account_id, kind, crate::dates::today(), Timestamp::now()) {
+        match PaymentOrder::for_held_order(self.base.account_id, kind, kontofux_app::dates::today(), Timestamp::now()) {
             Ok(order) => {
                 if let Some(problems) = problems {
                     show_problems(problems, &[]);
@@ -384,7 +385,7 @@ impl View {
 
     /// Reviews the suspension `kind`.
     async fn review_action(self: &Rc<Self>, kind: PaymentOrderKind, heading: &str) {
-        match PaymentOrder::for_held_order(self.base.account_id, kind, crate::dates::today(), Timestamp::now()) {
+        match PaymentOrder::for_held_order(self.base.account_id, kind, kontofux_app::dates::today(), Timestamp::now()) {
             Ok(order) => self.base.review(order, heading).await,
             Err(problem) => log::error!("A suspension could not be made: {problem:?}"),
         }

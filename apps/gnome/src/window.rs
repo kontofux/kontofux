@@ -28,7 +28,7 @@
 // Every change goes through `KontofuxApplication::mutate` (or its
 // variants), which saves it and calls `database_changed` on every window;
 // a window then refreshes only the views the change touched (see
-// `crate::change`).
+// `kontofux_app::change`).
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
@@ -46,23 +46,23 @@ use crate::account_dialog::{
 };
 use crate::accounts;
 use crate::application::{KontofuxApplication, LockTrigger, UndoOutcome, UndoToken};
-use crate::bank_facts::bank_facts;
-use crate::change::{Change, Changed, Touched, Views};
-use crate::depot_edit;
 use crate::depot_overview::DepotOverview;
-use crate::depot_rows::{self, ScopeContent};
 use crate::edit_group_dialog::KontofuxEditGroupDialog;
 use crate::holdings_view::{DetailData, HoldingsView};
-use crate::lifecycle::{close_after_save, close_decision, CloseAction, CloseState, PendingClose};
 use crate::plain_text;
 use crate::reports_view::{DrillDown, KontofuxReportsView};
-use crate::row_list::Pending;
 use crate::saver::SaveFailure;
-use crate::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use crate::transaction_dialog::{AccountChoice, KontofuxTransactionDialog, TransactionDraft};
-use crate::transaction_rows::transfer_of;
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
 use crate::transfer_shortcut;
+use kontofux_app::bank_facts::bank_facts;
+use kontofux_app::change::{Change, Changed, Touched, Views};
+use kontofux_app::depot_edit;
+use kontofux_app::depot_rows::{self, ScopeContent};
+use kontofux_app::lifecycle::{close_after_save, close_decision, CloseAction, CloseState, PendingClose};
+use kontofux_app::row_list::Pending;
+use kontofux_app::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
+use kontofux_app::transaction_rows::transfer_of;
 
 /// Window actions that need the unlocked database.
 const SESSION_ACTIONS: &[&str] = &[
@@ -206,7 +206,7 @@ mod imp {
         /// Whether the Reports tab must catch up before it is next shown.
         pub(crate) reports_dirty: Cell<bool>,
         /// What the selection holds: decides the pages and the Overview's
-        /// cards (see `crate::depot_rows::Pages`).
+        /// cards (see `kontofux_app::depot_rows::Pages`).
         pub(crate) scope_content: Cell<ScopeContent>,
         /// The Holdings tab's content (one securities account), built once.
         pub(crate) holdings_view: OnceCell<Rc<HoldingsView>>,
@@ -227,7 +227,7 @@ mod imp {
         /// to the database.
         pub(crate) address_book: RefCell<std::rc::Weak<crate::address_book::AddressBook>>,
 
-        /// What a close request waits for (see `crate::lifecycle`).
+        /// What a close request waits for (see `kontofux_app::lifecycle`).
         pub(crate) pending_close: Cell<PendingClose>,
         /// Set once the user explicitly chose to close despite changes
         /// that could not be saved.
@@ -322,7 +322,7 @@ mod imp {
             // Dev-mode runs work against demo data in an isolated
             // `kontofux_dev` directory (see `dev_mode`/`paths`), not a
             // real user's data — the title says so.
-            if crate::dev_mode::is_dev_mode() {
+            if kontofux_app::dev_mode::is_dev_mode() {
                 let base_title = obj.title().map(|t| t.to_string()).unwrap_or_default();
                 obj.set_title(Some(&format!("DEMO — {base_title}")));
             }
@@ -409,7 +409,7 @@ impl KontofuxWindow {
     }
 
     /// The `KontofuxApplication` that owns this window, which is also where
-    /// the unlocked-database session lives (see `crate::session::Session`).
+    /// the unlocked-database session lives (see `kontofux_app::session::Session`).
     pub(crate) fn app(&self) -> KontofuxApplication {
         self.application().and_downcast::<KontofuxApplication>().expect("window must belong to a KontofuxApplication")
     }
@@ -922,7 +922,7 @@ impl KontofuxWindow {
             let app = win.app();
             let session = app.session();
             let database = &session.as_ref()?.database;
-            let today = crate::dates::today();
+            let today = kontofux_app::dates::today();
             let detail = depot_rows::position_detail(database, account_id, security_id, today.year(), app.settings())?;
             let security = database.security(security_id)?;
             let matched = database
@@ -976,7 +976,7 @@ impl KontofuxWindow {
             link.is_some(),
             services.as_ref(),
             app.settings(),
-            crate::dates::today(),
+            kontofux_app::dates::today(),
         );
         imp.holdings_dirty.set(false);
     }
@@ -1196,7 +1196,7 @@ impl KontofuxWindow {
         };
         let accounts = account_options(database);
         let automatic = crate::reports::automatic_category(app.analysis().as_deref(), id)
-            .and_then(|category| crate::categories::full_name(database.categories(), category));
+            .and_then(|category| kontofux_app::categories::full_name(database.categories(), category));
 
         let dialog = KontofuxTransactionDialog::new_for_edit(
             transaction,
@@ -1500,7 +1500,7 @@ impl KontofuxWindow {
         banner.set_revealed(failure.is_some());
     }
 
-    /// Decides a close request (see `crate::lifecycle`); `true` lets the
+    /// Decides a close request (see `kontofux_app::lifecycle`); `true` lets the
     /// window close.
     fn handle_close_request(&self) -> bool {
         let imp = self.imp();

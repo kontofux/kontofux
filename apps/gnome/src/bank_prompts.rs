@@ -180,12 +180,14 @@ pub(crate) fn order_rows(
     };
     let execution = match &order.execution {
         Execution::AsSoonAsPossible => (gettext("Execution"), gettext("As soon as possible")),
-        Execution::On(date) => (gettext("Execution"), crate::dates::format_date(*date)),
+        Execution::On(date) => (gettext("Execution"), kontofux_app::dates::format_date(*date)),
         Execution::Schedule(schedule) => {
             let mut text = crate::payment_form::schedule_text(schedule);
             if let Some(first) = schedule.first_execution {
-                text =
-                    format!("{text} · {}", gettext("from {date}").replace("{date}", &crate::dates::format_date(first)));
+                text = format!(
+                    "{text} · {}",
+                    gettext("from {date}").replace("{date}", &kontofux_app::dates::format_date(first))
+                );
             }
             (gettext("Schedule"), text)
         }
@@ -207,7 +209,7 @@ pub(crate) fn suspension_text(suspension: StandingOrderSuspension) -> String {
                 .replace("{n}", &count.to_string())
         }
         StandingOrderSuspension::Until(date) => {
-            gettext("every execution until {date}").replace("{date}", &crate::dates::format_date(date))
+            gettext("every execution until {date}").replace("{date}", &kontofux_app::dates::format_date(date))
         }
     }
 }
@@ -217,7 +219,7 @@ fn detail_list(rows: &[(String, String)]) -> gtk::ListBox {
     let list = boxed_list();
     for (title, value) in rows {
         let row = plain_text::action_row(title, "");
-        crate::iban_text::set_subtitle(&row, &crate::iban_text::IbanText::detect(value));
+        crate::iban_text::set_subtitle(&row, &kontofux_app::iban_text::IbanText::detect(value));
         row.add_css_class("property");
         row.set_subtitle_selectable(true);
         list.append(&row);

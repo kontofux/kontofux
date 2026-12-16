@@ -51,11 +51,12 @@ use kontofux_core::depot::{DepotPaymentSuggestion, PaymentLink};
 use kontofux_core::reports::{OtherAccount, OtherAccountKind, TransferMark, TransferSuggestion};
 use kontofux_core::{Settings, Transaction};
 
-use crate::change::Change;
-use crate::depot_payments::{self, SuggestionTexts};
-use crate::iban_text::{self, IbanText, Piece};
+use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::window::KontofuxWindow;
+use kontofux_app::change::Change;
+use kontofux_app::depot_payments::{self, SuggestionTexts};
+use kontofux_app::iban_text::{IbanText, Piece};
 
 /// The open dialog's widgets.
 pub(crate) struct Transfers {
@@ -139,7 +140,7 @@ impl Transfers {
 
     fn suggestion_row(self: &Rc<Self>, suggestion: TransferSuggestion, settings: Settings) -> adw::ActionRow {
         let row = plain_text::action_row(&suggestion.name, "");
-        iban_text::set_subtitle(&row, &crate::report_text::suggestion_subtitle(&suggestion, settings));
+        iban_text::set_subtitle(&row, &kontofux_app::report_text::suggestion_subtitle(&suggestion, settings));
         row.set_subtitle_lines(0);
         row.set_activatable(true);
         row.set_tooltip_text(Some(&gettext("Show Transactions")));
@@ -238,7 +239,7 @@ impl Transfers {
                 true
             }
             Some(Err(error)) => {
-                self.toasts.add_toast(plain_text::toast(&crate::depot_edit::depot_error_text(error)));
+                self.toasts.add_toast(plain_text::toast(&kontofux_app::depot_edit::depot_error_text(error)));
                 false
             }
             None => false,
@@ -257,7 +258,7 @@ impl Transfers {
                 true
             }
             Some(Err(error)) => {
-                self.toasts.add_toast(plain_text::toast(&crate::depot_edit::depot_error_text(error)));
+                self.toasts.add_toast(plain_text::toast(&kontofux_app::depot_edit::depot_error_text(error)));
                 false
             }
             None => false,
@@ -307,7 +308,7 @@ impl Transfers {
         let Some(window) = self.window.upgrade() else { return false };
         let ids: HashSet<u64> = suggestion.transactions.iter().copied().collect();
         let change = window.app().with_database(|database| {
-            Change::of_transfer_marks(crate::transaction_rows::RowNames::has_depots(database))
+            Change::of_transfer_marks(kontofux_app::transaction_rows::RowNames::has_depots(database))
         });
         let Some(change) = change else { return false };
         let result = window.app().mutate_with_undo(change.on(ids.iter().copied()), |db| {

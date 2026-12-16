@@ -63,8 +63,8 @@ use crate::chart_style::{self, ChartStyle};
 use crate::forecast_chart::ForecastChart;
 use crate::plain_text;
 use crate::report_charts::{Bar, BarValues, Decor, PeriodChart};
-use crate::report_text::{self, money_text, Badge};
 use crate::style;
+use kontofux_app::report_text::{self, money_text, Badge};
 
 /// How many periods the chart's description and footer look at.
 const RECENT_PERIODS: usize = 12;
@@ -845,7 +845,7 @@ impl KontofuxReportsView {
 
         // Possible transfers between the user's accounts and payments of
         // securities trades to confirm.
-        let hint = crate::depot_payments::suggestions_hint(
+        let hint = kontofux_app::depot_payments::suggestions_hint(
             analysis.transfer_suggestions().len(),
             analysis.depot_payment_suggestions().len(),
         );

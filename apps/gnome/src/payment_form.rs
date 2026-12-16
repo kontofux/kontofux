@@ -39,13 +39,14 @@ use kontofux_core::{
     StandingOrderSchedule, Timestamp,
 };
 
-use crate::amount_entry::{amount_error_message, connect_amount_formatting, parse_amount_text};
+use crate::amount_entry::connect_amount_formatting;
 use crate::application::KontofuxApplication;
-use crate::dates;
 use crate::iban_rows::{IbanHooks, IbanRows};
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::recipient_picker::{self, FillFocus, RecipientPicker, RowText};
 use crate::widgets::{is_marked_invalid, mark_invalid};
+use kontofux_app::amount_entry::{amount_error_message, parse_amount_text};
+use kontofux_app::dates;
 
 // ---------------------------------------------------------------------------
 // Texts
@@ -214,7 +215,11 @@ pub(crate) fn schedule_text(schedule: &StandingOrderSchedule) -> String {
 
 /// An amount with its currency, in the user's number format.
 pub(crate) fn format_amount(app: &KontofuxApplication, amount: Money) -> String {
-    format!("{} {}", app.settings().format_money(amount), crate::i18n::currency_symbol(amount.currency().as_str()))
+    format!(
+        "{} {}",
+        app.settings().format_money(amount),
+        kontofux_app::i18n::currency_symbol(amount.currency().as_str())
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -726,7 +731,7 @@ impl DateRow {
             let Some(this) = weak.upgrade() else {
                 return;
             };
-            let picked = dates::from_glib(&calendar.date());
+            let picked = crate::dates::from_glib(&calendar.date());
             let adjusted = picked.map(|date| this.adjusted(date));
             if adjusted == picked {
                 this.date.set(picked);
@@ -768,7 +773,7 @@ impl DateRow {
 
     pub(crate) fn set_date(&self, date: Option<Date>) {
         self.date.set(date);
-        if let Some(time) = date.and_then(dates::to_glib) {
+        if let Some(time) = date.and_then(crate::dates::to_glib) {
             self.calendar.select_day(&time);
         }
         self.update_label();

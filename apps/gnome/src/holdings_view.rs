@@ -34,7 +34,7 @@
 // the window as a `HoldingsAction`; the dialogs are in
 // `crate::depot_dialogs`.
 //
-// What is shown is computed in `crate::depot_rows` and `crate::depot_edit`;
+// What is shown is computed in `kontofux_app::depot_rows` and `kontofux_app::depot_edit`;
 // this module only puts it on screen. The view is built once per window
 // and kept; the window updates it while it is shown (see `crate::window`).
 
@@ -49,15 +49,17 @@ use kontofux_core::extras::keys;
 use kontofux_core::{AccountServices, BalancePoint, Database, Date, Settings};
 
 use crate::chart_pan::ChartPan;
-use crate::depot_edit::{self, EntryChoice, HoldingsMenu, MismatchAction, ENTRY_CHOICES};
-use crate::depot_rows::{
-    self, EntryTexts, HoldingsItem, MovementItem, MovementRow, PositionDetail, PositionRow, PositionSort,
-};
-use crate::detail_row::{detail_row, DetailTexts};
+use crate::detail_row::detail_row;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::row_stack::RowStack;
+use crate::style;
 use crate::widgets::{self, with_item};
-use crate::{dates, style};
+use kontofux_app::dates;
+use kontofux_app::depot_edit::{self, EntryChoice, HoldingsMenu, MismatchAction, ENTRY_CHOICES};
+use kontofux_app::depot_rows::{
+    self, EntryTexts, HoldingsItem, MovementItem, MovementRow, PositionDetail, PositionRow, PositionSort,
+};
+use kontofux_app::detail_row::DetailTexts;
 
 /// Everything a position's detail shows, looked up when it is opened.
 pub(crate) struct DetailData {
@@ -2284,7 +2286,7 @@ mod tests {
             realised_loss: true,
             after_taxes: Some(t("Sales without known taxes count with what was paid out after taxes.")),
             dividends: Some(figure("Dividends received {amount}", &[("{amount}", "123.456,78 €")])),
-            bank: crate::depot_bank_details::tests::everything(t),
+            bank: kontofux_app::depot_bank_details::tests::everything(t),
         };
         let database = depot();
         let entry = depot_rows::movement_rows(&database, DEPOT, None).remove(0);

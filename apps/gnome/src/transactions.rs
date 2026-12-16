@@ -25,10 +25,10 @@
 // whole history, grouped by month (collapsible) and day.
 //
 // The view is built once per window and kept. Its rows come from
-// `crate::row_list` (the rows, filters and what changes on screen, over
-// `crate::transaction_rows`), shown through `crate::row_model`, which
+// `kontofux_app::row_list` (the rows, filters and what changes on screen, over
+// `kontofux_app::transaction_rows`), shown through `crate::row_model`, which
 // makes list items only for the rows on screen. A change replaces only the
-// rows it touched (the window says which, see `crate::change::Touched`),
+// rows it touched (the window says which, see `kontofux_app::change::Touched`),
 // so the scroll position, collapsed months and expanded transactions
 // survive every edit, import or sync.
 //
@@ -45,7 +45,7 @@
 //
 // The rows read as a table: payee and purpose take the room the others
 // leave, category, amount, menu button and arrow sit in columns of the same
-// width in every row (`crate::row_columns`), kept where a row has nothing
+// width in every row (`kontofux_app::row_columns`), kept where a row has nothing
 // to show in one. In a narrow list the category is under the amount, and
 // with large text in the narrowest windows the menu button too. The details
 // of an expanded row wrap, so that they never widen the list.
@@ -79,26 +79,27 @@ use gtk::{gdk, gio, glib};
 use kontofux_core::reports::Analysis;
 use kontofux_core::{Database, Settings, Transaction};
 
-use crate::bank_details::Section;
-use crate::dates;
-use crate::depot_payments::{record_kind, record_label, RecordKind};
-use crate::detail_row::{detail_row, DetailTexts};
+use crate::detail_row::detail_row;
 use crate::first_screen;
 use crate::plain_text::{self, PlainDescriptionExt};
-use crate::row_columns::{self, Columns, WidthClass};
-use crate::row_list::{CatchUp, RowList, SearchTexts, Splice};
 use crate::row_model::RowModel;
 use crate::row_stack::RowStack;
-use crate::search_text::SharedName;
-use crate::search_warmup::{self, Job, RowsState, SearchWarmup, Steps};
 use crate::style;
-use crate::transaction_details::TransactionDetails;
-use crate::transaction_rows::{
+use crate::transfer_shortcut::{AddButton, TargetsSource};
+use crate::widgets::set_tooltip_of_new;
+use kontofux_app::bank_details::Section;
+use kontofux_app::dates;
+use kontofux_app::depot_payments::{record_kind, record_label, RecordKind};
+use kontofux_app::detail_row::DetailTexts;
+use kontofux_app::row_columns::{self, Columns, WidthClass};
+use kontofux_app::row_list::{CatchUp, RowList, SearchTexts, Splice};
+use kontofux_app::search_text::SharedName;
+use kontofux_app::search_warmup::{self, Job, RowsState, SearchWarmup, Steps};
+use kontofux_app::transaction_details::TransactionDetails;
+use kontofux_app::transaction_rows::{
     neighbour, row_title, source_text, CategoryLabel, CategorySource, CategoryText, MonthKey, Row, RowFilter, RowNames,
     RowSelection, SortOrder, TransactionRow, TransferLabel,
 };
-use crate::transfer_shortcut::{AddButton, TargetsSource};
-use crate::widgets::set_tooltip_of_new;
 
 /// A batch edit of the selected transactions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,7 +271,7 @@ impl Source<'_> {
 }
 
 /// A reload waiting for the search texts of its new rows to be built on a
-/// worker thread (see `crate::search_warmup`): what it shows once they are.
+/// worker thread (see `kontofux_app::search_warmup`): what it shows once they are.
 struct DeferredReload {
     job: u64,
     cancelled: Arc<AtomicBool>,
@@ -352,7 +353,7 @@ struct State {
 impl State {
     /// Narrows the list to what the filter changed by `change` matches;
     /// a search waits for the rows' search texts (see
-    /// `crate::search_warmup`).
+    /// `kontofux_app::search_warmup`).
     fn change_filter(self: &Rc<Self>, change: impl FnOnce(&mut RowFilter)) {
         let held = self.warmup.borrow().held().cloned();
         let mut filter = held.unwrap_or_else(|| self.list.borrow().filter().clone());
@@ -819,7 +820,7 @@ impl TransactionsView {
             .css_classes(["boxed-list"])
             .build();
         let _ = state.list_view.set(list_view.downgrade());
-        // The rows fit any window (see `crate::row_columns`); only huge
+        // The rows fit any window (see `kontofux_app::row_columns`); only huge
         // amounts in large text in the least one don't. Then the list can
         // be scrolled sideways: the breakpoint bin around it would cut the
         // amounts off without a sign.
@@ -912,7 +913,7 @@ impl TransactionsView {
     }
 
     /// Catches up with what changed in `source` since the rows were made
-    /// (see `crate::row_list::Pending`), changing only the rows that
+    /// (see `kontofux_app::row_list::Pending`), changing only the rows that
     /// differ. `to_top` after a different account selection (which reloads
     /// them all): the list starts at its top; the position is kept
     /// otherwise.
@@ -2014,7 +2015,7 @@ impl ItemWidgets {
             }
             _ => (None, None, None),
         };
-        let recurring = recurring.map(crate::report_text::series_membership);
+        let recurring = recurring.map(kontofux_app::report_text::series_membership);
         let shown = (state.callbacks.details)(id);
         let TransactionDetails { payment, batch, more } = shown.clone();
         self.shown_details.replace(Some(shown));
@@ -2094,7 +2095,10 @@ fn transfer_detail(transfer: Option<&TransferLabel>) -> gtk::ListBoxRow {
     let value = transfer.map_or_else(
         || gettext("No"),
         |transfer| {
-            crate::report_text::transfer_text(transfer.account.as_deref().map(SharedName::shown), transfer.incoming)
+            kontofux_app::report_text::transfer_text(
+                transfer.account.as_deref().map(SharedName::shown),
+                transfer.incoming,
+            )
         },
     );
     let (label, name) = if transfer.is_some() {
@@ -2104,7 +2108,7 @@ fn transfer_detail(transfer: Option<&TransferLabel>) -> gtk::ListBoxRow {
     };
     let button = gtk::Button::builder().label(label).use_underline(true).action_name("row.transfer").build();
     button.update_property(&[gtk::accessible::Property::Label(&name)]);
-    let note = transfer.map(|transfer| crate::report_text::transfer_found_text(transfer.found));
+    let note = transfer.map(|transfer| kontofux_app::report_text::transfer_found_text(transfer.found));
     let texts = DetailTexts::new(gettext("Transfer Between Your Accounts"), &value).with_note(note);
     detail(&texts, Some(&button))
 }
@@ -2227,8 +2231,8 @@ fn detail(texts: &DetailTexts, button: Option<&gtk::Button>) -> gtk::ListBoxRow 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::row_columns::AmountRange;
-    use crate::transaction_rows::{row_states, RowLabels};
+    use kontofux_app::row_columns::AmountRange;
+    use kontofux_app::transaction_rows::{row_states, RowLabels};
     use kontofux_core::reports::TransferFound;
     use kontofux_core::test_support::{big_database, BigDatabase};
     use kontofux_core::{BookingStatus, Currency, DecimalSeparator, Money, Transaction};
@@ -2446,7 +2450,7 @@ mod tests {
             end_to_end_reference: Some("W".repeat(140)),
             return_reason: Some("AC04".into()),
             booking_text: Some("Donaudampfschifffahrtsgesellschaftskapitän".into()),
-            extras: crate::bank_details::tests::everything(),
+            extras: kontofux_app::bank_details::tests::everything(),
             ..Transaction::default()
         });
         let ibans = details.payment.iter().filter(|texts| texts.value.iban.is_some()).count();
@@ -2457,7 +2461,7 @@ mod tests {
 
     /// What the app shows of `tx`, in a list of one account.
     fn details_of(tx: Transaction) -> TransactionDetails {
-        crate::transaction_details::transaction_details(&Database::empty(), &tx, Default::default())
+        kontofux_app::transaction_details::transaction_details(&Database::empty(), &tx, Default::default())
     }
 
     /// The rooms lists of each width have at least with text `scale` times
@@ -2606,7 +2610,7 @@ mod tests {
                 bank_ref: text("2026345001234567"),
                 ..Default::default()
             },
-            extras: crate::bank_details::tests::everything(),
+            extras: kontofux_app::bank_details::tests::everything(),
             ..Transaction::default()
         };
         // The rows of what the bank says more are the same: once is enough.
@@ -2630,10 +2634,10 @@ mod tests {
             DetailTexts::new("Recipient IBAN", "DE02120300000000202051").with_note(Some("From your transfer".into())),
         );
         let account = [
-            crate::iban_text::Piece::Text("Main Account".into()),
-            crate::iban_text::Piece::Iban("DE02120300000000202051".into()),
+            kontofux_app::iban_text::Piece::Text("Main Account".into()),
+            kontofux_app::iban_text::Piece::Iban("DE02120300000000202051".into()),
         ];
-        details.push(DetailTexts::of("Your Account", crate::iban_text::IbanText::join(account, " · ")));
+        details.push(DetailTexts::of("Your Account", kontofux_app::iban_text::IbanText::join(account, " · ")));
         details
     }
 

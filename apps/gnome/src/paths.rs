@@ -44,7 +44,7 @@ use gtk::glib;
 /// `--dev` run (see `dev_mode`), which keeps development and testing
 /// entirely separate from a real user's data.
 fn dir_name() -> &'static str {
-    if crate::dev_mode::is_dev_mode() {
+    if kontofux_app::dev_mode::is_dev_mode() {
         "kontofux_dev"
     } else {
         "kontofux"

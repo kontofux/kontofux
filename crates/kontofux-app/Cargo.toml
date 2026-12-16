@@ -1,0 +1,28 @@
+[package]
+name = "kontofux-app"
+description = "The Kontofux application without a user interface toolkit: what every Kontofux app shows and decides"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# App side (docs/architecture.md, "Crates"): no GUI toolkit, no gettext
+# library (translations come through `i18n`'s translator), no banking
+# library; portable to every system the app runs on.
+[dependencies]
+# Answers from worker threads (asked_once.rs).
+futures-channel.workspace = true
+kontofux-core = { path = "../kontofux-core" }
+kontofux-platform = { path = "../kontofux-platform" }
+
+[dev-dependencies]
+# Big generated databases for the tests of the transaction list.
+kontofux-core = { path = "../kontofux-core", features = ["test-support"] }
+
+[features]
+# For the tests of the crates that use this one (the GNOME app's), enabled
+# only from their `[dev-dependencies]`: dev mode is always on, as in this
+# crate's own tests (src/dev_mode.rs), and the sample rows of bank_details'
+# and depot_bank_details' tests are there.
+test-support = []

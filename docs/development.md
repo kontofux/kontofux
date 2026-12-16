@@ -16,6 +16,8 @@ app's crate is `kontofux-gnome`.
 |---|---|
 | `crates/kontofux-model` | value types both processes share: money, dates, bank connection settings, SEPA and FinTS rules (no cryptography, no files, no database) |
 | `crates/kontofux-core` | data model, encrypted database, statement parsing, duplicate detection (no GTK, no C libraries) |
+| `crates/kontofux-app` | the application without a toolkit: texts and their translation, view models, rules (what every app shows and decides; [architecture](architecture.md), "Crate layout") |
+| `crates/kontofux-platform` | what the app needs from the operating system beyond `std`, per system: the local date and time |
 | `crates/kontofux-banking` | backend-neutral online banking: backend trait, protocol, helper service loop, app-side client session, payment-outcome rules (no database: the helper links it) |
 | `crates/kontofux-banking-app` | the app's online banking on the database: sync, payments, statements, file import, remembered PINs |
 | `crates/kontofux-banking-fints` | the kontofux-fints backend (the only crate that knows the library) |
@@ -34,8 +36,9 @@ The kontofux-fints library itself is a separate repository, checked out
 next to this one (`../kontofux-fints`, see [building.md](building.md#the-kontofux-fints-library)).
 
 The workspace's `default-members` (`Cargo.toml`) are the portable crates:
-`kontofux-model`, `kontofux-core`, `kontofux-banking`,
-`kontofux-banking-app`, `kontofux-banking-demo` and `kontofux-fuzz`. A cargo
+`kontofux-model`, `kontofux-core`, `kontofux-app`, `kontofux-platform`,
+`kontofux-banking`, `kontofux-banking-app`, `kontofux-banking-demo` and
+`kontofux-fuzz`. A cargo
 command without `--workspace` or `-p` builds only these, on any system (see
 [Portability](#portability)). On Linux always pass `--workspace` (as the
 checks below, CI and Meson do): otherwise the app, the bank helper, the
@@ -96,7 +99,8 @@ In `--dev` mode:
   one D-Bus-activating the other.
 
 **`cargo test` always behaves as if `--dev` were passed** — enforced in code
-(`dev_mode::is_dev_mode()` in `kontofux-gnome` is `true` under `cfg(test)`).
+(`dev_mode::is_dev_mode()` in `kontofux-app` is `true` under `cfg(test)`, and
+under its feature `test-support`, which the GNOME app enables for its tests).
 Never add a test, script or other tooling that reads or writes the real
 `kontofux` data directory; use dev mode or a temporary directory. Tests never
 talk to a bank or use the network: they use fake backends, scripted prompts,
@@ -306,8 +310,14 @@ upstream copyright notices in its name table, and its licence text
 ## Translations
 
 User-visible strings are translated with gettext (`gettext("…")` in Rust,
-`translatable="yes"` in `.ui` files). Files with translatable strings are
-listed in `po/POTFILES.in` (a test checks this). After changing strings:
+`translatable="yes"` in `.ui` files). They are in two places, with one
+catalog: `crates/kontofux-app` (the texts every app shows; it calls
+`kontofux_app::i18n`'s `gettext`, `ngettext`, `pgettext`, `npgettext`, which
+have gettext's names, so `xgettext` finds them, and which the GNOME app
+answers through gettext) and `apps/gnome` (its own widgets and `.ui`
+files, through gettext directly). Files with translatable strings, from
+both directories, are listed in `po/POTFILES.in` (a test checks this).
+After changing strings:
 
 ```sh
 ninja -C _build kontofux-pot          # regenerates po/kontofux.pot (not committed)

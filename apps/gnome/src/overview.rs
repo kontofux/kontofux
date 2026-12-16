@@ -34,8 +34,8 @@ use kontofux_core::Money;
 use crate::accounts::AccountFilter;
 use crate::chart;
 use crate::chart_pan::ChartPan;
-use crate::depot_rows::{self, Pages, ScopeContent};
 use crate::window::KontofuxWindow;
+use kontofux_app::depot_rows::{self, Pages, ScopeContent};
 
 /// Shown instead of a figure that couldn't be computed (an overflow,
 /// which only absurd amounts can cause).
@@ -99,11 +99,13 @@ impl KontofuxWindow {
         // Amounts in different currencies are never added together (see
         // `Database::overview_figures`); each currency present is rendered
         // side by side in the same label.
-        let figures = database.overview_figures(account_ids, imp.selected_period.get(), crate::dates::today());
+        let figures = database.overview_figures(account_ids, imp.selected_period.get(), kontofux_app::dates::today());
         match figures.summary {
             Ok(summary) => {
-                let period_label =
-                    summary.period.map(|(year, month)| crate::dates::format_month(year, month)).unwrap_or_default();
+                let period_label = summary
+                    .period
+                    .map(|(year, month)| kontofux_app::dates::format_month(year, month))
+                    .unwrap_or_default();
                 imp.period_label.set_label(&period_label);
                 imp.income_label
                     .set_label(&format_currency_amounts(summary.by_currency.iter().map(|c| c.income), settings));
@@ -182,7 +184,7 @@ impl KontofuxWindow {
         imp.income_card.set_visible(content == ScopeContent::Mixed);
         depot.set_shown(one_depot);
         if let ScopeContent::OneDepot(account_id) = content {
-            depot.update(database, account_id, settings, crate::dates::today());
+            depot.update(database, account_id, settings, kontofux_app::dates::today());
         }
         let (title, empty) = if content == ScopeContent::Mixed {
             (
@@ -309,7 +311,7 @@ pub(crate) fn period_from_toggle_name(name: Option<&str>) -> Option<kontofux_cor
 /// blank label.
 fn format_currency_amounts(amounts: impl Iterator<Item = Money>, settings: kontofux_core::Settings) -> String {
     let format = |amount: Money| {
-        format!("{} {}", settings.format_money(amount), crate::i18n::currency_symbol(amount.currency().as_str()))
+        format!("{} {}", settings.format_money(amount), kontofux_app::i18n::currency_symbol(amount.currency().as_str()))
     };
     let rendered: Vec<String> = amounts.map(format).collect();
 

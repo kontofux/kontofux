@@ -23,14 +23,14 @@
 // validation; the "+" menu of the Holdings tab; the actions of a
 // position's mismatch banner and the duplicate hint; the security type
 // choice; the Add Security and Update Prices forms; and the messages for
-// refused changes. `crate::depot_dialogs` puts them on screen.
+// refused changes. The GNOME app's `depot_dialogs` puts them on screen.
 //
 // Every number is read exactly (`NumberFormat::parse_decimal` and
 // `parse_amount`) and never rounded silently; the settlement computed from
 // quantity and price is rounded half away from zero to the cent, which the
 // user sees and can override.
 
-use gettextrs::gettext;
+use crate::i18n::gettext;
 use kontofux_core::depot::calc::{self, QuantityMatch};
 use kontofux_core::depot::{
     guess_kind, DepotError, EntryDraft, EntryKind, EntrySource, EntryState, IdentityLocks, KindSource, PaymentLink,
@@ -52,7 +52,7 @@ use crate::i18n;
 
 /// What an entry does, as the entry dialog offers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum EntryChoice {
+pub enum EntryChoice {
     Buy,
     Sell,
     TransferIn,
@@ -61,11 +61,11 @@ pub(crate) enum EntryChoice {
 }
 
 /// Every choice, in the order the dialog lists them.
-pub(crate) const ENTRY_CHOICES: [EntryChoice; 5] =
+pub const ENTRY_CHOICES: [EntryChoice; 5] =
     [EntryChoice::Buy, EntryChoice::Sell, EntryChoice::TransferIn, EntryChoice::TransferOut, EntryChoice::Split];
 
 impl EntryChoice {
-    pub(crate) fn of(kind: &EntryKind) -> EntryChoice {
+    pub fn of(kind: &EntryKind) -> EntryChoice {
         match kind {
             EntryKind::Buy(_) => EntryChoice::Buy,
             EntryKind::Sell(_) => EntryChoice::Sell,
@@ -75,16 +75,16 @@ impl EntryChoice {
         }
     }
 
-    pub(crate) fn index(self) -> u32 {
+    pub fn index(self) -> u32 {
         ENTRY_CHOICES.iter().position(|choice| *choice == self).unwrap_or(0) as u32
     }
 
-    pub(crate) fn from_index(index: u32) -> EntryChoice {
+    pub fn from_index(index: u32) -> EntryChoice {
         ENTRY_CHOICES.get(index as usize).copied().unwrap_or(EntryChoice::Buy)
     }
 
     /// The name in action targets ("holdings.add-entry::buy").
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             EntryChoice::Buy => "buy",
             EntryChoice::Sell => "sell",
@@ -94,12 +94,12 @@ impl EntryChoice {
         }
     }
 
-    pub(crate) fn from_name(name: &str) -> Option<EntryChoice> {
+    pub fn from_name(name: &str) -> Option<EntryChoice> {
         ENTRY_CHOICES.iter().copied().find(|choice| choice.name() == name)
     }
 
     /// Its name in the dialog's Type row ("Purchase").
-    pub(crate) fn label(self) -> String {
+    pub fn label(self) -> String {
         match self {
             EntryChoice::Buy => gettext("Purchase"),
             EntryChoice::Sell => gettext("Sale"),
@@ -110,7 +110,7 @@ impl EntryChoice {
     }
 
     /// The menu item that adds one ("Add Purchase…").
-    pub(crate) fn add_label(self) -> String {
+    pub fn add_label(self) -> String {
         match self {
             EntryChoice::Buy => gettext("Add _Purchase…"),
             EntryChoice::Sell => gettext("Add _Sale…"),
@@ -122,7 +122,7 @@ impl EntryChoice {
 }
 
 /// The entry dialog's title.
-pub(crate) fn entry_dialog_title(choice: EntryChoice, editing: bool) -> String {
+pub fn entry_dialog_title(choice: EntryChoice, editing: bool) -> String {
     match (choice, editing) {
         (EntryChoice::Buy, false) => gettext("Add Purchase"),
         (EntryChoice::Sell, false) => gettext("Add Sale"),
@@ -139,19 +139,19 @@ pub(crate) fn entry_dialog_title(choice: EntryChoice, editing: bool) -> String {
 
 /// The rows the entry dialog shows for a choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EntryRows {
-    pub(crate) quantity: bool,
-    pub(crate) price: bool,
-    pub(crate) fees: bool,
-    pub(crate) taxes: bool,
+pub struct EntryRows {
+    pub quantity: bool,
+    pub price: bool,
+    pub fees: bool,
+    pub taxes: bool,
     /// The amount paid or received.
-    pub(crate) settlement: bool,
+    pub settlement: bool,
     /// The original cost of what was transferred in.
-    pub(crate) cost: bool,
-    pub(crate) split: bool,
+    pub cost: bool,
+    pub split: bool,
 }
 
-pub(crate) fn entry_rows(choice: EntryChoice) -> EntryRows {
+pub fn entry_rows(choice: EntryChoice) -> EntryRows {
     let none = EntryRows {
         quantity: false,
         price: false,
@@ -174,7 +174,7 @@ pub(crate) fn entry_rows(choice: EntryChoice) -> EntryRows {
 
 /// The title of the settlement row: what was paid for a purchase,
 /// received for a sale.
-pub(crate) fn settlement_title(choice: EntryChoice) -> String {
+pub fn settlement_title(choice: EntryChoice) -> String {
     match choice {
         EntryChoice::Sell => gettext("Amount Received"),
         _ => gettext("Amount Paid"),
@@ -189,15 +189,15 @@ pub(crate) fn settlement_title(choice: EntryChoice) -> String {
 /// security, kind, dates and quantity (a split's ratio), and the
 /// settlement if the bank reported one. A manual entry has none.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Locks {
-    pub(crate) security: bool,
-    pub(crate) kind: bool,
-    pub(crate) dates: bool,
-    pub(crate) quantity: bool,
-    pub(crate) settlement: bool,
+pub struct Locks {
+    pub security: bool,
+    pub kind: bool,
+    pub dates: bool,
+    pub quantity: bool,
+    pub settlement: bool,
 }
 
-pub(crate) fn locks(entry: Option<&SecurityEntry>) -> Locks {
+pub fn locks(entry: Option<&SecurityEntry>) -> Locks {
     let Some(entry) = entry.filter(|entry| matches!(entry.source, EntrySource::Bank { .. })) else {
         return Locks::default();
     };
@@ -209,7 +209,7 @@ pub(crate) fn locks(entry: Option<&SecurityEntry>) -> Locks {
 }
 
 /// The note that explains the locks, `None` without any.
-pub(crate) fn lock_note(locks: Locks) -> Option<String> {
+pub fn lock_note(locks: Locks) -> Option<String> {
     if !locks.kind {
         return None;
     }
@@ -224,7 +224,7 @@ pub(crate) fn lock_note(locks: Locks) -> Option<String> {
 /// switch whether it counts (a reversed one stays as it is), for a manual
 /// one to delete it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EntryExtra {
+pub enum EntryExtra {
     None,
     /// "Count This Entry", on while it counts; saved with the form.
     Count {
@@ -236,7 +236,7 @@ pub(crate) enum EntryExtra {
     Delete,
 }
 
-pub(crate) fn entry_extra(entry: Option<&SecurityEntry>) -> EntryExtra {
+pub fn entry_extra(entry: Option<&SecurityEntry>) -> EntryExtra {
     match entry {
         None => EntryExtra::None,
         Some(entry) if entry.source == EntrySource::Manual => EntryExtra::Delete,
@@ -251,7 +251,7 @@ pub(crate) fn entry_extra(entry: Option<&SecurityEntry>) -> EntryExtra {
 /// Whether saving the entry also changes whether it counts: `Some` with
 /// the new choice where the "Count This Entry" switch (`count_switch`)
 /// differs from what the entry had.
-pub(crate) fn counted_change(extra: EntryExtra, count_switch: bool) -> Option<bool> {
+pub fn counted_change(extra: EntryExtra, count_switch: bool) -> Option<bool> {
     match extra {
         EntryExtra::Count { counted } if counted != count_switch => Some(count_switch),
         _ => None,
@@ -264,29 +264,29 @@ pub(crate) fn counted_change(extra: EntryExtra, count_switch: bool) -> Option<bo
 
 /// The texts of the entry dialog's rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct EntryForm {
-    pub(crate) security_id: Option<u64>,
-    pub(crate) date: String,
-    pub(crate) settlement_date: String,
-    pub(crate) quantity: String,
-    pub(crate) price: String,
-    pub(crate) fees: String,
-    pub(crate) taxes: String,
+pub struct EntryForm {
+    pub security_id: Option<u64>,
+    pub date: String,
+    pub settlement_date: String,
+    pub quantity: String,
+    pub price: String,
+    pub fees: String,
+    pub taxes: String,
     /// The amount paid or received; empty: the computed one.
-    pub(crate) settlement: String,
-    pub(crate) cost: String,
-    pub(crate) split_old: String,
-    pub(crate) split_new: String,
-    pub(crate) note: String,
+    pub settlement: String,
+    pub cost: String,
+    pub split_old: String,
+    pub split_new: String,
+    pub note: String,
 }
 
 /// What the form is read in: the depot's currency, the security's kind of
 /// quantity, the unit its prices are in, the number format and today.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EntryContext {
+pub struct EntryContext {
     pub(crate) currency: Currency,
-    pub(crate) quantity_kind: QuantityKind,
-    pub(crate) price_unit: PriceUnit,
+    pub quantity_kind: QuantityKind,
+    pub price_unit: PriceUnit,
     pub(crate) format: NumberFormat,
     pub(crate) today: Date,
 }
@@ -295,7 +295,7 @@ impl EntryContext {
     /// For a security held as `quantity_kind` in a depot in `currency`;
     /// prices per unit are in `price_currency` (an existing entry's), else
     /// the depot's.
-    pub(crate) fn new(
+    pub fn new(
         currency: Currency,
         quantity_kind: QuantityKind,
         price_currency: Option<Currency>,
@@ -328,7 +328,7 @@ impl EntryContext {
 
 /// The unit shown after the quantity: nothing for units, the currency's
 /// symbol for a nominal amount.
-pub(crate) fn quantity_unit(kind: QuantityKind) -> String {
+pub fn quantity_unit(kind: QuantityKind) -> String {
     match kind {
         QuantityKind::Units => String::new(),
         QuantityKind::FaceAmount(currency) => i18n::currency_symbol(currency.as_str()),
@@ -336,7 +336,7 @@ pub(crate) fn quantity_unit(kind: QuantityKind) -> String {
 }
 
 /// The unit shown after a price: "€" or "%".
-pub(crate) fn price_unit_text(unit: PriceUnit) -> String {
+pub fn price_unit_text(unit: PriceUnit) -> String {
     match unit {
         PriceUnit::PerUnit(currency) => i18n::currency_symbol(currency.as_str()),
         PriceUnit::PercentOfFace => "%".to_string(),
@@ -345,7 +345,7 @@ pub(crate) fn price_unit_text(unit: PriceUnit) -> String {
 
 /// The title of the price row: per unit, or in percent of the nominal
 /// amount.
-pub(crate) fn price_title(kind: QuantityKind) -> String {
+pub fn price_title(kind: QuantityKind) -> String {
     match kind {
         QuantityKind::Units => gettext("Price per Unit"),
         QuantityKind::FaceAmount(_) => gettext("Price in Percent"),
@@ -370,7 +370,7 @@ pub(crate) fn blank_form(security_id: Option<u64>, today: Date) -> EntryForm {
 /// mismatch action (D.5), the bank's average price or a transaction
 /// recorded as a purchase or sale.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct EntryPrefill {
+pub struct EntryPrefill {
     pub(crate) date: Option<Date>,
     pub(crate) settlement_date: Option<Date>,
     pub(crate) quantity: Option<Decimal>,
@@ -380,16 +380,11 @@ pub(crate) struct EntryPrefill {
     /// The amount paid or received.
     pub(crate) settlement: Option<Money>,
     /// Its payment.
-    pub(crate) payment: PaymentLink,
+    pub payment: PaymentLink,
 }
 
 /// A form for a new entry of `security`, filled with `prefill`.
-pub(crate) fn prefilled_form(
-    security_id: Option<u64>,
-    prefill: &EntryPrefill,
-    today: Date,
-    settings: Settings,
-) -> EntryForm {
+pub fn prefilled_form(security_id: Option<u64>, prefill: &EntryPrefill, today: Date, settings: Settings) -> EntryForm {
     let format = settings.number_format();
     let mut form = blank_form(security_id, today);
     if let Some(date) = prefill.date {
@@ -410,7 +405,7 @@ pub(crate) fn prefilled_form(
 /// The form of the existing `entry`, read in `context`. The settlement is
 /// left empty while it is what the entry's quantity, price, fees and taxes
 /// compute to, so that it follows changes of them.
-pub(crate) fn form_of(entry: &SecurityEntry, context: &EntryContext, settings: Settings) -> EntryForm {
+pub fn form_of(entry: &SecurityEntry, context: &EntryContext, settings: Settings) -> EntryForm {
     let format = context.format;
     let amount = |amount: Option<Money>| amount.map(|amount| format.format_amount(amount)).unwrap_or_default();
     let mut form = EntryForm {
@@ -451,7 +446,7 @@ pub(crate) fn form_of(entry: &SecurityEntry, context: &EntryContext, settings: S
 
 /// A row of the entry dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EntryField {
+pub enum EntryField {
     Security,
     Date,
     SettlementDate,
@@ -467,9 +462,9 @@ pub(crate) enum EntryField {
 
 /// Why the form can't be saved, and the row to fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FieldError<F> {
-    pub(crate) field: F,
-    pub(crate) message: String,
+pub struct FieldError<F> {
+    pub field: F,
+    pub message: String,
 }
 
 fn field_error<F>(field: F, message: String) -> FieldError<F> {
@@ -505,7 +500,7 @@ fn decimal_example(format: NumberFormat) -> String {
 
 /// The settlement the form's quantity, price, fees and taxes compute to
 /// (purchases and sales), if they are given and valid.
-pub(crate) fn computed_settlement(choice: EntryChoice, form: &EntryForm, context: &EntryContext) -> Option<Money> {
+pub fn computed_settlement(choice: EntryChoice, form: &EntryForm, context: &EntryContext) -> Option<Money> {
     let sale = match choice {
         EntryChoice::Buy => false,
         EntryChoice::Sell => true,
@@ -520,7 +515,7 @@ pub(crate) fn computed_settlement(choice: EntryChoice, form: &EntryForm, context
 
 /// The computed settlement as the dialog shows it next to the row
 /// ("Computed: 151,50 €").
-pub(crate) fn computed_text(computed: Option<Money>, settings: Settings) -> String {
+pub fn computed_text(computed: Option<Money>, settings: Settings) -> String {
     match computed {
         // Translators: the amount computed from quantity, price, fees and
         // taxes, e.g. "Computed: 151,50 €".
@@ -573,7 +568,7 @@ fn read_ratio(text: &str) -> Option<u32> {
 /// The entry the form describes as `choice`, paid by `payment`. Of
 /// `original` (the entry edited) what [`locks`] locks is kept as it is,
 /// whatever the form says; a split has no payment.
-pub(crate) fn entry_draft(
+pub fn entry_draft(
     choice: EntryChoice,
     form: &EntryForm,
     context: &EntryContext,
@@ -778,7 +773,7 @@ fn read_dates(form: &EntryForm, today: Date) -> Result<(Date, Option<Date>), Fie
 }
 
 /// Why a change of depot data was refused, for the user.
-pub(crate) fn depot_error_text(error: DepotError) -> String {
+pub fn depot_error_text(error: DepotError) -> String {
     match error {
         DepotError::UnknownAccount | DepotError::NotADepot => gettext("This securities account no longer exists."),
         DepotError::UnknownSecurity => gettext("This security no longer exists."),
@@ -830,7 +825,7 @@ pub(crate) fn depot_error_text(error: DepotError) -> String {
 }
 
 /// The row a refused change concerns, if one.
-pub(crate) fn depot_error_field(error: DepotError) -> Option<EntryField> {
+pub fn depot_error_field(error: DepotError) -> Option<EntryField> {
     match error {
         DepotError::UnknownSecurity => Some(EntryField::Security),
         DepotError::QuantityKindMismatch | DepotError::QuantityNotPositive => Some(EntryField::Quantity),
@@ -853,19 +848,19 @@ pub(crate) fn estimate_note() -> String {
 
 /// What the "+" menu of a depot's Holdings tab offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct HoldingsMenu {
+pub struct HoldingsMenu {
     /// "Add Purchase…": once there is a security to buy.
-    pub(crate) add_purchase: bool,
-    pub(crate) add_security: bool,
+    pub add_purchase: bool,
+    pub add_security: bool,
     /// "Update Prices…": where the bank doesn't send prices (no link, or
     /// a bank without statements of holdings) and something is held.
-    pub(crate) update_prices: bool,
+    pub update_prices: bool,
     /// "Get Older Movements From Bank…": a linked depot whose bank may
     /// send movements.
-    pub(crate) older_movements: bool,
+    pub older_movements: bool,
 }
 
-pub(crate) fn holdings_menu(
+pub fn holdings_menu(
     linked: bool,
     services: Option<&AccountServices>,
     has_securities: bool,
@@ -886,7 +881,7 @@ pub(crate) fn holdings_menu(
 
 /// What the mismatch banner (D.5) offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum MismatchAction {
+pub enum MismatchAction {
     AddPurchase,
     AddSale,
     AddSplit,
@@ -894,7 +889,7 @@ pub(crate) enum MismatchAction {
 }
 
 impl MismatchAction {
-    pub(crate) fn label(self) -> String {
+    pub fn label(self) -> String {
         match self {
             MismatchAction::AddPurchase => gettext("Add Purchase"),
             MismatchAction::AddSale => gettext("Add Sale"),
@@ -908,7 +903,7 @@ impl MismatchAction {
 /// purchase, a split where a simple one explains the difference, and the
 /// bank's average price where it reports one (`can_estimate`); for more, a
 /// sale.
-pub(crate) fn mismatch_actions(matched: Option<QuantityMatch>, can_estimate: bool) -> Vec<MismatchAction> {
+pub fn mismatch_actions(matched: Option<QuantityMatch>, can_estimate: bool) -> Vec<MismatchAction> {
     match matched {
         Some(QuantityMatch::Fewer { split, .. }) => {
             let mut actions = vec![MismatchAction::AddPurchase];
@@ -927,7 +922,7 @@ pub(crate) fn mismatch_actions(matched: Option<QuantityMatch>, can_estimate: boo
 
 /// The new entry a mismatch action starts: its kind and prefill; `None` if
 /// the position no longer differs that way.
-pub(crate) fn mismatch_entry(
+pub fn mismatch_entry(
     database: &Database,
     account_id: u64,
     security_id: u64,
@@ -994,7 +989,7 @@ pub(crate) fn mismatch_entry(
 /// The hint that an entry of the user's may describe the same movement as
 /// one from the bank, and the user's entry to review; `None` if no entry
 /// of the security looks like that.
-pub(crate) fn duplicate_hint(database: &Database, account_id: u64, security_id: u64) -> Option<(String, u64)> {
+pub fn duplicate_hint(database: &Database, account_id: u64, security_id: u64) -> Option<(String, u64)> {
     let (manual, bank) = database
         .possible_duplicate_entries(account_id)
         .into_iter()
@@ -1029,7 +1024,7 @@ pub(crate) fn kind_name(kind: SecurityKind) -> String {
 
 /// The choices of a Security Type row: "Automatic (ETF)", the guess from
 /// `name`, then every type.
-pub(crate) fn kind_choices(name: &str) -> Vec<String> {
+pub fn kind_choices(name: &str) -> Vec<String> {
     // Translators: the security type guessed from its name, e.g.
     // "Automatic (ETF)".
     let automatic = gettext("Automatic ({kind})").replace("{kind}", &kind_name(guess_kind(name)));
@@ -1037,7 +1032,7 @@ pub(crate) fn kind_choices(name: &str) -> Vec<String> {
 }
 
 /// The choice of `security`'s type row: Automatic while it is a guess.
-pub(crate) fn kind_selection(security: &Security) -> u32 {
+pub fn kind_selection(security: &Security) -> u32 {
     match security.kind_source {
         KindSource::Guessed => 0,
         KindSource::Bank | KindSource::User => {
@@ -1047,7 +1042,7 @@ pub(crate) fn kind_selection(security: &Security) -> u32 {
 }
 
 /// The type chosen in a type row: `None` for Automatic.
-pub(crate) fn kind_of_selection(index: u32) -> Option<SecurityKind> {
+pub fn kind_of_selection(index: u32) -> Option<SecurityKind> {
     (index as usize).checked_sub(1).and_then(|index| KINDS.get(index).copied())
 }
 
@@ -1057,21 +1052,21 @@ pub(crate) fn kind_of_selection(index: u32) -> Option<SecurityKind> {
 
 /// The texts of the Add Security dialog.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SecurityForm {
-    pub(crate) name: String,
-    pub(crate) isin: String,
-    pub(crate) wkn: String,
+pub struct SecurityForm {
+    pub name: String,
+    pub isin: String,
+    pub wkn: String,
     /// Empty: the depot's currency.
-    pub(crate) currency: String,
+    pub currency: String,
     /// Held as a nominal amount (bonds) rather than in units.
-    pub(crate) nominal: bool,
+    pub nominal: bool,
     /// The type row's choice (see [`kind_of_selection`]).
-    pub(crate) kind: u32,
+    pub kind: u32,
 }
 
 /// A row of the Add Security dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SecurityField {
+pub enum SecurityField {
     Name,
     Isin,
     Wkn,
@@ -1079,7 +1074,7 @@ pub(crate) enum SecurityField {
 }
 
 /// The security the form describes, in a depot in `currency`.
-pub(crate) fn security_draft(
+pub fn security_draft(
     form: &SecurityForm,
     depot_currency: Currency,
 ) -> Result<SecurityDraft, FieldError<SecurityField>> {
@@ -1119,7 +1114,7 @@ pub(crate) fn security_draft(
 
 /// The Edit Security form of `security`, in a depot in `depot_currency`
 /// (a security without its own currency shows the depot's).
-pub(crate) fn security_form_of(security: &Security, depot_currency: Currency) -> SecurityForm {
+pub fn security_form_of(security: &Security, depot_currency: Currency) -> SecurityForm {
     SecurityForm {
         name: security.name.clone(),
         isin: security.isin.as_ref().map(|isin| isin.as_str().to_string()).unwrap_or_default(),
@@ -1132,40 +1127,40 @@ pub(crate) fn security_form_of(security: &Security, depot_currency: Currency) ->
 
 /// What saving the Edit Security form changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SecurityEdit {
+pub struct SecurityEdit {
     /// For `Database::update_security`, without a type (which keeps the
     /// type unless it is a guess).
-    pub(crate) draft: SecurityDraft,
+    pub draft: SecurityDraft,
     /// The type chosen, if the user changed the choice (`Some(None)`:
     /// back to Automatic), for `Database::set_security_kind`.
-    pub(crate) kind: Option<Option<SecurityKind>>,
+    pub kind: Option<Option<SecurityKind>>,
 }
 
 /// How the security being edited is used.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct SecurityUsage {
+pub struct SecurityUsage {
     /// Entries, prices or dividends use it (`Database::security_in_use`).
-    pub(crate) in_use: bool,
+    pub in_use: bool,
     /// What syncs find it by (`Database::security_locks`).
-    pub(crate) locks: IdentityLocks,
+    pub locks: IdentityLocks,
 }
 
 /// What the Add or Edit Security dialog lets change, and why not.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SecurityRows {
-    pub(crate) name: bool,
-    pub(crate) isin: bool,
-    pub(crate) wkn: bool,
+pub struct SecurityRows {
+    pub name: bool,
+    pub isin: bool,
+    pub wkn: bool,
     /// Its currency and whether it is held as a nominal amount.
-    pub(crate) held: bool,
+    pub held: bool,
     /// "Remove Security" is offered: nothing uses it.
-    pub(crate) remove: bool,
-    pub(crate) description: String,
+    pub remove: bool,
+    pub description: String,
 }
 
 /// The rows of Add Security (`editing` `None`) or of Edit Security for a
 /// security used as `editing` says.
-pub(crate) fn security_rows(editing: Option<SecurityUsage>) -> SecurityRows {
+pub fn security_rows(editing: Option<SecurityUsage>) -> SecurityRows {
     let usage = editing.unwrap_or_default();
     let locks = usage.locks;
     let mut description = vec![gettext(
@@ -1206,7 +1201,7 @@ pub(crate) fn security_rows(editing: Option<SecurityUsage>) -> SecurityRows {
 /// The change the Edit Security form describes for `security`. What
 /// `usage` doesn't let change stays what it is, whatever the form says
 /// (the dialog doesn't let it change).
-pub(crate) fn security_edit(
+pub fn security_edit(
     form: &SecurityForm,
     security: &Security,
     depot_currency: Currency,
@@ -1230,7 +1225,7 @@ pub(crate) fn security_edit(
 
 /// Why a security can't have what `other` (named `other_name`) has
 /// already, and the row concerned.
-pub(crate) fn taken_error(taken: TakenBy, other_name: &str) -> FieldError<SecurityField> {
+pub fn taken_error(taken: TakenBy, other_name: &str) -> FieldError<SecurityField> {
     let (field, message) = match taken {
         // Translators: {name} is another security's name.
         TakenBy::Isin => (SecurityField::Isin, gettext("“{name}” has this ISIN already.")),
@@ -1246,7 +1241,7 @@ pub(crate) fn taken_error(taken: TakenBy, other_name: &str) -> FieldError<Securi
 }
 
 /// The row a refused security concerns.
-pub(crate) fn security_error_field(error: DepotError) -> SecurityField {
+pub fn security_error_field(error: DepotError) -> SecurityField {
     match error {
         DepotError::SecurityTaken | DepotError::BankIdentifierLocked => SecurityField::Isin,
         _ => SecurityField::Name,
@@ -1259,18 +1254,18 @@ pub(crate) fn security_error_field(error: DepotError) -> SecurityField {
 
 /// One position of the Update Prices dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PriceRow {
+pub struct PriceRow {
     pub(crate) security_id: u64,
-    pub(crate) name: String,
-    pub(crate) unit: PriceUnit,
+    pub name: String,
+    pub unit: PriceUnit,
     /// Its newest price, as typed back.
-    pub(crate) text: String,
+    pub text: String,
 }
 
 /// The positions the depot `account_id` holds now, by name, each with its
 /// newest price in the depot's currency (or in percent of a nominal
 /// amount).
-pub(crate) fn price_rows(database: &Database, account_id: u64, settings: Settings) -> Vec<PriceRow> {
+pub fn price_rows(database: &Database, account_id: u64, settings: Settings) -> Vec<PriceRow> {
     let Some(currency) = database.account(account_id).map(|account| account.currency()) else {
         return Vec::new();
     };
@@ -1298,13 +1293,13 @@ pub(crate) fn price_rows(database: &Database, account_id: u64, settings: Setting
 /// Why the typed prices can't be saved: the first row that doesn't read
 /// (`None`: no price at all) and the message.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PriceError {
-    pub(crate) row: Option<usize>,
-    pub(crate) message: String,
+pub struct PriceError {
+    pub row: Option<usize>,
+    pub message: String,
 }
 
 /// The prices typed for `rows` (one text each, empty: no new price).
-pub(crate) fn read_prices(
+pub fn read_prices(
     rows: &[PriceRow],
     texts: &[String],
     format: NumberFormat,

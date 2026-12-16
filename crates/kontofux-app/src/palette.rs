@@ -19,8 +19,8 @@
  */
 
 // The colours that carry meaning, in each palette and style, without GTK:
-// `style.rs` turns them into the app's CSS and `chart_style.rs` draws with
-// them, so widgets and charts always agree.
+// the GNOME app's `style.rs` turns them into its CSS and `chart_style.rs`
+// draws with them, so widgets and charts always agree.
 //
 // - Standard: libadwaita's own error (negative, over), warning
 //   (approaching) and success (positive) colours, mirrored here for the
@@ -42,34 +42,34 @@ use kontofux_core::reports::CategoryColor;
 use kontofux_core::ColorPalette;
 
 /// An sRGB colour, each channel 0 to 1.
-pub(crate) type Rgb = [f64; 3];
+pub type Rgb = [f64; 3];
 
 /// Which style colours are shown in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Variant {
-    pub(crate) dark: bool,
-    pub(crate) high_contrast: bool,
+pub struct Variant {
+    pub dark: bool,
+    pub high_contrast: bool,
 }
 
 /// One meaning's colours, as libadwaita names them: `bg` fills (badges,
 /// bars), `fg` is text on `bg` (with its opacity), `text` is text and
 /// lines on the window's backgrounds.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Semantic {
-    pub(crate) bg: Rgb,
+pub struct Semantic {
+    pub bg: Rgb,
     pub(crate) fg: (Rgb, f64),
-    pub(crate) text: Rgb,
+    pub text: Rgb,
 }
 
 /// The colours that carry meaning in one palette and style.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Colors {
+pub struct Colors {
     /// Negative amounts, spending, and what is over a limit.
-    pub(crate) error: Semantic,
+    pub error: Semantic,
     /// What is approaching a limit.
-    pub(crate) warning: Semantic,
+    pub warning: Semantic,
     /// Positive amounts and income.
-    pub(crate) success: Semantic,
+    pub success: Semantic,
 }
 
 const WHITE: (Rgb, f64) = ([1.0, 1.0, 1.0], 1.0);
@@ -82,7 +82,7 @@ const AMBER: u32 = 0xe69f00;
 const BLUE: u32 = 0x0072b2;
 
 /// The colours carrying meaning in `palette` and `variant`.
-pub(crate) fn colors(palette: ColorPalette, variant: Variant) -> Colors {
+pub fn colors(palette: ColorPalette, variant: Variant) -> Colors {
     let Variant { dark, high_contrast } = variant;
     match palette {
         // libadwaita 1.7's (the same in high contrast).
@@ -110,7 +110,7 @@ pub(crate) fn colors(palette: ColorPalette, variant: Variant) -> Colors {
 
 /// The CSS making `palette`'s colours libadwaita's in `variant`: nothing
 /// for the standard palette.
-pub(crate) fn css(palette: ColorPalette, variant: Variant) -> String {
+pub fn css(palette: ColorPalette, variant: Variant) -> String {
     if palette == ColorPalette::Standard {
         return String::new();
     }
@@ -134,7 +134,7 @@ pub(crate) fn css(palette: ColorPalette, variant: Variant) -> String {
 
 /// A category colour in `palette` for a light or a dark background (high
 /// contrast shows every category in the text colour, see `ChartStyle`).
-pub(crate) fn category(palette: ColorPalette, color: CategoryColor, dark: bool) -> Rgb {
+pub fn category(palette: ColorPalette, color: CategoryColor, dark: bool) -> Rgb {
     match palette {
         // libadwaita's accent colours (GNOME's brown for brown), made
         // readable on the background like libadwaita's standalone accent

@@ -41,8 +41,9 @@ use gettextrs::gettext;
 use gtk::glib;
 use kontofux_core::{Category, Currency, Date, Money, NumberFormat, Transaction};
 
-use crate::amount_entry::{amount_error_message, connect_amount_formatting, parse_amount_text, reformat_amount};
-use crate::dates;
+use crate::amount_entry::{connect_amount_formatting, reformat_amount};
+use kontofux_app::amount_entry::{amount_error_message, parse_amount_text};
+use kontofux_app::dates;
 
 /// An account the dialog offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,8 +220,8 @@ impl KontofuxTransactionDialog {
         let imp = self.imp();
         imp.accounts.replace(accounts.to_vec());
         // In tree order, children named with their parent.
-        let names = crate::categories::full_names(categories);
-        let ordered: Vec<Category> = crate::categories::tree_order(categories).into_iter().cloned().collect();
+        let names = kontofux_app::categories::full_names(categories);
+        let ordered: Vec<Category> = kontofux_app::categories::tree_order(categories).into_iter().cloned().collect();
         imp.categories.replace(ordered.clone());
         let categories = ordered.as_slice();
         imp.number_format.set(format);
@@ -462,7 +463,7 @@ fn attach_date_picker(entry_row: &adw::EntryRow, button: &gtk::Button) {
         else {
             return;
         };
-        if let Some(datetime) = Date::parse_input(&entry_row.text()).ok().and_then(dates::to_glib) {
+        if let Some(datetime) = Date::parse_input(&entry_row.text()).ok().and_then(crate::dates::to_glib) {
             calendar.select_day(&datetime);
         }
         popover.popup();
@@ -471,7 +472,9 @@ fn attach_date_picker(entry_row: &adw::EntryRow, button: &gtk::Button) {
     let entry_row_for_select = entry_row.downgrade();
     let popover_for_select = popover.downgrade();
     calendar.connect_day_selected(move |calendar| {
-        if let (Some(entry_row), Some(date)) = (entry_row_for_select.upgrade(), dates::from_glib(&calendar.date())) {
+        if let (Some(entry_row), Some(date)) =
+            (entry_row_for_select.upgrade(), crate::dates::from_glib(&calendar.date()))
+        {
             entry_row.set_text(&dates::format_date(date));
         }
         if let Some(popover) = popover_for_select.upgrade() {

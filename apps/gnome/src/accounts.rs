@@ -180,7 +180,7 @@ impl SidebarRows {
         let selected_filter = if selection_still_valid { selected_filter } else { AccountFilter::All };
 
         let shape = row_keys(data.groups, &accounts, data.marks);
-        let today = crate::dates::today();
+        let today = kontofux_app::dates::today();
         if shape == self.shape {
             for widgets in &self.accounts {
                 if let Some(account) = accounts.get(&widgets.account_id) {
@@ -215,7 +215,7 @@ impl SidebarRows {
     ) {
         self.clear(account_list);
         let (callbacks, on_edit_group_requested) = row_callbacks(callbacks);
-        let today = crate::dates::today();
+        let today = kontofux_app::dates::today();
         for key in &shape {
             let row = match &key.content {
                 RowContent::All => plain_text::action_row(&gettext("All Accounts"), ""),
@@ -369,8 +369,8 @@ impl AccountRowWidgets {
     /// synchronization and its new statements.
     fn fill(&self, account: &kontofux_core::Account, data: &SidebarData<'_>, today: kontofux_core::Date) {
         let marks = data.marks;
-        let balance = crate::depot_rows::money_text(account.balance, data.settings);
-        self.row.set_subtitle(&crate::depot_rows::sidebar_subtitle(
+        let balance = kontofux_app::depot_rows::money_text(account.balance, data.settings);
+        self.row.set_subtitle(&kontofux_app::depot_rows::sidebar_subtitle(
             &balance,
             marks.depot_prices.get(&account.id).copied(),
             today,

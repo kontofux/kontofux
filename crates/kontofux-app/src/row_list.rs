@@ -19,8 +19,8 @@
  */
 
 // The Transactions tab's rows and which of them are shown, free of GTK so
-// it can be tested; `crate::row_model` puts it into a `GListModel` whose
-// items are made only for the positions on screen.
+// it can be tested; the GNOME app's `row_model` puts it into a `GListModel`
+// whose items are made only for the positions on screen.
 //
 // `RowList` keeps every row of the selected accounts in display order
 // (`crate::transaction_rows`), the transaction rows by id, what the filter
@@ -62,15 +62,15 @@ use crate::transaction_rows::{
 /// At `position` (of the shown rows), `removed` rows are replaced by
 /// `added` new ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Splice {
-    pub(crate) position: usize,
-    pub(crate) removed: usize,
-    pub(crate) added: usize,
+pub struct Splice {
+    pub position: usize,
+    pub removed: usize,
+    pub added: usize,
 }
 
 /// Search texts built elsewhere, by transaction id, each with the
 /// transaction it was built from.
-pub(crate) type SearchTexts = IdMap<u64, (Arc<Transaction>, Arc<str>)>;
+pub type SearchTexts = IdMap<u64, (Arc<Transaction>, Arc<str>)>;
 
 /// More rows replaced in place than this many separate runs are announced
 /// as one splice: each one costs the list view a little.
@@ -79,7 +79,7 @@ const MAX_SPLICES: usize = 32;
 /// A change [`RowList::update`] can't make in place: a row moves (its date
 /// changed) or one is added. The caller reloads instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NeedsReload;
+pub struct NeedsReload;
 
 /// What a change does to one transaction's row.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,7 +100,7 @@ enum Kept {
 
 /// The rows of the list and which are shown; see the module documentation.
 #[derive(Debug, Default)]
-pub(crate) struct RowList {
+pub struct RowList {
     rows: Vec<Row>,
     /// The transaction rows of `rows`, by id.
     by_id: IdMap<u64, Rc<TransactionRow>>,
@@ -125,65 +125,65 @@ pub(crate) struct RowList {
 
 impl RowList {
     /// Every row, shown or not, in display order.
-    pub(crate) fn rows(&self) -> &[Row] {
+    pub fn rows(&self) -> &[Row] {
         &self.rows
     }
 
     /// How many rows are shown.
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.visible.len()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.visible.is_empty()
     }
 
     /// Whether there are no rows at all (shown or not).
-    pub(crate) fn has_no_rows(&self) -> bool {
+    pub fn has_no_rows(&self) -> bool {
         self.rows.is_empty()
     }
 
     /// The shown row at `position`.
-    pub(crate) fn shown(&self, position: usize) -> Option<&Row> {
+    pub fn shown(&self, position: usize) -> Option<&Row> {
         self.visible.get(position).and_then(|&index| self.rows.get(index))
     }
 
     /// Whether `row` (one of [`Self::rows`]) is shown.
-    pub(crate) fn is_shown(&self, row: &Row) -> bool {
+    pub fn is_shown(&self, row: &Row) -> bool {
         is_visible(row, self.matches.as_ref(), &self.collapsed)
     }
 
     /// Whether transaction `id` has a row (shown or not).
-    pub(crate) fn contains(&self, id: u64) -> bool {
+    pub fn contains(&self, id: u64) -> bool {
         self.by_id.contains_key(&id)
     }
 
     /// Where transaction `id` is shown, if it is.
-    pub(crate) fn position_of(&self, id: u64) -> Option<usize> {
+    pub fn position_of(&self, id: u64) -> Option<usize> {
         let index = self.index_of(self.by_id.get(&id)?)?;
         self.visible.binary_search(&index).ok()
     }
 
-    pub(crate) fn order(&self) -> SortOrder {
+    pub fn order(&self) -> SortOrder {
         self.order
     }
 
-    pub(crate) fn filter(&self) -> &RowFilter {
+    pub fn filter(&self) -> &RowFilter {
         &self.filter
     }
 
-    pub(crate) fn is_collapsed(&self, month: MonthKey) -> bool {
+    pub fn is_collapsed(&self, month: MonthKey) -> bool {
         self.collapsed.contains(&month)
     }
 
     /// The transaction rows whose search text isn't built yet (see
     /// `crate::search_warmup`).
-    pub(crate) fn without_search_text(&self) -> impl Iterator<Item = &Rc<TransactionRow>> {
+    pub fn without_search_text(&self) -> impl Iterator<Item = &Rc<TransactionRow>> {
         self.rows.iter().filter_map(Row::transaction).filter(|row| !row.has_search_text())
     }
 
     /// Whether some transaction row lacks its search text.
-    pub(crate) fn lacks_search_texts(&self) -> bool {
+    pub fn lacks_search_texts(&self) -> bool {
         if self.search_texts_complete.get() {
             return false;
         }
@@ -193,7 +193,7 @@ impl RowList {
     }
 
     /// Frees the rows' search texts (no search needs them).
-    pub(crate) fn forget_search_texts(&self) {
+    pub fn forget_search_texts(&self) {
         self.search_texts_complete.set(false);
         for row in self.rows.iter().filter_map(Row::transaction) {
             row.forget_search_text();
@@ -203,7 +203,7 @@ impl RowList {
     /// Shows `transactions` (of the selected accounts, newest first, see
     /// `Database::transactions_newest_first`) labelled with `names` and
     /// `analysis`, keeping the rows that still show their transaction.
-    pub(crate) fn reload(
+    pub fn reload(
         &mut self,
         transactions: &[&Arc<Transaction>],
         names: RowNames,
@@ -215,7 +215,7 @@ impl RowList {
     /// [`Self::reload`] with search texts built elsewhere (see
     /// `crate::search_warmup`): a new row whose transaction has its text in
     /// `texts` takes it there instead of building it for the filter.
-    pub(crate) fn reload_with_search_texts(
+    pub fn reload_with_search_texts(
         &mut self,
         transactions: &[&Arc<Transaction>],
         names: RowNames,
@@ -237,14 +237,14 @@ impl RowList {
     }
 
     /// The least and greatest amounts in the list, filtered out or not.
-    pub(crate) fn amounts(&self) -> &AmountRange {
+    pub fn amounts(&self) -> &AmountRange {
         &self.amounts
     }
 
     /// The transactions of `transactions` whose rows a reload would make
     /// without their search text: a row keeps its text only while it shows
     /// the same transaction.
-    pub(crate) fn lacking_search_texts(&self, transactions: &[&Arc<Transaction>]) -> Vec<Arc<Transaction>> {
+    pub fn lacking_search_texts(&self, transactions: &[&Arc<Transaction>]) -> Vec<Arc<Transaction>> {
         let kept = |tx: &Arc<Transaction>| {
             self.by_id.get(&tx.id).is_some_and(|row| Arc::ptr_eq(&row.tx, tx) && row.has_search_text())
         };
@@ -256,7 +256,7 @@ impl RowList {
     /// removes the gone ones (and headings left empty). Relabels every
     /// row first if `names` differ from the ones the rows show. Changes
     /// nothing and asks for a reload if a row would move or be added.
-    pub(crate) fn update(
+    pub fn update(
         &mut self,
         database: &Database,
         in_scope: impl Fn(&Transaction) -> bool,
@@ -329,7 +329,7 @@ impl RowList {
 
     /// Labels every row with what `analysis` and `names` say now; the
     /// transactions are unchanged (e.g. the first analysis arrived).
-    pub(crate) fn relabel(&mut self, names: RowNames, analysis: Option<&Analysis>) -> Vec<Splice> {
+    pub fn relabel(&mut self, names: RowNames, analysis: Option<&Analysis>) -> Vec<Splice> {
         if names != self.names {
             let rows =
                 self.rows.iter().filter_map(Row::transaction).map(|row| row_for(&row.tx, &names, analysis, Some(row)));
@@ -350,7 +350,7 @@ impl RowList {
     }
 
     /// Narrows the list to what `filter` matches.
-    pub(crate) fn set_filter(&mut self, filter: RowFilter) -> Vec<Splice> {
+    pub fn set_filter(&mut self, filter: RowFilter) -> Vec<Splice> {
         let strictness = strictness(&self.filter, &filter);
         self.filter = filter;
         if strictness == Strictness::Same {
@@ -376,7 +376,7 @@ impl RowList {
     }
 
     /// Collapses month `month` (only its heading shows) or expands it.
-    pub(crate) fn set_collapsed(&mut self, month: MonthKey, collapsed: bool) -> Vec<Splice> {
+    pub fn set_collapsed(&mut self, month: MonthKey, collapsed: bool) -> Vec<Splice> {
         let changed = if collapsed { self.collapsed.insert(month) } else { self.collapsed.remove(&month) };
         if !changed {
             return Vec::new();
@@ -385,7 +385,7 @@ impl RowList {
     }
 
     /// Collapses every month.
-    pub(crate) fn collapse_all(&mut self) -> Vec<Splice> {
+    pub fn collapse_all(&mut self) -> Vec<Splice> {
         let months: Vec<MonthKey> = self
             .rows
             .iter()
@@ -399,7 +399,7 @@ impl RowList {
     }
 
     /// Expands every month.
-    pub(crate) fn expand_all(&mut self) -> Vec<Splice> {
+    pub fn expand_all(&mut self) -> Vec<Splice> {
         if self.collapsed.is_empty() {
             return Vec::new();
         }
@@ -408,7 +408,7 @@ impl RowList {
     }
 
     /// Shows the rows in `order`.
-    pub(crate) fn set_order(&mut self, order: SortOrder) -> Vec<Splice> {
+    pub fn set_order(&mut self, order: SortOrder) -> Vec<Splice> {
         if self.order == order {
             return Vec::new();
         }
@@ -418,7 +418,7 @@ impl RowList {
     }
 
     /// Forgets every row, the filter and the collapsed months.
-    pub(crate) fn clear(&mut self) -> Vec<Splice> {
+    pub fn clear(&mut self) -> Vec<Splice> {
         let removed = self.len();
         *self = RowList { order: self.order, ..RowList::default() };
         if removed == 0 {
@@ -548,7 +548,7 @@ impl RowList {
 /// What the Transactions tab has yet to catch up with: it updates only
 /// while it is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Pending {
+pub struct Pending {
     /// Read every row from the database again.
     reload: bool,
     /// Label every row again (the analysis was replaced as a whole).
@@ -559,7 +559,7 @@ pub(crate) struct Pending {
 
 /// How the Transactions tab catches up; see [`Pending::take`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CatchUp {
+pub enum CatchUp {
     Nothing,
     Reload,
     /// Relabel every row (if `relabel`), then update those of `rows`.
@@ -578,12 +578,12 @@ impl Default for Pending {
 
 impl Pending {
     /// Everything to load again.
-    pub(crate) fn reload() -> Self {
+    pub fn reload() -> Self {
         Pending { reload: true, relabel: false, rows: HashSet::new() }
     }
 
     /// The database changed, touching `touched`.
-    pub(crate) fn changed(&mut self, touched: &Touched) {
+    pub fn changed(&mut self, touched: &Touched) {
         match touched {
             Touched::Any => *self = Pending::reload(),
             Touched::Only(ids) => self.add_rows(ids),
@@ -591,7 +591,7 @@ impl Pending {
     }
 
     /// A new analysis was published that changed `touched`.
-    pub(crate) fn analysis_changed(&mut self, touched: &Touched) {
+    pub fn analysis_changed(&mut self, touched: &Touched) {
         match touched {
             Touched::Any => self.relabel = true,
             Touched::Only(ids) => self.add_rows(ids),
@@ -605,7 +605,7 @@ impl Pending {
     }
 
     /// What to do now, leaving nothing pending.
-    pub(crate) fn take(&mut self) -> CatchUp {
+    pub fn take(&mut self) -> CatchUp {
         let Pending { reload, relabel, rows } = std::mem::replace(self, Pending::none());
         if reload {
             CatchUp::Reload
@@ -621,7 +621,7 @@ impl Pending {
         Pending { reload: false, relabel: false, rows: HashSet::new() }
     }
 
-    pub(crate) fn is_none(&self) -> bool {
+    pub fn is_none(&self) -> bool {
         *self == Pending::none()
     }
 }

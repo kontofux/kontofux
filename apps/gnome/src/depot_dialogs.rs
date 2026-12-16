@@ -34,8 +34,8 @@
 //
 // Each reads what it shows from the session when it opens and writes
 // through the validating `Database` mutators when saved; what it decides
-// (rows, locks, validation, messages) is in `crate::depot_edit` and
-// `crate::depot_payments`.
+// (rows, locks, validation, messages) is in `kontofux_app::depot_edit` and
+// `kontofux_app::depot_payments`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -48,17 +48,18 @@ use kontofux_banking_app::sync::SyncScope;
 use kontofux_core::depot::{PaymentLink, SecurityEntry};
 use kontofux_core::{Currency, Date, PriceUnit, QuantityKind, Settings, Transaction};
 
-use crate::change::Change;
-use crate::depot_edit::{
-    self, EntryChoice, EntryContext, EntryExtra, EntryField, EntryForm, EntryPrefill, SecurityField, SecurityForm,
-    SecurityUsage, ENTRY_CHOICES,
-};
-use crate::depot_payments;
 use crate::detail_row::detail_row;
 use crate::holdings_view::HoldingsAction;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::{self, mark_invalid};
-use crate::{depot_bank_details, KontofuxWindow};
+use crate::KontofuxWindow;
+use kontofux_app::change::Change;
+use kontofux_app::depot_bank_details;
+use kontofux_app::depot_edit::{
+    self, EntryChoice, EntryContext, EntryExtra, EntryField, EntryForm, EntryPrefill, SecurityField, SecurityForm,
+    SecurityUsage, ENTRY_CHOICES,
+};
+use kontofux_app::depot_payments;
 
 /// How far back "Get Older Movements From Bank" suggests to go, in days.
 const HISTORY_PRESELECTION_DAYS: i64 = 365;
@@ -240,7 +241,7 @@ impl EntryDialog {
     fn present(window: &KontofuxWindow, account_id: u64, start: Start) {
         let app = window.app();
         let settings = app.settings();
-        let today = crate::dates::today();
+        let today = kontofux_app::dates::today();
         let (currency, original, securities, payment, payment_amount, payment_text) = {
             let session = app.session();
             let Some(session) = session.as_ref() else { return };
@@ -952,7 +953,7 @@ pub(crate) fn record_transaction(window: &KontofuxWindow, transaction_id: u64) {
             alert.add_response("cancel", &gettext("_Cancel"));
             for &depot in choices {
                 let name = names.iter().find(|(id, _)| *id == depot).map_or("", |(_, name)| name.as_str());
-                alert.add_response(&format!("depot-{depot}"), &depot_payments::depot_response_label(name));
+                alert.add_response(&format!("depot-{depot}"), &depot_response_label(name));
             }
             alert.set_close_response("cancel");
             let weak = window.downgrade();
@@ -1280,9 +1281,9 @@ fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
         window.show_toast(&gettext("This securities account holds nothing to price."));
         return;
     }
-    let today = crate::dates::today();
+    let today = kontofux_app::dates::today();
     let date = plain_text::entry_row(&gettext("Date"));
-    date.set_text(&crate::dates::format_date(today));
+    date.set_text(&kontofux_app::dates::format_date(today));
     let date_group = adw::PreferencesGroup::new();
     date_group.add(&date);
     let prices_group = plain_text::preferences_group(
@@ -1329,11 +1330,14 @@ fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
         for row in &price_rows {
             mark_invalid(row, false);
         }
-        let as_of = match crate::dates::parse_entry(&date_row.text(), today) {
+        let as_of = match kontofux_app::dates::parse_entry(&date_row.text(), today) {
             Ok(day) => day,
             Err(problem) => {
                 let too_late = gettext("Prices can’t be entered for a day still to come.");
-                show_error(&error, &crate::dates::entry_error_message(problem, &gettext("Date"), &too_late, today));
+                show_error(
+                    &error,
+                    &kontofux_app::dates::entry_error_message(problem, &gettext("Date"), &too_late, today),
+                );
                 mark_invalid(&date_row, true);
                 return;
             }
@@ -1367,7 +1371,7 @@ fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
 /// Asks from which day on to fetch the depot's movements, then
 /// synchronizes it from then on.
 async fn fetch_older_movements(window: &KontofuxWindow, account_id: u64) {
-    let today = crate::dates::today();
+    let today = kontofux_app::dates::today();
     let calendar = gtk::Calendar::new();
     if let Some(date) = crate::dates::to_glib(today.add_days(-HISTORY_PRESELECTION_DAYS)) {
         calendar.select_day(&date);
@@ -1389,4 +1393,27 @@ async fn fetch_older_movements(window: &KontofuxWindow, account_id: u64) {
     }
     let from = crate::dates::from_glib(&calendar.date()).unwrap_or(today);
     crate::bank_sync::synchronize(window, SyncScope::Account(account_id), Some(from.min(today))).await;
+}
+
+/// The answer naming the securities account `name` when "Record as…"
+/// asks which one: its name as typed (an underscore is no mnemonic), or a
+/// generic one for a name left empty.
+fn depot_response_label(name: &str) -> String {
+    if name.trim().is_empty() {
+        gettext("Securities Account")
+    } else {
+        plain_text::without_mnemonics(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_securities_account_s_name_answers_as_it_is_written() {
+        for (name, label) in [("Broker", "Broker"), ("ETF_Sparplan", "ETF__Sparplan"), ("  ", "Securities Account")] {
+            assert_eq!(depot_response_label(name), label, "{name:?}");
+        }
+    }
 }

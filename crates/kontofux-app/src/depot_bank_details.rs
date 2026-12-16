@@ -25,7 +25,7 @@
 // for the industry and the place in its depot, and the positions and
 // movements that aren't counted.
 
-use gettextrs::{gettext, ngettext};
+use crate::i18n::{gettext, ngettext};
 use kontofux_core::depot::{Security, SecurityEntry, SnapshotPosition};
 use kontofux_core::extras::{keys, ExactAmount, Record};
 use kontofux_core::{BankExtras, Currency, Decimal, PriceUnit, Quantity, QuantityKind, SecurityPrice, Settings};
@@ -60,7 +60,7 @@ pub(crate) fn position_rows(
 }
 
 /// What the bank says about the movement `entry`.
-pub(crate) fn movement_rows(entry: &SecurityEntry, settings: Settings) -> Vec<DetailTexts> {
+pub fn movement_rows(entry: &SecurityEntry, settings: Settings) -> Vec<DetailTexts> {
     let extras = &entry.extras;
     let reason = extras.get(keys::MOVEMENT_KIND).and_then(|kind| match kind {
         // Translators: why securities moved in an account: a split, an
@@ -320,8 +320,11 @@ fn strike_text(value: Decimal, currency: Currency, settings: Settings) -> String
     exact_text(ExactAmount { value, currency }, settings)
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+// Also for the GNOME app's tests (feature `test-support`), which lay out
+// these rows and show them in its views: they use only the samples.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+pub mod tests {
     use kontofux_core::depot::{EntryKind, EntrySource, EntryState, PaymentLink, SecurityKind};
     use kontofux_core::extras::{ExtrasBuilder, Moment, RecordBuilder, TimeOfDay};
     use kontofux_core::{Date, Settings};
@@ -489,7 +492,7 @@ pub(crate) mod tests {
     }
 
     /// Rows for everything a bank may say, their titles translated.
-    pub(crate) fn everything(translate: &dyn Fn(&str) -> String) -> Vec<DetailTexts> {
+    pub fn everything(translate: &dyn Fn(&str) -> String) -> Vec<DetailTexts> {
         let rows = of_position(bond(), terms()).into_iter().chain(of_movement(movement()));
         let rows = rows.chain(of_position(said(|e| _ = e.records(keys::SUB_BALANCES, vec![available("1")])), terms()));
         rows.map(|row| DetailTexts { title: translate(&row.title), ..row }).collect()
@@ -566,10 +569,5 @@ pub(crate) mod tests {
             vec![record(|part| _ = part.put(keys::SUB_BALANCE_KIND, 99).put(keys::FACE_VALUE, decimal("-2"))); 12];
         let rows = shown(of_position(said(|e| _ = e.records(keys::SUB_BALANCES, parts)), BankExtras::default()));
         assert_eq!((rows.len(), &*rows[0], &*rows[10]), (11, "Other Part: -2", ": and 2 more"));
-    }
-
-    #[test]
-    fn every_row_fits_the_least_window_and_wraps_only_where_needed() {
-        crate::display_test::assert_rows_fit(everything(&|title| title.to_owned()));
     }
 }

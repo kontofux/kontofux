@@ -1,0 +1,52 @@
+/* lib.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! The Kontofux application without a user interface toolkit: what every
+//! Kontofux app shows and decides, whatever draws it. The GNOME app
+//! (`apps/gnome`) is a shell over it: widgets, drawing and the desktop's
+//! services stay there, the texts, view models, rules and the session's
+//! logic live here, written once and tested without a display
+//! (docs/architecture.md, "Crates").
+//!
+//! User-visible texts are translated through [`i18n`], with the translator
+//! the app installs at start-up.
+
+#![forbid(unsafe_code)]
+
+pub mod amount_entry;
+pub mod asked_once;
+pub mod bank_details;
+pub mod bank_facts;
+pub mod categories;
+pub mod change;
+pub mod dates;
+pub mod depot_bank_details;
+pub mod depot_edit;
+pub mod depot_payments;
+pub mod depot_rows;
+pub mod detail_row;
+pub mod dev_mode;
+pub mod i18n;
+pub mod iban_text;
+pub mod lifecycle;
+pub mod palette;
+pub mod payment_orders_view;
+pub mod purpose_text;
+pub mod report_text;
+pub mod row_columns;
+pub mod row_list;
+pub mod saver;
+pub mod search_text;
+pub mod search_warmup;
+pub mod session;
+pub mod transaction_details;
+pub mod transaction_rows;
+pub mod undo;
+
+/// The application version: the workspace's in Cargo.toml, which every
+/// crate inherits (the bank helper's too).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

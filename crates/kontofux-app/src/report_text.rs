@@ -25,7 +25,7 @@
 // The wording is neutral: spending is never judged, warnings say what to
 // look at, and the forecast says how sure it is.
 
-use gettextrs::{gettext, ngettext};
+use crate::i18n::{gettext, ngettext};
 use std::collections::HashMap;
 
 use kontofux_core::reports::{
@@ -45,7 +45,7 @@ use crate::iban_text::{IbanText, Piece};
 const USUAL_PERMILLE: i128 = 50;
 
 /// An amount with its currency, e.g. "1.234,56 €".
-pub(crate) fn money_text(settings: Settings, amount: Money) -> String {
+pub fn money_text(settings: Settings, amount: Money) -> String {
     format!("{} {}", settings.format_money(amount), i18n::currency_symbol(amount.currency().as_str()))
 }
 
@@ -55,7 +55,7 @@ fn count(n: usize) -> u32 {
 
 /// A percentage given in thousandths: whole percent from 10 % on, one
 /// decimal below, e.g. "14 %" or "4,5 %".
-pub(crate) fn percent_text(permille: i32, format: NumberFormat) -> String {
+pub fn percent_text(permille: i32, format: NumberFormat) -> String {
     let value = if permille == 0 || permille.unsigned_abs() >= 100 {
         // Half away from zero.
         let whole = (i64::from(permille) + if permille < 0 { -5 } else { 5 }) / 10;
@@ -69,7 +69,7 @@ pub(crate) fn percent_text(permille: i32, format: NumberFormat) -> String {
 
 /// How `amount` compares with `average`, e.g. "18 % more than usual";
 /// `None` without a positive average.
-pub(crate) fn comparison_text(amount: Money, average: Money, format: NumberFormat) -> Option<String> {
+pub fn comparison_text(amount: Money, average: Money, format: NumberFormat) -> Option<String> {
     let average_minor = i128::from(average.minor());
     if average_minor <= 0 || average.currency() != amount.currency() {
         return None;
@@ -104,7 +104,7 @@ fn short_date(date: Date, with_year: bool) -> String {
 
 /// A day with its abbreviated month, the year only if it isn't `today`'s,
 /// e.g. "3 Dec" or "3 Jan 2027".
-pub(crate) fn day_text(date: Date, today: Date) -> String {
+pub fn day_text(date: Date, today: Date) -> String {
     short_date(date, date.year() != today.year())
 }
 
@@ -121,7 +121,7 @@ pub(crate) fn date_range(start: Date, end: Date, today: Date) -> String {
 }
 
 /// A period's title: a calendar month's name, else its days.
-pub(crate) fn period_title(period: &Period, today: Date) -> String {
+pub fn period_title(period: &Period, today: Date) -> String {
     let whole_month = period.start.day() == 1
         && period.start.month() == period.end.month()
         && period.start.year() == period.end.year()
@@ -145,7 +145,7 @@ fn period_kind(period: &Period) -> String {
 
 /// A period's subtitle: its kind and how many days it has, or for the
 /// current one, how many are left, e.g. "Salary period · 11 days left".
-pub(crate) fn period_subtitle(period: &Period, is_current: bool, today: Date, next: Option<NextSalary>) -> String {
+pub fn period_subtitle(period: &Period, is_current: bool, today: Date, next: Option<NextSalary>) -> String {
     let kind = period_kind(period);
     let detail = if !is_current {
         let days = period.days().max(0) as usize;
@@ -167,7 +167,7 @@ pub(crate) fn period_subtitle(period: &Period, is_current: bool, today: Date, ne
 
 /// When a salary arrives, in words, e.g. "on the last banking day of the
 /// month".
-pub(crate) fn pay_day_text(pay_day: PayDay) -> String {
+pub fn pay_day_text(pay_day: PayDay) -> String {
     match pay_day {
         PayDay::DayOfMonth { day: 31, shift: Shift::Earlier } | PayDay::BusinessDayBeforeEnd(1) => {
             gettext("on the last banking day of the month")
@@ -203,7 +203,7 @@ pub(crate) fn pay_day_text(pay_day: PayDay) -> String {
 
 /// What the salary hint above a report says.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SalaryHint {
+pub enum SalaryHint {
     /// Periods follow a detected salary the user hasn't confirmed.
     Unconfirmed { payer: String, pay_day: PayDay },
     /// No salary was found: calendar months.
@@ -216,7 +216,7 @@ pub(crate) enum SalaryHint {
 
 /// The hint to show above the report of a period, if any: only in salary
 /// mode; lateness only on the current period.
-pub(crate) fn salary_hint(
+pub fn salary_hint(
     mode: PeriodMode,
     salary: &SalaryAnalysis,
     next: Option<NextSalary>,
@@ -239,7 +239,7 @@ pub(crate) fn salary_hint(
 }
 
 impl SalaryHint {
-    pub(crate) fn text(&self) -> String {
+    pub fn text(&self) -> String {
         match self {
             SalaryHint::Unconfirmed { payer, pay_day } => {
                 // Translators: {payer} e.g. "ACME GmbH", {pay_day} e.g. "on
@@ -262,7 +262,7 @@ impl SalaryHint {
 
 /// The current salary period in one sentence: since when, what was spent
 /// and what is left. `None` for other periods.
-pub(crate) fn salary_headline(report: &PeriodReport, settings: Settings) -> Option<String> {
+pub fn salary_headline(report: &PeriodReport, settings: Settings) -> Option<String> {
     let period = &report.period;
     if !report.is_current || !matches!(period.start_kind, PeriodStart::SalaryArrived { .. }) {
         return None;
@@ -301,13 +301,13 @@ pub(crate) fn salary_headline(report: &PeriodReport, settings: Settings) -> Opti
 
 /// "Average 2.900,00 €", or with a comparison, "Average 2.900,00 € · 18 %
 /// more than usual" is left to the caller.
-pub(crate) fn average_text(average: Money, settings: Settings) -> String {
+pub fn average_text(average: Money, settings: Settings) -> String {
     // Translators: the average of earlier periods, e.g. "Average 2.900,00 €".
     gettext("Average {amount}").replace("{amount}", &money_text(settings, average))
 }
 
 /// The pace line of the current period.
-pub(crate) fn pace_text(pace: Pace, settings: Settings) -> String {
+pub fn pace_text(pace: Pace, settings: Settings) -> String {
     // Translators: {spent} and {usual} are amounts.
     gettext("{spent} spent so far. Usually {usual} by this day.")
         .replace("{spent}", &money_text(settings, pace.spent_so_far))
@@ -316,7 +316,7 @@ pub(crate) fn pace_text(pace: Pace, settings: Settings) -> String {
 
 /// A category line's subtitle: its share and how it compares with earlier
 /// periods, e.g. "27 % · 18 % more than usual".
-pub(crate) fn category_subtitle(
+pub fn category_subtitle(
     amount: Money,
     share_permille: Option<i32>,
     average: Option<Money>,
@@ -340,7 +340,7 @@ pub(crate) fn category_subtitle(
 
 /// The chart's period label: the month, with the year in January, e.g.
 /// "Nov" or "Jan '27".
-pub(crate) fn chart_label(period: &Period) -> String {
+pub fn chart_label(period: &Period) -> String {
     let month = period.label_month;
     if month.month == 1 {
         // Translators: a month and a two-digit year on the chart's axis,
@@ -354,7 +354,7 @@ pub(crate) fn chart_label(period: &Period) -> String {
 }
 
 /// What the income and spending chart shows, for screen readers.
-pub(crate) fn trend_summary(points: &[(TrendPoint, Period)], today: Date, settings: Settings) -> Option<String> {
+pub fn trend_summary(points: &[(TrendPoint, Period)], today: Date, settings: Settings) -> Option<String> {
     let (first, last) = (points.first()?, points.last()?);
     let highest = points.iter().max_by_key(|(point, _)| point.spending.minor())?;
     let lowest = points.iter().min_by_key(|(point, _)| point.spending.minor())?;
@@ -385,7 +385,7 @@ fn amount_in_period((point, period): &(TrendPoint, Period), today: Date, setting
 
 /// The line under the chart: the average left over and savings rate of
 /// the complete periods shown.
-pub(crate) fn trend_footer(points: &[TrendPoint], settings: Settings) -> Option<String> {
+pub fn trend_footer(points: &[TrendPoint], settings: Settings) -> Option<String> {
     let (first, _) = points.split_first()?;
     let currency = first.left_over.currency();
     let income: i128 = points.iter().map(|point| i128::from(point.real_income.minor())).sum();
@@ -409,7 +409,7 @@ pub(crate) fn trend_footer(points: &[TrendPoint], settings: Settings) -> Option<
 /// A budget's figures in words, e.g. "312,00 € of 400,00 € · 88,00 € left
 /// · On track" or "438,00 € of 400,00 € · 38,00 € over"; a warning is
 /// its badge's ([`budget_badge`]).
-pub(crate) fn budget_subtitle(status: &BudgetStatus, settings: Settings) -> String {
+pub fn budget_subtitle(status: &BudgetStatus, settings: Settings) -> String {
     // Translators: {spent} and {available} are amounts, e.g. "312,00 € of
     // 400,00 €".
     let mut parts = vec![gettext("{spent} of {available}")
@@ -446,10 +446,10 @@ pub(crate) fn budget_subtitle(status: &BudgetStatus, settings: Settings) -> Stri
 /// A warning badge: its level, its words, and what screen readers say
 /// (a sentence, not a fragment).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Badge {
-    pub(crate) level: AlertLevel,
-    pub(crate) text: String,
-    pub(crate) accessible: String,
+pub struct Badge {
+    pub level: AlertLevel,
+    pub text: String,
+    pub accessible: String,
 }
 
 /// How much of a budget is used, e.g. "92%".
@@ -460,7 +460,7 @@ fn used_text(status: &BudgetStatus, format: NumberFormat) -> String {
 
 /// The badge of a budget that needs a warning: over it, nearly used up,
 /// or spent faster than the period allows.
-pub(crate) fn budget_badge(status: &BudgetStatus, settings: Settings) -> Option<Badge> {
+pub fn budget_badge(status: &BudgetStatus, settings: Settings) -> Option<Badge> {
     let level = status.pace.level()?;
     let (text, accessible) = match status.pace {
         BudgetPace::OnTrack => return None,
@@ -493,7 +493,7 @@ pub(crate) fn budget_badge(status: &BudgetStatus, settings: Settings) -> Option<
 }
 
 /// The badge of a period with more spent than received, by `amount`.
-pub(crate) fn overspent_badge(amount: Money, settings: Settings) -> Badge {
+pub fn overspent_badge(amount: Money, settings: Settings) -> Badge {
     let amount = magnitude_text(amount, settings);
     Badge {
         level: AlertLevel::Over,
@@ -506,7 +506,7 @@ pub(crate) fn overspent_badge(amount: Money, settings: Settings) -> Badge {
 
 /// The badge of a forecast whose balance drops below zero before the
 /// period ends (`salary_periods`: before the next salary).
-pub(crate) fn shortfall_badge(shortfall: &Shortfall, salary_periods: bool, today: Date, settings: Settings) -> Badge {
+pub fn shortfall_badge(shortfall: &Shortfall, salary_periods: bool, today: Date, settings: Settings) -> Badge {
     let amount = magnitude_text(shortfall.amount, settings);
     let date = day_text(shortfall.date, today);
     let (text, accessible) = if salary_periods {
@@ -530,14 +530,14 @@ pub(crate) fn shortfall_badge(shortfall: &Shortfall, salary_periods: bool, today
 /// What a "Needs Attention" row says: what is the matter, and where to
 /// look.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AttentionText {
-    pub(crate) title: String,
-    pub(crate) subtitle: String,
+pub struct AttentionText {
+    pub title: String,
+    pub subtitle: String,
 }
 
 /// `item` in words; `category`: its budget's category name, `period_end`:
 /// the current period's last day.
-pub(crate) fn attention_text(
+pub fn attention_text(
     item: &Attention,
     category: &str,
     salary_periods: bool,
@@ -587,7 +587,7 @@ pub(crate) fn attention_text(
 
 /// What a budget's level bar shows, for screen readers, e.g. "312,00 € of
 /// 400,00 € spent, 88,00 € left".
-pub(crate) fn budget_value_text(status: &BudgetStatus, settings: Settings) -> String {
+pub fn budget_value_text(status: &BudgetStatus, settings: Settings) -> String {
     let remaining = magnitude_text(status.remaining, settings);
     let left = if status.remaining.is_negative() {
         gettext("{amount} over").replace("{amount}", &remaining)
@@ -603,13 +603,13 @@ pub(crate) fn budget_value_text(status: &BudgetStatus, settings: Settings) -> St
 }
 
 /// Why a budget is paused.
-pub(crate) fn paused_budget_text() -> String {
+pub fn paused_budget_text() -> String {
     gettext("Paused: this category no longer counts as spending. Remove the budget, or make the category count as spending again.")
 }
 
 /// How often a recurring payment comes, e.g. "Monthly" or "Every 3
 /// months".
-pub(crate) fn cadence_text(cadence: Cadence) -> String {
+pub fn cadence_text(cadence: Cadence) -> String {
     match cadence {
         Cadence::Weekly => gettext("Weekly"),
         Cadence::BiWeekly => gettext("Every 2 weeks"),
@@ -624,7 +624,7 @@ pub(crate) fn cadence_text(cadence: Cadence) -> String {
 /// A recurring payment's subtitle: its category, cadence, whether the
 /// amount varies or the user marked it, and when it comes next (or came
 /// last), e.g. "Groceries · Monthly · next 3 Dec".
-pub(crate) fn series_subtitle(series: &RecurringSeries, category: Option<&str>, today: Date) -> String {
+pub fn series_subtitle(series: &RecurringSeries, category: Option<&str>, today: Date) -> String {
     let mut parts: Vec<String> = category.map(str::to_string).into_iter().collect();
     parts.push(cadence_text(series.cadence));
     if series.amount_kind == AmountKind::Variable {
@@ -649,7 +649,7 @@ pub(crate) fn series_subtitle(series: &RecurringSeries, category: Option<&str>, 
 /// What a transaction's details say about the recurring payment it
 /// belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SeriesMembership {
+pub struct SeriesMembership {
     pub(crate) cadence: Cadence,
     /// The user marked it as recurring.
     pub(crate) manual: bool,
@@ -663,20 +663,20 @@ impl SeriesMembership {
 
 /// Which recurring payment a transaction belongs to, for its details:
 /// "Monthly · marked by you" or "Monthly · found automatically".
-pub(crate) fn series_membership(membership: SeriesMembership) -> String {
+pub fn series_membership(membership: SeriesMembership) -> String {
     let how = if membership.manual { gettext("marked by you") } else { gettext("found automatically") };
     format!("{} · {how}", cadence_text(membership.cadence))
 }
 
 /// A recent price change, e.g. "was 9,99 €".
-pub(crate) fn price_change_text(change: PriceChange, settings: Settings) -> String {
+pub fn price_change_text(change: PriceChange, settings: Settings) -> String {
     // Translators: the amount before a price change, e.g. "was 9,99 €".
     gettext("was {amount}").replace("{amount}", &money_text(settings, change.from))
 }
 
 /// The line under the fixed costs heading, e.g. "About 1.234,00 € per
 /// month in fixed costs and subscriptions"; `None` without any.
-pub(crate) fn recurring_summary(report: &RecurringReport, settings: Settings) -> Option<String> {
+pub fn recurring_summary(report: &RecurringReport, settings: Settings) -> Option<String> {
     let mut parts = Vec::new();
     if !report.monthly_out.is_zero() {
         // Translators: {amount} e.g. "1.234,00 €".
@@ -710,15 +710,15 @@ pub(crate) fn per_day_amount(amount: Money) -> Money {
 /// What the forecast card says: a headline, lines under it and a note on
 /// what it is based on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ForecastText {
-    pub(crate) headline: String,
-    pub(crate) lines: Vec<String>,
-    pub(crate) note: String,
+pub struct ForecastText {
+    pub headline: String,
+    pub lines: Vec<String>,
+    pub note: String,
 }
 
 /// The forecast in words; `salary_periods`: the period ends when the next
 /// salary arrives.
-pub(crate) fn forecast_text(forecast: &Forecast, salary_periods: bool, settings: Settings) -> ForecastText {
+pub fn forecast_text(forecast: &Forecast, salary_periods: bool, settings: Settings) -> ForecastText {
     if forecast.salary_overdue {
         return ForecastText {
             headline: gettext("Your salary is late, so the end of this period can’t be forecast yet."),
@@ -769,7 +769,7 @@ pub(crate) fn forecast_text(forecast: &Forecast, salary_periods: bool, settings:
 
 /// The "Still due" row's subtitle, e.g. "820,00 € in 7 payments" or
 /// "Nothing more is due in this period".
-pub(crate) fn due_summary(forecast: &Forecast, settings: Settings) -> String {
+pub fn due_summary(forecast: &Forecast, settings: Settings) -> String {
     if forecast.due.is_empty() {
         return gettext("Nothing more is due in this period.");
     }
@@ -795,7 +795,7 @@ pub(crate) fn due_summary(forecast: &Forecast, settings: Settings) -> String {
 
 /// A payment still due: when and how often, e.g. "3 Dec · Monthly" or
 /// "expected 3 Nov, late · Monthly".
-pub(crate) fn due_subtitle(payment: &DuePayment, today: Date) -> String {
+pub fn due_subtitle(payment: &DuePayment, today: Date) -> String {
     let when = if payment.date < today {
         // Translators: {date} e.g. "3 Nov".
         gettext("expected {date}, late").replace("{date}", &day_text(payment.date, today))
@@ -806,7 +806,7 @@ pub(crate) fn due_subtitle(payment: &DuePayment, today: Date) -> String {
 }
 
 /// What the forecast chart shows, for screen readers.
-pub(crate) fn forecast_summary(forecast: &Forecast, today: Date, settings: Settings) -> Option<String> {
+pub fn forecast_summary(forecast: &Forecast, today: Date, settings: Settings) -> Option<String> {
     let now = forecast.actual.last()?;
     // Translators: {amount} the balance today.
     let mut text = gettext("Balance today {amount}.").replace("{amount}", &money_text(settings, now.balance));
@@ -839,7 +839,7 @@ fn magnitude_text(amount: Money, settings: Settings) -> String {
 
 /// The mean of the newest twelve complete periods of a category trend
 /// (the current period `current` left out), with at least two.
-pub(crate) fn category_trend_average(points: &[CategoryTrendPoint], current: usize) -> Option<Money> {
+pub fn category_trend_average(points: &[CategoryTrendPoint], current: usize) -> Option<Money> {
     let complete: Vec<&CategoryTrendPoint> =
         points.iter().filter(|point| point.period_index != current).rev().take(12).collect();
     if complete.len() < 2 {
@@ -855,7 +855,7 @@ pub(crate) fn category_trend_average(points: &[CategoryTrendPoint], current: usi
 
 /// What the category trend chart shows, for screen readers: `points` are
 /// the newest periods shown.
-pub(crate) fn category_trend_summary(
+pub fn category_trend_summary(
     name: &str,
     points: &[(CategoryTrendPoint, Period)],
     average: Option<Money>,
@@ -889,7 +889,7 @@ pub(crate) fn category_trend_summary(
 
 /// The line under the category trend: the average per period and the
 /// current budget, e.g. "Average 312,00 € per period · Budget 400,00 €".
-pub(crate) fn category_trend_footer(average: Option<Money>, budget: Option<Money>, settings: Settings) -> String {
+pub fn category_trend_footer(average: Option<Money>, budget: Option<Money>, settings: Settings) -> String {
     let mut parts = Vec::new();
     if let Some(average) = average {
         // Translators: {amount} e.g. "312,00 €".
@@ -904,7 +904,7 @@ pub(crate) fn category_trend_footer(average: Option<Money>, budget: Option<Money
 
 /// The names of the user's accounts as transfers name them: those in
 /// Kontofux and those outside it.
-pub(crate) fn account_names(database: &Database) -> HashMap<TransferCounterpart, String> {
+pub fn account_names(database: &Database) -> HashMap<TransferCounterpart, String> {
     let tracked = database
         .account_groups
         .iter()
@@ -917,7 +917,7 @@ pub(crate) fn account_names(database: &Database) -> HashMap<TransferCounterpart,
 
 /// A transfer between the user's accounts on a transaction row, e.g. "To
 /// “Emergency Fund”" or "From your other account".
-pub(crate) fn transfer_text(account: Option<&str>, incoming: bool) -> String {
+pub fn transfer_text(account: Option<&str>, incoming: bool) -> String {
     match (account, incoming) {
         // Translators: a transfer between the user's accounts, {account}
         // its other account's name.
@@ -930,7 +930,7 @@ pub(crate) fn transfer_text(account: Option<&str>, incoming: bool) -> String {
 
 /// How Kontofux knows a transaction is a transfer between the user's
 /// accounts.
-pub(crate) fn transfer_found_text(found: TransferFound) -> String {
+pub fn transfer_found_text(found: TransferFound) -> String {
     match found {
         TransferFound::Iban => gettext("A transfer between your accounts, found by its IBAN"),
         TransferFound::Pair => gettext("A transfer between your accounts, matched with its booking on the other one"),
@@ -943,7 +943,7 @@ pub(crate) fn transfer_found_text(found: TransferFound) -> String {
 
 /// The name of a line of money in or out (`direction`) on the Reports tab
 /// that isn't a category's; `None` for a category.
-pub(crate) fn line_name(
+pub fn line_name(
     kind: LineKind,
     direction: Direction,
     accounts: &HashMap<TransferCounterpart, String>,
@@ -969,7 +969,7 @@ pub(crate) fn line_name(
 /// What the summary's income and spending hold besides income and
 /// purchases, e.g. "Income includes 120,00 € refunded and 500,00 € from
 /// your other accounts."; empty lines are left out.
-pub(crate) fn composition_lines(report: &PeriodReport, settings: Settings) -> Vec<String> {
+pub fn composition_lines(report: &PeriodReport, settings: Settings) -> Vec<String> {
     let mut lines = Vec::new();
     let amount = |money: Money| money_text(settings, money);
     match (report.refunds.is_zero(), report.moved_in.is_zero()) {
@@ -1001,7 +1001,7 @@ pub(crate) fn composition_lines(report: &PeriodReport, settings: Settings) -> Ve
 /// Why Kontofux suggests a group of transactions as transfers, with how
 /// many and how recent: "Named like you · 3 transactions · latest 3 Nov
 /// 2026".
-pub(crate) fn suggestion_subtitle(suggestion: &TransferSuggestion, settings: Settings) -> IbanText {
+pub fn suggestion_subtitle(suggestion: &TransferSuggestion, settings: Settings) -> IbanText {
     let reason = match suggestion.reason {
         SuggestionReason::OwnName => gettext("Named like an account holder"),
         SuggestionReason::TransferText => gettext("Its text says it is a transfer"),

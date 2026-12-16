@@ -32,10 +32,10 @@ use gettextrs::gettext;
 use kontofux_core::reports::{PayerKey, PeriodMode, SalaryAnalysis, SalaryChoice};
 use kontofux_core::Settings;
 
-use crate::change::Change;
 use crate::plain_text;
-use crate::report_text::{money_text, pay_day_text};
 use crate::window::KontofuxWindow;
+use kontofux_app::change::Change;
+use kontofux_app::report_text::{money_text, pay_day_text};
 
 /// Most payers the dialog offers.
 const MAX_CANDIDATES: usize = 8;
@@ -106,7 +106,7 @@ fn candidate_subtitle(salary: &SalaryAnalysis, index: usize, settings: Settings)
     gettext("About {amount}, usually {pay_day}; last on {date}")
         .replace("{amount}", &money_text(settings, candidate.typical_amount))
         .replace("{pay_day}", &pay_day_text(candidate.pay_day))
-        .replace("{date}", &crate::dates::format_date(candidate.last_date))
+        .replace("{date}", &kontofux_app::dates::format_date(candidate.last_date))
 }
 
 /// Opens "Choose Salary" on `window`.

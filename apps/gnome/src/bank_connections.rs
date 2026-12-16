@@ -32,11 +32,12 @@ use crate::bank_setup::{
     self, accounts_not_linked_text, action_button, connection_of, page, plain_row, show_failure, AccountLinkForm,
     TanMediumForm, TanMethodForm,
 };
-use crate::change::Change;
-use crate::iban_text::{self, IbanText, Piece};
+use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::alert;
 use crate::KontofuxWindow;
+use kontofux_app::change::Change;
+use kontofux_app::iban_text::{IbanText, Piece};
 
 /// How far back "Fetch Older Transactions" suggests to go, in days.
 const HISTORY_PRESELECTION_DAYS: i64 = 365;
@@ -272,7 +273,7 @@ impl Connections {
         if let Some(customer_id) = &settings.customer_id {
             login_group.add(&plain_row(&gettext("Customer ID"), Some(customer_id)));
         }
-        let last_sync = connection.last_sync.map_or_else(|| gettext("Never"), crate::dates::format_timestamp);
+        let last_sync = connection.last_sync.map_or_else(|| gettext("Never"), kontofux_app::dates::format_timestamp);
         login_group.add(&plain_row(&gettext("Last Synchronized"), Some(&last_sync)));
         let method = settings.tan_method.as_ref().map_or_else(
             || gettext("Not chosen"),
@@ -421,7 +422,7 @@ impl Connections {
 
     /// Asks from which day on to fetch transactions, then synchronizes.
     async fn fetch_older(self: &Rc<Self>, id: u64) {
-        let today = crate::dates::today();
+        let today = kontofux_app::dates::today();
         let calendar = gtk::Calendar::new();
         let initial = today.add_days(-HISTORY_PRESELECTION_DAYS);
         if let Some(date) = crate::dates::to_glib(initial) {

@@ -22,8 +22,8 @@
 // sidebar selection has, how old prices are, the rows of the Holdings page
 // (positions and movements) with their texts and accessible labels, the
 // depot's header figures, its distribution by security type and a
-// position's details. The widgets (`crate::holdings_view`,
-// `crate::depot_overview`) only show what this computes.
+// position's details. The widgets (the GNOME app's `holdings_view`,
+// `depot_overview`) only show what this computes.
 //
 // Every figure that isn't known is "—" (never a partial sum presented as
 // the whole); a gain always carries its sign and, for assistive technology,
@@ -31,7 +31,7 @@
 
 use std::collections::BTreeMap;
 
-use gettextrs::{gettext, ngettext};
+use crate::i18n::{gettext, ngettext};
 use kontofux_core::depot::calc::{self, CostSource, Gain, QuantityMatch};
 use kontofux_core::depot::{EntryKind, EntrySource, EntryState, SecurityEntry, SecurityKind, SnapshotSource};
 use kontofux_core::{
@@ -39,11 +39,13 @@ use kontofux_core::{
     QuantityKind, SecurityPrice, Settings,
 };
 
+use crate::dates;
+use crate::depot_bank_details;
 use crate::detail_row::DetailTexts;
-use crate::{dates, depot_bank_details, i18n};
+use crate::i18n;
 
 /// Shown for a figure that isn't known.
-pub(crate) const UNKNOWN: &str = "—";
+pub const UNKNOWN: &str = "—";
 
 /// Prices older than this many days are named in the sidebar.
 pub(crate) const OLD_PRICE_DAYS: i64 = 3;
@@ -52,7 +54,7 @@ pub(crate) const STALE_PRICE_DAYS: i64 = 5;
 
 /// The most purchases and sales a position's detail lists itself; the
 /// Movements list shows all of them.
-pub(crate) const DETAIL_ENTRIES: usize = 100;
+pub const DETAIL_ENTRIES: usize = 100;
 
 // ---------------------------------------------------------------------------
 // Pages per selection
@@ -60,7 +62,7 @@ pub(crate) const DETAIL_ENTRIES: usize = 100;
 
 /// What the sidebar's selection holds, as far as the pages care.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum ScopeContent {
+pub enum ScopeContent {
     /// One securities account.
     OneDepot(u64),
     /// Several accounts, all of them securities accounts.
@@ -72,7 +74,7 @@ pub(crate) enum ScopeContent {
 
 /// What the selection holds: `accounts` are its accounts and their types,
 /// `single` whether one account itself is selected.
-pub(crate) fn scope_content(accounts: &[(u64, AccountType)], single: bool) -> ScopeContent {
+pub fn scope_content(accounts: &[(u64, AccountType)], single: bool) -> ScopeContent {
     match accounts {
         [(id, AccountType::Depot)] if single => ScopeContent::OneDepot(*id),
         [] => ScopeContent::Mixed,
@@ -82,14 +84,14 @@ pub(crate) fn scope_content(accounts: &[(u64, AccountType)], single: bool) -> Sc
 }
 
 /// The names of the main view's pages (see `window.ui`).
-pub(crate) const OVERVIEW_PAGE: &str = "overview";
-pub(crate) const HOLDINGS_PAGE: &str = "holdings";
-pub(crate) const TRANSACTIONS_PAGE: &str = "transactions";
-pub(crate) const REPORTS_PAGE: &str = "reports";
+pub const OVERVIEW_PAGE: &str = "overview";
+pub const HOLDINGS_PAGE: &str = "holdings";
+pub const TRANSACTIONS_PAGE: &str = "transactions";
+pub const REPORTS_PAGE: &str = "reports";
 
 /// Which pages besides the Overview a selection has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Pages {
+pub struct Pages {
     pub(crate) holdings: bool,
     pub(crate) transactions: bool,
     pub(crate) reports: bool,
@@ -99,7 +101,7 @@ impl Pages {
     /// One securities account: its holdings. Only securities accounts: the
     /// (empty) Transactions page, which says where purchases and sales
     /// are. Anything else: transactions and reports.
-    pub(crate) fn of(content: ScopeContent) -> Pages {
+    pub fn of(content: ScopeContent) -> Pages {
         match content {
             ScopeContent::OneDepot(_) => Pages { holdings: true, transactions: false, reports: false },
             ScopeContent::OnlyDepots => Pages { holdings: false, transactions: true, reports: false },
@@ -107,7 +109,7 @@ impl Pages {
         }
     }
 
-    pub(crate) fn shows(&self, page: &str) -> bool {
+    pub fn shows(&self, page: &str) -> bool {
         match page {
             HOLDINGS_PAGE => self.holdings,
             TRANSACTIONS_PAGE => self.transactions,
@@ -117,7 +119,7 @@ impl Pages {
     }
 
     /// The page to switch to when `shown` disappears: the Overview.
-    pub(crate) fn fallback(&self, shown: &str) -> Option<&'static str> {
+    pub fn fallback(&self, shown: &str) -> Option<&'static str> {
         (!self.shows(shown)).then_some(OVERVIEW_PAGE)
     }
 }
@@ -149,7 +151,7 @@ pub(crate) fn price_age(as_of: Date, today: Date) -> PriceAge {
 
 /// A depot's sidebar subtitle: its value, with "prices from 2 Dec" when
 /// they are old.
-pub(crate) fn sidebar_subtitle(value: &str, prices_as_of: Option<Date>, today: Date) -> String {
+pub fn sidebar_subtitle(value: &str, prices_as_of: Option<Date>, today: Date) -> String {
     match prices_as_of {
         Some(as_of) if price_age(as_of, today) != PriceAge::Current => {
             // Translators: a securities account's value in the sidebar, e.g.
@@ -167,7 +169,7 @@ pub(crate) fn sidebar_subtitle(value: &str, prices_as_of: Option<Date>, today: D
 // ---------------------------------------------------------------------------
 
 /// An amount with its currency symbol, e.g. "1.234,56 €".
-pub(crate) fn money_text(amount: Money, settings: Settings) -> String {
+pub fn money_text(amount: Money, settings: Settings) -> String {
     format!("{} {}", settings.format_money(amount), i18n::currency_symbol(amount.currency().as_str()))
 }
 
@@ -292,7 +294,7 @@ fn gain_words(gain: &Gain, settings: Settings) -> String {
 // ---------------------------------------------------------------------------
 
 /// Every security type, in the order they are listed.
-pub(crate) const KINDS: [SecurityKind; 9] = [
+pub const KINDS: [SecurityKind; 9] = [
     SecurityKind::Stock,
     SecurityKind::Etf,
     SecurityKind::Fund,
@@ -309,7 +311,7 @@ fn kind_order(kind: SecurityKind) -> usize {
 }
 
 /// The name of a group of securities of `kind` ("Stocks", "ETFs").
-pub(crate) fn kind_label(kind: SecurityKind) -> String {
+pub fn kind_label(kind: SecurityKind) -> String {
     match kind {
         SecurityKind::Stock => gettext("Stocks"),
         SecurityKind::Etf => gettext("ETFs"),
@@ -338,8 +340,8 @@ pub(crate) enum YearGain {
 
 /// One security of a depot, as its row shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PositionRow {
-    pub(crate) security_id: u64,
+pub struct PositionRow {
+    pub security_id: u64,
     pub(crate) name: String,
     pub(crate) kind: SecurityKind,
     /// The ISIN, else the WKN.
@@ -355,9 +357,9 @@ pub(crate) struct PositionRow {
     /// The entries don't explain the bank's quantity (D.5).
     pub(crate) mismatch: bool,
     /// Nothing held any more.
-    pub(crate) closed: bool,
+    pub closed: bool,
     /// Its figures can't be computed (absurd amounts only).
-    pub(crate) uncomputable: bool,
+    pub uncomputable: bool,
     /// The realised gain of every sale, if known and any.
     pub(crate) realised: Option<Money>,
     pub(crate) realised_this_year: YearGain,
@@ -392,7 +394,7 @@ impl PositionRow {
 
 /// The positions of the depot `account_id`, in no particular order;
 /// `year` is the current one (for its realised gain).
-pub(crate) fn position_rows(database: &Database, account_id: u64, year: i32) -> Vec<PositionRow> {
+pub fn position_rows(database: &Database, account_id: u64, year: i32) -> Vec<PositionRow> {
     let snapshots = database.depot_snapshots(account_id);
     database
         .depot_position_ids(account_id)
@@ -451,7 +453,7 @@ pub(crate) fn position_rows(database: &Database, account_id: u64, year: i32) -> 
 
 /// How the positions are ordered.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum PositionSort {
+pub enum PositionSort {
     /// The most valuable first.
     #[default]
     Value,
@@ -462,7 +464,7 @@ pub(crate) enum PositionSort {
 
 impl PositionSort {
     /// The value of the "holdings.sort" action's state.
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             PositionSort::Value => "value",
             PositionSort::Name => "name",
@@ -470,7 +472,7 @@ impl PositionSort {
         }
     }
 
-    pub(crate) fn from_name(name: &str) -> Option<PositionSort> {
+    pub fn from_name(name: &str) -> Option<PositionSort> {
         [PositionSort::Value, PositionSort::Name, PositionSort::Gain].into_iter().find(|sort| sort.name() == name)
     }
 }
@@ -497,13 +499,13 @@ pub(crate) fn sort_positions(rows: &mut [PositionRow], sort: PositionSort) {
 
 /// The security types the open positions in `rows` have, in [`KINDS`]
 /// order.
-pub(crate) fn kinds_present(rows: &[PositionRow]) -> Vec<SecurityKind> {
+pub fn kinds_present(rows: &[PositionRow]) -> Vec<SecurityKind> {
     KINDS.into_iter().filter(|kind| rows.iter().any(|row| !row.closed && row.kind == *kind)).collect()
 }
 
 /// One row of the positions list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HoldingsItem {
+pub enum HoldingsItem {
     Position(Box<PositionRow>),
     /// The heading of the closed positions, which follow it if expanded.
     ClosedHeading {
@@ -515,7 +517,7 @@ pub(crate) enum HoldingsItem {
 /// The positions list: the open positions of type `kind` (all types for
 /// `None`) ordered by `sort`, then the heading of the closed ones (of any
 /// type) and, if `closed_expanded`, the closed ones by name.
-pub(crate) fn holdings_items(
+pub fn holdings_items(
     mut rows: Vec<PositionRow>,
     sort: PositionSort,
     kind: Option<SecurityKind>,
@@ -537,23 +539,23 @@ pub(crate) fn holdings_items(
 
 /// What a position's row says.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PositionTexts {
-    pub(crate) title: String,
-    pub(crate) subtitle: String,
-    pub(crate) value: String,
+pub struct PositionTexts {
+    pub title: String,
+    pub subtitle: String,
+    pub value: String,
     /// The gain (or what is known instead), empty if nothing.
-    pub(crate) gain: String,
+    pub gain: String,
     /// Whether `gain` is a loss (shown red).
-    pub(crate) loss: bool,
+    pub loss: bool,
     /// Why the row has a warning icon.
-    pub(crate) warning: Option<String>,
+    pub warning: Option<String>,
     /// The row for assistive technology.
-    pub(crate) accessible: String,
+    pub accessible: String,
 }
 
 /// The texts of a position's row; `statement_date` is the day of the
 /// depot's newest snapshot.
-pub(crate) fn position_texts(row: &PositionRow, statement_date: Option<Date>, settings: Settings) -> PositionTexts {
+pub fn position_texts(row: &PositionRow, statement_date: Option<Date>, settings: Settings) -> PositionTexts {
     let mut details: Vec<String> = row.identifier.iter().cloned().collect();
     if let Some(quantity) = row.quantity.filter(|_| !row.closed) {
         details.push(holding_text(&quantity, row.price.as_ref(), settings));
@@ -618,7 +620,7 @@ pub(crate) fn position_texts(row: &PositionRow, statement_date: Option<Date>, se
 }
 
 /// "Closed Positions (2)".
-pub(crate) fn closed_heading_text(count: usize) -> String {
+pub fn closed_heading_text(count: usize) -> String {
     gettext("Closed Positions ({n})").replace("{n}", &count.to_string())
 }
 
@@ -628,8 +630,8 @@ pub(crate) fn closed_heading_text(count: usize) -> String {
 
 /// A depot's header figures.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DepotSummary {
-    pub(crate) value: Option<Money>,
+pub struct DepotSummary {
+    pub value: Option<Money>,
     /// The day (and time) of the valuation's prices, and who made it.
     pub(crate) prices: Option<(Date, Option<u16>, SnapshotSource)>,
     /// The bank's statement didn't arrive complete.
@@ -645,7 +647,7 @@ pub(crate) struct DepotSummary {
 }
 
 /// The header figures of the depot `account_id` with the positions `rows`.
-pub(crate) fn depot_summary(database: &Database, account_id: u64, rows: &[PositionRow]) -> DepotSummary {
+pub fn depot_summary(database: &Database, account_id: u64, rows: &[PositionRow]) -> DepotSummary {
     let valuation = database.depot_valuation(account_id);
     let open: Vec<&PositionRow> = rows.iter().filter(|row| !row.closed).collect();
     let known: Vec<&Gain> = open.iter().filter_map(|row| row.gain.as_ref()).collect();
@@ -704,7 +706,7 @@ fn day_and_time(day: Date, minutes: Option<u16>) -> String {
 
 /// "Prices as of 9 December 2026, 17:30 · from your bank", or that there
 /// are no prices yet.
-pub(crate) fn prices_text(summary: &DepotSummary) -> String {
+pub fn prices_text(summary: &DepotSummary) -> String {
     let Some((day, minutes, source)) = summary.prices else {
         return gettext("No prices yet");
     };
@@ -719,7 +721,7 @@ pub(crate) fn prices_text(summary: &DepotSummary) -> String {
 }
 
 /// The warning that prices are stale, if they are.
-pub(crate) fn stale_prices_text(summary: &DepotSummary, today: Date) -> Option<String> {
+pub fn stale_prices_text(summary: &DepotSummary, today: Date) -> Option<String> {
     let (day, ..) = summary.prices?;
     if price_age(day, today) != PriceAge::Stale {
         return None;
@@ -730,7 +732,7 @@ pub(crate) fn stale_prices_text(summary: &DepotSummary, today: Date) -> Option<S
 }
 
 /// "+2.310,12 € (+10,4 %)" or "—", and whether it is a loss.
-pub(crate) fn unrealised_text(summary: &DepotSummary, settings: Settings) -> (String, bool) {
+pub fn unrealised_text(summary: &DepotSummary, settings: Settings) -> (String, bool) {
     match &summary.unrealised {
         Some(gain) => (gain_text(gain, settings), gain.amount.is_negative()),
         None => (UNKNOWN.to_string(), false),
@@ -739,7 +741,7 @@ pub(crate) fn unrealised_text(summary: &DepotSummary, settings: Settings) -> (St
 
 /// "+305,50 €" or "—" (no sales this year count as nothing realised), and
 /// whether it is a loss.
-pub(crate) fn realised_text(summary: &DepotSummary, currency: Currency, settings: Settings) -> (String, bool) {
+pub fn realised_text(summary: &DepotSummary, currency: Currency, settings: Settings) -> (String, bool) {
     match summary.realised_this_year {
         Some(gain) => (signed_money_text(gain, settings), gain.is_negative()),
         None if summary.realised_left_out > 0 => (UNKNOWN.to_string(), false),
@@ -748,7 +750,7 @@ pub(crate) fn realised_text(summary: &DepotSummary, currency: Currency, settings
 }
 
 /// Why some positions are left out of the header's gains, if any are.
-pub(crate) fn left_out_text(summary: &DepotSummary) -> Option<String> {
+pub fn left_out_text(summary: &DepotSummary) -> Option<String> {
     let left_out = summary.unrealised_left_out.max(summary.realised_left_out);
     (left_out > 0).then(|| {
         ngettext(
@@ -761,7 +763,7 @@ pub(crate) fn left_out_text(summary: &DepotSummary) -> Option<String> {
 }
 
 /// The heading of what was realised this year: "Realised in 2026".
-pub(crate) fn realised_heading(year: i32) -> String {
+pub fn realised_heading(year: i32) -> String {
     // Translators: {year} is the current year, e.g. "Realised in 2026".
     gettext("Realised in {year}").replace("{year}", &year.to_string())
 }
@@ -769,7 +771,7 @@ pub(crate) fn realised_heading(year: i32) -> String {
 /// Why a linked depot can't show what it should, if it can't: its bank
 /// doesn't send statements of holdings, or asks for a TAN for them or for the
 /// movements, so "Synchronize All" leaves them out.
-pub(crate) fn bank_note(linked: bool, services: Option<&AccountServices>, movements_need_tan: bool) -> Option<String> {
+pub fn bank_note(linked: bool, services: Option<&AccountServices>, movements_need_tan: bool) -> Option<String> {
     let services = services.filter(|_| linked)?;
     if services.holdings == Availability::NotOffered && services.depot_movements == Availability::NotOffered {
         return Some(gettext("Your bank doesn’t provide statements of this securities account to Kontofux."));
@@ -800,25 +802,25 @@ pub(crate) fn movements_tan_note() -> String {
 
 /// The value of one security type and its share of the depot's value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct KindShare {
-    pub(crate) kind: SecurityKind,
-    pub(crate) value: Money,
+pub struct KindShare {
+    pub kind: SecurityKind,
+    pub value: Money,
     /// In tenths of a percent, rounded.
-    pub(crate) per_mille: i64,
+    pub per_mille: i64,
 }
 
 /// How a depot's value is spread over security types.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Distribution {
+pub struct Distribution {
     /// The most valuable type first.
-    pub(crate) shares: Vec<KindShare>,
+    pub shares: Vec<KindShare>,
     /// Open positions without a value in the depot's currency (left out).
-    pub(crate) unknown: usize,
+    pub unknown: usize,
 }
 
 /// The distribution of the open positions `rows` of a depot in `currency`
 /// over their types.
-pub(crate) fn distribution(rows: &[PositionRow], currency: Currency) -> Distribution {
+pub fn distribution(rows: &[PositionRow], currency: Currency) -> Distribution {
     let mut sums: BTreeMap<usize, i128> = BTreeMap::new();
     let mut unknown = 0;
     for row in rows.iter().filter(|row| !row.closed) {
@@ -850,12 +852,12 @@ fn rounded_share(part: i128, total: i128) -> i64 {
 }
 
 /// "60,3 %".
-pub(crate) fn share_text(per_mille: i64, settings: Settings) -> String {
+pub fn share_text(per_mille: i64, settings: Settings) -> String {
     format!("{} %", settings.number_format().format_fixed(per_mille, 1))
 }
 
 /// A type's line for assistive technology: "ETFs, 18.204,11 €, 74,3 %".
-pub(crate) fn share_accessible(share: &KindShare, settings: Settings) -> String {
+pub fn share_accessible(share: &KindShare, settings: Settings) -> String {
     format!(
         "{}, {}, {}",
         kind_label(share.kind),
@@ -870,21 +872,21 @@ pub(crate) fn share_accessible(share: &KindShare, settings: Settings) -> String 
 
 /// One purchase, sale, transfer or split, as its row shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MovementRow {
-    pub(crate) entry: SecurityEntry,
-    pub(crate) security_name: String,
+pub struct MovementRow {
+    pub entry: SecurityEntry,
+    pub security_name: String,
 }
 
 /// One row of the Movements list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum MovementItem {
+pub enum MovementItem {
     Month(i32, u32),
     Entry(Box<MovementRow>),
 }
 
 /// The entries of the depot `account_id` (only of `security` if given),
 /// newest first.
-pub(crate) fn movement_rows(database: &Database, account_id: u64, security: Option<u64>) -> Vec<MovementRow> {
+pub fn movement_rows(database: &Database, account_id: u64, security: Option<u64>) -> Vec<MovementRow> {
     let mut rows: Vec<MovementRow> = database
         .security_entries(account_id)
         .filter(|entry| security.is_none_or(|id| entry.security_id == id))
@@ -898,7 +900,7 @@ pub(crate) fn movement_rows(database: &Database, account_id: u64, security: Opti
 }
 
 /// `rows` (newest first) under a heading per month.
-pub(crate) fn movement_items(rows: Vec<MovementRow>) -> Vec<MovementItem> {
+pub fn movement_items(rows: Vec<MovementRow>) -> Vec<MovementItem> {
     let mut items = Vec::with_capacity(rows.len() + rows.len() / 4 + 1);
     let mut month = None;
     for row in rows {
@@ -914,15 +916,15 @@ pub(crate) fn movement_items(rows: Vec<MovementRow>) -> Vec<MovementItem> {
 
 /// What an entry's row says.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EntryTexts {
-    pub(crate) title: String,
-    pub(crate) subtitle: String,
+pub struct EntryTexts {
+    pub title: String,
+    pub subtitle: String,
     /// The cash it moved, if known: paid (negative) or received.
-    pub(crate) amount: Option<Money>,
+    pub amount: Option<Money>,
     /// It isn't counted, or the bank reversed it.
-    pub(crate) status: Option<String>,
-    pub(crate) linked: bool,
-    pub(crate) accessible: String,
+    pub status: Option<String>,
+    pub linked: bool,
+    pub accessible: String,
 }
 
 /// "Buy 1,2345 × 121,50 €", "Transfer In 10 · cost unknown", "Split 1:4".
@@ -957,7 +959,7 @@ pub(crate) fn action_text(kind: &EntryKind, settings: Settings) -> String {
 
 /// The texts of an entry's row; with the security's name in the title
 /// (the Movements list) or without it (a position's detail).
-pub(crate) fn entry_texts(row: &MovementRow, with_security: bool, settings: Settings) -> EntryTexts {
+pub fn entry_texts(row: &MovementRow, with_security: bool, settings: Settings) -> EntryTexts {
     let entry = &row.entry;
     let action = action_text(&entry.kind, settings);
     let source = match entry.source {
@@ -991,7 +993,7 @@ pub(crate) fn entry_texts(row: &MovementRow, with_security: bool, settings: Sett
 }
 
 /// Says that an entry is linked to its cash payment.
-pub(crate) fn linked_text() -> String {
+pub fn linked_text() -> String {
     gettext("Linked to its payment")
 }
 
@@ -1001,37 +1003,37 @@ pub(crate) fn linked_text() -> String {
 
 /// What a position's detail says, line by line.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PositionDetail {
+pub struct PositionDetail {
     /// "ISIN IE00B0000007 · WKN A0DEMO · ETFs".
-    pub(crate) identifiers: String,
-    pub(crate) value: String,
+    pub identifiers: String,
+    pub value: String,
     /// "152,3417 × 119,50 €".
-    pub(crate) holding: String,
+    pub holding: String,
     /// "Price as of 9 December 2026".
-    pub(crate) price_as_of: Option<String>,
-    pub(crate) gain: String,
-    pub(crate) loss: bool,
+    pub price_as_of: Option<String>,
+    pub gain: String,
+    pub loss: bool,
     /// "Cost 16.301,71 € · average 107,0094 €".
-    pub(crate) cost: String,
+    pub cost: String,
     /// "Cost basis from your entries", or why it is unknown.
-    pub(crate) cost_source: String,
+    pub cost_source: String,
     /// The mismatch banner's text (D.5).
-    pub(crate) mismatch: Option<String>,
+    pub mismatch: Option<String>,
     /// "Your bank's average purchase price: … (not used: …)".
-    pub(crate) bank_unused: Option<String>,
+    pub bank_unused: Option<String>,
     /// "Realised +305,50 € (2026: +305,50 €) · Taxes withheld 50,00 €".
-    pub(crate) realised: Option<String>,
-    pub(crate) realised_loss: bool,
+    pub realised: Option<String>,
+    pub realised_loss: bool,
     /// Some sales count after taxes withheld.
-    pub(crate) after_taxes: Option<String>,
-    pub(crate) dividends: Option<String>,
+    pub after_taxes: Option<String>,
+    pub dividends: Option<String>,
     /// What else the bank says about the position and the security.
-    pub(crate) bank: Vec<DetailTexts>,
+    pub bank: Vec<DetailTexts>,
 }
 
 /// The detail of the security `security_id` in the depot `account_id`;
 /// `None` if it has no figures there. `year` is the current one.
-pub(crate) fn position_detail(
+pub fn position_detail(
     database: &Database,
     account_id: u64,
     security_id: u64,
@@ -1226,13 +1228,13 @@ pub(crate) fn mismatch_text(matched: QuantityMatch, kind: QuantityKind, settings
 }
 
 /// The note below a position's figures.
-pub(crate) fn tax_note() -> String {
+pub fn tax_note() -> String {
     gettext("Gains before taxes; not a tax statement.")
 }
 
 /// The button that shows all of a position's entries, if the detail
 /// doesn't list them all.
-pub(crate) fn more_entries_text(total: usize) -> Option<String> {
+pub fn more_entries_text(total: usize) -> Option<String> {
     (total > DETAIL_ENTRIES).then(|| {
         ngettext(
             "Show All {n} Purchase and Sale",

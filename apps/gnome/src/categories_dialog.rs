@@ -43,10 +43,10 @@ use kontofux_core::reports::{
 };
 use kontofux_core::{Category, Database};
 
-use crate::change::Change;
 use crate::plain_text;
 use crate::widgets::boxed_list;
 use crate::window::KontofuxWindow;
+use kontofux_app::change::Change;
 
 /// Most rules a rule page lists at once.
 const MAX_SHOWN: usize = 200;
@@ -181,11 +181,11 @@ pub(crate) struct RowSpec {
 pub(crate) fn category_layout(categories: &[Category]) -> Vec<(u64, Vec<RowSpec>)> {
     let ids: std::collections::HashSet<u64> = categories.iter().map(|c| c.id).collect();
     let mut groups: Vec<(u64, Vec<RowSpec>)> = Vec::new();
-    for category in crate::categories::tree_order(categories) {
+    for category in kontofux_app::categories::tree_order(categories) {
         let child = category.parent_id.is_some_and(|parent| ids.contains(&parent));
         let spec = RowSpec {
             id: category.id,
-            name: crate::categories::display_name(category),
+            name: kontofux_app::categories::display_name(category),
             color: category.color,
             role: category.role,
             child,
@@ -563,7 +563,7 @@ impl Manager {
     fn ask_rename(self: &Rc<Self>, id: u64) {
         let Some(category) = self.read(|db| db.category(id).cloned()).flatten() else { return };
         let entry = plain_text::entry_row(&gettext("Name"));
-        entry.set_text(&crate::categories::display_name(&category));
+        entry.set_text(&kontofux_app::categories::display_name(&category));
         limit_name(&entry);
         let list = boxed_list();
         list.append(&entry);
@@ -602,11 +602,11 @@ impl Manager {
         else {
             return;
         };
-        let name = crate::categories::display_name(&category);
-        let full_names = crate::categories::full_names(&categories);
+        let name = kontofux_app::categories::display_name(&category);
+        let full_names = kontofux_app::categories::full_names(&categories);
         let parent_name = category.parent_id.and_then(|parent| full_names.get(&parent).cloned());
         // Where the user's choices can move: any category not deleted.
-        let targets: Vec<u64> = crate::categories::tree_order(&categories)
+        let targets: Vec<u64> = kontofux_app::categories::tree_order(&categories)
             .into_iter()
             .filter(|c| c.id != id && c.parent_id != Some(id))
             .map(|c| c.id)
@@ -657,7 +657,7 @@ impl Manager {
         let Some((rules, names, accounts)) = self.read(|db| {
             let accounts: std::collections::HashMap<u64, String> =
                 db.account_groups.iter().flat_map(|group| &group.accounts).map(|a| (a.id, a.name.clone())).collect();
-            (db.category_rules().to_vec(), crate::categories::full_names(db.categories()), accounts)
+            (db.category_rules().to_vec(), kontofux_app::categories::full_names(db.categories()), accounts)
         }) else {
             return;
         };
@@ -794,7 +794,7 @@ impl Manager {
             self.builtins.remove(&row);
         }
         let Some((disabled, labels)) = self.read(|db| {
-            let mut names = crate::categories::full_names(db.categories());
+            let mut names = kontofux_app::categories::full_names(db.categories());
             let labels: std::collections::HashMap<_, String> =
                 db.categories().iter().filter_map(|c| Some((c.builtin?, names.remove(&c.id)?))).collect();
             (db.report_settings().disabled_builtin_rules.clone(), labels)

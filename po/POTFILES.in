@@ -1,6 +1,9 @@
 # List of source files containing translatable strings.
-# Please keep the sources and the data files each sorted alphabetically
-# (the data files last, the order the catalogs' entries have).
+# Please keep the sources and the data files each sorted alphabetically,
+# the Rust sources by file name whichever crate they are in (a module that
+# moves between apps/gnome and crates/kontofux-app keeps its place, and its
+# strings theirs in the catalogs), the data files last (the order the
+# catalogs' entries have).
 apps/gnome/resources/account-dialog.ui
 apps/gnome/resources/edit-group-dialog.ui
 apps/gnome/resources/reports-view.ui
@@ -11,29 +14,29 @@ apps/gnome/resources/window.ui
 apps/gnome/src/account_dialog.rs
 apps/gnome/src/accounts.rs
 apps/gnome/src/address_book.rs
-apps/gnome/src/amount_entry.rs
+crates/kontofux-app/src/amount_entry.rs
 apps/gnome/src/application.rs
 apps/gnome/src/bank_connections.rs
-apps/gnome/src/bank_details.rs
-apps/gnome/src/bank_facts.rs
+crates/kontofux-app/src/bank_details.rs
+crates/kontofux-app/src/bank_facts.rs
 apps/gnome/src/bank_progress.rs
 apps/gnome/src/bank_prompts.rs
 apps/gnome/src/bank_service.rs
 apps/gnome/src/bank_setup.rs
 apps/gnome/src/bank_sync.rs
 apps/gnome/src/budget_dialog.rs
-apps/gnome/src/categories.rs
+crates/kontofux-app/src/categories.rs
 apps/gnome/src/categories_dialog.rs
 apps/gnome/src/categorise_dialog.rs
 apps/gnome/src/category_picker.rs
 apps/gnome/src/chart.rs
-apps/gnome/src/dates.rs
-apps/gnome/src/depot_bank_details.rs
+crates/kontofux-app/src/dates.rs
+crates/kontofux-app/src/depot_bank_details.rs
 apps/gnome/src/depot_dialogs.rs
-apps/gnome/src/depot_edit.rs
+crates/kontofux-app/src/depot_edit.rs
 apps/gnome/src/depot_overview.rs
-apps/gnome/src/depot_payments.rs
-apps/gnome/src/depot_rows.rs
+crates/kontofux-app/src/depot_payments.rs
+crates/kontofux-app/src/depot_rows.rs
 apps/gnome/src/detail_row.rs
 apps/gnome/src/edit_group_dialog.rs
 apps/gnome/src/flicker.rs
@@ -41,6 +44,7 @@ apps/gnome/src/forecast_chart.rs
 apps/gnome/src/held_orders.rs
 apps/gnome/src/holdings_view.rs
 apps/gnome/src/i18n.rs
+crates/kontofux-app/src/i18n.rs
 apps/gnome/src/iban_rows.rs
 apps/gnome/src/import_dialog.rs
 apps/gnome/src/order_review.rs
@@ -49,9 +53,10 @@ apps/gnome/src/password_dialog.rs
 apps/gnome/src/payment_dialog.rs
 apps/gnome/src/payment_form.rs
 apps/gnome/src/payment_orders_view.rs
+crates/kontofux-app/src/payment_orders_view.rs
 apps/gnome/src/recipient_picker.rs
 apps/gnome/src/recurring_dialog.rs
-apps/gnome/src/report_text.rs
+crates/kontofux-app/src/report_text.rs
 apps/gnome/src/reports.rs
 apps/gnome/src/reports_view.rs
 apps/gnome/src/rule_dialog.rs
@@ -63,9 +68,9 @@ apps/gnome/src/shortcuts.rs
 apps/gnome/src/standing_orders_view.rs
 apps/gnome/src/statements_view.rs
 apps/gnome/src/tan_image.rs
-apps/gnome/src/transaction_details.rs
+crates/kontofux-app/src/transaction_details.rs
 apps/gnome/src/transaction_dialog.rs
-apps/gnome/src/transaction_rows.rs
+crates/kontofux-app/src/transaction_rows.rs
 apps/gnome/src/transactions.rs
 apps/gnome/src/transfer_shortcut.rs
 apps/gnome/src/transfers_dialog.rs

@@ -11,8 +11,8 @@
 // purchase or sale, the entries of its securities account.
 //
 // The order is what people look for: who, how much, what for and when, on
-// which account; the payments of a batch; then (in `crate::transactions`)
-// what they can change; then, behind a heading to open, what only helps with
+// which account; the payments of a batch; then (in the GNOME app's
+// `transactions`) what they can change; then, behind a heading to open, what only helps with
 // a question to the bank: references, and its technical codes last. Each part
 // is a function returning its rows, and a row without a value is left out.
 // What the bank says beyond the fields is in `crate::bank_details`.
@@ -23,7 +23,7 @@
 // only fill in what the bank left out, and only if the bank names no other
 // IBAN, and the row says so.
 
-use gettextrs::gettext;
+use crate::i18n::gettext;
 use kontofux_core::extras::keys;
 use kontofux_core::reports::{Transfer, TransferCounterpart, TransferFound};
 use kontofux_core::sepa::{normalize_iban, validate_any_iban};
@@ -39,31 +39,27 @@ use crate::transaction_rows::provisional_label;
 
 /// What to show of a transaction, besides what can be changed about it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct TransactionDetails {
+pub struct TransactionDetails {
     /// Who, how much, what for, when, on which account.
-    pub(crate) payment: Vec<DetailTexts>,
+    pub payment: Vec<DetailTexts>,
     /// The payments of a batch the bank booked as one.
-    pub(crate) batch: Section,
+    pub batch: Section,
     /// References and technical codes, for below what can be changed.
-    pub(crate) more: Section,
+    pub more: Section,
 }
 
 /// What the list the transaction is in knows about it.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct DetailsContext {
+pub struct DetailsContext {
     /// It moved money between the user's accounts.
-    pub(crate) transfer: Option<Transfer>,
+    pub transfer: Option<Transfer>,
     /// The list has transactions of several accounts.
-    pub(crate) several_accounts: bool,
-    pub(crate) settings: Settings,
+    pub several_accounts: bool,
+    pub settings: Settings,
 }
 
 /// The details of `tx`.
-pub(crate) fn transaction_details(
-    database: &Database,
-    tx: &Transaction,
-    context: DetailsContext,
-) -> TransactionDetails {
+pub fn transaction_details(database: &Database, tx: &Transaction, context: DetailsContext) -> TransactionDetails {
     let settings = context.settings;
     let owner = database.account(tx.account_id).and_then(|account| account.owner.as_deref());
     TransactionDetails {
@@ -114,18 +110,18 @@ pub(crate) enum Origin {
 
 /// Something about the other side and who says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Known {
-    pub(crate) text: String,
+pub struct Known {
+    pub text: String,
     pub(crate) origin: Origin,
 }
 
 /// The other side of a transaction as far as it is known.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct OtherSide {
-    pub(crate) name: Option<Known>,
+pub struct OtherSide {
+    pub name: Option<Known>,
     /// Plain if it is a valid IBAN, else as the bank sent it.
-    pub(crate) iban: Option<Known>,
-    pub(crate) bic: Option<Known>,
+    pub iban: Option<Known>,
+    pub bic: Option<Known>,
 }
 
 /// The other side as one source names it.
@@ -141,7 +137,7 @@ impl OtherSide {
     /// also one no longer in the history, else (if it is a `transfer` between the user's
     /// accounts) by the other account. Either only counts if the bank names
     /// no other IBAN.
-    pub(crate) fn of(database: &Database, tx: &Transaction, transfer: Option<Transfer>) -> Self {
+    pub fn of(database: &Database, tx: &Transaction, transfer: Option<Transfer>) -> Self {
         let mut known = OtherSide::default();
         known.fill_in(
             Party {

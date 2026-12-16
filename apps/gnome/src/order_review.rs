@@ -28,13 +28,13 @@ use crate::application::KontofuxApplication;
 use crate::bank_prompts::suspension_text;
 use crate::bank_service::{self, BankFailure};
 use crate::bank_setup::{page, plain_row};
-use crate::change::Change;
-use crate::dates::format_date;
 use crate::payment_dialog::scrolled;
 use crate::payment_form::{format_amount, schedule_text};
 use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
+use kontofux_app::change::Change;
+use kontofux_app::dates::format_date;
 
 /// Lets the backend prepare `order` for review (reserving its id first)
 /// and checks that the prepared order is `order`'s. On failure tells the
@@ -179,7 +179,7 @@ pub(crate) fn review_page(
     on_send: impl Fn(PaymentOrder, PreparedOrder) + 'static,
 ) -> adw::NavigationPage {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    let what = gtk::Label::new(Some(&crate::payment_orders_view::kind_label(order.kind())));
+    let what = gtk::Label::new(Some(&kontofux_app::payment_orders_view::kind_label(order.kind())));
     what.add_css_class("dim-label");
     let amount = gtk::Label::new(Some(&format_amount(app, order.amount())));
     amount.add_css_class("title-1");
