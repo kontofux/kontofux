@@ -1034,8 +1034,9 @@ Files next to `database.kfxdb` (`storage.rs`):
   `manual`, `set-aside`, `replaced`, `.bak`, `.v<N>.bak`, `.damaged*` and
   unknown files are never deleted automatically. The newest is never
   pruned, nor one dated more than a day ahead (clock changes). One switch
-  ("Back Up Automatically") turns off the automatic and the "before …"
-  backups (not the one before a password change, which the save makes).
+  ("Back Up Automatically") turns off the automatic and every "before …"
+  backup, the one before a password change too (a restore always keeps the
+  database it replaces).
 - A backup is skipped (logged, told once per session) unless twice the
   database's size is free on its disk (`kontofux_platform::disk`; unknown:
   made). A backup never fails or delays a save.

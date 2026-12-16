@@ -410,7 +410,9 @@ impl DatabaseFile {
             // save of the session from reaching the disk.
             match hash_on_disk(&self.path) {
                 Ok(Some(hash)) if hash == state.hash => {
-                    if changes_password {
+                    // One switch for every "before ..." backup: a user who
+                    // turned backups off wants no copy with the old password.
+                    if changes_password && state.policy.is_none_or(|policy| policy.automatic) {
                         // Best effort: a backup never fails a save.
                         match backups::keep(&self.path, now, BackupReason::BeforePasswordChange) {
                             Ok(_) => {
@@ -866,6 +868,12 @@ fn restore_with(
         log::warn!("Could not date the documents the replaced database may refer to: {e}");
     }
     fs_atomic::write_via_temp_file(path, &sealed, publish).map_err(write_error)?;
+    if before_restore.is_some() {
+        match backups::prune(path, BackupClass::BeforeChange, backups::KEEP_BEFORE_CHANGE, now) {
+            Ok(_) => {}
+            Err(e) => log::warn!("Could not delete old backups: {e}"),
+        }
+    }
 
     let missing_documents = blobs.iter().filter(|&&id| !store.contains(id)).count();
     let file = DatabaseFile::new(path, lock, &sealed, &database, None);
@@ -1305,6 +1313,33 @@ mod tests {
         unlocked.file.set_backup_policy(BackupPolicy { automatic: false, ..policy(10, |_| None) });
         assert_eq!(save(100 * HOUR).automatic_backup, None);
         assert!(names_in_backups(&dir).is_empty());
+    }
+
+    /// Switched off, backups are off before a password change too; and a
+    /// restore keeps only the newest five "before ..." backups like any.
+    #[test]
+    fn the_switch_covers_the_password_change_and_a_restore_prunes() {
+        let dir = TempDir::new("storage-switch-and-restore-prune");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "old");
+        unlocked.file.set_backup_policy(BackupPolicy { automatic: false, ..policy(10, |_| None) });
+        let new_key = change_password_test(&unlocked.key, "old", "new").unwrap();
+        unlocked.file.save_at(&new_key, &unlocked.database, at(10), PasswordChange::KeepBackup).unwrap();
+        assert!(names_in_backups(&dir).is_empty(), "{:?}", names_in_backups(&dir));
+
+        for second in 20..25 {
+            let source = BackupSource::Version { key: &new_key, database: &unlocked.database };
+            unlocked.file.back_up(BackupReason::BeforeImport, at(second), source).unwrap();
+        }
+        drop(unlocked);
+        let previous = listed(&path, BackupKind::Previous);
+        let candidate = open_backup_test(&path, &previous, "old").unwrap();
+        drop(restore_test(&path, candidate, at(30)));
+
+        let names = names_in_backups(&dir);
+        assert_eq!(names.len(), KEEP_BEFORE_CHANGE, "{names:?}");
+        assert_eq!(names[4], "1970-01-01T000030Z-before-restore.kfxdb");
+        assert_eq!(names[0], "1970-01-01T000021Z-before-import.kfxdb", "the oldest went");
     }
 
     /// A version not saved yet is written as a backup of its own; the
