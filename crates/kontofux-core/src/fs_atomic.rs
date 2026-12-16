@@ -218,7 +218,7 @@ fn place_via_temp_file(
         Ok(placed)
     })();
     // Also after publishing: renaming a name onto another link of the same
-    // file does nothing, leaving the temp name.
+    // file does nothing on Unix, leaving the temp name.
     match fs::remove_file(&tmp_path) {
         // Published: the temp name is only a leftover, removed under the
         // lock at the next unlock.
@@ -324,7 +324,7 @@ pub(crate) fn sync_dir(_dir: &Path) -> io::Result<()> {
 /// Neither name is followed if it is a symlink. Not durable on its own:
 /// the caller syncs the directories.
 pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    match rename_no_replace(from, to) {
+    match rename_without_replacing(from, to) {
         Ok(()) => Ok(()),
         Err(e) if !is_unsupported(&e) => Err(e),
         Err(_) => rename_if_absent(from, to),
@@ -335,9 +335,18 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 /// just before: not atomic, so only for names only Kontofux writes, under
 /// the database's lock (or unguessable ones).
 fn rename_if_absent(from: &Path, to: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(to) {
+    refuse_if_present(fs::symlink_metadata(to))?;
+    fs::rename(from, to)
+}
+
+/// Refuses (fails closed) unless `lookup`, a look at a name, found nothing
+/// there: anything found is [`io::ErrorKind::AlreadyExists`]; an error
+/// other than [`io::ErrorKind::NotFound`] (no access, a delete pending on
+/// Windows) is returned as it is, as nothing proves the name free.
+fn refuse_if_present<T>(lookup: io::Result<T>) -> io::Result<()> {
+    match lookup {
         Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
 }
@@ -377,13 +386,13 @@ fn owner_only_dir_builder() -> fs::DirBuilder {
 
 /// Moves `tmp_path` to `path` unless `path` exists, failing with
 /// [`io::ErrorKind::AlreadyExists`] then. Atomically where the system
-/// offers a rename that never replaces ([`rename_no_replace`]), else by a
+/// offers a rename that never replaces ([`rename_without_replacing`]), else by a
 /// hard link (which never replaces either) and removal of the temp name;
 /// where there are no hard links either (FAT, exFAT, some network and FUSE
 /// file systems), by a rename checked just before ([`rename_if_absent`]:
 /// every caller writes under the database's lock or an unguessable name).
 fn publish_without_replacing(tmp_path: &Path, path: &Path) -> io::Result<()> {
-    publish_without_replacing_with(tmp_path, path, rename_no_replace, |tmp, path| fs::hard_link(tmp, path))
+    publish_without_replacing_with(tmp_path, path, rename_without_replacing, |tmp, path| fs::hard_link(tmp, path))
 }
 
 /// [`publish_without_replacing`] with the system's rename that never
@@ -411,8 +420,50 @@ fn publish_without_replacing_with(
 }
 
 /// Renames `from` to `to`, failing with [`io::ErrorKind::AlreadyExists`]
+/// if anything is at `to`: also a symlink, and also another hard link of
+/// `from`'s own file, which the systems' renames below don't all refuse.
+///
+/// Windows' `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` refuses an
+/// existing name only if it belongs to another file: onto another link of
+/// the same file it succeeds, deleting that link and renaming `from` in
+/// its place ([MS-FSA] 2.1.5.15.11 FileRenameInformation: "If
+/// TargetExistsSameFile is FALSE and InputBuffer.ReplaceIfExists is FALSE,
+/// the operation MUST be failed with STATUS_OBJECT_NAME_COLLISION", else
+/// the target link is deleted). macOS documents `RENAME_EXCL` only as
+/// failing if the target exists, and XNU has a shortcut for two links of
+/// the same file (nothing to do on case-sensitive volumes), so it isn't
+/// relied on for that case either. [`link_or_copy`]'s temp name is such a
+/// link to its source, and its target may be one too: a backup linked
+/// from the same file in the same second.
+///
+/// So `to` is looked at first ([`refuse_if_present`]; on Windows that
+/// lookup, like the rename's, ignores case and also finds a short name),
+/// then the system's rename refuses atomically any other file that
+/// appears after the look. Only another link of `from`'s own file
+/// appearing in between could still be renamed onto, and its content is
+/// `from`'s; every caller works under the database's lock or with an
+/// unguessable name.
+///
+/// [MS-FSA]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/87f86c9b-6c2a-4803-84b7-131a74a434fa
+fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    rename_without_replacing_with(from, to, rename_no_replace)
+}
+
+/// [`rename_without_replacing`] with the system's rename as a parameter,
+/// so tests can give it Windows' behaviour.
+fn rename_without_replacing_with(
+    from: &Path,
+    to: &Path,
+    rename_no_replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    refuse_if_present(fs::symlink_metadata(to))?;
+    rename_no_replace(from, to)
+}
+
+/// Renames `from` to `to`, failing with [`io::ErrorKind::AlreadyExists`]
 /// instead of replacing anything at `to` (also a symlink), atomically:
-/// `renameat2(RENAME_NOREPLACE)` on Linux.
+/// `renameat2(RENAME_NOREPLACE)` on Linux (which checks for the target
+/// before it checks whether both names are links of the same file).
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)] // core's unsafe code is in this file's system calls (lib.rs)
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
@@ -439,7 +490,8 @@ fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Renames `from` to `to` unless something is at `to`, atomically:
 /// `renamex_np(RENAME_EXCL)` on macOS (APFS and HFS+ support it; other file
-/// systems fail with `ENOTSUP`).
+/// systems fail with `ENOTSUP`). Not for two links of the same file
+/// ([`rename_without_replacing`]).
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)] // core's unsafe code is in this file's system calls (lib.rs)
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
@@ -454,12 +506,14 @@ fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Renames `from` to `to` unless something is at `to`, atomically:
+/// Renames `from` to `to` unless another file is at `to`, atomically:
 /// `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` (`fs::rename` always
-/// replaces), which every Windows file system supports; written through,
-/// as Windows has no directory fsync ([`sync_dir`]). Like `fs::rename`, it
-/// renames a symlink itself. Paths longer than `MAX_PATH` need Windows'
-/// long path support (Kontofux's data directory is far shorter).
+/// replaces), which every Windows file system supports. Another link of
+/// `from`'s own file at `to` is replaced ([`rename_without_replacing`]
+/// checks for that). Written through, as Windows has no directory fsync
+/// ([`sync_dir`]). Like `fs::rename`, it renames a symlink itself. Paths
+/// longer than `MAX_PATH` need Windows' long path support (Kontofux's data
+/// directory is far shorter).
 #[cfg(windows)]
 #[allow(unsafe_code)] // core's unsafe code is in this file's system calls (lib.rs)
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
@@ -807,6 +861,61 @@ mod tests {
         fs::create_dir(dir.join("folder")).unwrap();
         rename_no_replace(&dir.join("folder"), &dir.join("moved")).unwrap();
         assert!(dir.join("moved").is_dir(), "directories too");
+    }
+
+    /// Windows' rename without `MOVEFILE_REPLACE_EXISTING` (MS-FSA
+    /// FileRenameInformation) succeeds onto another link of the same file,
+    /// deleting that link: given to the check as the system's rename here,
+    /// so the check is tested on every system.
+    fn rename_like_windows_onto_a_link_of_the_same_file(from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+
+    #[test]
+    fn a_rename_onto_another_link_of_the_same_file_is_refused() {
+        let dir = TempDir::new("atomic-same-file");
+        let (from, to) = (dir.join(".to.tmp-1-ab"), dir.join("to"));
+        fs::write(&from, b"content").unwrap();
+        fs::hard_link(&from, &to).unwrap();
+
+        let error =
+            rename_without_replacing_with(&from, &to, rename_like_windows_onto_a_link_of_the_same_file).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(from.exists() && to.exists(), "both links stay");
+    }
+
+    /// The same through every path that publishes or moves, with the
+    /// system's own calls (on Windows, CI's run checks the real case).
+    #[test]
+    fn nothing_that_never_replaces_takes_over_another_link_of_the_same_file() {
+        let dir = TempDir::new("atomic-same-file-callers");
+        let (from, to) = (dir.join(".to.tmp-1-ab"), dir.join("to"));
+        fs::write(&from, b"content").unwrap();
+        fs::hard_link(&from, &to).unwrap();
+        type Move = fn(&Path, &Path) -> io::Result<()>;
+        let moves: [(&str, Move); 3] = [
+            ("rename_without_replacing", rename_without_replacing),
+            ("rename_new", rename_new),
+            ("publish_without_replacing", publish_without_replacing),
+        ];
+
+        for (name, rename) in moves {
+            let error = rename(&from, &to).expect_err(name);
+
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{name}");
+            assert!(from.exists() && to.exists(), "{name}: both links stay");
+        }
+    }
+
+    #[test]
+    fn only_a_name_proven_free_is_taken() {
+        let not_found = || Err::<(), _>(io::Error::from(io::ErrorKind::NotFound));
+        let denied = || Err::<(), _>(io::Error::from(io::ErrorKind::PermissionDenied));
+
+        assert!(refuse_if_present(not_found()).is_ok());
+        assert_eq!(refuse_if_present(Ok(())).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(refuse_if_present(denied()).unwrap_err().kind(), io::ErrorKind::PermissionDenied, "fails closed");
     }
 
     #[test]

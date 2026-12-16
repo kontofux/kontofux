@@ -139,8 +139,13 @@ Known gaps, port work for a Windows or macOS app (not needed by Linux):
   system lacks that (some Linux and macOS file systems), by a hard link, and
   where there are no hard links either (FAT, exFAT, some network and FUSE
   mounts), by a rename checked just before: not atomic, but every caller
-  writes under the database's lock or an unguessable name. `MoveFileExW`
-  needs Windows' long path support for paths over `MAX_PATH`.
+  writes under the database's lock or an unguessable name. Before any of
+  these, the target name is looked up and anything there refuses the move:
+  Windows' rename without replacing still renames onto another hard link
+  of the same file (deleting that link), and macOS' isn't documented for
+  that case; a temp name linked to the database is such a link when a
+  backup of it was just linked in the same second. `MoveFileExW` needs
+  Windows' long path support for paths over `MAX_PATH`.
 - macOS: `File::sync_all` is `fcntl(F_FULLFSYNC)`, also for the directory
   fsync; CI's macOS job runs the storage tests against it.
 - Windows: the bank helper launcher (`kontofux_platform::helper`) only
