@@ -35,10 +35,10 @@ use kontofux_app::lifecycle::LockTrigger;
 use kontofux_app::password_dialog::{ChangePasswordError, PasswordChanged};
 use kontofux_app::saver::SAVE_DELAY;
 use kontofux_app::undo::UndoOutcome;
-use kontofux_app::unlock_page::UnlockError;
+use kontofux_app::unlock_page::{CreateError, FirstPage, UnlockError};
 use kontofux_core::{
-    AccountType, AutoLock, Currency, Database, DatabaseError, Money, PaymentDraft, PaymentOrder, PaymentOrderKind,
-    PaymentOrderState, PaymentRules, Settings, Timestamp,
+    AccountType, AutoLock, Currency, Database, DatabaseError, Leftovers, Money, PaymentDraft, PaymentOrder,
+    PaymentOrderKind, PaymentOrderState, PaymentRules, Settings, Timestamp,
 };
 
 use support::{Fixture, PASSWORD};
@@ -145,6 +145,65 @@ fn a_created_database_nobody_wants_any_more_stays_locked() {
     assert!(fixture.app.session().is_none());
     assert!(fixture.recorder.heard().is_empty(), "{:?}", fixture.recorder.heard());
     assert!(reopen(&fixture, PASSWORD).is_ok(), "created, and its file lock released");
+}
+
+/// Leaves what an earlier database leaves next to its file: the backup
+/// and an old document nothing refers to.
+fn leave_an_earlier_database(fixture: &Fixture) -> std::path::PathBuf {
+    let data = fixture.app.dirs().app_data_dir().to_path_buf();
+    std::fs::create_dir_all(data.join("attachments")).unwrap();
+    std::fs::write(data.join("database.kfxdb.bak"), b"the backup").unwrap();
+    let blob = data.join("attachments").join(format!("{}.kfxblob", "ab".repeat(16)));
+    std::fs::write(&blob, b"a document").unwrap();
+    let month_ago = std::time::SystemTime::now() - Duration::from_secs(30 * 86_400);
+    std::fs::File::options().write(true).open(&blob).unwrap().set_modified(month_ago).unwrap();
+    blob
+}
+
+#[test]
+fn the_first_page_is_setup_only_when_nothing_was_left() {
+    let fixture = Fixture::without_database("first-page", Settings::default());
+    assert_eq!(fixture.host.wait(fixture.app.first_page()), FirstPage::Setup);
+
+    leave_an_earlier_database(&fixture);
+
+    assert_eq!(
+        fixture.host.wait(fixture.app.first_page()),
+        FirstPage::Recover(Leftovers { backup: true, attachments: 1, ..Leftovers::default() })
+    );
+    assert_eq!(fixture.host.wait(Fixture::new("first-page-login").app.first_page()), FirstPage::Login);
+}
+
+#[test]
+fn starting_over_sets_the_leftovers_aside_and_then_a_database_can_be_created() {
+    let fixture = Fixture::without_database("start-over", Settings::default());
+    let blob = leave_an_earlier_database(&fixture);
+    let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), || true));
+    assert_eq!(created, Err(CreateError::LeftoversFound), "never next to the backups");
+    let plan = fixture.app.plan_start_over();
+
+    assert_eq!(fixture.host.wait(fixture.app.start_over(plan)), Ok(()));
+
+    let folder = fixture.app.dirs().app_data_dir().join(plan.folder_name());
+    assert_eq!(std::fs::read(folder.join("database.kfxdb.bak")).unwrap(), b"the backup");
+    assert!(folder.join("attachments").join(blob.file_name().unwrap()).exists());
+    assert_eq!(fixture.host.wait(fixture.app.first_page()), FirstPage::Setup);
+    let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), || true));
+    assert!(matches!(created, Ok(Some(_))), "{created:?}");
+}
+
+#[test]
+fn a_created_database_collects_no_documents_it_never_had() {
+    let fixture = Fixture::without_database("create-no-gc", Settings::default());
+    let blob = leave_an_earlier_database(&fixture);
+    std::fs::remove_file(fixture.app.dirs().app_data_dir().join("database.kfxdb.bak")).unwrap();
+
+    let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), || true));
+
+    assert!(matches!(created, Ok(Some(_))), "{created:?}");
+    // A collection would be a task waiting for its worker.
+    fixture.host.run_until(|| fixture.host.tasks() == 0);
+    assert!(blob.exists(), "the earlier database's document stays");
 }
 
 #[test]

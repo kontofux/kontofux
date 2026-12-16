@@ -92,6 +92,9 @@ struct Inner {
     /// Makes the desktop session's end wait for an order being sent or a
     /// save (see [`App::session_ending`]).
     session_inhibition: RefCell<SessionInhibition<SessionEndInhibitor>>,
+    /// The time of a start over that failed part way, so that trying again
+    /// moves the rest into the same folder (see [`App::plan_start_over`]).
+    failed_start_over: Cell<Option<std::time::SystemTime>>,
     observers: Observers,
 }
 
@@ -301,6 +304,7 @@ impl App {
             idle: IdleMonitor::new(now),
             lock: LockRequest::default(),
             session_inhibition: RefCell::default(),
+            failed_start_over: Cell::new(None),
             observers: Observers::default(),
         }))
     }

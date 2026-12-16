@@ -116,6 +116,14 @@ mod imp {
         #[template_child]
         pub show_database_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub recover_status_page: TemplateChild<adw::StatusPage>,
+        #[template_child]
+        pub recover_error_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub recover_restore_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub recover_start_over_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub setup_password_entry: TemplateChild<gtk::PasswordEntry>,
         #[template_child]
         pub setup_strength_bar: TemplateChild<gtk::LevelBar>,

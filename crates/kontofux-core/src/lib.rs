@@ -29,6 +29,7 @@
 #![deny(unsafe_code)]
 
 mod attachments;
+mod backups;
 mod bank_link;
 pub mod contacts;
 mod crypto;
@@ -39,6 +40,7 @@ mod error;
 mod fingerprint;
 mod fs_atomic;
 mod import;
+mod leftovers;
 mod login_pin;
 mod model;
 mod number_format;
@@ -84,6 +86,7 @@ pub use database::{AccountDeletion, Database, GroupNameError, IdCounters, Overvi
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
 pub use import::{ImportAccountMatch, ImportSummary, ParsedStatement, MAX_IMPORT_FILE_LEN};
+pub use leftovers::Leftovers;
 pub use login_pin::{LoginSecret, LoginSecretError, PinChange, PinStorage};
 pub use model::{
     Account, AccountGroup, AccountLink, AccountServices, AccountType, Attachment, AttachmentKind, Availability,
@@ -187,7 +190,9 @@ pub fn open_database(path: &Path, password: &str) -> Result<UnlockedDatabase, Da
 /// should start with real content, not demo data) or left empty aside from
 /// the default category tree.
 ///
-/// Never overwrites an existing file ([`DatabaseError::AlreadyExists`]).
+/// Never overwrites an existing file ([`DatabaseError::AlreadyExists`]),
+/// and refuses next to backups of an earlier database
+/// ([`DatabaseError::LeftoversExist`], see [`database_leftovers`]).
 /// Runs the key derivation, so call it off the UI thread.
 pub fn create_database(
     path: &Path,
@@ -244,6 +249,36 @@ pub fn database_backup_exists(path: &Path) -> bool {
 /// call it off the UI thread.
 pub fn restore_database_backup(path: &Path) -> Result<Option<std::path::PathBuf>, DatabaseError> {
     storage::restore_backup(path)
+}
+
+/// What an earlier database left next to the database file at `path`:
+/// its backups and documents (counts only, nothing is opened). Next to a
+/// missing database file they mean the database was lost or moved, and
+/// creating a new one would endanger them: [`create_database`] refuses
+/// while they hold backups ([`DatabaseError::LeftoversExist`]). Does file
+/// I/O: call it off the UI thread.
+pub fn database_leftovers(path: &Path) -> std::io::Result<Leftovers> {
+    leftovers::find(path)
+}
+
+/// The name of the folder [`set_aside_database_leftovers`] moves the
+/// leftovers into at `now` (`orphaned-<UTC time>`, next to the database).
+pub fn leftovers_folder_name(now: std::time::SystemTime) -> String {
+    leftovers::folder_name(now)
+}
+
+/// Moves the leftovers of an earlier database next to the missing file at
+/// `path` into the folder [`leftovers_folder_name`] names, by renaming:
+/// nothing is copied or deleted. Returns that folder, `None` if nothing
+/// was left. Refuses with [`DatabaseError::AlreadyExists`] if the database
+/// file exists and with [`DatabaseError::Locked`] while it is open; after a
+/// failure, calling it again with the same `now` moves the rest into the
+/// same folder. Does file I/O: call it off the UI thread.
+pub fn set_aside_database_leftovers(
+    path: &Path,
+    now: std::time::SystemTime,
+) -> Result<Option<std::path::PathBuf>, DatabaseError> {
+    storage::set_aside_leftovers(path, now)
 }
 
 /// Loads user preferences from `path`, creating the file with default

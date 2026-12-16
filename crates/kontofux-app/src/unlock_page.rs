@@ -6,18 +6,160 @@
  */
 
 // What the pages before the database is unlocked check and say (the GNOME
-// app's `unlock_page` holds them): why unlocking failed, how strong a new
-// password is (only a warning, never a refusal: the key derivation makes
-// every guess slow), and whether a new password and its confirmation can
-// be used.
+// app's `unlock_page` holds them): which page comes first (a missing
+// database next to the backups of an earlier one is never mistaken for a
+// first start), why unlocking failed, how strong a new password is (only a
+// warning, never a refusal: the key derivation makes every guess slow),
+// and whether a new password and its confirmation can be used.
 
+use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use kontofux_core::DatabaseError;
+use kontofux_core::{DatabaseError, Leftovers};
 use zeroize::Zeroizing;
 
 use crate::i18n::gettext;
-use crate::message::UserMessage;
+use crate::message::{Question, UserMessage};
+
+/// The page shown first while the database is locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstPage {
+    /// Enter the password of the database.
+    Login,
+    /// The first start: choose the password of a new database.
+    Setup,
+    /// The database file is missing, but an earlier database left backups
+    /// or documents: restore one or start over (see
+    /// [`missing_database_message`]), never just a new database.
+    Recover(Leftovers),
+}
+
+impl FirstPage {
+    /// The page for whether the database file `exists` and what is `left`
+    /// next to it. When either is unknown (an I/O error) the password
+    /// page: it can't destroy anything, and unlocking says what is wrong.
+    pub fn of(exists: io::Result<bool>, left: io::Result<Leftovers>) -> FirstPage {
+        match (exists, left) {
+            (Ok(false), Ok(left)) if left.is_empty() => FirstPage::Setup,
+            (Ok(false), Ok(left)) => FirstPage::Recover(left),
+            (Ok(true), _) => FirstPage::Login,
+            (Err(e), _) | (_, Err(e)) => {
+                log::warn!("Could not check for the database file and its backups: {e}");
+                FirstPage::Login
+            }
+        }
+    }
+}
+
+/// The page [`FirstPage::Recover`] shows: its heading and text.
+pub fn missing_database_message() -> UserMessage {
+    UserMessage::alert(
+        gettext("Your Database Is Missing"),
+        gettext(
+            "Kontofux found backups of an earlier database, but not the database itself. It may have been moved or deleted.",
+        ),
+    )
+}
+
+/// The button of [`FirstPage::Recover`] that restores the backup (shown
+/// only if [`Leftovers::backup`]).
+pub fn restore_backup_label() -> String {
+    gettext("_Restore Backup…")
+}
+
+/// The button of [`FirstPage::Recover`] that sets the leftovers aside and
+/// creates a new database ([`StartOver`]).
+pub fn start_over_label() -> String {
+    gettext("_Start Over…")
+}
+
+/// Why the backup (`<name>.bak`) is offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreReason {
+    /// The database file is damaged ([`UnlockError::Damaged`]).
+    Damaged,
+    /// The database file is missing ([`FirstPage::Recover`]).
+    Missing,
+}
+
+/// Asks before the backup replaces the database (or takes the place of
+/// the missing one).
+pub fn restore_backup_question(reason: RestoreReason) -> Question {
+    let body = match reason {
+        RestoreReason::Damaged => gettext(
+            "The database file is damaged. Kontofux keeps a backup of the database as it was when you last started working with it. Changes made after that are not in the backup.\n\nThe damaged file is kept next to the database, so nothing is deleted.",
+        ),
+        RestoreReason::Missing => gettext(
+            "Kontofux keeps a backup of the database as it was when you last started working with it. Changes made after that are not in the backup.",
+        ),
+    };
+    Question {
+        message: UserMessage::alert(gettext("Restore the Backup?"), body),
+        cancel: gettext("_Cancel"),
+        confirm: gettext("_Restore Backup"),
+        destructive: false,
+    }
+}
+
+/// Starting over with an empty database next to the leftovers of an
+/// earlier one: they are moved into a folder of their own first (see
+/// `kontofux_core::set_aside_database_leftovers`), nothing is deleted.
+/// Made by [`crate::application::App::plan_start_over`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartOver {
+    /// Names the folder.
+    pub(crate) at: SystemTime,
+}
+
+impl StartOver {
+    /// The name of the folder the leftovers are moved into.
+    pub fn folder_name(&self) -> String {
+        kontofux_core::leftovers_folder_name(self.at)
+    }
+
+    /// Asks before starting over.
+    pub fn question(&self) -> Question {
+        Question {
+            message: UserMessage::alert(
+                gettext("Start Over With an Empty Database?"),
+                gettext("The backups and documents found are moved to the folder “{folder}”. Nothing is deleted.")
+                    .replace("{folder}", &self.folder_name()),
+            ),
+            cancel: gettext("_Cancel"),
+            confirm: gettext("_Start Over"),
+            destructive: true,
+        }
+    }
+}
+
+/// Why starting over failed ([`crate::application::App::start_over`]);
+/// what was moved so far stays moved, and trying again moves the rest
+/// into the same folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartOverError {
+    /// Another Kontofux has the database open.
+    AlreadyOpen,
+    /// The database file is there again (another Kontofux created it, or
+    /// it was put back): unlock it.
+    DatabaseFound,
+    /// Moving failed.
+    Failed,
+}
+
+impl StartOverError {
+    pub fn message(self) -> UserMessage {
+        UserMessage::text(match self {
+            StartOverError::AlreadyOpen => return UnlockError::AlreadyOpen.message(),
+            StartOverError::DatabaseFound => {
+                gettext("The database file is there again. Enter your password to open it.")
+            }
+            StartOverError::Failed => {
+                gettext("The backups and documents could not be moved aside. Nothing was deleted.")
+            }
+        })
+    }
+}
 
 /// Why the database could not be unlocked ([`crate::application::App::unlock`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +228,9 @@ impl UnlockError {
 pub enum CreateError {
     /// Another Kontofux has the file open (it was created meanwhile).
     AlreadyOpen,
+    /// Backups of an earlier database appeared next to the missing file
+    /// meanwhile: the first page is decided again ([`FirstPage::Recover`]).
+    LeftoversFound,
     Failed,
 }
 
@@ -94,6 +239,9 @@ impl CreateError {
     pub fn message(self) -> UserMessage {
         match self {
             CreateError::AlreadyOpen => UnlockError::AlreadyOpen.message(),
+            CreateError::LeftoversFound => UserMessage::text(gettext(
+                "Kontofux found backups of an earlier database, so it did not create a new one.",
+            )),
             CreateError::Failed => UserMessage::text(gettext("Could not create the database. Please try again.")),
         }
     }
@@ -211,6 +359,40 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
+    }
+
+    #[test]
+    fn the_first_page_never_offers_a_new_database_next_to_leftovers() {
+        let nothing = Leftovers::default();
+        let documents = Leftovers { attachments: 2, ..Leftovers::default() };
+        let failed = || io::Error::from(io::ErrorKind::PermissionDenied);
+
+        assert_eq!(FirstPage::of(Ok(false), Ok(nothing)), FirstPage::Setup);
+        assert_eq!(FirstPage::of(Ok(false), Ok(documents)), FirstPage::Recover(documents));
+        assert_eq!(FirstPage::of(Ok(true), Ok(nothing)), FirstPage::Login);
+        assert_eq!(FirstPage::of(Ok(true), Ok(documents)), FirstPage::Login, "backups next to a database");
+        assert_eq!(FirstPage::of(Ok(true), Err(failed())), FirstPage::Login);
+        assert_eq!(FirstPage::of(Err(failed()), Ok(nothing)), FirstPage::Login, "unknown: nothing destroyed");
+        assert_eq!(FirstPage::of(Ok(false), Err(failed())), FirstPage::Login);
+    }
+
+    #[test]
+    fn starting_over_names_the_folder_and_destroys_nothing_without_asking() {
+        let start_over = StartOver { at: SystemTime::UNIX_EPOCH };
+
+        let question = start_over.question();
+
+        assert_eq!(start_over.folder_name(), "orphaned-1970-01-01T000000Z");
+        assert_eq!(question.message.heading.as_deref(), Some("Start Over With an Empty Database?"));
+        assert_eq!(
+            question.message.body,
+            "The backups and documents found are moved to the folder “orphaned-1970-01-01T000000Z”. Nothing is deleted."
+        );
+        assert_eq!((question.cancel.as_str(), question.confirm.as_str()), ("_Cancel", "_Start Over"));
+        assert!(question.destructive);
+        assert_eq!(missing_database_message().heading.as_deref(), Some("Your Database Is Missing"));
+        assert!(!restore_backup_question(RestoreReason::Missing).message.body.contains("damaged"));
+        assert!(restore_backup_question(RestoreReason::Damaged).message.body.contains("damaged"));
     }
 
     #[test]

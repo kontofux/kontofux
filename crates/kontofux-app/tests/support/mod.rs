@@ -146,6 +146,11 @@ impl FakeHost {
         left
     }
 
+    /// The futures spawned that haven't ended.
+    pub fn tasks(&self) -> usize {
+        self.tasks.borrow().len()
+    }
+
     /// The keep-alive guards that live.
     pub fn kept_alive(&self) -> usize {
         self.kept_alive.get()

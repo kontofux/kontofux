@@ -18,10 +18,12 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Unlocking and creating the database, and changing its password. Each
-// runs the deliberately slow password key derivation on a worker thread.
-// Passwords arrive in zeroize-on-drop memory and are moved into the
-// worker, never copied; only the unlocked data key is kept.
+// Choosing the first page, unlocking and creating the database (or
+// starting over next to what an earlier one left), and changing its
+// password. Each runs the deliberately slow password key derivation (or
+// its file I/O) on a worker thread. Passwords arrive in zeroize-on-drop
+// memory and are moved into the worker, never copied; only the unlocked
+// data key is kept.
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -34,8 +36,16 @@ use super::App;
 use crate::change::Change;
 use crate::password_dialog::{ChangePasswordError, PasswordChanged};
 use crate::session::Session;
-use crate::unlock_page::{CreateError, UnlockError};
+use crate::unlock_page::{CreateError, FirstPage, StartOver, StartOverError, UnlockError};
 use crate::worker;
+
+/// How the session's database came to be open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opened {
+    Unlocked,
+    /// Just created: nothing in `attachments/` can be its own.
+    Created,
+}
 
 /// A database was unlocked or created, and its session started; what the
 /// session found left from the last run.
@@ -47,6 +57,65 @@ pub struct Unlocked {
 }
 
 impl App {
+    /// The page to show first while the database is locked (see
+    /// [`FirstPage::of`]); looks at the data directory on a worker.
+    pub fn first_page(&self) -> impl Future<Output = FirstPage> + 'static {
+        let path = self.dirs().database_path();
+        async move {
+            let found = worker::run("kontofux-first-page", move || {
+                (path.try_exists(), kontofux_core::database_leftovers(&path))
+            })
+            .await;
+            match found {
+                Ok((exists, left)) => FirstPage::of(exists, left),
+                Err(_) => {
+                    log::warn!("Could not check for the database file: the worker thread failed");
+                    FirstPage::Login
+                }
+            }
+        }
+    }
+
+    /// What starting over would do now, to ask the user
+    /// ([`StartOver::question`]) before [`Self::start_over`]: after a start
+    /// over that failed part way, the same folder again.
+    pub fn plan_start_over(&self) -> StartOver {
+        StartOver { at: self.0.failed_start_over.get().unwrap_or_else(std::time::SystemTime::now) }
+    }
+
+    /// Moves what an earlier database left next to the missing file into
+    /// the folder `plan` names (nothing is deleted), so that a new database
+    /// can be created ([`FirstPage::Setup`]).
+    pub fn start_over(&self, plan: StartOver) -> impl Future<Output = Result<(), StartOverError>> + 'static {
+        let app = self.clone();
+        async move {
+            let path = app.dirs().database_path();
+            let moved =
+                worker::run("kontofux-start-over", move || kontofux_core::set_aside_database_leftovers(&path, plan.at))
+                    .await;
+            let result = match moved {
+                Ok(Ok(folder)) => {
+                    if let Some(folder) = folder {
+                        log::info!("Moved the leftovers of an earlier database to {}", folder.display());
+                    }
+                    Ok(())
+                }
+                Ok(Err(DatabaseError::Locked)) => Err(StartOverError::AlreadyOpen),
+                Ok(Err(DatabaseError::AlreadyExists(_))) => Err(StartOverError::DatabaseFound),
+                Ok(Err(e)) => {
+                    log::error!("Could not move the leftovers of an earlier database aside: {e}");
+                    Err(StartOverError::Failed)
+                }
+                Err(_) => {
+                    log::error!("Could not move the leftovers of an earlier database aside: the worker thread failed");
+                    Err(StartOverError::Failed)
+                }
+            };
+            app.0.failed_start_over.set(result.is_err().then_some(plan.at));
+            result
+        }
+    }
+
     /// Unlocks the database with `password` and starts its session
     /// (observers hear [`super::AppObserver::session_started`]), if
     /// `still_wanted` says so once the key is derived: what asked may have
@@ -63,7 +132,7 @@ impl App {
             let path = app.dirs().database_path();
             let opened = worker::run("kontofux-unlock", move || kontofux_core::open_database(&path, &password)).await;
             match opened {
-                Ok(Ok(unlocked)) => Ok(app.start_session_if(unlocked, still_wanted)),
+                Ok(Ok(unlocked)) => Ok(app.start_session_if(unlocked, Opened::Unlocked, still_wanted)),
                 Ok(Err(e)) => {
                     log::warn!("Failed to unlock database: {e}");
                     Err(UnlockError::of(&e, &app.dirs().database_path()))
@@ -96,8 +165,12 @@ impl App {
             })
             .await;
             match created {
-                Ok(Ok(unlocked)) => Ok(app.start_session_if(unlocked, still_wanted)),
+                Ok(Ok(unlocked)) => Ok(app.start_session_if(unlocked, Opened::Created, still_wanted)),
                 Ok(Err(DatabaseError::Locked)) => Err(CreateError::AlreadyOpen),
+                Ok(Err(DatabaseError::LeftoversExist)) => {
+                    log::warn!("Did not create a database: backups of an earlier one are next to it");
+                    Err(CreateError::LeftoversFound)
+                }
                 Ok(Err(e)) => {
                     log::error!("Failed to create database: {e}");
                     Err(CreateError::Failed)
@@ -153,19 +226,26 @@ impl App {
     /// Starts the session of the just-opened database, unless
     /// `still_wanted` says no: then dropping it closes the file (and
     /// wipes the key), as if it had never been opened.
-    fn start_session_if(&self, unlocked: UnlockedDatabase, still_wanted: impl FnOnce() -> bool) -> Option<Unlocked> {
+    fn start_session_if(
+        &self,
+        unlocked: UnlockedDatabase,
+        opened: Opened,
+        still_wanted: impl FnOnce() -> bool,
+    ) -> Option<Unlocked> {
         if !still_wanted() {
             log::info!("Closed the opened database again: nothing asks for it any more");
             return None;
         }
-        Some(self.start_session(unlocked))
+        Some(self.start_session(unlocked, opened))
     }
 
     /// Makes the just-opened database the session: the saver, the
     /// analysis and the inactivity check begin; what the last run left
     /// behind is cleaned up; observers show the session and what was
-    /// found; old attachment files are collected.
-    fn start_session(&self, unlocked: UnlockedDatabase) -> Unlocked {
+    /// found; old attachment files are collected, unless the database was
+    /// just created: documents in the directory then belong to an earlier
+    /// database, and referring to none of them must not delete them.
+    fn start_session(&self, unlocked: UnlockedDatabase, opened: Opened) -> Unlocked {
         let referenced = unlocked.database.referenced_blobs();
         self.0.session.replace(Some(Session {
             database: Arc::new(unlocked.database),
@@ -177,7 +257,9 @@ impl App {
         self.0.idle.start(self);
         let started = self.clean_up_last_run();
         self.0.observers.tell(|observer| observer.session_started(started));
-        self.collect_attachment_garbage(referenced);
+        if opened == Opened::Unlocked {
+            self.collect_attachment_garbage(referenced);
+        }
         started
     }
 

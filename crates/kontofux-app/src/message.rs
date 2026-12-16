@@ -40,3 +40,15 @@ impl UserMessage {
         UserMessage { heading: Some(heading), body }
     }
 }
+
+/// An alert that asks before something is done: its heading and body, and
+/// the labels of its two responses (with mnemonics). Cancelling is the
+/// default; `destructive` says the confirming response can't be undone,
+/// so the shell marks it as such.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub message: UserMessage,
+    pub cancel: String,
+    pub confirm: String,
+    pub destructive: bool,
+}

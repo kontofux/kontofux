@@ -19,9 +19,10 @@
  */
 
 // The pages of `KontofuxWindow` before the database is unlocked: the
-// password page and the first-start setup page, their busy states and
-// error messages, and the offer to restore the backup when the database
-// file is damaged.
+// password page, the first-start setup page and the page for a missing
+// database next to an earlier one's backups, their busy states and error
+// messages, and the offer to restore the backup when the database file is
+// damaged or missing.
 //
 // Unlocking and creating run the deliberately slow password key
 // derivation on a worker thread (`App::unlock`, `App::create`). Passwords
@@ -37,7 +38,9 @@ use gtk::{gio, glib};
 
 use crate::window::KontofuxWindow;
 use kontofux_app::unlock_page::{
-    password_strength, strength_text, validate_new_password, NewPasswordError, PasswordStrength, MIN_PASSWORD_LEN,
+    missing_database_message, password_strength, restore_backup_label, restore_backup_question, start_over_label,
+    strength_text, validate_new_password, CreateError, FirstPage, NewPasswordError, PasswordStrength, RestoreReason,
+    MIN_PASSWORD_LEN,
 };
 
 impl KontofuxWindow {
@@ -60,9 +63,26 @@ impl KontofuxWindow {
         let win = self.downgrade();
         imp.restore_backup_button.connect_clicked(move |_| {
             if let Some(w) = win.upgrade() {
-                w.confirm_restore_backup();
+                w.confirm_restore_backup(RestoreReason::Damaged);
             }
         });
+        let win = self.downgrade();
+        imp.recover_restore_button.connect_clicked(move |_| {
+            if let Some(w) = win.upgrade() {
+                w.confirm_restore_backup(RestoreReason::Missing);
+            }
+        });
+        let win = self.downgrade();
+        imp.recover_start_over_button.connect_clicked(move |_| {
+            if let Some(w) = win.upgrade() {
+                w.confirm_start_over();
+            }
+        });
+        let message = missing_database_message();
+        imp.recover_status_page.set_title(message.heading.as_deref().unwrap_or_default());
+        imp.recover_status_page.set_description(Some(&glib::markup_escape_text(&message.body)));
+        imp.recover_restore_button.set_label(&restore_backup_label());
+        imp.recover_start_over_button.set_label(&start_over_label());
         let win = self.downgrade();
         imp.show_database_button.connect_clicked(move |_| {
             if let Some(w) = win.upgrade() {
@@ -104,12 +124,67 @@ impl KontofuxWindow {
         });
     }
 
-    /// Shows the first page: the first start (no database file yet) asks
-    /// the user to choose a password; every subsequent start asks them to
-    /// unlock instead. Called once the window belongs to the application.
+    /// Shows the first page once it is decided on a worker (see
+    /// `FirstPage`): the first start (nothing in the data directory) asks
+    /// the user to choose a password, a missing database next to an
+    /// earlier one's backups offers to restore or start over, every other
+    /// start asks to unlock. Called once the window belongs to the
+    /// application, and again when what decides it changed.
     pub(crate) fn show_first_page(&self) {
-        let initial_page = if self.app().core().dirs().database_path().exists() { "login" } else { "setup" };
-        self.imp().stack.set_visible_child_name(initial_page);
+        let imp = self.imp();
+        imp.stack.set_visible_child_name("starting");
+        let deciding = self.app().core().first_page();
+        let weak_win = self.downgrade();
+        glib::spawn_future_local(async move {
+            let page = deciding.await;
+            let Some(win) = weak_win.upgrade() else { return };
+            let imp = win.imp();
+            // The session started meanwhile (another window), or the
+            // database locked: that page stays.
+            if imp.stack.visible_child_name().as_deref() != Some("starting") || win.app().session().is_some() {
+                return;
+            }
+            match page {
+                FirstPage::Login => imp.stack.set_visible_child_name("login"),
+                FirstPage::Setup => imp.stack.set_visible_child_name("setup"),
+                FirstPage::Recover(left) => {
+                    imp.recover_error_label.set_visible(false);
+                    imp.recover_restore_button.set_visible(left.backup);
+                    imp.stack.set_visible_child_name("recover");
+                }
+            }
+        });
+    }
+
+    /// Asks whether to start over with an empty database next to an
+    /// earlier one's leftovers, then moves them aside and shows the setup
+    /// page.
+    fn confirm_start_over(&self) {
+        let plan = self.app().core().plan_start_over();
+        let weak_win = self.downgrade();
+        crate::widgets::ask(self, &plan.question(), move || {
+            let Some(win) = weak_win.upgrade() else { return };
+            let imp = win.imp();
+            imp.recover_error_label.set_visible(false);
+            imp.recover_restore_button.set_sensitive(false);
+            imp.recover_start_over_button.set_sensitive(false);
+            let moving = win.app().core().start_over(plan);
+            let weak_win = win.downgrade();
+            glib::spawn_future_local(async move {
+                let result = moving.await;
+                let Some(win) = weak_win.upgrade() else { return };
+                let imp = win.imp();
+                imp.recover_restore_button.set_sensitive(true);
+                imp.recover_start_over_button.set_sensitive(true);
+                match result {
+                    Ok(()) => imp.stack.set_visible_child_name("setup"),
+                    Err(error) => {
+                        imp.recover_error_label.set_label(&error.message().body);
+                        imp.recover_error_label.set_visible(true);
+                    }
+                }
+            });
+        });
     }
 
     /// Unlocks the database with the typed password on a worker thread.
@@ -186,32 +261,23 @@ impl KontofuxWindow {
         });
     }
 
-    fn confirm_restore_backup(&self) {
-        let dialog = adw::AlertDialog::new(
-            Some(&gettext("Restore the Backup?")),
-            Some(&gettext(
-                "The database file is damaged. Kontofux keeps a backup of the database as it was when you last started working with it. Changes made after that are not in the backup.\n\nThe damaged file is kept next to the database, so nothing is deleted.",
-            )),
-        );
-        dialog.add_response("cancel", &gettext("_Cancel"));
-        dialog.add_response("restore", &gettext("_Restore Backup"));
-        dialog.set_response_appearance("restore", adw::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
+    fn confirm_restore_backup(&self, reason: RestoreReason) {
         let weak_win = self.downgrade();
-        dialog.connect_response(Some("restore"), move |_, _| {
+        crate::widgets::ask(self, &restore_backup_question(reason), move || {
             if let Some(win) = weak_win.upgrade() {
                 win.restore_backup();
             }
         });
-        dialog.present(Some(self));
     }
 
+    /// Restores the backup; the password page then says how it went (from
+    /// the page of a missing database too).
     fn restore_backup(&self) {
         let imp = self.imp();
         imp.restore_backup_button.set_visible(false);
         imp.show_database_button.set_visible(false);
         imp.login_error_label.set_visible(false);
+        imp.stack.set_visible_child_name("login");
         let path = self.app().core().dirs().database_path();
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
@@ -322,6 +388,8 @@ impl KontofuxWindow {
 
             match result {
                 Ok(_) => {}
+                // The page for an earlier database's backups says why.
+                Err(CreateError::LeftoversFound) => win.show_first_page(),
                 Err(error) => win.show_setup_error(&error.message().body),
             }
         });

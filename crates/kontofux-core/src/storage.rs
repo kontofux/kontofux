@@ -54,12 +54,14 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
 
 use blake2::{Blake2s256, Digest};
 
 use crate::crypto::{self, DatabaseKey, KdfParams, NONCE_LEN};
 use crate::error::{DatabaseError, IoAction};
 use crate::fs_atomic::{self, write_atomically, write_new_atomically};
+use crate::leftovers;
 use crate::schema;
 use crate::{Database, Date};
 
@@ -321,6 +323,9 @@ pub(crate) fn create_with_kdf(
     if path.exists() {
         return Err(DatabaseError::AlreadyExists(path.to_path_buf()));
     }
+    if leftovers::find(path).map_err(|source| DatabaseError::Io { action: IoAction::Read, source })?.block_creating() {
+        return Err(DatabaseError::LeftoversExist);
+    }
 
     let key = DatabaseKey::create(password, kdf)?;
     let database = demo_data_until.map_or_else(Database::empty, Database::seeded);
@@ -371,6 +376,25 @@ pub(crate) fn open_with_minimum_kdf(
         let _ = file.save(&opened.key, &database);
     }
     Ok(UnlockedDatabase { database, key: opened.key, file })
+}
+
+/// Moves the leftovers of an earlier database next to the missing file at
+/// `path` aside (see [`leftovers::set_aside`]), under the database's lock.
+/// Refuses with [`DatabaseError::AlreadyExists`] if the database file
+/// exists (another Kontofux created it meanwhile) and with
+/// [`DatabaseError::Locked`] while a session has it open.
+pub(crate) fn set_aside_leftovers(path: &Path, now: SystemTime) -> Result<Option<PathBuf>, DatabaseError> {
+    let _lock = match lock(path) {
+        // No directory: nothing left in it.
+        Err(DatabaseError::Io { action: IoAction::Read, source }) if source.kind() == io::ErrorKind::NotFound => {
+            return Ok(None)
+        }
+        locked => locked?,
+    };
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(DatabaseError::AlreadyExists(path.to_path_buf()));
+    }
+    leftovers::set_aside(path, now).map_err(|source| DatabaseError::Io { action: IoAction::Write, source })
 }
 
 /// Whether the database at `path` has a backup (see the module comment).
@@ -791,6 +815,52 @@ mod tests {
             Err(DatabaseError::AlreadyExists(_))
         ));
         assert_eq!(fs::read(&path).unwrap(), b"existing data");
+    }
+
+    #[test]
+    fn create_refuses_while_backups_of_an_earlier_database_exist() {
+        for leftover in ["db.kfxdb.bak", "backups/2026-12-01T000000Z-daily.kfxdb"] {
+            let dir = TempDir::new("storage-create-leftovers");
+            let path = dir.join("db.kfxdb");
+            fs::create_dir(dir.join("backups")).unwrap();
+            fs::write(dir.join(leftover), b"an earlier database").unwrap();
+
+            let created = create_with_kdf(&path, "pw", None, TEST_KDF);
+
+            assert!(matches!(created, Err(DatabaseError::LeftoversExist)), "{leftover}: {created:?}");
+            assert!(!path.exists(), "{leftover}");
+            assert_eq!(fs::read(dir.join(leftover)).unwrap(), b"an earlier database");
+        }
+    }
+
+    #[test]
+    fn documents_alone_do_not_keep_a_database_from_being_created() {
+        let dir = TempDir::new("storage-create-documents");
+        fs::create_dir(dir.join("attachments")).unwrap();
+        fs::write(dir.join("attachments").join("blob.kfxblob"), b"blob").unwrap();
+
+        assert!(create_with_kdf(&dir.join("db.kfxdb"), "pw", None, TEST_KDF).is_ok());
+    }
+
+    #[test]
+    fn leftovers_are_set_aside_only_while_the_database_is_missing_and_unlocked() {
+        let dir = TempDir::new("storage-set-aside");
+        let path = dir.join("db.kfxdb");
+        let now = SystemTime::UNIX_EPOCH;
+        assert_eq!(set_aside_leftovers(&dir.join("absent").join("db.kfxdb"), now).unwrap(), None);
+        fs::write(dir.join("db.kfxdb.bak"), b"backup").unwrap();
+        let session = lock(&path).unwrap();
+        assert!(matches!(set_aside_leftovers(&path, now), Err(DatabaseError::Locked)));
+        drop(session);
+        fs::write(&path, b"a database appeared").unwrap();
+        assert!(matches!(set_aside_leftovers(&path, now), Err(DatabaseError::AlreadyExists(_))));
+        assert!(dir.join("db.kfxdb.bak").exists());
+        fs::remove_file(&path).unwrap();
+
+        let folder = set_aside_leftovers(&path, now).unwrap().expect("moved");
+
+        assert_eq!(fs::read(folder.join("db.kfxdb.bak")).unwrap(), b"backup");
+        assert!(create_with_kdf(&path, "pw", None, TEST_KDF).is_ok(), "nothing in the way any more");
     }
 
     #[cfg(unix)]

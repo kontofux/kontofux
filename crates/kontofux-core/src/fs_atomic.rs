@@ -161,7 +161,7 @@ fn write_via_temp_file(
 /// Makes the rename durable. Filesystems that can't fsync a directory say
 /// so with `EINVAL`; that is not an error.
 #[cfg(unix)]
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     match File::open(dir).and_then(|dir_file| dir_file.sync_all()) {
         Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => Ok(()),
         result => result,
@@ -177,8 +177,47 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 /// `MoveFileExW` with `MOVEFILE_WRITE_THROUGH` instead of `fs::rename`
 /// (docs/architecture.md, "Portability").
 #[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
+}
+
+/// Renames `from` (a file or a directory) to `to` unless `to` exists
+/// (also as a symlink), failing with [`io::ErrorKind::AlreadyExists`]
+/// then; atomically where the kernel offers it, else checked just before
+/// (for directories only Kontofux writes to, under the database's lock).
+/// Neither name is followed if it is a symlink. Not durable on its own:
+/// the caller syncs the directories.
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    match rename_no_replace(from, to) {
+        Ok(()) => return Ok(()),
+        Err(e) if !is_unsupported(&e) => return Err(e),
+        Err(_) => {}
+    }
+    match fs::symlink_metadata(to) {
+        Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
+    }
+}
+
+/// Creates the directory `dir` owner-only (0700); its parent must exist.
+/// An existing directory is used as it is; anything else of that name (a
+/// file, a symlink, also one to a directory) fails with
+/// [`io::ErrorKind::AlreadyExists`].
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    match builder.create(dir) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            if fs::symlink_metadata(dir)?.file_type().is_dir() {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+        result => result,
+    }
 }
 
 /// Moves `tmp_path` to `path` unless `path` exists: `renameat2` with
