@@ -123,6 +123,9 @@ struct FileState {
     /// Whether this session's first save happened (it rotates the version
     /// the session started from to `.bak`; later saves leave `.bak` alone).
     first_save_done: bool,
+    /// The key block a save already kept the file from before for (a save
+    /// that failed after keeping it is retried without another copy).
+    kept_before_key: Option<Vec<u8>>,
     /// The original of a database this session migrated from an older
     /// schema, if it could not be linked when opening: written before the
     /// first save.
@@ -158,6 +161,7 @@ impl DatabaseFile {
                 hash: Blake2s256::digest(sealed).into(),
                 key_block: crypto::file_key_block(sealed).unwrap_or_default().to_vec(),
                 first_save_done: false,
+                kept_before_key: None,
                 pending_original,
                 blobs: database.referenced_blobs(),
             }),
@@ -208,14 +212,17 @@ impl DatabaseFile {
             }
         }
         let rotate = !state.first_save_done;
-        let changes_password =
-            password_change == PasswordChange::KeepBackup && state.key_block.as_slice() != key.key_block().as_slice();
+        let new_key_block = key.key_block().as_slice();
+        let changes_password = password_change == PasswordChange::KeepBackup
+            && state.key_block != new_key_block
+            && state.kept_before_key.as_deref() != Some(new_key_block);
         if on_disk.is_some() && (rotate || changes_password) {
             if hash_file(&self.path).map_err(read_error)? == Some(state.hash) {
                 if changes_password {
                     // Best effort: a backup never fails a save.
-                    if let Err(e) = backups::keep(&self.path, now, Reason::BeforePasswordChange) {
-                        log::warn!("Could not keep the database from before the password change: {e}");
+                    match backups::keep(&self.path, now, Reason::BeforePasswordChange) {
+                        Ok(_) => state.kept_before_key = Some(new_key_block.to_vec()),
+                        Err(e) => log::warn!("Could not keep the database from before the password change: {e}"),
                     }
                 }
                 if rotate {
@@ -616,6 +623,28 @@ mod tests {
         // Later saves with the new password keep no further copy.
         unlocked.file.save_at(&new_key, &unlocked.database, at(20), PasswordChange::KeepBackup).unwrap();
         assert_eq!(fs::read_dir(dir.join("backups")).unwrap().count(), 1);
+    }
+
+    /// A password change whose save failed keeps the file from before once,
+    /// however often the save is tried again.
+    #[test]
+    fn a_retried_password_change_keeps_one_backup() {
+        let dir = TempDir::new("storage-change-password-retry");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "old");
+        let new_key = change_password_test(&unlocked.key, "old", "new").unwrap();
+        let fail = |_: &Path, _: &Path| Err(io::Error::other("injected"));
+
+        for second in 10..13 {
+            let failed =
+                unlocked.file.save_with(&new_key, &unlocked.database, at(second), PasswordChange::KeepBackup, fail);
+            assert!(failed.is_err());
+        }
+        unlocked.file.save_at(&new_key, &unlocked.database, at(20), PasswordChange::KeepBackup).unwrap();
+
+        let kept: Vec<_> = fs::read_dir(dir.join("backups")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(kept, ["1970-01-01T000010Z-before-password-change.kfxdb"]);
+        assert_eq!(open_copy(&path, "new").unwrap(), unlocked.database);
     }
 
     #[test]
