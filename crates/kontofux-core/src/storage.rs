@@ -206,9 +206,15 @@ pub enum CopyError {
     /// from outside, or changed while it was copied).
     Changed,
     /// The destination is in the database's own folder (it would replace
-    /// the database, a backup or a document).
+    /// the database, a backup or a document), or (on Unix) another name of
+    /// a file there (a hard link).
     IntoDataFolder,
     Io(io::Error),
+    /// The destination already held a file (e.g. an earlier copy), which
+    /// was emptied for the copy, and then the copy failed (why: the boxed
+    /// [`CopyError::Changed`] or [`CopyError::Io`]). The earlier file is
+    /// gone, deleted with the failed copy.
+    EarlierFileLost(Box<CopyError>),
 }
 
 impl fmt::Display for CopyError {
@@ -217,6 +223,7 @@ impl fmt::Display for CopyError {
             CopyError::Changed => f.write_str("the database file is not what was last written"),
             CopyError::IntoDataFolder => f.write_str("the destination is in the database's folder"),
             CopyError::Io(e) => write!(f, "failed to copy the database file: {e}"),
+            CopyError::EarlierFileLost(cause) => write!(f, "{cause}; the file that was there is lost"),
         }
     }
 }
@@ -336,15 +343,17 @@ impl DatabaseFile {
 
     /// Copies the database file to `destination` ("Save a Copy"), a file
     /// the user chose outside the data folder: written in place (a file
-    /// portal grants that one file, no temp file beside it), owner-only
-    /// where it is created, synced. Only a file that is exactly what this
-    /// session last wrote is copied ([`CopyError::Changed`] otherwise),
-    /// and the copy is checked as it is written; a failed copy is deleted.
-    /// A destination that already holds this very file (the database
-    /// itself, or a link to it) is left as it is. Serialised with the
-    /// saves: flush the changes first, and call it off the UI thread.
+    /// portal grants that one file, no temp file beside it), owner-only,
+    /// synced. Only a file that is exactly what this session last wrote is
+    /// copied ([`CopyError::Changed`] otherwise): it is hashed before the
+    /// destination is touched and again as it is copied (the copy itself
+    /// is not read back). A failed copy is deleted. A destination that
+    /// already holds this very file (the database itself, or a link to it)
+    /// is left as it is. Serialised with the saves: flush the changes
+    /// first, and call it off the UI thread.
     pub fn copy_to(&self, destination: &Path) -> Result<(), CopyError> {
-        if is_inside(destination, parent(&self.path).map_err(CopyError::Io)?) {
+        let folder = parent(&self.path).map_err(CopyError::Io)?;
+        if is_inside(destination, folder) {
             return Err(CopyError::IntoDataFolder);
         }
         let state = self.state();
@@ -353,27 +362,18 @@ impl DatabaseFile {
         if hash_file(&self.path).map_err(CopyError::Io)? != Some(state.hash) {
             return Err(CopyError::Changed);
         }
+        let source = File::open(&self.path).map_err(CopyError::Io)?;
         let mut target = fs_atomic::open_owner_only(destination).map_err(CopyError::Io)?;
         if hash_stream(&mut target, |_| Ok(())).map_err(CopyError::Io)? == state.hash {
             return target.sync_all().map_err(CopyError::Io);
         }
-        let copied = (|| {
-            target.set_len(0)?;
-            target.seek(io::SeekFrom::Start(0))?;
-            let hash = hash_stream(&mut File::open(&self.path)?, |chunk| target.write_all(chunk))?;
-            target.sync_all()?;
-            Ok(hash)
-        })();
-        let result = match copied {
-            Ok(hash) if hash == state.hash => return Ok(()),
-            Ok(_) => CopyError::Changed,
-            Err(e) => CopyError::Io(e),
-        };
-        drop(target);
-        if let Err(e) = fs::remove_file(destination) {
-            log::warn!("Could not delete a failed copy of the database: {e}");
+        // A path outside the folder may still name a backup or a document
+        // in it (a hard link): it must not be written over either.
+        if is_linked_into(&target, folder).map_err(CopyError::Io)? {
+            return Err(CopyError::IntoDataFolder);
         }
-        Err(result)
+        make_owner_only(&target);
+        write_copy(target, destination, source, state.hash)
     }
 
     /// Lets this session save over a database file that was replaced from
@@ -392,7 +392,22 @@ impl DatabaseFile {
     /// document is kept while a backup may need it). Serialised with the
     /// saves; does file I/O:
     /// call it off the UI thread.
+    ///
+    /// A file still being written in place while it is kept is refused
+    /// with [`DatabaseError::ChangedOnDisk`] (where it is copied, not
+    /// linked, the copy may be partial).
     pub fn adopt_outside_version(&self, database: &Database, now: SystemTime) -> Result<OutsideVersion, DatabaseError> {
+        self.adopt_outside_version_with(database, now, |path| backups::keep(path, now, BackupReason::Replaced))
+    }
+
+    /// [`Self::adopt_outside_version`], keeping the file with `keep` (a
+    /// parameter so tests can change the file while it is kept).
+    fn adopt_outside_version_with(
+        &self,
+        database: &Database,
+        now: SystemTime,
+        keep: impl FnOnce(&Path) -> io::Result<PathBuf>,
+    ) -> Result<OutsideVersion, DatabaseError> {
         let read_error = |source| DatabaseError::Io { action: IoAction::Read, source };
         let mut state = self.state();
         match read_header(&self.path).map_err(read_error)? {
@@ -400,13 +415,20 @@ impl DatabaseFile {
             // Gone (the next save writes it anew) or this session's own.
             _ => return Ok(OutsideVersion::NotReplaced),
         }
-        let kept = backups::keep(&self.path, now, BackupReason::Replaced)
-            .map_err(|source| DatabaseError::Io { action: IoAction::Write, source })?;
+        let kept = keep(&self.path).map_err(|source| DatabaseError::Io { action: IoAction::Write, source })?;
         let header = backups::read_header(&kept).map_err(read_error)?;
         let hash = hash_file(&kept).map_err(read_error)?;
         let (Some(header), Some(hash)) = (header, hash) else {
             return Err(read_error(io::Error::from(io::ErrorKind::NotFound)));
         };
+        // Without hard links the file is copied: if another program was
+        // still writing it in place, the copy may be partial, while the
+        // file later ends up with the same header. Only what is still
+        // there in full is adopted; the copy stays (it may be all there is).
+        if hash_file(&self.path).map_err(read_error)? != Some(hash) {
+            log::warn!("The database file replaced from outside changed while it was kept; nothing adopted");
+            return Err(DatabaseError::ChangedOnDisk);
+        }
 
         let blobs = database.referenced_blobs();
         let replaced = fs::metadata(&kept).and_then(|metadata| metadata.modified()).ok();
@@ -619,11 +641,16 @@ impl DatabaseFile {
 }
 
 /// Logs what [`Database::consistency_report`] finds in a database just
-/// read (kinds and counts only); never fatal.
-fn log_inconsistencies(what: &str, database: &Database) {
+/// read (kinds and counts only; never fatal), then moves the id counters
+/// that are behind past the ids in use (saved with the next change).
+fn check_read_database(what: &str, database: &mut Database) {
     let report = database.consistency_report();
     if !report.is_clean() {
         log::warn!("{what} does not hold together ({} inconsistencies): {report}", report.total());
+    }
+    let raised = database.raise_counters_behind();
+    if raised > 0 {
+        log::info!("Moved {raised} id counters past the ids in use");
     }
 }
 
@@ -666,6 +693,92 @@ fn is_inside(path: &Path, folder: &Path) -> bool {
         },
     };
     resolved.starts_with(folder)
+}
+
+/// Whether `file` is also a file in `folder` or in one of its
+/// subfolders, under another name (a hard link; only a file with more
+/// than one name is looked for). Unix only: elsewhere `false`.
+#[cfg(unix)]
+fn is_linked_into(file: &File, folder: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let target = file.metadata()?;
+    if target.nlink() < 2 {
+        return Ok(false);
+    }
+    let is_target = |metadata: &fs::Metadata| metadata.dev() == target.dev() && metadata.ino() == target.ino();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        // Not following symlinks: a link's own target is checked where it is.
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if metadata.is_dir() {
+            for inner in fs::read_dir(entry.path())? {
+                match inner?.metadata() {
+                    Ok(metadata) if is_target(&metadata) => return Ok(true),
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        } else if is_target(&metadata) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(not(unix))]
+fn is_linked_into(_file: &File, _folder: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// Makes an existing `file` owner-only (a new one already is). Best
+/// effort: some file systems (FAT, a file portal) refuse it, and the
+/// content is encrypted anyway.
+#[cfg(unix)]
+fn make_owner_only(file: &File) {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Err(e) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+        log::info!("Could not make the file for the copy owner-only: {e}");
+    }
+}
+
+#[cfg(not(unix))]
+fn make_owner_only(_file: &File) {}
+
+/// Writes all of `source` over `target` (the file at `destination`) and
+/// syncs it; the copy must hash to `expected`. A failed copy is deleted,
+/// and if `target` had content before, the error says it is lost.
+fn write_copy(
+    mut target: File,
+    destination: &Path,
+    mut source: impl Read,
+    expected: FileHash,
+) -> Result<(), CopyError> {
+    // Unknown counts as lost: the error must not promise an earlier copy.
+    let had_content = target.metadata().map_or(true, |metadata| metadata.len() > 0);
+    let copied = (|| {
+        target.set_len(0)?;
+        target.seek(io::SeekFrom::Start(0))?;
+        let hash = hash_stream(&mut source, |chunk| target.write_all(chunk))?;
+        target.sync_all()?;
+        Ok(hash)
+    })();
+    let error = match copied {
+        Ok(hash) if hash == expected => return Ok(()),
+        Ok(_) => CopyError::Changed,
+        Err(e) => CopyError::Io(e),
+    };
+    drop(target);
+    if let Err(e) = fs::remove_file(destination) {
+        log::warn!("Could not delete a failed copy of the database: {e}");
+    }
+    Err(if had_content { CopyError::EarlierFileLost(Box::new(error)) } else { error })
 }
 
 /// The header of the current file (enough for its payload nonce and
@@ -800,8 +913,8 @@ pub(crate) fn open_with_minimum_kdf(
     let sealed = fs::read(path).map_err(|source| DatabaseError::Io { action: IoAction::Read, source })?;
 
     let opened = crypto::open(password, &sealed, schema::CURRENT_VERSION, minimum_kdf)?;
-    let database = schema::decode(opened.schema_version, &opened.plaintext)?;
-    log_inconsistencies("The database", &database);
+    let mut database = schema::decode(opened.schema_version, &opened.plaintext)?;
+    check_read_database("The database", &mut database);
 
     // Under the lock no write is in flight: what is left is a crash's.
     // Best effort; they are tried again at the next unlock.
@@ -982,8 +1095,8 @@ fn open_backup_with_minimum_kdf(
             (opened.key, opened.schema_version, opened.plaintext)
         }
     };
-    let database = schema::decode(schema_version, &plaintext)?;
-    log_inconsistencies("The backup", &database);
+    let mut database = schema::decode(schema_version, &plaintext)?;
+    check_read_database("The backup", &mut database);
     Ok(BackupCandidate { id: id.clone(), database, key, schema_version })
 }
 
@@ -1155,6 +1268,14 @@ mod tests {
     fn open_copy(path: &Path, password: &str) -> Result<Database, DatabaseError> {
         let opened = crypto::open(password, &fs::read(path).unwrap(), schema::CURRENT_VERSION, TEST_KDF)?;
         schema::decode(opened.schema_version, &opened.plaintext)
+    }
+
+    /// `database` as opening its file gives it: the samples' payment
+    /// orders were added by hand past their counter, which opening moves
+    /// past them (`Database::raise_counters_behind`).
+    fn as_opened(mut database: Database) -> Database {
+        database.raise_counters_behind();
+        database
     }
 
     fn change_password_test(key: &DatabaseKey, current: &str, new: &str) -> Result<DatabaseKey, DatabaseError> {
@@ -1562,7 +1683,7 @@ mod tests {
         let later = before + std::time::Duration::from_secs(3600);
         let (restored, report) = restore_test(&path, candidate, ReplacedFile::Saved, later);
 
-        let mut settled = sample_database_v1_migrated();
+        let mut settled = as_opened(sample_database_v1_migrated());
         let seconds = later.duration_since(UNIX_EPOCH).unwrap().as_secs();
         assert_eq!(report.unfinished_orders, settled.settle_after_restore(Timestamp(seconds as i64)));
         assert_eq!(restored.database, settled);
@@ -2098,6 +2219,75 @@ mod tests {
         unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
     }
 
+    /// A destination outside the data folder that is another name (a hard
+    /// link) of a backup or another file there is refused: the copy would
+    /// write over that file.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_onto_a_link_to_a_file_in_the_data_folder_is_refused() {
+        let dir = TempDir::new("storage-copy-link-inside");
+        let elsewhere = TempDir::new("storage-copy-link-inside-to");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        fs::create_dir(dir.join("backups")).unwrap();
+        let inside = [dir.join("backups").join("2026-01-01T000000Z-manual.kfxdb"), dir.join("db.kfxdb.v1.bak")];
+
+        for (n, file) in inside.iter().enumerate() {
+            fs::write(file, b"an older version").unwrap();
+            let link = elsewhere.join(&format!("link-{n}.kfxdb"));
+            fs::hard_link(file, &link).unwrap();
+
+            let copied = unlocked.file.copy_to(&link);
+
+            assert!(matches!(copied, Err(CopyError::IntoDataFolder)), "{file:?}: {copied:?}");
+            assert_eq!(fs::read(file).unwrap(), b"an older version");
+        }
+    }
+
+    /// A failed copy is deleted; where a file was before (yesterday's
+    /// copy, emptied for this one), the error says that it is gone too.
+    #[test]
+    fn a_failed_copy_is_deleted_and_tells_whether_an_earlier_file_is_lost() {
+        /// Gives `0` bytes, then fails (a USB stick pulled out).
+        struct Failing(usize);
+        impl Read for Failing {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(io::Error::other("pulled out"));
+                }
+                let n = buf.len().min(self.0);
+                buf[..n].fill(7);
+                self.0 -= n;
+                Ok(n)
+            }
+        }
+        let elsewhere = TempDir::new("storage-copy-fails");
+        let earlier = elsewhere.join("earlier.kfxdb");
+        let new = elsewhere.join("new.kfxdb");
+        let empty = elsewhere.join("empty.kfxdb");
+        fs::write(&earlier, b"yesterday's copy").unwrap();
+        fs::write(&empty, b"").unwrap();
+        let open = |path: &Path| fs_atomic::open_owner_only(path).unwrap();
+        let hash_of = |bytes: &[u8]| hash_stream(&mut &bytes[..], |_| Ok(())).unwrap();
+
+        let lost = write_copy(open(&earlier), &earlier, Failing(100_000), hash_of(b"the database"));
+        let failed = write_copy(open(&new), &new, Failing(100_000), hash_of(b"the database"));
+        let changed = write_copy(open(&empty), &empty, &b"another database"[..], hash_of(b"the database"));
+
+        assert!(
+            matches!(&lost, Err(CopyError::EarlierFileLost(cause)) if matches!(**cause, CopyError::Io(_))),
+            "{lost:?}"
+        );
+        assert!(matches!(failed, Err(CopyError::Io(_))), "{failed:?}");
+        assert!(matches!(changed, Err(CopyError::Changed)), "an empty file is no loss: {changed:?}");
+        for path in [&earlier, &new, &empty] {
+            assert!(!path.exists(), "{path:?}");
+        }
+        write_copy(open(&new), &new, &b"the database"[..], hash_of(b"the database")).unwrap();
+        assert_eq!(fs::read(&new).unwrap(), b"the database");
+    }
+
     /// Writes a database file over `path` as another program would (with
     /// another password); returns its bytes.
     fn replace_from_outside(path: &Path, password: &str) -> Vec<u8> {
@@ -2158,6 +2348,31 @@ mod tests {
         unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
         assert_eq!(names_in_backups(&dir).len(), 2);
         assert_eq!(fs::read(dir.join("backups/1970-01-01T003320Z-replaced.kfxdb")).unwrap(), again);
+    }
+
+    /// Where the replaced file is copied (no hard links), another program
+    /// may still be writing it: if the file is not what was kept, nothing
+    /// is adopted (the saves keep refusing), and the copy stays.
+    #[test]
+    fn a_file_still_being_written_while_it_is_kept_is_not_adopted() {
+        let dir = TempDir::new("storage-keep-mine-moving");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        let outside = replace_from_outside(&path, "other");
+        let kept = dir.join("backups").join("partial.kfxdb");
+        let partial = |_: &Path| {
+            fs::create_dir_all(dir.join("backups"))?;
+            fs::write(&kept, &outside[..outside.len() / 2])?;
+            Ok(kept.clone())
+        };
+
+        let adopted = unlocked.file.adopt_outside_version_with(&unlocked.database, at(1000), partial);
+
+        assert!(matches!(adopted, Err(DatabaseError::ChangedOnDisk)), "{adopted:?}");
+        assert!(matches!(unlocked.file.save(&unlocked.key, &unlocked.database), Err(DatabaseError::ChangedOnDisk)));
+        assert_eq!(fs::read(&path).unwrap(), outside);
+        assert!(kept.exists());
     }
 
     /// Nothing to keep when the file is the session's own or gone: no
@@ -2478,7 +2693,7 @@ mod tests {
         let original = write_v1_database(&path, "pw");
 
         let unlocked = open_test(&path, "pw").unwrap();
-        assert_eq!(unlocked.database, sample_database_v1_migrated());
+        assert_eq!(unlocked.database, as_opened(sample_database_v1_migrated()));
         assert_eq!(fs::read(v1_backup(&path)).unwrap(), original, "linked when it opened");
         #[cfg(unix)]
         assert_eq!(inode(&v1_backup(&path)), inode(&path), "a link, no copy");
@@ -2602,7 +2817,7 @@ mod tests {
         let new_key = change_password_test(&unlocked.key, "old", "new").unwrap();
         unlocked.file.save(&new_key, &unlocked.database).unwrap();
         assert_eq!(fs::read(v1_backup(&path)).unwrap(), original);
-        assert_eq!(open_copy(&path, "new").unwrap(), sample_database_v1_migrated());
+        assert_eq!(open_copy(&path, "new").unwrap(), as_opened(sample_database_v1_migrated()));
     }
 
     /// The released 0.0.1 file itself, through the whole open and save.
@@ -2613,7 +2828,7 @@ mod tests {
         let fixture = fs::read(fixture_path(1)).unwrap();
         fs::write(&path, &fixture).unwrap();
         let unlocked = open_test(&path, FIXTURE_PASSWORD).unwrap();
-        assert_eq!(unlocked.database, sample_database_v1_migrated());
+        assert_eq!(unlocked.database, as_opened(sample_database_v1_migrated()));
         assert_eq!(unlocked.conversion, Some(Conversion { from_schema: 1, original: v1_backup(&path) }));
         unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
         assert_eq!(fs::read(v1_backup(&path)).unwrap(), fixture);
@@ -2628,7 +2843,7 @@ mod tests {
         let fixture = fs::read(fixture_path(2)).unwrap();
         fs::write(&path, &fixture).unwrap();
         let unlocked = open_test(&path, FIXTURE_PASSWORD).unwrap();
-        assert_eq!(unlocked.database, sample_database_v2_migrated());
+        assert_eq!(unlocked.database, as_opened(sample_database_v2_migrated()));
         assert_eq!(unlocked.conversion.as_ref().map(|conversion| conversion.from_schema), Some(2));
         unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
         assert_eq!(fs::read(sibling(&path, ".v2.bak")).unwrap(), fixture);

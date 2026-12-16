@@ -63,6 +63,12 @@ pub enum SaveCopyError {
     NotLocal,
     DiskFull,
     Failed,
+    /// The chosen file already held something (e.g. an earlier copy),
+    /// was emptied for the copy, and then the copy failed: that file is
+    /// gone too.
+    ChosenFileLost {
+        disk_full: bool,
+    },
 }
 
 impl SaveCopyError {
@@ -78,6 +84,12 @@ impl SaveCopyError {
                 gettext("No copy saved: Kontofux can only save the copy to a file on this computer.")
             }
             SaveCopyError::DiskFull => gettext("No copy saved: the disk is full."),
+            SaveCopyError::ChosenFileLost { disk_full: true } => {
+                gettext("No copy saved: the disk is full. The file you chose was overwritten and is gone.")
+            }
+            SaveCopyError::ChosenFileLost { disk_full: false } => {
+                gettext("The copy could not be saved. The file you chose was overwritten and is gone.")
+            }
         })
     }
 }
@@ -94,11 +106,17 @@ mod tests {
     #[test]
     fn each_failure_says_something_of_its_own() {
         use SaveCopyError::*;
-        let messages = [NotSaved, Changed, IntoDataFolder, NotLocal, DiskFull, Failed].map(|e| e.message().body);
+        let lost = [ChosenFileLost { disk_full: true }, ChosenFileLost { disk_full: false }];
+        let messages = [NotSaved, Changed, IntoDataFolder, NotLocal, DiskFull, Failed]
+            .into_iter()
+            .chain(lost)
+            .map(|e| e.message().body)
+            .collect::<Vec<_>>();
         for (i, a) in messages.iter().enumerate() {
             assert!(messages[i + 1..].iter().all(|b| a != b), "{a}");
         }
         assert_eq!(Locked.message(), Failed.message());
+        assert!(lost.iter().all(|e| e.message().body.contains("The file you chose was overwritten and is gone")));
     }
 
     #[test]

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-16 14:03+0100\n"
+"POT-Creation-Date: 2026-12-16 14:32+0100\n"
 "PO-Revision-Date: 2026-12-16 12:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -973,10 +973,10 @@ msgstr ""
 "Eine neue Überweisung an diesen Kontakt beginnt mit dem Standard-"
 "Verwendungszweck. Die Notiz ist nur für Sie."
 
-#: apps/gnome/src/address_book.rs:361 crates/kontofux-app/src/backups.rs:245
-#: crates/kontofux-app/src/backups.rs:274
-#: crates/kontofux-app/src/backups.rs:288
-#: crates/kontofux-app/src/backups.rs:366
+#: apps/gnome/src/address_book.rs:361 crates/kontofux-app/src/backups.rs:248
+#: crates/kontofux-app/src/backups.rs:277
+#: crates/kontofux-app/src/backups.rs:291
+#: crates/kontofux-app/src/backups.rs:369
 #: apps/gnome/src/bank_connections.rs:381
 #: apps/gnome/src/bank_connections.rs:584 apps/gnome/src/bank_progress.rs:103
 #: apps/gnome/src/bank_prompts.rs:144 apps/gnome/src/bank_prompts.rs:441
@@ -1290,42 +1290,42 @@ msgstr[1] "{n} Byte"
 msgid "{number} {unit}"
 msgstr "{number} {unit}"
 
-#: crates/kontofux-app/src/backups.rs:211
+#: crates/kontofux-app/src/backups.rs:214
 msgid "Other password"
 msgstr "Anderes Passwort"
 
 #. Translators: separates the parts of a backup's
 #. description (why it was made, its size, …).
-#: crates/kontofux-app/src/backups.rs:219
+#: crates/kontofux-app/src/backups.rs:222
 msgid " · "
 msgstr " · "
 
-#: crates/kontofux-app/src/backups.rs:228
+#: crates/kontofux-app/src/backups.rs:231
 msgid "No backups"
 msgstr "Keine Sicherungen"
 
-#: crates/kontofux-app/src/backups.rs:230
+#: crates/kontofux-app/src/backups.rs:233
 msgid "{n} backup, {size}"
 msgid_plural "{n} backups, {size}"
 msgstr[0] "{n} Sicherung, {size}"
 msgstr[1] "{n} Sicherungen, {size}"
 
-#: crates/kontofux-app/src/backups.rs:244
+#: crates/kontofux-app/src/backups.rs:247
 msgid "Delete This Backup?"
 msgstr "Diese Sicherung löschen?"
 
-#: crates/kontofux-app/src/backups.rs:244
+#: crates/kontofux-app/src/backups.rs:247
 msgid "It can’t be restored afterwards."
 msgstr "Sie kann danach nicht wiederhergestellt werden."
 
-#: crates/kontofux-app/src/backups.rs:246
-#: crates/kontofux-app/src/backups.rs:275
+#: crates/kontofux-app/src/backups.rs:249
+#: crates/kontofux-app/src/backups.rs:278
 #: apps/gnome/src/categories_dialog.rs:450 apps/gnome/src/depot_dialogs.rs:866
 #: apps/gnome/src/window.rs:1349 apps/gnome/src/window.rs:1479
 msgid "_Delete"
 msgstr "_Löschen"
 
-#: crates/kontofux-app/src/backups.rs:256
+#: crates/kontofux-app/src/backups.rs:259
 msgid ""
 "{n} backup opens with another password than your database has now, and holds "
 "the bank PINs remembered with it. Delete it if someone else may know that "
@@ -1345,58 +1345,60 @@ msgstr[1] ""
 "Banken. Löschen Sie sie, wenn jemand anderes dieses Passwort kennen könnte. "
 "Sie können danach nicht wiederhergestellt werden."
 
-#: crates/kontofux-app/src/backups.rs:265
+#: crates/kontofux-app/src/backups.rs:268
 msgid ""
-"{n} more with another password stays: a copy of what a restore replaced, or "
-"a file Kontofux didn’t make. Delete it on its own if needed."
+"{n} more with another password stays: a copy of what a restore or another "
+"program replaced, or a file Kontofux didn’t make. Delete it on its own if "
+"needed."
 msgid_plural ""
-"{n} more with another password stay: copies of what a restore replaced, or "
-"files Kontofux didn’t make. Delete them on their own if needed."
+"{n} more with another password stay: copies of what a restore or another "
+"program replaced, or files Kontofux didn’t make. Delete them on their own if "
+"needed."
 msgstr[0] ""
-"{n} weitere mit anderem Passwort bleibt: eine Kopie dessen, was eine "
-"Wiederherstellung ersetzt hat, oder eine Datei, die Kontofux nicht angelegt "
-"hat. Löschen Sie sie bei Bedarf einzeln."
+"{n} weitere Datei mit anderem Passwort bleibt: eine Kopie dessen, was eine "
+"Wiederherstellung oder ein anderes Programm ersetzt hat, oder eine Datei, "
+"die Kontofux nicht angelegt hat. Löschen Sie sie bei Bedarf einzeln."
 msgstr[1] ""
-"{n} weitere mit anderem Passwort bleiben: Kopien dessen, was eine "
-"Wiederherstellung ersetzt hat, oder Dateien, die Kontofux nicht angelegt "
-"hat. Löschen Sie sie bei Bedarf einzeln."
+"{n} weitere Dateien mit anderem Passwort bleiben: Kopien dessen, was eine "
+"Wiederherstellung oder ein anderes Programm ersetzt hat, oder Dateien, die "
+"Kontofux nicht angelegt hat. Löschen Sie sie bei Bedarf einzeln."
 
-#: crates/kontofux-app/src/backups.rs:273
+#: crates/kontofux-app/src/backups.rs:276
 msgid "Delete Backups With Another Password?"
 msgstr "Sicherungen mit anderem Passwort löschen?"
 
-#: crates/kontofux-app/src/backups.rs:285
+#: crates/kontofux-app/src/backups.rs:288
 msgid "Password of the Backup"
 msgstr "Passwort der Sicherung"
 
-#: crates/kontofux-app/src/backups.rs:286
-#: crates/kontofux-app/src/backups.rs:452
+#: crates/kontofux-app/src/backups.rs:289
+#: crates/kontofux-app/src/backups.rs:455
 msgid "Enter the password this backup was made with."
 msgstr "Geben Sie das Passwort ein, mit dem diese Sicherung angelegt wurde."
 
-#: crates/kontofux-app/src/backups.rs:289 apps/gnome/src/bank_prompts.rs:145
+#: crates/kontofux-app/src/backups.rs:292 apps/gnome/src/bank_prompts.rs:145
 #: apps/gnome/src/held_orders.rs:269 apps/gnome/src/import_dialog.rs:237
 #: apps/gnome/src/payment_dialog.rs:289
 msgid "_Continue"
 msgstr "_Weiter"
 
-#: crates/kontofux-app/src/backups.rs:326
+#: crates/kontofux-app/src/backups.rs:329
 msgid "{n} account"
 msgid_plural "{n} accounts"
 msgstr[0] "{n} Konto"
 msgstr[1] "{n} Konten"
 
-#: crates/kontofux-app/src/backups.rs:330
+#: crates/kontofux-app/src/backups.rs:333
 msgid "{accounts}, {n} transaction, the newest booked on {date}."
 msgid_plural "{accounts}, {n} transactions, the newest booked on {date}."
 msgstr[0] "{accounts}, {n} Transaktion, gebucht am {date}."
 msgstr[1] "{accounts}, {n} Transaktionen, die neueste gebucht am {date}."
 
-#: crates/kontofux-app/src/backups.rs:336
+#: crates/kontofux-app/src/backups.rs:339
 msgid "{accounts}, no transactions."
 msgstr "{accounts}, keine Transaktionen."
 
-#: crates/kontofux-app/src/backups.rs:342
+#: crates/kontofux-app/src/backups.rs:345
 msgid ""
 "Changes made after that are replaced. Your current data is kept as a backup "
 "first, so you can go back."
@@ -1404,7 +1406,7 @@ msgstr ""
 "Danach vorgenommene Änderungen werden ersetzt. Ihre jetzigen Daten werden "
 "vorher als Sicherung aufbewahrt, sodass Sie zu ihnen zurückkehren können."
 
-#: crates/kontofux-app/src/backups.rs:347
+#: crates/kontofux-app/src/backups.rs:350
 msgid ""
 "The restored database opens with the password it had then and has the bank "
 "PINs remembered then."
@@ -1412,7 +1414,7 @@ msgstr ""
 "Die wiederhergestellte Datenbank lässt sich mit dem damaligen Passwort "
 "öffnen und enthält die damals gespeicherten PINs Ihrer Banken."
 
-#: crates/kontofux-app/src/backups.rs:353
+#: crates/kontofux-app/src/backups.rs:356
 msgid ""
 "{n} payment order in it was not finished. Its outcome is marked as unknown "
 "and it is never sent again: check it with your bank."
@@ -1428,37 +1430,37 @@ msgstr[1] ""
 "unbekannt markiert, und sie werden nie erneut gesendet: Prüfen Sie sie bei "
 "Ihrer Bank."
 
-#: crates/kontofux-app/src/backups.rs:360
+#: crates/kontofux-app/src/backups.rs:363
 msgid "The next synchronization fetches the bookings since then."
 msgstr "Die nächste Synchronisierung ruft die Buchungen seitdem ab."
 
-#: crates/kontofux-app/src/backups.rs:363
+#: crates/kontofux-app/src/backups.rs:366
 msgid "Restore the Backup of {date}?"
 msgstr "Sicherung vom {date} wiederherstellen?"
 
-#: crates/kontofux-app/src/backups.rs:367
+#: crates/kontofux-app/src/backups.rs:370
 msgid "_Restore"
 msgstr "_Wiederherstellen"
 
-#: crates/kontofux-app/src/backups.rs:393
+#: crates/kontofux-app/src/backups.rs:396
 msgid "Backup restored"
 msgstr "Sicherung wiederhergestellt"
 
-#: crates/kontofux-app/src/backups.rs:396
+#: crates/kontofux-app/src/backups.rs:399
 msgid "Backup restored; {n} of its documents is missing"
 msgid_plural "Backup restored; {n} of its documents are missing"
 msgstr[0] "Sicherung wiederhergestellt; {n} ihrer Dokumente fehlt"
 msgstr[1] "Sicherung wiederhergestellt; {n} ihrer Dokumente fehlen"
 
-#: crates/kontofux-app/src/backups.rs:407 apps/gnome/src/window.rs:1419
+#: crates/kontofux-app/src/backups.rs:410 apps/gnome/src/window.rs:1419
 msgid "_Undo"
 msgstr "_Rückgängig"
 
-#: crates/kontofux-app/src/backups.rs:414 apps/gnome/src/unlock_page.rs:486
+#: crates/kontofux-app/src/backups.rs:417 apps/gnome/src/unlock_page.rs:486
 msgid "Payment Outcome Unknown"
 msgstr "Ergebnis der Zahlung unbekannt"
 
-#: crates/kontofux-app/src/backups.rs:416
+#: crates/kontofux-app/src/backups.rs:419
 msgid ""
 "{n} payment order of the restored backup was not finished. It may have been "
 "sent after the backup was made, so it is never sent again: check your "
@@ -1478,15 +1480,15 @@ msgstr[1] ""
 "und werden daher nie erneut gesendet: Prüfen Sie Ihr Konto, ob die Bank sie "
 "ausgeführt hat."
 
-#: crates/kontofux-app/src/backups.rs:453
+#: crates/kontofux-app/src/backups.rs:456
 msgid "This is not the password of the backup."
 msgstr "Das ist nicht das Passwort der Sicherung."
 
-#: crates/kontofux-app/src/backups.rs:454
+#: crates/kontofux-app/src/backups.rs:457
 msgid "The backup is damaged and can’t be restored."
 msgstr "Die Sicherung ist beschädigt und kann nicht wiederhergestellt werden."
 
-#: crates/kontofux-app/src/backups.rs:456
+#: crates/kontofux-app/src/backups.rs:459
 msgid ""
 "The backup was made by a newer version of Kontofux. Please update Kontofux "
 "to restore it."
@@ -1494,65 +1496,65 @@ msgstr ""
 "Die Sicherung wurde von einer neueren Version von Kontofux angelegt. Bitte "
 "aktualisieren Sie Kontofux, um sie wiederherzustellen."
 
-#: crates/kontofux-app/src/backups.rs:458
+#: crates/kontofux-app/src/backups.rs:461
 msgid "Restore the backup when the bank operation has finished."
 msgstr ""
 "Stellen Sie die Sicherung wieder her, wenn der Bankvorgang abgeschlossen ist."
 
-#: crates/kontofux-app/src/backups.rs:460
+#: crates/kontofux-app/src/backups.rs:463
 msgid "Your latest changes could not be saved, so the backup was not restored."
 msgstr ""
 "Ihre letzten Änderungen konnten nicht gespeichert werden, daher wurde die "
 "Sicherung nicht wiederhergestellt."
 
-#: crates/kontofux-app/src/backups.rs:462
+#: crates/kontofux-app/src/backups.rs:465
 msgid "Kontofux is busy. Please try again in a moment."
 msgstr "Kontofux ist beschäftigt. Bitte versuchen Sie es gleich noch einmal."
 
-#: crates/kontofux-app/src/backups.rs:463
+#: crates/kontofux-app/src/backups.rs:466
 #: crates/kontofux-app/src/unlock_page.rs:255
 msgid "The database is already open in another Kontofux window or session."
 msgstr ""
 "Die Datenbank ist bereits in einem anderen Kontofux-Fenster oder einer "
 "anderen Sitzung geöffnet."
 
-#: crates/kontofux-app/src/backups.rs:464
+#: crates/kontofux-app/src/backups.rs:467
 msgid "The backup could not be restored. Your database was not changed."
 msgstr ""
 "Die Sicherung konnte nicht wiederhergestellt werden. Ihre Datenbank wurde "
 "nicht verändert."
 
-#: crates/kontofux-app/src/backups.rs:466
+#: crates/kontofux-app/src/backups.rs:469
 msgid "Backup Not Restored"
 msgstr "Sicherung nicht wiederhergestellt"
 
-#: crates/kontofux-app/src/backups.rs:485
+#: crates/kontofux-app/src/backups.rs:488
 msgid "The backup could not be made."
 msgstr "Die Sicherung konnte nicht angelegt werden."
 
-#: crates/kontofux-app/src/backups.rs:486
+#: crates/kontofux-app/src/backups.rs:489
 msgid "No backup made: your latest changes could not be saved."
 msgstr ""
 "Keine Sicherung angelegt: Ihre letzten Änderungen konnten nicht gespeichert "
 "werden."
 
-#: crates/kontofux-app/src/backups.rs:494
+#: crates/kontofux-app/src/backups.rs:497
 msgid "No backup made: the disk is almost full."
 msgstr "Keine Sicherung angelegt: Der Datenträger ist fast voll."
 
-#: crates/kontofux-app/src/backups.rs:499
+#: crates/kontofux-app/src/backups.rs:502
 msgid "Backup made"
 msgstr "Sicherung angelegt"
 
-#: crates/kontofux-app/src/backups.rs:504
+#: crates/kontofux-app/src/backups.rs:507
 msgid "The backups could not be read."
 msgstr "Die Sicherungen konnten nicht gelesen werden."
 
-#: crates/kontofux-app/src/backups.rs:508
+#: crates/kontofux-app/src/backups.rs:511
 msgid "The backup could not be deleted."
 msgstr "Die Sicherung konnte nicht gelöscht werden."
 
-#: crates/kontofux-app/src/backups.rs:514
+#: crates/kontofux-app/src/backups.rs:517
 msgid "{n} backup deleted"
 msgid_plural "{n} backups deleted"
 msgstr[0] "{n} Sicherung gelöscht"
@@ -8928,39 +8930,54 @@ msgstr "Kopie speichern"
 msgid "Copy saved"
 msgstr "Kopie gespeichert"
 
-#: crates/kontofux-app/src/save_copy.rs:71
+#: crates/kontofux-app/src/save_copy.rs:75
 msgid "The copy could not be saved."
 msgstr "Die Kopie konnte nicht gespeichert werden."
 
-#: crates/kontofux-app/src/save_copy.rs:72
+#: crates/kontofux-app/src/save_copy.rs:76
 msgid "No copy saved: your latest changes could not be saved."
 msgstr ""
 "Keine Kopie gespeichert: Ihre letzten Änderungen konnten nicht gespeichert "
 "werden."
 
-#: crates/kontofux-app/src/save_copy.rs:73
+#: crates/kontofux-app/src/save_copy.rs:77
 msgid "No copy saved: the database file was replaced outside Kontofux."
 msgstr ""
 "Keine Kopie gespeichert: Die Datenbankdatei wurde außerhalb von Kontofux "
 "ersetzt."
 
-#: crates/kontofux-app/src/save_copy.rs:75
+#: crates/kontofux-app/src/save_copy.rs:79
 msgid ""
 "No copy saved: choose a folder outside the one Kontofux keeps its data in."
 msgstr ""
 "Keine Kopie gespeichert: Wählen Sie einen Ordner außerhalb des Ordners, in "
 "dem Kontofux seine Daten aufbewahrt."
 
-#: crates/kontofux-app/src/save_copy.rs:78
+#: crates/kontofux-app/src/save_copy.rs:82
 msgid ""
 "No copy saved: Kontofux can only save the copy to a file on this computer."
 msgstr ""
 "Keine Kopie gespeichert: Kontofux kann die Kopie nur in eine Datei auf "
 "diesem Computer speichern."
 
-#: crates/kontofux-app/src/save_copy.rs:80
+#: crates/kontofux-app/src/save_copy.rs:84
 msgid "No copy saved: the disk is full."
 msgstr "Keine Kopie gespeichert: Der Datenträger ist voll."
+
+#: crates/kontofux-app/src/save_copy.rs:86
+msgid ""
+"No copy saved: the disk is full. The file you chose was overwritten and is "
+"gone."
+msgstr ""
+"Keine Kopie gespeichert: Der Datenträger ist voll. Die gewählte Datei wurde "
+"überschrieben und ist nicht mehr vorhanden."
+
+#: crates/kontofux-app/src/save_copy.rs:89
+msgid ""
+"The copy could not be saved. The file you chose was overwritten and is gone."
+msgstr ""
+"Die Kopie konnte nicht gespeichert werden. Die gewählte Datei wurde "
+"überschrieben und ist nicht mehr vorhanden."
 
 #: crates/kontofux-app/src/saver.rs:354
 msgid "Changes not saved: the database file was replaced outside Kontofux"
@@ -10087,11 +10104,11 @@ msgstr "Die Datenbankdatei konnte nicht gelesen werden."
 
 #: crates/kontofux-app/src/unlock_page.rs:252
 msgid ""
-"The data folder is read-only, so Kontofux can’t open the database. The "
-"folder is “{path}”."
+"Kontofux can’t write to the data folder “{path}”, so it can’t open the "
+"database."
 msgstr ""
-"Der Datenordner ist schreibgeschützt, daher kann Kontofux die Datenbank "
-"nicht öffnen. Der Ordner ist „{path}“."
+"Kontofux kann nicht in den Datenordner „{path}“ schreiben und daher die "
+"Datenbank nicht öffnen."
 
 #: crates/kontofux-app/src/unlock_page.rs:256
 msgid "The database could not be opened."

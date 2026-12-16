@@ -195,9 +195,9 @@ pub enum UnlockError {
     Unsupported,
     /// The file could not be read.
     Unreadable,
-    /// The data folder `folder` is read-only (or Kontofux may not write
-    /// to it): the lock that keeps a second Kontofux away can't be taken,
-    /// and no change could be saved.
+    /// Kontofux can't write to the data folder `folder` (read-only, or
+    /// its lock file belongs to another user): the lock that keeps a
+    /// second Kontofux away can't be taken, and no change could be saved.
     ReadOnly {
         folder: PathBuf,
     },
@@ -248,10 +248,10 @@ impl UnlockError {
                 "This version of Kontofux can’t read your database. The file was not changed. Please report this problem.",
             ),
             UnlockError::Unreadable => gettext("The database file could not be read."),
-            UnlockError::ReadOnly { folder } => gettext(
-                "The data folder is read-only, so Kontofux can’t open the database. The folder is “{path}”.",
-            )
-            .replace("{path}", &folder.display().to_string()),
+            UnlockError::ReadOnly { folder } => {
+                gettext("Kontofux can’t write to the data folder “{path}”, so it can’t open the database.")
+                    .replace("{path}", &folder.display().to_string())
+            }
             UnlockError::AlreadyOpen => gettext("The database is already open in another Kontofux window or session."),
             UnlockError::Failed => gettext("The database could not be opened."),
         })
@@ -438,7 +438,7 @@ mod tests {
         );
         assert_eq!(
             UnlockError::of(&lock_error(std::io::ErrorKind::ReadOnlyFilesystem), &in_folder).message().body,
-            "The data folder is read-only, so Kontofux can’t open the database. The folder is “data”."
+            "Kontofux can’t write to the data folder “data”, so it can’t open the database."
         );
         assert!(!UnlockError::ReadOnly { folder: "data".into() }.is_damaged());
         let all = [&wrong, &damaged, &newer, &unreadable, &locked, &unsupported, &read_only];

@@ -719,9 +719,9 @@ waits until a bank operation has finished.
 Each backup opens with the password your database had when it was made and
 holds the bank PINs remembered then, also after you change your password.
 After a password change Kontofux tells you how many backups still open with
-the earlier one; **Delete Backups With Another Password…** deletes them (but
-the copies a restore replaced, which may be your newest data) if you think
-an old password became known. A single backup can be deleted with the
+the earlier one; **Delete Backups With Another Password…** deletes them
+(except the copies of what a restore or another program replaced, which may
+be your newest data) if you think an old password became known. A single backup can be deleted with the
 button on its row.
 
 **Save a Copy…** in the main menu saves a copy of the database where you
@@ -734,7 +734,9 @@ If another program replaces the database file while Kontofux has it open
 (e.g. a sync tool, or a copy put back by hand), Kontofux stops saving and
 says so. **Keep My Version…** then saves your version over it; the other
 version is kept in `backups/` ("Replaced by another program") and can be
-restored like any backup.
+restored like any backup. Payment orders sent from the other version (e.g.
+on another computer) are only in that backup: Kontofux doesn't track them
+any more, so check their outcome with your bank.
 
 ## Where your data is
 
@@ -759,9 +761,9 @@ backup is put in its place. Changes made after the backup was made are not
 in it. If `database.kfxdb` is missing but backups or documents of it are
 there, Kontofux says so instead of creating a new database, and offers to restore
 a backup or to start over (the backups and documents found are moved to
-a folder `orphaned-<date and time>`, nothing is deleted). If the folder is
-read-only (e.g. on a disk mounted read-only), Kontofux says so and names it
-instead of opening the database.
+a folder `orphaned-<date and time>`, nothing is deleted). If Kontofux can't
+write to the folder (e.g. on a disk mounted read-only), it says so and names
+the folder instead of opening the database.
 
 ## Trying Kontofux with demo data
 

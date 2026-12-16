@@ -1054,8 +1054,9 @@ Files next to `database.kfxdb` (`storage.rs`):
   it was made with. "Delete Backups With Another Password…" deletes those
   backups, but no copy of what a restore replaced (`before-restore`,
   `set-aside`, `.damaged*`: after the restore of a backup with an earlier
-  password, that is the newer data) and no file Kontofux didn't make; the
-  question names how many stay.
+  password, that is the newer data), no version another program put in
+  place (`replaced`: Keep My Version promised to keep it) and no file
+  Kontofux didn't make; the question names how many stay.
 - Restore (`App::check_backup`, `App::restore_backup`): the backup is
   decrypted first (with the session's key if it has its key block, else
   with its own password) and summarised; then the app saves, ends the
@@ -1078,29 +1079,40 @@ Files next to `database.kfxdb` (`storage.rs`):
   `replaced` (a link, else a copy; if that fails nothing is adopted and
   nothing is saved over it), then the session adopts the payload nonce and
   hash *of the kept copy*, so a file replaced once more meanwhile is
-  refused again. The documents the session's version doesn't refer to are
-  dated now (the other version may refer to any of them); `.bak` keeps
-  what it had. Then the saves go on.
+  refused again; so is a file that is no longer what was kept (still being
+  written in place while it was copied: the copy stays). The documents the
+  session's version doesn't refer to are dated now (the other version may
+  refer to any of them); `.bak` keeps what it had. Then the saves go on.
+  Cost: while a `replaced` backup exists, the collection keeps every
+  document retired after its modification time (which is the other
+  program's, possibly old), until the user deletes it.
 - "Save a Copy…" (`App::save_copy`, core `DatabaseFile::copy_to`): saves,
   then copies the database file to a file the user chose with the
   toolkit's file chooser (in the Flatpak through the file portal, which
   grants that one file: no temp file beside it, written in place, synced;
-  owner-only where created). Under the file's lock: only a file exactly as
-  last written is copied (hashed before the destination is touched, and
-  again as it is copied); a destination in the data folder is refused; a
-  destination that already has exactly these bytes (the database under
-  another name, a hard link) is left alone, so it is never truncated; a
-  failed copy is deleted. The copy carries the current key block and PINs
-  (threat model, "Disk"). No automatic external location.
+  made owner-only). Under the file's lock: only a file exactly as last
+  written is copied (hashed before the destination is touched, and again
+  as it is copied; the copy is not read back); a destination in the data
+  folder is refused, on Unix also another name (hard link) of a file in it
+  or in its subfolders; a destination that already has exactly these
+  bytes (the database under another name) is left alone, so it is never
+  truncated; a failed copy is deleted, and if the destination held a file
+  before (an earlier copy), the message says that it is gone. The copy
+  carries the current key block and PINs (threat model, "Disk"). No
+  automatic external location.
 
 Opening a database or a backup logs what `Database::consistency_report`
 (`consistency.rs`) finds: duplicate ids, id counters not above the ids in
 use, and references the deletions keep up to date that point at nothing
-(kinds and counts only, never fatal). The mutation tests assert it after
-every merge; `deletions_leave_the_database_consistent` checks the
-deletions against it. A lock that can't be taken because the folder is
-read-only (or not writable) is told as such (`UnlockError::ReadOnly`);
-there is no read-only session.
+(kinds and counts only, never fatal); then the id counters behind the ids
+in use are moved past them (`Database::raise_counters_behind`, saved with
+the next change: Kontofux's own code never lets one fall behind, but a
+file made elsewhere could, and a re-issued id would inherit what is still
+recorded under it). The mutation tests assert a clean report after every
+merge; `deletions_leave_the_database_consistent` checks the deletions
+against it. A lock that can't be taken because the folder is
+read-only or not writable (or the lock file belongs to another user) is
+told as such (`UnlockError::ReadOnly`); there is no read-only session.
 
 The schema version sits in the authenticated header, *outside* the postcard
 encoding, so a reader knows which types to decode before decoding. Envelope

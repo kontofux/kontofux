@@ -229,8 +229,12 @@ impl App {
                 Ok(Err(CopyError::IntoDataFolder)) => Err(SaveCopyError::IntoDataFolder),
                 Ok(Err(CopyError::Io(e))) => {
                     log::warn!("Could not save a copy of the database: {e}");
-                    let full = matches!(e.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded);
-                    Err(if full { SaveCopyError::DiskFull } else { SaveCopyError::Failed })
+                    Err(if is_disk_full(&e) { SaveCopyError::DiskFull } else { SaveCopyError::Failed })
+                }
+                Ok(Err(CopyError::EarlierFileLost(cause))) => {
+                    log::warn!("Could not save a copy of the database: {cause}; the file that was there is lost");
+                    let disk_full = matches!(&*cause, CopyError::Io(e) if is_disk_full(e));
+                    Err(SaveCopyError::ChosenFileLost { disk_full })
                 }
                 Err(_) => {
                     log::warn!("Could not save a copy of the database: the worker thread failed");
@@ -511,4 +515,9 @@ pub(super) fn restored_backup(restored: kontofux_core::Restored) -> RestoredBack
         unfinished_orders: restored.unfinished_orders,
         missing_documents: restored.missing_documents,
     }
+}
+
+/// Whether `error` says there is no room left for the copy.
+fn is_disk_full(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
 }

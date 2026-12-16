@@ -60,13 +60,13 @@ A release's section is also its release notes on GitHub.
   that was damaged on disk or changed by another program.
 - Restoring a backup always leaves a database file in place, also if it is
   interrupted.
-- A database this version of Kontofux can read but not understand is no
-  longer reported as damaged; Kontofux says so, offers no restore and
-  leaves the file alone.
+- A database that opens with the right password but that this version of
+  Kontofux can't read is no longer reported as damaged; Kontofux says so,
+  offers no restore and leaves the file alone.
 - A change that was refused halfway no longer leaves part of it in the
   database.
-- A read-only data folder is named as such instead of "The database file
-  could not be read".
+- A data folder Kontofux can't write to (e.g. on a disk mounted read-only)
+  is named as such instead of "The database file could not be read".
 
 ## [0.0.5] - 2026-12-16
 

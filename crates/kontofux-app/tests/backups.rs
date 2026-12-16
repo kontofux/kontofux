@@ -75,6 +75,8 @@ const BEFORE_RESTORE: BackupKind = BackupKind::Made(BackupReason::BeforeRestore)
 const SET_ASIDE: BackupKind = BackupKind::Made(BackupReason::SetAside);
 const REPLACED: BackupKind = BackupKind::Made(BackupReason::Replaced);
 const NEW_PASSWORD: &str = "new password";
+/// A version another program put in place, as Keep My Version keeps it.
+const REPLACED_NAME: &str = "2026-01-02T000000Z-replaced.kfxdb";
 
 /// Restores `checked`, with a window that still wants it.
 fn restore(fixture: &Fixture, checked: kontofux_app::application::CheckedBackup) -> Result<(), RestoreError> {
@@ -196,7 +198,8 @@ fn back_up_now_saves_first_and_keeps_the_file() {
 /// After a password change, the backups from before open with another
 /// password: they are listed as such, and deleted together; not a backup
 /// that can't be read, nor a file Kontofux didn't make, nor a damaged file
-/// set aside, also when they have that password.
+/// set aside, nor the version another program put in place that Keep My
+/// Version kept, also when they have that password.
 #[test]
 fn backups_with_another_password_are_told_apart_and_deleted_together() {
     let fixture = Fixture::unlocked("backups-other");
@@ -210,6 +213,7 @@ fn backups_with_another_password_are_told_apart_and_deleted_together() {
     std::fs::write(backups_dir.join("notes.txt"), b"mine").unwrap();
     std::fs::write(backups_dir.join("my copy.kfxdb"), &old_bytes).unwrap();
     std::fs::write(backups_dir.join("2026-01-01T000000Z-daily.kfxdb"), b"broken").unwrap();
+    std::fs::write(backups_dir.join(REPLACED_NAME), &old_bytes).unwrap();
     std::fs::write(path.with_file_name("database.kfxdb.damaged"), &old_bytes).unwrap();
 
     let list = backups(&fixture);
@@ -220,8 +224,8 @@ fn backups_with_another_password_are_told_apart_and_deleted_together() {
         .iter()
         .filter(|row| row.password != PasswordEra::Other)
         .all(|row| !row.subtitle.contains("password")));
-    assert_eq!(list.other_password_kept, 2, "the copy and the damaged file: {list:?}");
-    assert_eq!(list.with_other_password, other.len() - 2);
+    assert_eq!(list.other_password_kept, 3, "the copy, the replaced and the damaged file: {list:?}");
+    assert_eq!(list.with_other_password, other.len() - 3);
     assert!(list.with_other_password >= 3, "the manual one, the one before the change, .bak: {list:?}");
     let untouched: Vec<String> = list
         .rows
@@ -234,11 +238,11 @@ fn backups_with_another_password_are_told_apart_and_deleted_together() {
 
     assert_eq!(deleted, Ok(list.with_other_password));
     let list = backups(&fixture);
-    assert_eq!((list.with_other_password, list.other_password_kept), (0, 2));
+    assert_eq!((list.with_other_password, list.other_password_kept), (0, 3));
     let mut left: Vec<String> = list.rows.iter().map(|row| row.id.file_name().to_owned()).collect();
     left.sort();
     let mut expected = untouched;
-    expected.extend(["my copy.kfxdb".to_owned(), "database.kfxdb.damaged".to_owned()]);
+    expected.extend(["my copy.kfxdb".to_owned(), REPLACED_NAME.to_owned(), "database.kfxdb.damaged".to_owned()]);
     expected.sort();
     assert_eq!(left, expected, "those with the current password and the others stay");
     assert!(left.iter().any(|name| name == "notes.txt") && left.iter().any(|name| name.ends_with("daily.kfxdb")));

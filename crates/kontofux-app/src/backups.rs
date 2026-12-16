@@ -153,17 +153,20 @@ pub fn format_made(made: SystemTime) -> String {
 /// who thinks that password is known to someone else), but no copy of
 /// what a restore replaced (`before-restore`, `set-aside`, a legacy
 /// `.damaged` file: after a restore of a backup with an earlier password,
-/// that is the newer data) and no file Kontofux didn't make. Those are
-/// deleted one by one.
+/// that is the newer data), no version another program put in place
+/// (`replaced`: "Keep My Version" promised to keep it, and it may be the
+/// only copy of another computer's data) and no file Kontofux didn't make.
+/// Those are deleted one by one.
 pub fn deleted_with_other_password(entry: &BackupEntry) -> bool {
     entry.password == PasswordEra::Other && !replaced_or_unknown(entry.kind)
 }
 
-/// A copy of what a restore replaced, or a file Kontofux didn't make.
+/// A copy of what a restore or another program replaced, or a file
+/// Kontofux didn't make.
 fn replaced_or_unknown(kind: BackupKind) -> bool {
     matches!(
         kind,
-        BackupKind::Made(BackupReason::BeforeRestore | BackupReason::SetAside)
+        BackupKind::Made(BackupReason::BeforeRestore | BackupReason::SetAside | BackupReason::Replaced)
             | BackupKind::Damaged
             | BackupKind::Unknown
     )
@@ -262,8 +265,8 @@ pub fn delete_other_question(count: usize, kept: usize) -> Question {
         body.push_str("\n\n");
         body.push_str(
             &ngettext(
-                "{n} more with another password stays: a copy of what a restore replaced, or a file Kontofux didn’t make. Delete it on its own if needed.",
-                "{n} more with another password stay: copies of what a restore replaced, or files Kontofux didn’t make. Delete them on their own if needed.",
+                "{n} more with another password stays: a copy of what a restore or another program replaced, or a file Kontofux didn’t make. Delete it on its own if needed.",
+                "{n} more with another password stay: copies of what a restore or another program replaced, or files Kontofux didn’t make. Delete them on their own if needed.",
                 saturating_u32(kept),
             )
             .replace("{n}", &kept.to_string()),
@@ -600,7 +603,8 @@ mod tests {
 
     /// Only backups with another password are deleted together, and not
     /// what a restore replaced (after the restore of a backup with an
-    /// earlier password: the newer data) nor files Kontofux didn't make.
+    /// earlier password: the newer data), what another program replaced
+    /// (Keep My Version promised to keep it) nor files Kontofux didn't make.
     #[test]
     fn the_bulk_delete_takes_only_made_backups_with_another_password() {
         let entry = |kind, password| BackupEntry {
@@ -617,12 +621,16 @@ mod tests {
             made(BackupReason::Manual),
             made(BackupReason::BeforeImport),
             made(BackupReason::BeforePasswordChange),
-            made(BackupReason::Replaced),
             BackupKind::Previous,
             BackupKind::Original { schema: 1 },
         ];
-        let kept =
-            [made(BackupReason::BeforeRestore), made(BackupReason::SetAside), BackupKind::Damaged, BackupKind::Unknown];
+        let kept = [
+            made(BackupReason::BeforeRestore),
+            made(BackupReason::SetAside),
+            made(BackupReason::Replaced),
+            BackupKind::Damaged,
+            BackupKind::Unknown,
+        ];
         for kind in deleted {
             assert!(deleted_with_other_password(&entry(kind, PasswordEra::Other)), "{kind:?}");
         }

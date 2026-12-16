@@ -26,7 +26,7 @@ use std::fmt;
 
 use crate::depot::PaymentLink;
 use crate::reports::RuleCondition;
-use crate::Database;
+use crate::{Database, IdCounters};
 
 /// A kind of entity with its own ids (and its own counter, see
 /// [`crate::IdCounters`]).
@@ -45,6 +45,24 @@ pub enum Entity {
     Security,
     SecurityEntry,
     Contact,
+}
+
+impl Entity {
+    const ALL: [Entity; 13] = [
+        Entity::Group,
+        Entity::Account,
+        Entity::Transaction,
+        Entity::Attachment,
+        Entity::PaymentOrder,
+        Entity::BankConnection,
+        Entity::Category,
+        Entity::CategoryRule,
+        Entity::Budget,
+        Entity::OtherAccount,
+        Entity::Security,
+        Entity::SecurityEntry,
+        Entity::Contact,
+    ];
 }
 
 /// A field that refers to another entity by its id.
@@ -187,45 +205,90 @@ impl Ids {
     }
 }
 
+/// `entity`'s counter in `counters`.
+fn counter_mut(counters: &mut IdCounters, entity: Entity) -> &mut u64 {
+    match entity {
+        Entity::Group => &mut counters.group,
+        Entity::Account => &mut counters.account,
+        Entity::Transaction => &mut counters.transaction,
+        Entity::Attachment => &mut counters.attachment,
+        Entity::PaymentOrder => &mut counters.payment_order,
+        Entity::BankConnection => &mut counters.bank_connection,
+        Entity::Category => &mut counters.category,
+        Entity::CategoryRule => &mut counters.rule,
+        Entity::Budget => &mut counters.budget,
+        Entity::OtherAccount => &mut counters.other_account,
+        Entity::Security => &mut counters.security,
+        Entity::SecurityEntry => &mut counters.security_entry,
+        Entity::Contact => &mut counters.contact,
+    }
+}
+
+fn counter(mut counters: IdCounters, entity: Entity) -> u64 {
+    *counter_mut(&mut counters, entity)
+}
+
+/// Whether `counter` would not hand out an id above `max_in_use`.
+fn is_behind(counter: u64, max_in_use: Option<u64>) -> bool {
+    max_in_use.is_some_and(|max| counter <= max)
+}
+
 impl Database {
+    /// The ids of `entity` in use.
+    fn ids_of(&self, entity: Entity) -> Box<dyn Iterator<Item = u64> + '_> {
+        match entity {
+            Entity::Group => Box::new(self.account_groups.iter().map(|group| group.id)),
+            Entity::Account => Box::new(self.accounts().map(|account| account.id)),
+            Entity::Transaction => Box::new(self.transactions.iter().map(|tx| tx.id)),
+            Entity::Attachment => Box::new(self.attachments.iter().map(|attachment| attachment.id)),
+            Entity::PaymentOrder => Box::new(self.payment_orders.iter().map(|order| order.id())),
+            Entity::BankConnection => Box::new(self.bank_connections.iter().map(|connection| connection.id)),
+            Entity::Category => Box::new(self.categories.iter().map(|category| category.id)),
+            Entity::CategoryRule => Box::new(self.category_rules.iter().map(|rule| rule.id)),
+            Entity::Budget => Box::new(self.budgets.iter().map(|budget| budget.id)),
+            Entity::OtherAccount => Box::new(self.report_settings.other_accounts.iter().map(|other| other.id)),
+            Entity::Security => Box::new(self.securities.iter().map(|security| security.id)),
+            Entity::SecurityEntry => Box::new(self.security_entries.iter().map(|entry| entry.id)),
+            Entity::Contact => Box::new(self.contacts.iter().map(|contact| contact.id)),
+        }
+    }
+
+    /// Moves every counter that is behind the ids in use
+    /// ([`Inconsistency::CounterBehind`]) past them; returns how many it
+    /// moved. The app's own code never lets a counter fall behind, but a
+    /// file made by hand or by another program may: then the id of a
+    /// deleted newest entity would be handed out again, and what is still
+    /// recorded under it (e.g. a payment order's tracked outcome) would
+    /// apply to the new one.
+    pub(crate) fn raise_counters_behind(&mut self) -> usize {
+        let mut raised = 0;
+        for entity in Entity::ALL {
+            let Some(max) = self.ids_of(entity).max() else { continue };
+            let counter = counter_mut(&mut self.next_ids, entity);
+            // At `u64::MAX` it stays behind: `allocate_id` copes with that.
+            if is_behind(*counter, Some(max)) && max < u64::MAX {
+                *counter = max + 1;
+                raised += 1;
+            }
+        }
+        raised
+    }
+
     /// Checks that the database holds together (see the module
     /// documentation). One pass over each collection; for a long history
     /// some milliseconds.
     pub fn consistency_report(&self) -> ConsistencyReport {
         let mut report = ConsistencyReport::default();
-        let accounts = Ids::of(self.accounts().map(|account| account.id));
-        let transactions = Ids::of(self.transactions.iter().map(|tx| tx.id));
-        let categories = Ids::of(self.categories.iter().map(|category| category.id));
-        let connections = Ids::of(self.bank_connections.iter().map(|connection| connection.id));
-        let securities = Ids::of(self.securities.iter().map(|security| security.id));
-        let counters = self.next_ids;
-        let kinds = [
-            (Entity::Group, Ids::of(self.account_groups.iter().map(|group| group.id)), counters.group),
-            (Entity::Attachment, Ids::of(self.attachments.iter().map(|a| a.id)), counters.attachment),
-            (Entity::PaymentOrder, Ids::of(self.payment_orders.iter().map(|o| o.id())), counters.payment_order),
-            (Entity::CategoryRule, Ids::of(self.category_rules.iter().map(|rule| rule.id)), counters.rule),
-            (Entity::Budget, Ids::of(self.budgets.iter().map(|budget| budget.id)), counters.budget),
-            (
-                Entity::OtherAccount,
-                Ids::of(self.report_settings.other_accounts.iter().map(|other| other.id)),
-                counters.other_account,
-            ),
-            (Entity::SecurityEntry, Ids::of(self.security_entries.iter().map(|e| e.id)), counters.security_entry),
-            (Entity::Contact, Ids::of(self.contacts.iter().map(|contact| contact.id)), counters.contact),
-        ];
-        let shared = [
-            (Entity::Account, &accounts, counters.account),
-            (Entity::Transaction, &transactions, counters.transaction),
-            (Entity::Category, &categories, counters.category),
-            (Entity::BankConnection, &connections, counters.bank_connection),
-            (Entity::Security, &securities, counters.security),
-        ];
-        for (entity, ids, counter) in kinds.iter().map(|(entity, ids, counter)| (*entity, ids, *counter)).chain(shared)
-        {
+        let ids: BTreeMap<Entity, Ids> =
+            Entity::ALL.into_iter().map(|entity| (entity, Ids::of(self.ids_of(entity)))).collect();
+        for (&entity, ids) in &ids {
             report.add(Inconsistency::DuplicateId(entity), ids.duplicates);
-            let behind = ids.ids.iter().max().is_some_and(|&max| counter <= max);
+            let behind = is_behind(counter(self.next_ids, entity), ids.ids.iter().copied().max());
             report.add(Inconsistency::CounterBehind(entity), usize::from(behind));
         }
+        let [accounts, transactions, categories, connections, securities] =
+            [Entity::Account, Entity::Transaction, Entity::Category, Entity::BankConnection, Entity::Security]
+                .map(|entity| &ids[&entity]);
 
         let mut dangling = |reference, count| report.add(Inconsistency::Dangling(reference), count);
         dangling(Reference::TransactionAccount, accounts.missing(self.transactions.iter().map(|tx| tx.account_id)));
@@ -334,11 +397,13 @@ mod tests {
 
     /// The format guard's sample of every field. Its payment orders were
     /// added by hand, past the counter it had then (fixed in the committed
-    /// fixture file, so only here): every other part holds together.
+    /// fixture file, so only here; opening a file raises it): every other
+    /// part holds together.
     fn sample() -> Database {
         let mut database = sample_database();
         assert_eq!(database.consistency_report(), only(Inconsistency::CounterBehind(Entity::PaymentOrder), 1));
-        database.next_ids.payment_order = database.payment_orders.iter().map(|order| order.id() + 1).max().unwrap();
+        assert_eq!(database.raise_counters_behind(), 1);
+        assert_eq!(database.next_ids.payment_order, database.payment_orders.iter().map(|o| o.id() + 1).max().unwrap());
         database
     }
 
@@ -388,6 +453,38 @@ mod tests {
         assert_eq!(report, only(Inconsistency::CounterBehind(Entity::Account), 1));
         assert!(reported(|db| db.next_ids.account = in_use(db) + 1).is_clean(), "one above is right");
         assert!(reported(|db| db.next_ids.account = u64::MAX).is_clean(), "far above too");
+    }
+
+    /// Every counter behind is moved just past the ids in use, and only
+    /// those: afterwards the report finds none.
+    #[test]
+    fn counters_behind_are_raised_past_the_ids_in_use() {
+        let mut database = sample();
+        let before = database.next_ids;
+        assert_eq!(database.raise_counters_behind(), 0, "none behind");
+        assert_eq!(database.next_ids, before);
+
+        database.next_ids = IdCounters::default();
+        let behind = Entity::ALL.into_iter().filter(|&entity| database.ids_of(entity).next().is_some()).count();
+        assert_eq!(database.consistency_report().count(Inconsistency::CounterBehind(Entity::Contact)), 1);
+
+        assert_eq!(database.raise_counters_behind(), behind);
+        assert!(database.consistency_report().is_clean(), "{}", database.consistency_report());
+        for entity in Entity::ALL {
+            let next = database.ids_of(entity).max().map_or(0, |max| max + 1);
+            assert_eq!(counter(database.next_ids, entity), next, "{entity:?}");
+        }
+        assert_eq!(behind, Entity::ALL.len(), "the sample has every kind");
+    }
+
+    /// A counter that can't be moved past `u64::MAX` is left (and still
+    /// reported): `allocate_id` reuses the last id there.
+    #[test]
+    fn a_counter_behind_the_largest_id_stays() {
+        let mut database = sample();
+        database.contacts[0].id = u64::MAX;
+        assert_eq!(database.raise_counters_behind(), 0);
+        assert_eq!(database.consistency_report(), only(Inconsistency::CounterBehind(Entity::Contact), 1));
     }
 
     /// One case per reference: the change that makes it dangle.
