@@ -234,6 +234,15 @@ pub fn save_database(file: &DatabaseFile, key: &DatabaseKey, database: &Database
     file.save(key, database)
 }
 
+/// The schema version the header of the database file at `path` names,
+/// read without the password and unauthenticated: for labels and logs only
+/// (e.g. which version a file Kontofux can't read was written with).
+/// `None` if the file is no database file; [`std::io::ErrorKind::NotFound`]
+/// is `Ok(None)` too. Reads the first 150 bytes only.
+pub fn peek_schema_version(path: &Path) -> std::io::Result<Option<u32>> {
+    storage::peek_schema_version(path)
+}
+
 /// Whether the database at `path` has a backup of an earlier version
 /// (`<name>.bak`: the version a session started from, written by its first
 /// save).

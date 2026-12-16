@@ -406,8 +406,8 @@ impl App {
     }
 
     /// [`Self::mutate`] for a change that may be refused: saves and tells
-    /// the observers only if `f` succeeded (it must leave the database
-    /// unchanged when it fails).
+    /// the observers only if `f` succeeded; if it fails, the database stays
+    /// as it was before `f`, whatever `f` changed.
     pub fn try_mutate<T, E>(
         &self,
         change: impl Into<Changed>,
@@ -459,20 +459,24 @@ impl App {
         self.0.undo.borrow_mut().forget(token);
     }
 
-    /// Applies a change that may fail; the one place for it.
-    ///
-    /// Known issue (docs/architecture.md, "Application layer"): an `f` that
-    /// changed the database and then failed leaves that change in memory,
-    /// unannounced; the next save writes it. The fix belongs here: put the
-    /// version from before back on `Err`.
+    /// Applies a change that may fail; the one place for it. A refused
+    /// change leaves the database as it was, also if `f` changed it before
+    /// failing: the version from before is put back, unannounced.
     fn change_database<T, E>(
         &self,
         change: Changed,
         f: impl FnOnce(&mut Database) -> Result<T, E>,
     ) -> Option<Result<T, E>> {
+        // Shared with the session's version: `f` changes a copy.
+        let before = self.database()?;
         let result = self.apply(f)?;
-        if result.is_ok() {
-            self.database_changed(change);
+        match &result {
+            Ok(_) => self.database_changed(change),
+            Err(_) => {
+                if let Some(session) = self.0.session.borrow_mut().as_mut() {
+                    session.database = before;
+                }
+            }
         }
         Some(result)
     }

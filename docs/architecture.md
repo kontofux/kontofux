@@ -243,12 +243,12 @@ exports; a test in the GNOME app (`change_ratchet.rs`) keeps the number of
 their call sites from growing, and it goes down as modules move to named
 commands.
 
-Known issue (kept as it is; to be fixed with the backups work): a
-`try_mutate` or `mutate_with_undo` whose closure changed the database and
-then returned `Err` leaves that partial change in memory; it is neither
-announced nor saved on its own, but the next change's save writes it. Both
-go through one private function (`change_database`), so the fix, putting
-the version from before back, is local to it.
+A `try_mutate` or `mutate_with_undo` whose closure returns `Err` changes
+nothing, also if it changed the database before failing: both go through
+one private function (`change_database`), which keeps the version from
+before (an `Arc` clone, so the change copies the database's shared parts
+first) and puts it back. The refused change is not announced, saved or
+recorded for undo.
 
 **Undo**: an undoable change returns an `UndoToken`; the shell shows its own
 toast and calls `undo(token) -> UndoOutcome` or `forget_undo(token)`

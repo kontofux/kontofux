@@ -295,6 +295,38 @@ fn a_refused_change_is_neither_announced_nor_saved() {
 }
 
 #[test]
+fn a_change_refused_after_it_changed_the_database_leaves_it_as_it_was() {
+    let fixture = Fixture::unlocked("refused-partial");
+    let app = &fixture.app;
+    let (_, token) =
+        app.mutate_with_undo(Change::Ledger, |db| Ok::<_, ()>(add_account(db, "Savings"))).unwrap().unwrap();
+    fixture.recorder.forget();
+    let before = app.database().expect("unlocked");
+
+    let refused = app.try_mutate(Change::Ledger, |db| {
+        add_account(db, "Half done");
+        Err::<(), _>("refused")
+    });
+    let refused_with_undo = app.mutate_with_undo(Change::Ledger, |db| {
+        add_account(db, "Half done too");
+        Err::<(), _>("refused")
+    });
+
+    assert_eq!((refused, refused_with_undo.map(|r| r.map(|_| ()))), (Some(Err("refused")), Some(Err("refused"))));
+    assert_eq!(app.database().as_deref(), Some(&*before), "nothing of the refused changes");
+    assert!(fixture.recorder.heard().is_empty(), "{:?}", fixture.recorder.heard());
+    assert_eq!(app.undo(token), UndoOutcome::Restored, "the change before is still the newest");
+    fixture.host.advance(SAVE_DELAY);
+    fixture.wait_to_hear("saved: true");
+    app.request_lock(LockTrigger::User);
+    fixture.wait_to_hear("locked: User");
+    let saved = reopen(&fixture, PASSWORD).unwrap();
+    assert!(
+        !has_account(&saved, "Half done") && !has_account(&saved, "Half done too") && !has_account(&saved, "Savings")
+    );
+}
+
+#[test]
 fn a_lock_waits_for_the_running_save() {
     let fixture = Fixture::unlocked("lock-save");
     let app = &fixture.app;

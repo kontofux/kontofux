@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use kontofux_core::{DatabaseError, Leftovers};
+use kontofux_core::{Corruption, DatabaseError, Leftovers};
 use zeroize::Zeroizing;
 
 use crate::i18n::gettext;
@@ -173,6 +173,11 @@ pub enum UnlockError {
     Damaged {
         file: PathBuf,
     },
+    /// The file decrypted with the password, but this version of Kontofux
+    /// can't read what is in it (it decodes to nothing it knows): not
+    /// damaged on disk, so no backup is offered, and the file is left
+    /// alone.
+    Unsupported,
     /// The file could not be read.
     Unreadable,
     /// Another Kontofux has it open.
@@ -187,6 +192,9 @@ impl UnlockError {
             DatabaseError::WrongPassword => UnlockError::WrongPassword,
             DatabaseError::EmptyPassword => UnlockError::EmptyPassword,
             DatabaseError::UnsupportedVersion(_) => UnlockError::NewerVersion,
+            // Raised only after the content was authenticated: what is
+            // in it is what was written.
+            DatabaseError::Corrupted(Corruption::Encoding | Corruption::UnknownSchema(_)) => UnlockError::Unsupported,
             DatabaseError::NotADatabase | DatabaseError::Corrupted(_) => {
                 UnlockError::Damaged { file: file.to_path_buf() }
             }
@@ -209,6 +217,9 @@ impl UnlockError {
                 "{}\n{}",
                 gettext("The database file is damaged and can’t be opened."),
                 gettext("The file is “{path}”.").replace("{path}", &file.display().to_string())
+            ),
+            UnlockError::Unsupported => gettext(
+                "This version of Kontofux can’t read your database. The file was not changed. Please report this problem.",
             ),
             UnlockError::Unreadable => gettext("The database file could not be read."),
             UnlockError::AlreadyOpen => gettext("The database is already open in another Kontofux window or session."),
@@ -343,6 +354,7 @@ mod tests {
         });
 
         let locked = message(&DatabaseError::Locked);
+        let unsupported = message(&DatabaseError::Corrupted(Corruption::Encoding));
 
         assert_eq!(wrong, "Incorrect password. Please try again.");
         assert_eq!(message(&DatabaseError::NotADatabase), damaged);
@@ -353,7 +365,11 @@ mod tests {
         );
         assert_eq!(damaged, "The database file is damaged and can’t be opened.\nThe file is “database.kfxdb”.");
         assert_eq!(CreateError::AlreadyOpen.message().body, locked);
-        let all = [&wrong, &damaged, &newer, &unreadable, &locked];
+        assert_eq!(
+            unsupported,
+            "This version of Kontofux can’t read your database. The file was not changed. Please report this problem."
+        );
+        let all = [&wrong, &damaged, &newer, &unreadable, &locked, &unsupported];
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a, b);
@@ -393,6 +409,27 @@ mod tests {
         assert_eq!(missing_database_message().heading.as_deref(), Some("Your Database Is Missing"));
         assert!(!restore_backup_question(RestoreReason::Missing).message.body.contains("damaged"));
         assert!(restore_backup_question(RestoreReason::Damaged).message.body.contains("damaged"));
+    }
+
+    /// What decrypted fine but can't be read is no damage: restoring a
+    /// backup would not help and could lose the newer data.
+    #[test]
+    fn content_that_decrypts_but_cannot_be_read_is_unsupported_not_damaged() {
+        use kontofux_core::{Corruption, FormatVersion};
+
+        let file = Path::new("database.kfxdb");
+        let unlock_error = |corruption| UnlockError::of(&DatabaseError::Corrupted(corruption), file);
+        for corruption in [Corruption::Encoding, Corruption::UnknownSchema(0)] {
+            assert_eq!(unlock_error(corruption), UnlockError::Unsupported, "{corruption:?}");
+            assert!(!unlock_error(corruption).is_damaged());
+        }
+        for corruption in [Corruption::Truncated, Corruption::Header, Corruption::KdfParameters, Corruption::Payload] {
+            assert!(unlock_error(corruption).is_damaged(), "{corruption:?}");
+        }
+        assert_eq!(
+            UnlockError::of(&DatabaseError::UnsupportedVersion(FormatVersion::Schema(9)), file),
+            UnlockError::NewerVersion
+        );
     }
 
     #[test]

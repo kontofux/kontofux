@@ -130,11 +130,25 @@ impl App {
         let app = self.clone();
         async move {
             let path = app.dirs().database_path();
-            let opened = worker::run("kontofux-unlock", move || kontofux_core::open_database(&path, &password)).await;
+            let opened = worker::run("kontofux-unlock", move || {
+                let opened = kontofux_core::open_database(&path, &password);
+                // Which version wrote what can't be read, for the report.
+                let schema = match &opened {
+                    Err(e) if UnlockError::of(e, &path) == UnlockError::Unsupported => {
+                        kontofux_core::peek_schema_version(&path).ok().flatten()
+                    }
+                    _ => None,
+                };
+                (opened, schema)
+            })
+            .await;
             match opened {
-                Ok(Ok(unlocked)) => Ok(app.start_session_if(unlocked, Opened::Unlocked, still_wanted)),
-                Ok(Err(e)) => {
-                    log::warn!("Failed to unlock database: {e}");
+                Ok((Ok(unlocked), _)) => Ok(app.start_session_if(unlocked, Opened::Unlocked, still_wanted)),
+                Ok((Err(e), schema)) => {
+                    match schema {
+                        Some(schema) => log::warn!("Failed to unlock database (schema version {schema}): {e}"),
+                        None => log::warn!("Failed to unlock database: {e}"),
+                    }
                     Err(UnlockError::of(&e, &app.dirs().database_path()))
                 }
                 Err(_) => {

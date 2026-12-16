@@ -420,7 +420,17 @@ pub(crate) fn payload_nonce(sealed: &[u8]) -> Option<[u8; NONCE_LEN]> {
     sealed[PAYLOAD_NONCE_AT..HEADER_LEN].try_into().ok()
 }
 
-/// Bytes [`payload_nonce`] needs to see.
+/// The schema version a sealed file's header names, unauthenticated: for
+/// labels and logs only, never to decide how to read it. `None` if
+/// `sealed` is too short to name one or isn't a database file.
+pub(crate) fn schema_version(sealed: &[u8]) -> Option<u32> {
+    if sealed.len() < PAYLOAD_NONCE_AT || &sealed[..MAGIC.len()] != MAGIC {
+        return None;
+    }
+    Some(u32::from_le_bytes(sealed[KEY_BLOCK_END..PAYLOAD_NONCE_AT].try_into().ok()?))
+}
+
+/// Bytes [`payload_nonce`] and [`schema_version`] need to see.
 pub(crate) const HEADER_BYTES: usize = HEADER_LEN;
 
 /// The key block of a sealed file (what [`DatabaseKey::key_block`] is for

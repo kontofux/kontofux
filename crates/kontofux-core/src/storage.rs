@@ -397,6 +397,12 @@ pub(crate) fn set_aside_leftovers(path: &Path, now: SystemTime) -> Result<Option
     leftovers::set_aside(path, now).map_err(|source| DatabaseError::Io { action: IoAction::Write, source })
 }
 
+/// The schema version the header of the file at `path` names (see
+/// [`crypto::schema_version`]); `None` if it is no database file.
+pub(crate) fn peek_schema_version(path: &Path) -> io::Result<Option<u32>> {
+    Ok(read_current(path, false)?.and_then(|header| crypto::schema_version(&header)))
+}
+
 /// Whether the database at `path` has a backup (see the module comment).
 pub(crate) fn backup_exists(path: &Path) -> bool {
     sibling(path, ".bak").is_file()
@@ -710,6 +716,27 @@ mod tests {
         assert!(matches!(change_password_test(&key, "old", ""), Err(DatabaseError::EmptyPassword)));
         assert!(matches!(change_password_test(&key, "", "new"), Err(DatabaseError::EmptyPassword)));
         assert!(matches!(change_password_test(&key, "wrong", "new"), Err(DatabaseError::WrongPassword)));
+    }
+
+    #[test]
+    fn the_schema_version_is_read_from_the_header_alone() {
+        let dir = TempDir::new("storage-peek-schema");
+        let path = dir.join("db.kfxdb");
+        assert_eq!(super::peek_schema_version(&path).unwrap(), None, "no file");
+        write_v1_database(&path, "pw");
+        assert_eq!(super::peek_schema_version(&path).unwrap(), Some(1));
+        let mut header = fs::read(&path).unwrap();
+        header.truncate(crypto::HEADER_BYTES);
+        fs::write(&path, &header).unwrap();
+        assert_eq!(super::peek_schema_version(&path).unwrap(), Some(1), "the header is enough");
+        fs::write(&path, b"KFX1 too short").unwrap();
+        assert_eq!(super::peek_schema_version(&path).unwrap(), None);
+        fs::write(&path, &header[..0]).unwrap();
+        assert_eq!(super::peek_schema_version(&path).unwrap(), None);
+        fs::copy(fixture_path(2), &path).unwrap();
+        assert_eq!(super::peek_schema_version(&path).unwrap(), Some(2));
+        fs::copy(current_format_fixture(), &path).unwrap();
+        assert_eq!(super::peek_schema_version(&path).unwrap(), Some(schema::CURRENT_VERSION));
     }
 
     #[test]
