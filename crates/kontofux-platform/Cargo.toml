@@ -1,6 +1,6 @@
 [package]
 name = "kontofux-platform"
-description = "What the Kontofux app needs from the operating system beyond the standard library: the local date and time"
+description = "What the Kontofux app needs from the operating system beyond the standard library: the local date and time, private copies of opened documents, starting the bank helper"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,14 @@ publish.workspace = true
 # model, for its date types; the system calls through `libc` (the C
 # runtime's on Windows).
 [dependencies]
+# The bank helper's output reaches the UI thread as futures (src/helper.rs).
+futures-channel.workspace = true
+# Unguessable names for decrypted document copies (src/documents.rs).
+getrandom = { workspace = true, features = ["std"] }
 kontofux-model = { path = "../kontofux-model" }
-# localtime_r on Unix, localtime_s on Windows (src/time.rs).
+# localtime_r on Unix, localtime_s on Windows (src/time.rs); the private
+# document directory's checks (src/documents.rs).
 libc.workspace = true
+log.workspace = true
+# What passes through the bank helper's pipes is wiped (src/helper.rs).
+zeroize.workspace = true

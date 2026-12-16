@@ -33,14 +33,8 @@
 //   `glib::user_runtime_dir()` there is deliberately no fallback to a
 //   disk-backed or shared directory (viewing documents is then unavailable);
 // - the bank helper is the one the build installed (`config::BANK_HELPER`).
-//
-// Also the checks of a private directory, for the copies of opened
-// documents (`crate::documents`).
 
-use std::fs::{self, DirBuilder};
-use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gtk::glib;
 use kontofux_app::paths::AppDirs;
@@ -52,31 +46,6 @@ pub(crate) fn app_dirs() -> AppDirs {
         std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
         PathBuf::from(crate::config::BANK_HELPER),
     )
-}
-
-/// Creates `dir` (0700) if needed, with any missing parents (0700 as
-/// well), and checks that it is a real directory of this user that nobody
-/// else can enter.
-pub(crate) fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    if let Some(parent) = dir.parent() {
-        DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
-    }
-    match DirBuilder::new().mode(0o700).create(dir) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-        _ => {}
-    }
-    check_private(&fs::symlink_metadata(dir)?)
-}
-
-/// Checks that `metadata` (taken without following a symlink) is of a
-/// directory of this user that nobody else can enter.
-pub(crate) fn check_private(metadata: &fs::Metadata) -> io::Result<()> {
-    // SAFETY: getuid has no preconditions and can't fail.
-    let uid = unsafe { libc::getuid() };
-    if !metadata.is_dir() || metadata.uid() != uid || metadata.permissions().mode() & 0o077 != 0 {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a private directory of this user"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -228,7 +228,7 @@ impl View {
         let store = app.core().dirs().attachment_store();
         let result = gio::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
             let data = store.read(&attachment).map_err(|e| e.to_string())?;
-            crate::documents::write_private_copy(&target, &name, &data).map_err(|e| e.to_string())
+            kontofux_platform::documents::write_private_copy(&target, &name, &data).map_err(|e| e.to_string())
         })
         .await
         .unwrap_or_else(|_| Err("worker thread panicked".into()));
@@ -242,10 +242,10 @@ impl View {
         };
         self.mark_viewed(&app, id);
         {
-            // The viewer has the document by then (see `crate::documents`).
+            // The viewer has the document by then (see `kontofux_platform::documents`).
             let path = path.clone();
-            glib::timeout_add_local_once(crate::documents::COPY_LIFETIME, move || {
-                crate::documents::remove_copy(&dir, &path);
+            glib::timeout_add_local_once(kontofux_platform::documents::COPY_LIFETIME, move || {
+                kontofux_platform::documents::remove_copy(&dir, &path);
             });
         }
         let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
@@ -262,7 +262,7 @@ impl View {
         };
         let file_dialog = gtk::FileDialog::builder()
             .title(gettext("Save Statement"))
-            .initial_name(crate::documents::safe_file_name(&attachment.file_name))
+            .initial_name(kontofux_platform::documents::safe_file_name(&attachment.file_name))
             .build();
         let Ok(file) = file_dialog.save_future(Some(&window)).await else {
             return;

@@ -47,7 +47,6 @@ mod depot_overview;
 mod detail_row;
 #[cfg(test)]
 mod display_test;
-mod documents;
 mod edit_group_dialog;
 mod first_screen;
 mod flicker;

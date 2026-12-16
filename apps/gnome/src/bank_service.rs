@@ -9,9 +9,10 @@
 // helper process (`kontofux-bank-helper`, see config::BANK_HELPER, passed
 // to the application in `paths::app_dirs`).
 //
-// For each operation the helper is started with `gio::Subprocess`, and the
-// protocol of `kontofux-banking` is driven from the GTK main loop with
-// asynchronous I/O on its pipes, so the UI never blocks: a handshake, then
+// For each operation the helper is started by `kontofux_platform::helper`,
+// whose threads read and write its pipes, and the protocol of
+// `kontofux-banking` is driven from the GTK main loop, awaiting what those
+// threads hand over, so the UI never blocks: a handshake, then
 // one request; meanwhile prompts become dialogs (`bank_prompts`) and
 // progress is shown in a dialog (`bank_progress`); finally the response,
 // whose updated backend state is stored in the database right away. The
@@ -71,9 +72,9 @@
 // arguments.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
-use std::ffi::{OsStr, OsString};
+use std::collections::HashMap;
 use std::fmt;
+use std::io;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
@@ -93,6 +94,7 @@ use kontofux_banking_app::finished::{self, FinishedRequest, StateStored};
 use kontofux_banking_app::login_states;
 use kontofux_banking_app::remembered_pin::{login_outcome, PinKeeper, PinPrompt};
 use kontofux_core::{BackendId, BackendState, Database, PinStorage, Timestamp};
+use kontofux_platform::helper::{self, Input, Output, Process};
 use zeroize::Zeroizing;
 
 use crate::application::KontofuxApplication;
@@ -625,11 +627,11 @@ fn debug_info(sandbox: Option<&SandboxReport>, components: Option<&[ComponentVer
 
 /// One running helper process and the operation in it.
 struct Active {
-    process: gio::Subprocess,
+    process: Process,
     /// How the helper was started.
     mode: HelperMode,
-    stdout: gio::InputStream,
-    writer: FrameWriter,
+    stdout: Output,
+    stdin: Input,
     session: RefCell<ClientSession>,
     /// The operation may be stopped without asking the user.
     stop_silently: bool,
@@ -680,22 +682,10 @@ impl Active {
     ) -> Result<Rc<Self>, String> {
         let args = helper_arguments(request, &mode);
         let core = app.core();
-        let helper = core.dirs().bank_helper();
-        let argv: Vec<&OsStr> =
-            std::iter::once(helper.as_os_str()).chain(args.iter().map(OsString::as_os_str)).collect();
-        let flags =
-            gio::SubprocessFlags::STDIN_PIPE | gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE;
-        let launcher = gio::SubprocessLauncher::new(flags);
-        launcher.set_environ(&helper_environment(std::env::vars_os()));
-        launcher.set_cwd("/");
-        let process = launcher.spawn(&argv).map_err(|e| format!("can't start {}: {e}", helper.display()))?;
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (process.stdin_pipe(), process.stdout_pipe(), process.stderr_pipe())
-        else {
-            process.force_exit();
-            return Err("the bank helper's pipes are missing".into());
-        };
-        forward_log(stderr);
+        let path = core.dirs().bank_helper();
+        let started = helper::start(path, &args, &helper_environment(std::env::vars_os()))
+            .map_err(|e| format!("can't start {}: {e}", path.display()))?;
+        forward_log(started.stderr);
 
         // An order shows its own dialog, with its own cancel warning, and
         // its outcome never depends on another operation's Cancel.
@@ -719,10 +709,10 @@ impl Active {
             }
         };
         let active = Rc::new(Self {
-            process,
+            process: started.process,
             mode,
-            stdout,
-            writer: FrameWriter::new(stdin),
+            stdout: started.stdout,
+            stdin: started.stdin,
             session: RefCell::new(ClientSession::new()),
             stop_silently: request.is_interruptible_without_asking(),
             sends_order: request.sends_order(),
@@ -765,7 +755,7 @@ impl Active {
 
     fn send(&self, message: &ClientMessage) {
         match framing::encode_message(message) {
-            Ok(frame) => self.writer.send(frame),
+            Ok(frame) => self.stdin.send(frame),
             Err(e) => log::error!("Can't send a message to the bank helper: {e}"),
         }
     }
@@ -787,8 +777,7 @@ impl Active {
         let weak = Rc::downgrade(self);
         glib::timeout_add_local_once(CANCEL_GRACE, move || {
             if let Some(active) = weak.upgrade() {
-                // The identifier is gone once the process has ended.
-                if active.process.identifier().is_some() {
+                if !active.process.has_ended() {
                     log::warn!("The bank helper did not stop in time; terminating it");
                     active.kill();
                 }
@@ -797,7 +786,9 @@ impl Active {
     }
 
     fn kill(&self) {
-        self.process.force_exit();
+        if let Err(e) = self.process.kill() {
+            log::warn!("Could not stop the bank helper: {e}");
+        }
     }
 
     /// The operation has taken noticeable time or reported something: its
@@ -999,14 +990,15 @@ impl Active {
     /// doesn't.
     async fn shut_down(&self) {
         self.send(&ClientMessage::Shutdown);
-        self.writer.close();
-        if glib::future_with_timeout(EXIT_TIMEOUT, self.process.wait_future()).await.is_err() {
+        self.stdin.close();
+        if glib::future_with_timeout(EXIT_TIMEOUT, self.process.wait()).await.is_err() {
             log::warn!("The bank helper did not exit; terminating it");
             self.kill();
-            let _ = self.process.wait_future().await;
+            self.process.wait().await;
         }
-        if self.process.has_exited() && self.process.exit_status() != 0 {
-            log::warn!("The bank helper exited with status {}", self.process.exit_status());
+        // Not when killed (no exit code then).
+        if let Some(code) = self.process.exit_status().and_then(|status| status.code()).filter(|&code| code != 0) {
+            log::warn!("The bank helper exited with status {code}");
         }
     }
 
@@ -1099,7 +1091,7 @@ impl RequestContext {
 /// once its sandbox is good enough.
 async fn handshake(app: &KontofuxApplication, active: &Rc<Active>) -> Result<BackendId, BankFailure> {
     let unavailable = |detail: String| BankFailure::Unavailable(detail);
-    active.writer.send(framing::frame_bytes(&ClientSession::handshake()).map_err(|e| unavailable(e.to_string()))?);
+    active.stdin.send(framing::frame_bytes(&ClientSession::handshake()).map_err(|e| unavailable(e.to_string()))?);
     let reply = glib::future_with_timeout(STARTUP_TIMEOUT, read_frame(&active.stdout))
         .await
         .map_err(|_| unavailable("no handshake from the bank helper".into()))?
@@ -1323,7 +1315,7 @@ fn tell_reconciled(app: &KontofuxApplication, reconciled: &kontofux_banking_app:
 #[derive(Debug)]
 enum ReadError {
     Closed,
-    Io(glib::Error),
+    Io(io::Error),
     Frame(FrameError),
 }
 
@@ -1337,22 +1329,22 @@ impl fmt::Display for ReadError {
     }
 }
 
-/// Reads exactly `buffer.len()` bytes; `Ok(false)` at a clean end of stream
-/// before the first byte.
-async fn read_exact<B: AsMut<[u8]> + Send + 'static>(
-    stream: &gio::InputStream,
-    buffer: B,
-) -> Result<Option<B>, ReadError> {
-    let (mut buffer, read, error) =
-        stream.read_all_future(buffer, glib::Priority::DEFAULT).await.map_err(|(_, e)| ReadError::Io(e))?;
-    if let Some(error) = error {
-        return Err(ReadError::Io(error));
+fn truncated() -> ReadError {
+    ReadError::Frame(FrameError::Io(io::ErrorKind::UnexpectedEof.into()))
+}
+
+/// Fills `buffer`; `Ok(false)` at a clean end of stream before the first
+/// byte.
+async fn read_exact(stream: &Output, buffer: &mut [u8]) -> Result<bool, ReadError> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match stream.read(&mut buffer[filled..]).await.map_err(ReadError::Io)? {
+            0 if filled == 0 => return Ok(false),
+            0 => return Err(truncated()),
+            read => filled += read,
+        }
     }
-    match read {
-        0 => Ok(None),
-        n if n == buffer.as_mut().len() => Ok(Some(buffer)),
-        _ => Err(ReadError::Frame(FrameError::Io(std::io::ErrorKind::UnexpectedEof.into()))),
-    }
+    Ok(true)
 }
 
 /// Largest piece of a frame read at once.
@@ -1361,100 +1353,27 @@ const READ_CHUNK: usize = 64 << 10;
 /// Reads one frame. The payload buffer grows with the data that arrives
 /// (see [`framing::PayloadBuffer`]), so a helper announcing a large frame
 /// can't make the app allocate it up front.
-async fn read_frame(stream: &gio::InputStream) -> Result<Zeroizing<Vec<u8>>, ReadError> {
-    let header = read_exact(stream, [0u8; framing::HEADER_LEN]).await?.ok_or(ReadError::Closed)?;
+async fn read_frame(stream: &Output) -> Result<Zeroizing<Vec<u8>>, ReadError> {
+    let mut header = [0u8; framing::HEADER_LEN];
+    if !read_exact(stream, &mut header).await? {
+        return Err(ReadError::Closed);
+    }
     let mut payload = framing::PayloadBuffer::new(framing::payload_len(header).map_err(ReadError::Frame)?);
+    let mut chunk = Zeroizing::new(vec![0u8; payload.remaining().min(READ_CHUNK)]);
     while !payload.is_complete() {
-        let chunk = Zeroizing::new(vec![0u8; payload.remaining().min(READ_CHUNK)]);
-        let (chunk, read) =
-            stream.read_future(chunk, glib::Priority::DEFAULT).await.map_err(|(_, e)| ReadError::Io(e))?;
+        let wanted = payload.remaining().min(chunk.len());
+        let read = stream.read(&mut chunk[..wanted]).await.map_err(ReadError::Io)?;
         if read == 0 {
-            return Err(ReadError::Frame(FrameError::Io(std::io::ErrorKind::UnexpectedEof.into())));
+            return Err(truncated());
         }
         payload.extend(&chunk[..read]).map_err(ReadError::Frame)?;
     }
-    payload.finish().ok_or(ReadError::Frame(FrameError::Io(std::io::ErrorKind::UnexpectedEof.into())))
+    payload.finish().ok_or_else(truncated)
 }
 
-async fn read_message(stream: &gio::InputStream) -> Result<ServiceMessage, ReadError> {
+async fn read_message(stream: &Output) -> Result<ServiceMessage, ReadError> {
     let payload = read_frame(stream).await?;
     framing::decode_message(&payload).map_err(ReadError::Frame)
-}
-
-/// Writes frames to the helper one after another (a GIO stream allows one
-/// pending operation at a time), from a queue filled by any part of the
-/// UI. Frames may hold secrets; they are wiped once written.
-struct FrameWriter {
-    inner: Rc<WriterState>,
-}
-
-struct WriterState {
-    stream: gio::OutputStream,
-    queue: RefCell<VecDeque<Zeroizing<Vec<u8>>>>,
-    writing: Cell<bool>,
-    closing: Cell<bool>,
-    failed: Cell<bool>,
-}
-
-impl FrameWriter {
-    fn new(stream: gio::OutputStream) -> Self {
-        Self {
-            inner: Rc::new(WriterState {
-                stream,
-                queue: RefCell::default(),
-                writing: Cell::new(false),
-                closing: Cell::new(false),
-                failed: Cell::new(false),
-            }),
-        }
-    }
-
-    fn send(&self, frame: Zeroizing<Vec<u8>>) {
-        let inner = &self.inner;
-        if inner.failed.get() || inner.closing.get() {
-            return;
-        }
-        inner.queue.borrow_mut().push_back(frame);
-        self.drain();
-    }
-
-    /// Closes the stream once everything queued is written.
-    fn close(&self) {
-        if !self.inner.closing.replace(true) {
-            self.drain();
-        }
-    }
-
-    fn drain(&self) {
-        if self.inner.writing.replace(true) {
-            return;
-        }
-        let inner = Rc::clone(&self.inner);
-        glib::spawn_future_local(async move {
-            loop {
-                let frame = inner.queue.borrow_mut().pop_front();
-                let Some(frame) = frame else {
-                    break;
-                };
-                // A partial write (some bytes, then an error) failed too: the
-                // helper got a truncated frame.
-                let error = match inner.stream.write_all_future(frame, glib::Priority::DEFAULT).await {
-                    Ok((_, _, None)) => None,
-                    Ok((_, _, Some(e))) | Err((_, e)) => Some(e),
-                };
-                if let Some(e) = error {
-                    log::warn!("Writing to the bank helper failed: {e}");
-                    inner.failed.set(true);
-                    inner.queue.borrow_mut().clear();
-                    break;
-                }
-            }
-            inner.writing.set(false);
-            if inner.closing.get() {
-                let _ = inner.stream.close_future(glib::Priority::DEFAULT).await;
-            }
-        });
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1466,9 +1385,10 @@ impl FrameWriter {
 /// applies; a record claiming one of the app's own targets is no record
 /// (`parse_record`). Anything else on that channel (e.g. a dynamic loader
 /// error before the helper's logger runs) is logged as a warning,
-/// sanitised. At most `LineBudget` lines a second are forwarded.
-fn forward_log(stderr: gio::InputStream) {
-    glib::spawn_future_local(async move {
+/// sanitised. At most `LineBudget` lines a second are forwarded. Runs at
+/// idle priority: the log never delays the protocol or the UI.
+fn forward_log(stderr: Output) {
+    glib::MainContext::default().spawn_local_with_priority(glib::Priority::DEFAULT_IDLE, async move {
         let mut pending: Vec<u8> = Vec::new();
         let mut budget = LineBudget::default();
         let mut forward = |bytes: &[u8]| match budget.admit(Instant::now()) {
@@ -1479,10 +1399,11 @@ fn forward_log(stderr: gio::InputStream) {
             }
             Admission::Drop => {}
         };
+        let mut buffer = vec![0u8; 4096];
         loop {
-            match stderr.read_future(vec![0u8; 4096], glib::Priority::DEFAULT_IDLE).await {
-                Ok((_, 0)) | Err(_) => break,
-                Ok((buffer, read)) => {
+            match stderr.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
                     pending.extend_from_slice(&buffer[..read]);
                     while let Some(end) = pending.iter().position(|&b| b == b'\n') {
                         let line: Vec<u8> = pending.drain(..=end).collect();

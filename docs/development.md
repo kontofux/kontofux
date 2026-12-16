@@ -17,7 +17,7 @@ app's crate is `kontofux-gnome`.
 | `crates/kontofux-model` | value types both processes share: money, dates, bank connection settings, SEPA and FinTS rules (no cryptography, no files, no database) |
 | `crates/kontofux-core` | data model, encrypted database, statement parsing, duplicate detection (no GTK, no C libraries) |
 | `crates/kontofux-app` | the application without a toolkit: texts and their translation, view models, validation, rules, the decisions of bank operations (what every app shows, checks and decides; [architecture](architecture.md), "Crate layout") |
-| `crates/kontofux-platform` | what the app needs from the operating system beyond `std`, per system: the local date and time |
+| `crates/kontofux-platform` | what the app needs from the operating system beyond `std`, per system: the local date and time, private copies of opened documents, starting the bank helper |
 | `crates/kontofux-banking` | backend-neutral online banking: backend trait, protocol, helper service loop, app-side client session, payment-outcome rules (no database: the helper links it) |
 | `crates/kontofux-banking-app` | the app's online banking on the database: sync, payments, statements, file import, remembered PINs |
 | `crates/kontofux-banking-fints` | the kontofux-fints backend (the only crate that knows the library) |

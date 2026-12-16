@@ -99,9 +99,9 @@ mod imp {
         fn startup(&self) {
             self.parent_startup();
             crate::iban_font::load_installed();
-            // Copies left by a crash (see `crate::documents`).
+            // Copies left by a crash (see `kontofux_platform::documents`).
             if let Some(dir) = self.obj().core().dirs().opened_documents_dir() {
-                crate::documents::remove_copies(&dir);
+                kontofux_platform::documents::remove_copies(&dir);
             }
             crate::auto_lock::watch_session(&self.obj());
             crate::style::ensure_loaded();
@@ -118,7 +118,7 @@ mod imp {
             self.sleep_watch.take();
             // Decrypted copies of documents the user viewed.
             if let Some(dir) = core.dirs().opened_documents_dir() {
-                crate::documents::remove_copies(&dir);
+                kontofux_platform::documents::remove_copies(&dir);
             }
             self.parent_shutdown();
         }
@@ -293,7 +293,7 @@ impl AppObserver for WindowsObserver {
         let dir = self.app.upgrade().and_then(|app| app.core().dirs().opened_documents_dir());
         if let Some(dir) = dir {
             glib::spawn_future_local(async move {
-                if gio::spawn_blocking(move || crate::documents::remove_copies(&dir)).await.is_err() {
+                if gio::spawn_blocking(move || kontofux_platform::documents::remove_copies(&dir)).await.is_err() {
                     log::warn!("Removing opened documents failed unexpectedly");
                 }
             });

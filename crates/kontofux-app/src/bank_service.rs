@@ -380,17 +380,11 @@ pub fn sandbox_verdict(protection: Protection, already_told: bool) -> SandboxVer
 /// `LD_*`, `TMPDIR`).
 const HELPER_ENVIRONMENT: &[&str] = &["KONTOFUX_LOG", "KONTOFUX_BANK_HELPER_SANDBOX", "LANG", "LANGUAGE", "TZ"];
 
-/// The helper's environment (`NAME=value` entries) from the app's.
-pub fn helper_environment(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<OsString> {
+/// The helper's environment (name and value) from the app's.
+pub fn helper_environment(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
     vars.into_iter()
         .filter(|(name, _)| {
             name.to_str().is_some_and(|name| HELPER_ENVIRONMENT.contains(&name) || name.starts_with("LC_"))
-        })
-        .map(|(name, value)| {
-            let mut entry = name;
-            entry.push("=");
-            entry.push(value);
-            entry
         })
         .collect()
 }
@@ -610,13 +604,13 @@ mod tests {
         assert_eq!(
             env,
             [
-                "LANG=de_DE.UTF-8",
-                "LC_MONETARY=de_DE.UTF-8",
-                "TZ=Europe/Berlin",
-                "KONTOFUX_LOG=debug",
-                "KONTOFUX_BANK_HELPER_SANDBOX=off",
+                ("LANG", "de_DE.UTF-8"),
+                ("LC_MONETARY", "de_DE.UTF-8"),
+                ("TZ", "Europe/Berlin"),
+                ("KONTOFUX_LOG", "debug"),
+                ("KONTOFUX_BANK_HELPER_SANDBOX", "off"),
             ]
-            .map(OsString::from)
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
         );
     }
 
