@@ -365,10 +365,10 @@ impl SaveFailure {
 /// What the user can do about a failed save, offered with the failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveRemedy {
-    /// Save again ([`crate::App::retry_save`]).
+    /// Save again ([`crate::application::App::retry_save`]).
     TryAgain,
     /// Save over the file replaced from outside, keeping that one as a
-    /// backup ([`crate::App::keep_my_version`]; ask first with
+    /// backup ([`crate::application::App::keep_my_version`]; ask first with
     /// [`keep_my_version_question`] where the user didn't see why).
     KeepMyVersion,
 }
@@ -408,7 +408,7 @@ pub fn keep_my_version_question() -> Question {
     }
 }
 
-/// Why "Keep My Version" did nothing ([`crate::App::keep_my_version`]).
+/// Why "Keep My Version" did nothing ([`crate::application::App::keep_my_version`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeepMyVersionError {
     /// The database is locked.

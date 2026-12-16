@@ -388,8 +388,9 @@ impl DatabaseFile {
     /// once more meanwhile has another nonce, and the next save refuses it
     /// again. `database` is the version the next save writes: the
     /// documents only it refers to are left alone, every other one is
-    /// dated `now` (the outside version may refer to any of them, see
-    /// [`BlobStore::retire`]). Serialised with the saves; does file I/O:
+    /// dated `now` (the outside version may refer to any of them; a dated
+    /// document is kept while a backup may need it). Serialised with the
+    /// saves; does file I/O:
     /// call it off the UI thread.
     pub fn adopt_outside_version(&self, database: &Database, now: SystemTime) -> Result<OutsideVersion, DatabaseError> {
         let read_error = |source| DatabaseError::Io { action: IoAction::Read, source };
