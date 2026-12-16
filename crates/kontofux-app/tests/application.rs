@@ -206,6 +206,36 @@ fn a_created_database_collects_no_documents_it_never_had() {
     assert!(blob.exists(), "the earlier database's document stays");
 }
 
+/// Writes an unreferenced blob last modified `days_ago`; its file.
+fn leave_a_blob(fixture: &Fixture, id: u8, days_ago: u64) -> std::path::PathBuf {
+    let dir = fixture.app.dirs().app_data_dir().join("attachments");
+    std::fs::create_dir_all(&dir).unwrap();
+    let blob = dir.join(format!("{}.kfxblob", format!("{id:02x}").repeat(16)));
+    std::fs::write(&blob, b"a document").unwrap();
+    let modified = std::time::SystemTime::now() - Duration::from_secs(days_ago * 86_400);
+    std::fs::File::options().write(true).open(&blob).unwrap().set_modified(modified).unwrap();
+    blob
+}
+
+#[test]
+fn unlocking_collects_only_documents_no_backup_may_need() {
+    let fixture = Fixture::new("gc-backups");
+    let data = fixture.app.dirs().app_data_dir().to_path_buf();
+    std::fs::create_dir(data.join("backups")).unwrap();
+    let backup = data.join("backups").join("2026-11-01T000000Z-manual.kfxdb");
+    std::fs::write(&backup, b"an old backup").unwrap();
+    let backup_time = std::time::SystemTime::now() - Duration::from_secs(45 * 86_400);
+    std::fs::File::options().write(true).open(&backup).unwrap().set_modified(backup_time).unwrap();
+    let before_backup = leave_a_blob(&fixture, 1, 60);
+    let after_backup = leave_a_blob(&fixture, 2, 30);
+
+    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
+
+    assert!(matches!(unlocked, Ok(Some(_))), "{unlocked:?}");
+    fixture.host.run_until(|| fixture.host.tasks() == 0 && !before_backup.exists());
+    assert!(after_backup.exists(), "retired after the oldest backup: it may need it");
+}
+
 #[test]
 fn a_wrong_password_gives_its_typed_error_and_message() {
     let fixture = Fixture::new("wrong-password");

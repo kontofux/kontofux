@@ -74,6 +74,44 @@ pub(crate) fn keep(database_path: &Path, now: SystemTime, reason: Reason) -> io:
     Err(io::Error::from(io::ErrorKind::AlreadyExists))
 }
 
+/// The time of the oldest content any backup of the database at
+/// `database_path` holds: the earliest modification time of `.bak`,
+/// `.v<N>.bak`, `.damaged[-<n>]` and of every file in `backups/` (the time
+/// of a backup's content: links share it, copies are given it). `None`
+/// without backups; the epoch if a backup's time can't be read, so that
+/// nothing a backup may need is taken for unneeded. Symlinks don't count.
+pub(crate) fn oldest_content_time(database_path: &Path) -> io::Result<Option<SystemTime>> {
+    let file_name = database_path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let beside = regular_files(database_path.parent().unwrap_or(Path::new("")), |name| {
+        crate::leftovers::is_copy_beside(file_name, name)
+    })?;
+    let in_backups = regular_files(&dir_beside(database_path), |name| !is_temp_file(name))?;
+    Ok(beside.into_iter().chain(in_backups).map(|modified| modified.unwrap_or(UNIX_EPOCH)).min())
+}
+
+/// The modification times of the regular files in `dir` whose names
+/// `wanted` accepts (none if `dir` doesn't exist).
+fn regular_files(dir: &Path, wanted: impl Fn(&str) -> bool) -> io::Result<Vec<Option<SystemTime>>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut times = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_name().to_str().is_some_and(&wanted) {
+            continue;
+        }
+        // The entry itself, not a symlink's target.
+        let metadata = entry.metadata()?;
+        if metadata.file_type().is_file() {
+            times.push(metadata.modified().ok());
+        }
+    }
+    Ok(times)
+}
+
 /// Whether `name` is a temp file of a backup being written (see
 /// `fs_atomic`): left by a crash, removed under the database's lock.
 pub(crate) fn is_temp_file(name: &str) -> bool {
@@ -125,6 +163,37 @@ mod tests {
         }
         assert!(is_temp_file(".2026-12-16T090507Z-set-aside.kfxdb.tmp-1-ab"));
         assert!(!is_temp_file("2026-12-16T090507Z-set-aside.kfxdb"));
+    }
+
+    #[test]
+    fn the_oldest_backup_is_the_earliest_content_of_any_kind() {
+        use std::fs::{self, File};
+
+        let dir = crate::test_util::TempDir::new("backups-oldest");
+        let path = dir.join("db.kfxdb");
+        let day = |n: u64| UNIX_EPOCH + Duration::from_secs(n * 86_400);
+        let write = |name: &str, modified: SystemTime| {
+            let file = dir.join(name);
+            fs::write(&file, b"x").unwrap();
+            File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
+        };
+        assert_eq!(oldest_content_time(&path).unwrap(), None, "no backups");
+        write("db.kfxdb", day(1));
+        write("settings.xml", day(2));
+        assert_eq!(oldest_content_time(&path).unwrap(), None, "the database itself is no backup");
+
+        fs::create_dir(dir.join("backups")).unwrap();
+        write("backups/2026-12-01T000000Z-daily.kfxdb", day(50));
+        write("backups/.2026-12-02T000000Z-daily.kfxdb.tmp-1-ab", day(3));
+        assert_eq!(oldest_content_time(&path).unwrap(), Some(day(50)), "temp files are no backups");
+        write("db.kfxdb.bak", day(40));
+        assert_eq!(oldest_content_time(&path).unwrap(), Some(day(40)));
+        write("db.kfxdb.damaged-2", day(30));
+        assert_eq!(oldest_content_time(&path).unwrap(), Some(day(30)));
+        write("db.kfxdb.v1.bak", day(20));
+        assert_eq!(oldest_content_time(&path).unwrap(), Some(day(20)));
+        write("backups/unknown file", day(10));
+        assert_eq!(oldest_content_time(&path).unwrap(), Some(day(10)), "whatever is in backups/");
     }
 
     #[test]

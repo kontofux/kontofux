@@ -155,6 +155,12 @@ fn scan(database_path: &Path) -> io::Result<Vec<(OsString, Kind, usize)>> {
     Ok(found)
 }
 
+/// Whether the regular file `name` next to the database `file_name` is a
+/// copy of it: `.bak`, `.v<N>.bak` or `.damaged[-<n>]`.
+pub(crate) fn is_copy_beside(file_name: &str, name: &str) -> bool {
+    file_kind(file_name, name).is_some()
+}
+
 /// The kind of the regular file `name` next to the database `file_name`.
 fn file_kind(file_name: &str, name: &str) -> Option<Kind> {
     let suffix = name.strip_prefix(file_name)?;

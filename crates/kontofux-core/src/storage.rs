@@ -59,6 +59,7 @@
 // change: each keeps the password and the remembered PINs it was made
 // with, until the user deletes it (docs/threat-model.md).
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, TryLockError};
@@ -72,10 +73,10 @@ use blake2::{Blake2s256, Digest};
 use crate::backups::{self, Reason};
 use crate::crypto::{self, DatabaseKey, KdfParams, NONCE_LEN};
 use crate::error::{DatabaseError, IoAction};
-use crate::fs_atomic::{self, write_atomically, write_new_atomically};
+use crate::fs_atomic::{self, write_new_atomically};
 use crate::leftovers;
 use crate::schema;
-use crate::{Database, Date};
+use crate::{BlobId, BlobStore, Database, Date};
 
 /// An opened database together with the key needed to save it again and
 /// the file it is saved to.
@@ -126,6 +127,9 @@ struct FileState {
     /// schema, if it could not be linked when opening: written before the
     /// first save.
     pending_original: Option<MigrationOriginal>,
+    /// The attachment blobs the version on disk refers to: a save that
+    /// drops one retires it first (`BlobStore::retire`).
+    blobs: HashSet<BlobId>,
 }
 
 /// The original file of a migrated database, to be kept as
@@ -136,9 +140,16 @@ struct MigrationOriginal {
 }
 
 impl DatabaseFile {
-    /// `sealed`: the file as just read or written; `pending_original`: a
-    /// migrated database's original that still has to be kept.
-    fn new(path: &Path, lock: File, sealed: &[u8], pending_original: Option<MigrationOriginal>) -> Self {
+    /// `sealed`: the file as just read or written, holding `database`;
+    /// `pending_original`: a migrated database's original that still has to
+    /// be kept.
+    fn new(
+        path: &Path,
+        lock: File,
+        sealed: &[u8],
+        database: &Database,
+        pending_original: Option<MigrationOriginal>,
+    ) -> Self {
         DatabaseFile {
             path: path.to_path_buf(),
             _lock: lock,
@@ -148,6 +159,7 @@ impl DatabaseFile {
                 key_block: crypto::file_key_block(sealed).unwrap_or_default().to_vec(),
                 first_save_done: false,
                 pending_original,
+                blobs: database.referenced_blobs(),
             }),
         }
     }
@@ -160,7 +172,8 @@ impl DatabaseFile {
         self.save_at(key, database, SystemTime::now(), PasswordChange::KeepBackup)
     }
 
-    /// [`Self::save`] at `now` (the time a backup is named after).
+    /// [`Self::save`] at `now` (the time a backup is named after, and
+    /// dropped attachments are retired at).
     fn save_at(
         &self,
         key: &DatabaseKey,
@@ -168,6 +181,20 @@ impl DatabaseFile {
         now: SystemTime,
         password_change: PasswordChange,
     ) -> Result<(), DatabaseError> {
+        self.save_with(key, database, now, password_change, |tmp, path| fs::rename(tmp, path))
+    }
+
+    /// [`Self::save_at`], publishing the written file with `publish` (tests
+    /// make it fail).
+    fn save_with(
+        &self,
+        key: &DatabaseKey,
+        database: &Database,
+        now: SystemTime,
+        password_change: PasswordChange,
+        publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<(), DatabaseError> {
+        let blobs = database.referenced_blobs();
         let sealed = crypto::seal(key, schema::CURRENT_VERSION, &schema::encode(database)?)?;
         let new_hash: FileHash = Blake2s256::digest(&sealed).into();
         let read_error = |source| DatabaseError::Io { action: IoAction::Read, source };
@@ -214,13 +241,22 @@ impl DatabaseFile {
             state.pending_original = None;
         }
 
-        let written = write_atomically(&self.path, &sealed);
+        // Before publishing: a crash afterwards only leaves a blob dated
+        // later than it had to be, never one that looks older than the
+        // backups that may still refer to it.
+        let store = BlobStore::beside_database(&self.path);
+        for &dropped in state.blobs.difference(&blobs) {
+            store.retire(dropped, now).map_err(write_error)?;
+        }
+
+        let written = fs_atomic::write_via_temp_file(&self.path, &sealed, publish);
         let new_nonce = crypto::payload_nonce(&sealed);
         // An error after the rename (directory fsync) still published it.
         if written.is_ok() || read_current_nonce(&self.path) == new_nonce {
             state.payload_nonce = new_nonce;
             state.hash = new_hash;
             state.key_block = key.key_block().to_vec();
+            state.blobs = blobs;
         }
         written.map_err(write_error)?;
         Ok(())
@@ -339,7 +375,7 @@ pub(crate) fn create_with_kdf(
         io::ErrorKind::AlreadyExists => DatabaseError::AlreadyExists(path.to_path_buf()),
         _ => DatabaseError::Io { action: IoAction::Write, source },
     })?;
-    let file = DatabaseFile::new(path, lock, &sealed, None);
+    let file = DatabaseFile::new(path, lock, &sealed, &database, None);
     Ok(UnlockedDatabase { database, key, file })
 }
 
@@ -375,7 +411,7 @@ pub(crate) fn open_with_minimum_kdf(
     let pending_original = (opened.schema_version < schema::CURRENT_VERSION)
         .then(|| keep_migration_original(path, opened.schema_version, &sealed))
         .flatten();
-    let file = DatabaseFile::new(path, lock, &sealed, pending_original);
+    let file = DatabaseFile::new(path, lock, &sealed, &database, pending_original);
     if opened.kdf_upgraded {
         // Persist the stronger key block now rather than with the next
         // change, which may never come. If this fails, that next save
@@ -757,6 +793,45 @@ mod tests {
         let mut file = File::options().write(true).open(path).unwrap();
         file.write_all(bytes).unwrap();
         file.sync_all().unwrap();
+    }
+
+    fn modified(path: &Path) -> SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    /// A save that drops an attachment dates its blob first, before it
+    /// publishes (also if publishing then fails), and only once.
+    #[test]
+    fn a_save_retires_the_blobs_it_drops_before_it_publishes() {
+        let dir = TempDir::new("storage-retire");
+        let path = dir.join("db.kfxdb");
+        let mut unlocked = create_test(&path, "pw");
+        let store = BlobStore::beside_database(&path);
+        let blob = store.write(b"statement").unwrap();
+        let blob_file = dir.join("attachments").join(format!("{}.kfxblob", blob.id.to_hex()));
+        let account = unlocked.database.add_account("Bank", "Giro".into(), AccountType::Checking, eur(0));
+        let statement = NewStatement {
+            account_id: account,
+            file_name: "statement.pdf".into(),
+            media_type: "application/pdf".into(),
+            info: StatementInfo::default(),
+        };
+        let attachment = unlocked.database.add_statement(statement, blob, Timestamp(1)).unwrap();
+        unlocked.file.save_at(&unlocked.key, &unlocked.database, at(100), PasswordChange::KeepBackup).unwrap();
+        File::options().write(true).open(&blob_file).unwrap().set_modified(at(5)).unwrap();
+        unlocked.database.remove_attachment(attachment);
+
+        let failed =
+            unlocked.file.save_with(&unlocked.key, &unlocked.database, at(200), PasswordChange::KeepBackup, |_, _| {
+                assert_eq!(modified(&blob_file), at(200), "retired before publishing");
+                Err(io::Error::other("injected"))
+            });
+
+        assert!(failed.is_err());
+        unlocked.file.save_at(&unlocked.key, &unlocked.database, at(300), PasswordChange::KeepBackup).unwrap();
+        assert_eq!(modified(&blob_file), at(300), "still referenced on disk until then");
+        unlocked.file.save_at(&unlocked.key, &unlocked.database, at(400), PasswordChange::KeepBackup).unwrap();
+        assert_eq!(modified(&blob_file), at(300), "retired once");
     }
 
     #[test]

@@ -245,6 +245,15 @@ pub fn peek_schema_version(path: &Path) -> std::io::Result<Option<u32>> {
     storage::peek_schema_version(path)
 }
 
+/// The time of the oldest content any backup of the database at `path`
+/// holds (`.bak`, `.v<N>.bak`, legacy `.damaged` files, `backups/`), for
+/// [`BlobStore::collect_garbage`]: attachment files retired after it may
+/// still belong to a backup. `None` without backups. Does file I/O: call
+/// it off the UI thread.
+pub fn oldest_backup_time(path: &Path) -> std::io::Result<Option<std::time::SystemTime>> {
+    backups::oldest_content_time(path)
+}
+
 /// Whether the database at `path` has a backup of an earlier version
 /// (`<name>.bak`: the version a session started from, written by its first
 /// save).

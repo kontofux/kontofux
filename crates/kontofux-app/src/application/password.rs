@@ -316,12 +316,18 @@ impl App {
 
     /// Removes attachment blobs the just unlocked database doesn't refer
     /// to (left by a crash before a save, or by removed statements), on a
-    /// worker thread. Only old ones: a statement stored while this runs is
-    /// not in `referenced`; see `kontofux_core::BlobStore::collect_garbage`.
+    /// worker thread. Only old ones, and only those no backup may still
+    /// refer to: a statement stored while this runs is not in `referenced`,
+    /// and a restored backup must find its documents; see
+    /// `kontofux_core::BlobStore::collect_garbage`. If the backups can't be
+    /// checked, nothing is removed.
     fn collect_attachment_garbage(&self, referenced: HashSet<BlobId>) {
         let store = self.dirs().attachment_store();
+        let path = self.dirs().database_path();
         let collecting = worker::run("kontofux-attachments", move || {
-            store.collect_garbage(&referenced, std::time::SystemTime::now())
+            let oldest_backup = kontofux_core::oldest_backup_time(&path)
+                .map_err(|e| format!("the backups could not be checked: {e}"))?;
+            store.collect_garbage(&referenced, std::time::SystemTime::now(), oldest_backup).map_err(|e| e.to_string())
         });
         self.host().spawn(Box::pin(async move {
             match collecting.await {

@@ -1075,13 +1075,26 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
   with the `Attachment` (`BlobStore::read`).
 - Ordering: the blob is written (worker thread) *before* its `Attachment` is
   added and the database saved; a crash in between leaves an unreferenced
-  blob. `BlobStore::collect_garbage(referenced, now)` runs on a worker thread
-  after unlocking and deletes unreferenced blobs older than 7 days and
-  leftover temp files older than a day (regular files named like blobs only,
-  never through a symlink); younger ones may belong to a statement being
-  stored right now, or to a database file older than its blobs (restored on
-  its own, or synced late). Missing blobs are logged. Removing an account or
-  a transaction removes its attachments; their blobs go a week later.
+  blob. `BlobStore::collect_garbage(referenced, now, oldest_backup)` runs on
+  a worker thread after unlocking (not after creating a database) and
+  deletes unreferenced blobs older than 7 days and leftover temp files older
+  than a day (regular files named like blobs only, never through a symlink);
+  younger ones may belong to a statement being stored right now, or to a
+  database file older than its blobs (restored on its own, or synced late).
+  Missing blobs are logged.
+- Retirement: a blob's modification time is the time it was written, or the
+  time of the save that dropped it from the database: `DatabaseFile::save`
+  sets it (`BlobStore::retire`) for every blob the version on disk refers to
+  and the new one doesn't, *before* publishing (a crash then leaves only a
+  later time). Every backup's modification time is the time of its content
+  (links share it, copies get it), so a blob retired after the oldest
+  backup's content (`kontofux_core::oldest_backup_time`: `.bak`,
+  `.v<N>.bak`, legacy `.damaged*`, everything in `backups/`) may belong to
+  that backup and is kept until the backup is gone; if the backups can't be
+  checked, nothing is collected. Removing an account or a transaction
+  removes its attachments; their blobs go a week later, or once the backups
+  from before are gone. The cost: blobs retired after the oldest kept
+  backup stay as long as that backup.
 - Viewing: the blob is decrypted on a worker thread into a 0600 file with a
   random name in `$XDG_RUNTIME_DIR/kontofux[_dev]/documents` (0700,
   memory-backed, outside the bank helper's directory) and opened with
