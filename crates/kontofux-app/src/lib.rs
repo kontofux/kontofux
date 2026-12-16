@@ -17,12 +17,27 @@
 
 #![forbid(unsafe_code)]
 
+pub mod account_dialog;
+pub mod accounts;
+pub mod address_book;
 pub mod amount_entry;
 pub mod asked_once;
+pub mod bank_connections;
 pub mod bank_details;
 pub mod bank_facts;
+pub mod bank_progress;
+pub mod bank_prompts;
+pub mod bank_service;
+pub mod bank_setup;
+pub mod bank_sync;
+pub mod budget_dialog;
 pub mod categories;
+pub mod categories_dialog;
+pub mod categorise_dialog;
+pub mod category_picker;
 pub mod change;
+pub mod chart;
+pub mod chart_pan;
 pub mod dates;
 pub mod depot_bank_details;
 pub mod depot_edit;
@@ -30,22 +45,41 @@ pub mod depot_payments;
 pub mod depot_rows;
 pub mod detail_row;
 pub mod dev_mode;
+pub mod flicker;
+pub mod forecast_chart;
 pub mod i18n;
+pub mod iban_rows;
 pub mod iban_text;
+pub mod import_dialog;
 pub mod lifecycle;
+pub mod order_review;
 pub mod palette;
+pub mod payment_dialog;
+pub mod payment_form;
 pub mod payment_orders_view;
 pub mod purpose_text;
+pub mod recipient_picker;
+pub mod recurring_dialog;
+pub mod report_charts;
 pub mod report_text;
+pub mod reports;
 pub mod row_columns;
 pub mod row_list;
+pub mod rule_dialog;
+pub mod salary_dialog;
 pub mod saver;
 pub mod search_text;
 pub mod search_warmup;
 pub mod session;
+pub mod settings_dialog;
+pub mod statements_view;
+pub mod tan_image;
 pub mod transaction_details;
+pub mod transaction_dialog;
 pub mod transaction_rows;
 pub mod undo;
+pub mod unlock_page;
+pub mod window;
 
 /// The application version: the workspace's in Cargo.toml, which every
 /// crate inherits (the bank helper's too).

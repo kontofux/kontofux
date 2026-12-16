@@ -26,7 +26,8 @@
 // (`present_entries`).
 //
 // Up to 1,000 categories: a virtualised `GtkListView` filtered in its
-// model. The entries are plain data, tested without a display.
+// model. The entries are `kontofux_app::category_picker`, tested without a
+// display.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -35,74 +36,10 @@ use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use kontofux_core::reports::CategoryColor;
-use kontofux_core::Category;
 
 use crate::widgets;
 use crate::window::KontofuxWindow;
-
-/// One entry of the picker.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PickerEntry {
-    /// The category; `None` for "Automatic".
-    pub(crate) choice: Option<u64>,
-    pub(crate) title: String,
-    pub(crate) subtitle: Option<String>,
-    pub(crate) color: Option<CategoryColor>,
-    /// A subcategory (indented).
-    pub(crate) child: bool,
-    /// The transaction has it now.
-    pub(crate) current: bool,
-    /// Lower-case text the search looks in.
-    search: String,
-}
-
-impl PickerEntry {
-    /// Whether the entry shows for the lower-case search `needle`.
-    pub(crate) fn matches(&self, needle: &str) -> bool {
-        needle.is_empty() || self.search.contains(needle)
-    }
-}
-
-/// "Automatic" (naming `automatic`, what the rules give), then every
-/// category in tree order; `chosen` is the user's current choice.
-pub(crate) fn picker_entries(
-    categories: &[Category],
-    chosen: Option<u64>,
-    automatic: Option<&str>,
-) -> Vec<PickerEntry> {
-    let ids: std::collections::HashSet<u64> = categories.iter().map(|c| c.id).collect();
-    let chosen = chosen.filter(|id| ids.contains(id));
-    let automatic_title = gettext("Automatic");
-    let mut entries = vec![PickerEntry {
-        choice: None,
-        search: automatic_title.to_lowercase(),
-        title: automatic_title,
-        subtitle: Some(automatic.map_or_else(|| gettext("Without category"), str::to_owned)),
-        color: None,
-        child: false,
-        current: chosen.is_none(),
-    }];
-    entries.extend(category_entries(categories, chosen));
-    entries
-}
-
-/// Every category in tree order, `chosen` marked as current.
-pub(crate) fn category_entries(categories: &[Category], chosen: Option<u64>) -> Vec<PickerEntry> {
-    let full_names = kontofux_app::categories::full_names(categories);
-    let ids: std::collections::HashSet<u64> = categories.iter().map(|c| c.id).collect();
-    kontofux_app::categories::tree_order(categories)
-        .into_iter()
-        .map(|category| PickerEntry {
-            choice: Some(category.id),
-            title: kontofux_app::categories::display_name(category),
-            subtitle: None,
-            color: Some(category.color),
-            child: category.parent_id.is_some_and(|parent| ids.contains(&parent)),
-            current: chosen == Some(category.id),
-            search: full_names.get(&category.id).map(|name| name.to_lowercase()).unwrap_or_default(),
-        })
-        .collect()
-}
+use kontofux_app::category_picker::{batch_entries, picker_entries, PickerEntry};
 
 /// Lets the user choose the category of transaction `id`.
 pub(crate) fn present(window: &KontofuxWindow, id: u64) {
@@ -112,7 +49,7 @@ pub(crate) fn present(window: &KontofuxWindow, id: u64) {
         let Some(session) = session.as_ref() else { return };
         let database = &session.database;
         let Some(tx) = database.transaction(id) else { return };
-        let automatic = crate::reports::automatic_category(app.analysis().as_deref(), id)
+        let automatic = kontofux_app::reports::automatic_category(app.analysis().as_deref(), id)
             .and_then(|category| kontofux_app::categories::full_name(database.categories(), category));
         picker_entries(database.categories(), tx.category_id, automatic.as_deref())
     };
@@ -145,18 +82,6 @@ pub(crate) fn present_batch(window: &KontofuxWindow, ids: std::collections::Hash
             window.set_transactions_category(&ids, entry.choice);
         }
     });
-}
-
-/// The picker's entries for several transactions: like [`picker_entries`],
-/// but "Automatic" says what it does rather than what the rules give one
-/// transaction, and only a choice they all share (`common`) is current.
-pub(crate) fn batch_entries(categories: &[Category], common: Option<Option<u64>>) -> Vec<PickerEntry> {
-    let mut entries = picker_entries(categories, common.flatten(), None);
-    if let Some(automatic) = entries.first_mut() {
-        automatic.subtitle = Some(gettext("Let the rules choose"));
-        automatic.current = common == Some(None);
-    }
-    entries
 }
 
 /// Shows `entries` to pick one from, searchable, over `parent`; `on_pick`
@@ -300,88 +225,4 @@ fn entry_factory() -> gtk::SignalListItemFactory {
     widgets::list_item_factory(build, |widgets: &EntryWidgets, item| {
         widgets::with_item(item, |entry: &PickerEntry| widgets.show(entry));
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use kontofux_core::reports::{BuiltinCategory, CategoryRole};
-
-    use super::*;
-
-    fn category(id: u64, parent_id: Option<u64>, builtin: BuiltinCategory) -> Category {
-        Category {
-            id,
-            parent_id,
-            builtin: Some(builtin),
-            name: None,
-            role: CategoryRole::Spending,
-            color: CategoryColor::Green,
-        }
-    }
-
-    fn categories() -> Vec<Category> {
-        vec![
-            category(1, None, BuiltinCategory::Groceries),
-            category(2, None, BuiltinCategory::Housing),
-            category(3, Some(1), BuiltinCategory::Supermarket),
-        ]
-    }
-
-    #[test]
-    fn automatic_comes_first_and_names_what_the_rules_give() {
-        let entries = picker_entries(&categories(), None, Some("Groceries › Supermarket"));
-
-        assert_eq!(entries[0].choice, None);
-        assert_eq!(entries[0].title, "Automatic");
-        assert_eq!(entries[0].subtitle.as_deref(), Some("Groceries › Supermarket"));
-        assert!(entries[0].current, "no choice of the user's");
-        let order: Vec<Option<u64>> = entries.iter().map(|entry| entry.choice).collect();
-        assert_eq!(order, [None, Some(1), Some(3), Some(2)], "children after their parent");
-        assert!(entries[2].child && !entries[1].child);
-        assert_eq!(
-            picker_entries(&categories(), None, None)[0].subtitle.as_deref(),
-            Some("Without category"),
-            "nothing applies"
-        );
-    }
-
-    #[test]
-    fn the_users_choice_is_marked_and_a_deleted_one_counts_as_automatic() {
-        let entries = picker_entries(&categories(), Some(3), None);
-        let current: Vec<Option<u64>> =
-            entries.iter().filter(|entry| entry.current).map(|entry| entry.choice).collect();
-        assert_eq!(current, [Some(3)]);
-
-        let deleted = picker_entries(&categories(), Some(99), None);
-        assert!(deleted[0].current);
-    }
-
-    #[test]
-    fn the_search_looks_at_full_names() {
-        let entries = picker_entries(&categories(), None, None);
-        let shown = |needle: &str| -> Vec<Option<u64>> {
-            entries.iter().filter(|entry| entry.matches(needle)).map(|entry| entry.choice).collect()
-        };
-
-        assert_eq!(shown("groc"), [Some(1), Some(3)], "a parent's name finds its children");
-        assert_eq!(shown("super"), [Some(3)]);
-        assert_eq!(shown("auto"), [None]);
-        assert_eq!(shown("").len(), 4);
-    }
-
-    #[test]
-    fn several_transactions_mark_only_a_shared_choice() {
-        let current = |common| -> Vec<Option<u64>> {
-            batch_entries(&categories(), common)
-                .iter()
-                .filter(|entry| entry.current)
-                .map(|entry| entry.choice)
-                .collect()
-        };
-
-        assert_eq!(current(Some(Some(3))), [Some(3)]);
-        assert_eq!(current(Some(None)), [None], "none has a choice: automatic");
-        assert_eq!(current(None), [], "they differ");
-        assert_eq!(batch_entries(&categories(), None)[0].subtitle.as_deref(), Some("Let the rules choose"));
-    }
 }

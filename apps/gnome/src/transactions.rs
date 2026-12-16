@@ -2450,7 +2450,7 @@ mod tests {
             end_to_end_reference: Some("W".repeat(140)),
             return_reason: Some("AC04".into()),
             booking_text: Some("Donaudampfschifffahrtsgesellschaftskapitän".into()),
-            extras: kontofux_app::bank_details::tests::everything(),
+            extras: kontofux_app::bank_details::samples::everything(),
             ..Transaction::default()
         });
         let ibans = details.payment.iter().filter(|texts| texts.value.iban.is_some()).count();
@@ -2610,7 +2610,7 @@ mod tests {
                 bank_ref: text("2026345001234567"),
                 ..Default::default()
             },
-            extras: kontofux_app::bank_details::tests::everything(),
+            extras: kontofux_app::bank_details::samples::everything(),
             ..Transaction::default()
         };
         // The rows of what the bank says more are the same: once is enough.

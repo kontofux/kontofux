@@ -52,7 +52,8 @@ fn is_c_locale(name: Option<&[u8]>) -> bool {
 
 /// Sets up the locale and gettext for this run: the system's language, or
 /// `language`'s catalog selected independently of the system locale. The
-/// language stays fixed until the app is restarted.
+/// language stays fixed until the app is restarted. Also installs the
+/// translator of the shared code (`kontofux_app::i18n`).
 ///
 /// Selects the catalog through the `LANGUAGE` environment variable rather
 /// than `setlocale(LC_MESSAGES, ...)`: `LANGUAGE` only requires a matching
@@ -90,6 +91,9 @@ pub(crate) unsafe fn init(language: Language) {
         // Not fatal: the app then shows the English source strings.
         log::error!("Could not set up translations: {e}");
     }
+    // Here, not in `main`: the shared texts can't be left untranslated by
+    // a forgotten or misplaced second call.
+    install_translator();
 }
 
 /// The shared code's translator (`kontofux_app::i18n`): this app's gettext
@@ -115,8 +119,8 @@ impl kontofux_app::i18n::Translator for Gettext {
 }
 
 /// Lets the shared code translate its texts through gettext. Called once,
-/// right after [`init`]: one domain, one catalog for both crates.
-pub(crate) fn install_translator() {
+/// at the end of [`init`]: one domain, one catalog for both crates.
+fn install_translator() {
     static GETTEXT: Gettext = Gettext;
     if let Err(e) = kontofux_app::i18n::set_translator(&GETTEXT) {
         log::error!("Could not set up translations of the shared texts: {e}");

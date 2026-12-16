@@ -320,11 +320,10 @@ fn strike_text(value: Decimal, currency: Currency, settings: Settings) -> String
     exact_text(ExactAmount { value, currency }, settings)
 }
 
-// Also for the GNOME app's tests (feature `test-support`), which lay out
-// these rows and show them in its views: they use only the samples.
+// Samples for the tests here and the GNOME app's (feature `test-support`),
+// which lay out these rows and show them in its views.
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code, unused_imports))]
-pub mod tests {
+pub mod samples {
     use kontofux_core::depot::{EntryKind, EntrySource, EntryState, PaymentLink, SecurityKind};
     use kontofux_core::extras::{ExtrasBuilder, Moment, RecordBuilder, TimeOfDay};
     use kontofux_core::{Date, Settings};
@@ -333,7 +332,7 @@ pub mod tests {
 
     const DAY: Date = Date::new(2026, 12, 11).unwrap();
 
-    fn decimal(value: &str) -> Decimal {
+    pub(super) fn decimal(value: &str) -> Decimal {
         value.parse().unwrap()
     }
 
@@ -341,13 +340,13 @@ pub mod tests {
         ExactAmount { value: decimal(value), currency: Currency::new(currency).unwrap() }
     }
 
-    fn record(set: impl FnOnce(&mut RecordBuilder)) -> Record {
+    pub(super) fn record(set: impl FnOnce(&mut RecordBuilder)) -> Record {
         let mut record = Record::builder();
         set(&mut record);
         record.build().unwrap()
     }
 
-    fn said(set: impl FnOnce(&mut ExtrasBuilder)) -> BankExtras {
+    pub(super) fn said(set: impl FnOnce(&mut ExtrasBuilder)) -> BankExtras {
         let mut extras = BankExtras::builder();
         set(&mut extras);
         extras.build()
@@ -372,17 +371,7 @@ pub mod tests {
         }
     }
 
-    /// "title: value (note)" of each row, "-" before a negative one.
-    fn shown(rows: Vec<DetailTexts>) -> Vec<String> {
-        let text = |row: DetailTexts| {
-            let note = row.note.map(|note| format!(" ({note})")).unwrap_or_default();
-            let negative = if row.negative { "red " } else { "" };
-            format!("{negative}{}: {}{note}", row.title, row.value.text)
-        };
-        rows.into_iter().map(text).collect()
-    }
-
-    fn of_position(extras: BankExtras, security_extras: BankExtras) -> Vec<DetailTexts> {
+    pub(super) fn of_position(extras: BankExtras, security_extras: BankExtras) -> Vec<DetailTexts> {
         let position = SnapshotPosition {
             security_id: 1,
             quantity: Quantity { kind: QuantityKind::Units, value: decimal("10") },
@@ -396,7 +385,7 @@ pub mod tests {
         position_rows(&security(security_extras), &position, Some(Currency::EUR), Settings::default())
     }
 
-    fn of_movement(extras: BankExtras) -> Vec<DetailTexts> {
+    pub(super) fn of_movement(extras: BankExtras) -> Vec<DetailTexts> {
         let quantity = Quantity { kind: QuantityKind::Units, value: decimal("10") };
         let entry = SecurityEntry {
             id: 1,
@@ -418,7 +407,7 @@ pub mod tests {
         record(|record| _ = record.put(keys::AMOUNT, amount(value, currency)))
     }
 
-    fn blocked() -> Record {
+    pub(super) fn blocked() -> Record {
         record(|part| {
             part.put(keys::SUB_BALANCE_KIND, 1)
                 .put(keys::UNITS, decimal("5"))
@@ -431,7 +420,7 @@ pub mod tests {
         })
     }
 
-    fn available(units: &str) -> Record {
+    pub(super) fn available(units: &str) -> Record {
         record(|part| {
             part.put(keys::SUB_BALANCE_KIND, 13)
                 .mark(keys::AVAILABLE, true)
@@ -441,7 +430,7 @@ pub mod tests {
         })
     }
 
-    fn bond() -> BankExtras {
+    pub(super) fn bond() -> BankExtras {
         said(|extras| {
             extras
                 .put(keys::ACCRUED_DAYS, 117)
@@ -458,7 +447,7 @@ pub mod tests {
         })
     }
 
-    fn terms() -> BankExtras {
+    pub(super) fn terms() -> BankExtras {
         said(|extras| {
             extras
                 .put(keys::MATURITY, Date::new(2031, 3, 1))
@@ -476,7 +465,7 @@ pub mod tests {
         })
     }
 
-    fn movement() -> BankExtras {
+    pub(super) fn movement() -> BankExtras {
         said(|extras| {
             extras
                 .put(keys::MOVEMENT_KIND, 2)
@@ -496,6 +485,22 @@ pub mod tests {
         let rows = of_position(bond(), terms()).into_iter().chain(of_movement(movement()));
         let rows = rows.chain(of_position(said(|e| _ = e.records(keys::SUB_BALANCES, vec![available("1")])), terms()));
         rows.map(|row| DetailTexts { title: translate(&row.title), ..row }).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::samples::*;
+    use super::*;
+
+    /// "title: value (note)" of each row, "-" before a negative one.
+    fn shown(rows: Vec<DetailTexts>) -> Vec<String> {
+        let text = |row: DetailTexts| {
+            let note = row.note.map(|note| format!(" ({note})")).unwrap_or_default();
+            let negative = if row.negative { "red " } else { "" };
+            format!("{negative}{}: {}{note}", row.title, row.value.text)
+        };
+        rows.into_iter().map(text).collect()
     }
 
     #[test]

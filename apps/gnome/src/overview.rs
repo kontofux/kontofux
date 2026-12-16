@@ -31,10 +31,10 @@ use gettextrs::gettext;
 use gtk::prelude::*;
 use kontofux_core::Money;
 
-use crate::accounts::AccountFilter;
 use crate::chart;
 use crate::chart_pan::ChartPan;
 use crate::window::KontofuxWindow;
+use kontofux_app::accounts::AccountFilter;
 use kontofux_app::depot_rows::{self, Pages, ScopeContent};
 
 /// Shown instead of a figure that couldn't be computed (an overflow,
@@ -281,7 +281,11 @@ impl KontofuxWindow {
             .unwrap_or(kontofux_core::Currency::EUR);
         let chart_series: Vec<_> =
             balance_history.into_iter().filter(|b| b.balance.currency() == chart_currency).collect();
-        imp.chart_stack.set_visible_child_name(if chart::has_development(&chart_series) { "chart" } else { "empty" });
+        imp.chart_stack.set_visible_child_name(if kontofux_app::chart::has_development(&chart_series) {
+            "chart"
+        } else {
+            "empty"
+        });
         let Some(pan) = self.chart_pan() else { return };
         chart::draw_balance_chart(&imp.balance_chart_axis, &imp.balance_chart, pan, chart_series, period, settings);
         pan.follow_end();

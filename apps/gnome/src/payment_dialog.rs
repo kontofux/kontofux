@@ -31,6 +31,9 @@
 //     failed or done — with the advice to check with the bank; nothing is
 //     ever retried. While the bank's record holds orders nobody checked,
 //     no new order is sent (`present_unsettled`).
+//
+// What the dialog decides and says without widgets (availability, how
+// sending ended, the result's texts) is `kontofux_app::payment_dialog`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -38,64 +41,33 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_banking::{BankErrorKind, Capabilities, InstantStatus, PaymentOutcome, PreparedOrder, Response};
+use kontofux_banking::{Capabilities, PreparedOrder, Response};
 use kontofux_banking_app::payments::{self, BeginError, Delivery};
 use kontofux_core::recipients::{self, RecipientChoice, RecipientSource};
-use kontofux_core::{
-    Availability, PayeeVerification, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, Timestamp,
-};
+use kontofux_core::{Availability, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, Timestamp};
 
-use crate::address_book::{self, ContactDraft};
+use crate::address_book;
 use crate::application::KontofuxApplication;
-use crate::bank_service::{self, BankFailure};
+use crate::bank_service;
 use crate::bank_setup::{action_button, page};
 use crate::iban_text;
 use crate::order_review::{self, review_page};
-use crate::payment_form::{
-    business_day_hint, format_amount, problems_label, show_form_problems, show_problems, validate_input, DateRow,
-    PayeeFields, PayeeValues,
-};
-use crate::payment_orders_view::{not_sent_text, state_label};
+use crate::payment_form::{problems_label, show_form_problems, show_problems, DateRow, PayeeFields, PayeeValues};
 use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
+use kontofux_app::address_book::ContactDraft;
 use kontofux_app::change::Change;
-use kontofux_app::dates::format_timestamp;
 use kontofux_app::iban_text::{IbanText, Piece};
+use kontofux_app::payment_dialog::{
+    blocked_by_unsettled_orders, delivery_of, offers_save, payee_result_text, result_texts, similar_order_line,
+    unavailable_reason, OrderSummary, PaymentFeature, SendResult,
+};
+use kontofux_app::payment_form::{business_day_hint, format_amount, validate_input};
 
 // ---------------------------------------------------------------------------
 // Availability
 // ---------------------------------------------------------------------------
-
-/// What the user wants to do, for the availability check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PaymentFeature {
-    Transfers,
-    StandingOrders,
-    /// Listing, changing and deleting transfers on a later date.
-    ScheduledTransfers,
-}
-
-/// Why payments aren't offered, if they aren't.
-pub(crate) fn unavailable_reason(capabilities: &Capabilities, feature: PaymentFeature) -> Option<String> {
-    let offered = match feature {
-        PaymentFeature::Transfers => capabilities.operations.transfers,
-        PaymentFeature::StandingOrders => capabilities.operations.standing_orders,
-        PaymentFeature::ScheduledTransfers => capabilities.operations.dated_transfers,
-    };
-    if offered {
-        return None;
-    }
-    Some(if !capabilities.verification_of_payee {
-        // Translators: {backend} is the name of the banking backend.
-        gettext(
-            "Sending money requires Verification of Payee, which checks the recipient's name with the bank. The banking backend of this installation ({backend}) doesn't support it, so Kontofux can only fetch balances, transactions and statements here.",
-        )
-        .replace("{backend}", &capabilities.backend_name)
-    } else {
-        gettext("The banking backend of this installation doesn't offer this yet.")
-    })
-}
 
 /// A payment dialog's frame: the dialog and its navigation, empty until
 /// [`PaymentDialog::show`] adds its first page.
@@ -458,7 +430,7 @@ impl TransferDialog {
 
     async fn send(self: Rc<Self>, order: PaymentOrder, prepared: PreparedOrder) {
         let Some(app) = self.app.upgrade() else { return };
-        let summary = OrderSummary::of(&app, &order);
+        let summary = OrderSummary::of(app.settings(), &order);
         let payee = ContactDraft::payee(order.payee_name(), order.payee_iban(), order.payee_bic());
         // No way back to the form while (and after) the order is sent.
         if let Some(review) = self.navigation.visible_page() {
@@ -482,18 +454,6 @@ pub(crate) fn scrolled(content: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 // Similar orders
 // ---------------------------------------------------------------------------
 
-/// One similar order, for the reminder, e.g. "12,34 € to Erika on
-/// 16.11.2026, 14:05: Outcome unknown".
-pub(crate) fn similar_order_line(amount: &str, order: &PaymentOrder) -> String {
-    // Translators: {amount} e.g. "12,34 €", {payee} a name, {date} when it
-    // was created, {state} e.g. "Outcome unknown".
-    gettext("{amount} to {payee} on {date}: {state}")
-        .replace("{amount}", amount)
-        .replace("{payee}", order.payee_name())
-        .replace("{date}", &format_timestamp(order.created_at()))
-        .replace("{state}", &state_label(order.state()))
-}
-
 /// Whether to go on with `order` although similar orders exist (see the
 /// module documentation): asks only if there are any. No default answer.
 pub(crate) async fn confirm_no_double_payment(
@@ -505,7 +465,7 @@ pub(crate) async fn confirm_no_double_payment(
         database
             .similar_orders(order, Timestamp::now())
             .into_iter()
-            .map(|similar| similar_order_line(&format_amount(app, similar.amount()), similar))
+            .map(|similar| similar_order_line(&format_amount(app.settings(), similar.amount()), similar))
             .collect::<Vec<String>>()
     });
     let Some(lines) = lines else { return false };
@@ -536,22 +496,6 @@ pub(crate) async fn confirm_no_double_payment(
 // ---------------------------------------------------------------------------
 // Sending
 // ---------------------------------------------------------------------------
-
-/// How sending ended, for the result page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SendResult {
-    /// The order's recorded outcome, with what the backend reported.
-    Recorded {
-        state: PaymentOrderState,
-        outcome: Option<PaymentOutcome>,
-        payee_verification: Option<PayeeVerification>,
-        payee_warning_accepted: bool,
-        /// Where an accepted instant transfer stood.
-        instant_status: Option<InstantStatus>,
-    },
-    /// Not sent: the order couldn't be stored or saved first.
-    NotStored(String),
-}
 
 /// Stores `order` as `Sending`, saves, sends it as `prepared`, the prepared
 /// order the user reviewed, and records the outcome. The dialog can't be
@@ -649,265 +593,9 @@ impl bank_service::OutcomeRecorder for OrderRecorder {
     }
 }
 
-/// A request that never reached a helper sent nothing (the failure says
-/// why); any other failure leaves the outcome open.
-pub(crate) fn delivery_of(result: Result<Response, BankFailure>) -> (Delivery, Option<BankFailure>) {
-    match result {
-        Ok(response) => (Delivery::Answered(response), None),
-        Err(failure) if failure.sent_nothing() => (Delivery::NotStarted, Some(failure)),
-        // A send is never stopped for taking long (only quick local queries
-        // are); should it be, its outcome is just as unknown.
-        Err(_) => (Delivery::Failed, None),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Result
 // ---------------------------------------------------------------------------
-
-/// What was sent, for the result page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OrderSummary {
-    pub(crate) amount: String,
-    pub(crate) payee: String,
-    pub(crate) subject: PaymentSubject,
-}
-
-impl OrderSummary {
-    pub(crate) fn of(app: &KontofuxApplication, order: &PaymentOrder) -> Self {
-        Self {
-            amount: format_amount(app, order.amount()),
-            payee: order.payee_name().to_owned(),
-            subject: PaymentSubject::of(order.kind()),
-        }
-    }
-}
-
-/// What a result is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PaymentSubject {
-    Transfer,
-    StandingOrder,
-    StandingOrderChange,
-    StandingOrderSuspension,
-    StandingOrderDeletion,
-    ScheduledTransferChange,
-    ScheduledTransferDeletion,
-}
-
-impl PaymentSubject {
-    pub(crate) fn of(kind: &PaymentOrderKind) -> Self {
-        match kind {
-            PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer => Self::Transfer,
-            PaymentOrderKind::StandingOrder(_) => Self::StandingOrder,
-            PaymentOrderKind::StandingOrderChange { .. } => Self::StandingOrderChange,
-            PaymentOrderKind::StandingOrderSuspension { .. } => Self::StandingOrderSuspension,
-            PaymentOrderKind::StandingOrderDeletion { .. } => Self::StandingOrderDeletion,
-            PaymentOrderKind::ScheduledTransferChange { .. } => Self::ScheduledTransferChange,
-            PaymentOrderKind::ScheduledTransferDeletion { .. } => Self::ScheduledTransferDeletion,
-        }
-    }
-}
-
-/// What a result page says about an order of one subject.
-struct SubjectTexts {
-    /// The bank accepted it: title, and text with {amount} and {payee}.
-    accepted_title: String,
-    accepted: String,
-    not_sent_title: String,
-    refused_title: String,
-    /// That nothing happened at the bank.
-    nothing: String,
-    /// The outcome is unknown: what to do.
-    unknown: String,
-}
-
-// Translators (all below): {amount} e.g. "12,50 €", {payee} a name.
-fn subject_texts(subject: PaymentSubject) -> SubjectTexts {
-    let unchanged = || gettext("Nothing was changed at your bank.");
-    let texts =
-        |accepted_title: String, accepted: String, not_sent_title: String, refused_title: String, unknown: String| {
-            SubjectTexts { accepted_title, accepted, not_sent_title, refused_title, nothing: unchanged(), unknown }
-        };
-    match subject {
-        PaymentSubject::Transfer => SubjectTexts {
-            accepted_title: gettext("Transfer Sent"),
-            accepted: gettext("Your bank accepted the transfer of {amount} to {payee}. It can't be undone."),
-            not_sent_title: gettext("Transfer Not Sent"),
-            refused_title: gettext("Transfer Not Executed"),
-            nothing: gettext("No money was sent."),
-            unknown: gettext(
-                "Kontofux can't tell whether your bank executed the transfer. Don't send it again: check with your bank first, in its online banking or on your statement. Kontofux recognizes the transfer when its booking arrives; record what you found in Payment Orders.",
-            ),
-        },
-        PaymentSubject::StandingOrder => texts(
-            gettext("Standing Order Sent"),
-            gettext("Your bank accepted the standing order of {amount} to {payee}."),
-            gettext("Standing Order Not Sent"),
-            gettext("Standing Order Not Set Up"),
-            gettext(
-                "Kontofux can't tell whether your bank received the standing order. Check with your bank, or fetch the standing orders again, before you send it again.",
-            ),
-        ),
-        PaymentSubject::StandingOrderChange => texts(
-            gettext("Standing Order Changed"),
-            gettext("Your bank accepted the change of the standing order to {payee} ({amount})."),
-            gettext("Change Not Sent"),
-            gettext("Standing Order Not Changed"),
-            gettext(
-                "Kontofux can't tell whether your bank changed the standing order. Fetch the standing orders again to check before you change it again.",
-            ),
-        ),
-        PaymentSubject::StandingOrderSuspension => texts(
-            gettext("Standing Order Suspended"),
-            gettext("Your bank accepted the suspension of the standing order to {payee} ({amount})."),
-            gettext("Suspension Not Sent"),
-            gettext("Standing Order Not Suspended"),
-            gettext(
-                "Kontofux can't tell whether your bank suspended the standing order. Fetch the standing orders again to check before you suspend it again.",
-            ),
-        ),
-        PaymentSubject::StandingOrderDeletion => texts(
-            gettext("Standing Order Deleted"),
-            gettext("Your bank accepted the deletion of the standing order to {payee} ({amount})."),
-            gettext("Deletion Not Sent"),
-            gettext("Standing Order Not Deleted"),
-            gettext(
-                "Kontofux can't tell whether your bank deleted the standing order. Fetch the standing orders again to check.",
-            ),
-        ),
-        PaymentSubject::ScheduledTransferChange => texts(
-            gettext("Transfer Changed"),
-            gettext("Your bank accepted the change of the scheduled transfer to {payee} ({amount})."),
-            gettext("Change Not Sent"),
-            gettext("Transfer Not Changed"),
-            gettext(
-                "Kontofux can't tell whether your bank changed the scheduled transfer. Fetch the scheduled transfers again to check before you change it again.",
-            ),
-        ),
-        PaymentSubject::ScheduledTransferDeletion => texts(
-            gettext("Transfer Deleted"),
-            gettext("Your bank accepted the deletion of the scheduled transfer to {payee} ({amount}). It won't be executed."),
-            gettext("Deletion Not Sent"),
-            gettext("Transfer Not Deleted"),
-            gettext(
-                "Kontofux can't tell whether your bank deleted the scheduled transfer. Fetch the scheduled transfers again to check.",
-            ),
-        ),
-    }
-}
-
-/// Whether `result` failed because the bank's record holds orders nobody
-/// checked yet: the user goes to Payment Orders.
-fn blocked_by_unsettled_orders(result: &SendResult) -> bool {
-    matches!(
-        result,
-        SendResult::Recorded { outcome: Some(PaymentOutcome::NotSent(error)), .. }
-            if error.kind == BankErrorKind::OrdersUnsettled
-    )
-}
-
-/// The result page's icon, title and text.
-pub(crate) fn result_texts(summary: &OrderSummary, result: &SendResult) -> (&'static str, String, String) {
-    let texts = subject_texts(summary.subject);
-    let nothing = &texts.nothing;
-    match result {
-        SendResult::NotStored(reason) => ("dialog-error-symbolic", texts.not_sent_title, format!("{reason} {nothing}")),
-        SendResult::Recorded { state, outcome, instant_status, .. } => match state {
-            PaymentOrderState::Accepted if *instant_status == Some(InstantStatus::Failed) => (
-                "dialog-warning-symbolic",
-                gettext("Instant Transfer Failed"),
-                // Translators: {amount} e.g. "12,50 €", {payee} a name.
-                gettext(
-                    "Your bank accepted the instant transfer of {amount} to {payee}, but reports that it failed afterwards: the money should come back to your account. Check your account before you send it again.",
-                )
-                .replace("{amount}", &summary.amount)
-                .replace("{payee}", &summary.payee),
-            ),
-            PaymentOrderState::Accepted => {
-                let accepted =
-                    texts.accepted.replace("{amount}", &summary.amount).replace("{payee}", &summary.payee);
-                let arrived = match instant_status {
-                    Some(InstantStatus::Executed) => Some(gettext("The money is on the payee's account.")),
-                    Some(InstantStatus::InProcess) => {
-                        Some(gettext("Your bank was still processing the instant transfer when Kontofux last asked."))
-                    }
-                    Some(InstantStatus::Failed) | None => None,
-                };
-                (
-                    "object-select-symbolic",
-                    texts.accepted_title,
-                    match arrived {
-                        Some(arrived) => format!("{accepted} {arrived}"),
-                        None => accepted,
-                    },
-                )
-            }
-            PaymentOrderState::Cancelled => (
-                "process-stop-symbolic",
-                gettext("Cancelled"),
-                format!("{} {nothing}", gettext("It was cancelled before it was authorized.")),
-            ),
-            PaymentOrderState::Rejected { reason } => (
-                "dialog-error-symbolic",
-                texts.refused_title,
-                with_bank_message(format!("{} {nothing}", gettext("Your bank refused it.")), reason.as_deref()),
-            ),
-            PaymentOrderState::NotSent { reason, bank_message } => {
-                // The backend's error says more (e.g. what to change) than
-                // the reason recorded with the order.
-                let why = match outcome {
-                    Some(PaymentOutcome::NotSent(error)) => BankFailure::Bank(error.clone()).user_message(),
-                    _ => not_sent_text(*reason),
-                };
-                (
-                    "dialog-error-symbolic",
-                    texts.not_sent_title,
-                    with_bank_message(format!("{why} {nothing}"), bank_message.as_deref()),
-                )
-            }
-            // `Unknown`, and anything unexpected: never "failed", never
-            // "done".
-            _ => ("dialog-warning-symbolic", gettext("Outcome Unknown"), texts.unknown),
-        },
-    }
-}
-
-/// `text`, followed by what the bank said, if anything.
-fn with_bank_message(text: String, bank_message: Option<&str>) -> String {
-    match bank_message {
-        Some(message) => format!("{text}\n\n{}\n{message}", gettext("Message from the bank:")),
-        None => text,
-    }
-}
-
-/// What the payee check found, for the result page.
-pub(crate) fn payee_result_text(verification: Option<&PayeeVerification>, warning_accepted: bool) -> Option<String> {
-    let text = match verification {
-        Some(PayeeVerification::Match) => gettext("The payee name matched the account."),
-        Some(PayeeVerification::CloseMatch { suggested_name: Some(name) }) => {
-            gettext("The payee name almost matched; the account holder is “{name}”.").replace("{name}", name)
-        }
-        Some(PayeeVerification::CloseMatch { suggested_name: None }) => gettext("The payee name almost matched."),
-        Some(PayeeVerification::NoMatch) => gettext("The payee name did not match the account."),
-        Some(PayeeVerification::NotPossible) => gettext("The payee name could not be checked."),
-        Some(PayeeVerification::NoDeviationReported) => {
-            gettext("Your bank reported no deviation of the payee name, but did not confirm it.")
-        }
-        None if warning_accepted => String::new(),
-        None => return None,
-    };
-    let sent_anyway = warning_accepted.then(|| gettext("You chose to send it anyway."));
-    Some([Some(text), sent_anyway].into_iter().flatten().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" "))
-}
-
-/// Whether the result page offers to save the payee to the address book:
-/// after the bank accepted the transfer, for a payee that is neither one
-/// of the user's accounts nor in the address book already
-/// (`is_new_payee`).
-pub(crate) fn offers_save(result: &SendResult, is_new_payee: bool) -> bool {
-    is_new_payee && matches!(result, SendResult::Recorded { state: PaymentOrderState::Accepted, .. })
-}
 
 /// The page shown after sending. With `save`, it offers to save the payee
 /// to the address book (see [`offers_save`]).
@@ -1026,251 +714,4 @@ fn save_payee_button(
 fn is_new_payee(app: &KontofuxApplication, iban: &str) -> bool {
     let session = app.session();
     session.as_ref().is_some_and(|session| recipients::is_new_payee(&session.database, iban))
-}
-
-#[cfg(test)]
-mod tests {
-    use kontofux_banking::{BankError, ComponentVersion, SupportedOperations, SupportedTanKinds};
-    use kontofux_core::{BackendId, NotSentReason};
-
-    use super::*;
-
-    fn capabilities(vop: bool, operations: SupportedOperations) -> Capabilities {
-        Capabilities {
-            backend: BackendId::new("example").unwrap(),
-            backend_name: "Example Banking".into(),
-            components: vec![ComponentVersion { name: "example".into(), version: "1.0".into() }],
-            protocols: vec![],
-            verification_of_payee: vop,
-            operations,
-            tan_kinds: SupportedTanKinds::default(),
-        }
-    }
-
-    #[test]
-    fn without_payee_verification_the_reason_names_the_backend() {
-        let reading = SupportedOperations { standing_orders: true, ..SupportedOperations::default() };
-        let reason = unavailable_reason(&capabilities(false, reading), PaymentFeature::Transfers).unwrap();
-        assert!(reason.contains("Example Banking") && reason.contains("Verification of Payee"), "{reason}");
-        assert_eq!(unavailable_reason(&capabilities(false, reading), PaymentFeature::StandingOrders), None);
-        let paying = SupportedOperations { transfers: true, ..reading };
-        assert_eq!(unavailable_reason(&capabilities(true, paying), PaymentFeature::Transfers), None);
-    }
-
-    #[test]
-    fn only_requests_that_never_started_count_as_not_sent() {
-        for failure in [
-            BankFailure::Busy,
-            BankFailure::Locked,
-            BankFailure::Unavailable("no helper".into()),
-            BankFailure::DemoBankOnly,
-            BankFailure::DemoOnly,
-            BankFailure::NoSandbox,
-            // Regression: these exits before the request was sent recorded
-            // the order as unknown.
-            BankFailure::CancelledBeforeStart,
-            BankFailure::OtherBackend,
-            BankFailure::StateMismatch("state of another login".into()),
-        ] {
-            // The reason it didn't start is kept for the message.
-            assert_eq!(delivery_of(Err(failure.clone())), (Delivery::NotStarted, Some(failure)));
-        }
-        assert_eq!(delivery_of(Err(BankFailure::Interrupted("lost".into()))), (Delivery::Failed, None));
-        assert_eq!(delivery_of(Err(BankFailure::NotResponding)), (Delivery::Failed, None), "the outcome stays unknown");
-        // A cancelled operation may have reached the bank.
-        assert_eq!(delivery_of(Err(BankFailure::Bank(BankError::cancelled()))), (Delivery::Failed, None));
-        let response = Response::StandingOrders(vec![]);
-        assert_eq!(delivery_of(Ok(response.clone())), (Delivery::Answered(response), None));
-    }
-
-    fn summary() -> OrderSummary {
-        summary_of(PaymentSubject::Transfer)
-    }
-
-    fn summary_of(subject: PaymentSubject) -> OrderSummary {
-        OrderSummary { amount: "12,34 €".into(), payee: "Erika".into(), subject }
-    }
-
-    fn recorded(state: PaymentOrderState, outcome: Option<PaymentOutcome>) -> SendResult {
-        SendResult::Recorded {
-            state,
-            outcome,
-            payee_verification: None,
-            payee_warning_accepted: false,
-            instant_status: None,
-        }
-    }
-
-    fn instant(status: InstantStatus) -> SendResult {
-        SendResult::Recorded {
-            state: PaymentOrderState::Accepted,
-            outcome: Some(PaymentOutcome::Accepted),
-            payee_verification: None,
-            payee_warning_accepted: false,
-            instant_status: Some(status),
-        }
-    }
-
-    #[test]
-    fn only_an_accepted_transfer_to_a_new_payee_offers_saving_it() {
-        let accepted = recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Accepted));
-        let unknown = recorded(PaymentOrderState::Unknown, Some(PaymentOutcome::Unknown));
-        let rejected = recorded(PaymentOrderState::Rejected { reason: None }, None);
-        let not_sent = recorded(not_sent(NotSentReason::Network, None), None);
-        for (result, is_new_payee, expected) in [
-            (&accepted, true, true),
-            (&instant(InstantStatus::Executed), true, true),
-            (&accepted, false, false),
-            (&unknown, true, false),
-            (&rejected, true, false),
-            (&not_sent, true, false),
-            (&SendResult::NotStored("disk full".into()), true, false),
-        ] {
-            assert_eq!(offers_save(result, is_new_payee), expected, "{result:?} {is_new_payee}");
-        }
-    }
-
-    #[test]
-    fn an_outcome_in_doubt_is_never_shown_as_failed_or_done() {
-        let (icon, title, text) =
-            result_texts(&summary(), &recorded(PaymentOrderState::Unknown, Some(PaymentOutcome::Unknown)));
-        assert_eq!((icon, title.as_str()), ("dialog-warning-symbolic", "Outcome Unknown"));
-        assert!(text.contains("check with your bank") && text.contains("Don't send it again"), "{text}");
-        for word in ["sent", "accepted", "failed", "refused", "No money"] {
-            assert!(!text.contains(word), "{word}: {text}");
-        }
-    }
-
-    #[test]
-    fn an_instant_transfer_says_where_it_stands() {
-        let (_, title, text) = result_texts(&summary(), &instant(InstantStatus::Executed));
-        assert_eq!(title, "Transfer Sent");
-        assert!(text.contains("on the payee's account"), "{text}");
-        let (_, _, text) = result_texts(&summary(), &instant(InstantStatus::InProcess));
-        assert!(text.contains("still processing"), "{text}");
-        let (icon, title, text) = result_texts(&summary(), &instant(InstantStatus::Failed));
-        assert_eq!((icon, title.as_str()), ("dialog-warning-symbolic", "Instant Transfer Failed"));
-        assert!(text.contains("come back"), "{text}");
-    }
-
-    #[test]
-    fn too_many_unsettled_orders_lead_to_payment_orders() {
-        let error = BankError::new(BankErrorKind::OrdersUnsettled, "record full");
-        let state = PaymentOrderState::NotSent { reason: NotSentReason::OrdersUnsettled, bank_message: None };
-        let result = recorded(state, Some(PaymentOutcome::NotSent(error)));
-        assert!(blocked_by_unsettled_orders(&result));
-        let (_, title, text) = result_texts(&summary(), &result);
-        assert_eq!(title, "Transfer Not Sent");
-        assert!(text.contains("Payment Orders") && text.contains("No money was sent"), "{text}");
-        assert!(!blocked_by_unsettled_orders(&recorded(PaymentOrderState::Unknown, None)));
-    }
-
-    #[test]
-    fn every_kind_of_order_has_its_own_result_and_says_nothing_changed_when_nothing_did() {
-        let subjects = [
-            PaymentSubject::Transfer,
-            PaymentSubject::StandingOrder,
-            PaymentSubject::StandingOrderChange,
-            PaymentSubject::StandingOrderSuspension,
-            PaymentSubject::StandingOrderDeletion,
-            PaymentSubject::ScheduledTransferChange,
-            PaymentSubject::ScheduledTransferDeletion,
-        ];
-        let accepted = recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Accepted));
-        let unknown = recorded(PaymentOrderState::Unknown, None);
-        let mut titles = Vec::new();
-        for subject in subjects {
-            let (_, title, text) = result_texts(&summary_of(subject), &accepted);
-            assert!(text.contains("12,34 €") && text.contains("Erika"), "{subject:?}: {text}");
-            titles.push(title);
-            let (_, title, text) = result_texts(&summary_of(subject), &unknown);
-            assert_eq!(title, "Outcome Unknown");
-            assert!(text.contains("can't tell"), "{subject:?}: {text}");
-            let (_, _, text) = result_texts(&summary_of(subject), &recorded(PaymentOrderState::Cancelled, None));
-            assert!(text.contains("No money was sent") || text.contains("Nothing was changed"), "{text}");
-        }
-        let mut distinct = titles.clone();
-        distinct.sort();
-        distinct.dedup();
-        assert_eq!(distinct.len(), titles.len(), "{titles:?}");
-    }
-
-    #[test]
-    fn every_outcome_has_its_own_result() {
-        let results = [
-            recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Accepted)),
-            recorded(PaymentOrderState::Cancelled, Some(PaymentOutcome::Cancelled)),
-            recorded(PaymentOrderState::Rejected { reason: Some("9010 abgelehnt".into()) }, None),
-            recorded(PaymentOrderState::Unknown, None),
-            SendResult::NotStored("Not stored.".into()),
-            recorded(not_sent(NotSentReason::Network, None), None),
-        ];
-        // Not stored and not sent are both "not sent"; their texts differ.
-        let titles: Vec<(String, String)> = results
-            .iter()
-            .map(|r| {
-                let (_, title, text) = result_texts(&summary(), r);
-                (title, text)
-            })
-            .collect();
-        for (index, title) in titles.iter().enumerate() {
-            assert!(!titles[..index].contains(title), "{title:?}");
-        }
-        let (_, _, accepted) = result_texts(&summary(), &results[0]);
-        assert!(accepted.contains("12,34 €") && accepted.contains("Erika") && accepted.contains("can't be undone"));
-        let (_, _, rejected) = result_texts(&summary(), &results[2]);
-        assert!(rejected.contains("9010 abgelehnt") && rejected.contains("No money was sent"));
-        let (_, _, unknown) = result_texts(&summary(), &results[3]);
-        assert!(unknown.contains("Don't send it again"));
-    }
-
-    fn not_sent(reason: NotSentReason, bank_message: Option<&str>) -> PaymentOrderState {
-        PaymentOrderState::NotSent { reason, bank_message: bank_message.map(Into::into) }
-    }
-
-    #[test]
-    fn a_failure_before_sending_says_why_and_that_nothing_was_sent() {
-        let error = BankError::new(BankErrorKind::BadCredentials, "9942");
-        let state = not_sent(NotSentReason::BadCredentials, Some("9942 PIN falsch"));
-        let result = recorded(state.clone(), Some(PaymentOutcome::NotSent(error)));
-        let (_, title, text) = result_texts(&summary(), &result);
-        assert_eq!(title, "Transfer Not Sent");
-        assert!(text.contains("PIN") && text.contains("No money was sent"), "{text}");
-        assert!(text.contains("9942 PIN falsch"), "{text}");
-        // Without the backend's error, the recorded reason speaks.
-        let (_, _, text) = result_texts(&summary_of(PaymentSubject::StandingOrder), &recorded(state, None));
-        assert!(text.contains("did not accept the PIN") && text.contains("Nothing was changed"), "{text}");
-    }
-
-    #[test]
-    fn similar_orders_are_listed_with_their_state() {
-        let draft = kontofux_core::PaymentDraft {
-            account_id: 1,
-            kind: PaymentOrderKind::Transfer,
-            payee_name: "Erika Mustermann".into(),
-            payee_iban: "DE02120300000000202051".into(),
-            payee_bic: None,
-            amount: kontofux_core::Money::from_minor(1_234, kontofux_core::Currency::EUR),
-            purpose: "Rent".into(),
-            end_to_end_reference: None,
-            requested_execution_date: None,
-        };
-        let rules = PaymentRules {
-            today: kontofux_core::Date::new(2026, 11, 16).unwrap(),
-            instant_transfers: false,
-            dated_transfers: false,
-        };
-        let order = PaymentOrder::validate_draft(&draft, rules, || "KFX1".into(), Timestamp(1_794_830_400)).unwrap();
-        let line = similar_order_line("12,34 €", &order);
-        assert!(line.starts_with("12,34 € to Erika Mustermann on ") && line.ends_with(": Checked"), "{line}");
-    }
-
-    #[test]
-    fn the_payee_check_is_reported_and_sending_anyway_stands_out() {
-        assert_eq!(payee_result_text(None, false), None);
-        let close = PayeeVerification::CloseMatch { suggested_name: Some("Erika Musterfrau".into()) };
-        let text = payee_result_text(Some(&close), true).unwrap();
-        assert!(text.contains("Erika Musterfrau") && text.contains("anyway"), "{text}");
-        assert_eq!(payee_result_text(None, true).unwrap(), "You chose to send it anyway.");
-    }
 }

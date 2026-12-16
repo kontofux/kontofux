@@ -138,7 +138,6 @@ fn main() -> glib::ExitCode {
     // Rust runtime doesn't, and GTK/GLib aren't initialised yet), and
     // nothing else reads the environment concurrently.
     unsafe { i18n::init(settings.language) };
-    i18n::install_translator();
 
     // Load resources
     let resources =

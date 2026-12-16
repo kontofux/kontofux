@@ -25,14 +25,14 @@ use kontofux_banking_app::payments::{self, PaymentTarget};
 use kontofux_core::{AccountServices, PaymentOrder};
 
 use crate::application::KontofuxApplication;
-use crate::bank_service::{self, BankFailure};
+use crate::bank_service;
 use crate::order_review::{self, review_page};
-use crate::payment_dialog::{
-    open_payment_dialog, result_page, scrolled, send_order, OrderSummary, PaymentDialog, PaymentFeature,
-};
+use crate::payment_dialog::{open_payment_dialog, result_page, scrolled, send_order, PaymentDialog};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::{self, alert};
 use crate::KontofuxWindow;
+use kontofux_app::bank_service::BankFailure;
+use kontofux_app::payment_dialog::{OrderSummary, PaymentFeature};
 
 /// The texts that tell one kind of view from the other.
 pub(crate) struct ViewTexts {
@@ -308,7 +308,7 @@ impl HeldOrdersView {
             alert(&self.dialog, &gettext("Not Sent"), &BankFailure::Busy.user_message());
             return;
         };
-        let summary = OrderSummary::of(&app, &order);
+        let summary = OrderSummary::of(app.settings(), &order);
         // No way back to the form while (and after) the order is sent.
         if let Some(review) = self.navigation.visible_page() {
             review.set_can_pop(false);

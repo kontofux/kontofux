@@ -78,6 +78,13 @@ pub fn amount_error_message(
     message.replace("{example}", &format.example(currency))
 }
 
+/// What an amount field holding `text` shows instead, if anything: the
+/// parsed amount in `format`, unless it doesn't parse or already reads so.
+pub fn reformatted_text(format: NumberFormat, text: &str, currency: Currency) -> Option<String> {
+    let formatted = format.format_amount(parse_amount_text(format, text, currency).ok()?);
+    (formatted != text).then_some(formatted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,5 +172,33 @@ mod tests {
             "Enter a whole number without decimal places, for example 1.234."
         );
         assert_eq!(message(ParseMoneyError::OutOfRange, COMMA, Currency::EUR), "This amount is too large.");
+    }
+
+    #[test]
+    fn a_parsed_amount_is_shown_in_the_configured_format() {
+        assert_eq!(reformatted_text(COMMA, "1500", Currency::EUR).as_deref(), Some("1.500,00"));
+        assert_eq!(reformatted_text(PERIOD, " 1234.5 ", Currency::EUR).as_deref(), Some("1,234.50"));
+        assert_eq!(reformatted_text(COMMA, "1,234.56 €", Currency::EUR).as_deref(), Some("1.234,56"));
+        assert_eq!(reformatted_text(PERIOD, "12,5", Currency::EUR).as_deref(), Some("12.50"));
+        assert_eq!(reformatted_text(COMMA, "1.500,00", Currency::EUR), None);
+        // Text that doesn't parse stays as typed.
+        assert_eq!(reformatted_text(COMMA, "12,345", Currency::EUR), None);
+        assert_eq!(reformatted_text(COMMA, "abc", Currency::EUR), None);
+        assert_eq!(reformatted_text(COMMA, "", Currency::EUR), None);
+    }
+
+    /// A changed currency shows the same amount with the new currency's
+    /// decimals, and never turns one amount into another.
+    #[test]
+    fn a_new_currency_keeps_the_amount() {
+        let yen = Currency::new("JPY").unwrap();
+        let dinar = Currency::new("KWD").unwrap();
+        assert_eq!(reformatted_text(COMMA, "1.500,00", yen).as_deref(), Some("1.500"));
+        assert_eq!(reformatted_text(COMMA, "1.500", dinar).as_deref(), Some("1.500,000"));
+        assert_eq!(reformatted_text(COMMA, "1.500,000", Currency::EUR).as_deref(), Some("1.500,00"));
+        assert_eq!(reformatted_text(PERIOD, "1,500.00", yen).as_deref(), Some("1,500"));
+        // Cents can't become yen, and one dinar is not a thousand euro.
+        assert_eq!(reformatted_text(COMMA, "12,50", yen), None);
+        assert_eq!(reformatted_text(PERIOD, "1.000", Currency::EUR), None);
     }
 }

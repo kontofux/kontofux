@@ -29,11 +29,9 @@ use zeroize::Zeroizing;
 
 use crate::application::KontofuxApplication;
 use crate::plain_text::{self, PlainDescriptionExt};
-use crate::unlock_page::{
-    confirm_weak_password, password_strength, prepare_strength, show_strength, validate_new_password, NewPasswordError,
-    PasswordStrength,
-};
+use crate::unlock_page::{confirm_weak_password, prepare_strength, show_strength};
 use crate::KontofuxWindow;
+use kontofux_app::unlock_page::{password_strength, validate_new_password, NewPasswordError, PasswordStrength};
 
 struct PasswordDialog {
     dialog: adw::Dialog,
@@ -172,7 +170,7 @@ impl PasswordDialog {
         self.error.set_visible(false);
         let current = crate::secure_text::read_text(&self.current);
         let new = crate::secure_text::read_text(&self.new);
-        let checked = crate::secure_text::with_text(&self.confirm, |confirm| validate_new_password(&new, confirm));
+        let checked = validate_new_password(&new, &crate::secure_text::read_text(&self.confirm));
         if current.is_empty() {
             self.show_error(&gettext("Please enter your current password."), &self.current);
             return;

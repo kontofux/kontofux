@@ -1,0 +1,326 @@
+/* bank_progress.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// What the progress of a running bank operation says, and when it is shown
+// (the GNOME app's `bank_progress` shows it in a dialog). What the backend
+// itself reports comes as typed events, worded here in the user's
+// language; the bank's own text is kept as it is.
+//
+// The progress never covers what the user has to deal with: a question of
+// the operation (PIN, TAN, approval, payee warning), a notice between the
+// operations of a series, or the question whether to cancel. The one
+// decision when it is presented is `ProgressGate`'s: never while such a
+// dialog is open or about to open, whatever timer or event makes the
+// progress due.
+
+use std::collections::HashSet;
+
+use kontofux_banking::protocol::PromptId;
+use kontofux_banking::{Event, LeftOut, Severity};
+
+use crate::i18n::{gettext, ngettext};
+
+/// The log line an event adds, if any: the bank's own text as it is, the
+/// backend's reports worded in the user's language.
+pub fn log_line(event: &Event) -> Option<(Severity, String)> {
+    match event {
+        Event::Log { severity, text } => Some((*severity, text.clone())),
+        Event::LeftOut(left_out) => Some((Severity::Warning, left_out_text(*left_out))),
+        Event::AnswerNotDelivered => {
+            Some((Severity::Warning, gettext("Your last answer did not reach the bank. Please answer again.")))
+        }
+        Event::PinChecked { .. } | Event::BankMessage { .. } => None,
+    }
+}
+
+/// What the backend left out of a list of the bank's, as a sentence.
+pub fn left_out_text(left_out: LeftOut) -> String {
+    match left_out {
+        LeftOut::Accounts => gettext("Your bank listed accounts Kontofux can't use. They are left out."),
+        LeftOut::OrdersBeyondLimit { count } => ngettext(
+            "Your bank lists more orders than Kontofux shows: {n} is left out.",
+            "Your bank lists more orders than Kontofux shows: {n} are left out.",
+            count,
+        )
+        .replace("{n}", &count.to_string()),
+        LeftOut::UnreadableOrders { count } => ngettext(
+            "Your bank lists {n} order Kontofux can't read. It is left out.",
+            "Your bank lists {n} orders Kontofux can't read. They are left out.",
+            count,
+        )
+        .replace("{n}", &count.to_string()),
+        LeftOut::OrdersCutShort => gettext("Your bank's list was cut short: it may hold more orders than shown."),
+    }
+}
+
+/// What the dialog says while nothing more specific is known.
+pub fn default_status() -> String {
+    gettext("Communicating with your bank…")
+}
+
+/// "{name} ({n} of {total})": which of a series of operations runs, for
+/// the dialog of a `ProgressScope` (the GNOME app's `bank_service`).
+pub fn step_subtitle(name: &str, number: usize, total: usize) -> String {
+    let name = name.trim();
+    if total <= 1 {
+        return name.to_owned();
+    }
+    // Translators: e.g. "2 of 3": the second of three banks being contacted.
+    let count = gettext("{n} of {total}").replace("{n}", &number.to_string()).replace("{total}", &total.to_string());
+    if name.is_empty() {
+        count
+    } else {
+        format!("{name} ({count})")
+    }
+}
+
+/// Something the user has to deal with while an operation, or a series of
+/// them, runs; the progress dialog must not cover it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UserTurn {
+    /// A question of the running operation, from the moment it arrives
+    /// (before its dialog is shown) until it is answered or closed.
+    Prompt(PromptId),
+    /// Another dialog of the app, open until closed: a notice between the
+    /// operations of a series, or the window's question whether to cancel.
+    Dialog(u64),
+}
+
+/// What the progress display does after a change of its [`ProgressGate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum GateStep {
+    /// Nothing changes.
+    Keep,
+    /// Present the dialog now.
+    Present,
+    /// Close the dialog for good.
+    Close,
+}
+
+/// When the progress dialog is presented: the one decision, so that no
+/// timer, event or answer can put it on top of what the user has to deal
+/// with.
+///
+/// The progress is due once the operation has taken noticeable time or
+/// reported something; the dialog is presented once it is due and nothing
+/// is the user's turn. Once presented it stays until the end: what the user
+/// is asked afterwards opens on top of it. Between the operations of a
+/// series nothing is presented until the next one begins, and after the end
+/// nothing is presented any more.
+#[derive(Debug, Default)]
+pub struct ProgressGate {
+    due: bool,
+    turns: HashSet<UserTurn>,
+    presented: bool,
+    /// An operation of a series ended and the next one hasn't begun: a
+    /// question of the ended one closing late must not present the
+    /// progress of an operation that no longer runs.
+    between_runs: bool,
+    ended: bool,
+}
+
+impl ProgressGate {
+    /// The progress is due: the operation has taken noticeable time or
+    /// reported something.
+    pub fn make_due(&mut self) -> GateStep {
+        self.due = true;
+        self.settle()
+    }
+
+    /// `turn` is the user's: nothing is presented until it ends.
+    pub fn begin_turn(&mut self, turn: UserTurn) {
+        if !self.ended {
+            self.turns.insert(turn);
+        }
+    }
+
+    /// `turn` is over (ending it again changes nothing).
+    pub fn end_turn(&mut self, turn: UserTurn) -> GateStep {
+        self.turns.remove(&turn);
+        self.settle()
+    }
+
+    /// The running operation is over: its questions are moot. Presents
+    /// nothing until the series' next operation begins with
+    /// [`ProgressGate::begin_run`]: the series may be over as well.
+    pub fn end_operation(&mut self) {
+        self.turns.retain(|turn| !matches!(turn, UserTurn::Prompt(_)));
+        self.between_runs = true;
+    }
+
+    /// Another operation of a series begins: the progress shows if it was
+    /// due already.
+    pub fn begin_run(&mut self) -> GateStep {
+        self.between_runs = false;
+        self.settle()
+    }
+
+    /// The operation, or the series, is over: the dialog closes if it was
+    /// presented, and nothing is presented any more.
+    pub fn end(&mut self) -> GateStep {
+        self.ended = true;
+        self.turns.clear();
+        if std::mem::take(&mut self.presented) {
+            GateStep::Close
+        } else {
+            GateStep::Keep
+        }
+    }
+
+    fn settle(&mut self) -> GateStep {
+        if self.ended || self.between_runs || self.presented || !self.due || !self.turns.is_empty() {
+            return GateStep::Keep;
+        }
+        self.presented = true;
+        GateStep::Present
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_backends_reports_are_worded_here_the_banks_text_kept() {
+        let bank = Event::Log { severity: Severity::Info, text: "Kontoauszug bereit".into() };
+        assert_eq!(log_line(&bank), Some((Severity::Info, "Kontoauszug bereit".into())));
+        let (severity, text) = log_line(&Event::LeftOut(LeftOut::UnreadableOrders { count: 2 })).unwrap();
+        assert_eq!(severity, Severity::Warning);
+        assert!(text.contains('2'), "{text}");
+        for left_out in [LeftOut::Accounts, LeftOut::OrdersBeyondLimit { count: 1 }, LeftOut::OrdersCutShort] {
+            assert!(log_line(&Event::LeftOut(left_out)).is_some_and(|(_, text)| !text.is_empty()));
+        }
+        assert!(log_line(&Event::AnswerNotDelivered).is_some());
+        assert_eq!(log_line(&Event::PinChecked { login: "1".into(), accepted: true }), None);
+        let message = Event::BankMessage { subject: "s".into(), text: "t".into() };
+        assert_eq!(log_line(&message), None, "shown after the operation");
+    }
+
+    #[test]
+    fn a_series_names_its_current_step() {
+        assert_eq!(step_subtitle("Sparkasse", 2, 3), "Sparkasse (2 of 3)");
+        assert_eq!(step_subtitle("Sparkasse", 1, 1), "Sparkasse");
+        assert_eq!(step_subtitle(" ", 1, 2), "1 of 2");
+    }
+
+    fn prompt(id: u64) -> UserTurn {
+        UserTurn::Prompt(PromptId(id))
+    }
+
+    #[test]
+    fn the_progress_is_presented_once_due_and_then_stays() {
+        let mut gate = ProgressGate::default();
+        assert_eq!(gate.begin_run(), GateStep::Keep, "not due yet");
+        assert_eq!(gate.make_due(), GateStep::Present);
+        assert_eq!(gate.make_due(), GateStep::Keep, "presented already");
+        assert_eq!(gate.end(), GateStep::Close);
+    }
+
+    #[test]
+    fn progress_due_while_a_question_is_open_waits_for_its_answer() {
+        // The reported bug: the PIN dialog opened, then the progress delay
+        // ran out and the progress dialog covered the PIN dialog.
+        let mut gate = ProgressGate::default();
+        gate.begin_turn(prompt(1));
+        assert_eq!(gate.make_due(), GateStep::Keep, "the delay ran out");
+        assert_eq!(gate.make_due(), GateStep::Keep, "the backend logged something");
+        assert_eq!(gate.end_turn(prompt(1)), GateStep::Present, "answered: waiting on the bank again");
+    }
+
+    #[test]
+    fn a_question_asked_while_the_progress_shows_opens_on_top_of_it() {
+        let mut gate = ProgressGate::default();
+        assert_eq!(gate.make_due(), GateStep::Present);
+        gate.begin_turn(prompt(1));
+        assert_eq!(gate.make_due(), GateStep::Keep, "never presented again on top of the question");
+        assert_eq!(gate.end_turn(prompt(1)), GateStep::Keep, "still shown beneath it");
+    }
+
+    #[test]
+    fn a_waiting_approval_is_never_covered_while_the_bank_is_polled() {
+        let mut gate = ProgressGate::default();
+        gate.begin_turn(prompt(2));
+        for _ in 0..10 {
+            // Log lines while the backend asks the bank about the approval.
+            assert_eq!(gate.make_due(), GateStep::Keep);
+        }
+        // The backend closes the approval once the bank has it.
+        assert_eq!(gate.end_turn(prompt(2)), GateStep::Present);
+    }
+
+    #[test]
+    fn the_progress_waits_until_every_question_and_notice_is_over() {
+        let mut gate = ProgressGate::default();
+        gate.begin_turn(UserTurn::Dialog(0));
+        gate.begin_turn(prompt(1));
+        assert_eq!(gate.make_due(), GateStep::Keep);
+        assert_eq!(gate.end_turn(prompt(1)), GateStep::Keep, "the notice is still open");
+        assert_eq!(gate.end_turn(prompt(1)), GateStep::Keep, "ending a turn twice changes nothing");
+        assert_eq!(gate.end_turn(UserTurn::Dialog(0)), GateStep::Present);
+    }
+
+    #[test]
+    fn the_end_of_an_operation_drops_its_questions_but_not_other_dialogs() {
+        let mut gate = ProgressGate::default();
+        gate.begin_turn(prompt(1));
+        gate.begin_turn(UserTurn::Dialog(0));
+        assert_eq!(gate.make_due(), GateStep::Keep);
+        gate.end_operation();
+        // The next operation numbers its prompts from 1 again.
+        assert_eq!(gate.begin_run(), GateStep::Keep, "the notice is still open");
+        assert_eq!(gate.end_turn(UserTurn::Dialog(0)), GateStep::Present);
+    }
+
+    #[test]
+    fn the_next_operation_of_a_series_shows_progress_that_was_due() {
+        let mut gate = ProgressGate::default();
+        gate.begin_turn(prompt(1));
+        assert_eq!(gate.make_due(), GateStep::Keep);
+        // The operation ends (cancelled from its question, say): nothing is
+        // presented that the end of the series would close right away.
+        gate.end_operation();
+        assert_eq!(gate.begin_run(), GateStep::Present, "the next operation begins");
+    }
+
+    #[test]
+    fn a_question_closing_after_its_operation_ended_presents_nothing() {
+        // The ended operation's question dialog is closed with it; its
+        // answer arrives later and ends a turn that is gone already.
+        let mut gate = ProgressGate::default();
+        gate.begin_turn(prompt(1));
+        assert_eq!(gate.make_due(), GateStep::Keep);
+        gate.end_operation();
+        assert_eq!(gate.end_turn(prompt(1)), GateStep::Keep, "no operation runs");
+        assert_eq!(gate.make_due(), GateStep::Keep, "no operation runs");
+        gate.begin_turn(UserTurn::Dialog(0));
+        assert_eq!(gate.end_turn(UserTurn::Dialog(0)), GateStep::Keep, "a notice between operations closed");
+        assert_eq!(gate.end(), GateStep::Keep, "the series ended: nothing flashed");
+    }
+
+    #[test]
+    fn a_question_closing_late_waits_for_the_next_operation_of_the_series() {
+        let mut gate = ProgressGate::default();
+        gate.begin_turn(prompt(1));
+        assert_eq!(gate.make_due(), GateStep::Keep);
+        gate.end_operation();
+        assert_eq!(gate.end_turn(prompt(1)), GateStep::Keep);
+        assert_eq!(gate.begin_run(), GateStep::Present, "the next operation begins");
+    }
+
+    #[test]
+    fn nothing_is_presented_after_the_end() {
+        let mut gate = ProgressGate::default();
+        gate.begin_turn(prompt(1));
+        assert_eq!(gate.end(), GateStep::Keep, "never presented: nothing to close");
+        assert_eq!(gate.make_due(), GateStep::Keep);
+        gate.begin_turn(prompt(2));
+        assert_eq!(gate.end_turn(prompt(2)), GateStep::Keep);
+        assert_eq!(gate.begin_run(), GateStep::Keep);
+        assert_eq!(gate.end(), GateStep::Keep, "closed once only");
+    }
+}
