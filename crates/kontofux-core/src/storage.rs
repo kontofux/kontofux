@@ -551,6 +551,15 @@ impl DatabaseFile {
     }
 }
 
+/// Logs what [`Database::consistency_report`] finds in a database just
+/// read (kinds and counts only); never fatal.
+fn log_inconsistencies(what: &str, database: &Database) {
+    let report = database.consistency_report();
+    if !report.is_clean() {
+        log::warn!("{what} does not hold together ({} inconsistencies): {report}", report.total());
+    }
+}
+
 /// [`BackupError::Failed`], logging `error`.
 fn failed(error: &dyn fmt::Display) -> BackupError {
     log::warn!("Could not make a backup: {error}");
@@ -700,6 +709,7 @@ pub(crate) fn open_with_minimum_kdf(
 
     let opened = crypto::open(password, &sealed, schema::CURRENT_VERSION, minimum_kdf)?;
     let database = schema::decode(opened.schema_version, &opened.plaintext)?;
+    log_inconsistencies("The database", &database);
 
     // Under the lock no write is in flight: what is left is a crash's.
     // Best effort; they are tried again at the next unlock.
@@ -881,6 +891,7 @@ fn open_backup_with_minimum_kdf(
         }
     };
     let database = schema::decode(schema_version, &plaintext)?;
+    log_inconsistencies("The backup", &database);
     Ok(BackupCandidate { id: id.clone(), database, key, schema_version })
 }
 

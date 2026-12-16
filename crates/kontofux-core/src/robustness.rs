@@ -114,11 +114,14 @@ fn came_back(db: &Database, deleted: &Transaction) -> bool {
 }
 
 /// What every merge must leave: unique ids, attachments and payment orders
-/// pointing at transactions that exist.
+/// pointing at transactions that exist, and nothing else the consistency
+/// report finds.
 fn assert_consistent(db: &Database) {
     let ids: HashSet<u64> = db.transactions.iter().map(|tx| tx.id).collect();
     assert_eq!(ids.len(), db.transactions.len(), "transaction ids are unique");
     assert!(db.attachments.iter().filter_map(|a| a.transaction_id).all(|id| ids.contains(&id)));
+    let report = db.consistency_report();
+    assert!(report.is_clean(), "{report}");
 }
 
 /// Bank syncs of hostile entries — repeated and reused references, pending
@@ -265,7 +268,10 @@ fn database_plaintext_decodes_safely() {
     let sample = schema::encode(&sample_database()).unwrap().to_vec();
     let empty = schema::encode(&Database::default()).unwrap().to_vec();
     Campaign::new("database plaintext", [sample, empty]).iterations(3_000).max_allocation(4 << 20).run(|data| {
-        let _ = schema::decode(CURRENT_VERSION, data);
+        // Whatever decodes is checked without panicking.
+        if let Ok(database) = schema::decode(CURRENT_VERSION, data) {
+            let _ = database.consistency_report();
+        }
     });
 }
 
@@ -273,7 +279,9 @@ fn database_plaintext_decodes_safely() {
 fn version_1_database_plaintext_decodes_and_migrates_safely() {
     let sample = crate::schema::tests::v1_fixture_plaintext().to_vec();
     Campaign::new("version 1 database plaintext", [sample]).iterations(3_000).max_allocation(4 << 20).run(|data| {
-        let _ = schema::decode(1, data);
+        if let Ok(database) = schema::decode(1, data) {
+            let _ = database.consistency_report();
+        }
     });
 }
 
@@ -281,7 +289,9 @@ fn version_1_database_plaintext_decodes_and_migrates_safely() {
 fn version_2_database_plaintext_decodes_and_migrates_safely() {
     let sample = crate::schema::tests::v2_fixture_plaintext().to_vec();
     Campaign::new("version 2 database plaintext", [sample]).iterations(3_000).max_allocation(4 << 20).run(|data| {
-        let _ = schema::decode(2, data);
+        if let Ok(database) = schema::decode(2, data) {
+            let _ = database.consistency_report();
+        }
     });
 }
 

@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use kontofux_core::{Corruption, DatabaseError, Leftovers};
+use kontofux_core::{Corruption, DatabaseError, IoAction, Leftovers};
 use zeroize::Zeroizing;
 
 use crate::i18n::gettext;
@@ -195,6 +195,12 @@ pub enum UnlockError {
     Unsupported,
     /// The file could not be read.
     Unreadable,
+    /// The data folder `folder` is read-only (or Kontofux may not write
+    /// to it): the lock that keeps a second Kontofux away can't be taken,
+    /// and no change could be saved.
+    ReadOnly {
+        folder: PathBuf,
+    },
     /// Another Kontofux has it open.
     AlreadyOpen,
     Failed,
@@ -212,6 +218,11 @@ impl UnlockError {
             DatabaseError::Corrupted(Corruption::Encoding | Corruption::UnknownSchema(_)) => UnlockError::Unsupported,
             DatabaseError::NotADatabase | DatabaseError::Corrupted(_) => {
                 UnlockError::Damaged { file: file.to_path_buf() }
+            }
+            DatabaseError::Io { action: IoAction::Lock, source }
+                if matches!(source.kind(), io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied) =>
+            {
+                UnlockError::ReadOnly { folder: file.parent().unwrap_or(file).to_path_buf() }
             }
             DatabaseError::Io { .. } => UnlockError::Unreadable,
             DatabaseError::Locked => UnlockError::AlreadyOpen,
@@ -237,6 +248,10 @@ impl UnlockError {
                 "This version of Kontofux can’t read your database. The file was not changed. Please report this problem.",
             ),
             UnlockError::Unreadable => gettext("The database file could not be read."),
+            UnlockError::ReadOnly { folder } => gettext(
+                "The data folder is read-only, so Kontofux can’t open the database. The folder is “{path}”.",
+            )
+            .replace("{path}", &folder.display().to_string()),
             UnlockError::AlreadyOpen => gettext("The database is already open in another Kontofux window or session."),
             UnlockError::Failed => gettext("The database could not be opened."),
         })
@@ -380,7 +395,7 @@ mod tests {
 
     #[test]
     fn unlock_errors_get_distinct_messages() {
-        use kontofux_core::{Corruption, FormatVersion, IoAction};
+        use kontofux_core::{Corruption, FormatVersion};
 
         let file = Path::new("database.kfxdb");
         let message = |error: &DatabaseError| UnlockError::of(error, file).message().body;
@@ -393,6 +408,8 @@ mod tests {
         });
 
         let locked = message(&DatabaseError::Locked);
+        let lock_error = |kind| DatabaseError::Io { action: IoAction::Lock, source: std::io::Error::from(kind) };
+        let read_only = message(&lock_error(std::io::ErrorKind::ReadOnlyFilesystem));
         let unsupported = message(&DatabaseError::Corrupted(Corruption::Encoding));
 
         assert_eq!(wrong, "Incorrect password. Please try again.");
@@ -408,7 +425,23 @@ mod tests {
             unsupported,
             "This version of Kontofux can’t read your database. The file was not changed. Please report this problem."
         );
-        let all = [&wrong, &damaged, &newer, &unreadable, &locked, &unsupported];
+        let in_folder = Path::new("data").join("database.kfxdb");
+        assert_eq!(
+            UnlockError::of(&lock_error(std::io::ErrorKind::PermissionDenied), &in_folder),
+            UnlockError::ReadOnly { folder: "data".into() },
+            "a folder Kontofux may not write to"
+        );
+        assert_eq!(
+            UnlockError::of(&lock_error(std::io::ErrorKind::Other), file),
+            UnlockError::Unreadable,
+            "only a read-only folder"
+        );
+        assert_eq!(
+            UnlockError::of(&lock_error(std::io::ErrorKind::ReadOnlyFilesystem), &in_folder).message().body,
+            "The data folder is read-only, so Kontofux can’t open the database. The folder is “data”."
+        );
+        assert!(!UnlockError::ReadOnly { folder: "data".into() }.is_damaged());
+        let all = [&wrong, &damaged, &newer, &unreadable, &locked, &unsupported, &read_only];
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a, b);

@@ -1048,6 +1048,17 @@ fn date_of(timestamp: Timestamp) -> Date {
 
 #[cfg(test)]
 impl PaymentOrder {
+    /// Moves the order to another account, whether it exists or not (the
+    /// consistency report's tests).
+    pub(crate) fn set_account_for_tests(&mut self, account_id: u64) {
+        self.account_id = account_id;
+    }
+
+    /// Matches the order with a transaction, whether it exists or not.
+    pub(crate) fn set_matched_for_tests(&mut self, transaction_id: Option<u64>) {
+        self.matched_transaction_id = transaction_id;
+    }
+
     /// An order with every field set and the given history, for the format
     /// guard (`schema::tests::sample_database`); the orders' ids spread
     /// them over every instant status (and none).

@@ -31,6 +31,7 @@
 mod attachments;
 mod backups;
 mod bank_link;
+pub mod consistency;
 pub mod contacts;
 mod crypto;
 mod database;
