@@ -121,7 +121,10 @@ checked out next to the repository, and builds the Flatpak; it also runs
 clippy and the tests on arm64 Linux and the portable crates' on Windows and
 macOS ([Portability](#portability)). Its job `CI OK`, the one status a pull
 request needs, succeeds only if every job of `ci.yml` succeeded; the macOS
-tests (`macos.yml`) are informational. Run them before submitting a change:
+tests (`macos.yml`) are informational. CodeQL (`codeql.yml`) scans the
+production code; a new test module in a file of its own that isn't called
+`tests.rs` needs an entry in `.github/codeql/codeql-config.yml`. Run the
+checks before submitting a change:
 
 ```sh
 cargo fmt --check         # the workspace only: --all would also format the sibling library

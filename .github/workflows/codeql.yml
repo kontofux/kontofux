@@ -1,0 +1,77 @@
+# CodeQL code scanning of every language in the repository that CodeQL
+# knows. A workflow instead of GitHub's default setup, because that scans
+# the Rust tests too and reports nearly every password in them as
+# hard-coded. Test code is left out here; production code is scanned with
+# every rule. Findings appear under the repository's code scanning alerts
+# and in the pull request; `CI OK` (ci.yml) doesn't wait for this workflow.
+# GitHub rejects its results while the default setup is enabled.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  # Results of pull requests from forks and Dependabot can be uploaded with
+  # their read-only token too; those of a push can't.
+  pull_request:
+    branches: [main]
+  # New queries find old problems.
+  schedule:
+    - cron: "41 3 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, python, rust]
+    env:
+      # The cfgs the Rust analysis switches off: `test`, which it enables by
+      # default, and the features for test helpers (it enables every
+      # feature), so that it skips what is behind `#[cfg(test)]` and
+      # `#[cfg(any(test, feature = "test-support"))]`. GitHub doesn't
+      # document this option; it is declared in github/codeql,
+      # rust/codeql-extractor.yml. Should it stop working, the tests are
+      # scanned again: more alerts, not fewer. Test code in files of its own
+      # is left out by codeql-config.yml.
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test,-feature=test-support,-feature=testing"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Without the library cargo can't load the workspace, and the analysis
+      # knows neither types nor cfgs (so the option above has no effect). It
+      # is outside the checkout, so it isn't scanned itself. Nothing else is
+      # needed: CodeQL installs the Rust toolchain it works with and compiles
+      # only build scripts and procedural macros. Those of the GTK crates
+      # that look for the system's libraries fail here; they only tell the
+      # linker where these are.
+      - name: Check out kontofux-fints
+        if: matrix.language == 'rust'
+        run: build-aux/fetch-kontofux-fints.sh
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          config-file: ./.github/codeql/codeql-config.yml
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          # The default setup's category.
+          category: "/language:${{ matrix.language }}"

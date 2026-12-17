@@ -1,0 +1,22 @@
+# What CodeQL (.github/workflows/codeql.yml) doesn't scan: files with
+# nothing but test code. Only such files may be listed, and no rule is
+# switched off.
+#
+# Test code inside a production file (`#[cfg(test)] mod tests { … }`) needs
+# no entry: the workflow switches the cfg `test` off. A test module in a file
+# of its own does: CodeQL reads every .rs file, also one that then belongs to
+# no crate.
+paths-ignore:
+  # Integration tests, and the submodules of a `tests` module.
+  - "**/tests/**"
+  # `#[cfg(test)] mod tests;`
+  - "**/tests.rs"
+  # Other modules behind `#[cfg(test)]`.
+  - apps/gnome/src/change_ratchet.rs
+  - apps/gnome/src/display_test.rs
+  - crates/kontofux-core/src/robustness.rs
+  - crates/kontofux-core/src/test_util.rs
+  # Test helpers behind the features `test-support` and `testing`, which only
+  # [dev-dependencies] enable.
+  - crates/kontofux-core/src/test_support.rs
+  - crates/kontofux-banking/src/testing.rs
