@@ -41,7 +41,8 @@ pub enum Change {
     /// "Reviewed" mark), or their details: no balance or total changes.
     TransactionMarks,
     /// Only what the account sidebar shows besides balances: stored
-    /// statements, bank links, remembered deletions.
+    /// statements, bank links, remembered deletions, the order of accounts
+    /// and groups, groups without accounts, whether a group shows its total.
     Sidebar,
     /// Nothing the main window shows: payment orders, connection settings,
     /// banking backend state, the address book's contacts (changed only

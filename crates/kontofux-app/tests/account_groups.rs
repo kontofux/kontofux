@@ -15,6 +15,7 @@ mod support;
 use kontofux_app::account_groups::GroupDraft;
 use kontofux_app::application::App;
 use kontofux_app::change::Change;
+use kontofux_app::sidebar_moves::{SidebarItem, SidebarMove};
 use kontofux_app::undo::UndoOutcome;
 use kontofux_core::{AccountType, ArrangeError, Currency, GroupNameError, Money};
 
@@ -95,4 +96,103 @@ fn groups_cannot_be_changed_while_locked() {
     assert_eq!(app.add_group(&draft("Bank", false)), None);
     assert_eq!(app.edit_group(1, &draft("Bank", false)), None);
     assert_eq!(app.delete_empty_group(1), None);
+    assert_eq!(app.move_in_sidebar(SidebarMove::Group { id: 1, before: None }), None);
+    assert_eq!(app.move_to_new_group(1, &draft("Bank", false)), None);
+}
+
+/// Groups "Bank" (Giro, Savings) and "Wallet" (empty), made unheard; the
+/// ids of the groups and accounts.
+fn arranged(fixture: &Fixture) -> ([u64; 2], [u64; 2]) {
+    let ids = fixture
+        .app
+        .mutate(Change::Ledger, |db| {
+            let mut add =
+                |name: &str| db.add_account("Bank", name.into(), AccountType::Checking, Money::zero(Currency::EUR));
+            let accounts = [add("Giro"), add("Savings")];
+            let wallet = db.add_group("Wallet").unwrap();
+            ([db.account_groups[0].id, wallet], accounts)
+        })
+        .expect("unlocked");
+    fixture.recorder.forget();
+    ids
+}
+
+#[test]
+fn a_new_order_shows_in_the_sidebar_only_and_can_be_undone() {
+    let fixture = Fixture::unlocked("move-order");
+    let app = &fixture.app;
+    let ([bank, wallet], [giro, savings]) = arranged(&fixture);
+
+    let moved = app.move_in_sidebar(SidebarMove::Account { id: savings, group: bank, before: Some(giro) }).unwrap();
+    assert_eq!(moved.done.message, "“Savings” moved");
+    assert_eq!(moved.announcement, "Savings, 1 of 2 in Bank");
+    assert_eq!(order(app)[0].1, ["Savings", "Giro"]);
+
+    let moved = app.move_in_sidebar(SidebarMove::Group { id: wallet, before: Some(bank) }).unwrap();
+    assert_eq!(moved.announcement, "Wallet, group 1 of 2");
+    assert_eq!(fixture.recorder.heard(), ["changed Sidebar", "changed Sidebar"]);
+
+    assert_eq!(app.undo(moved.done.undo), UndoOutcome::Restored);
+    assert_eq!(order(app), [("Bank".into(), vec!["Savings".into(), "Giro".into()]), ("Wallet".into(), vec![])]);
+}
+
+#[test]
+fn a_move_into_another_group_changes_what_every_view_shows() {
+    let fixture = Fixture::unlocked("move-group");
+    let app = &fixture.app;
+    let ([_, wallet], [giro, _]) = arranged(&fixture);
+
+    let moved = app.move_in_sidebar(SidebarMove::Account { id: giro, group: wallet, before: None }).unwrap();
+
+    assert_eq!(moved.item, SidebarItem::Account(giro));
+    assert_eq!(moved.done.message, "“Giro” moved to “Wallet”");
+    assert_eq!(moved.announcement, "Giro, 1 of 1 in Wallet");
+    assert_eq!(fixture.recorder.heard(), ["changed Ledger"]);
+}
+
+/// A drop at the item's own place, or at one a sync or another window
+/// removed meanwhile.
+#[test]
+fn a_move_that_changes_nothing_is_not_told_saved_or_undoable() {
+    let fixture = Fixture::unlocked("move-nothing");
+    let app = &fixture.app;
+    let ([bank, wallet], [giro, savings]) = arranged(&fixture);
+    let earlier = app.move_in_sidebar(SidebarMove::Group { id: wallet, before: Some(bank) }).unwrap();
+    let before = app.database().unwrap();
+    fixture.recorder.forget();
+
+    for change in [
+        SidebarMove::Account { id: giro, group: bank, before: Some(savings) },
+        SidebarMove::Account { id: giro, group: 99, before: None },
+        SidebarMove::Account { id: 99, group: bank, before: None },
+        SidebarMove::Account { id: giro, group: wallet, before: Some(savings) },
+        SidebarMove::Group { id: bank, before: Some(99) },
+    ] {
+        assert_eq!(app.move_in_sidebar(change), None, "{change:?}");
+    }
+
+    assert_eq!(app.database().unwrap(), before);
+    assert!(fixture.recorder.heard().is_empty());
+    assert_eq!(app.undo(earlier.done.undo), UndoOutcome::Restored, "the move before can still be undone");
+}
+
+#[test]
+fn moving_into_a_new_group_is_one_change() {
+    let fixture = Fixture::unlocked("move-new-group");
+    let app = &fixture.app;
+    let (_, [giro, _]) = arranged(&fixture);
+
+    let refused = app.move_to_new_group(giro, &draft("Wallet", false)).unwrap().unwrap_err();
+    assert_eq!(refused.body, "A group with this name already exists.");
+    assert!(app.move_to_new_group(99, &draft("Cash", false)).unwrap().is_err(), "the account is gone");
+    assert_eq!(order(app).len(), 2, "no group is left behind");
+    assert!(fixture.recorder.heard().is_empty());
+
+    let moved = app.move_to_new_group(giro, &draft("Cash", true)).unwrap().unwrap();
+
+    assert_eq!(moved.done.message, "“Giro” moved to “Cash”");
+    assert_eq!(order(app)[2], ("Cash".into(), vec!["Giro".into()]));
+    assert_eq!(app.undo(moved.done.undo), UndoOutcome::Restored);
+    assert_eq!(order(app).len(), 2, "the group goes with the move");
+    assert_eq!(order(app)[0].1, ["Giro", "Savings"]);
 }
