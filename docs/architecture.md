@@ -3443,6 +3443,9 @@ is never enabled. Failures reach the journal through their error's
   succeeded); `macos.yml` on pull requests, informational — the portable
   crates and the backend on macOS; `scheduled.yml` weekly — RustSec
   advisories, the mutation tests with a new seed and `macos.yml`;
+  `codeql.yml` on pull requests, `main` and weekly, not part of `CI OK` —
+  CodeQL code scanning of the Rust production code (tests left out,
+  `.github/codeql/codeql-config.yml`), the Python scripts and the workflows;
   `release.yml` on `v*` tags — the tag against the version, the checks
   with advisories, `meson dist`, the release bundle with the FinTS product
   registration (environment `release`), checksums, build-provenance
