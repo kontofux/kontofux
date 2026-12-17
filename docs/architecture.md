@@ -650,8 +650,9 @@ count on today), then:
   non-income category) grouped by payer (IBAN and name without legal form,
   merged transitively, so an employer changing banks stays one payer); per
   cycle of payments ≤ 10 days apart one main payment (closest to the typical
-  amount; small and off-cycle payments are extras, so bonuses never start a
-  period); regular (gaps 20–45 days, breaks over 75 days ignored, median
+  amount; small and off-cycle payments and a 13th salary between two others
+  are extras, so bonuses never start a period); regular (gaps 20–45 days,
+  breaks over 75 days ignored, median
   27–35, at about the same day of the month), stable (0.7–1.5 of the
   typical amount) and scored by signals (GVC 153/053, SALA/PENS, salary words,
   the user's own Salary choice) and share of regular income. The anchor is the
@@ -674,23 +675,48 @@ count on today), then:
   global salary on whichever account it arrives.
 - **Aggregation** (`reports/aggregate.rs`): queries per scope (`ReportScope`)
   in the scope's most common currency (others listed, never converted):
-  `period_report`, `trend`, `category_trend`, `drill_down`. Income is all
-  money in and spending all money out (gross by direction, never negative),
-  so left over is the scope's balance change; a transfer between two
-  accounts in the scope is ignored, one to or from an account outside it is
-  money moved (`moved_in`, `moved_out`). Lines per direction
-  (`CategoryLine { kind: LineKind, … }`): purchases per category; money in of
-  spending categories as `Refunds` (children per category); saving
-  categories and transfers to savings or investment accounts (or
-  `OtherAccountKind::Savings`) as `Savings`; other moves as `OtherAccounts`
-  (children per account). `saved` (real income less real spending: refunds
-  lower spending, moves are neither) gives the savings rate over real
-  income and the "more spent than earned" warning; the pace compares
-  purchases. Averages over up to 6 previous complete periods (starting on or
-  after the scope's earliest transaction). Sums are `i128` and overflow is a
-  `MoneyError`. Reports binary-search the
+  `period_report`, `trend`, `category_trend`, `drill_down`, `usual`. Income
+  is what was earned (net of income taken back), spending what was spent (net
+  of refunds, never below zero: in a period with more refunded than spent the
+  rest is income). Money moved is neither and has its own figures
+  (`moved_in`, `moved_out`): transfers to or from an account outside the
+  scope, saving categories, and excluded categories. `left_over` = income -
+  spending + moved in - moved out is always the balance change of the scope's
+  accounts plus what was put into its securities accounts (price changes are
+  in no figure); a test checks this over a realistic year for every scope,
+  and that cards, category lines, trends and drill-downs agree. A transfer
+  between two accounts in the scope is ignored, so is a securities purchase
+  or sale between a cash account and a securities account in it: by its
+  linked entry, else by its text (`AssignmentSource::SecuritiesTrade`,
+  `depot::SecuritiesTrades`). Which securities account a text means may be
+  open: it stays in the scope only if all it may be with are in it (those
+  paid from the booking's account, else those of which no such account is
+  known), else it is moved to or from savings. Dividends and interest are
+  income. A card bill without its booking on the card is ignored where the
+  card's purchases are in the scope, moved to the card where they are outside
+  it, and spending for the time before the card's history. An entry dated
+  after the current period's end isn't counted yet (`Forecast::ahead`).
+  `PeriodReport::overspent` (the "more spent than received" warning) needs
+  the balance to have dropped too, and never applies to credit cards alone.
+  Sums are `i128` and overflow is a `MoneyError`. Reports binary-search the
   rows of a period: 100,000 transactions build in about 50 ms and query in
   about 1 ms in a release build.
+- **What is usual** (`reports/usual.rs`): one method for income, spending,
+  left over, the savings rate below the chart, the pace, budget suggestions
+  and everyday spending in the forecast, meant to tell what the next periods
+  bring: the median of up to 12 complete periods, or of those since a lasting
+  change (the latest three or more on another level than those before), so a
+  one-off never moves it and a pay rise or new rent counts from the third
+  period on. Payments that come every two months or less often are taken out
+  of the periods and count with their share of a month (not in the pace and
+  the forecast, where they are due on their day). With fewer than three
+  complete periods nothing is usual. The tests compare the method with
+  others on typical histories. Single categories have their mean over the
+  same periods instead: most have periods without any spending, where a
+  median is 0. A period is complete if it is over, began after the scope's
+  first transaction and no checking account in regular use has a gap in its
+  history there (`ScopePlan::gaps`). A running period is compared only by
+  the same day (the pace), never with whole ones.
 - **Budgets** (`reports/budgets.rs`): `budgets(scope, index)` per report
   period, whatever the period mode (a period's limit is the last one starting
   by its end, so changing modes keeps the current period's budget); spent is
@@ -699,8 +725,9 @@ count on today), then:
   to what is available (`credited`) and what is left (or overspent) carries
   from the first period with a limit on; the
   current period is "above pace" when the share used exceeds the share of
-  days passed by more than 10 points. `budget_suggestion` is the median of up
-  to 6 complete periods, rounded up to 10. A budget whose category no longer
+  days passed by more than 10 points, both without recurring payments (rent
+  paid in full is no warning). `budget_suggestion` is what is usual, rounded
+  up to 10. A budget whose category no longer
   counts as spending (its role changed) is paused: left out of `budgets` and
   `category_trend`, listed by `paused_budgets` for removal, and resumed
   unchanged if the role changes back.
@@ -734,20 +761,23 @@ count on today), then:
   within 15 % or two units of their amount and merge with the detected series
   of the same key (the user's cadence, amount and next date win; confidence
   100); `Analysis::recurring_proposal` prefills the dialog.
-  `recurring(scope)` lists them with monthly totals; `series_transactions`
+  `recurring(scope)` lists them with monthly totals (savings plans apart from
+  fixed costs); `series_transactions`
   resolves a series key for drill-downs.
 - **Forecast** (`reports/forecast.rs`): current period only, over the scope's
   checking, credit card and cash accounts: booked balances plus pending
-  entries, the payments of reliable series (active, confidence ≥ 60) still
+  entries (those dated after the period's end are only listed, `ahead`), the
+  payments of reliable series (active, confidence ≥ 60) still
   due by the period's end (a booked one moved its series' next date, so
   nothing counts twice; the salary of salary periods and transfers among
   these accounts left out), and everyday money out (net, without reliable
-  series and salaries) of up to 6 complete periods scaled to the days left:
-  median expected, quartiles as the range. `per_day` (checking accounts
+  series, salaries and money moved to or from savings) of the periods
+  `reports/usual.rs` picks, scaled to the days left: median expected,
+  quartiles as the range. `per_day` (checking accounts
   only) is the most that can be spent per day, today included, without the
   balance plus the payments due by then dropping below zero on any day
   (money coming in later isn't spendable before it arrives), never
-  negative. Fewer than two complete periods: payments due
+  negative. Fewer than three complete periods: payments due
   only; an overdue salary: no projection. Daily balances so far are traced
   back from now, like `balance_history`.
 - **Uncategorised groups** (`reports/uncategorised.rs`): transactions without
