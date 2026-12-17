@@ -86,6 +86,7 @@
           <li>When the database file is missing, Kontofux offers to restore a backup instead of creating a new database over it, and a database it can’t read is no longer called damaged</li>
           <li>Backups keep opening with the password they were made with, also after you change it; Kontofux tells you how many there are and can delete them</li>
           <li>Kontofux tells you when it converts your database to a newer format; this version doesn’t change the format</li>
+          <li>From 0.0.5, which was not published: a PIN or TAN dialog no longer appears for a bank operation that has already failed</li>
         </ul>
       </description>
     </release>

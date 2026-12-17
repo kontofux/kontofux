@@ -9,6 +9,10 @@ A release's section is also its release notes on GitHub.
 
 ## [0.0.6] - 2026-12-17
 
+Version 0.0.5 was not published: its changes, listed in
+[its own section](https://github.com/kontofux/kontofux/blob/v0.0.6/CHANGELOG.md#005---2026-12-16),
+are part of this release.
+
 ### Added
 
 - Backups of your database, in the folder `backups/` next to it: one when
@@ -76,6 +80,8 @@ A release's section is also its release notes on GitHub.
   is named as such instead of "The database file could not be read".
 
 ## [0.0.5] - 2026-12-16
+
+Not published: these changes are part of 0.0.6.
 
 ### Changed
 
