@@ -7,12 +7,20 @@
 
 // What the account sidebar is scoped to and what it offers (the GNOME
 // app's `accounts` builds the rows): the selection (`AccountFilter`), what
-// it shows about accounts besides their balance (`AccountMarks`), and
-// what an account's menu offers (`AccountMenu`).
+// it shows about accounts besides their balance (`AccountMarks`), the
+// totals of groups, and what an account's or a group's menu offers
+// (`AccountMenu`, `GroupMenu`).
 
 use std::collections::HashMap;
 
+use kontofux_core::{AccountGroup, Currency, Database, Money, MoneyError, Settings};
+
+use crate::depot_rows::money_text;
 use crate::i18n::ngettext;
+
+/// Shown instead of a figure that couldn't be computed (an overflow,
+/// which only absurd amounts can cause).
+pub const UNAVAILABLE: &str = "—";
 
 /// What the account sidebar is currently scoped to. `Group` covers every
 /// account in that group at once (its own accounts, not sub-groups — this
@@ -39,6 +47,71 @@ pub struct AccountMarks {
     pub services: HashMap<u64, kontofux_core::AccountServices>,
     /// The day of the prices of securities accounts with a valuation.
     pub depot_prices: HashMap<u64, kontofux_core::Date>,
+}
+
+/// One line of a total: the amount in one currency.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AmountLine {
+    pub text: String,
+    /// Shown red.
+    pub negative: bool,
+}
+
+/// A total ([`Database::total_balances`]) as the Overview and the sidebar
+/// show it: a line per currency, "0,00 €" without any, and a dash if it
+/// couldn't be computed.
+pub fn total_lines(totals: Result<Vec<Money>, MoneyError>, settings: Settings) -> Vec<AmountLine> {
+    let totals = match totals {
+        Ok(totals) if totals.is_empty() => vec![Money::zero(Currency::EUR)],
+        Ok(totals) => totals,
+        Err(e) => {
+            log::error!("Failed to compute a total balance: {e}");
+            return vec![AmountLine { text: UNAVAILABLE.to_string(), negative: false }];
+        }
+    };
+    totals
+        .into_iter()
+        .map(|total| AmountLine { text: money_text(total, settings), negative: total.is_negative() })
+        .collect()
+}
+
+/// The total of `group`'s accounts as the sidebar shows it, if it is to
+/// show it.
+pub fn group_total_lines(database: &Database, group: &AccountGroup, settings: Settings) -> Option<Vec<AmountLine>> {
+    group.show_total.then(|| {
+        let ids: Vec<u64> = group.accounts.iter().map(|account| account.id).collect();
+        total_lines(database.total_balances(Some(&ids)), settings)
+    })
+}
+
+/// The totals of the groups that show theirs, by group id.
+pub fn group_totals(database: &Database, settings: Settings) -> HashMap<u64, Vec<AmountLine>> {
+    database
+        .account_groups
+        .iter()
+        .filter_map(|group| Some((group.id, group_total_lines(database, group, settings)?)))
+        .collect()
+}
+
+/// What a group row's context menu is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupMenu {
+    pub group_id: u64,
+    pub group_name: String,
+    pub show_total: bool,
+    /// Without accounts: offers "Delete Group".
+    pub empty: bool,
+}
+
+impl GroupMenu {
+    pub fn of(group: &AccountGroup) -> Self {
+        GroupMenu {
+            group_id: group.id,
+            group_name: group.name.clone(),
+            show_total: group.show_total,
+            empty: group.accounts.is_empty(),
+        }
+    }
 }
 
 /// "{n} new statements", for the sidebar's badge.
@@ -93,7 +166,81 @@ impl AccountMenu {
 
 #[cfg(test)]
 mod tests {
+    use kontofux_core::AccountType;
+
     use super::*;
+
+    fn eur(minor: i64) -> Money {
+        Money::from_minor(minor, Currency::EUR)
+    }
+
+    /// The total the sidebar shows of a group with these balances.
+    fn total_of(balances: &[Money]) -> Vec<(String, bool)> {
+        let mut db = Database::default();
+        let id = db.add_group("Group").unwrap();
+        db.set_group_show_total(id, true);
+        for balance in balances {
+            db.add_account("Group", "Account".into(), AccountType::Checking, *balance);
+        }
+        // Not part of the group.
+        db.add_account("Other", "Other".into(), AccountType::Checking, eur(99_999));
+        let lines = group_total_lines(&db, db.group(id).unwrap(), Settings::default()).unwrap();
+        lines.into_iter().map(|line| (line.text, line.negative)).collect()
+    }
+
+    #[test]
+    fn a_group_s_total_is_the_sum_of_its_accounts_per_currency() {
+        let usd = |minor| Money::from_minor(minor, Currency::new("USD").unwrap());
+        let line = |text: &str, negative| (text.to_string(), negative);
+
+        assert_eq!(total_of(&[eur(300_000), eur(500_000)]), [line("8.000,00 €", false)]);
+        assert_eq!(total_of(&[eur(10_000), eur(-43_210)]), [line("-332,10 €", true)], "a credit card");
+        assert_eq!(total_of(&[eur(10_000), usd(-500), usd(200)]), [line("100,00 €", false), line("-3,00 $", true)]);
+        assert_eq!(total_of(&[]), [line("0,00 €", false)], "an empty group");
+        assert_eq!(total_of(&[eur(i64::MAX), eur(1)]), [line(UNAVAILABLE, false)], "an overflow");
+    }
+
+    #[test]
+    fn only_groups_set_to_show_their_total_have_one() {
+        let mut db = Database::default();
+        db.add_account("Shown", "Giro".into(), AccountType::Checking, eur(1));
+        db.add_account("Hidden", "Cash".into(), AccountType::Cash, eur(1));
+        let shown = db.account_groups[0].id;
+        assert!(group_totals(&db, Settings::default()).is_empty(), "off by default");
+
+        db.set_group_show_total(shown, true);
+
+        assert_eq!(group_totals(&db, Settings::default()).into_keys().collect::<Vec<_>>(), [shown]);
+    }
+
+    /// With a securities account, which counts with its value.
+    #[test]
+    fn a_group_s_total_is_the_overview_s_for_the_same_group() {
+        let settings = Settings::default();
+        let mut db = kontofux_core::test_support::demo_database(kontofux_core::Date::new(2026, 12, 17).unwrap());
+        let groups: Vec<u64> = db.account_groups.iter().map(|group| group.id).collect();
+        assert!(db.account_groups.iter().flat_map(|g| &g.accounts).any(|a| db.depot_valuation(a.id).is_some()));
+        for id in groups {
+            db.set_group_show_total(id, true);
+            let group = db.group(id).unwrap();
+            let ids: Vec<u64> = group.accounts.iter().map(|account| account.id).collect();
+            let overview = db.overview_figures(
+                Some(&ids),
+                kontofux_core::BalancePeriod::Month,
+                kontofux_core::Date::new(2026, 12, 17).unwrap(),
+            );
+            assert_eq!(group_total_lines(&db, group, settings), Some(total_lines(overview.totals, settings)));
+        }
+    }
+
+    #[test]
+    fn only_an_empty_group_offers_to_be_deleted() {
+        let mut db = Database::default();
+        let giro = db.add_account("Bank", "Giro".into(), AccountType::Checking, eur(0));
+        assert!(!GroupMenu::of(&db.account_groups[0]).empty);
+        db.remove_account(giro);
+        assert!(GroupMenu::of(&db.account_groups[0]).empty);
+    }
 
     #[test]
     fn statements_are_offered_for_linked_accounts_and_accounts_that_have_some() {

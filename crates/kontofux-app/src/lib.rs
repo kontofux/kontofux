@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 pub mod account_dialog;
+pub mod account_groups;
 pub mod accounts;
 pub mod address_book;
 pub mod amount_entry;

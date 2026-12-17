@@ -67,7 +67,9 @@ pub enum ScopeContent {
     OneDepot(u64),
     /// Several accounts, all of them securities accounts.
     OnlyDepots,
-    /// Anything with a cash account, or no account at all.
+    /// No account: an empty group.
+    NoAccounts,
+    /// Anything with a cash account.
     #[default]
     Mixed,
 }
@@ -77,7 +79,7 @@ pub enum ScopeContent {
 pub fn scope_content(accounts: &[(u64, AccountType)], single: bool) -> ScopeContent {
     match accounts {
         [(id, AccountType::Depot)] if single => ScopeContent::OneDepot(*id),
-        [] => ScopeContent::Mixed,
+        [] => ScopeContent::NoAccounts,
         _ if accounts.iter().all(|(_, account_type)| *account_type == AccountType::Depot) => ScopeContent::OnlyDepots,
         _ => ScopeContent::Mixed,
     }
@@ -100,12 +102,15 @@ pub struct Pages {
 impl Pages {
     /// One securities account: its holdings. Only securities accounts: the
     /// (empty) Transactions page, which says where purchases and sales
-    /// are. Anything else: transactions and reports.
+    /// are. Anything else: transactions and reports (an empty group too, so
+    /// that the pages don't come and go with its first account).
     pub fn of(content: ScopeContent) -> Pages {
         match content {
             ScopeContent::OneDepot(_) => Pages { holdings: true, transactions: false, reports: false },
             ScopeContent::OnlyDepots => Pages { holdings: false, transactions: true, reports: false },
-            ScopeContent::Mixed => Pages { holdings: false, transactions: true, reports: true },
+            ScopeContent::NoAccounts | ScopeContent::Mixed => {
+                Pages { holdings: false, transactions: true, reports: true }
+            }
         }
     }
 

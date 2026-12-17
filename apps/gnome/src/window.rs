@@ -42,7 +42,7 @@ use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use kontofux_banking_app::sync::SyncScope;
-use kontofux_core::{BackupReason, GroupNameError, MoneyError};
+use kontofux_core::{BackupReason, MoneyError};
 
 use crate::account_dialog::KontofuxAccountDialog;
 use crate::accounts;
@@ -56,6 +56,8 @@ use crate::transaction_dialog::KontofuxTransactionDialog;
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
 use crate::transfer_shortcut;
 use kontofux_app::account_dialog::{type_change_warning, AccountDraft, AccountFacts};
+use kontofux_app::account_groups::{group_name_error_text, GroupDraft};
+use kontofux_app::accounts::AccountFilter;
 use kontofux_app::bank_facts::bank_facts;
 use kontofux_app::change::{Change, Changed, Touched, Views};
 use kontofux_app::depot_edit;
@@ -86,6 +88,7 @@ const SESSION_ACTIONS: &[&str] = &[
     "lock",
     "find",
     "add-account",
+    "add-group",
     "report-period",
     "choose-salary",
     "confirm-salary",
@@ -153,9 +156,9 @@ mod imp {
         #[template_child]
         pub chart_stack: TemplateChild<gtk::Stack>,
         #[template_child]
-        pub add_account_button: TemplateChild<gtk::Button>,
-        #[template_child]
         pub account_list: TemplateChild<gtk::ListBox>,
+        #[template_child]
+        pub overview_stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub overview_box: TemplateChild<gtk::Box>,
         #[template_child]
@@ -191,7 +194,7 @@ mod imp {
 
         /// What the account sidebar is currently scoped to — drives both
         /// the Overview summary/chart and the Transactions tab.
-        pub(crate) selected_filter: Cell<kontofux_app::accounts::AccountFilter>,
+        pub(crate) selected_filter: Cell<AccountFilter>,
 
         /// The account sidebar's rows, updated in place where they can be.
         pub(crate) sidebar_rows: RefCell<accounts::SidebarRows>,
@@ -384,13 +387,6 @@ mod imp {
             });
 
             let win = obj.downgrade();
-            self.add_account_button.connect_clicked(move |_| {
-                if let Some(w) = win.upgrade() {
-                    w.open_add_account_dialog();
-                }
-            });
-
-            let win = obj.downgrade();
             self.period_toggle_group.connect_active_name_notify(move |group| {
                 if let Some(w) = win.upgrade() {
                     if let Some(period) = crate::overview::period_from_toggle_name(group.active_name().as_deref()) {
@@ -510,6 +506,9 @@ impl KontofuxWindow {
         let add_account_action = gio::ActionEntry::builder("add-account")
             .activate(move |win: &Self, _, _| win.open_add_account_dialog())
             .build();
+        let add_group_action = gio::ActionEntry::builder("add-group")
+            .activate(move |win: &Self, _, _| win.open_add_group_dialog())
+            .build();
         let find_action = gio::ActionEntry::builder("find")
             .activate(move |win: &Self, _, _| {
                 // Not where there are no transactions (a securities account).
@@ -540,6 +539,7 @@ impl KontofuxWindow {
             lock_action,
             find_action,
             add_account_action,
+            add_group_action,
         ]);
     }
 
@@ -815,7 +815,13 @@ impl KontofuxWindow {
         let has_accounts = database.account_groups.iter().any(|group| !group.accounts.is_empty());
         imp.content_stack.set_visible_child_name(if has_accounts { "views" } else { "no-accounts" });
         let previous = imp.selected_filter.get();
-        let data = accounts::SidebarData { groups: &database.account_groups, settings: app.settings(), marks: &marks };
+        let totals = kontofux_app::accounts::group_totals(database, app.settings());
+        let data = accounts::SidebarData {
+            groups: &database.account_groups,
+            totals: &totals,
+            settings: app.settings(),
+            marks: &marks,
+        };
         // Removing and restoring rows emits `row-selected`; ignored here.
         imp.rebuilding_sidebar.set(true);
         let resolved =
@@ -838,15 +844,17 @@ impl KontofuxWindow {
             })
         }
         let on_delete = on(self, |win, (id, name)| win.confirm_delete_account(id, name));
-        let on_edit_group = on(self, |win, (id, name)| win.open_edit_group_dialog(id, name));
+        let on_group_total = on(self, |win, (id, show)| win.app().core().set_group_show_total(id, show));
         let on_forget = on(self, |win, (id, name)| win.confirm_forget_dismissed(id, name));
         accounts::AccountsCallbacks {
             on_delete_requested: Box::new(move |id, name| on_delete((id, name))),
             on_edit_requested: on(self, |win, id| win.open_edit_account_dialog(id)),
-            on_edit_group_requested: Box::new(move |id, name| on_edit_group((id, name))),
+            on_edit_group_requested: on(self, |win, id| win.open_edit_group_dialog(id)),
+            on_group_total_toggled: Box::new(move |id, show| on_group_total((id, show))),
+            on_delete_group_requested: on(self, |win, id| win.delete_group(id)),
             on_sync_requested: on(self, |win, id| win.synchronize(SyncScope::Account(id))),
             on_statements_requested: on(self, |win, id| {
-                crate::statements_view::present(win, kontofux_app::accounts::AccountFilter::Account(id));
+                crate::statements_view::present(win, AccountFilter::Account(id));
             }),
             on_transfer_requested: on(self, |win, id| crate::payment_dialog::present_transfer(win, Some(id), None)),
             transfer_targets: self.transfer_targets(),
@@ -890,9 +898,9 @@ impl KontofuxWindow {
     /// or every account belonging to a selected group.
     pub(crate) fn selected_account_ids(&self, database: &kontofux_core::Database) -> Option<Vec<u64>> {
         match self.imp().selected_filter.get() {
-            kontofux_app::accounts::AccountFilter::All => None,
-            kontofux_app::accounts::AccountFilter::Account(id) => Some(vec![id]),
-            kontofux_app::accounts::AccountFilter::Group(id) => Some(
+            AccountFilter::All => None,
+            AccountFilter::Account(id) => Some(vec![id]),
+            AccountFilter::Group(id) => Some(
                 database
                     .account_groups
                     .iter()
@@ -908,9 +916,9 @@ impl KontofuxWindow {
     pub(crate) fn selected_report_scope(&self) -> kontofux_core::reports::ReportScope {
         use kontofux_core::reports::ReportScope;
         match self.imp().selected_filter.get() {
-            kontofux_app::accounts::AccountFilter::All => ReportScope::All,
-            kontofux_app::accounts::AccountFilter::Account(id) => ReportScope::Account(id),
-            kontofux_app::accounts::AccountFilter::Group(id) => ReportScope::Group(id),
+            AccountFilter::All => ReportScope::All,
+            AccountFilter::Account(id) => ReportScope::Account(id),
+            AccountFilter::Group(id) => ReportScope::Group(id),
         }
     }
 
@@ -1026,7 +1034,7 @@ impl KontofuxWindow {
         imp.rebuilding_sidebar.set(true);
         imp.sidebar_rows.borrow_mut().clear(&imp.account_list);
         imp.rebuilding_sidebar.set(false);
-        imp.selected_filter.set(kontofux_app::accounts::AccountFilter::All);
+        imp.selected_filter.set(AccountFilter::All);
         self.transactions_view().clear();
         imp.transactions_pending.replace(Pending::reload());
         imp.overview_dirty.set(true);
@@ -1059,7 +1067,7 @@ impl KontofuxWindow {
     }
 
     /// Opens the "New Account" dialog, offering the currently known group
-    /// names to pick from.
+    /// names to pick from; a group selected in the sidebar is preselected.
     fn open_add_account_dialog(&self) {
         let app = self.app();
         let session_ref = app.session();
@@ -1068,10 +1076,15 @@ impl KontofuxWindow {
         };
         let existing_groups: Vec<String> = session.database.account_groups.iter().map(|g| g.name.clone()).collect();
         let references = reference_candidates(&session.database);
+        let selected_group = match self.imp().selected_filter.get() {
+            AccountFilter::Group(id) => session.database.account_groups.iter().position(|group| group.id == id),
+            AccountFilter::All | AccountFilter::Account(_) => None,
+        };
         drop(session_ref);
 
+        let number_format = app.settings().number_format();
         let dialog =
-            KontofuxAccountDialog::new_for_create(&existing_groups, &references, app.settings().number_format());
+            KontofuxAccountDialog::new_for_create(&existing_groups, selected_group, &references, number_format);
         let weak_win = self.downgrade();
         dialog.connect_submit(move |draft| {
             if let Some(win) = weak_win.upgrade() {
@@ -1199,7 +1212,7 @@ impl KontofuxWindow {
         let accounts = account_options(database);
 
         let preselected_account_id = match self.imp().selected_filter.get() {
-            kontofux_app::accounts::AccountFilter::Account(id) => Some(id),
+            AccountFilter::Account(id) => Some(id),
             _ => None,
         };
         let categories = database.categories().to_vec();
@@ -1386,7 +1399,7 @@ impl KontofuxWindow {
         let weak = self.downgrade();
         toast.connect_button_clicked(move |_| {
             if let Some(win) = weak.upgrade() {
-                crate::statements_view::present(&win, kontofux_app::accounts::AccountFilter::All);
+                crate::statements_view::present(&win, AccountFilter::All);
             }
         });
         self.add_toast(toast);
@@ -1438,28 +1451,65 @@ impl KontofuxWindow {
         toast
     }
 
-    /// Opens the "Edit Group" (rename) dialog pre-filled with the group's
-    /// current name.
-    fn open_edit_group_dialog(&self, id: u64, current_name: String) {
-        let dialog = KontofuxEditGroupDialog::new(&current_name);
+    /// Opens the "New Account Group" dialog; the new group comes last and
+    /// gets the keyboard focus.
+    fn open_add_group_dialog(&self) {
+        let dialog = KontofuxEditGroupDialog::new_for_create();
+        let added = Rc::new(Cell::new(None));
         let weak_win = self.downgrade();
-        dialog.connect_save(move |new_name| match weak_win.upgrade() {
-            Some(win) => win.rename_group(id, &new_name),
-            None => Ok(()),
+        let new_group = Rc::clone(&added);
+        dialog.connect_save(move |draft| {
+            // `None`: the session is gone, and the dialog with it.
+            let result = weak_win.upgrade().and_then(|win| win.app().core().add_group(draft)).transpose();
+            new_group.set(result.map_err(group_name_error_text)?);
+            Ok(())
+        });
+        let weak_win = self.downgrade();
+        dialog.connect_closed(move |_| {
+            if let (Some(win), Some(id)) = (weak_win.upgrade(), added.take()) {
+                win.focus_sidebar_row_soon(AccountFilter::Group(id));
+            }
         });
         dialog.present(Some(self));
     }
 
-    /// Renames the group; the error message for the dialog if the name is
-    /// refused.
-    fn rename_group(&self, id: u64, new_name: &str) -> Result<(), String> {
-        match self.app().core().try_mutate(Change::Ledger, |db| db.rename_group(id, new_name)) {
-            Some(Ok(())) => Ok(()),
-            Some(Err(GroupNameError::Taken)) => Err(gettext("A group with this name already exists.")),
-            Some(Err(GroupNameError::Empty)) => Err(gettext("Please enter a group name.")),
-            // The group or the session is gone: nothing left to rename.
-            Some(Err(GroupNameError::UnknownGroup)) | None => Ok(()),
+    /// Opens the "Edit Group" dialog filled in with the group's current
+    /// name and setting.
+    fn open_edit_group_dialog(&self, id: u64) {
+        let current = self.app().core().with_database(|db| {
+            db.group(id).map(|group| GroupDraft { name: group.name.clone(), show_total: group.show_total })
+        });
+        let Some(current) = current.flatten() else { return };
+        let dialog = KontofuxEditGroupDialog::new_for_edit(&current);
+        let weak_win = self.downgrade();
+        dialog.connect_save(move |draft| {
+            // The session is gone: nothing left to edit.
+            let edited = weak_win.upgrade().and_then(|win| win.app().core().edit_group(id, draft));
+            edited.unwrap_or(Ok(())).map_err(group_name_error_text)
+        });
+        dialog.present(Some(self));
+    }
+
+    /// Deletes a group without accounts right away; a toast offers to undo
+    /// it.
+    fn delete_group(&self, id: u64) {
+        match self.app().core().delete_empty_group(id) {
+            Some(Ok(deleted)) => self.show_undo_toast(&deleted.message, deleted.undo),
+            // Its menu offers this only while it is empty.
+            Some(Err(error)) => log::warn!("The group was not deleted: {error}"),
+            None => {}
         }
+    }
+
+    /// Focuses the row of `filter` in the account list once the dialog or
+    /// menu closing now has given the keyboard focus back.
+    fn focus_sidebar_row_soon(&self, filter: AccountFilter) {
+        let weak = self.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(win) = weak.upgrade() {
+                accounts::focus_row(&win.imp().account_list, filter);
+            }
+        });
     }
 
     /// Asks before deleting an account, naming everything that goes with
@@ -1708,5 +1758,24 @@ impl KontofuxWindow {
             }
         });
         dialog.present(Some(self));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The "+" menu above the account list: everything in it needs the
+    /// unlocked database, so locking disables it.
+    #[test]
+    fn everything_in_the_add_menu_is_disabled_while_locked() {
+        let ui = include_str!("../resources/window.ui");
+        let menu = ui.split_once("<menu id=\"add_menu\">").unwrap().1.split_once("</menu>").unwrap().0;
+        let actions: Vec<&str> =
+            menu.split("<attribute name=\"action\">win.").skip(1).map(|rest| rest.split_once('<').unwrap().0).collect();
+        assert_eq!(actions, ["add-account", "add-bank-connection", "add-group"]);
+        for action in actions {
+            assert!(SESSION_ACTIONS.contains(&action), "{action}");
+        }
     }
 }

@@ -13,6 +13,7 @@ apps/gnome/resources/transaction-dialog.ui
 apps/gnome/resources/window.ui
 apps/gnome/src/account_dialog.rs
 crates/kontofux-app/src/account_dialog.rs
+crates/kontofux-app/src/account_groups.rs
 apps/gnome/src/accounts.rs
 crates/kontofux-app/src/accounts.rs
 apps/gnome/src/address_book.rs

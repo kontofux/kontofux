@@ -19,7 +19,8 @@
  */
 
 // Builds the account sidebar list: a selectable "All Accounts" row, then per
-// group a selectable row with a menu to rename that group, followed by one
+// group a selectable row with its total (if it is to show it) and a menu
+// ("Show Total", "Edit Group", "Delete Group"), followed by one
 // selectable row per account, indented, with a menu ("Edit", "Delete", and
 // the online banking entries for linked accounts). All are Adw.ActionRows,
 // so their menu buttons line up. Each menu has a
@@ -40,12 +41,12 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use gtk::gio;
+use gtk::{gio, glib};
 
 use crate::plain_text;
 use crate::sidebar_layout::SidebarEntry;
 use crate::transfer_shortcut::{TargetsSource, TransferToSlot};
-use kontofux_app::accounts::{new_statements_text, AccountFilter, AccountMarks, AccountMenu};
+use kontofux_app::accounts::{new_statements_text, AccountFilter, AccountMarks, AccountMenu, AmountLine, GroupMenu};
 
 /// Widget name stamped on the "All Accounts" row, so the row-selected
 /// handler can tell it apart from a group/account row without any side
@@ -54,17 +55,22 @@ use kontofux_app::accounts::{new_statements_text, AccountFilter, AccountMarks, A
 /// numbering spaces that would otherwise collide.
 const ALL_ACCOUNTS_WIDGET_NAME: &str = "all-accounts";
 
-/// The callbacks the sidebar reports user intent through, bundled into one
-/// struct purely to keep [`SidebarRows::update`]'s parameter list short — each is
-/// independent and fires from a different row/menu action.
+/// The callbacks the sidebar reports user intent through, shared by its
+/// rows; each fires from a different row or menu action.
 pub(crate) struct AccountsCallbacks {
     /// Fires with (id, name) when the user picks "Delete" on an account row.
     pub(crate) on_delete_requested: Box<dyn Fn(u64, String)>,
     /// Fires with the account id when the user picks "Edit" on an account row.
     pub(crate) on_edit_requested: Box<dyn Fn(u64)>,
-    /// Fires with (group id, current name) when the user picks "Edit Group"
-    /// on a group heading.
-    pub(crate) on_edit_group_requested: Box<dyn Fn(u64, String)>,
+    /// Fires with the group id when the user picks "Edit Group" on a group
+    /// row.
+    pub(crate) on_edit_group_requested: Box<dyn Fn(u64)>,
+    /// Fires with (group id, whether to show its total) when the user picks
+    /// "Show Total" on a group row.
+    pub(crate) on_group_total_toggled: Box<dyn Fn(u64, bool)>,
+    /// Fires with the group id when the user picks "Delete Group" on a group
+    /// row without accounts.
+    pub(crate) on_delete_group_requested: Box<dyn Fn(u64)>,
     /// Fires with the account id when the user picks "Synchronize" on a
     /// bank-linked account row.
     pub(crate) on_sync_requested: Box<dyn Fn(u64)>,
@@ -93,8 +99,11 @@ pub(crate) struct AccountsCallbacks {
 /// rows offer "Synchronize" and tell when they were last synchronized.
 /// "Statements" is offered for linked accounts and for accounts with stored
 /// statements (`marks.statement_counts`, which also feeds the "new" badge).
+///
+/// `totals` has the groups that show their total, by id.
 pub(crate) struct SidebarData<'a> {
     pub(crate) groups: &'a [kontofux_core::AccountGroup],
+    pub(crate) totals: &'a HashMap<u64, Vec<AmountLine>>,
     pub(crate) settings: kontofux_core::Settings,
     pub(crate) marks: &'a AccountMarks,
 }
@@ -106,15 +115,17 @@ pub(crate) struct SidebarData<'a> {
 ///
 /// A refresh that leaves the rows what they are (the same groups and
 /// accounts in the same order, with the same names and menus) only updates
-/// the account rows' balances, tooltips and badges in place: keyboard focus
-/// and hover stay, and no widgets or closures are made anew. Anything else
-/// rebuilds the list.
+/// balances, totals, tooltips and badges in place: keyboard focus and hover
+/// stay, and no widgets or closures are made anew. Anything else rebuilds
+/// the list; the row that had the keyboard focus gets it back.
 #[derive(Debug, Default)]
 pub(crate) struct SidebarRows {
     /// What the rows were built for, top to bottom.
     shape: Vec<RowKey>,
     /// The account rows, to update in place.
     accounts: Vec<AccountRowWidgets>,
+    /// The group rows, to update in place.
+    groups: Vec<GroupRowWidgets>,
 }
 
 impl SidebarRows {
@@ -143,9 +154,8 @@ impl SidebarRows {
         let accounts: HashMap<u64, &kontofux_core::Account> =
             data.groups.iter().flat_map(|group| &group.accounts).map(|account| (account.id, account)).collect();
         // Falls back to "All Accounts" if the previously selected
-        // group/account no longer exists (e.g. it was just deleted, or was
-        // the last account in its group and the group disappeared with it),
-        // so selection state always repairs itself rather than pointing at
+        // group/account no longer exists (e.g. it was just deleted), so
+        // selection state always repairs itself rather than pointing at
         // nothing.
         let selection_still_valid = match selected_filter {
             AccountFilter::All => true,
@@ -154,16 +164,22 @@ impl SidebarRows {
         };
         let selected_filter = if selection_still_valid { selected_filter } else { AccountFilter::All };
 
-        let shape = row_keys(data.groups, &accounts, data.marks);
-        let today = kontofux_app::dates::today();
-        if shape == self.shape {
-            for widgets in &self.accounts {
-                if let Some(account) = accounts.get(&widgets.account_id) {
-                    widgets.fill(account, data, today);
-                }
+        let shape = row_keys(data, &accounts);
+        if shape != self.shape {
+            let focused = focused_row(account_list).map(|row| row.widget_name());
+            self.rebuild(account_list, shape, callbacks());
+            if let Some(row) = focused.and_then(|name| find_row_by_name(account_list, &name)) {
+                row.grab_focus();
             }
-        } else {
-            self.rebuild(account_list, shape, &accounts, data, callbacks());
+        }
+        let today = kontofux_app::dates::today();
+        for widgets in &self.accounts {
+            if let Some(account) = accounts.get(&widgets.account_id) {
+                widgets.fill(account, data, today);
+            }
+        }
+        for widgets in &self.groups {
+            widgets.fill(data.totals.get(&widgets.group_id).map_or(&[], Vec::as_slice));
         }
 
         let name = widget_name_for(selected_filter);
@@ -178,28 +194,24 @@ impl SidebarRows {
         account_list.remove_all();
         self.shape.clear();
         self.accounts.clear();
+        self.groups.clear();
     }
 
-    fn rebuild(
-        &mut self,
-        account_list: &gtk::ListBox,
-        shape: Vec<RowKey>,
-        accounts: &HashMap<u64, &kontofux_core::Account>,
-        data: &SidebarData<'_>,
-        callbacks: AccountsCallbacks,
-    ) {
+    /// Builds the rows anew; the caller fills in their figures.
+    fn rebuild(&mut self, account_list: &gtk::ListBox, shape: Vec<RowKey>, callbacks: AccountsCallbacks) {
         self.clear(account_list);
-        let (callbacks, on_edit_group_requested) = row_callbacks(callbacks);
-        let today = kontofux_app::dates::today();
+        let callbacks = Rc::new(callbacks);
         for key in &shape {
             let row = match &key.content {
                 RowContent::All => plain_text::action_row(&gettext("All Accounts"), ""),
-                RowContent::Group { id, name } => build_group_row(*id, name, &on_edit_group_requested),
+                RowContent::Group { menu, total_lines } => {
+                    let widgets = build_group_row(menu, *total_lines, &callbacks);
+                    let row = widgets.row.clone();
+                    self.groups.push(widgets);
+                    row
+                }
                 RowContent::Account(menu) => {
                     let widgets = build_account_row(menu.clone(), &callbacks);
-                    if let Some(account) = accounts.get(&menu.account_id) {
-                        widgets.fill(account, data, today);
-                    }
                     let row = widgets.row.clone();
                     self.accounts.push(widgets);
                     row
@@ -215,6 +227,26 @@ impl SidebarRows {
     }
 }
 
+/// Puts the keyboard focus on the row of `filter`, scrolled into view.
+pub(crate) fn focus_row(account_list: &gtk::ListBox, filter: AccountFilter) {
+    let Some(row) = find_row_by_name(account_list, &widget_name_for(filter)) else {
+        return;
+    };
+    row.grab_focus();
+    // A row just added has no place yet: it gets one after this frame's
+    // tick, so the next tick can scroll to it.
+    let ticks = std::cell::Cell::new(0);
+    row.add_tick_callback(move |row, _| {
+        if ticks.replace(ticks.get() + 1) == 0 {
+            return glib::ControlFlow::Continue;
+        }
+        if let Some(viewport) = row.ancestor(gtk::Viewport::static_type()).and_downcast::<gtk::Viewport>() {
+            viewport.scroll_to(row, None);
+        }
+        glib::ControlFlow::Break
+    });
+}
+
 /// What one sidebar row is built for: where it goes and what it names and
 /// offers. Rows are updated in place only while these stay the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,27 +258,31 @@ struct RowKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RowContent {
     All,
-    Group { id: u64, name: String },
+    /// `total_lines`: in how many currencies its total is shown (0: not
+    /// shown).
+    Group {
+        menu: GroupMenu,
+        total_lines: usize,
+    },
     Account(AccountMenu),
 }
 
 /// The keys of the sidebar's rows, in the order of
 /// [`crate::sidebar_layout::sidebar_layout`].
-fn row_keys(
-    groups: &[kontofux_core::AccountGroup],
-    accounts: &HashMap<u64, &kontofux_core::Account>,
-    marks: &AccountMarks,
-) -> Vec<RowKey> {
-    crate::sidebar_layout::sidebar_layout(groups)
+fn row_keys(data: &SidebarData<'_>, accounts: &HashMap<u64, &kontofux_core::Account>) -> Vec<RowKey> {
+    crate::sidebar_layout::sidebar_layout(data.groups)
         .into_iter()
         .filter_map(|entry| {
             let content = match entry.filter {
                 AccountFilter::All => RowContent::All,
                 AccountFilter::Group(id) => {
-                    let group = groups.iter().find(|group| group.id == id)?;
-                    RowContent::Group { id, name: group.name.clone() }
+                    let group = data.groups.iter().find(|group| group.id == id)?;
+                    RowContent::Group {
+                        menu: GroupMenu::of(group),
+                        total_lines: data.totals.get(&id).map_or(0, Vec::len),
+                    }
                 }
-                AccountFilter::Account(id) => RowContent::Account(AccountMenu::of(accounts.get(&id)?, marks)),
+                AccountFilter::Account(id) => RowContent::Account(AccountMenu::of(accounts.get(&id)?, data.marks)),
             };
             Some(RowKey { entry, content })
         })
@@ -293,6 +329,14 @@ fn parse_widget_name(name: &str) -> Option<AccountFilter> {
     }
 }
 
+/// The row of `account_list` that has the keyboard focus, itself or on
+/// something in it (its menu).
+fn focused_row(account_list: &gtk::ListBox) -> Option<gtk::ListBoxRow> {
+    let focus = account_list.root()?.focus()?;
+    let row = focus.ancestor(gtk::ListBoxRow::static_type()).and_downcast::<gtk::ListBoxRow>()?;
+    row.is_ancestor(account_list).then_some(row)
+}
+
 /// Linear scan for the row whose `widget-name` is `name`. `GtkListBox` has
 /// no direct "find by name" lookup, and the list is short enough (a
 /// handful of accounts) that this is simpler than maintaining a side map.
@@ -307,26 +351,99 @@ fn find_row_by_name(account_list: &gtk::ListBox, name: &str) -> Option<gtk::List
     None
 }
 
+/// The parts of a group's row that change without a rebuild.
+#[derive(Debug)]
+struct GroupRowWidgets {
+    group_id: u64,
+    row: adw::ActionRow,
+    /// One label per currency of a total in several; empty for one, which
+    /// is the row's subtitle like an account's balance.
+    amounts: Vec<gtk::Label>,
+}
+
+impl GroupRowWidgets {
+    /// Shows the group's total (nothing without `lines`), negative amounts
+    /// red.
+    fn fill(&self, lines: &[AmountLine]) {
+        if let [line] = lines {
+            self.row.set_subtitle(&line.text);
+            crate::style::mark_negative(&self.row, line.negative);
+            return;
+        }
+        for (label, line) in self.amounts.iter().zip(lines) {
+            label.set_label(&line.text);
+            crate::style::mark_negative(label, line.negative);
+        }
+    }
+}
+
 /// A group's row: selectable (picking it scopes the main view to every
-/// account in the group), its name in bold, with a menu offering "Edit
-/// Group".
-fn build_group_row(group_id: u64, group_name: &str, on_edit_group_requested: &EditGroupCallback) -> adw::ActionRow {
-    let row = plain_text::action_row(group_name, "");
+/// account in the group), its name in bold, with its menu and the place for
+/// a total of `total_lines` currencies; [`GroupRowWidgets::fill`] gives it
+/// its figures.
+fn build_group_row(menu: &GroupMenu, total_lines: usize, callbacks: &Rc<AccountsCallbacks>) -> GroupRowWidgets {
+    let row = plain_text::action_row(&menu.group_name, "");
     row.add_css_class("kontofux-sidebar-group");
+    let amounts: Vec<gtk::Label> = if total_lines > 1 {
+        let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+        let labels = (0..total_lines)
+            .map(|_| {
+                let label = gtk::Label::builder().xalign(1.0).css_classes(["caption", "numeric"]).build();
+                column.append(&label);
+                label
+            })
+            .collect();
+        row.add_suffix(&column);
+        labels
+    } else {
+        Vec::new()
+    };
+    row.add_suffix(&attach_group_context_menu(&row, menu, callbacks));
+    GroupRowWidgets { group_id: menu.group_id, row, amounts }
+}
+
+/// Gives `row` its menu: "Show Total", "Edit Group", and "Delete Group" for
+/// a group without accounts. Returns the menu's button.
+fn attach_group_context_menu(
+    row: &adw::ActionRow,
+    target: &GroupMenu,
+    callbacks: &Rc<AccountsCallbacks>,
+) -> gtk::MenuButton {
+    let group_id = target.group_id;
+    let actions = gio::SimpleActionGroup::new();
+    let show_total = gio::SimpleAction::new_stateful("show-total", None, &target.show_total.to_variant());
+    let on_toggled = Rc::clone(callbacks);
+    let shown = target.show_total;
+    // The change rebuilds the row, with the new state.
+    show_total.connect_activate(move |_, _| (on_toggled.on_group_total_toggled)(group_id, !shown));
+    actions.add_action(&show_total);
+    let add = |menu: &gio::Menu, label: &str, name: &str, activate: Box<dyn Fn()>| {
+        menu.append(Some(label), Some(&format!("group.{name}")));
+        let action = gio::SimpleAction::new(name, None);
+        action.connect_activate(move |_, _| activate());
+        actions.add_action(&action);
+    };
 
     let menu = gio::Menu::new();
-    menu.append(Some(&gettext("_Edit Group…")), Some("group.edit"));
-    let actions = gio::SimpleActionGroup::new();
-    let edit_action = gio::SimpleAction::new("edit", None);
-    let on_edit_group_requested = Rc::clone(on_edit_group_requested);
-    let group_name = group_name.to_owned();
-    edit_action.connect_activate(move |_, _| {
-        on_edit_group_requested(group_id, group_name.clone());
-    });
-    actions.add_action(&edit_action);
+    let display = gio::Menu::new();
+    display.append(Some(&gettext("Show _Total")), Some("group.show-total"));
+    menu.append_section(None, &display);
+    let group = gio::Menu::new();
+    let edit = Rc::clone(callbacks);
+    add(&group, &gettext("_Edit Group…"), "edit", Box::new(move || (edit.on_edit_group_requested)(group_id)));
+    if target.empty {
+        let delete = Rc::clone(callbacks);
+        add(
+            &group,
+            &gettext("_Delete Group"),
+            "delete",
+            Box::new(move || (delete.on_delete_group_requested)(group_id)),
+        );
+    }
+    menu.append_section(None, &group);
+
     row.insert_action_group("group", Some(&actions));
-    row.add_suffix(&crate::context_menu::attach(&row, menu.upcast_ref(), &gettext("Group Actions")));
-    row
+    crate::context_menu::attach(row, menu.upcast_ref(), &gettext("Group Actions"))
 }
 
 /// The parts of an account's row that change without a rebuild.
@@ -366,7 +483,7 @@ impl AccountRowWidgets {
 
 /// An account's row with its badge and menu; [`AccountRowWidgets::fill`]
 /// gives it its figures.
-fn build_account_row(menu: AccountMenu, callbacks: &AccountRowCallbacks) -> AccountRowWidgets {
+fn build_account_row(menu: AccountMenu, callbacks: &Rc<AccountsCallbacks>) -> AccountRowWidgets {
     let row = plain_text::action_row(&menu.account_name, "");
     let account_id = menu.account_id;
     let badge = gtk::Button::builder()
@@ -375,70 +492,18 @@ fn build_account_row(menu: AccountMenu, callbacks: &AccountRowCallbacks) -> Acco
         .visible(false)
         .css_classes(["flat", "accent"])
         .build();
-    let on_statements_requested = Rc::clone(&callbacks.on_statements_requested);
-    badge.connect_clicked(move |_| on_statements_requested(account_id));
+    let on_badge = Rc::clone(callbacks);
+    badge.connect_clicked(move |_| (on_badge.on_statements_requested)(account_id));
     row.add_suffix(&badge);
     attach_account_context_menu(&row, menu, callbacks);
     AccountRowWidgets { account_id, row, badge }
-}
-
-/// A group row's "Edit Group", shared by every group row.
-type EditGroupCallback = Rc<Box<dyn Fn(u64, String)>>;
-
-/// Splits `callbacks` into those of the account rows and the group rows'
-/// "Edit Group".
-fn row_callbacks(callbacks: AccountsCallbacks) -> (AccountRowCallbacks, EditGroupCallback) {
-    let AccountsCallbacks {
-        on_delete_requested,
-        on_edit_requested,
-        on_edit_group_requested,
-        on_sync_requested,
-        on_statements_requested,
-        on_transfer_requested,
-        transfer_targets,
-        on_standing_orders_requested,
-        on_scheduled_transfers_requested,
-        on_forget_dismissed_requested,
-    } = callbacks;
-    let account_rows = AccountRowCallbacks {
-        on_delete_requested: Rc::new(on_delete_requested),
-        on_edit_requested: Rc::new(on_edit_requested),
-        on_sync_requested: Rc::new(on_sync_requested),
-        on_statements_requested: Rc::new(on_statements_requested),
-        on_forget_dismissed_requested: Rc::new(on_forget_dismissed_requested),
-        payments: Rc::new(PaymentCallbacks {
-            on_transfer_requested,
-            transfer_targets,
-            on_standing_orders_requested,
-            on_scheduled_transfers_requested,
-        }),
-    };
-    (account_rows, Rc::new(on_edit_group_requested))
-}
-
-/// The payment entries of a linked account's context menu.
-struct PaymentCallbacks {
-    on_transfer_requested: Box<dyn Fn(u64)>,
-    transfer_targets: TargetsSource,
-    on_standing_orders_requested: Box<dyn Fn(u64)>,
-    on_scheduled_transfers_requested: Box<dyn Fn(u64)>,
-}
-
-/// The callbacks of an account row's menu.
-struct AccountRowCallbacks {
-    on_delete_requested: Rc<Box<dyn Fn(u64, String)>>,
-    on_edit_requested: Rc<Box<dyn Fn(u64)>>,
-    on_sync_requested: Rc<Box<dyn Fn(u64)>>,
-    on_statements_requested: Rc<Box<dyn Fn(u64)>>,
-    on_forget_dismissed_requested: Rc<Box<dyn Fn(u64, String)>>,
-    payments: Rc<PaymentCallbacks>,
 }
 
 /// Gives `row` its menu: "Edit" and "Delete", "Synchronize" and the payment
 /// entries for bank-linked accounts ("Transfer To" filled in each time the
 /// menu opens, see `crate::transfer_shortcut`), "Statements", and "Allow
 /// Deleted Transactions Again" where they apply.
-fn attach_account_context_menu(row: &adw::ActionRow, target: AccountMenu, callbacks: &AccountRowCallbacks) {
+fn attach_account_context_menu(row: &adw::ActionRow, target: AccountMenu, callbacks: &Rc<AccountsCallbacks>) {
     let offers_statements = target.offers_statements();
     let (standing_orders, scheduled_transfers) = (target.offers_standing_orders(), target.offers_scheduled_transfers());
     let AccountMenu { account_id, account_name, linked, remembers_deletions, .. } = target;
@@ -451,51 +516,47 @@ fn attach_account_context_menu(row: &adw::ActionRow, target: AccountMenu, callba
         actions.add_action(&action);
     };
 
+    // An entry that calls `callback` with the account's id.
+    let on_account = |callback: fn(&AccountsCallbacks) -> &dyn Fn(u64)| -> Box<dyn Fn()> {
+        let callbacks = Rc::clone(callbacks);
+        Box::new(move || callback(&callbacks)(account_id))
+    };
     if linked {
-        let on_sync_requested = Rc::clone(&callbacks.on_sync_requested);
-        add(&gettext("_Synchronize"), "synchronize", Box::new(move || on_sync_requested(account_id)));
-        let payments = Rc::clone(&callbacks.payments);
-        add(&gettext("New _Transfer…"), "transfer", Box::new(move || (payments.on_transfer_requested)(account_id)));
+        add(&gettext("_Synchronize"), "synchronize", on_account(|on| &on.on_sync_requested));
+        add(&gettext("New _Transfer…"), "transfer", on_account(|on| &on.on_transfer_requested));
     }
     let transfer_to = linked.then(|| TransferToSlot::new(&menu));
     if standing_orders {
-        let payments = Rc::clone(&callbacks.payments);
-        add(
-            &gettext("Standing _Orders"),
-            "standing-orders",
-            Box::new(move || (payments.on_standing_orders_requested)(account_id)),
-        );
+        add(&gettext("Standing _Orders"), "standing-orders", on_account(|on| &on.on_standing_orders_requested));
     }
     if scheduled_transfers {
-        let payments = Rc::clone(&callbacks.payments);
-        add(
-            &gettext("Sc_heduled Transfers"),
-            "scheduled-transfers",
-            Box::new(move || (payments.on_scheduled_transfers_requested)(account_id)),
-        );
+        let label = gettext("Sc_heduled Transfers");
+        add(&label, "scheduled-transfers", on_account(|on| &on.on_scheduled_transfers_requested));
     }
     if offers_statements {
-        let on_statements_requested = Rc::clone(&callbacks.on_statements_requested);
-        add(&gettext("S_tatements"), "statements", Box::new(move || on_statements_requested(account_id)));
+        add(&gettext("S_tatements"), "statements", on_account(|on| &on.on_statements_requested));
     }
-    let on_edit_requested = Rc::clone(&callbacks.on_edit_requested);
-    add(&gettext("_Edit…"), "edit", Box::new(move || on_edit_requested(account_id)));
+    add(&gettext("_Edit…"), "edit", on_account(|on| &on.on_edit_requested));
     if remembers_deletions {
-        let on_forget = Rc::clone(&callbacks.on_forget_dismissed_requested);
+        let on_forget = Rc::clone(callbacks);
         let name = account_name.clone();
         add(
             &gettext("_Allow Deleted Transactions Again…"),
             "forget-deleted",
-            Box::new(move || on_forget(account_id, name.clone())),
+            Box::new(move || (on_forget.on_forget_dismissed_requested)(account_id, name.clone())),
         );
     }
-    let on_delete_requested = Rc::clone(&callbacks.on_delete_requested);
-    add(&gettext("_Delete…"), "delete", Box::new(move || on_delete_requested(account_id, account_name.clone())));
+    let on_delete = Rc::clone(callbacks);
+    add(
+        &gettext("_Delete…"),
+        "delete",
+        Box::new(move || (on_delete.on_delete_requested)(account_id, account_name.clone())),
+    );
 
     row.insert_action_group("row", Some(&actions));
     let button = crate::context_menu::attach(row, menu.upcast_ref(), &gettext("Account Actions"));
     if let Some(slot) = transfer_to {
-        let targets = Rc::clone(&callbacks.payments.transfer_targets);
+        let targets = Rc::clone(&callbacks.transfer_targets);
         button.connect_active_notify(move |button| {
             if button.is_active() {
                 slot.fill(account_id, &targets(account_id));
@@ -512,7 +573,9 @@ mod tests {
     /// The accounts of `db` by id and the sidebar's row keys for them.
     fn keys(db: &kontofux_core::Database, marks: &AccountMarks) -> Vec<RowKey> {
         let accounts = db.account_groups.iter().flat_map(|g| &g.accounts).map(|a| (a.id, a)).collect();
-        row_keys(&db.account_groups, &accounts, marks)
+        let settings = kontofux_core::Settings::default();
+        let totals = kontofux_app::accounts::group_totals(db, settings);
+        row_keys(&SidebarData { groups: &db.account_groups, totals: &totals, settings, marks }, &accounts)
     }
 
     fn no_marks() -> AccountMarks {
@@ -542,7 +605,7 @@ mod tests {
             filters,
             crate::sidebar_layout::sidebar_layout(&db.account_groups).iter().map(|e| e.filter).collect::<Vec<_>>()
         );
-        assert_eq!(keys[1].content, RowContent::Group { id: db.account_groups[0].id, name: "Bank".into() });
+        assert_eq!(keys[1].content, RowContent::Group { menu: GroupMenu::of(&db.account_groups[0]), total_lines: 0 });
         assert!(
             matches!(&keys[2].content, RowContent::Account(menu) if menu.account_id == giro && menu.account_name == "Giro")
         );
@@ -554,6 +617,8 @@ mod tests {
     fn figures_and_badges_leave_the_rows_as_they_are() {
         use kontofux_core::{Money, StatementCounts, Timestamp};
         let (mut db, giro) = sample();
+        let bank = db.account_groups[0].id;
+        db.set_group_show_total(bank, true);
         let mut marks = no_marks();
         marks.last_syncs.insert(giro, None);
         marks.statement_counts.insert(giro, StatementCounts { total: 2, unviewed: 0 });
@@ -605,6 +670,102 @@ mod tests {
             "new account"
         );
         assert!(changed(&|db, _| db.account_groups.reverse()), "new order");
+        assert!(changed(&|db, _| db.account_groups[0].show_total = true), "a total to show");
+        assert!(
+            changed(&|db, _| {
+                db.remove_account(giro);
+            }),
+            "an empty group can be deleted"
+        );
+        let mut db = db.clone();
+        db.account_groups[0].show_total = true;
+        let in_one_currency = keys(&db, &no_marks());
+        let usd = Money::zero(Currency::new("USD").unwrap());
+        db.add_account("Bank", "Dollars".into(), AccountType::Checking, usd);
+        let group_key = |keys: &[RowKey]| keys[1].content.clone();
+        assert_ne!(group_key(&keys(&db, &no_marks())), group_key(&in_one_currency), "a total in two currencies");
+    }
+
+    fn ignored<A: 'static>() -> Box<dyn Fn(A)> {
+        Box::new(|_| {})
+    }
+
+    fn no_callbacks() -> AccountsCallbacks {
+        AccountsCallbacks {
+            on_delete_requested: Box::new(|_, _| {}),
+            on_edit_requested: ignored(),
+            on_edit_group_requested: ignored(),
+            on_group_total_toggled: Box::new(|_, _| {}),
+            on_delete_group_requested: ignored(),
+            on_sync_requested: ignored(),
+            on_statements_requested: ignored(),
+            on_transfer_requested: ignored(),
+            transfer_targets: Rc::new(|_| Vec::new()),
+            on_standing_orders_requested: ignored(),
+            on_scheduled_transfers_requested: ignored(),
+            on_forget_dismissed_requested: Box::new(|_, _| {}),
+        }
+    }
+
+    /// Shows `db` in `list`; whether that rebuilt the rows.
+    fn show(rows: &mut SidebarRows, list: &gtk::ListBox, db: &kontofux_core::Database) -> bool {
+        let settings = kontofux_core::Settings::default();
+        let totals = kontofux_app::accounts::group_totals(db, settings);
+        let data = SidebarData { groups: &db.account_groups, totals: &totals, settings, marks: &no_marks() };
+        let mut rebuilt = false;
+        rows.update(list, &data, AccountFilter::All, || {
+            rebuilt = true;
+            no_callbacks()
+        });
+        rebuilt
+    }
+
+    #[test]
+    fn a_group_s_total_is_its_subtitle_and_follows_the_balances_in_place() {
+        crate::display_test::with_gtk(|| {
+            use kontofux_core::{Currency, Money};
+            let (mut db, giro) = sample();
+            let bank = db.account_groups[0].id;
+            let (mut rows, list) = (SidebarRows::default(), gtk::ListBox::new());
+            let group_row = |list: &gtk::ListBox| list.row_at_index(1).and_downcast::<adw::ActionRow>().unwrap();
+            assert!(show(&mut rows, &list, &db));
+            assert_eq!(group_row(&list).subtitle().unwrap_or_default(), "", "off by default");
+
+            db.set_group_show_total(bank, true);
+            assert!(show(&mut rows, &list, &db));
+            assert_eq!(group_row(&list).subtitle().unwrap(), "0,00 €");
+
+            db.account_mut(giro).unwrap().balance = Money::from_minor(-1_250, Currency::EUR);
+            assert!(!show(&mut rows, &list, &db), "in place");
+            assert_eq!(group_row(&list).subtitle().unwrap(), "-12,50 €");
+            assert!(group_row(&list).has_css_class("kontofux-negative"));
+        });
+    }
+
+    /// A subtitle has one colour: several currencies get a label each.
+    #[test]
+    fn a_group_s_total_in_several_currencies_is_a_column_coloured_by_line() {
+        crate::display_test::with_gtk(|| {
+            use kontofux_core::{AccountType, Currency, Money};
+            let (mut db, _) = sample();
+            let bank = db.account_groups[0].id;
+            let dollars = Money::from_minor(-200, Currency::new("USD").unwrap());
+            db.add_account("Bank", "Dollars".into(), AccountType::Checking, dollars);
+            db.set_group_show_total(bank, true);
+            let (mut rows, list) = (SidebarRows::default(), gtk::ListBox::new());
+
+            show(&mut rows, &list, &db);
+
+            let group = &rows.groups[0];
+            let shown: Vec<(String, bool)> = group
+                .amounts
+                .iter()
+                .map(|label| (label.label().to_string(), label.has_css_class("kontofux-negative")))
+                .collect();
+            assert_eq!(shown, [("0,00 €".to_string(), false), ("-2,00 $".to_string(), true)]);
+            assert_eq!(group.row.subtitle().unwrap_or_default(), "");
+            assert!(!group.row.has_css_class("kontofux-negative"));
+        });
     }
 
     #[test]

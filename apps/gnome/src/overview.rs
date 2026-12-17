@@ -34,12 +34,8 @@ use kontofux_core::Money;
 use crate::chart;
 use crate::chart_pan::ChartPan;
 use crate::window::KontofuxWindow;
-use kontofux_app::accounts::AccountFilter;
+use kontofux_app::accounts::{total_lines, AccountFilter, AmountLine, UNAVAILABLE};
 use kontofux_app::depot_rows::{self, Pages, ScopeContent};
-
-/// Shown instead of a figure that couldn't be computed (an overflow,
-/// which only absurd amounts can cause).
-const UNAVAILABLE: &str = "—";
 
 impl KontofuxWindow {
     /// Wires the chart's panning once: redraw on panning (the visible
@@ -123,14 +119,7 @@ impl KontofuxWindow {
                 crate::style::mark_negative(&*imp.spending_label, false);
             }
         }
-        let totals = match figures.totals {
-            Ok(totals) => amount_lines(totals, settings),
-            Err(e) => {
-                log::error!("Failed to compute the total balance: {e}");
-                vec![(UNAVAILABLE.to_string(), false)]
-            }
-        };
-        self.show_total(&totals);
+        self.show_total(&total_lines(figures.totals, settings));
         self.show_chart(figures.history, settings);
     }
 
@@ -153,6 +142,9 @@ impl KontofuxWindow {
             .collect();
         let content = depot_rows::scope_content(&accounts, matches!(filter, AccountFilter::Account(_)));
         imp.scope_content.set(content);
+        // Without any account, the window shows "No Accounts Yet" instead.
+        let page = if content == ScopeContent::NoAccounts { "empty-group" } else { "figures" };
+        imp.overview_stack.set_visible_child_name(page);
         let pages = Pages::of(content);
         let stack = &imp.view_stack;
         if let Some(fallback) = stack.visible_child_name().and_then(|shown| pages.fallback(&shown)) {
@@ -220,7 +212,7 @@ impl KontofuxWindow {
             label.set_label(UNAVAILABLE);
         }
         crate::style::mark_negative(&*imp.spending_label, false);
-        self.show_total(&[(UNAVAILABLE.to_string(), false)]);
+        self.show_total(&[AmountLine { text: UNAVAILABLE.to_string(), negative: false }]);
         if let Some(pan) = self.chart_pan() {
             chart::draw_balance_chart(
                 &imp.balance_chart_axis,
@@ -233,12 +225,11 @@ impl KontofuxWindow {
         }
     }
 
-    /// Shows the total balance, one line per currency (`amount_lines`),
-    /// negative ones red.
-    fn show_total(&self, lines: &[(String, bool)]) {
+    /// Shows the total balance, one line per currency, negative ones red.
+    fn show_total(&self, lines: &[AmountLine]) {
         let container = &self.imp().total_balance_box;
         crate::widgets::remove_children(container);
-        for (text, negative) in lines {
+        for AmountLine { text, negative } in lines {
             let label = gtk::Label::builder().label(text).halign(gtk::Align::Center).build();
             label.add_css_class("title-1");
             label.add_css_class("numeric");
@@ -326,30 +317,9 @@ fn format_currency_amounts(amounts: impl Iterator<Item = Money>, settings: konto
     }
 }
 
-/// One formatted "amount symbol" line per currency in `amounts` and
-/// whether it is negative (shown red); "0,00 €" without any, like
-/// [`format_currency_amounts`].
-fn amount_lines(amounts: Vec<Money>, settings: kontofux_core::Settings) -> Vec<(String, bool)> {
-    let amounts = if amounts.is_empty() { vec![Money::zero(kontofux_core::Currency::EUR)] } else { amounts };
-    amounts
-        .into_iter()
-        .map(|amount| (format_currency_amounts(std::iter::once(amount), settings), amount.is_negative()))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn each_currency_of_the_total_gets_a_line_negative_ones_marked() {
-        let settings = kontofux_core::Settings::default();
-        let usd = kontofux_core::Currency::new("USD").unwrap();
-        let totals = vec![Money::from_minor(123_456, kontofux_core::Currency::EUR), Money::from_minor(-5, usd)];
-
-        assert_eq!(amount_lines(totals, settings), [("1.234,56 €".to_string(), false), ("-0,05 $".to_string(), true)]);
-        assert_eq!(amount_lines(Vec::new(), settings), [("0,00 €".to_string(), false)]);
-    }
 
     #[test]
     fn format_currency_amounts_lists_each_currency_and_falls_back_to_zero_euros() {

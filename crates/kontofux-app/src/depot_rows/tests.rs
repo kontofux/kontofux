@@ -111,7 +111,7 @@ fn each_selection_has_the_pages_its_content_needs() {
             Pages { holdings: false, transactions: true, reports: true },
         ),
         (&[(1, Checking)], true, ScopeContent::Mixed, Pages { holdings: false, transactions: true, reports: true }),
-        (&[], false, ScopeContent::Mixed, Pages { holdings: false, transactions: true, reports: true }),
+        (&[], false, ScopeContent::NoAccounts, Pages { holdings: false, transactions: true, reports: true }),
     ];
     for (accounts, single, content, pages) in cases {
         assert_eq!(scope_content(accounts, single), content, "{accounts:?}");
