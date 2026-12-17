@@ -338,6 +338,14 @@ pub(crate) fn connect_selection_changed(
     });
 }
 
+/// Selects the row of `filter` as the user does (see
+/// [`connect_selection_changed`]); nothing if there is none.
+pub(crate) fn select(account_list: &gtk::ListBox, filter: AccountFilter) {
+    if let Some(row) = find_row(account_list, filter) {
+        account_list.select_row(Some(&row));
+    }
+}
+
 /// Lets Alt+Up and Alt+Down move the account or group whose row has the
 /// keyboard focus; `on_step` says whether it moved. Connect it once per
 /// list.

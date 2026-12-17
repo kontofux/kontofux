@@ -25,7 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use kontofux_core::{content_hash, Database, Date, NewStatement, StatementInfo};
+use kontofux_core::{content_hash, AccountLink, Database, Date, NewStatement, StatementInfo};
 
 use crate::sync::account_ref;
 use kontofux_banking::error::{BankError, BankErrorKind};
@@ -85,8 +85,9 @@ impl StatementPlan {
     }
 }
 
-/// One plan per connection with linked accounts in `scope`; empty if the
-/// backend can't fetch statements.
+/// One plan per connection with linked accounts in `scope` whose bank offers
+/// statements for them (or didn't say); empty if the backend can't fetch
+/// statements.
 pub fn plan(database: &Database, scope: StatementScope, operations: SupportedOperations) -> Vec<StatementPlan> {
     if !operations.statements {
         return Vec::new();
@@ -98,7 +99,7 @@ pub fn plan(database: &Database, scope: StatementScope, operations: SupportedOpe
             let accounts: Vec<PlannedStatements> = database
                 .account_links_of(connection.id)
                 .filter(|link| database.account(link.account_id).is_some())
-                .filter(|link| scope.covers(database, link.account_id))
+                .filter(|link| scope.covers(database, link.account_id) && may_have_statements(link))
                 .map(|link| PlannedStatements { account_id: link.account_id, account: account_ref(connection, link) })
                 .collect();
             (!accounts.is_empty()).then(|| StatementPlan {
@@ -111,6 +112,12 @@ pub fn plan(database: &Database, scope: StatementScope, operations: SupportedOpe
             })
         })
         .collect()
+}
+
+/// Whether to ask the bank for statements of the account of `link`: unless
+/// it said that it offers none.
+pub fn may_have_statements(link: &AccountLink) -> bool {
+    link.services.is_none_or(|services| services.statements.is_usable())
 }
 
 /// A statement the database doesn't have yet, ready to be stored.

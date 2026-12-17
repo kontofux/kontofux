@@ -90,8 +90,10 @@ pub const OVERVIEW_PAGE: &str = "overview";
 pub const HOLDINGS_PAGE: &str = "holdings";
 pub const TRANSACTIONS_PAGE: &str = "transactions";
 pub const REPORTS_PAGE: &str = "reports";
+pub const STATEMENTS_PAGE: &str = "statements";
 
-/// Which pages besides the Overview a selection has.
+/// Which pages a selection has besides the Overview and the Statements,
+/// which every one has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pages {
     pub(crate) holdings: bool,
@@ -121,6 +123,11 @@ impl Pages {
             REPORTS_PAGE => self.reports,
             _ => true,
         }
+    }
+
+    /// How many pages there are, with the Overview and the Statements.
+    pub fn count(&self) -> usize {
+        2 + [self.holdings, self.transactions, self.reports].into_iter().filter(|shown| *shown).count()
     }
 
     /// The page to switch to when `shown` disappears: the Overview.

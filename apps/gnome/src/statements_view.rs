@@ -5,219 +5,337 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Electronic statements: the "Statements" dialog of an account, a group or
-// all accounts (one list per account, open in the default viewer, save a
-// copy) and "Fetch New Statements"
-// (see `kontofux_banking_app::statements`). Documents are stored encrypted
+// The Statements tab: the electronic statements of the sidebar's selection
+// (an account, a group or all accounts), newest first with a heading per
+// year, in one virtualized `GtkListView`: ten accounts with ten years of
+// statements are over a thousand. A statement opens in the default viewer
+// or is saved as a copy; what the bank has to tell with it has a button of
+// its own. "Fetch New" downloads new ones (see
+// `kontofux_banking_app::statements`). Documents are stored encrypted
 // (`kontofux_core::BlobStore`); encryption, decryption and file I/O run on
-// worker threads. New statements are highlighted until opened or saved.
-// What the dialog covers and says is `kontofux_app::statements_view`.
+// worker threads. New statements are marked until opened or saved.
+//
+// What is listed and said is `kontofux_app::statements_view`; the view is
+// built once per window, which updates it while it is shown (see
+// `crate::window`).
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use kontofux_banking::Response;
 use kontofux_banking_app::statements::{self, ReceivedStatement, StatementScope};
-use kontofux_core::{Attachment, Timestamp};
+use kontofux_core::{Attachment, Database, Timestamp};
 
 use crate::application::KontofuxApplication;
 use crate::detail_row::detail_row;
+use crate::item_list::{factory, fill, leave_to_list_item, list_view};
 use crate::plain_text::{self, PlainDescriptionExt};
+use crate::row_stack::RowStack;
+use crate::widgets::{self, with_item};
 use crate::KontofuxWindow;
 use kontofux_app::accounts::AccountFilter;
 use kontofux_app::bank_service::BankFailure;
 use kontofux_app::bank_service::{DocumentStore, ProgressScope};
 use kontofux_app::change::Change;
-use kontofux_app::dates::{format_timestamp, today};
+use kontofux_app::dates::today;
+use kontofux_app::depot_rows::STATEMENTS_PAGE;
+use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::statements_view::{
-    none_offered_text, notes, recorded, statement_title, Recorded, Scope, ScopeAccount,
+    new_text, none_offered_text, recorded, statement_items, Recorded, Scope, StatementItem, StatementTexts,
 };
 
-/// Opens the "Statements" dialog of `filter`: one account, a group's
-/// accounts or all accounts.
-pub(crate) fn present(window: &KontofuxWindow, filter: AccountFilter) {
-    let Some(app) = window.application().and_downcast::<KontofuxApplication>() else {
-        return;
-    };
-    let Some(scope) = app.session().as_ref().and_then(|session| Scope::of(&session.database, filter)) else {
-        return;
-    };
-
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 24);
-    let empty = adw::StatusPage::builder()
-        .icon_name("x-office-document-symbolic")
-        .title(gettext("No Statements"))
-        .vexpand(true)
-        .build();
-    empty.set_plain_description(&scope.empty_description());
-    let clamp =
-        adw::Clamp::builder().child(&content).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build();
-    let scrolled = gtk::ScrolledWindow::builder().child(&clamp).vexpand(true).build();
-    let stack = gtk::Stack::new();
-    stack.add_named(&empty, Some("empty"));
-    stack.add_named(&scrolled, Some("list"));
-
-    let header = adw::HeaderBar::new();
-    let fetch_button = gtk::Button::with_mnemonic(&gettext("_Fetch New"));
-    fetch_button.set_tooltip_text(Some(&gettext("Fetch new statements from the bank")));
-    fetch_button.set_visible(scope.offers_fetch());
-    header.pack_start(&fetch_button);
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&stack));
-    let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&toolbar));
-
-    let dialog = adw::Dialog::builder()
-        .title(scope.title.as_str())
-        .content_width(520)
-        .content_height(560)
-        .child(&toasts)
-        .build();
-
-    let view = Rc::new(View { app: app.downgrade(), window: window.downgrade(), scope, content, stack, toasts });
-    view.refresh();
-
-    let weak = Rc::downgrade(&view);
-    fetch_button.connect_clicked(move |button| {
-        let Some(view) = weak.upgrade() else {
-            return;
-        };
-        let Some(window) = view.window.upgrade() else {
-            return;
-        };
-        button.set_sensitive(false);
-        let button = button.clone();
-        glib::spawn_future_local(async move {
-            if let Some(fetched) = fetch_new_statements(&window, view.scope.statement_scope()).await {
-                view.toasts.add_toast(plain_text::toast(&fetched.message));
-            }
-            view.refresh();
-            button.set_sensitive(true);
-        });
-    });
-    // The view lives as long as the dialog.
-    crate::widgets::keep_until_closed(&dialog, view);
-    dialog.present(Some(window));
+/// What the user asks of a statement or of the tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StatementsAction {
+    /// Fetch new statements for the selection.
+    Fetch,
+    /// Open the statement with this attachment id in the default viewer.
+    Open(u64),
+    /// Save a copy of it.
+    SaveAs(u64),
+    /// Show what the bank has to tell with a statement, and its title.
+    ShowNotes(String, Vec<DetailTexts>),
 }
 
-struct View {
-    app: glib::WeakRef<KontofuxApplication>,
-    window: glib::WeakRef<KontofuxWindow>,
-    scope: Scope,
-    /// One group of rows per account with statements.
+type ActionHandler = Rc<dyn Fn(StatementsAction)>;
+
+/// The tab's content.
+pub(crate) struct StatementsView {
     content: gtk::Box,
     stack: gtk::Stack,
-    toasts: adw::ToastOverlay,
+    empty: adw::StatusPage,
+    fetch_button: gtk::Button,
+    store: gio::ListStore,
+    scrolled: gtk::ScrolledWindow,
+    /// The selection the list shows: another one is shown from its top.
+    shown: Cell<Option<AccountFilter>>,
 }
 
-impl View {
-    fn refresh(self: &Rc<Self>) {
-        crate::widgets::remove_children(&self.content);
-        let Some(app) = self.app.upgrade() else {
+impl std::fmt::Debug for StatementsView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatementsView").field("shown", &self.shown).finish_non_exhaustive()
+    }
+}
+
+const EMPTY: &str = "empty";
+const LIST: &str = "list";
+
+impl StatementsView {
+    pub(crate) fn new(handler: impl Fn(StatementsAction) + 'static) -> Self {
+        let handler: ActionHandler = Rc::new(handler);
+        let fetch_button = gtk::Button::with_mnemonic(&gettext("_Fetch New"));
+        fetch_button.set_tooltip_text(Some(&gettext("Fetch new statements from the bank")));
+        let on_fetch = Rc::clone(&handler);
+        fetch_button.connect_clicked(move |_| on_fetch(StatementsAction::Fetch));
+        let header = adw::WrapBox::builder()
+            .child_spacing(12)
+            .line_spacing(6)
+            .align(1.0)
+            .margin_top(12)
+            .margin_bottom(6)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+        header.append(&fetch_button);
+
+        let empty = adw::StatusPage::builder()
+            .icon_name("x-office-document-symbolic")
+            .title(gettext("No Statements"))
+            .vexpand(true)
+            .build();
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let list = list_view(&store, &statement_factory(&handler));
+        list.update_property(&[gtk::accessible::Property::Label(&gettext("Statements"))]);
+        list.connect_activate(move |list, position| {
+            let item = list.model().and_then(|model| model.item(position)).and_downcast::<glib::BoxedAnyObject>();
+            if let Some(StatementItem::Statement(row)) = item.map(|item| item.borrow::<StatementItem>().clone()) {
+                handler(StatementsAction::Open(row.id));
+            }
+        });
+        let scrolled = gtk::ScrolledWindow::builder().vexpand(true).child(&list).build();
+        let stack = gtk::Stack::new();
+        stack.add_named(&empty, Some(EMPTY));
+        stack.add_named(&scrolled, Some(LIST));
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&header);
+        content.append(&stack);
+        StatementsView { content, stack, empty, fetch_button, store, scrolled, shown: Cell::new(None) }
+    }
+
+    pub(crate) fn widget(&self) -> &gtk::Box {
+        &self.content
+    }
+
+    /// Shows the statements of `filter` in `database`.
+    pub(crate) fn update(&self, database: &Database, filter: AccountFilter) {
+        let Some(scope) = Scope::of(database, filter) else {
+            self.clear();
             return;
         };
-        let by_account: Vec<(&ScopeAccount, Vec<Attachment>)> = match app.session().as_ref() {
-            Some(session) => self
-                .scope
-                .accounts
-                .iter()
-                .filter_map(|account| {
-                    let statements: Vec<Attachment> =
-                        session.database.statements_of(account.id).into_iter().cloned().collect();
-                    (!statements.is_empty()).then_some((account, statements))
-                })
-                .collect(),
-            None => Vec::new(),
+        let to_top = self.shown.replace(Some(filter)) != Some(filter);
+        let items = statement_items(database, &scope);
+        self.fetch_button.set_visible(scope.offers_fetch());
+        self.stack.set_visible_child_name(if items.is_empty() { EMPTY } else { LIST });
+        if items.is_empty() {
+            self.empty.set_plain_description(&scope.empty_description());
+        }
+        fill(&self.store, items, false);
+        if to_top {
+            self.scrolled.vadjustment().set_value(0.0);
+        }
+    }
+
+    /// Forgets everything shown of the database.
+    pub(crate) fn clear(&self) {
+        self.store.remove_all();
+        self.shown.set(None);
+        self.fetch_button.set_visible(false);
+        self.stack.set_visible_child_name(EMPTY);
+    }
+}
+
+/// The widgets of one item of the list: a year's heading or a statement.
+struct StatementWidgets {
+    stack: RowStack,
+    year: gtk::Label,
+    statement: gtk::Box,
+    texts: adw::ActionRow,
+    new: gtk::Label,
+    notes: gtk::Button,
+    open: gtk::Button,
+    save: gtk::Button,
+    /// The item shown, for the buttons.
+    bound: Rc<Cell<Option<StatementItem>>>,
+}
+
+impl StatementWidgets {
+    fn new(handler: &ActionHandler) -> Self {
+        let year = gtk::Label::builder().xalign(0.0).margin_start(8).margin_top(16).margin_bottom(6).build();
+        year.add_css_class("title-4");
+
+        let texts = plain_text::action_row("", "");
+        texts.set_hexpand(true);
+        leave_to_list_item(&texts);
+        let new = gtk::Label::builder().label(new_text()).valign(gtk::Align::Center).build();
+        new.add_css_class("accent");
+        new.add_css_class("caption-heading");
+        texts.add_suffix(&new);
+        let button = |icon: &str, text: &str| {
+            let button =
+                gtk::Button::builder().icon_name(icon).valign(gtk::Align::Center).css_classes(["flat"]).build();
+            widgets::set_tooltip_of_new(&button, text);
+            button.update_property(&[gtk::accessible::Property::Label(text)]);
+            button
         };
-        self.stack.set_visible_child_name(if by_account.is_empty() { "empty" } else { "list" });
-        for (account, statements) in by_account {
-            let (title, description) = self.scope.heading(account);
-            let group = plain_text::preferences_group(title, description);
-            for statement in statements {
-                group.add(&self.row(statement));
-            }
-            self.content.append(&group);
+        let notes = button("dialog-information-symbolic", &gettext("Information from Your Bank"));
+        let open = button("document-open-symbolic", &gettext("Open"));
+        let save = button("document-save-as-symbolic", &gettext("Save As…"));
+        let statement = gtk::Box::builder().margin_end(8).build();
+        statement.append(&texts);
+        for button in [&notes, &open, &save] {
+            statement.append(button);
         }
+
+        let bound: Rc<Cell<Option<StatementItem>>> = Rc::default();
+        let on_click =
+            |button: &gtk::Button, action: fn(&kontofux_app::statements_view::StatementRow) -> StatementsAction| {
+                let (bound, handler) = (Rc::clone(&bound), Rc::clone(handler));
+                button.connect_clicked(move |_| {
+                    let item = bound.take();
+                    let asked = match &item {
+                        Some(StatementItem::Statement(row)) => Some(action(row)),
+                        Some(StatementItem::Year(_)) | None => None,
+                    };
+                    // Before the handler, which may have the list changed.
+                    bound.set(item);
+                    if let Some(asked) = asked {
+                        handler(asked);
+                    }
+                });
+            };
+        on_click(&notes, |row| StatementsAction::ShowNotes(row.texts("").title, row.notes()));
+        on_click(&open, |row| StatementsAction::Open(row.id));
+        on_click(&save, |row| StatementsAction::SaveAs(row.id));
+
+        let stack = RowStack::new(&[year.upcast_ref(), statement.upcast_ref()]);
+        StatementWidgets { stack, year, statement, texts, new, notes, open, save, bound }
     }
 
-    /// The row of `statement`; one the bank has something to tell with can be
-    /// expanded to read it.
-    fn row(self: &Rc<Self>, statement: Attachment) -> gtk::Widget {
-        let title = statement_title(statement.statement.as_ref(), statement.created_at);
-        // Translators: "Received <date and time> · <file size>".
-        let subtitle = gettext("Received {date} · {size}")
-            .replace("{date}", &format_timestamp(statement.created_at))
-            .replace("{size}", &glib::format_size(statement.size));
-        let notes = notes(statement.statement.as_ref());
-        let suffix = gtk::Box::builder().spacing(6).build();
-        if statement.statement.as_ref().is_some_and(|info| !info.viewed) {
-            let badge = gtk::Label::new(Some(&gettext("New")));
-            badge.add_css_class("accent");
-            badge.add_css_class("caption-heading");
-            badge.set_valign(gtk::Align::Center);
-            suffix.append(&badge);
+    /// Shows `item`; returns what a screen reader says for it.
+    fn show(&self, item: &StatementItem) -> String {
+        self.bound.set(Some(item.clone()));
+        match item {
+            StatementItem::Year(year) => {
+                let year = year.to_string();
+                self.year.set_label(&year);
+                self.stack.show(&self.year);
+                year
+            }
+            StatementItem::Statement(row) => {
+                let StatementTexts { title, subtitle, new, accessible } = row.texts(&glib::format_size(row.size));
+                self.texts.set_title(&title);
+                self.texts.set_subtitle(&subtitle);
+                self.new.set_visible(new);
+                self.notes.set_visible(row.has_notes());
+                // "Open" alone doesn't tell which one.
+                for button in [&self.notes, &self.open, &self.save] {
+                    button.update_property(&[gtk::accessible::Property::Description(&title)]);
+                }
+                self.stack.show(&self.statement);
+                accessible
+            }
         }
-        let open = gtk::Button::from_icon_name("document-open-symbolic");
-        open.set_tooltip_text(Some(&gettext("Open")));
-        open.update_property(&[gtk::accessible::Property::Label(&gettext("Open"))]);
-        let save = gtk::Button::from_icon_name("document-save-as-symbolic");
-        save.set_tooltip_text(Some(&gettext("Save As…")));
-        save.update_property(&[gtk::accessible::Property::Label(&gettext("Save As…"))]);
-        for button in [&open, &save] {
-            button.set_valign(gtk::Align::Center);
-            button.add_css_class("flat");
-            suffix.append(button);
-        }
+    }
+}
 
-        let weak = Rc::downgrade(self);
-        let attachment = statement.clone();
-        open.connect_clicked(move |_| {
-            if let Some(view) = weak.upgrade() {
-                let attachment = attachment.clone();
-                glib::spawn_future_local(async move { view.open(attachment).await });
-            }
+fn statement_factory(handler: &ActionHandler) -> gtk::SignalListItemFactory {
+    let handler = Rc::clone(handler);
+    let build = move |_: &gtk::ListItem| {
+        let widgets = StatementWidgets::new(&handler);
+        let stack = widgets.stack.clone();
+        (widgets, stack.upcast())
+    };
+    factory(build, |widgets: &StatementWidgets, item| {
+        with_item(item, |bound: &StatementItem| {
+            item.set_activatable(matches!(bound, StatementItem::Statement(_)));
+            item.set_accessible_label(&widgets.show(bound));
         });
-        let weak = Rc::downgrade(self);
-        save.connect_clicked(move |_| {
-            if let Some(view) = weak.upgrade() {
-                let attachment = statement.clone();
-                glib::spawn_future_local(async move { view.save_as(attachment).await });
+    })
+}
+
+/// Shows the `notes` the bank sent with the statement `title`.
+fn present_notes(window: &KontofuxWindow, title: &str, notes: &[DetailTexts]) {
+    let list = widgets::boxed_list();
+    for texts in notes {
+        list.append(&detail_row(texts, &[]));
+    }
+    let clamp =
+        adw::Clamp::builder().child(&list).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build();
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .child(&clamp)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&scrolled));
+    adw::Dialog::builder().title(title).content_width(520).child(&toolbar).build().present(Some(window));
+}
+
+impl KontofuxWindow {
+    /// The Statements tab, whose actions are carried out here.
+    pub(crate) fn build_statements_view(&self) -> StatementsView {
+        let weak = self.downgrade();
+        StatementsView::new(move |action| {
+            let Some(win) = weak.upgrade() else { return };
+            match action {
+                StatementsAction::Fetch => {
+                    glib::spawn_future_local(async move {
+                        let scope = kontofux_app::statements_view::statement_scope(win.imp().selected_filter.get());
+                        if let Some(message) = fetch_new_statements(&win, scope).await {
+                            win.show_toast(&message);
+                        }
+                    });
+                }
+                StatementsAction::Open(id) => {
+                    if let Some(attachment) = win.statement(id) {
+                        glib::spawn_future_local(async move { win.open_statement(attachment).await });
+                    }
+                }
+                StatementsAction::SaveAs(id) => {
+                    if let Some(attachment) = win.statement(id) {
+                        glib::spawn_future_local(async move { win.save_statement_as(attachment).await });
+                    }
+                }
+                StatementsAction::ShowNotes(title, notes) => present_notes(&win, &title, &notes),
             }
-        });
-        if notes.is_empty() {
-            let row = plain_text::action_row(&title, &subtitle);
-            row.add_suffix(&suffix);
-            row.set_activatable_widget(Some(&open));
-            return row.upcast();
-        }
-        let row = plain_text::expander_row(&title, &subtitle);
-        row.add_suffix(&suffix);
-        // They can be long: made when they are read first.
-        let pending = RefCell::new(notes);
-        row.connect_expanded_notify(move |row| {
-            if row.is_expanded() {
-                pending.take().iter().for_each(|texts| row.add_row(&detail_row(texts, &[])));
-            }
-        });
-        row.upcast()
+        })
     }
 
-    fn toast(&self, message: &str) {
-        self.toasts.add_toast(plain_text::toast(message));
+    /// Opens the Statements tab with the statements of `filter`, selected in
+    /// the sidebar.
+    pub(crate) fn show_statements(&self, filter: AccountFilter) {
+        let imp = self.imp();
+        // Emits `row-selected`, which shows the new selection.
+        crate::accounts::select(&imp.account_list, filter);
+        imp.view_stack.set_visible_child_name(STATEMENTS_PAGE);
+    }
+
+    /// The statement stored as attachment `id`, unless it is gone.
+    fn statement(&self, id: u64) -> Option<Attachment> {
+        self.app().with_database(|db| db.attachment(id).cloned()).flatten()
     }
 
     /// Decrypts the statement into a private temporary file and opens it
     /// with the default app.
-    async fn open(self: Rc<Self>, attachment: Attachment) {
-        let (Some(app), Some(window)) = (self.app.upgrade(), self.window.upgrade()) else {
-            return;
-        };
+    async fn open_statement(&self, attachment: Attachment) {
+        let app = self.app();
         let Some(dir) = app.core().dirs().opened_documents_dir() else {
-            self.toast(&gettext("The statement could not be opened."));
+            self.show_toast(&gettext("The statement could not be opened."));
             return;
         };
         if app.session().is_none() {
@@ -236,11 +354,11 @@ impl View {
             Ok(path) => path,
             Err(e) => {
                 log::warn!("Could not open a statement: {e}");
-                self.toast(&gettext("The statement could not be opened."));
+                self.show_toast(&gettext("The statement could not be opened."));
                 return;
             }
         };
-        self.mark_viewed(&app, id);
+        self.mark_statement_viewed(id);
         {
             // The viewer has the document by then (see `kontofux_platform::documents`).
             let path = path.clone();
@@ -249,22 +367,20 @@ impl View {
             });
         }
         let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
-        if let Err(e) = launcher.launch_future(Some(&window)).await {
+        if let Err(e) = launcher.launch_future(Some(self)).await {
             log::warn!("Could not launch a viewer for a statement: {e}");
-            self.toast(&gettext("No app to show the statement was found."));
+            self.show_toast(&gettext("No app to show the statement was found."));
         }
     }
 
     /// Saves a decrypted copy where the user chooses.
-    async fn save_as(self: Rc<Self>, attachment: Attachment) {
-        let (Some(app), Some(window)) = (self.app.upgrade(), self.window.upgrade()) else {
-            return;
-        };
+    async fn save_statement_as(&self, attachment: Attachment) {
+        let app = self.app();
         let file_dialog = gtk::FileDialog::builder()
             .title(gettext("Save Statement"))
             .initial_name(kontofux_platform::documents::safe_file_name(&attachment.file_name))
             .build();
-        let Ok(file) = file_dialog.save_future(Some(&window)).await else {
+        let Ok(file) = file_dialog.save_future(Some(self)).await else {
             return;
         };
         if app.session().is_none() {
@@ -286,38 +402,29 @@ impl View {
         };
         match written {
             Ok(()) => {
-                self.mark_viewed(&app, id);
-                self.toast(&gettext("Statement saved"));
+                self.mark_statement_viewed(id);
+                self.show_toast(&gettext("Statement saved"));
             }
             Err(e) => {
                 log::warn!("Could not save a statement: {e}");
-                self.toast(&gettext("The statement could not be saved."));
+                self.show_toast(&gettext("The statement could not be saved."));
             }
         }
     }
 
     /// Marks a statement as seen (no longer "New") and saves.
-    fn mark_viewed(self: &Rc<Self>, app: &KontofuxApplication, id: u64) {
-        let marked =
-            app.core().try_mutate(Change::Sidebar, |db| if db.mark_statement_viewed(id) { Ok(()) } else { Err(()) });
-        if marked == Some(Ok(())) {
-            self.refresh();
-        }
+    fn mark_statement_viewed(&self, id: u64) {
+        let _ =
+            self.app()
+                .core()
+                .try_mutate(Change::Sidebar, |db| if db.mark_statement_viewed(id) { Ok(()) } else { Err(()) });
     }
-}
-
-/// What fetching statements brought.
-pub(crate) struct Fetched {
-    /// A summary for a toast.
-    pub(crate) message: String,
-    /// How many new statements were stored.
-    pub(crate) stored: usize,
 }
 
 /// Fetches new statements for `scope`; each batch is stored encrypted and
 /// saved before the bank may count it as delivered ([`Receiver`]).
-/// Returns a summary for a toast; failures are shown in a dialog.
-pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: StatementScope) -> Option<Fetched> {
+/// Returns what it brought, for a toast; failures are shown in a dialog.
+async fn fetch_new_statements(window: &KontofuxWindow, scope: StatementScope) -> Option<String> {
     let app = window.application().and_downcast::<KontofuxApplication>()?;
     // What the bank sends is stored before the database may lock.
     let _unlocked = app.core().hold_unlocked();
@@ -330,7 +437,7 @@ pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: Stateme
     };
     let plans = app.session().as_ref().map(|s| statements::plan(&s.database, scope, capabilities.operations))?;
     if plans.is_empty() {
-        return Some(Fetched { message: none_offered_text(scope), stored: 0 });
+        return Some(none_offered_text(scope));
     }
     let mut stored = 0usize;
     // Documents the bank offers that Kontofux can't take: they stay new
@@ -386,7 +493,7 @@ pub(crate) async fn fetch_new_statements(window: &KontofuxWindow, scope: Stateme
         ngettext("{n} new statement", "{n} new statements", u32::try_from(stored).unwrap_or(u32::MAX))
             .replace("{n}", &stored.to_string())
     };
-    Some(Fetched { message, stored })
+    Some(message)
 }
 
 /// Stores the statements of one plan's request as they arrive, at its
@@ -498,10 +605,187 @@ async fn store(app: &KontofuxApplication, received: Vec<ReceivedStatement>) -> (
 
 #[cfg(test)]
 mod tests {
+    use kontofux_app::statements_view::notes;
     use kontofux_core::extras::keys;
-    use kontofux_core::StatementInfo;
+    use kontofux_core::{AccountType, BlobId, BlobKey, Currency, Date, Money, NewStatement, StatementInfo, StoredBlob};
 
     use super::*;
+
+    /// A database with an account of `count` statements, one a month until
+    /// December 2026; the newest has something to tell.
+    fn database(count: u32) -> Database {
+        let mut db = Database::default();
+        let account_id = db.add_account("Bank", "Girokonto".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        for n in 0..count {
+            let hash: Vec<u8> = n.to_le_bytes().repeat(8);
+            let blob = StoredBlob {
+                id: BlobId(hash[..16].try_into().unwrap()),
+                key: BlobKey::from_bytes(&hash.clone().try_into().unwrap()),
+                size: 182_000,
+                content_hash: hash.try_into().unwrap(),
+            };
+            let month = i64::from(count - 1 - n);
+            let end = Date::new(2026, 12, 15).unwrap().add_days(-month * 30);
+            let mut extras = kontofux_core::BankExtras::builder();
+            if n + 1 == count {
+                extras.text(keys::TERMS, "Neue Allgemeine Geschäftsbedingungen ab Januar.");
+            }
+            let info = StatementInfo {
+                period_start: Some(end.add_days(-29)),
+                period_end: Some(end),
+                extras: extras.build(),
+                ..StatementInfo::default()
+            };
+            let (file_name, media_type) = ("a.pdf".to_owned(), "application/pdf".to_owned());
+            let new = NewStatement { account_id, file_name, media_type, info };
+            db.add_statement(new, blob, Timestamp(1_780_401_600)).unwrap();
+        }
+        db
+    }
+
+    /// The tab with the statements of `database`, what is asked of it, and a
+    /// window that isn't shown (to be destroyed).
+    fn shown(database: &Database) -> (StatementsView, Rc<Cell<Vec<StatementsAction>>>, adw::ApplicationWindow) {
+        let asked: Rc<Cell<Vec<StatementsAction>>> = Rc::default();
+        let asks = Rc::clone(&asked);
+        let view = StatementsView::new(move |action| {
+            let mut all = asks.take();
+            all.push(action);
+            asks.set(all);
+        });
+        view.update(database, AccountFilter::All);
+        let window = adw::ApplicationWindow::builder().content(view.widget()).build();
+        lay_out(&view);
+        (view, asked, window)
+    }
+
+    fn lay_out(view: &StatementsView) {
+        view.widget().measure(gtk::Orientation::Horizontal, -1);
+        view.widget().measure(gtk::Orientation::Vertical, 900);
+        view.widget().allocate(900, 800, -1, None);
+    }
+
+    fn list(view: &StatementsView) -> gtk::ListView {
+        view.scrolled.child().and_downcast().unwrap()
+    }
+
+    fn items(view: &StatementsView) -> Vec<gtk::Widget> {
+        std::iter::successors(list(view).first_child(), gtk::Widget::next_sibling).collect()
+    }
+
+    /// The buttons in `widget` that are shown.
+    fn buttons(widget: &gtk::Widget) -> Vec<gtk::Button> {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+            return if button.get_visible() { vec![button.clone()] } else { Vec::new() };
+        }
+        std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
+            .flat_map(|child| buttons(&child))
+            .collect()
+    }
+
+    #[test]
+    fn a_statement_s_row_and_buttons_ask_for_that_statement() {
+        crate::display_test::with_gtk(|| {
+            let database = database(2);
+            let (view, asked, window) = shown(&database);
+            let items = items(&view);
+            assert_eq!(items.len(), 3, "a year and two statements");
+            let newest = database.attachments[1].id;
+
+            for button in buttons(&items[1]) {
+                button.emit_clicked();
+            }
+            let asks = asked.take();
+            let [StatementsAction::ShowNotes(title, notes), open, save] = &asks[..] else { panic!("{asks:?}") };
+            assert_eq!((title.as_str(), notes.len()), ("Statement 2026-11-16 – 2026-12-15", 1));
+            assert_eq!([open, save], [&StatementsAction::Open(newest), &StatementsAction::SaveAs(newest)]);
+            assert_eq!(buttons(&items[2]).len(), 2, "the bank has nothing to tell with the other one");
+
+            for position in 0..3u32 {
+                list(&view).emit_by_name::<()>("activate", &[&position]);
+            }
+            let opened = [newest, database.attachments[0].id].map(StatementsAction::Open);
+            assert_eq!(asked.take(), opened, "a year's heading opens nothing");
+            window.destroy();
+        });
+    }
+
+    /// Every row takes the keyboard focus, and so do its buttons (widgets
+    /// that aren't on a screen don't pass it on by themselves).
+    #[test]
+    fn the_keyboard_focus_gets_to_every_row_and_button() {
+        crate::display_test::with_gtk(|| {
+            let (view, _, window) = shown(&database(2));
+            let items = items(&view);
+            assert!(items[0].grab_focus());
+            for item in &items[1..] {
+                assert!(list(&view).child_focus(gtk::DirectionType::TabForward));
+                assert_eq!(gtk::prelude::GtkWindowExt::focus(&window).as_ref(), Some(item));
+            }
+            for button in items[1..].iter().flat_map(buttons) {
+                assert!(button.grab_focus());
+                assert_eq!(gtk::prelude::GtkWindowExt::focus(&window), Some(button.upcast()));
+            }
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn thousands_of_statements_make_widgets_only_for_those_in_view() {
+        crate::display_test::with_gtk(|| {
+            let mut database = database(3_000);
+            let (view, _, window) = shown(&database);
+            assert!(view.store.n_items() > 3_000);
+            assert!(items(&view).len() < 400, "{} rows", items(&view).len());
+
+            // Opening one changes its row only.
+            let changes: Rc<Cell<Vec<(u32, u32)>>> = Rc::default();
+            let seen = Rc::clone(&changes);
+            view.store.connect_items_changed(move |_, _, removed, added| {
+                let mut all = seen.take();
+                all.push((removed, added));
+                seen.set(all);
+            });
+            let id = database.attachments[1_500].id;
+            assert!(database.mark_statement_viewed(id));
+            view.update(&database, AccountFilter::All);
+            assert_eq!(changes.take(), [(1, 1)]);
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn locking_leaves_nothing_of_the_statements() {
+        crate::display_test::with_gtk(|| {
+            let (view, _, window) = shown(&database(2));
+            view.clear();
+            lay_out(&view);
+            assert_eq!((view.store.n_items(), items(&view).len()), (0, 0));
+            assert!(!view.fetch_button.get_visible());
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn the_tab_fits_the_least_window_with_large_text() {
+        crate::display_test::with_gtk(|| {
+            for scale in [1.0, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                let (view, _, window) = shown(&database(2));
+                view.fetch_button.set_visible(true);
+                for german in [false, true] {
+                    if german {
+                        crate::display_test::show_german(view.widget().upcast_ref());
+                    }
+                    let least = view.widget().measure(gtk::Orientation::Horizontal, -1).0;
+                    assert!(least <= 360, "text {scale}, German: {german}: {least}");
+                    let rows = items(&view).iter().map(|row| row.measure(gtk::Orientation::Horizontal, -1).0).max();
+                    assert!(rows.unwrap() <= 360 - 2 * 16, "text {scale}, German: {german}: rows {rows:?}");
+                }
+                window.destroy();
+            }
+        });
+    }
 
     #[test]
     fn what_the_bank_has_to_tell_with_a_statement_is_shown() {

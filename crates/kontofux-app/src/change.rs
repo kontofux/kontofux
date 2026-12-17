@@ -40,9 +40,10 @@ pub enum Change {
     /// Only marks on transactions that the transaction list shows (the
     /// "Reviewed" mark), or their details: no balance or total changes.
     TransactionMarks,
-    /// Only what the account sidebar shows besides balances: stored
-    /// statements, bank links, remembered deletions, the order of accounts
-    /// and groups, groups without accounts, whether a group shows its total.
+    /// Only what the account sidebar and the Statements tab show besides
+    /// balances: stored statements, bank links, remembered deletions, the
+    /// order of accounts and groups, groups without accounts, whether a
+    /// group shows its total.
     Sidebar,
     /// Nothing the main window shows: payment orders, connection settings,
     /// banking backend state, the address book's contacts (changed only
@@ -102,10 +103,13 @@ pub struct Views {
     /// `analysis`): a
     /// change it shows needs a new one.
     pub reports: bool,
+    /// The Statements tab.
+    pub statements: bool,
 }
 
 impl Views {
-    pub const ALL: Views = Views { sidebar: true, overview: true, transactions: true, holdings: true, reports: true };
+    pub const ALL: Views =
+        Views { sidebar: true, overview: true, transactions: true, holdings: true, reports: true, statements: true };
 }
 
 impl Change {
@@ -135,7 +139,7 @@ impl Change {
             Change::Categorisation => Views { transactions: true, reports: true, ..Views::default() },
             Change::ReportSettings => Views { reports: true, ..Views::default() },
             Change::TransactionMarks => Views { transactions: true, ..Views::default() },
-            Change::Sidebar => Views { sidebar: true, ..Views::default() },
+            Change::Sidebar => Views { sidebar: true, statements: true, ..Views::default() },
             Change::Hidden => Views::default(),
         }
     }
@@ -155,6 +159,8 @@ mod tests {
             // Depot data changes with the ledger only.
             holdings: sidebar && overview && transactions && reports,
             reports,
+            // What the sidebar tells about accounts but their balances.
+            statements: sidebar,
         };
         assert_eq!(Change::Ledger.views(), views(true, true, true, true));
         assert_eq!(Change::Categorisation.views(), views(false, false, true, true));

@@ -21,7 +21,9 @@
 // The main window: a template with the password and setup pages
 // (`crate::unlock_page`), the account sidebar (`crate::accounts`), the
 // Overview (`crate::overview`), the Transactions tab
-// (`crate::transactions`) and the Reports tab (`crate::reports`). This file
+// (`crate::transactions`), the Holdings tab (`crate::holdings_view`), the
+// Reports tab (`crate::reports`) and the Statements tab
+// (`crate::statements_view`). This file
 // wires them together: actions, the dialogs that change accounts, groups
 // and transactions, how a change is shown, and closing.
 //
@@ -52,6 +54,7 @@ use crate::edit_group_dialog::KontofuxEditGroupDialog;
 use crate::holdings_view::{DetailData, HoldingsView};
 use crate::plain_text;
 use crate::reports_view::{DrillDown, KontofuxReportsView};
+use crate::statements_view::StatementsView;
 use crate::transaction_dialog::KontofuxTransactionDialog;
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
 use crate::transfer_shortcut;
@@ -73,14 +76,26 @@ use kontofux_app::window::{
     apply_reference_account, apply_transaction_draft, money_error_message, reference_candidates,
 };
 
+/// The least width, in scaled pixels, of a window whose header has room for
+/// the view switcher with `pages` pages and their names in full (German ones
+/// are long).
+fn least_header_switcher_width(pages: usize) -> f64 {
+    200.0 + 172.0 * pages as f64
+}
+
+/// The condition of the breakpoint that moves the view switcher with `pages`
+/// pages from the header to the bottom.
+fn switcher_condition(pages: usize) -> adw::BreakpointCondition {
+    let width = least_header_switcher_width(pages);
+    adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, width, adw::LengthUnit::Sp)
+}
+
 /// Window actions that need the unlocked database.
 const SESSION_ACTIONS: &[&str] = &[
     "import-statements",
     "bank-connections",
     "add-bank-connection",
     "synchronize",
-    "statements",
-    "fetch-statements",
     "new-transfer",
     "payment-orders",
     "address-book",
@@ -141,6 +156,8 @@ mod imp {
         #[template_child]
         pub setup_error_label: TemplateChild<gtk::Label>,
         #[template_child]
+        pub switcher_breakpoint: TemplateChild<adw::Breakpoint>,
+        #[template_child]
         pub view_switcher: TemplateChild<adw::ViewSwitcher>,
         #[template_child]
         pub switcher_bar: TemplateChild<adw::ViewSwitcherBar>,
@@ -192,6 +209,8 @@ mod imp {
         pub transactions_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub reports_view: TemplateChild<KontofuxReportsView>,
+        #[template_child]
+        pub statements_box: TemplateChild<gtk::Box>,
 
         /// What the account sidebar is currently scoped to — drives both
         /// the Overview summary/chart and the Transactions tab.
@@ -235,6 +254,10 @@ mod imp {
         pub(crate) holdings_view: OnceCell<Rc<HoldingsView>>,
         /// Whether the Holdings tab must catch up before it is next shown.
         pub(crate) holdings_dirty: Cell<bool>,
+        /// The Statements tab's content, built once.
+        pub(crate) statements_view: OnceCell<StatementsView>,
+        /// Whether the Statements tab must catch up before it is next shown.
+        pub(crate) statements_dirty: Cell<bool>,
         /// The Overview's cards of one securities account, built once.
         pub(crate) depot_overview: OnceCell<DepotOverview>,
         /// The Reports figure whose transactions the Transactions tab shows
@@ -299,6 +322,7 @@ mod imp {
                     win.update_adaptive_chrome();
                 }
             });
+            obj.connect_current_breakpoint_notify(|win| win.update_adaptive_chrome());
             self.overview_dirty.set(true);
             let view = obj.build_transactions_view();
             self.transactions_box.append(view.widget());
@@ -307,6 +331,10 @@ mod imp {
             let holdings = obj.build_holdings_view();
             self.holdings_box.append(holdings.widget());
             let _ = self.holdings_view.set(holdings);
+            self.statements_dirty.set(true);
+            let statements = obj.build_statements_view();
+            self.statements_box.append(statements.widget());
+            let _ = self.statements_view.set(statements);
             let depot_overview = DepotOverview::new();
             self.overview_box.insert_child_after(&depot_overview.cards, Some(&*self.summary_cards));
             self.overview_box.append(&depot_overview.distribution);
@@ -355,6 +383,7 @@ mod imp {
                     win.update_transactions_if_needed();
                     win.update_holdings_if_needed();
                     win.update_reports_if_needed();
+                    win.update_statements_if_needed();
                     win.update_period_actions();
                 }
             });
@@ -477,20 +506,6 @@ impl KontofuxWindow {
         let synchronize_action = gio::ActionEntry::builder("synchronize")
             .activate(move |win: &Self, _, _| win.synchronize(SyncScope::All))
             .build();
-        let statements_action = gio::ActionEntry::builder("statements")
-            .activate(move |win: &Self, _, _| crate::statements_view::present(win, win.imp().selected_filter.get()))
-            .build();
-        let fetch_statements_action = gio::ActionEntry::builder("fetch-statements")
-            .activate(move |win: &Self, _, _| {
-                let window = win.clone();
-                glib::spawn_future_local(async move {
-                    let scope = kontofux_banking_app::statements::StatementScope::All;
-                    if let Some(fetched) = crate::statements_view::fetch_new_statements(&window, scope).await {
-                        window.show_fetched_statements(&fetched);
-                    }
-                });
-            })
-            .build();
         let new_transfer_action = gio::ActionEntry::builder("new-transfer")
             .activate(move |win: &Self, _, _| crate::payment_dialog::present_transfer(win, None, None))
             .build();
@@ -551,8 +566,6 @@ impl KontofuxWindow {
             bank_connections_action,
             add_bank_connection_action,
             synchronize_action,
-            statements_action,
-            fetch_statements_action,
             new_transfer_action,
             new_transfer_from_action,
             transfer_to_action,
@@ -567,16 +580,24 @@ impl KontofuxWindow {
         ]);
     }
 
-    /// Shows the view switcher in the header (wide) or at the bottom
-    /// (narrow) and the sidebar button (narrow), all only on the main view.
+    /// Shows the view switcher in the header or, where a breakpoint says
+    /// that it has no room there, at the bottom, and the sidebar button
+    /// where the sidebar is collapsed, all only on the main view.
     pub(crate) fn update_adaptive_chrome(&self) {
         let imp = self.imp();
         let main = imp.stack.visible_child_name().as_deref() == Some("main")
             && imp.content_stack.visible_child_name().as_deref() == Some("views");
-        let narrow = imp.split_view.is_collapsed();
-        imp.view_switcher.set_visible(main && !narrow);
-        imp.switcher_bar.set_reveal(main && narrow);
-        imp.sidebar_button.set_visible(main && narrow);
+        // The switcher's own breakpoint, or the one of a narrow window.
+        let at_the_bottom = self.current_breakpoint().is_some();
+        imp.view_switcher.set_visible(main && !at_the_bottom);
+        imp.switcher_bar.set_reveal(main && at_the_bottom);
+        imp.sidebar_button.set_visible(main && imp.split_view.is_collapsed());
+    }
+
+    /// Has the view switcher move to the bottom of the window where the
+    /// header has no room for its `pages` pages.
+    pub(crate) fn set_switcher_pages(&self, pages: usize) {
+        self.imp().switcher_breakpoint.set_condition(Some(&switcher_condition(pages)));
     }
 
     /// Enables the actions that need the unlocked database, or disables
@@ -790,6 +811,10 @@ impl KontofuxWindow {
             self.imp().reports_dirty.set(true);
             self.update_reports_if_needed();
         }
+        if views.statements {
+            self.imp().statements_dirty.set(true);
+            self.update_statements_if_needed();
+        }
     }
 
     /// The sidebar's selection changed: the overview and the transactions
@@ -806,6 +831,8 @@ impl KontofuxWindow {
         self.update_holdings_if_needed();
         imp.reports_dirty.set(true);
         self.update_reports_if_needed();
+        imp.statements_dirty.set(true);
+        self.update_statements_if_needed();
     }
 
     /// Updates the account sidebar. Returns whether the selection had to
@@ -885,9 +912,7 @@ impl KontofuxWindow {
             }),
             on_move_to_new_group_requested: on(self, |win, id| win.open_move_to_new_group_dialog(id)),
             on_sync_requested: on(self, |win, id| win.synchronize(SyncScope::Account(id))),
-            on_statements_requested: on(self, |win, id| {
-                crate::statements_view::present(win, AccountFilter::Account(id));
-            }),
+            on_statements_requested: on(self, |win, id| win.show_statements(AccountFilter::Account(id))),
             on_transfer_requested: on(self, |win, id| crate::payment_dialog::present_transfer(win, Some(id), None)),
             transfer_targets: self.transfer_targets(),
             on_standing_orders_requested: on(self, crate::standing_orders_view::present),
@@ -1057,6 +1082,25 @@ impl KontofuxWindow {
         imp.holdings_dirty.set(false);
     }
 
+    fn statements_view(&self) -> &StatementsView {
+        self.imp().statements_view.get().expect("built in constructed")
+    }
+
+    /// Brings the Statements tab up to date with the session, if it is
+    /// stale and actually visible.
+    pub(crate) fn update_statements_if_needed(&self) {
+        let imp = self.imp();
+        if !imp.statements_dirty.get()
+            || imp.view_stack.visible_child_name().as_deref() != Some(depot_rows::STATEMENTS_PAGE)
+        {
+            return;
+        }
+        let filter = imp.selected_filter.get();
+        if self.app().with_database(|database| self.statements_view().update(database, filter)).is_some() {
+            imp.statements_dirty.set(false);
+        }
+    }
+
     /// Forgets everything the window shows of the database and shows the
     /// password page (the database is locking). Open dialogs close.
     pub(crate) fn show_locked(&self) {
@@ -1076,6 +1120,8 @@ impl KontofuxWindow {
         imp.drill_down.take();
         imp.reports_view.clear();
         imp.reports_dirty.set(true);
+        self.statements_view().clear();
+        imp.statements_dirty.set(true);
         self.update_period_actions();
         self.clear_overview();
         self.set_save_failure(None);
@@ -1418,23 +1464,6 @@ impl KontofuxWindow {
         if let Some(Err(error)) = result {
             self.show_toast(&money_error_message(error));
         }
-    }
-
-    /// Tells what fetching statements of all accounts brought, with a
-    /// button to show them if there are new ones.
-    fn show_fetched_statements(&self, fetched: &crate::statements_view::Fetched) {
-        if fetched.stored == 0 {
-            self.show_toast(&fetched.message);
-            return;
-        }
-        let toast = plain_text::toast_builder().title(fetched.message.as_str()).button_label(gettext("_Show")).build();
-        let weak = self.downgrade();
-        toast.connect_button_clicked(move |_| {
-            if let Some(win) = weak.upgrade() {
-                crate::statements_view::present(&win, AccountFilter::All);
-            }
-        });
-        self.add_toast(toast);
     }
 
     pub(crate) fn show_toast(&self, message: &str) {
@@ -1854,5 +1883,57 @@ mod tests {
         for action in actions {
             assert!(SESSION_ACTIONS.contains(&action), "{action}");
         }
+    }
+    /// The switcher with every page a selection may have, in German and with
+    /// large text: in the header its names aren't shortened, and in a window
+    /// narrower than that it is at the bottom.
+    #[test]
+    fn the_view_switcher_is_in_the_header_only_where_it_fits() {
+        crate::display_test::with_gtk(|| {
+            let titles = ["Overview", "Transactions", "Holdings", "Reports", "Statements"];
+            for scale in [1.0, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                for pages in 3..=titles.len() {
+                    let stack = adw::ViewStack::new();
+                    for title in titles.iter().rev().take(pages) {
+                        let title = crate::display_test::german(title).unwrap();
+                        stack.add_titled_with_icon(&gtk::Box::default(), None, title, "reports-symbolic");
+                    }
+                    let switcher = adw::ViewSwitcher::builder().policy(adw::ViewSwitcherPolicy::Wide).stack(&stack);
+                    let header = adw::HeaderBar::builder().title_widget(&switcher.build()).build();
+                    header.pack_start(&gtk::Button::from_icon_name("view-refresh-symbolic"));
+                    header.pack_end(&gtk::Button::from_icon_name("open-menu-symbolic"));
+                    // The window's own buttons, at most three, which a header
+                    // outside a window doesn't have.
+                    let needed = header.measure(gtk::Orientation::Horizontal, -1).1 + 3 * 36;
+                    let least = least_header_switcher_width(pages) * scale;
+                    assert!(f64::from(needed) <= least, "{pages} pages, text {scale}: {needed} of {least}");
+                }
+            }
+        });
+    }
+
+    /// Guards that a breakpoint is applied anew when its condition changes,
+    /// with the selection's pages.
+    #[test]
+    fn a_window_s_breakpoint_follows_its_number_of_pages() {
+        crate::display_test::with_gtk(|| {
+            let bin = adw::BreakpointBin::builder().width_request(100).height_request(100).build();
+            bin.set_child(Some(&gtk::Box::default()));
+            let breakpoint = adw::Breakpoint::new(switcher_condition(4));
+            bin.add_breakpoint(breakpoint.clone());
+            let window = adw::ApplicationWindow::builder().content(&bin).build();
+            // Fits four pages, not five.
+            let width = (least_header_switcher_width(4) + 10.0) as i32;
+            let at_the_bottom = || {
+                bin.measure(gtk::Orientation::Horizontal, -1);
+                bin.allocate(width, 400, -1, None);
+                bin.current_breakpoint().is_some()
+            };
+            assert!(!at_the_bottom());
+            breakpoint.set_condition(Some(&switcher_condition(5)));
+            assert!(at_the_bottom());
+            window.destroy();
+        });
     }
 }

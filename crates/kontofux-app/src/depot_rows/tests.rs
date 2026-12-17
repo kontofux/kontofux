@@ -116,6 +116,8 @@ fn each_selection_has_the_pages_its_content_needs() {
     for (accounts, single, content, pages) in cases {
         assert_eq!(scope_content(accounts, single), content, "{accounts:?}");
         assert_eq!(Pages::of(content), pages, "{accounts:?}");
+        let shown = [OVERVIEW_PAGE, HOLDINGS_PAGE, TRANSACTIONS_PAGE, REPORTS_PAGE, STATEMENTS_PAGE];
+        assert_eq!(pages.count(), shown.iter().filter(|page| pages.shows(page)).count(), "{accounts:?}");
     }
 }
 
@@ -129,10 +131,12 @@ fn a_page_that_disappears_falls_back_to_the_overview() {
         (depot, REPORTS_PAGE, Some(OVERVIEW_PAGE)),
         (depot, HOLDINGS_PAGE, None),
         (depot, OVERVIEW_PAGE, None),
+        (depot, STATEMENTS_PAGE, None),
         (cash, HOLDINGS_PAGE, Some(OVERVIEW_PAGE)),
         (cash, REPORTS_PAGE, None),
         (only_depots, REPORTS_PAGE, Some(OVERVIEW_PAGE)),
         (only_depots, TRANSACTIONS_PAGE, None),
+        (only_depots, STATEMENTS_PAGE, None),
     ] {
         assert_eq!(pages.fallback(shown), fallback, "{pages:?} {shown}");
     }

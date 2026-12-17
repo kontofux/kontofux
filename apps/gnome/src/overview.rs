@@ -146,6 +146,7 @@ impl KontofuxWindow {
         let page = if content == ScopeContent::NoAccounts { "empty-group" } else { "figures" };
         imp.overview_stack.set_visible_child_name(page);
         let pages = Pages::of(content);
+        self.set_switcher_pages(pages.count());
         let stack = &imp.view_stack;
         if let Some(fallback) = stack.visible_child_name().and_then(|shown| pages.fallback(&shown)) {
             stack.set_visible_child_name(fallback);

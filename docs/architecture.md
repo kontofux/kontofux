@@ -1698,9 +1698,8 @@ industry, the kind it holds the security in and the place in its depot, what a
 statement says as a whole, and the positions and movements that don't count.
 Payment Orders show the bank's identification and reference of an order and
 its words about the payee check (not the exact state of an instant payment);
-the statements dialog the bank's notes on the closing of the account and on
-its terms, in an expandable row (not its advertisement, document id and file
-name).
+the Statements tab the bank's notes on the closing of the account and on its
+terms, behind a button (not its advertisement, document id and file name).
 
 The account sidebar is a `GtkListBox` of `AdwActionRow`s (a few dozen rows,
 no virtualization needed): "All Accounts" and the groups at depth 0, the
@@ -2788,16 +2787,18 @@ as delivered that the app hasn't stored:
   statement's year and number but other content is stored too, under a
   file name of its own (`statement-2026-004-2.pdf`). `Statement {
   media_type, data, year?, number?, period? }`.
-- UI (`statements_view.rs`): "Statements" dialog for the sidebar's
-  scope (main menu "Statements"; an account's context menu, for linked
-  accounts and accounts with stored statements; the account row's badge of
-  new statements, a button): one account, a group's or all accounts, one
-  list per account with statements, among all accounts with its group's name
-  below the account's (`Scope`, GTK-free and tested); new ones
-  badged, open/save as (see §5 "Attachment blobs"). "Fetch New" there
-  fetches the scope (`StatementScope::{All, Group, Account}`), "Fetch
-  Electronic Statements" in the main menu all accounts, its toast offering
-  "Show" when new ones arrived. Documents left at the bank are reported
+- UI (`statements_view.rs`): the Statements tab, which every selection of the
+  sidebar has. It lists the statements of the account, the group's or all
+  accounts (`kontofux_app::statements_view`: `Scope`, `statement_items`)
+  newest first with a heading per year; a row names its account where there
+  are several. One `GtkListView`, filled only while the tab is shown: there
+  can be thousands. New ones are marked; a row opens its document, buttons
+  save a copy (see §5 "Attachment blobs") and show what the bank has to tell
+  with it. An account's context menu (for linked accounts and accounts with
+  stored statements) and the badge of new statements on its row select the
+  account and open the tab. "Fetch New" fetches the selection
+  (`StatementScope::{All, Group, Account}`), but asks no bank that said it
+  has no statements for an account. Documents left at the bank are reported
   ("waiting in your online banking"). "Import Transactions from File…"
   (camt/MT94x into transactions) is a different thing; its menu entry and
   dialog title don't speak of statements.

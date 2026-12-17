@@ -9,8 +9,16 @@
     <!-- GNOME's smallest (phone) size; see window_state.rs. -->
     <property name="width-request">360</property>
     <property name="height-request">294</property>
+    <!-- The header has no room for the view switcher, which moves to the
+         bottom. The width depends on the pages of the selection, see
+         KontofuxWindow::set_switcher_pages. -->
+    <child>
+      <object class="AdwBreakpoint" id="switcher_breakpoint">
+        <condition>max-width: 888sp</condition>
+      </object>
+    </child>
     <!-- Narrow: the account sidebar overlays the content (shown with the
-         header's sidebar button), the view switcher moves to the bottom
+         header's sidebar button), the view switcher is at the bottom
          (see KontofuxWindow::update_adaptive_chrome), and the summary
          cards stack. -->
     <child>
@@ -793,6 +801,20 @@
                                   </object>
                                 </child>
 
+                                <!-- Statements tab (see statements_view.rs) -->
+                                <child>
+                                  <object class="AdwViewStackPage">
+                                    <property name="name">statements</property>
+                                    <property name="title" translatable="yes">Statements</property>
+                                    <property name="icon-name">x-office-document-symbolic</property>
+                                    <property name="child">
+                                      <object class="GtkBox" id="statements_box">
+                                        <property name="orientation">vertical</property>
+                                      </object>
+                                    </property>
+                                  </object>
+                                </child>
+
                               </object>
                             </property>
                           </object>
@@ -880,14 +902,6 @@
 
   <menu id="primary_menu">
     <section>
-      <item>
-        <attribute name="label" translatable="yes">_Statements</attribute>
-        <attribute name="action">win.statements</attribute>
-      </item>
-      <item>
-        <attribute name="label" translatable="yes">_Fetch Electronic Statements</attribute>
-        <attribute name="action">win.fetch-statements</attribute>
-      </item>
       <item>
         <attribute name="label" translatable="yes">_Import Transactions from File…</attribute>
         <attribute name="action">win.import-statements</attribute>
