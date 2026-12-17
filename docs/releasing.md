@@ -116,7 +116,10 @@ If a job fails for a reason outside the tree (an approval that timed out,
 the secret, the network), re-run the failed jobs (after deleting a draft
 that was already created). If the tree needs a
 change, delete the draft and release the next patch version: never move or
-re-use a tag that was pushed.
+re-use a tag that was pushed. The version left out keeps its CHANGELOG
+section and its release in the metainfo (GNOME Software shows users every
+release since the version they have); say in both CHANGELOG sections that it
+was not published and is part of the next one.
 
 ## What the workflow does
 

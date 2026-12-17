@@ -75,6 +75,21 @@
   </branding>
 
   <releases>
+    <release version="0.0.6" date="2026-12-17" type="stable">
+      <description translate="no">
+        <p>Automatic backups of your database, and more care for the database file.</p>
+        <ul>
+          <li>Kontofux makes a backup of your database when you first change something each day (or week), before risky changes such as an import, and whenever you want; Preferences → Backups lists them</li>
+          <li>Restore a backup from Preferences or the password page: Kontofux says what it holds first, keeps your current database as a backup, and Undo brings it back</li>
+          <li>“Save a Copy…” in the main menu saves a copy of the database where you choose, for example on a USB stick</li>
+          <li>When another program replaced the database file, “Keep My Version…” saves your version and keeps the other one as a backup</li>
+          <li>When the database file is missing, Kontofux offers to restore a backup instead of creating a new database over it, and a database it can’t read is no longer called damaged</li>
+          <li>Backups keep opening with the password they were made with, also after you change it; Kontofux tells you how many there are and can delete them</li>
+          <li>Kontofux tells you when it converts your database to a newer format; this version doesn’t change the format</li>
+          <li>From 0.0.5, which was not published: a PIN or TAN dialog no longer appears for a bank operation that has already failed</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.0.5" date="2026-12-16" type="stable">
       <description translate="no">
         <p>Groundwork for apps on other systems, and a small fix for online banking.</p>

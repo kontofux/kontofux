@@ -228,38 +228,40 @@ jobs:
         with:
           persist-credentials: false
 
+      # The release files get a folder of their own outside the checkout:
+      # nothing in the repository (such as its assets/) can mix with them.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
-          path: assets
+          path: ${{ runner.temp }}/release
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-flatpak
-          path: assets
+          path: ${{ runner.temp }}/release
 
       # Exactly the tarball and the bundle, then the checksums of all
       # release files and the notes.
       - name: Check the release files
         run: |
           expected="$(printf '%s\n' "io.github.kontofux.Kontofux-$VERSION-x86_64.flatpak" "kontofux-$VERSION.tar.xz" | sort)"
-          actual="$(cd assets && find . -mindepth 1 -printf '%P\n' | sort)"
+          actual="$(cd "$RUNNER_TEMP/release" && find . -mindepth 1 -printf '%P\n' | sort)"
           [ "$actual" = "$expected" ] || {
             printf '::error::Unexpected release files:\n%s\n' "$actual"
             exit 1
           }
-          (cd assets && sha256sum -- * > SHA256SUMS)
-          cat assets/SHA256SUMS
+          (cd "$RUNNER_TEMP/release" && sha256sum -- * > SHA256SUMS)
+          cat "$RUNNER_TEMP/release/SHA256SUMS"
           python3 -I build-aux/release.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
 
       - name: Attest build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: assets/*
+          subject-path: ${{ runner.temp }}/release/*
 
       - name: Create the draft release
         run: |
-          gh release create "$GITHUB_REF_NAME" assets/* \
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/release/* \
             --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "Kontofux $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
         env:
