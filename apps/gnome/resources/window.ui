@@ -730,7 +730,7 @@
                                               <object class="AdwStatusPage">
                                                 <property name="icon-name">folder-symbolic</property>
                                                 <property name="title" translatable="yes">No Accounts in This Group</property>
-                                                <property name="description" translatable="yes">Add a new account to it, or choose this group in the “Edit” dialog of an account you have.</property>
+                                                <property name="description" translatable="yes">Add a new account, or move one here: choose “Move to Group” in its menu.</property>
                                                 <property name="child">
                                                   <object class="GtkButton">
                                                     <property name="label" translatable="yes">New _Account…</property>

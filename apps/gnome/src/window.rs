@@ -65,6 +65,7 @@ use kontofux_app::depot_rows::{self, ScopeContent};
 use kontofux_app::lifecycle::{close_after_save, close_decision, CloseAction, CloseState, PendingClose};
 use kontofux_app::row_list::Pending;
 use kontofux_app::saver::{keep_my_version_question, SaveFailure, SaveRemedy};
+use kontofux_app::sidebar_moves::{step_move, Direction, Moved, SidebarItem, SidebarMove};
 use kontofux_app::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use kontofux_app::transaction_rows::transfer_of;
 use kontofux_app::window::{
@@ -204,6 +205,10 @@ mod imp {
         /// refresh the view.
         pub(crate) rebuilding_sidebar: Cell<bool>,
 
+        /// The toast of the last move in the account list, which the next
+        /// one's replaces.
+        pub(crate) move_toast: RefCell<glib::WeakRef<adw::Toast>>,
+
         /// Which granularity the balance chart is grouped at.
         pub(crate) selected_period: Cell<kontofux_core::BalancePeriod>,
 
@@ -321,6 +326,11 @@ mod imp {
                 if win.imp().split_view.is_collapsed() {
                     win.imp().split_view.set_show_sidebar(false);
                 }
+            });
+
+            let win = obj.downgrade();
+            accounts::connect_move_keys(&self.account_list, move |item, direction| {
+                win.upgrade().is_some_and(|win| win.step_sidebar_item(item, direction))
             });
 
             // A tab catches up once it is shown.
@@ -845,6 +855,9 @@ impl KontofuxWindow {
         }
         let on_delete = on(self, |win, (id, name)| win.confirm_delete_account(id, name));
         let on_group_total = on(self, |win, (id, show)| win.app().core().set_group_show_total(id, show));
+        let on_step = on(self, |win, (item, direction)| {
+            win.step_sidebar_item(item, direction);
+        });
         let on_forget = on(self, |win, (id, name)| win.confirm_forget_dismissed(id, name));
         accounts::AccountsCallbacks {
             on_delete_requested: Box::new(move |id, name| on_delete((id, name))),
@@ -852,6 +865,11 @@ impl KontofuxWindow {
             on_edit_group_requested: on(self, |win, id| win.open_edit_group_dialog(id)),
             on_group_total_toggled: Box::new(move |id, show| on_group_total((id, show))),
             on_delete_group_requested: on(self, |win, id| win.delete_group(id)),
+            on_step_requested: Box::new(move |item, direction| on_step((item, direction))),
+            on_move_requested: on(self, |win, change| {
+                win.move_in_sidebar(change);
+            }),
+            on_move_to_new_group_requested: on(self, |win, id| win.open_move_to_new_group_dialog(id)),
             on_sync_requested: on(self, |win, id| win.synchronize(SyncScope::Account(id))),
             on_statements_requested: on(self, |win, id| {
                 crate::statements_view::present(win, AccountFilter::Account(id));
@@ -1454,20 +1472,44 @@ impl KontofuxWindow {
     /// Opens the "New Account Group" dialog; the new group comes last and
     /// gets the keyboard focus.
     fn open_add_group_dialog(&self) {
+        self.open_new_group_dialog(|win, draft| {
+            let added = win.app().core().add_group(draft)?;
+            Some(added.map(AccountFilter::Group).map_err(group_name_error_text))
+        });
+    }
+
+    /// Opens the same dialog for a group the account `id` moves into.
+    fn open_move_to_new_group_dialog(&self, id: u64) {
+        self.open_new_group_dialog(move |win, draft| {
+            let moved = win.app().core().move_to_new_group(id, draft)?;
+            Some(moved.map_err(|message| message.body).map(|moved| {
+                let row = moved.item.filter();
+                win.show_moved(moved);
+                row
+            }))
+        });
+    }
+
+    /// Opens the dialog for a new group. `save` gives the row to focus once
+    /// the dialog closed, or why the group was refused; `None`: the session
+    /// is gone, and the dialog with it.
+    fn open_new_group_dialog(
+        &self,
+        save: impl Fn(&Self, &GroupDraft) -> Option<Result<AccountFilter, String>> + 'static,
+    ) {
         let dialog = KontofuxEditGroupDialog::new_for_create();
-        let added = Rc::new(Cell::new(None));
+        let row = Rc::new(Cell::new(None));
         let weak_win = self.downgrade();
-        let new_group = Rc::clone(&added);
+        let to_focus = Rc::clone(&row);
         dialog.connect_save(move |draft| {
-            // `None`: the session is gone, and the dialog with it.
-            let result = weak_win.upgrade().and_then(|win| win.app().core().add_group(draft)).transpose();
-            new_group.set(result.map_err(group_name_error_text)?);
+            let saved = weak_win.upgrade().and_then(|win| save(&win, draft));
+            to_focus.set(saved.transpose()?);
             Ok(())
         });
         let weak_win = self.downgrade();
         dialog.connect_closed(move |_| {
-            if let (Some(win), Some(id)) = (weak_win.upgrade(), added.take()) {
-                win.focus_sidebar_row_soon(AccountFilter::Group(id));
+            if let (Some(win), Some(filter)) = (weak_win.upgrade(), row.take()) {
+                accounts::focus_row_soon(&win.imp().account_list, filter);
             }
         });
         dialog.present(Some(self));
@@ -1501,15 +1543,36 @@ impl KontofuxWindow {
         }
     }
 
-    /// Focuses the row of `filter` in the account list once the dialog or
-    /// menu closing now has given the keyboard focus back.
-    fn focus_sidebar_row_soon(&self, filter: AccountFilter) {
-        let weak = self.downgrade();
-        glib::idle_add_local_once(move || {
-            if let Some(win) = weak.upgrade() {
-                accounts::focus_row(&win.imp().account_list, filter);
+    /// Moves `item` one step up or down in the account list; whether there
+    /// was a step to make.
+    fn step_sidebar_item(&self, item: SidebarItem, direction: Direction) -> bool {
+        let step = self.app().core().with_database(|db| step_move(&db.account_groups, item, direction));
+        step.flatten().is_some_and(|change| self.move_in_sidebar(change))
+    }
+
+    /// Moves an account or a group; whether that changed anything.
+    fn move_in_sidebar(&self, change: SidebarMove) -> bool {
+        match self.app().core().move_in_sidebar(change) {
+            Some(moved) => {
+                self.show_moved(moved);
+                true
             }
-        });
+            None => false,
+        }
+    }
+
+    /// Tells that an account or a group moved: a toast to undo it, in place
+    /// of the last move's, and its new place for screen readers. Its row
+    /// gets the keyboard focus, so that it can be moved on.
+    fn show_moved(&self, moved: Moved) {
+        let imp = self.imp();
+        let toast = self.undo_toast(&moved.done.message, moved.done.undo);
+        if let Some(earlier) = imp.move_toast.replace(toast.downgrade()).upgrade() {
+            earlier.dismiss();
+        }
+        self.add_toast(toast);
+        imp.account_list.announce(&moved.announcement, gtk::AccessibleAnnouncementPriority::Medium);
+        accounts::focus_row_soon(&imp.account_list, moved.item.filter());
     }
 
     /// Asks before deleting an account, naming everything that goes with

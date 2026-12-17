@@ -56,6 +56,7 @@ fn shortcut_list() -> Vec<(String, Trigger)> {
         (pgettext("shortcut window", "Mark Reviewed or Unreviewed"), Trigger::Keys("<Control>m")),
         (pgettext("shortcut window", "Delete Transactions"), Trigger::Keys("Delete")),
         (pgettext("shortcut window", "Leave Selection Mode"), Trigger::Keys("Escape")),
+        (pgettext("shortcut window", "Move Account or Group"), Trigger::Keys("<Alt>Up <Alt>Down")),
         (pgettext("shortcut window", "Lock"), Trigger::Action("win.lock")),
         (pgettext("shortcut window", "Previous Report Period"), Trigger::Action("win.previous-period")),
         (pgettext("shortcut window", "Next Report Period"), Trigger::Action("win.next-period")),
