@@ -1071,7 +1071,6 @@ fn entries_dated_after_the_current_period_count_in_it() {
 }
 
 #[test]
-#[ignore = "R5: a 13th salary as large as the usual one splits the period"]
 fn a_thirteenth_salary_in_the_middle_of_the_month_starts_no_period() {
     let mut database = database();
     let days = pay_days(LAST_BANKING_DAY, 2026, 1, 11);
