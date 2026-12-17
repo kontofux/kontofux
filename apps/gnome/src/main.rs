@@ -59,6 +59,7 @@ mod iban_font;
 mod iban_rows;
 mod iban_text;
 mod import_dialog;
+mod item_list;
 mod logging;
 mod order_review;
 mod overview;
