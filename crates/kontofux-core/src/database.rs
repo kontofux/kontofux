@@ -1646,6 +1646,28 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "R5: the Overview counts transfers between the user's accounts as income and spending"]
+    fn financial_summary_leaves_out_transfers_between_the_accounts_shown() {
+        let mut database = Database::empty();
+        let giro = database.add_account("Bank", "Giro".into(), AccountType::Checking, eur(0));
+        let savings = database.add_account("Bank", "Savings".into(), AccountType::Savings, eur(0));
+        database.account_mut(savings).unwrap().iban = Some("DE02120300000000202051".into());
+        let salary = named_tx("Employer", eur(300_000), (2026, 5, 1));
+        let sent = Transaction {
+            counterparty_iban: Some("DE02120300000000202051".into()),
+            ..named_tx("Me", eur(-100_000), (2026, 5, 2))
+        };
+        let arrived = named_tx("Me", eur(100_000), (2026, 5, 2));
+        for (account, tx) in [(giro, salary), (giro, sent), (savings, arrived)] {
+            database.add_transaction(account, tx).unwrap();
+        }
+
+        let summary = database.financial_summary(None, SUMMARY_DAY).unwrap();
+
+        assert_eq!(summary.by_currency, vec![CurrencyFlow { income: eur(300_000), spending: eur(0) }]);
+    }
+
+    #[test]
     fn balance_history_ends_on_the_current_total_balance() {
         let database = Database::seeded(DEMO_DAY);
         let balances = database.balance_history(None, BalancePeriod::Month).unwrap();

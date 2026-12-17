@@ -995,3 +995,16 @@ fn invalid_or_unknown_marked_series_are_refused() {
     database.set_manual_recurring(None, again.clone()).unwrap();
     assert_eq!(database.report_settings().manual_recurring, [again]);
 }
+
+#[test]
+#[ignore = "R5: a savings plan counts as fixed costs"]
+fn a_savings_plan_is_no_fixed_cost() {
+    let mut database = database();
+    for offset in 0..6 {
+        push(&mut database, by_iban("Trade Republic", TELEKOM_IBAN, -50_000, monthly((2026, 6), offset, 5)));
+    }
+
+    let report = Analysis::build(&database, today()).recurring(ReportScope::All).unwrap();
+
+    assert_eq!(report.monthly_out, eur(0), "money saved, as every other figure counts it");
+}

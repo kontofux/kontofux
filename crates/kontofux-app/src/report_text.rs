@@ -1353,6 +1353,36 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "R5: the trend averages count the incomplete first period"]
+    fn a_first_period_that_began_before_the_history_is_in_no_average() {
+        use kontofux_core::reports::{Analysis, BuiltinCategory, ReportScope};
+        use kontofux_core::{AccountType, Transaction};
+        let mut database = Database::empty();
+        let giro = database.add_account("Bank", "Giro".into(), AccountType::Checking, euros(0));
+        database.set_period_mode(PeriodMode::CalendarMonth).unwrap();
+        // The bank's history begins on 29 August; 400 € a month since.
+        for (month, day, major) in [(8, 29, -10), (9, 10, -400), (10, 10, -400), (11, 10, -400), (12, 10, -400)] {
+            let booked = date(2026, month, day);
+            let tx = Transaction {
+                counterparty: "REWE Markt".into(),
+                amount: euros(major),
+                booking_date: booked,
+                ..Transaction::default()
+            };
+            database.add_transaction(giro, tx).unwrap();
+        }
+        let analysis = Analysis::build(&database, date(2026, 12, 17));
+        let groceries =
+            database.categories().iter().find(|c| c.builtin == Some(BuiltinCategory::Groceries)).unwrap().id;
+        let current = analysis.current_period(ReportScope::All);
+        let report = analysis.period_report(ReportScope::All, current).unwrap().unwrap();
+        let trend = analysis.category_trend(ReportScope::All, groceries, usize::MAX).unwrap();
+
+        assert_eq!(report.spending_by_category[0].average, Some(euros(400)));
+        assert_eq!(category_trend_average(&trend, current), Some(euros(400)));
+    }
+
+    #[test]
     fn the_category_trend_is_written_out() {
         let settings = Settings::default();
         let today = date(2026, 3, 20);

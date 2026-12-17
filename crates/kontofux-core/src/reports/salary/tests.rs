@@ -1069,3 +1069,17 @@ fn entries_dated_after_the_current_period_count_in_it() {
     let spent = analysis.drill_down(ReportScope::All, current, crate::reports::Selection::Spending);
     assert!(spent.contains(&hold) && spent.contains(&rent));
 }
+
+#[test]
+#[ignore = "R5: a 13th salary as large as the usual one splits the period"]
+fn a_thirteenth_salary_in_the_middle_of_the_month_starts_no_period() {
+    let mut database = database();
+    let days = pay_days(LAST_BANKING_DAY, 2026, 1, 11);
+    add_salaries(&mut database, &days, 300_000);
+    let extra = date(2026, 11, 14);
+    add(&mut database, payment("ACME Software GmbH", Some(iban(900)), "Weihnachtsgeld", 300_000, extra));
+
+    let analysis = Analysis::build(&database, date(2026, 12, 17));
+
+    assert_eq!(starts(&analysis).iter().map(|&(day, _)| day).collect::<Vec<_>>(), days);
+}

@@ -729,3 +729,180 @@ fn money_paid_into_a_securities_account_is_saved_not_spent() {
     assert_eq!(to_savings.amount, eur(50_000));
     assert_eq!(to_savings.children[0].kind, LineKind::Account(TransferCounterpart::Account(depot)));
 }
+
+/// The last banking day of each month from `first` to `last` of 2026, when
+/// the salary below arrives.
+fn salary_days(first: u32, last: u32) -> impl Iterator<Item = Date> {
+    let rule = crate::reports::PayDay::DayOfMonth { day: 31, shift: crate::reports::Shift::Earlier };
+    (first..=last).map(move |month| rule.date_in(2026, month))
+}
+
+/// Salary periods from the last banking day of `first` (2026) to 17
+/// December: each has 3,000 € salary and 600 € of the partner's share of
+/// the rent in, 1,200 € rent and 900 € of card payments out and 300 € moved
+/// to savings. On the days in `rebalanced`, 28,800 € come from the savings
+/// account and go on to a broker.
+fn salaried(first: u32, rebalanced: &[Date]) -> Database {
+    let mut database = database();
+    database.set_period_mode(PeriodMode::Salary).unwrap();
+    let to = |iban: &str, tx: Transaction| Transaction { counterparty_iban: Some(iban.to_string()), ..tx };
+    for day in salary_days(first, 11) {
+        push(&mut database, to(&iban(900), tx(GIRO, "ACME GmbH", "Gehalt", 300_000, day)));
+        push(&mut database, to(&iban(901), tx(GIRO, "Kim Partner", "Anteil Miete", 60_000, day.add_days(3))));
+        push(&mut database, to(&iban(902), tx(GIRO, "Hausverwaltung", "Miete", -120_000, day.add_days(4))));
+        push(&mut database, to(SAVINGS_IBAN, tx(GIRO, "Me", "", -30_000, day.add_days(5))));
+        push(&mut database, to(GIRO_IBAN, tx(SAVINGS, "Me", "", 30_000, day.add_days(5))));
+        for week in 1..=3 {
+            push(&mut database, tx(GIRO, "REWE Markt", "", -30_000, day.add_days(5 * week)));
+        }
+    }
+    for &day in rebalanced {
+        push(&mut database, to(GIRO_IBAN, tx(SAVINGS, "Me", "", -2_880_000, day)));
+        push(&mut database, to(SAVINGS_IBAN, tx(GIRO, "Me", "", 2_880_000, day)));
+        push(&mut database, tx(GIRO, "Scalable Capital", "Einzahlung", -2_880_000, day.add_days(1)));
+    }
+    database
+}
+
+const MID_DECEMBER: Date = Date::new(2026, 12, 17).unwrap();
+
+#[test]
+fn a_fixed_salary_gives_every_period_the_same_real_figures_whatever_passes_through() {
+    let moves = [date(2026, 7, 10), date(2026, 9, 10), date(2026, 11, 10)];
+    let analysis = Analysis::build(&salaried(1, &moves), MID_DECEMBER);
+
+    for scope in [ReportScope::All, ReportScope::Account(GIRO)] {
+        let trend = analysis.trend(scope, usize::MAX).unwrap();
+        assert_eq!(trend.len(), 11, "one period per salary");
+        for point in &trend {
+            assert_eq!((point.real_income, point.saved), (eur(360_000), eur(150_000)), "{scope:?} {point:?}");
+        }
+    }
+    let giro = report(&analysis, ReportScope::Account(GIRO), 10);
+    assert_eq!(giro.average.unwrap().periods, 6);
+    assert_eq!(report(&analysis, ReportScope::All, 10).average.unwrap().income, eur(360_000));
+}
+
+#[test]
+#[ignore = "R5: the averages of one account count money moved between own accounts as income and spending"]
+fn money_passing_through_an_account_is_no_average_income_or_spending() {
+    // Three times in half a year, or once in the 90 days a first sync reads.
+    let half_year = salaried(1, &[date(2026, 7, 10), date(2026, 9, 10), date(2026, 11, 10)]);
+    let first_sync = salaried(9, &[date(2026, 11, 10)]);
+    for (database, periods) in [(half_year, 6), (first_sync, 2)] {
+        let analysis = Analysis::build(&database, MID_DECEMBER);
+        let scope = ReportScope::Account(GIRO);
+
+        let average = report(&analysis, scope, analysis.current_period(scope)).average.unwrap();
+
+        assert_eq!(average.periods, periods);
+        assert_eq!((average.income, average.spending), (eur(360_000), eur(210_000)), "{periods} periods");
+    }
+}
+
+#[test]
+#[ignore = "R5: securities trades without a depot entry count as income and spending"]
+fn securities_trades_the_depot_has_no_entry_for_are_moved_not_earned_or_spent() {
+    let mut database = database();
+    database.add_account("Bank", "Depot".to_string(), AccountType::Depot, eur(0));
+    let day = |d| date(2026, 2, d);
+    push(&mut database, tx(GIRO, "Depotbank", "Wertpapierabrechnung Verkauf IE00B4L5Y983", 1_500_000, day(5)));
+    push(&mut database, tx(GIRO, "Depotbank", "Wertpapierabrechnung Kauf LU0290358497", -1_500_000, day(6)));
+    let analysis = Analysis::build(&database, day(20));
+
+    let report = report(&analysis, ReportScope::All, 0);
+
+    assert_eq!((report.moved_in, report.moved_out), (eur(1_500_000), eur(1_500_000)));
+    assert!(report.income_by_category.iter().all(|line| line.kind == LineKind::Savings));
+}
+
+#[test]
+#[ignore = "R5: an account fed from the user's other accounts always reads as overspent"]
+fn an_account_fed_from_another_one_is_not_overspent_while_it_has_money_left() {
+    // A household account: 1,500 € by standing order, 1,400 € spent.
+    let mut database = database();
+    let household = database.add_account("Bank", "Household".to_string(), AccountType::Checking, eur(0));
+    let fed =
+        Transaction { counterparty_iban: Some(GIRO_IBAN.into()), ..tx(household, "Me", "", 150_000, date(2026, 2, 1)) };
+    push(&mut database, fed);
+    push(&mut database, tx(household, "REWE Markt", "", -140_000, date(2026, 2, 10)));
+    let analysis = Analysis::build(&database, date(2026, 2, 20));
+
+    let report = report(&analysis, ReportScope::Account(household), 0);
+
+    assert_eq!(report.left_over, eur(10_000));
+    assert_eq!(crate::reports::needs_attention(&report, &[], None), [], "no “1,400 € more spent than received”");
+}
+
+#[test]
+#[ignore = "R5: a salary taken back counts as spending and halves the savings rate"]
+fn a_salary_taken_back_and_paid_again_counts_once() {
+    let mut database = database();
+    let day = |d| date(2026, 2, d);
+    push(&mut database, tx(GIRO, "ACME GmbH", "Gehalt", 300_000, day(2)));
+    let salary = key(&database, BuiltinCategory::Salary);
+    push(
+        &mut database,
+        Transaction { category_id: Some(salary), ..tx(GIRO, "ACME GmbH", "Storno Gehalt", -300_000, day(3)) },
+    );
+    push(&mut database, tx(GIRO, "ACME GmbH", "Gehalt", 300_000, day(4)));
+    push(&mut database, tx(GIRO, "REWE Markt", "", -150_000, day(5)));
+    let analysis = Analysis::build(&database, day(20));
+
+    let point = analysis.trend(ReportScope::All, 1).unwrap()[0];
+
+    assert_eq!(point.saved, eur(150_000));
+    assert_eq!((point.real_income, point.savings_rate_permille), (eur(300_000), Some(500)));
+}
+
+#[test]
+#[ignore = "R5: card bills from before the card's own history are in no figure"]
+fn card_bills_from_before_the_cards_history_count_as_spending() {
+    let mut database = database();
+    let card = database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
+    for month in 1..=6 {
+        push(&mut database, tx(GIRO, "Bank", "Kreditkartenabrechnung", -80_000, date(2026, month, 1)));
+        // The bank gave the card's purchases from May on.
+        if month >= 5 {
+            push(&mut database, tx(card, "Zalando SE", "", -80_000, date(2026, month, 10)));
+        }
+    }
+    let analysis = Analysis::build(&database, date(2026, 6, 20));
+
+    let spending: Vec<Money> =
+        analysis.trend(ReportScope::All, usize::MAX).unwrap().iter().map(|point| point.spending).collect();
+
+    assert_eq!(spending, [eur(80_000); 6], "the bill where the purchases are missing");
+}
+
+#[test]
+#[ignore = "R5: a card bill without its other side is missing from the account that paid it"]
+fn a_card_bill_leaves_the_account_that_paid_it() {
+    let mut database = database();
+    database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
+    push(&mut database, tx(GIRO, "Bank", "Kreditkartenabrechnung", -80_000, date(2026, 2, 5)));
+    let analysis = Analysis::build(&database, date(2026, 2, 20));
+
+    let giro = report(&analysis, ReportScope::Account(GIRO), 0);
+
+    assert_eq!(giro.left_over, eur(-80_000), "how the balance changed");
+}
+
+#[test]
+#[ignore = "R5: trends and their averages count periods before the account's first transaction"]
+fn a_trend_starts_with_the_accounts_own_history() {
+    let mut database = salaried(1, &[]);
+    let card = database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
+    for month in 9..=12 {
+        push(&mut database, tx(card, "Zalando SE", "", -20_000, date(2026, month, 10)));
+    }
+    let analysis = Analysis::build(&database, MID_DECEMBER);
+    let scope = ReportScope::Account(card);
+    let shopping = key(&database, BuiltinCategory::Shopping);
+
+    let first = analysis.trend(scope, usize::MAX).unwrap()[0].period_index;
+    let first_of_category = analysis.category_trend(scope, shopping, usize::MAX).unwrap()[0].period_index;
+
+    let history = analysis.period_containing(scope, date(2026, 9, 10)).unwrap();
+    assert_eq!((first, first_of_category), (history, history));
+}
