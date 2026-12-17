@@ -172,15 +172,27 @@ fn a_recorded_transaction_prefills_kind_day_amount_and_payment() {
 
 #[test]
 fn the_hint_names_transfers_first_then_payments() {
-    assert_eq!(suggestions_hint(0, 0), None);
+    let settings = Settings::default();
+    assert_eq!(suggestions_hint(&[], 0, settings), None);
     assert_eq!(
-        suggestions_hint(0, 2).as_deref(),
+        suggestions_hint(&[], 2, settings).as_deref(),
         Some("2 transactions may be payments of securities purchases or sales.")
     );
-    assert_eq!(
-        suggestions_hint(1, 2).as_deref(),
-        Some("Money to or from 1 payee may have moved between your own accounts.")
-    );
+    let transfers = |ids: &[u64], moved| TransferSuggestion {
+        key: kontofux_core::reports::PayeeKey::Name("max mustermann".into()),
+        name: "Max Mustermann".into(),
+        iban: None,
+        reason: kontofux_core::reports::SuggestionReason::OwnName,
+        transactions: ids.to_vec(),
+        latest: day(5, 4),
+        total: eur(0),
+        moved,
+    };
+    let euros = [transfers(&[1, 2], eur(4_000_000)), transfers(&[3], eur(300_000))];
+    let hint = suggestions_hint(&euros, 2, settings).unwrap();
+    assert!(hint.starts_with("3 transactions (43.000,00 € in all) may have moved money"), "{hint}");
+    let mixed = [transfers(&[1], eur(100)), transfers(&[2], usd(200))];
+    assert!(suggestions_hint(&mixed, 0, settings).unwrap().starts_with("2 transactions (1,00 € + 2,00 $ in all)"));
 }
 
 #[test]

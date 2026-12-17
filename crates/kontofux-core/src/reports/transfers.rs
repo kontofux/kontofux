@@ -136,6 +136,9 @@ pub struct TransferSuggestion {
     /// Their net amount in the currency of the newest one (others are
     /// left out).
     pub total: Money,
+    /// Their amounts in that currency added up, whichever way the money
+    /// went.
+    pub moved: Money,
 }
 
 /// The IBANs of the user's own accounts: those in Kontofux (with their
@@ -698,9 +701,12 @@ pub(super) fn group_suggestions(mut members: Vec<SuggestionMember>) -> Vec<Trans
     for chunk in members.chunk_by(|a, b| a.key == b.key) {
         let Some(latest) = chunk.last() else { continue };
         let currency = latest.amount.currency();
-        let total: i128 =
-            chunk.iter().filter(|m| m.amount.currency() == currency).map(|m| i128::from(m.amount.minor())).sum();
-        let Ok(total) = Money::from_minor_i128(total, currency) else { continue };
+        let amounts = || chunk.iter().filter(|m| m.amount.currency() == currency).map(|m| i128::from(m.amount.minor()));
+        let sums = (
+            Money::from_minor_i128(amounts().sum(), currency),
+            Money::from_minor_i128(amounts().map(i128::abs).sum(), currency),
+        );
+        let (Ok(total), Ok(moved)) = sums else { continue };
         groups.push(TransferSuggestion {
             key: latest.key.clone(),
             name: latest.name.clone(),
@@ -712,6 +718,7 @@ pub(super) fn group_suggestions(mut members: Vec<SuggestionMember>) -> Vec<Trans
             transactions: chunk.iter().map(|m| m.transaction).collect(),
             latest: latest.date,
             total,
+            moved,
         });
     }
     groups.sort_by(|a, b| (b.latest, &a.name).cmp(&(a.latest, &b.name)));

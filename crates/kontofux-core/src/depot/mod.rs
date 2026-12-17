@@ -58,6 +58,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 pub use calc::CalcError;
+pub(crate) use cash::SecuritiesTrades;
 pub use cash::{
     DepotPaymentSuggestion, PaymentDirection, MAX_PAYMENT_CANDIDATES, MAX_PAYMENT_SUGGESTIONS, MAX_REJECTED_PAYMENTS,
     PAYMENT_WINDOW_DAYS, PICKER_WINDOW_DAYS,

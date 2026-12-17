@@ -65,6 +65,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use aho_corasick::AhoCorasick;
+
 use super::model::{DividendLink, EntryKind, EntryState, PaymentLink};
 use super::{DepotError, DepotSettings, MAX_DIVIDEND_LINKS};
 use crate::reports::{normalize_capped, TransferMark, MAX_TRANSACTION_TEXT_LEN};
@@ -253,26 +255,20 @@ impl<'a> Matcher<'a> {
         let depots: Vec<DepotScope> = database
             .accounts()
             .filter(|account| account.account_type == AccountType::Depot)
-            .map(|depot| {
-                let reference = database.reference_account(depot.id).map(|account| account.id);
-                DepotScope {
-                    id: depot.id,
-                    reference,
-                    accounts: match reference {
-                        Some(reference) => vec![reference],
-                        None => connection_accounts(database, depot.id),
-                    },
-                    number: depot
-                        .account_number
-                        .as_deref()
-                        .map(word_key)
-                        .filter(|number| number.chars().count() >= MIN_DEPOT_NUMBER_CHARS),
-                    bank: DepotBank::of(database, depot),
-                    rejected: database
-                        .depot_settings(depot.id)
-                        .map(|settings| settings.rejected_payments.iter().copied().collect())
-                        .unwrap_or_default(),
-                }
+            .map(|depot| DepotScope {
+                id: depot.id,
+                reference: database.reference_account(depot.id).map(|account| account.id),
+                accounts: payment_accounts(database, depot.id),
+                number: depot
+                    .account_number
+                    .as_deref()
+                    .map(word_key)
+                    .filter(|number| number.chars().count() >= MIN_DEPOT_NUMBER_CHARS),
+                bank: DepotBank::of(database, depot),
+                rejected: database
+                    .depot_settings(depot.id)
+                    .map(|settings| settings.rejected_payments.iter().copied().collect())
+                    .unwrap_or_default(),
             })
             .collect();
         let depot_index: HashMap<u64, usize> = depots.iter().enumerate().map(|(index, d)| (d.id, index)).collect();
@@ -522,6 +518,15 @@ impl<'a> Matcher<'a> {
     }
 }
 
+/// The accounts whose transactions may be payments of the depot `depot_id`:
+/// its reference account, else the others of its bank connections.
+fn payment_accounts(database: &Database, depot_id: u64) -> Vec<u64> {
+    match database.reference_account(depot_id) {
+        Some(reference) => vec![reference.id],
+        None => connection_accounts(database, depot_id),
+    }
+}
+
 /// The accounts of the bank connections of the depot `depot_id` that
 /// aren't securities accounts.
 fn connection_accounts(database: &Database, depot_id: u64) -> Vec<u64> {
@@ -590,6 +595,81 @@ fn says_securities_trade(words: &[String]) -> bool {
             || (word == "wp"
                 && words.get(index + 1).is_some_and(|next| matches!(next.as_str(), "kauf" | "verkauf" | "abrechnung")))
     })
+}
+
+/// Finds transactions that speak of a securities trade without being
+/// linked to an entry, for reports (see `reports::analysis`).
+#[derive(Debug)]
+pub(crate) struct SecuritiesTrades {
+    depots: Vec<TradeDepot>,
+    /// Finds [`TRADE_WORD_PARTS`], ignoring ASCII case: most texts hold none
+    /// and needn't be normalised. `None` looks at every text in full.
+    parts: Option<AhoCorasick>,
+}
+
+/// A securities account a trade may be in.
+#[derive(Debug)]
+struct TradeDepot {
+    id: u64,
+    /// The accounts it is paid from, as far as known.
+    accounts: Vec<u64>,
+    /// Transactions the user said pay for nothing in it.
+    rejected: HashSet<u64>,
+}
+
+/// A part of every word [`says_securities_trade`] knows.
+const TRADE_WORD_PARTS: &[&str] = &["wertpapier", "sparplan", "effekten", "wp"];
+
+impl SecuritiesTrades {
+    /// `None` without a securities account.
+    pub(crate) fn new(database: &Database) -> Option<Self> {
+        let depots: Vec<TradeDepot> = database
+            .accounts()
+            .filter(|account| account.account_type == AccountType::Depot)
+            .map(|depot| TradeDepot {
+                id: depot.id,
+                accounts: payment_accounts(database, depot.id),
+                rejected: database
+                    .depot_settings(depot.id)
+                    .map(|settings| settings.rejected_payments.iter().copied().collect())
+                    .unwrap_or_default(),
+            })
+            .collect();
+        let parts = AhoCorasick::builder().ascii_case_insensitive(true).build(TRADE_WORD_PARTS).ok();
+        (!depots.is_empty()).then_some(SecuritiesTrades { depots, parts })
+    }
+
+    /// The securities accounts `tx` may have paid for or brought proceeds
+    /// from, if it is on a cash account and says it is a trade (not a
+    /// dividend): those paid from its account, else those of which no such
+    /// account is known. None of them if it can only be another one's, e.g.
+    /// a securities account that isn't in Kontofux.
+    pub(crate) fn depots_of(&self, tx: &Transaction) -> Option<Vec<u64>> {
+        if self.depots.iter().any(|depot| depot.id == tx.account_id) || !self.says_trade(tx) {
+            return None;
+        }
+        let paid_here = |depot: &&TradeDepot| depot.accounts.contains(&tx.account_id);
+        let known = self.depots.iter().any(|depot| paid_here(&depot));
+        Some(
+            self.depots
+                .iter()
+                .filter(|depot| if known { paid_here(depot) } else { depot.accounts.is_empty() })
+                .filter(|depot| !depot.rejected.contains(&tx.id))
+                .map(|depot| depot.id)
+                .collect(),
+        )
+    }
+
+    fn says_trade(&self, tx: &Transaction) -> bool {
+        let texts = [Some(tx.purpose.as_str()), tx.booking_text.as_deref()];
+        let texts = || texts.into_iter().flatten();
+        if self.parts.as_ref().is_some_and(|parts| !texts().any(|text| parts.is_match(text))) {
+            return false;
+        }
+        let words: Vec<Vec<String>> = texts().map(words).collect();
+        let income = |word: &String| is_dividend_word(word) || word.starts_with("wertpapierertr");
+        words.iter().any(|words| says_securities_trade(words)) && !words.iter().flatten().any(income)
+    }
 }
 
 impl Database {

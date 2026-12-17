@@ -24,35 +24,39 @@
 // loan's balance isn't money for this month).
 //
 // - Now: their booked balances plus their pending entries (also those the
-//   bank dates ahead: they count on today, see `Analysis`).
+//   bank dates ahead, up to the period's end: they count on today, see
+//   `Analysis`). Those dated later are listed (`Forecast::ahead`) but not
+//   counted: the money is still there when the period ends.
 // - Still due: the next payments of reliable recurring series (active,
 //   confidence at least 60) up to the period's end. A payment already
 //   booked moved the series' next date past it, so it isn't counted
 //   twice. In salary periods the salary itself starts the next period and
 //   is left out; transfers between two of these accounts don't change
 //   their total and are left out too.
-// - Everyday money out: per complete period (the last six, at least two)
-//   the net money out of these accounts that isn't a confident series'
-//   payment (also of one that ended) nor the salary (so card bills and
-//   transfers to savings count),
-//   scaled to the days left; the median is expected, the quartiles give
-//   the range.
+// - Everyday money out: per complete period (those `reports::usual` looks
+//   at, at least three) the net money out of these accounts that isn't a
+//   confident series' payment (also of one that ended), the salary or
+//   money moved to or from savings (one large transfer says nothing about
+//   the days left), scaled to the days left; the median is expected, the
+//   quartiles give the range. Yearly payments aren't spread here: they are
+//   due on their day.
 // - Per day: what is left after the payments still due, divided by the
 //   days until the period ends (today included), never below zero; money
 //   coming in later can't be spent before it arrives, so no day before it
 //   may drop below zero either. Only with a checking account.
 //
-// With fewer than two complete periods there is no estimate of everyday
+// With fewer than three complete periods there is no estimate of everyday
 // spending: only the payments still due. While the salary is overdue the
 // period has no end to forecast.
 
+use super::aggregate::money;
 use super::aggregate::Filter;
-use super::aggregate::{money, MIN_HISTORY_PERIODS};
-use super::analysis::{Analysis, Counterpart, NONE};
+use super::analysis::{Analysis, Counterpart, Row, NONE};
 use super::model::{Cadence, Direction, PeriodMode, SeriesKey};
 use super::recurring::MIN_FORECAST_CONFIDENCE;
 use super::scope::ReportScope;
 use super::stats::{div_round, quantile};
+use super::usual::typical;
 use crate::{AccountType, Currency, Date, Money, MoneyError};
 
 /// The chart covers at most this many days of a period.
@@ -66,7 +70,8 @@ pub struct Forecast {
     pub period_end: Date,
     /// Days after today until the period's end.
     pub days_left: i64,
-    /// The accounts' booked balances plus pending entries.
+    /// The accounts' booked balances plus pending entries dated up to the
+    /// period's end.
     pub balance_now: Money,
     /// Payments of recurring series still due by the period's end, by date.
     pub due: Vec<DuePayment>,
@@ -74,9 +79,12 @@ pub struct Forecast {
     pub due_in: Money,
     /// Their money out, as a magnitude.
     pub due_out: Money,
+    /// Pending entries the bank already dates after the period's end, by
+    /// date; in no amount here.
+    pub ahead: Vec<AheadPayment>,
     /// The salary is late: the period has no end to forecast.
     pub salary_overdue: bool,
-    /// The expected end, with at least two complete periods of history and
+    /// The expected end, with at least three complete periods of history and
     /// a salary that isn't late.
     pub projection: Option<Projection>,
     /// The balance at the end of each day of the period so far (at most
@@ -98,6 +106,17 @@ pub struct DuePayment {
     pub key: SeriesKey,
 }
 
+/// An entry the bank already shows for a day after the period's end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AheadPayment {
+    pub transaction: u64,
+    pub date: Date,
+    /// Signed: money in above zero.
+    pub amount: Money,
+    /// The counterparty as the bank wrote it; may be empty.
+    pub name: String,
+}
+
 /// The expected end of the period.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Projection {
@@ -115,7 +134,7 @@ pub struct Projection {
     /// zero before money due in arrives; never negative. Only with a
     /// checking account.
     pub per_day: Option<Money>,
-    /// How many complete periods the estimate looked at (2 to 6).
+    /// How many complete periods the estimate is from (3 to 12).
     pub periods: usize,
     /// From today (the balance now) to the period's end, one per day
     /// (none beyond 400 days).
@@ -236,6 +255,7 @@ impl Analysis {
             due_in: money(due_in, currency)?,
             due_out: money(due_out, currency)?,
             due,
+            ahead: self.ahead_payments(&accounts),
             salary_overdue,
             projection,
             actual: self.actual_balances(&accounts, period.start, balance_now)?,
@@ -255,10 +275,34 @@ impl Analysis {
         let pending: i128 = self
             .rows
             .iter()
-            .filter(|row| row.pending && self.counts(row.account, row.currency, accounts))
+            .filter(|row| row.pending && self.counts_now(row, accounts))
             .map(|row| i128::from(row.amount))
             .sum();
         booked + pending
+    }
+
+    /// Whether `row` has changed the balance, or will by the period's end.
+    fn counts_now(&self, row: &Row, accounts: &Accounts) -> bool {
+        let ahead = row.pending && row.booked > accounts.filter.end();
+        !ahead && self.counts(row.account, row.currency, accounts)
+    }
+
+    /// The pending entries dated after the period's end, by date.
+    fn ahead_payments(&self, accounts: &Accounts) -> Vec<AheadPayment> {
+        let mut ahead: Vec<AheadPayment> = self
+            .rows_between(self.today, self.today)
+            .iter()
+            .filter(|row| row.pending && row.booked > accounts.filter.end())
+            .filter(|row| self.counts(row.account, row.currency, accounts) && !self.internal(row.counterpart, accounts))
+            .map(|row| AheadPayment {
+                transaction: row.transaction,
+                date: row.booked,
+                amount: Money::from_minor(row.amount, row.currency),
+                name: self.ahead.get(&row.transaction).cloned().unwrap_or_default(),
+            })
+            .collect();
+        ahead.sort_by_key(|payment| (payment.date, payment.transaction));
+        ahead
     }
 
     fn counts(&self, account: u32, currency: Currency, accounts: &Accounts) -> bool {
@@ -322,7 +366,7 @@ impl Analysis {
     }
 
     /// The expected end from the history before period `index`; `None`
-    /// with fewer than two complete periods.
+    /// with fewer than three complete periods.
     fn projection(
         &self,
         accounts: &Accounts,
@@ -331,19 +375,17 @@ impl Analysis {
         balance_now: i128,
         due: &[DuePayment],
     ) -> Result<Option<Projection>, MoneyError> {
-        let history = self.history_periods(&accounts.filter, index);
-        if history.len() < MIN_HISTORY_PERIODS {
-            return Ok(None);
-        }
+        let history = accounts.filter.complete_before(index);
         let currency = accounts.currency;
         let left = i128::from(days_left);
-        let mut everyday: Vec<i128> = history
+        let everyday: Vec<i128> = history
             .iter()
             .map(|period| {
                 let out: i128 = self
                     .rows_between(period.start, period.end)
                     .iter()
                     .filter(|row| self.counts(row.account, row.currency, accounts) && !row.salary)
+                    .filter(|row| !self.moves_savings(row))
                     .filter(|row| {
                         // Confident series' payments are due payments, not
                         // everyday ones (also when they ended: they won't
@@ -359,6 +401,8 @@ impl Analysis {
                 div_round(out.max(0) * left, i128::from(period.days().max(1)))
             })
             .collect();
+        let Some(usual) = typical(&everyday) else { return Ok(None) };
+        let mut everyday = everyday[everyday.len().saturating_sub(usual.periods)..].to_vec();
         let (Some(low_out), Some(median_out), Some(high_out)) =
             (quantile(&mut everyday, 250), quantile(&mut everyday, 500), quantile(&mut everyday, 750))
         else {
@@ -394,7 +438,7 @@ impl Analysis {
             high_end: money(base - low_out, currency)?,
             everyday_out: money(median_out, currency)?,
             per_day: per_day.map(|amount| money(amount, currency)).transpose()?,
-            periods: history.len(),
+            periods: usual.periods,
             days,
         }))
     }
@@ -412,7 +456,7 @@ impl Analysis {
         loop {
             balances.push(ForecastDay { date, balance: money(running, accounts.currency)? });
             while let Some(row) = rows.next_if(|row| row.day == date) {
-                if self.counts(row.account, row.currency, accounts) {
+                if self.counts_now(row, accounts) {
                     running -= i128::from(row.amount);
                 }
             }

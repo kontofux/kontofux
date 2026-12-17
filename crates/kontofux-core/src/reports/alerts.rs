@@ -48,9 +48,8 @@ pub enum AlertLevel {
 pub enum Attention {
     /// The balance is expected to drop below zero before the period ends.
     Shortfall(Shortfall),
-    /// More spent than earned so far: by `amount` (above zero). Refunds
-    /// lower the spending and money moved between own accounts doesn't
-    /// count (`PeriodReport::saved` is negative).
+    /// More spent than received so far, by `amount` (above zero): see
+    /// [`PeriodReport::overspent`].
     Overspent { amount: Money },
     /// A budget nearly used up, spent too fast or exceeded (its pace says
     /// which).
@@ -79,11 +78,7 @@ pub fn needs_attention(report: &PeriodReport, budgets: &[BudgetStatus], forecast
     if let Some(shortfall) = forecast.and_then(Forecast::shortfall) {
         items.push(Attention::Shortfall(shortfall));
     }
-    if report.saved.is_negative() {
-        if let Ok(amount) = report.saved.checked_neg() {
-            items.push(Attention::Overspent { amount });
-        }
-    }
+    items.extend(report.overspent().map(|amount| Attention::Overspent { amount }));
     let mut warned: Vec<&BudgetStatus> = budgets.iter().filter(|status| status.pace.level().is_some()).collect();
     // The most urgent first, then the furthest over or most used; the
     // budgets' order (as added) breaks ties.
@@ -125,20 +120,24 @@ mod tests {
             currency: Currency::EUR,
             income: eur(100_000),
             spending: eur(100_000 - left_over),
-            left_over: eur(left_over),
-            refunds: eur(0),
             moved_in: eur(0),
             moved_out: eur(0),
+            left_over: eur(left_over),
+            refunds: eur(0),
             saved: eur(left_over),
             savings_rate_permille: None,
-            average: None,
+            usual: None,
+            complete_before: 0,
             spending_by_category: Vec::new(),
             income_by_category: Vec::new(),
+            moved_in_by_account: Vec::new(),
+            moved_out_by_account: Vec::new(),
             uncategorised_count: 0,
             transaction_count: 0,
             pending_count: 0,
             pace: None,
             excluded_currencies: Vec::new(),
+            only_credit_cards: false,
         }
     }
 
@@ -181,6 +180,7 @@ mod tests {
                 .collect(),
             due_in: eur(0),
             due_out: eur(0),
+            ahead: Vec::new(),
             salary_overdue: false,
             projection: None,
             actual: vec![crate::reports::ForecastDay { date: date(10), balance: eur(balance_now) }],
@@ -284,7 +284,18 @@ mod tests {
         // left over is negative, but nothing was spent beyond the income.
         let moved = PeriodReport { moved_out: eur(60_000), saved: eur(10_000), ..report(-50_000, true) };
         assert!(needs_attention(&moved, &[], None).is_empty());
-        let overspent = PeriodReport { saved: eur(-2_000), ..report(10_000, true) };
-        assert_eq!(kinds(&needs_attention(&overspent, &[], None)), ["overspent 2000"]);
+        // Money from them was received: fine while some of it is left.
+        let fed = PeriodReport { moved_in: eur(12_000), saved: eur(-2_000), ..report(10_000, true) };
+        assert!(needs_attention(&fed, &[], None).is_empty());
+        let fed_too_little = PeriodReport { moved_in: eur(1_500), saved: eur(-2_000), ..report(-500, true) };
+        assert_eq!(kinds(&needs_attention(&fed_too_little, &[], None)), ["overspent 500"]);
+        let moved_and_overspent = PeriodReport { moved_out: eur(3_000), saved: eur(-2_000), ..report(-5_000, true) };
+        assert_eq!(kinds(&needs_attention(&moved_and_overspent, &[], None)), ["overspent 2000"]);
+    }
+
+    #[test]
+    fn a_credit_card_alone_is_never_overspent() {
+        let card = PeriodReport { only_credit_cards: true, ..report(-5_000, true) };
+        assert!(needs_attention(&card, &[], None).is_empty(), "its bill comes later");
     }
 }

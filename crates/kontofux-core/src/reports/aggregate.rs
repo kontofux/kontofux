@@ -32,22 +32,35 @@
 //   one to or from an account outside the scope (or outside Kontofux) is
 //   money moved: to or from savings and investments (a savings or
 //   investment account, or an account outside Kontofux kept for savings)
-//   or to or from "your other accounts";
-// - else its category's role decides, by direction: money in of an income
-//   category is income; money in of a spending category is a refund;
-//   money in or out of a saving category is money moved from or to
-//   savings; money out of any other category is spending; excluded
-//   categories are ignored; without a category, money in is income and
-//   money out spending.
+//   or to or from "your other accounts"; a purchase or sale of securities
+//   is such a transfer between the cash account and the securities account:
+//   by the entry it is linked to, else by its text. Then it stays in the
+//   scope only if every securities account it may be with is in it (see
+//   `SecuritiesTrades::depots_of`), else it is moved to or from savings;
+// - else its category's role decides: income categories add up to income,
+//   both directions (a salary taken back is no spending), spending
+//   categories to spending, both directions (a refund lowers it); money in
+//   or out of a saving category is moved from or to savings; without a
+//   category, money in is income and money out spending;
+// - a card bill (the built-in "Credit Card Statement" category) without its
+//   booking on the card is ignored where the card's purchases are in the
+//   scope, moved to the card where they are on an account outside it, and
+//   spending where Kontofux doesn't know them (from before the card's
+//   history); other excluded categories are neither income nor spending,
+//   so their money is listed with the money moved to other accounts;
+// - an entry the bank dates after the current period's end isn't counted
+//   yet (the forecast lists it).
 //
-// Income is all money in and spending all money out (both never below
-// zero), so what is left over is the balance change of the scope's
-// accounts (but for excluded categories and other currencies). The lines
-// say what it was: purchases by category, money moved to savings and to
-// other accounts; income by category, refunds, money moved from savings
-// and from other accounts. The savings rate looks only at real income and
-// real spending: refunds lower the spending they belong to, and moving
-// money between own accounts is neither.
+// Income, spending and the money moved always add up to `left_over`: the
+// balance change of the scope's accounts and, if it has securities
+// accounts, what was put into them (but for other currencies); their price
+// changes are in no figure. Spending
+// is never below zero: where more came back than was spent in a period, the
+// rest is income ("refunds").
+//
+// What is usual is described in `reports::usual`, single categories are
+// compared with their plain average (most have periods without any, so a
+// median says nothing). Both look only at complete periods (`is_complete`).
 //
 // Pending transactions count. Sums are `i128` and turn back into `Money`
 // with an error instead of overflowing.
@@ -55,17 +68,14 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::analysis::{Analysis, Counterpart, Row, ScopePlan, NONE};
-use super::model::{CategoryRole, Direction};
+use super::model::{BuiltinCategory, CategoryRole, Direction};
 use super::periods::Period;
+use super::recurring::SeriesStatus;
 use super::scope::ReportScope;
-use super::stats::{div_round, median};
+use super::stats::div_round;
 use super::transfers::TransferCounterpart;
-use crate::{Currency, Date, Money, MoneyError};
-
-/// How many previous periods averages and the pace look at.
-pub(super) const HISTORY_PERIODS: usize = 6;
-/// Fewest previous periods for an average or a pace.
-pub(super) const MIN_HISTORY_PERIODS: usize = 2;
+use super::usual::{typical, MAX_USUAL_PERIODS, MIN_USUAL_PERIODS};
+use crate::{AccountType, Currency, Date, Money, MoneyError};
 
 /// The figures of one period in one scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,59 +87,112 @@ pub struct PeriodReport {
     pub is_current: bool,
     /// The report currency; every amount is in it.
     pub currency: Currency,
-    /// All money in: income, refunds, money moved from savings and from
-    /// the user's accounts outside the scope.
+    /// Money earned: without money moved between the user's accounts.
+    /// Below zero only if more was taken back than came in.
     pub income: Money,
-    /// All money out, as a positive amount: purchases, money moved to
-    /// savings and to the user's accounts outside the scope.
+    /// Money spent, as a positive amount: net of refunds and without money
+    /// moved between the user's accounts. Never below zero.
     pub spending: Money,
-    /// `income - spending`: for one account, how its balance changed.
-    pub left_over: Money,
-    /// Of `income`: money back in spending categories.
-    pub refunds: Money,
-    /// Of `income`: moved from savings and the user's accounts outside the
-    /// scope.
+    /// Moved from savings and the user's accounts outside the scope.
     pub moved_in: Money,
-    /// Of `spending`: moved to savings and the user's accounts outside the
-    /// scope.
+    /// Moved to savings and the user's accounts outside the scope.
     pub moved_out: Money,
-    /// Real income minus real spending (refunds lowering spending, moves
-    /// between own accounts left out): `left_over + moved_out - moved_in`.
-    /// Negative when more was spent than earned.
+    /// How the balance of the scope's accounts changed, with what was put
+    /// into its securities accounts but without their price changes:
+    /// `income - spending + moved_in - moved_out`.
+    pub left_over: Money,
+    /// Money back in spending categories, which `spending` is net of.
+    pub refunds: Money,
+    /// `income - spending`: negative when more was spent than earned.
     pub saved: Money,
-    /// `saved` of real income (`income - refunds - moved_in`) in
-    /// thousandths, rounded; `None` unless real income is above zero.
+    /// `saved` of `income` in thousandths, rounded; `None` unless income is
+    /// above zero.
     pub savings_rate_permille: Option<i32>,
-    /// The average of the previous complete periods, with at least two.
-    pub average: Option<Averages>,
-    /// Money out by line, the largest first: purchases per top-level
-    /// category (children inside), without a category, moved to savings,
-    /// moved to other accounts. They add up to `spending`.
+    /// What is usual, from the complete periods before this one; `None`
+    /// with fewer than [`MIN_USUAL_PERIODS`].
+    pub usual: Option<Usual>,
+    /// How many complete periods there are before this one (at most
+    /// [`MAX_USUAL_PERIODS`] are counted).
+    pub complete_before: usize,
+    /// Spending by line, the largest first: per top-level category
+    /// (children inside), without a category, and the categories with more
+    /// refunded than spent as one line below zero. They add up to
+    /// `spending`.
     pub spending_by_category: Vec<CategoryLine>,
-    /// Money in by line, like `spending_by_category`: income per category,
-    /// refunds, without a category, moved from savings and from other
-    /// accounts. They add up to `income`.
+    /// Income by line, like `spending_by_category`. They add up to
+    /// `income`.
     pub income_by_category: Vec<CategoryLine>,
+    /// Where `moved_in` came from: savings and other accounts.
+    pub moved_in_by_account: Vec<CategoryLine>,
+    /// Where `moved_out` went: savings and other accounts.
+    pub moved_out_by_account: Vec<CategoryLine>,
     /// Transactions counted as income or spending without a category.
     pub uncategorised_count: usize,
     /// Transactions counted in any figure.
     pub transaction_count: usize,
     /// Of `transaction_count`, those not booked yet.
     pub pending_count: usize,
-    /// For the current period: purchases so far against the usual.
+    /// For the current period: spending so far against the usual.
     pub pace: Option<Pace>,
     /// Currencies of transactions in the scope and period left out.
     pub excluded_currencies: Vec<Currency>,
+    /// Every cash account in the scope is a credit card: its money comes in when
+    /// its bill is paid, so spending more than it received is no warning.
+    pub only_credit_cards: bool,
 }
 
-/// Averages of previous complete periods.
+impl PeriodReport {
+    /// By how much more was spent than received (above zero), if it was:
+    /// also counting money moved in from the user's other accounts (an
+    /// account fed by them is fine while it has money left), never for a
+    /// credit card alone.
+    pub fn overspent(&self) -> Option<Money> {
+        if self.only_credit_cards || !self.saved.is_negative() || !self.left_over.is_negative() {
+            return None;
+        }
+        // Money moved away isn't spent, money moved in was received.
+        let closest = if self.saved.minor() > self.left_over.minor() { self.saved } else { self.left_over };
+        closest.checked_neg().ok()
+    }
+}
+
+/// What is usual in a scope (see `reports::usual`), each figure on its own:
+/// they needn't add up exactly. Payments that come every two months or
+/// less often count with their share of a month.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Averages {
-    /// How many periods (2 to 6).
+pub struct Usual {
+    pub income: UsualAmount,
+    pub spending: UsualAmount,
+    pub left_over: UsualAmount,
+}
+
+impl Usual {
+    /// What is usually saved of the usual income, in thousandths; `None`
+    /// unless that is above zero.
+    pub fn savings_rate_permille(&self) -> Option<i32> {
+        let (income, spending) = (i128::from(self.income.amount.minor()), i128::from(self.spending.amount.minor()));
+        savings_rate(income - spending, income)
+    }
+}
+
+/// One usual amount and the periods it is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsualAmount {
+    pub amount: Money,
+    /// Of how many complete periods it is the median
+    /// ([`MIN_USUAL_PERIODS`] to [`MAX_USUAL_PERIODS`]).
     pub periods: usize,
-    pub income: Money,
-    pub spending: Money,
-    pub left_over: Money,
+    /// These are the periods since a lasting change (a pay rise, a new
+    /// rent), not all there are.
+    pub since_change: bool,
+}
+
+/// The mean of a category over complete periods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Average {
+    pub amount: Money,
+    /// How many periods ([`MIN_USUAL_PERIODS`] to [`MAX_USUAL_PERIODS`]).
+    pub periods: usize,
 }
 
 /// What one line of a period's money in or out is.
@@ -140,8 +203,9 @@ pub enum LineKind {
     Category(u64),
     /// Without a category.
     Uncategorised,
-    /// Money in only: money back in spending categories, with a child line
-    /// per category.
+    /// The spending categories with more refunded than spent in the period,
+    /// with a child line per category: below zero in the spending list. In
+    /// the income list if more was refunded than spent altogether.
     Refunds,
     /// Moved to (money out) or from (money in) savings and investments:
     /// saving categories and savings accounts outside the scope, with a
@@ -158,41 +222,43 @@ pub enum LineKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CategoryLine {
     pub kind: LineKind,
-    /// The money in (in an income list) or out (in a spending list), never
-    /// negative; includes the children's.
+    /// The money in (in a list of money in) or out (of money out), net;
+    /// includes the children's. Below zero only for [`LineKind::Refunds`],
+    /// a child with more refunded than spent, and income taken back.
     pub amount: Money,
-    /// Of the list's total, in thousandths; `None` if that isn't positive.
+    /// Of the list's total, in thousandths; `None` if that or the line
+    /// isn't positive.
     pub share_permille: Option<i32>,
-    /// Over the previous complete periods (with at least two).
-    pub average: Option<Money>,
+    /// Over the complete periods before (see [`Average`]); only for
+    /// categories.
+    pub average: Option<Average>,
     /// Its transactions in the period (incl. the children's).
     pub count: usize,
     /// The lines inside it with transactions, the largest first.
     pub children: Vec<CategoryLine>,
 }
 
-/// How purchases in the current period compare with earlier periods.
+/// How spending in the current period compares with earlier periods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pace {
-    /// Purchases (spending without money moved to own accounts) in the
-    /// current period so far.
+    /// [`PeriodReport::spending`] so far.
     pub spent_so_far: Money,
-    /// The median, over the previous complete periods, of what was spent
-    /// on purchases by the same day of the period.
+    /// What was usually spent by the same day of the period (see
+    /// `reports::usual`; yearly payments only count on the day they are
+    /// made).
     pub typical_by_this_day: Money,
 }
 
-/// One period's totals in a trend.
+/// One period's totals in a trend, as [`PeriodReport`] has them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrendPoint {
     pub period_index: usize,
+    /// It is over and its figures are whole: what is usual is taken from
+    /// such periods only.
+    pub complete: bool,
     pub income: Money,
     pub spending: Money,
     pub left_over: Money,
-    /// Income without refunds and money moved from own accounts (see
-    /// `PeriodReport::savings_rate_permille`).
-    pub real_income: Money,
-    /// Real income less real spending (`PeriodReport::saved`).
     pub saved: Money,
     pub savings_rate_permille: Option<i32>,
 }
@@ -205,11 +271,12 @@ pub enum Selection {
     Category { id: u64, direction: Option<Direction> },
     /// Counted as income (`In`) or spending (`Out`) without a category.
     Uncategorised(Direction),
-    /// All money in.
+    /// What [`PeriodReport::income`] is made of (refunds aside).
     Income,
-    /// All money out.
+    /// What [`PeriodReport::spending`] is made of, refunds included.
     Spending,
-    /// Money back in spending categories.
+    /// Those of [`LineKind::Refunds`]: of the spending categories with more
+    /// refunded than spent.
     Refunds,
     /// Moved to (`Out`) or from (`In`) savings and investments.
     Savings(Direction),
@@ -223,6 +290,8 @@ pub enum Selection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CategoryTrendPoint {
     pub period_index: usize,
+    /// As [`TrendPoint::complete`].
+    pub complete: bool,
     /// Net and never below zero, as budgets count: money in less money out
     /// for an income category, money out less money in otherwise (refunds
     /// lower spending); includes the children's.
@@ -236,20 +305,21 @@ pub struct CategoryTrendPoint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
     Ignored,
-    /// Counted by its category (an index, or [`NONE`]); the amount's sign
-    /// says which way.
+    /// Counted by its category (an index, or [`NONE`]); the role and the
+    /// amount's sign say how.
     Category(u32),
+    /// In a category the user counts as neither income nor spending.
+    Excluded(u32),
     /// Moved to or from one of the user's accounts outside the scope.
     Moved(Counterpart),
 }
 
-/// Where a row's money goes within its direction's list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Slot {
-    /// A category's own amount (a top-level category or a child).
-    Category(u32),
-    Uncategorised,
-    Account(Counterpart),
+/// What money of a class is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Flow {
+    Income,
+    Spending,
+    Moved,
 }
 
 /// A top-level line of a list.
@@ -257,7 +327,6 @@ enum Slot {
 enum Line {
     Category(u32),
     Uncategorised,
-    Refunds,
     Savings,
     OtherAccounts,
 }
@@ -269,40 +338,77 @@ enum Child {
     Account(Counterpart),
 }
 
-/// Amounts (magnitudes) and counts per slot of one direction.
-type SlotSums = HashMap<Slot, (i128, usize)>;
-
-/// Sums over some rows of one scope and currency, in minor units.
+/// A line's amount and count (including its children's), and its
+/// children's.
 #[derive(Debug, Default)]
-struct Sums {
-    /// Money in, by slot.
-    incoming: SlotSums,
-    /// Money out (as magnitudes), by slot.
-    outgoing: SlotSums,
-    income: i128,
-    spending: i128,
+struct LineSum {
+    total: (i128, usize),
+    children: HashMap<Child, (i128, usize)>,
+}
+
+type Lines = HashMap<Line, LineSum>;
+
+/// Totals over some rows of one scope and currency, in minor units.
+#[derive(Debug, Default, Clone, Copy)]
+struct Totals {
+    /// Net money in of income.
+    earned: i128,
+    /// Net money out of spending: below zero if more was refunded.
+    spent: i128,
+    /// Money in of spending categories, which `spent` is net of.
     refunds: i128,
     moved_in: i128,
     moved_out: i128,
     count: usize,
     pending: usize,
+}
+
+impl Totals {
+    /// What was refunded beyond what was spent counts as income.
+    fn income(&self) -> i128 {
+        self.earned + (-self.spent).max(0)
+    }
+
+    fn spending(&self) -> i128 {
+        self.spent.max(0)
+    }
+
+    fn saved(&self) -> i128 {
+        self.earned - self.spent
+    }
+
+    fn left_over(&self) -> i128 {
+        self.saved() + self.moved_in - self.moved_out
+    }
+}
+
+/// [`Totals`] with their lines.
+#[derive(Debug, Default)]
+struct Sums {
+    totals: Totals,
+    /// Net money in.
+    income: Lines,
+    /// Net money out.
+    spending: Lines,
+    moved_in: Lines,
+    moved_out: Lines,
     other_currencies: BTreeSet<Currency>,
 }
 
-impl Sums {
-    fn real_income(&self) -> i128 {
-        self.income - self.refunds - self.moved_in
-    }
-
-    /// Real income less real spending.
-    fn saved(&self) -> i128 {
-        self.income - self.spending + self.moved_out - self.moved_in
-    }
-
-    /// Spending without money moved to own accounts.
-    fn purchases(&self) -> i128 {
-        self.spending - self.moved_out
-    }
+/// Where the purchases that card bills pay for are.
+#[derive(Debug)]
+struct CardBills {
+    /// The user has a credit card account.
+    any_card: bool,
+    /// From this day on, a card in the scope has purchases: the start of
+    /// the period its first one is in (so no period holds a bill and the
+    /// purchases, or neither).
+    in_scope: Option<Date>,
+    /// The same for the cards outside the scope, and which it is if there
+    /// is only one.
+    outside: Option<(Date, Counterpart)>,
+    /// The scope has a checking account: bills are paid within it.
+    payer_in_scope: bool,
 }
 
 /// One query's scope: which accounts, which currency and which periods
@@ -315,11 +421,70 @@ pub(super) struct Filter<'a> {
     pub(super) earliest: Date,
     /// The periods of the scope's report cycle.
     pub(super) plan: &'a ScopePlan,
+    cards: CardBills,
 }
 
 impl Filter<'_> {
     pub(super) fn periods(&self) -> &[Period] {
         &self.plan.periods
+    }
+
+    /// The last day of the current period.
+    pub(super) fn end(&self) -> Date {
+        self.periods().last().map_or(Date::MAX, |period| period.end)
+    }
+
+    /// The index of the first period with a transaction of the scope.
+    fn first_period(&self) -> usize {
+        let periods = self.periods();
+        periods.partition_point(|period| period.end < self.earliest).min(periods.len().saturating_sub(1))
+    }
+
+    /// Whether the figures of period `index` are whole: it is over, it
+    /// began after the scope's first transaction (an account whose bank
+    /// gave a shorter history has no near-empty periods) and no checking
+    /// account of the scope has a gap in its history there.
+    fn is_complete(&self, index: usize) -> bool {
+        let periods = self.periods();
+        index + 1 < periods.len()
+            && periods[index].start >= self.earliest
+            && !self.plan.gaps.get(index).is_some_and(|gaps| gaps.iter().any(|&account| self.mask[account as usize]))
+    }
+
+    /// The latest complete periods before period `index`, at most
+    /// [`MAX_USUAL_PERIODS`], the oldest first: what usual amounts,
+    /// averages, suggestions and the forecast look at.
+    pub(super) fn complete_before(&self, index: usize) -> Vec<Period> {
+        let mut periods: Vec<Period> = (self.first_period()..index.min(self.periods().len()))
+            .rev()
+            .filter(|&index| self.is_complete(index))
+            .take(MAX_USUAL_PERIODS)
+            .map(|index| self.periods()[index])
+            .collect();
+        periods.reverse();
+        periods
+    }
+}
+
+/// The share per period of the payments that come every two months or less
+/// often, by series (an index into `Analysis::recurring`): a period with
+/// one isn't unusual, and one without still has to save up for it.
+#[derive(Debug, Default)]
+pub(super) struct RarePayments(HashMap<u32, (Class, Flow, i128)>);
+
+impl RarePayments {
+    pub(super) fn has(&self, row: &Row) -> bool {
+        self.0.contains_key(&row.series)
+    }
+
+    /// Their shares, counted with `count` (signed, money in above zero).
+    fn sum(&self, count: impl Fn(Flow, i128) -> i128) -> i128 {
+        self.0.values().map(|&(_, flow, share)| count(flow, share)).sum()
+    }
+
+    /// Of those `counts` picks by class (signed, money in above zero).
+    pub(super) fn sum_of(&self, counts: impl Fn(Class) -> bool) -> i128 {
+        self.0.values().filter(|(class, ..)| counts(*class)).map(|&(.., share)| share).sum()
     }
 }
 
@@ -332,41 +497,52 @@ impl Analysis {
         Some(self.build_report(&filter, index, period))
     }
 
+    /// What is usual in `scope` by now: from the complete periods before
+    /// the current one. `None` with fewer than [`MIN_USUAL_PERIODS`].
+    pub fn usual(&self, scope: ReportScope) -> Result<Option<Usual>, MoneyError> {
+        let filter = self.filter(scope);
+        let current = filter.periods().len().saturating_sub(1);
+        self.usual_before(&filter, current, &filter.complete_before(current))
+    }
+
     /// Income, spending, left over and savings rate of the newest `count`
-    /// periods (all with `usize::MAX`), oldest first; one pass over their
-    /// transactions.
+    /// periods (all with `usize::MAX`) since the scope's first transaction,
+    /// oldest first; one pass over their transactions.
     pub fn trend(&self, scope: ReportScope, count: usize) -> Result<Vec<TrendPoint>, MoneyError> {
         let filter = self.filter(scope);
         let periods = filter.periods();
-        let first = periods.len().saturating_sub(count);
-        let mut totals: Vec<Sums> = (first..periods.len()).map(|_| Sums::default()).collect();
+        let first = periods.len().saturating_sub(count).max(filter.first_period());
+        let mut totals = vec![Totals::default(); periods.len().saturating_sub(first)];
+        if count == 0 {
+            totals.clear();
+        }
         self.for_each_in_periods(periods, first, |offset, row| {
-            if let Some(class) = self.classify(row, &filter) {
-                self.add_totals(&mut totals[offset], row, class);
+            if let (Some(totals), Some(class)) = (totals.get_mut(offset), self.classify(row, &filter)) {
+                self.add(totals, row, class);
             }
         });
         totals
             .into_iter()
             .enumerate()
-            .map(|(offset, sums)| {
+            .map(|(offset, totals)| {
                 Ok(TrendPoint {
                     period_index: first + offset,
-                    income: money(sums.income, filter.currency)?,
-                    spending: money(sums.spending, filter.currency)?,
-                    left_over: money(sums.income - sums.spending, filter.currency)?,
-                    real_income: money(sums.real_income(), filter.currency)?,
-                    saved: money(sums.saved(), filter.currency)?,
-                    savings_rate_permille: savings_rate(sums.saved(), sums.real_income()),
+                    complete: filter.is_complete(first + offset),
+                    income: money(totals.income(), filter.currency)?,
+                    spending: money(totals.spending(), filter.currency)?,
+                    left_over: money(totals.left_over(), filter.currency)?,
+                    saved: money(totals.saved(), filter.currency)?,
+                    savings_rate_permille: savings_rate(totals.saved(), totals.income()),
                 })
             })
             .collect()
     }
 
     /// The net amount of `category` (with its children) in each of the
-    /// newest `count` periods, oldest first, with its budget; amounts are
-    /// money in less money out for an income category, money out less
-    /// money in otherwise, never below zero (as budgets count). Empty for
-    /// an unknown category.
+    /// newest `count` periods since the scope's first transaction, oldest
+    /// first, with its budget; amounts are money in less money out for an
+    /// income category, money out less money in otherwise, never below zero
+    /// (as budgets count). Empty for an unknown category.
     pub fn category_trend(
         &self,
         scope: ReportScope,
@@ -378,13 +554,18 @@ impl Analysis {
         };
         let filter = self.filter(scope);
         let periods = filter.periods();
-        let first = periods.len().saturating_sub(count);
-        let mut totals = vec![0i128; periods.len() - first];
+        let first = periods.len().saturating_sub(count).max(filter.first_period());
+        let mut totals = vec![0i128; periods.len().saturating_sub(first)];
+        if count == 0 {
+            totals.clear();
+        }
         let income = self.node(wanted).role == CategoryRole::Income;
         self.for_each_in_periods(periods, first, |offset, row| {
-            if self.counts_towards(self.classify(row, &filter), wanted) {
-                let amount = i128::from(row.amount);
-                totals[offset] += if income { amount } else { -amount };
+            if let Some(total) = totals.get_mut(offset) {
+                if self.counts_towards(self.classify(row, &filter), wanted) {
+                    let amount = i128::from(row.amount);
+                    *total += if income { amount } else { -amount };
+                }
             }
         });
         // A paused budget (see `budgets`) draws no line.
@@ -400,6 +581,7 @@ impl Analysis {
                 let period = &periods[first + offset];
                 Ok(CategoryTrendPoint {
                     period_index: first + offset,
+                    complete: filter.is_complete(first + offset),
                     amount: money(total.max(0), filter.currency)?,
                     budget: budget.and_then(|budget| super::budgets::limit_for(budget, period, filter.currency)),
                 })
@@ -421,38 +603,31 @@ impl Analysis {
             },
             _ => None,
         };
+        let refunded: Vec<Line> = match selection {
+            Selection::Refunds => {
+                let spending = self.sums(&filter, period.start, period.end).spending;
+                spending.into_iter().filter(|(_, sum)| sum.total.0 < 0).map(|(line, _)| line).collect()
+            }
+            _ => Vec::new(),
+        };
         self.rows_between(period.start, period.end)
             .iter()
             .filter(|row| {
                 let Some(class) = self.classify(row, &filter) else { return false };
-                if class == Class::Ignored {
-                    return false;
-                }
+                let Some(flow) = self.flow(class, row) else { return false };
                 let direction = if row.amount > 0 { Direction::In } else { Direction::Out };
-                let role = |c: u32| (c != NONE).then(|| self.node(c).role);
+                let line = || self.place(class, flow).map(|(line, _)| line);
                 match selection {
                     Selection::Category { direction: wanted_direction, .. } => {
                         wanted.is_some_and(|wanted| self.counts_towards(Some(class), wanted))
                             && wanted_direction.is_none_or(|d| d == direction)
                     }
                     Selection::Uncategorised(d) => class == Class::Category(NONE) && d == direction,
-                    Selection::Income => direction == Direction::In,
-                    Selection::Spending => direction == Direction::Out,
-                    Selection::Refunds => {
-                        direction == Direction::In
-                            && matches!(class, Class::Category(c) if role(c) == Some(CategoryRole::Spending))
-                    }
-                    Selection::Savings(d) => {
-                        d == direction
-                            && match class {
-                                Class::Category(c) => role(c) == Some(CategoryRole::Saving),
-                                Class::Moved(counterpart) => self.is_savings(counterpart),
-                                Class::Ignored => false,
-                            }
-                    }
-                    Selection::OtherAccounts(d) => {
-                        d == direction && matches!(class, Class::Moved(c) if !self.is_savings(c))
-                    }
+                    Selection::Income => flow == Flow::Income,
+                    Selection::Spending => flow == Flow::Spending,
+                    Selection::Refunds => flow == Flow::Spending && line().is_some_and(|line| refunded.contains(&line)),
+                    Selection::Savings(d) => d == direction && line() == Some(Line::Savings),
+                    Selection::OtherAccounts(d) => d == direction && line() == Some(Line::OtherAccounts),
                     Selection::Account { account, direction: d } => {
                         d == direction && matches!(class, Class::Moved(c) if self.public_counterpart(c) == account)
                     }
@@ -471,7 +646,36 @@ impl Analysis {
             .filter_map(|(earliest, &included)| earliest.filter(|_| included))
             .min()
             .unwrap_or(self.today);
-        Filter { currency: self.report_currency(scope), mask, earliest, plan: self.plan(scope) }
+        let plan = self.plan(scope);
+        let cards = self.card_bills(&mask, &plan.periods);
+        Filter { currency: self.report_currency(scope), mask, earliest, plan, cards }
+    }
+
+    fn card_bills(&self, mask: &[bool], periods: &[Period]) -> CardBills {
+        let mut cards = CardBills { any_card: false, in_scope: None, outside: None, payer_in_scope: false };
+        for (index, info) in self.account_info.iter().enumerate() {
+            let Some(info) = info else { continue };
+            let in_scope = mask[index];
+            match info.account_type {
+                AccountType::Checking => cards.payer_in_scope |= in_scope,
+                AccountType::CreditCard => {
+                    cards.any_card = true;
+                    let Some(earliest) = self.account_earliest[index] else { continue };
+                    let holds = periods.partition_point(|period| period.end < earliest);
+                    let from = periods.get(holds).map_or(earliest, |period| period.start.min(earliest));
+                    if in_scope {
+                        cards.in_scope = Some(cards.in_scope.map_or(from, |known| known.min(from)));
+                    } else {
+                        cards.outside = Some(match cards.outside {
+                            Some((known, _)) => (known.min(from), Counterpart::Unknown),
+                            None => (from, Counterpart::Account(index as u32)),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        cards
     }
 
     /// What `row` counts as; `None` outside the scope or currency.
@@ -479,17 +683,24 @@ impl Analysis {
         if !filter.mask[row.account as usize] || row.currency != filter.currency {
             return None;
         }
-        if row.amount == 0 {
+        if row.amount == 0 || row.booked > filter.end() {
             return Some(Class::Ignored);
         }
         let in_scope = |counterpart: Counterpart| match counterpart {
             Counterpart::Account(index) => filter.mask[index as usize],
             _ => false,
         };
+        // A trade by its text: which securities account it is with may be
+        // open, but not that it stays in the scope if all possible ones do.
+        let stays = self
+            .trade_depots
+            .get(row.trade as usize)
+            .is_some_and(|depots| !depots.is_empty() && depots.iter().all(|&depot| filter.mask[depot as usize]));
         Some(match row.counterpart {
+            Counterpart::None if stays => Class::Ignored,
             Counterpart::None if row.category == NONE => Class::Category(NONE),
             Counterpart::None => match self.node(row.category).role {
-                CategoryRole::Excluded => Class::Ignored,
+                CategoryRole::Excluded => self.classify_excluded(row, &filter.cards),
                 _ => Class::Category(row.category),
             },
             counterpart if in_scope(counterpart) => Class::Ignored,
@@ -497,11 +708,31 @@ impl Analysis {
         })
     }
 
+    /// What a row of an excluded category counts as (see the module
+    /// documentation).
+    fn classify_excluded(&self, row: &Row, cards: &CardBills) -> Class {
+        if self.node(row.category).builtin != Some(BuiltinCategory::CreditCardStatement) || !cards.any_card {
+            return Class::Excluded(row.category);
+        }
+        let on_card = self.account_info[row.account as usize]
+            .is_some_and(|account| account.account_type == AccountType::CreditCard);
+        match (cards.in_scope, cards.outside) {
+            // The payment as the card shows it.
+            _ if on_card && cards.payer_in_scope => Class::Ignored,
+            _ if on_card => Class::Excluded(row.category),
+            (Some(from), _) if from <= row.day => Class::Ignored,
+            (_, Some((from, card))) if from <= row.day => Class::Moved(card),
+            _ => Class::Category(row.category),
+        }
+    }
+
     /// Whether a row of class `class` counts towards category `wanted`
     /// (it or one of its children).
     pub(super) fn counts_towards(&self, class: Option<Class>, wanted: u32) -> bool {
         match class {
-            Some(Class::Category(c)) if c != NONE => c == wanted || self.node(c).parent == Some(wanted),
+            Some(Class::Category(c) | Class::Excluded(c)) if c != NONE => {
+                c == wanted || self.node(c).parent == Some(wanted)
+            }
             _ => false,
         }
     }
@@ -520,41 +751,63 @@ impl Analysis {
         }
     }
 
-    /// Whether money of class `class` (not ignored) is moved to or from
-    /// savings or own accounts, rather than income or spending of the
-    /// user's.
-    fn is_moved(&self, class: Class) -> bool {
-        match class {
-            Class::Moved(_) => true,
-            Class::Category(c) => c != NONE && self.node(c).role == CategoryRole::Saving,
-            Class::Ignored => false,
+    /// What the money of `row`, of class `class`, is; `None` if ignored.
+    fn flow(&self, class: Class, row: &Row) -> Option<Flow> {
+        Some(match class {
+            Class::Ignored => return None,
+            Class::Moved(_) | Class::Excluded(_) => Flow::Moved,
+            Class::Category(NONE) if row.amount > 0 => Flow::Income,
+            Class::Category(NONE) => Flow::Spending,
+            Class::Category(c) => match self.node(c).role {
+                CategoryRole::Income => Flow::Income,
+                CategoryRole::Saving => Flow::Moved,
+                // Excluded: a card bill that stands for its purchases.
+                CategoryRole::Spending | CategoryRole::Excluded => Flow::Spending,
+            },
+        })
+    }
+
+    /// Whether `row` moves money to or from savings and investments, in any
+    /// scope.
+    pub(super) fn moves_savings(&self, row: &Row) -> bool {
+        match row.counterpart {
+            Counterpart::None => row.category != NONE && self.node(row.category).role == CategoryRole::Saving,
+            counterpart => self.is_savings(counterpart),
         }
     }
 
-    /// Adds `row` of `class` to the totals of `sums` (not to its slots).
-    fn add_totals(&self, sums: &mut Sums, row: &Row, class: Class) {
-        if class == Class::Ignored {
-            return;
-        }
+    /// Adds `row` of `class` to `totals`; returns what it is.
+    fn add(&self, totals: &mut Totals, row: &Row, class: Class) -> Option<Flow> {
+        let flow = self.flow(class, row)?;
         let amount = i128::from(row.amount);
-        let moved = self.is_moved(class);
-        if amount > 0 {
-            sums.income += amount;
-            if moved {
-                sums.moved_in += amount;
-            } else if matches!(class, Class::Category(c) if c != NONE && self.node(c).role == CategoryRole::Spending) {
-                sums.refunds += amount;
+        match flow {
+            Flow::Income => totals.earned += amount,
+            Flow::Spending => {
+                totals.spent -= amount;
+                totals.refunds += amount.max(0);
             }
-        } else {
-            sums.spending -= amount;
-            if moved {
-                sums.moved_out -= amount;
+            Flow::Moved => {
+                totals.moved_in += amount.max(0);
+                totals.moved_out += (-amount).max(0);
             }
         }
-        sums.count += 1;
-        sums.pending += usize::from(row.pending);
+        totals.count += 1;
+        totals.pending += usize::from(row.pending);
+        Some(flow)
     }
 
+    /// The totals from `start` to `end` without the payments in `without`.
+    fn totals(&self, filter: &Filter, start: Date, end: Date, without: &RarePayments) -> Totals {
+        let mut totals = Totals::default();
+        for row in self.rows_between(start, end).iter().filter(|row| !without.has(row)) {
+            if let Some(class) = self.classify(row, filter) {
+                self.add(&mut totals, row, class);
+            }
+        }
+        totals
+    }
+
+    /// The totals from `start` to `end` with their lines.
     fn sums(&self, filter: &Filter, start: Date, end: Date) -> Sums {
         let mut sums = Sums::default();
         for row in self.rows_between(start, end) {
@@ -565,17 +818,23 @@ impl Analysis {
                 sums.other_currencies.insert(row.currency);
                 continue;
             };
-            let slot = match class {
-                Class::Ignored => continue,
-                Class::Category(NONE) => Slot::Uncategorised,
-                Class::Category(c) => Slot::Category(c),
-                Class::Moved(counterpart) => Slot::Account(counterpart),
-            };
-            self.add_totals(&mut sums, row, class);
+            let Some(flow) = self.add(&mut sums.totals, row, class) else { continue };
+            let Some((line, child)) = self.place(class, flow) else { continue };
             let amount = i128::from(row.amount);
-            let entry = if amount > 0 { sums.incoming.entry(slot) } else { sums.outgoing.entry(slot) }.or_default();
-            entry.0 += amount.abs();
-            entry.1 += 1;
+            let (lines, amount) = match flow {
+                Flow::Income => (&mut sums.income, amount),
+                Flow::Spending => (&mut sums.spending, -amount),
+                Flow::Moved if amount > 0 => (&mut sums.moved_in, amount),
+                Flow::Moved => (&mut sums.moved_out, -amount),
+            };
+            let sum = lines.entry(line).or_default();
+            sum.total.0 += amount;
+            sum.total.1 += 1;
+            if let Some(child) = child {
+                let child = sum.children.entry(child).or_default();
+                child.0 += amount;
+                child.1 += 1;
+            }
         }
         sums
     }
@@ -583,183 +842,238 @@ impl Analysis {
     fn build_report(&self, filter: &Filter, index: usize, period: Period) -> Result<PeriodReport, MoneyError> {
         let currency = filter.currency;
         let sums = self.sums(filter, period.start, period.end);
-        let history: Vec<Sums> = self
-            .history_periods(filter, index)
-            .iter()
-            .map(|previous| self.sums(filter, previous.start, previous.end))
-            .collect();
-        let has_history = history.len() >= MIN_HISTORY_PERIODS;
-        let periods = history.len() as i128;
-        let average = |value: &dyn Fn(&Sums) -> i128| -> Result<Option<Money>, MoneyError> {
-            if !has_history {
-                return Ok(None);
-            }
-            let total: i128 = history.iter().map(value).sum();
-            money(div_round(total, periods), currency).map(Some)
-        };
-
-        let average_totals = match (
-            average(&|s: &Sums| s.income)?,
-            average(&|s: &Sums| s.spending)?,
-            average(&|s: &Sums| s.income - s.spending)?,
-        ) {
-            (Some(income), Some(spending), Some(left_over)) => {
-                Some(Averages { periods: history.len(), income, spending, left_over })
-            }
-            _ => None,
-        };
+        let totals = sums.totals;
+        let periods = filter.complete_before(index);
+        let history: Vec<Sums> =
+            periods.iter().map(|previous| self.sums(filter, previous.start, previous.end)).collect();
         let is_current = index + 1 == filter.periods().len();
-        let pace = if is_current && has_history { self.pace(filter, &period, index, sums.purchases())? } else { None };
-        let uncategorised_count = [&sums.incoming, &sums.outgoing]
+        let uncategorised_count = [&sums.income, &sums.spending]
             .iter()
-            .filter_map(|slots| slots.get(&Slot::Uncategorised))
-            .map(|&(_, count)| count)
+            .filter_map(|lines| lines.get(&Line::Uncategorised))
+            .map(|sum| sum.total.1)
             .sum();
+        let (spending_by_category, refunds) = self.spending_lines(&sums, &history, currency)?;
+        let mut income_by_category = self.lines(&sums.income, &history, |sums| &sums.income, currency)?;
+        income_by_category.extend(refunds);
+        finish_lines(&mut income_by_category);
+        let mut types = (self.account_info.iter().zip(&filter.mask).filter(|&(_, &included)| included))
+            .map(|(info, _)| info.map(|info| info.account_type))
+            .filter(|&account_type| account_type != Some(AccountType::Depot))
+            .peekable();
 
         Ok(PeriodReport {
             period_index: index,
             period,
             is_current,
             currency,
-            income: money(sums.income, currency)?,
-            spending: money(sums.spending, currency)?,
-            left_over: money(sums.income - sums.spending, currency)?,
-            refunds: money(sums.refunds, currency)?,
-            moved_in: money(sums.moved_in, currency)?,
-            moved_out: money(sums.moved_out, currency)?,
-            saved: money(sums.saved(), currency)?,
-            savings_rate_permille: savings_rate(sums.saved(), sums.real_income()),
-            average: average_totals,
-            spending_by_category: self.lines(&sums, &history, Direction::Out, currency)?,
-            income_by_category: self.lines(&sums, &history, Direction::In, currency)?,
+            income: money(totals.income(), currency)?,
+            spending: money(totals.spending(), currency)?,
+            moved_in: money(totals.moved_in, currency)?,
+            moved_out: money(totals.moved_out, currency)?,
+            left_over: money(totals.left_over(), currency)?,
+            refunds: money(totals.refunds, currency)?,
+            saved: money(totals.saved(), currency)?,
+            savings_rate_permille: savings_rate(totals.saved(), totals.income()),
+            usual: self.usual_before(filter, index, &periods)?,
+            complete_before: periods.len(),
+            spending_by_category,
+            income_by_category,
+            moved_in_by_account: self.moved_lines(&sums.moved_in, currency)?,
+            moved_out_by_account: self.moved_lines(&sums.moved_out, currency)?,
             uncategorised_count,
-            transaction_count: sums.count,
-            pending_count: sums.pending,
-            pace,
+            transaction_count: totals.count,
+            pending_count: totals.pending,
+            pace: if is_current { self.pace(filter, &period, &periods, totals.spending())? } else { None },
             excluded_currencies: sums.other_currencies.into_iter().collect(),
+            only_credit_cards: types.peek().is_some()
+                && types.all(|account_type| account_type == Some(AccountType::CreditCard)),
         })
     }
 
-    /// Up to [`HISTORY_PERIODS`] complete periods of the filter's scope
-    /// before period `index`; a period starting before the earliest
-    /// transaction of the scope (`Filter::earliest`) isn't complete: an
-    /// account whose bank gave a shorter history has no near-empty periods
-    /// in its averages.
-    pub(super) fn history_periods<'a>(&self, filter: &Filter<'a>, index: usize) -> &'a [Period] {
-        let periods = &filter.plan.periods;
-        let first_complete = periods.partition_point(|p| p.start < filter.earliest);
-        let from = index.saturating_sub(HISTORY_PERIODS).max(first_complete);
-        &periods[from.min(index)..index.min(periods.len())]
+    /// What is usual from the complete `history` before period `index`.
+    fn usual_before(&self, filter: &Filter, index: usize, history: &[Period]) -> Result<Option<Usual>, MoneyError> {
+        let Some(period) = filter.periods().get(index).filter(|_| history.len() >= MIN_USUAL_PERIODS) else {
+            return Ok(None);
+        };
+        let rare = self.rare_payments(filter, period.start);
+        let totals: Vec<Totals> =
+            history.iter().map(|previous| self.totals(filter, previous.start, previous.end, &rare)).collect();
+        let usual = |value: &dyn Fn(&Totals) -> i128, rare: i128| -> Result<Option<UsualAmount>, MoneyError> {
+            let Some(typical) = typical(&totals.iter().map(value).collect::<Vec<_>>()) else { return Ok(None) };
+            let amount = money(typical.value + rare, filter.currency)?;
+            Ok(Some(UsualAmount { amount, periods: typical.periods, since_change: typical.since_change }))
+        };
+        let figures = (
+            usual(&Totals::income, rare.sum(|flow, share| if flow == Flow::Income { share } else { 0 }))?,
+            usual(&Totals::spending, rare.sum(|flow, share| if flow == Flow::Spending { -share } else { 0 }))?,
+            usual(&Totals::left_over, rare.sum(|_, share| share))?,
+        );
+        Ok(match figures {
+            (Some(income), Some(spending), Some(left_over)) => Some(Usual { income, spending, left_over }),
+            _ => None,
+        })
     }
 
-    fn pace(&self, filter: &Filter, period: &Period, index: usize, spent: i128) -> Result<Option<Pace>, MoneyError> {
-        let elapsed = period.start.days_until(self.today).max(0);
-        let mut typical: Vec<i128> = self
-            .history_periods(filter, index)
+    /// The payments known before `day` that come every two months or less
+    /// often and still do, each with the latest one's share of a month.
+    pub(super) fn rare_payments(&self, filter: &Filter, day: Date) -> RarePayments {
+        let shares: Vec<Option<(i128, i128)>> = self
+            .recurring
             .iter()
-            .map(|previous| {
-                self.sums(filter, previous.start, previous.start.add_days(elapsed).min(previous.end)).purchases()
+            .map(|detected| {
+                let series = &detected.series;
+                (series.cadence.is_rare() && series.status != SeriesStatus::Ended && !series.salary)
+                    .then(|| series.cadence.per_month())
             })
             .collect();
-        let Some(typical) = median(&mut typical) else { return Ok(None) };
+        let mut rare = HashMap::new();
+        if shares.iter().all(Option::is_none) {
+            return RarePayments(rare);
+        }
+        let known = self.rows.partition_point(|row| row.day < day);
+        for row in &self.rows[..known] {
+            let Some((numerator, denominator)) = shares.get(row.series as usize).copied().flatten() else { continue };
+            let Some(class) = self.classify(row, filter) else { continue };
+            if let Some(flow) = self.flow(class, row) {
+                // The latest wins: rows are by day.
+                let share = div_round(i128::from(row.amount) * numerator, denominator);
+                rare.insert(row.series, (class, flow, share));
+            }
+        }
+        RarePayments(rare)
+    }
+
+    fn pace(
+        &self,
+        filter: &Filter,
+        period: &Period,
+        history: &[Period],
+        spent: i128,
+    ) -> Result<Option<Pace>, MoneyError> {
+        let elapsed = period.start.days_until(self.today).max(0);
+        let by_this_day: Vec<i128> = history
+            .iter()
+            .map(|previous| {
+                let end = previous.start.add_days(elapsed).min(previous.end);
+                self.totals(filter, previous.start, end, &RarePayments::default()).spending()
+            })
+            .collect();
+        let Some(typical) = typical(&by_this_day) else { return Ok(None) };
         Ok(Some(Pace {
             spent_so_far: money(spent, filter.currency)?,
-            typical_by_this_day: money(typical, filter.currency)?,
+            typical_by_this_day: money(typical.value, filter.currency)?,
         }))
     }
 
-    /// Where `slot`'s money in `direction` shows: its top-level line and,
-    /// if any, the child line within it.
-    fn place(&self, slot: Slot, direction: Direction) -> (Line, Option<Child>) {
-        match slot {
-            Slot::Uncategorised => (Line::Uncategorised, None),
-            Slot::Account(counterpart) => {
+    /// Where the money of `flow` and `class` shows in its list: its
+    /// top-level line and, if any, the child line within it. `None` if
+    /// ignored.
+    fn place(&self, class: Class, flow: Flow) -> Option<(Line, Option<Child>)> {
+        let top = |c: u32| self.node(c).parent.unwrap_or(c);
+        Some(match class {
+            Class::Ignored => return None,
+            Class::Category(NONE) => (Line::Uncategorised, None),
+            Class::Category(c) if flow == Flow::Moved => (Line::Savings, Some(Child::Category(top(c)))),
+            Class::Category(c) => (Line::Category(top(c)), self.node(c).parent.map(|_| Child::Category(c))),
+            Class::Excluded(c) => (Line::OtherAccounts, Some(Child::Category(top(c)))),
+            Class::Moved(counterpart) => {
                 let line = if self.is_savings(counterpart) { Line::Savings } else { Line::OtherAccounts };
                 (line, Some(Child::Account(counterpart)))
             }
-            Slot::Category(c) => {
-                let node = self.node(c);
-                let top = node.parent.unwrap_or(c);
-                match (node.role, direction) {
-                    (CategoryRole::Saving, _) => (Line::Savings, Some(Child::Category(top))),
-                    (CategoryRole::Spending, Direction::In) => (Line::Refunds, Some(Child::Category(top))),
-                    _ => (Line::Category(top), node.parent.map(|_| Child::Category(c))),
-                }
-            }
-        }
+        })
     }
 
-    /// `sums`'s lines in `direction` with their totals and counts, and
-    /// their children's.
-    fn line_totals(&self, sums: &Sums, direction: Direction) -> HashMap<Line, LineTotals> {
-        let slots = match direction {
-            Direction::In => &sums.incoming,
-            Direction::Out => &sums.outgoing,
-        };
-        let mut lines: HashMap<Line, LineTotals> = HashMap::new();
-        for (&slot, &(amount, count)) in slots {
-            let (line, child) = self.place(slot, direction);
-            let entry = lines.entry(line).or_default();
-            entry.total.0 += amount;
-            entry.total.1 += count;
-            if let Some(child) = child {
-                let child = entry.children.entry(child).or_default();
-                child.0 += amount;
-                child.1 += count;
-            }
-        }
-        lines
-    }
-
-    /// The lines of money in or out (`direction`), with averages over
-    /// `history`.
-    fn lines(
+    /// The spending list, and the refunds that belong to the income list
+    /// because more came back than was spent in all.
+    fn spending_lines(
         &self,
         sums: &Sums,
         history: &[Sums],
-        direction: Direction,
+        currency: Currency,
+    ) -> Result<(Vec<CategoryLine>, Option<CategoryLine>), MoneyError> {
+        let mut lines = self.lines(&sums.spending, history, |sums| &sums.spending, currency)?;
+        let mut refunded: Vec<CategoryLine> = lines.extract_if(.., |line| line.amount.is_negative()).collect();
+        let spent: i128 = lines.iter().map(|line| i128::from(line.amount.minor())).sum();
+        let back: i128 = -refunded.iter().map(|line| i128::from(line.amount.minor())).sum::<i128>();
+        let count = refunded.iter().map(|line| line.count).sum();
+        let refunds = |amount: i128, children: Vec<CategoryLine>| -> Result<Option<CategoryLine>, MoneyError> {
+            (amount != 0)
+                .then(|| {
+                    let amount = money(amount, currency)?;
+                    let kind = LineKind::Refunds;
+                    Ok(CategoryLine { kind, amount, share_permille: None, average: None, count, children })
+                })
+                .transpose()
+        };
+        for line in &mut refunded {
+            line.children.clear();
+            line.average = None;
+        }
+        // Split between both lists, the categories can't be told apart.
+        let (deducted, income) = if back <= spent {
+            (refunds(-back, refunded)?, None)
+        } else if spent == 0 {
+            for line in &mut refunded {
+                line.amount = line.amount.checked_neg()?;
+            }
+            (None, refunds(back, refunded)?)
+        } else {
+            (refunds(-spent, Vec::new())?, refunds(back - spent, Vec::new())?)
+        };
+        lines.extend(deducted);
+        finish_lines(&mut lines);
+        Ok((lines, income))
+    }
+
+    /// One line per category in `lines`, with averages over `history`'s
+    /// lines of the same list; [`finish_lines`] sorts them.
+    fn lines(
+        &self,
+        lines: &Lines,
+        history: &[Sums],
+        list: impl Fn(&Sums) -> &Lines,
         currency: Currency,
     ) -> Result<Vec<CategoryLine>, MoneyError> {
-        let total = match direction {
-            Direction::In => sums.income,
-            Direction::Out => sums.spending,
-        };
-        let has_history = history.len() >= MIN_HISTORY_PERIODS;
-        let history_totals: Vec<HashMap<Line, LineTotals>> =
-            history.iter().map(|s| self.line_totals(s, direction)).collect();
-        let average = |amount_of: &dyn Fn(&HashMap<Line, LineTotals>) -> i128| -> Result<Option<Money>, MoneyError> {
-            if !has_history {
+        let average = |amount_of: &dyn Fn(&Lines) -> Option<i128>| -> Result<Option<Average>, MoneyError> {
+            if history.len() < MIN_USUAL_PERIODS {
                 return Ok(None);
             }
-            let sum: i128 = history_totals.iter().map(amount_of).sum();
-            money(div_round(sum, history.len() as i128), currency).map(Some)
+            // As trends and budgets count: a period with more refunded
+            // than spent is one without spending.
+            let sum: i128 = history.iter().map(|sums| amount_of(list(sums)).unwrap_or(0).max(0)).sum();
+            let amount = money(div_round(sum, history.len() as i128), currency)?;
+            Ok(Some(Average { amount, periods: history.len() }))
         };
-        let mut lines = Vec::new();
-        for (line, LineTotals { total: (amount, count), children }) in self.line_totals(sums, direction) {
+        let mut result = Vec::with_capacity(lines.len());
+        for (line, LineSum { total: (amount, count), children }) in lines {
             let mut child_lines = Vec::with_capacity(children.len());
-            for (child, (child_amount, child_count)) in children {
+            for (child, &(child_amount, child_count)) in children {
                 child_lines.push(CategoryLine {
-                    kind: self.child_kind(child),
+                    kind: self.child_kind(*child),
                     amount: money(child_amount, currency)?,
                     share_permille: None,
-                    average: average(&|totals| {
-                        totals.get(&line).and_then(|t| t.children.get(&child)).map_or(0, |&(amount, _)| amount)
-                    })?,
+                    average: average(&|lines| lines.get(line)?.children.get(child).map(|&(amount, _)| amount))?,
                     count: child_count,
                     children: Vec::new(),
                 });
             }
             sort_lines(&mut child_lines);
-            lines.push(CategoryLine {
-                kind: self.line_kind(line),
-                amount: money(amount, currency)?,
-                share_permille: share(amount, total),
-                average: average(&|totals| totals.get(&line).map_or(0, |t| t.total.0))?,
-                count,
+            result.push(CategoryLine {
+                kind: self.line_kind(*line),
+                amount: money(*amount, currency)?,
+                share_permille: None,
+                average: average(&|lines| lines.get(line).map(|sum| sum.total.0))?,
+                count: *count,
                 children: child_lines,
             });
         }
-        sort_lines(&mut lines);
+        Ok(result)
+    }
+
+    /// The lines of money moved in or out, without averages.
+    fn moved_lines(&self, lines: &Lines, currency: Currency) -> Result<Vec<CategoryLine>, MoneyError> {
+        let mut lines = self.lines(lines, &[], |sums| &sums.moved_in, currency)?;
+        finish_lines(&mut lines);
         Ok(lines)
     }
 
@@ -767,7 +1081,6 @@ impl Analysis {
         match line {
             Line::Category(c) => LineKind::Category(self.node(c).id),
             Line::Uncategorised => LineKind::Uncategorised,
-            Line::Refunds => LineKind::Refunds,
             Line::Savings => LineKind::Savings,
             Line::OtherAccounts => LineKind::OtherAccounts,
         }
@@ -781,12 +1094,15 @@ impl Analysis {
     }
 }
 
-/// A line's amount and count (including its children's), and its
-/// children's.
-#[derive(Debug, Default)]
-struct LineTotals {
-    total: (i128, usize),
-    children: HashMap<Child, (i128, usize)>,
+/// Gives the lines above zero their share of these together, and sorts
+/// them.
+fn finish_lines(lines: &mut [CategoryLine]) {
+    let total: i128 = lines.iter().map(|line| i128::from(line.amount.minor()).max(0)).sum();
+    for line in lines.iter_mut() {
+        let amount = i128::from(line.amount.minor());
+        line.share_permille = share(amount, total).filter(|_| amount >= 0);
+    }
+    sort_lines(lines);
 }
 
 /// The largest amount first; ties in a fixed order of kinds (categories
@@ -812,10 +1128,9 @@ pub(super) fn money(minor: i128, currency: Currency) -> Result<Money, MoneyError
     Money::from_minor_i128(minor, currency)
 }
 
-/// `saved / real_income` in thousandths, if real income is positive.
-fn savings_rate(saved: i128, real_income: i128) -> Option<i32> {
-    (real_income > 0)
-        .then(|| div_round(saved * 1000, real_income).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32)
+/// `saved / income` in thousandths, if income is positive.
+fn savings_rate(saved: i128, income: i128) -> Option<i32> {
+    (income > 0).then(|| div_round(saved * 1000, income).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32)
 }
 
 /// `amount / total` in thousandths, if `total` is positive.

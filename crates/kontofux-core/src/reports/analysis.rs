@@ -41,14 +41,18 @@ use super::recurring::{self, Detected, Occurrence};
 use super::rules::{self, Assignment, AssignmentSource, Categoriser};
 use super::salary::{self, Payment, SalaryAnalysis, Signals};
 use super::scope::ReportScope;
+use super::stats::median;
 use super::transfers::{
     group_suggestions, match_pairs, PairCandidate, PairContext, SuggestionMember, SuggestionSigns, Transfer,
     TransferCounterpart, TransferFound, TransferSuggestion,
 };
 use super::uncategorised::{Collected, Collector, Member};
-use crate::depot::DepotPaymentSuggestion;
+use crate::depot::{DepotPaymentSuggestion, SecuritiesTrades};
 use crate::{AccountType, Currency, Database, Date, Money};
 
+/// From this many transactions in a usual period on, a checking account is
+/// in regular use, so a period without any is a gap in its history.
+const REGULAR_USE: i128 = 3;
 /// No index (no category, no own-transfer counterpart).
 pub(super) const NONE: u32 = u32::MAX;
 
@@ -89,8 +93,11 @@ pub(super) struct Row {
     pub amount: i64,
     /// The booking date, at most the analysis day: entries the bank dates
     /// later (pending card payments, a booking for Monday) are money
-    /// already committed and count in the current period.
+    /// already committed and count in the current period, unless they are
+    /// dated after its end.
     pub day: Date,
+    /// The booking date as the bank gives it.
+    pub booked: Date,
     /// Index into `Analysis::accounts`.
     pub account: u32,
     /// Index into `Analysis::categories`, or [`NONE`].
@@ -104,6 +111,9 @@ pub(super) struct Row {
     pub series: u32,
     /// A payment of the salary that starts periods.
     pub salary: bool,
+    /// For a securities trade found by its text, the index into
+    /// `Analysis::trade_depots`; else [`NONE`].
+    pub trade: u32,
 }
 
 /// What reports need of a known account.
@@ -132,6 +142,9 @@ pub(super) struct ScopePlan {
     pub mode: PeriodMode,
     /// Oldest first; the last is the current one (never empty).
     pub periods: Vec<Period>,
+    /// Per period: the checking accounts (by index) whose history has a gap
+    /// there, e.g. between an old file and the first sync.
+    pub gaps: Vec<Vec<u32>>,
     /// In salary mode with a salary: when the next one is due.
     pub next_salary: Option<NextSalary>,
 }
@@ -180,6 +193,12 @@ pub struct Analysis {
     /// The recurring payments over all accounts, sorted (see
     /// `RecurringReport::series`).
     pub(super) recurring: Vec<Detected>,
+    /// Entries not booked yet that the bank dates after today, by
+    /// transaction id: their counterparty.
+    pub(super) ahead: HashMap<u64, String>,
+    /// The securities accounts (by index) trades found by their text may be
+    /// with: the few different sets (see `Row::trade`).
+    pub(super) trade_depots: Vec<Vec<u32>>,
     /// By transaction id: the index of its series in `recurring`.
     pub(super) series_of: HashMap<u64, u32>,
 }
@@ -229,7 +248,7 @@ impl Analysis {
         };
 
         let mut signs = SuggestionSigns::new(database);
-        let assigned = assign(database, &categoriser, &mut signs);
+        let (assigned, trades) = assign(database, &categoriser, &mut signs);
         let other_accounts: Vec<(u64, OtherAccountKind)> =
             database.report_settings.other_accounts.iter().map(|other| (other.id, other.kind)).collect();
         let other_index: HashMap<u64, u32> =
@@ -241,6 +260,8 @@ impl Analysis {
         let mut rows = Vec::with_capacity(database.transactions.len());
         let mut uncategorised = Collector::default();
         let mut occurrences = Vec::new();
+        let mut ahead = HashMap::new();
+        let mut trade_depots: Vec<Vec<u32>> = Vec::new();
         let recurring_window =
             today.add_days(-recurring::LONG_LOOKBACK_DAYS)..=today.add_days(recurring::LOOKAHEAD_DAYS);
         let rule_specificity: HashMap<u64, u32> = database
@@ -272,18 +293,31 @@ impl Analysis {
             }
             let account = index_of(tx.account_id);
             let day = tx.booking_date.min(today);
+            if tx.booking_date > today && !tx.status.is_booked() {
+                ahead.insert(tx.id, tx.counterparty.trim().chars().take(salary::MAX_PAYER_NAME_LEN).collect());
+            }
             // What a rule for a group of uncategorised ones could take over.
             match assignment.source {
                 AssignmentSource::Uncategorised => {
                     uncategorised.add(tx, account, day);
                     uncategorised.add_automatic(tx, 0);
                 }
-                AssignmentSource::Builtin(_) => uncategorised.add_automatic(tx, 0),
+                AssignmentSource::Builtin(_) | AssignmentSource::SecuritiesTrade => {
+                    uncategorised.add_automatic(tx, 0);
+                }
                 AssignmentSource::Rule(id) => {
                     uncategorised.add_automatic(tx, rule_specificity.get(&id).copied().unwrap_or(0));
                 }
                 AssignmentSource::Manual { .. } | AssignmentSource::OwnTransfer => {}
             }
+            let trade = trades.get(&tx.id).map_or(NONE, |depots| {
+                let depots: Vec<u32> = depots.iter().map(|&depot| index_of(depot)).collect();
+                let known = trade_depots.iter().position(|known| *known == depots);
+                known.unwrap_or_else(|| {
+                    trade_depots.push(depots);
+                    trade_depots.len() - 1
+                }) as u32
+            });
             let category = assignment.category_id.and_then(|id| category_index.get(&id).copied()).unwrap_or(NONE);
             // Recurring payments: not of excluded categories (a card
             // statement), but transfers between own accounts (savings).
@@ -295,6 +329,7 @@ impl Analysis {
                 transaction: tx.id,
                 amount: tx.amount.minor(),
                 day,
+                booked: tx.booking_date,
                 account,
                 category,
                 counterpart,
@@ -302,6 +337,7 @@ impl Analysis {
                 pending: !tx.status.is_booked(),
                 series: NONE,
                 salary: false,
+                trade,
             });
         }
         rows.sort_unstable_by_key(|row| (row.day, row.transaction));
@@ -345,6 +381,8 @@ impl Analysis {
             transfer_suggestions: group_suggestions(suggestions),
             depot_payment_suggestions,
             recurring: Vec::new(),
+            ahead,
+            trade_depots,
             series_of: HashMap::new(),
         };
 
@@ -364,7 +402,8 @@ impl Analysis {
                 return index as u32;
             }
             let plan = periods::build(mode, anchor, analysis.earliest, today);
-            plans.push(ScopePlan { mode, periods: plan.periods, next_salary: plan.next_salary });
+            let gaps = analysis.history_gaps(&plan.periods);
+            plans.push(ScopePlan { mode, periods: plan.periods, gaps, next_salary: plan.next_salary });
             (plans.len() - 1) as u32
         };
         plan_of(database.scope_period_mode(ReportScope::All).mode);
@@ -385,6 +424,41 @@ impl Analysis {
         analysis
     }
 
+    /// Per period of `periods`: the checking accounts in regular use
+    /// without any transaction in it, between periods that have some. (One
+    /// used now and then, or not any more, has no gap.)
+    fn history_gaps(&self, periods: &[Period]) -> Vec<Vec<u32>> {
+        let mut gaps = vec![Vec::new(); periods.len()];
+        let mut counts: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (index, info) in self.account_info.iter().enumerate() {
+            if info.is_some_and(|info| info.account_type == AccountType::Checking) {
+                counts.insert(index as u32, vec![0; periods.len()]);
+            }
+        }
+        let (Some(start), Some(end)) = (periods.first(), periods.last()) else { return gaps };
+        let mut period = 0;
+        for row in self.rows_between(start.start, end.end) {
+            while periods[period].end < row.day {
+                period += 1;
+            }
+            if let Some(counts) = counts.get_mut(&row.account) {
+                counts[period] += 1;
+            }
+        }
+        for (account, counts) in counts {
+            let mut used: Vec<i128> = counts.iter().filter(|&&count| count > 0).map(|&count| count.into()).collect();
+            if median(&mut used).is_none_or(|usual| usual < REGULAR_USE) {
+                continue;
+            }
+            let first = counts.iter().position(|&count| count > 0).unwrap_or(0);
+            let last = counts.iter().rposition(|&count| count > 0).unwrap_or(0);
+            for period in (first..last).filter(|&period| counts[period] == 0) {
+                gaps[period].push(account);
+            }
+        }
+        gaps
+    }
+
     /// Detects the recurring payments among `occurrences` and marks the
     /// rows of salaries and series.
     fn add_recurring(&mut self, occurrences: Vec<Occurrence>, database: &Database) {
@@ -400,6 +474,9 @@ impl Analysis {
         let mut series_of: HashMap<u64, u32> = HashMap::new();
         for (index, detected) in self.recurring.iter_mut().enumerate() {
             detected.series.account = self.accounts[detected.account as usize];
+            let category = detected.series.category.and_then(|id| self.category_index.get(&id));
+            detected.series.saving =
+                category.is_some_and(|&index| self.categories[index as usize].role == CategoryRole::Saving);
             for &transaction in &detected.series.transactions {
                 series_of.insert(transaction, index as u32);
             }
@@ -604,8 +681,13 @@ impl Analysis {
 
 /// Every transaction's assignment, in database order, with transfers found
 /// by pair matching (see `reports::transfers`) on top of those the user
-/// marked or their IBAN shows.
-fn assign(database: &Database, categoriser: &Categoriser, signs: &mut SuggestionSigns) -> Vec<Assignment> {
+/// marked or their IBAN shows, and the securities accounts that trades
+/// found by their text may be with, by transaction id.
+fn assign(
+    database: &Database,
+    categoriser: &Categoriser,
+    signs: &mut SuggestionSigns,
+) -> (Vec<Assignment>, HashMap<u64, Vec<u64>>) {
     let mut assigned: Vec<Assignment> = database.transactions.iter().map(|tx| categoriser.categorise(tx)).collect();
     let context = PairContext::new(database);
     let ibans = categoriser.own_ibans();
@@ -636,5 +718,44 @@ fn assign(database: &Database, categoriser: &Categoriser, signs: &mut Suggestion
             assigned[own] = categoriser.as_transfer(assigned[own], Transfer { counterpart, found });
         }
     }
-    assigned
+    let trades = assign_securities_trades(database, &mut assigned);
+    (assigned, trades)
+}
+
+/// Files transactions whose text speaks of a securities trade under
+/// "Savings & Investments" while there is a securities account: money moved
+/// to or from it, also where it has no entry to link the payment to (the
+/// bank gives only its holdings, or the trade is older). The user's category,
+/// rule or mark wins, and dividends, taxes and fees stay what they are.
+/// Returns the securities accounts each may be with, by transaction id.
+fn assign_securities_trades(database: &Database, assigned: &mut [Assignment]) -> HashMap<u64, Vec<u64>> {
+    let mut found = HashMap::new();
+    let Some(trades) = SecuritiesTrades::new(database) else { return found };
+    let savings =
+        database.categories.iter().find(|category| category.builtin == Some(BuiltinCategory::SavingsInvestments));
+    let Some(savings) = savings else { return found };
+    let kept: HashSet<u64> = database
+        .categories
+        .iter()
+        .filter(|category| {
+            use BuiltinCategory::{BankFees, InterestDividends, Taxes};
+            matches!(category.builtin, Some(BankFees | InterestDividends | Taxes))
+        })
+        .map(|category| category.id)
+        .collect();
+    for (tx, assignment) in database.transactions.iter().zip(assigned) {
+        let automatic = matches!(assignment.source, AssignmentSource::Builtin(_) | AssignmentSource::Uncategorised);
+        if !automatic
+            || assignment.transfer.is_some()
+            || tx.transfer.is_some()
+            || assignment.category_id.is_some_and(|id| kept.contains(&id))
+        {
+            continue;
+        }
+        let Some(depots) = trades.depots_of(tx) else { continue };
+        *assignment =
+            Assignment { category_id: Some(savings.id), source: AssignmentSource::SecuritiesTrade, transfer: None };
+        found.insert(tx.id, depots);
+    }
+    found
 }

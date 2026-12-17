@@ -997,7 +997,6 @@ fn invalid_or_unknown_marked_series_are_refused() {
 }
 
 #[test]
-#[ignore = "R5: a savings plan counts as fixed costs"]
 fn a_savings_plan_is_no_fixed_cost() {
     let mut database = database();
     for offset in 0..6 {
@@ -1007,4 +1006,6 @@ fn a_savings_plan_is_no_fixed_cost() {
     let report = Analysis::build(&database, today()).recurring(ReportScope::All).unwrap();
 
     assert_eq!(report.monthly_out, eur(0), "money saved, as every other figure counts it");
+    assert_eq!(report.monthly_saved, eur(50_000));
+    assert!(report.series.iter().all(|series| series.saving), "listed on its own");
 }

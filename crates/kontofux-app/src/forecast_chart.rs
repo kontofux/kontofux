@@ -185,6 +185,7 @@ mod tests {
             due: vec![due(date(11, 15)), due(date(11, 19))],
             due_in: eur(0),
             due_out: eur(2_000),
+            ahead: Vec::new(),
             salary_overdue: false,
             projection: projection.then(|| Projection {
                 expected_end: eur(7_000),

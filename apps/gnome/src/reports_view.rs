@@ -25,8 +25,8 @@
 // leading to its row), the summary (with "since your salary you spent…"
 // in the current salary period), the forecast (current period), a hint
 // when many transactions have no category, the budgets, spending and
-// income by category, income and spending over all periods, one category
-// over all periods, and the recurring payments. Warnings are badges
+// income by category, where money was moved, income and spending over all
+// periods, one category over all periods, and the recurring payments. Warnings are badges
 // (`style::badge`), amber when approaching a limit and red when over it;
 // red text alone only ever means a negative amount or spending.
 //
@@ -55,7 +55,7 @@ use kontofux_core::reports::{
     needs_attention, AlertLevel, Analysis, Attention, BudgetStatus, CategoryColor, CategoryLine, CategoryRole,
     CategoryTrendPoint, Direction, Forecast, LineKind, PausedBudget, Period, PeriodMode, PeriodReport,
     RecurringDecision, RecurringReport, RecurringSeries, ReportScope, Selection, SeriesKey, SeriesStatus,
-    TransferCounterpart, TrendPoint,
+    TransferCounterpart, TrendPoint, Usual,
 };
 use kontofux_core::{Date, Money, MoneyError, Settings};
 
@@ -65,10 +65,12 @@ use crate::plain_text;
 use crate::report_charts::PeriodChart;
 use crate::style;
 use kontofux_app::report_charts::{Bar, BarValues, Decor};
-use kontofux_app::report_text::{self, money_text, Badge};
+use kontofux_app::report_text::{self, money_text, Badge, ReportList};
 
 /// How many periods the chart's description and footer look at.
 const RECENT_PERIODS: usize = 12;
+/// The charts show from this many complete periods on.
+const MIN_TREND_PERIODS: usize = 2;
 /// Shown instead of a figure that couldn't be computed.
 const UNAVAILABLE: &str = "—";
 /// How many category trends are kept per analysis and scope.
@@ -171,9 +173,9 @@ impl AttentionTarget {
     }
 }
 
-/// The income and spending of every period, shared between the worker and
-/// the cache.
-type SharedTrend = Arc<Result<Vec<TrendPoint>, MoneyError>>;
+/// The income and spending of every period and what is usual by now, shared
+/// between the worker and the cache.
+type SharedTrend = Arc<Result<(Vec<TrendPoint>, Option<Usual>), MoneyError>>;
 /// One category's amount in every period.
 type SharedCategoryTrend = Arc<Result<Vec<CategoryTrendPoint>, MoneyError>>;
 /// The recurring payments of the scope.
@@ -293,6 +295,10 @@ mod imp {
         pub spending_list: TemplateChild<gtk::ListBox>,
         #[template_child]
         pub income_list: TemplateChild<gtk::ListBox>,
+        #[template_child]
+        pub moved_section: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub moved_list: TemplateChild<gtk::ListBox>,
         #[template_child]
         pub chart_stack: TemplateChild<gtk::Stack>,
         #[template_child]
@@ -565,6 +571,7 @@ impl KontofuxReportsView {
         imp.budget_rows.take();
         imp.spending_list.remove_all();
         imp.income_list.remove_all();
+        imp.moved_list.remove_all();
         imp.forecast_due_list.remove_all();
         self.clear_warnings();
         imp.recurring_list.remove_all();
@@ -681,7 +688,11 @@ impl KontofuxReportsView {
                 });
                 Answer {
                     budgets: analysis.budgets(scope, index),
-                    trend: cached_trend.unwrap_or_else(|| Arc::new(analysis.trend(scope, usize::MAX))),
+                    trend: cached_trend.unwrap_or_else(|| {
+                        Arc::new(
+                            analysis.trend(scope, usize::MAX).and_then(|trend| Ok((trend, analysis.usual(scope)?))),
+                        )
+                    }),
                     report,
                     category_trend,
                     forecast: (index == analysis.current_period(scope)).then(|| analysis.forecast(scope)),
@@ -796,6 +807,7 @@ impl KontofuxReportsView {
         imp.budget_rows.take();
         imp.spending_list.remove_all();
         imp.income_list.remove_all();
+        imp.moved_list.remove_all();
         imp.forecast_section.set_visible(false);
         self.clear_warnings();
         imp.recurring_list.remove_all();
@@ -847,15 +859,17 @@ impl KontofuxReportsView {
         // Possible transfers between the user's accounts and payments of
         // securities trades to confirm.
         let hint = kontofux_app::depot_payments::suggestions_hint(
-            analysis.transfer_suggestions().len(),
+            analysis.transfer_suggestions(),
             analysis.depot_payment_suggestions().len(),
+            settings,
         );
         imp.transfers_hint.set_visible(hint.is_some());
         if let Some(hint) = hint {
             imp.transfers_label.set_label(&hint);
         }
 
-        let context = RowContext { view: self.downgrade(), input, period, title: &title };
+        let context =
+            RowContext { view: self.downgrade(), input, period, is_current: report.is_current, title: &title };
         let forecast = match (&answer.forecast, report.is_current) {
             (Some(Ok(forecast)), true) => forecast.as_ref(),
             (Some(Err(error)), _) => {
@@ -880,16 +894,17 @@ impl KontofuxReportsView {
             &imp.spending_list,
             &report.spending_by_category,
             &context,
-            Direction::Out,
+            ReportList::Spending,
             &gettext("No spending in this period."),
         );
         fill_list(
             &imp.income_list,
             &report.income_by_category,
             &context,
-            Direction::In,
+            ReportList::Income,
             &gettext("No income in this period."),
         );
+        self.render_moved(report, &context);
         self.render_chart(input, report.period_index, &answer.trend);
         let trend_category = imp.trend_category.get().or(answer.category_trend.as_ref().map(|(id, _)| *id));
         self.set_trend_choices(Rc::clone(&input.trend_choices), trend_category);
@@ -961,12 +976,11 @@ impl KontofuxReportsView {
         let analysis = &input.analysis;
         let settings = input.settings;
         let today = analysis.today();
-        let current = analysis.current_period(input.scope);
-        let average = report_text::category_trend_average(points, current);
-        let Some(average) = average else {
+        if points.iter().filter(|point| point.complete).count() < MIN_TREND_PERIODS {
             self.render_category_trend_empty();
             return;
-        };
+        }
+        let average = report_text::category_trend_average(points);
         let display = input.categories.get(&category);
         let name = display.map_or_else(|| gettextrs::pgettext("category", "Unnamed"), |d| d.name.clone());
         let color = display.map_or(CategoryColor::Slate, |d| d.color);
@@ -975,7 +989,7 @@ impl KontofuxReportsView {
             .filter_map(|point| analysis.periods(input.scope).get(point.period_index).map(|period| (*point, *period)))
             .collect();
         let recent = &with_periods[with_periods.len().saturating_sub(RECENT_PERIODS)..];
-        let description = report_text::category_trend_summary(&name, recent, Some(average), today, settings);
+        let description = report_text::category_trend_summary(&name, recent, average, today, settings);
         let bars =
             with_periods.iter().map(|(point, period)| category_bar(&name, point, period, today, settings)).collect();
         imp.trend_stack.set_visible_child_name("chart");
@@ -988,9 +1002,9 @@ impl KontofuxReportsView {
             }
             build_legend(&imp.trend_legend, &entries);
         }
-        imp.trend_footer.set_label(&report_text::category_trend_footer(Some(average), budget, settings));
+        imp.trend_footer.set_label(&report_text::category_trend_footer(average, budget, settings));
         imp.trend_footer.set_visible(true);
-        let decor = Decor { color, average: Some(average.to_major_f64()) };
+        let decor = Decor { color, average: average.map(|average| average.amount.to_major_f64()) };
         chart.set(bars, imp.selected_index.get(), description.as_deref(), settings.number_format(), decor);
     }
 
@@ -1004,6 +1018,21 @@ impl KontofuxReportsView {
         if let Some(callbacks) = self.imp().callbacks.get() {
             (callbacks.on_series_edit)(edit);
         }
+    }
+
+    /// Lists where money was moved, below the categories; hidden if none
+    /// was.
+    fn render_moved(&self, report: &PeriodReport, context: &RowContext<'_>) {
+        let imp = self.imp();
+        imp.moved_list.remove_all();
+        for (lines, list) in
+            [(&report.moved_out_by_account, ReportList::MovedOut), (&report.moved_in_by_account, ReportList::MovedIn)]
+        {
+            for line in lines {
+                imp.moved_list.append(&category_row(line, context, list));
+            }
+        }
+        imp.moved_section.set_visible(imp.moved_list.first_child().is_some());
     }
 
     /// Shows the forecast card for `forecast` (hidden without one: past
@@ -1045,7 +1074,7 @@ impl KontofuxReportsView {
         let list = &imp.forecast_due_list;
         list.remove_all();
         let summary = report_text::due_summary(forecast, settings);
-        if forecast.due.is_empty() {
+        if forecast.due.is_empty() && forecast.ahead.is_empty() {
             let row = plain_text::action_row(&gettext("Still Due"), &summary);
             list.append(&row);
         } else {
@@ -1060,13 +1089,24 @@ impl KontofuxReportsView {
                 context.connect(&child, context.series_drill_down(&payment.key, &payment.name, &cadence), None);
                 row.add_row(&child);
             }
+            for payment in &forecast.ahead {
+                let name = if payment.name.is_empty() { gettext("Unknown") } else { payment.name.clone() };
+                let child = plain_text::action_row(&name, &report_text::ahead_subtitle(payment, today));
+                let amount = gtk::Label::builder().label(money_text(settings, payment.amount)).xalign(1.0).build();
+                amount.add_css_class("numeric");
+                style::mark_negative(&amount, payment.amount.is_negative());
+                child.add_suffix(&amount);
+                let target = DrillTarget::Transactions(vec![payment.transaction]);
+                context.connect(&child, DrillDown { target, label: name }, None);
+                row.add_row(&child);
+            }
             list.append(&row);
         }
         imp.forecast_section.set_visible(true);
     }
 
     /// Fills the recurring payments card: fixed costs and subscriptions,
-    /// then regular income, possibly ended and ended ones in groups.
+    /// then regular savings and income, possibly ended and ended ones in groups.
     fn render_recurring(&self, report: &RecurringReport, context: &RowContext<'_>) {
         let imp = self.imp();
         let settings = context.input.settings;
@@ -1076,7 +1116,7 @@ impl KontofuxReportsView {
         );
         let active = |s: &&RecurringSeries| s.status == SeriesStatus::Active;
         let fixed: Vec<&RecurringSeries> =
-            report.series.iter().filter(active).filter(|s| s.direction() == Direction::Out).collect();
+            report.series.iter().filter(active).filter(|s| s.direction() == Direction::Out && !s.saving).collect();
         imp.recurring_list.remove_all();
         if fixed.is_empty() {
             imp.recurring_list.append(&placeholder_row(&gettext("No fixed costs or subscriptions found yet.")));
@@ -1087,8 +1127,11 @@ impl KontofuxReportsView {
 
         let other = &imp.recurring_other_list;
         other.remove_all();
-        let groups: [(String, SeriesFilter); 3] = [
-            (gettext("Regular Income"), |s| s.status == SeriesStatus::Active && s.direction() == Direction::In),
+        let groups: [(String, SeriesFilter); 4] = [
+            (gettext("Regular Savings"), |s| s.status == SeriesStatus::Active && s.saving),
+            (gettext("Regular Income"), |s| {
+                s.status == SeriesStatus::Active && s.direction() == Direction::In && !s.saving
+            }),
             (gettext("Possibly Ended"), |s| s.status == SeriesStatus::PossiblyEnded),
             (gettext("Ended"), |s| s.status == SeriesStatus::Ended),
         ];
@@ -1138,7 +1181,6 @@ impl KontofuxReportsView {
 
     fn render_summary(&self, report: &PeriodReport, settings: Settings) {
         let imp = self.imp();
-        let format = settings.number_format();
         match report_text::salary_headline(report, settings) {
             Some(headline) => {
                 imp.headline_label.set_label(&headline);
@@ -1153,33 +1195,25 @@ impl KontofuxReportsView {
         style::mark_negative(&*imp.spending_label, !report.spending.is_zero());
         imp.left_label.set_label(&money_text(settings, report.left_over));
         // A negative amount (red with its minus); the badge warns in words
-        // when more was spent than earned (not for money moved to savings).
+        // when more was spent than received (not for money moved to savings).
         style::mark_negative(&*imp.left_label, report.left_over.is_negative());
-        let overspent = report.saved.checked_neg().ok().filter(|_| report.saved.is_negative());
         show_badge(
             &imp.left_badge_slot,
-            overspent.map(|amount| report_text::overspent_badge(amount, settings)).as_ref(),
+            report.overspent().map(|amount| report_text::overspent_badge(amount, settings)).as_ref(),
         );
 
-        let average = report.average;
-        let note = |amount: Money, average: Option<Money>| -> String {
-            let Some(average) = average else { return String::new() };
-            let mut parts = vec![report_text::average_text(average, settings)];
-            parts.extend(report_text::comparison_text(amount, average, format));
-            parts.join(" · ")
-        };
-        imp.income_note.set_label(&note(report.income, average.map(|a| a.income)));
-        imp.spending_note.set_label(&note(report.spending, average.map(|a| a.spending)));
-        let mut left = Vec::new();
-        // Spending more than earned has its badge instead.
-        if let Some(rate) = report.savings_rate_permille.filter(|_| !report.saved.is_negative()) {
-            // Translators: {rate} e.g. "14 %".
-            left.push(gettext("Savings rate {rate}").replace("{rate}", &report_text::percent_text(rate, format)));
-        }
-        if let Some(average) = average {
-            left.push(report_text::average_text(average.left_over, settings));
-        }
-        imp.left_note.set_label(&left.join(" · "));
+        let usual = report.usual;
+        imp.income_note.set_label(&report_text::usual_note(
+            usual.map(|usual| usual.income),
+            report_text::income_comparison(report),
+            settings,
+        ));
+        imp.spending_note.set_label(&report_text::usual_note(
+            usual.map(|usual| usual.spending),
+            report_text::spending_comparison(report),
+            settings,
+        ));
+        imp.left_note.set_label(&report_text::left_over_note(report, settings));
 
         let mut details = Vec::new();
         if let Some(pace) = report.pace {
@@ -1205,8 +1239,8 @@ impl KontofuxReportsView {
                     .replace("{currency}", report.currency.as_str()),
             );
         }
+        details.push(report_text::usual_explanation(report));
         imp.details_label.set_label(&details.join("\n"));
-        imp.details_label.set_visible(!details.is_empty());
     }
 
     /// Shows what needs attention (`items`, the most urgent first), each
@@ -1291,28 +1325,21 @@ impl KontofuxReportsView {
         let settings = input.settings;
         let today = input.analysis.today();
         let periods = input.analysis.periods(input.scope);
-        let trend: &[TrendPoint] = match trend.as_ref() {
-            Ok(trend) => trend,
+        let (trend, usual): (&[TrendPoint], Option<&Usual>) = match trend.as_ref() {
+            Ok((trend, usual)) => (trend, usual.as_ref()),
             Err(error) => {
                 log::error!("Computing the trend failed: {error}");
-                &[]
+                (&[], None)
             }
         };
-        let complete: Vec<TrendPoint> = trend
-            .iter()
-            .filter(|point| point.period_index != input.analysis.current_period(input.scope))
-            .rev()
-            .take(RECENT_PERIODS)
-            .copied()
-            .collect();
-        if complete.len() < 2 {
+        if trend.iter().filter(|point| point.complete).count() < MIN_TREND_PERIODS {
             imp.chart_stack.set_visible_child_name("empty");
             imp.chart_footer.set_visible(false);
             chart.clear();
             return;
         }
         imp.chart_stack.set_visible_child_name("chart");
-        imp.chart_footer.set_label(&report_text::trend_footer(&complete, settings).unwrap_or_default());
+        imp.chart_footer.set_label(&report_text::trend_footer(usual, settings));
         imp.chart_footer.set_visible(true);
 
         let with_periods: Vec<(TrendPoint, Period)> =
@@ -1485,6 +1512,8 @@ struct RowContext<'a> {
     view: glib::WeakRef<KontofuxReportsView>,
     input: &'a ReportInput,
     period: Period,
+    /// The period still runs.
+    is_current: bool,
     /// The period's title, for drill-down labels.
     title: &'a str,
 }
@@ -1547,10 +1576,6 @@ impl RowContext<'_> {
 
     fn color(&self, category: Option<u64>) -> CategoryColor {
         category.and_then(|id| self.input.categories.get(&id)).map_or(CategoryColor::Slate, |c| c.color)
-    }
-
-    fn selection(&self, line: &CategoryLine, direction: Direction) -> Selection {
-        line_selection(line.kind, direction)
     }
 
     /// The menu of a category list's line, if it has more than showing its
@@ -1705,16 +1730,15 @@ impl RowContext<'_> {
     }
 }
 
-/// Fills `list` with one row per line (of money moving in `direction`);
-/// `empty` if there are none.
-fn fill_list(list: &gtk::ListBox, lines: &[CategoryLine], context: &RowContext<'_>, direction: Direction, empty: &str) {
+/// Fills `list` with one row per line of `kind`; `empty` if there are none.
+fn fill_list(list: &gtk::ListBox, lines: &[CategoryLine], context: &RowContext<'_>, kind: ReportList, empty: &str) {
     list.remove_all();
     if lines.is_empty() {
         list.append(&placeholder_row(empty));
         return;
     }
     for line in lines {
-        list.append(&category_row(line, context, direction));
+        list.append(&category_row(line, context, kind));
     }
 }
 
@@ -1725,20 +1749,20 @@ fn placeholder_row(text: &str) -> adw::ActionRow {
     row
 }
 
-fn category_row(line: &CategoryLine, context: &RowContext<'_>, direction: Direction) -> gtk::Widget {
+fn category_row(line: &CategoryLine, context: &RowContext<'_>, list: ReportList) -> gtk::Widget {
     let settings = context.input.settings;
     let format = settings.number_format();
-    let name = context.line_name(line.kind, direction);
+    let name = context.line_name(line.kind, list.direction());
     let color = context.line_color(line.kind);
-    let subtitle = report_text::category_subtitle(line.amount, line.share_permille, line.average, line.count, format);
-    let amount = amount_suffix(line, color, direction, settings);
+    let subtitle = report_text::category_subtitle(line, context.is_current, format);
+    let amount = amount_suffix(line, color, list, settings);
     let menu = context.line_menu(line);
 
     if line.children.is_empty() {
         let row = plain_text::action_row(&name, &subtitle);
         row.add_prefix(&chart_style::color_dot(color));
         row.add_suffix(&amount);
-        context.connect(&row, context.drill_down(context.selection(line, direction), &name), menu);
+        context.connect(&row, context.drill_down(line_selection(line.kind, list), &name), menu);
         return row.upcast();
     }
 
@@ -1746,22 +1770,20 @@ fn category_row(line: &CategoryLine, context: &RowContext<'_>, direction: Direct
     row.add_prefix(&chart_style::color_dot(color));
     row.add_suffix(&amount);
     if let Some(menu) = menu {
-        context.attach_menu(&row, context.drill_down(context.selection(line, direction), &name), menu);
+        context.attach_menu(&row, context.drill_down(line_selection(line.kind, list), &name), menu);
     }
     for child in &line.children {
-        let child_name = context.line_name(child.kind, direction);
-        let child_row = plain_text::action_row(
-            &child_name,
-            &report_text::category_subtitle(child.amount, None, child.average, child.count, format),
-        );
+        let child_name = context.line_name(child.kind, list.direction());
+        let child_row =
+            plain_text::action_row(&child_name, &report_text::category_subtitle(child, context.is_current, format));
         let child_color = match child.kind {
             LineKind::Account(_) => color,
             kind => context.line_color(kind),
         };
-        child_row.add_suffix(&amount_suffix(child, child_color, direction, settings));
+        child_row.add_suffix(&amount_suffix(child, child_color, list, settings));
         let full_name = drill_label_name(&name, &child_name);
         let child_menu = context.line_menu(child);
-        context.connect(&child_row, context.drill_down(context.selection(child, direction), &full_name), child_menu);
+        context.connect(&child_row, context.drill_down(line_selection(child.kind, list), &full_name), child_menu);
         row.add_row(&child_row);
     }
     let all_label = match line.kind {
@@ -1769,7 +1791,7 @@ fn category_row(line: &CategoryLine, context: &RowContext<'_>, direction: Direct
         _ => gettext("All of These Transactions"),
     };
     let all = plain_text::action_row(&all_label, "");
-    context.connect(&all, context.drill_down(context.selection(line, direction), &name), None);
+    context.connect(&all, context.drill_down(line_selection(line.kind, list), &name), None);
     row.add_row(&all);
     row.upcast()
 }
@@ -1904,11 +1926,13 @@ fn drill_label_name(parent: &str, child: &str) -> String {
     format!("{parent} › {child}")
 }
 
-/// Which transactions a line of money in or out (`direction`) of `kind`
-/// stands for.
-fn line_selection(kind: LineKind, direction: Direction) -> Selection {
+/// Which transactions a line of `kind` in `list` stands for: income and
+/// spending are net, so both directions of a category.
+fn line_selection(kind: LineKind, list: ReportList) -> Selection {
+    let direction = list.direction();
+    let one_way = matches!(list, ReportList::MovedIn | ReportList::MovedOut).then_some(direction);
     match kind {
-        LineKind::Category(id) => Selection::Category { id, direction: Some(direction) },
+        LineKind::Category(id) => Selection::Category { id, direction: one_way },
         LineKind::Uncategorised => Selection::Uncategorised(direction),
         LineKind::Refunds => Selection::Refunds,
         LineKind::Savings => Selection::Savings(direction),
@@ -1917,14 +1941,14 @@ fn line_selection(kind: LineKind, direction: Direction) -> Selection {
     }
 }
 
-/// The amount (red for spending, which lists magnitudes) and, with a
-/// share, a bar showing it.
-fn amount_suffix(line: &CategoryLine, color: CategoryColor, direction: Direction, settings: Settings) -> gtk::Box {
+/// The amount and, with a share, a bar showing it.
+fn amount_suffix(line: &CategoryLine, color: CategoryColor, list: ReportList, settings: Settings) -> gtk::Box {
     let suffix =
         gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).valign(gtk::Align::Center).build();
-    let amount = gtk::Label::builder().label(money_text(settings, line.amount)).xalign(1.0).build();
+    let (text, negative) = report_text::line_amount_text(line.amount, list, settings);
+    let amount = gtk::Label::builder().label(text).xalign(1.0).build();
     amount.add_css_class("numeric");
-    style::mark_negative(&amount, direction == Direction::Out || line.amount.is_negative());
+    style::mark_negative(&amount, negative);
     suffix.append(&amount);
     if let Some(share) = line.share_permille {
         let bar = chart_style::share_bar(color, share);
@@ -1953,7 +1977,7 @@ mod tests {
         let (first, second) = (analysis(), analysis());
         let mut cache = QueryCache::default();
         cache.use_input(&first, ReportScope::All);
-        cache.trend = Some(Arc::new(Ok(Vec::new())));
+        cache.trend = Some(Arc::new(Ok((Vec::new(), None))));
         cache.store_category_trend(7, trend());
 
         cache.use_input(&first, ReportScope::All);
@@ -1988,17 +2012,27 @@ mod tests {
 
         let depot = TransferCounterpart::OtherAccount(4);
         assert_eq!(
-            line_selection(LineKind::Category(7), Direction::In),
-            Selection::Category { id: 7, direction: Some(Direction::In) },
-            "a category under refunds: its money back"
+            line_selection(LineKind::Category(7), ReportList::Spending),
+            Selection::Category { id: 7, direction: None },
+            "its refunds too: the amount is net of them"
         );
-        assert_eq!(line_selection(LineKind::Refunds, Direction::In), Selection::Refunds);
-        assert_eq!(line_selection(LineKind::Savings, Direction::Out), Selection::Savings(Direction::Out));
-        assert_eq!(line_selection(LineKind::OtherAccounts, Direction::In), Selection::OtherAccounts(Direction::In));
         assert_eq!(
-            line_selection(LineKind::Account(depot), Direction::Out),
+            line_selection(LineKind::Category(7), ReportList::MovedOut),
+            Selection::Category { id: 7, direction: Some(Direction::Out) }
+        );
+        assert_eq!(line_selection(LineKind::Refunds, ReportList::Income), Selection::Refunds);
+        assert_eq!(line_selection(LineKind::Savings, ReportList::MovedOut), Selection::Savings(Direction::Out));
+        assert_eq!(
+            line_selection(LineKind::OtherAccounts, ReportList::MovedIn),
+            Selection::OtherAccounts(Direction::In)
+        );
+        assert_eq!(
+            line_selection(LineKind::Account(depot), ReportList::MovedOut),
             Selection::Account { account: depot, direction: Direction::Out }
         );
-        assert_eq!(line_selection(LineKind::Uncategorised, Direction::Out), Selection::Uncategorised(Direction::Out));
+        assert_eq!(
+            line_selection(LineKind::Uncategorised, ReportList::Spending),
+            Selection::Uncategorised(Direction::Out)
+        );
     }
 }

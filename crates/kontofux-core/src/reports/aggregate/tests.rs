@@ -104,7 +104,7 @@ fn february() -> Database {
 }
 
 #[test]
-fn income_and_spending_are_gross_by_direction() {
+fn income_and_spending_are_real_and_money_moved_is_neither() {
     let database = february();
     let analysis = Analysis::build(&database, date(2026, 2, 20));
     let groceries = key(&database, BuiltinCategory::Groceries);
@@ -116,35 +116,32 @@ fn income_and_spending_are_gross_by_direction() {
 
     assert!(report.is_current);
     assert_eq!(report.currency, Currency::EUR);
-    assert_eq!(report.income, eur(303_000), "salary, the refund and uncategorised money in");
-    assert_eq!(report.spending, eur(63_000), "groceries, the savings plan and uncategorised money out");
-    assert_eq!(report.left_over, eur(240_000));
+    assert_eq!(report.income, eur(301_000), "salary and uncategorised money in");
+    assert_eq!(report.spending, eur(11_000), "groceries less the refund, and uncategorised money out");
     assert_eq!(report.refunds, eur(2_000));
     assert_eq!((report.moved_in, report.moved_out), (eur(0), eur(50_000)), "the transfer cancels out");
-    assert_eq!(report.saved, eur(290_000), "real income 301,000 less purchases net of the refund 11,000");
+    assert_eq!(report.left_over, eur(240_000), "how the balance changed");
+    assert_eq!(report.saved, eur(290_000));
     assert_eq!(report.savings_rate_permille, Some(963));
     assert_eq!(report.uncategorised_count, 2);
     assert_eq!(report.transaction_count, 6);
-    assert_eq!(report.average, None);
+    assert_eq!((report.usual, report.complete_before), (None, 0));
 
     let spending = &report.spending_by_category;
     let kinds: Vec<LineKind> = spending.iter().map(|line| line.kind).collect();
-    assert_eq!(kinds, [LineKind::Savings, LineKind::Category(groceries), LineKind::Uncategorised]);
-    assert_eq!((spending[0].amount, spending[0].children[0].kind), (eur(50_000), LineKind::Category(savings)));
-    assert_eq!((spending[1].amount, spending[1].count, spending[1].share_permille), (eur(10_000), 1, Some(159)));
+    assert_eq!(kinds, [LineKind::Category(groceries), LineKind::Uncategorised]);
+    assert_eq!((spending[0].amount, spending[0].count, spending[0].share_permille), (eur(8_000), 2, Some(727)));
     assert_eq!(
-        (spending[1].children[0].kind, spending[1].children[0].amount),
-        (LineKind::Category(supermarket), eur(10_000))
+        (spending[0].children[0].kind, spending[0].children[0].amount),
+        (LineKind::Category(supermarket), eur(8_000))
     );
-    assert_eq!(spending[2].amount, eur(3_000));
-    let income_lines = &report.income_by_category;
-    let kinds: Vec<LineKind> = income_lines.iter().map(|line| line.kind).collect();
-    assert_eq!(kinds, [LineKind::Category(income), LineKind::Refunds, LineKind::Uncategorised]);
-    assert_eq!(income_lines[1].amount, eur(2_000));
-    assert_eq!(
-        (income_lines[1].children[0].kind, income_lines[1].children[0].amount),
-        (LineKind::Category(groceries), eur(2_000))
-    );
+    assert_eq!(spending[1].amount, eur(3_000));
+    let kinds: Vec<LineKind> = report.income_by_category.iter().map(|line| line.kind).collect();
+    assert_eq!(kinds, [LineKind::Category(income), LineKind::Uncategorised]);
+    let moved = &report.moved_out_by_account;
+    assert_eq!((moved.len(), moved[0].kind, moved[0].amount), (1, LineKind::Savings, eur(50_000)));
+    assert_eq!(moved[0].children[0].kind, LineKind::Category(savings));
+    assert!(report.moved_in_by_account.is_empty());
 }
 
 #[test]
@@ -159,25 +156,33 @@ fn a_refund_larger_than_the_spending_is_income_and_spending_stays_positive() {
     let shopping = key(&database, BuiltinCategory::Shopping);
     let index = analysis.current_period(ReportScope::All);
 
-    let report = report(&analysis, ReportScope::Account(GIRO), index);
+    let refunded = report(&analysis, ReportScope::Account(GIRO), index);
 
-    assert_eq!(report.spending, eur(20_000), "never below zero");
-    assert_eq!(report.income, eur(390_000), "the refund is money in");
-    assert_eq!(report.left_over, eur(370_000), "the balance change");
-    assert_eq!(report.refunds, eur(90_000));
-    assert_eq!(report.saved, eur(370_000));
-    assert_eq!(report.savings_rate_permille, Some(1_233), "of the real income 300,000");
-    let refunds = report.income_by_category.iter().find(|l| l.kind == LineKind::Refunds).unwrap();
-    assert_eq!((refunds.amount, refunds.children[0].kind), (eur(90_000), LineKind::Category(shopping)));
-    let spent = report.spending_by_category.iter().find(|l| l.kind == LineKind::Category(shopping)).unwrap();
-    assert_eq!(spent.amount, eur(20_000));
-    assert!(report.spending_by_category.iter().chain(&report.income_by_category).all(|l| !l.amount.is_negative()));
+    assert_eq!(refunded.spending, eur(0), "never below zero");
+    assert_eq!(refunded.income, eur(370_000), "what came back beyond the spending is money in");
+    assert_eq!(refunded.left_over, eur(370_000), "the balance change");
+    assert_eq!(refunded.refunds, eur(90_000));
+    assert_eq!(refunded.savings_rate_permille, Some(1_000));
+    let line = refunded.income_by_category.iter().find(|l| l.kind == LineKind::Refunds).unwrap();
+    assert_eq!((line.amount, line.children[0].kind), (eur(70_000), LineKind::Category(shopping)));
+    assert!(refunded.spending_by_category.is_empty());
 
     let back = Selection::Category { id: shopping, direction: Some(Direction::In) };
     assert_eq!(analysis.drill_down(ReportScope::All, index, back).len(), 1, "the refund, under its category");
-    assert_eq!(analysis.drill_down(ReportScope::All, index, Selection::Refunds).len(), 1);
+    assert_eq!(analysis.drill_down(ReportScope::All, index, Selection::Refunds).len(), 2, "what the line is made of");
     let both = Selection::Category { id: shopping, direction: None };
     assert_eq!(analysis.drill_down(ReportScope::All, index, both).len(), 2);
+
+    // With other spending, what came back lowers that.
+    push(&mut database, tx(GIRO, "REWE Markt", "", -100_000, day(6)));
+    let analysis = Analysis::build(&database, date(2026, 2, 20));
+    let report = report(&analysis, ReportScope::Account(GIRO), index);
+    assert_eq!((report.income, report.spending), (eur(300_000), eur(30_000)), "1,000 + 200 - 900");
+    let amounts: Vec<(LineKind, i64)> =
+        report.spending_by_category.iter().map(|line| (line.kind, line.amount.minor())).collect();
+    let groceries = LineKind::Category(key(&database, BuiltinCategory::Groceries));
+    assert_eq!(amounts, [(groceries, 100_000), (LineKind::Refunds, -70_000)]);
+    assert_eq!(report.spending_by_category[1].share_permille, None);
 }
 
 #[test]
@@ -193,40 +198,38 @@ fn moves_between_own_accounts_cancel_in_the_scope_and_show_outside_it() {
     let index = analysis.current_period(ReportScope::All);
     let savings_account = TransferCounterpart::Account(SAVINGS);
 
+    let all = report(&analysis, ReportScope::All, index);
     let giro = report(&analysis, ReportScope::Account(GIRO), index);
     assert_eq!((giro.moved_out, giro.moved_in), (eur(70_000), eur(5_000)), "the savings plan and the savings account");
-    assert_eq!(giro.spending, eur(83_000), "all money out");
-    assert_eq!(giro.income, eur(308_000), "all money in");
+    assert_eq!((giro.income, giro.spending), (all.income, all.spending), "the same as with all accounts");
     let left_over: i64 = database.transactions.iter().filter(|t| t.account_id == GIRO).map(|t| t.amount.minor()).sum();
     assert_eq!(giro.left_over, eur(left_over), "the balance change");
-    assert_eq!(giro.saved, eur(290_000), "the same as with all accounts: moving money isn't saving or spending");
-    assert_eq!(giro.savings_rate_permille, Some(963));
-    let to_savings = giro.spending_by_category.iter().find(|l| l.kind == LineKind::Savings).unwrap();
-    assert_eq!(to_savings.amount, eur(70_000));
+    assert_eq!((giro.saved, giro.savings_rate_permille), (eur(290_000), Some(963)));
+    let to_savings = &giro.moved_out_by_account[0];
+    assert_eq!((to_savings.kind, to_savings.amount), (LineKind::Savings, eur(70_000)));
     assert!(to_savings
         .children
         .iter()
         .any(|c| c.kind == LineKind::Account(savings_account) && c.amount == eur(20_000)));
-    let from_savings = giro.income_by_category.iter().find(|l| l.kind == LineKind::Savings).unwrap();
-    assert_eq!(from_savings.amount, eur(5_000));
+    let from_savings = &giro.moved_in_by_account[0];
+    assert_eq!((from_savings.kind, from_savings.amount), (LineKind::Savings, eur(5_000)));
     let out = Selection::Account { account: savings_account, direction: Direction::Out };
     assert_eq!(analysis.drill_down(ReportScope::Account(GIRO), index, out).len(), 1);
     assert_eq!(analysis.drill_down(ReportScope::Account(GIRO), index, Selection::Savings(Direction::In)).len(), 1);
 
     let savings = report(&analysis, ReportScope::Account(SAVINGS), index);
-    assert_eq!((savings.income, savings.spending), (eur(20_000), eur(5_000)));
+    assert_eq!((savings.income, savings.spending), (eur(0), eur(0)));
     assert_eq!((savings.moved_in, savings.moved_out), (eur(20_000), eur(5_000)));
-    assert_eq!(savings.savings_rate_permille, None, "no real income");
-    let from = savings.income_by_category.iter().map(|l| l.kind).collect::<Vec<_>>();
+    assert_eq!(savings.savings_rate_permille, None, "no income");
+    let from = savings.moved_in_by_account.iter().map(|l| l.kind).collect::<Vec<_>>();
     assert_eq!(from, [LineKind::OtherAccounts], "a checking account isn't savings");
 
-    let all = report(&analysis, ReportScope::All, index);
     assert_eq!((all.moved_in, all.moved_out), (eur(0), eur(50_000)), "only the savings plan leaves Kontofux");
     assert!(analysis.drill_down(ReportScope::All, index, out).is_empty());
 }
 
 #[test]
-fn excluded_categories_are_left_out_and_pending_entries_count() {
+fn excluded_categories_are_neither_income_nor_spending_and_pending_entries_count() {
     let mut database = february();
     let card = key(&database, BuiltinCategory::CreditCardStatement);
     push(
@@ -242,9 +245,11 @@ fn excluded_categories_are_left_out_and_pending_entries_count() {
 
     let report = report(&analysis, ReportScope::All, index);
 
-    assert_eq!(report.spending, eur(63_500));
+    assert_eq!(report.spending, eur(11_500));
+    assert_eq!((report.moved_out, report.left_over), (eur(90_000), eur(199_500)), "but it left the account");
+    assert_eq!(report.moved_out_by_account[1].kind, LineKind::OtherAccounts);
     assert_eq!(report.pending_count, 1);
-    assert_eq!(report.transaction_count, 7);
+    assert_eq!(report.transaction_count, 8);
     assert!(analysis.drill_down(ReportScope::All, index, Selection::Spending).contains(&pending));
 }
 
@@ -261,7 +266,7 @@ fn other_currencies_are_left_out_and_named() {
     let report = report(&analysis, ReportScope::All, analysis.current_period(ReportScope::All));
 
     assert_eq!(report.currency, Currency::EUR);
-    assert_eq!(report.spending, eur(63_000));
+    assert_eq!(report.spending, eur(11_000));
     assert_eq!(report.excluded_currencies, [usd]);
 }
 
@@ -337,31 +342,35 @@ fn four_months(first_day: u32) -> Database {
 }
 
 #[test]
-fn averages_need_two_complete_previous_periods() {
+fn usual_amounts_need_three_complete_previous_periods() {
     let database = four_months(1);
     let analysis = Analysis::build(&database, date(2026, 3, 20));
     let groceries = key(&database, BuiltinCategory::Groceries);
     assert_eq!(analysis.periods(ReportScope::All).len(), 4);
 
-    assert_eq!(report(&analysis, ReportScope::All, 1).average, None, "one previous period");
     let february = report(&analysis, ReportScope::All, 2);
-    assert_eq!(
-        february.average,
-        Some(Averages { periods: 2, income: eur(300_000), spending: eur(9_500), left_over: eur(290_500) })
-    );
-    assert_eq!(february.spending_by_category[0].kind, LineKind::Category(groceries));
-    assert_eq!(february.spending_by_category[0].average, Some(eur(9_500)));
-    assert_eq!(february.spending_by_category[0].children[0].average, Some(eur(9_500)));
+    assert_eq!((february.usual, february.complete_before), (None, 2));
+    assert_eq!(february.spending_by_category[0].average, None);
 
     let march = report(&analysis, ReportScope::All, 3);
-    let average = march.average.unwrap();
-    assert_eq!((average.periods, average.spending), (3, eur(8_667)), "26,000 / 3 rounded");
+    let amount = |minor| UsualAmount { amount: eur(minor), periods: 3, since_change: false };
+    assert_eq!(
+        march.usual,
+        Some(Usual { income: amount(300_000), spending: amount(7_000), left_over: amount(293_000) }),
+        "the middle of 12,000, 7,000 and 7,000"
+    );
+    assert_eq!(analysis.usual(ReportScope::All).unwrap(), march.usual);
+    assert_eq!(march.usual.unwrap().savings_rate_permille(), Some(977));
+    // A category has its mean, which counts periods without any.
+    let line = &march.spending_by_category[0];
+    assert_eq!(line.kind, LineKind::Category(groceries));
+    let average = Average { amount: eur(8_667), periods: 3 };
+    assert_eq!((line.average, line.children[0].average), (Some(average), Some(average)), "26,000 / 3 rounded");
 
     // A first month that starts before the earliest transaction is
     // incomplete and doesn't count.
-    let partial = Analysis::build(&four_months(5), date(2026, 3, 20));
-    assert_eq!(report(&partial, ReportScope::All, 2).average, None);
-    assert_eq!(report(&partial, ReportScope::All, 3).average.unwrap().periods, 2);
+    let partial = report(&Analysis::build(&four_months(5), date(2026, 3, 20)), ReportScope::All, 3);
+    assert_eq!((partial.usual, partial.complete_before), (None, 2));
 }
 
 #[test]
@@ -369,27 +378,26 @@ fn an_account_with_a_shorter_history_has_no_empty_periods_in_its_averages() {
     let mut database = four_months(1);
     // The card's bank gave transactions from 1 January only.
     let card = database.add_account("Bank", "Visa".to_string(), AccountType::CreditCard, eur(0));
-    for (day, minor) in [(date(2026, 1, 1), -4_000), (date(2026, 2, 9), -2_000), (date(2026, 3, 4), -1_000)] {
+    for (day, minor) in
+        [(date(2026, 1, 1), -4_000), (date(2026, 2, 9), -2_000), (date(2026, 3, 4), -3_000), (date(2026, 4, 4), -1_000)]
+    {
         push(&mut database, tx(card, "Zalando", "", minor, day));
     }
-    let analysis = Analysis::build(&database, date(2026, 3, 20));
-    let fashion =
-        match analysis.period_report(ReportScope::Account(card), 3).unwrap().unwrap().spending_by_category[0].kind {
-            LineKind::Category(id) => Some(id),
-            _ => None,
-        };
+    let analysis = Analysis::build(&database, date(2026, 4, 20));
+    let scope = ReportScope::Account(card);
+    let shopping = key(&database, BuiltinCategory::Shopping);
 
-    let march = report(&analysis, ReportScope::Account(card), 3);
-    let average = march.average.unwrap();
-    assert_eq!((average.periods, average.spending), (2, eur(3_000)), "January and February, not an empty December");
-    assert_eq!(march.pace.unwrap().typical_by_this_day, eur(3_000), "median of 4,000 and 2,000 by day 20");
-    let suggestion = analysis.budget_suggestion(ReportScope::Account(card), fashion.unwrap()).unwrap().unwrap();
-    assert_eq!(suggestion.periods, 2);
+    let april = report(&analysis, scope, 4);
+    let usual = april.usual.unwrap().spending;
+    assert_eq!((usual.periods, usual.amount), (3, eur(3_000)), "January to March, not an empty December");
+    assert_eq!(april.pace.unwrap().typical_by_this_day, eur(3_000));
+    assert_eq!(april.spending_by_category[0].average, Some(Average { amount: eur(3_000), periods: 3 }));
+    assert_eq!(analysis.budget_suggestion(scope, shopping).unwrap().unwrap().periods, 3);
 
-    // All accounts: from the earliest transaction of any, as before.
-    assert_eq!(report(&analysis, ReportScope::All, 3).average.unwrap().periods, 3);
+    // All accounts: from the earliest transaction of any.
+    assert_eq!(report(&analysis, ReportScope::All, 4).complete_before, 4);
     let bank = database.account_groups[0].id;
-    assert_eq!(report(&analysis, ReportScope::Group(bank), 3).average.unwrap().periods, 3);
+    assert_eq!(report(&analysis, ReportScope::Group(bank), 4).complete_before, 4);
 }
 
 #[test]
@@ -413,12 +421,15 @@ fn trends_and_drill_downs_follow_the_periods() {
     let trend = analysis.trend(ReportScope::All, 2).unwrap();
     assert_eq!(trend.iter().map(|p| p.period_index).collect::<Vec<_>>(), [2, 3]);
     assert_eq!((trend[0].income, trend[0].spending, trend[0].left_over), (eur(300_000), eur(7_000), eur(293_000)));
+    assert_eq!((trend[0].complete, trend[1].complete), (true, false), "the current one isn't over");
     assert_eq!(trend[1].savings_rate_permille, None);
     assert_eq!(analysis.trend(ReportScope::All, usize::MAX).unwrap().len(), 4);
     assert!(analysis.trend(ReportScope::All, 0).unwrap().is_empty());
 
-    let expected = [(0, eur(12_000)), (1, eur(7_000)), (2, eur(7_000)), (3, eur(1_200))]
-        .map(|(period_index, amount)| CategoryTrendPoint { period_index, amount, budget: None });
+    let expected =
+        [(0, eur(12_000)), (1, eur(7_000)), (2, eur(7_000)), (3, eur(1_200))].map(|(period_index, amount)| {
+            CategoryTrendPoint { period_index, complete: period_index < 3, amount, budget: None }
+        });
     assert_eq!(analysis.category_trend(ReportScope::All, groceries, 10).unwrap(), expected);
     assert_eq!(analysis.category_trend(ReportScope::All, supermarket, 10).unwrap(), expected);
     assert!(analysis.category_trend(ReportScope::All, 9_999, 10).unwrap().is_empty());
@@ -477,35 +488,34 @@ fn category_lines_add_up_to_the_totals() {
     let analysis = Analysis::build(&database, date(2026, 3, 20));
 
     for scope in [ReportScope::All, ReportScope::Account(GIRO), ReportScope::Account(SAVINGS)] {
-        let trend = analysis.trend(scope, usize::MAX).unwrap();
-        assert_eq!(trend.len(), analysis.periods(ReportScope::All).len());
-        for (index, point) in trend.iter().enumerate() {
+        for point in analysis.trend(scope, usize::MAX).unwrap() {
+            let index = point.period_index;
             let r = report(&analysis, scope, index);
             let sum = |lines: &[CategoryLine]| lines.iter().map(|l| l.amount.minor()).sum::<i64>();
             assert_eq!(sum(&r.spending_by_category), r.spending.minor(), "{scope:?} {index}");
             assert_eq!(sum(&r.income_by_category), r.income.minor(), "{scope:?} {index}");
-            for line in r.spending_by_category.iter().chain(&r.income_by_category) {
+            assert_eq!(sum(&r.moved_in_by_account), r.moved_in.minor(), "{scope:?} {index}");
+            assert_eq!(sum(&r.moved_out_by_account), r.moved_out.minor(), "{scope:?} {index}");
+            let lines = || {
+                let lists =
+                    [&r.spending_by_category, &r.income_by_category, &r.moved_in_by_account, &r.moved_out_by_account];
+                lists.into_iter().flatten()
+            };
+            for line in lines() {
                 let children: usize = line.children.iter().map(|c| c.count).sum();
                 assert!(children <= line.count && line.children.iter().all(|c| c.children.is_empty()));
             }
             assert_eq!((point.income, point.spending, point.left_over), (r.income, r.spending, r.left_over));
             assert_eq!((point.saved, point.savings_rate_permille), (r.saved, r.savings_rate_permille));
-            let lines: usize = r.spending_by_category.iter().chain(&r.income_by_category).map(|l| l.count).sum();
-            let uncategorised = r
-                .spending_by_category
-                .iter()
-                .chain(&r.income_by_category)
-                .filter(|l| l.kind == LineKind::Uncategorised);
+            let uncategorised = lines().filter(|l| l.kind == LineKind::Uncategorised);
             assert_eq!(uncategorised.map(|l| l.count).sum::<usize>(), r.uncategorised_count);
-            assert!(lines <= r.transaction_count);
+            assert_eq!(lines().map(|l| l.count).sum::<usize>(), r.transaction_count);
         }
     }
     let february = report(&analysis, ReportScope::All, 2);
-    let clothing = key(&database, BuiltinCategory::Shopping);
-    let line = february.spending_by_category.iter().find(|l| l.kind == LineKind::Category(clothing)).unwrap();
-    assert_eq!(line.amount, eur(2_000), "money out only");
-    let refunds = february.income_by_category.iter().find(|l| l.kind == LineKind::Refunds).unwrap();
-    assert_eq!(refunds.amount, eur(14_000), "Zalando's and REWE's");
+    let refunds = february.spending_by_category.iter().find(|l| l.kind == LineKind::Refunds).unwrap();
+    assert_eq!(refunds.amount, eur(-10_000), "Zalando's, less what was bought there");
+    assert_eq!(february.refunds, eur(14_000), "Zalando's and REWE's");
     assert_eq!(report(&analysis, ReportScope::All, 3).pending_count, 1);
 }
 
@@ -528,7 +538,7 @@ fn an_empty_database_has_one_empty_period() {
 
     assert!(report.is_current);
     assert_eq!((report.income, report.spending, report.transaction_count), (eur(0), eur(0), 0));
-    assert!(report.spending_by_category.is_empty() && report.pace.is_none() && report.average.is_none());
+    assert!(report.spending_by_category.is_empty() && report.pace.is_none() && report.usual.is_none());
 }
 
 #[test]
@@ -703,7 +713,7 @@ fn a_card_in_salary_periods_follows_the_salary_on_another_account() {
     assert_eq!((budget.spent, budget.limit), (eur(9_000), eur(20_000)));
     let forecast = analysis.forecast(scope).unwrap().expect("a credit card");
     assert_eq!(forecast.period_end, period.end, "until the next salary");
-    assert_eq!(analysis.trend(scope, usize::MAX).unwrap().len(), analysis.periods(scope).len());
+    assert_eq!(analysis.trend(scope, usize::MAX).unwrap()[0].period_index, index - 1, "since its first purchase");
     let trend = analysis.category_trend(scope, fashion, usize::MAX).unwrap();
     assert_eq!(trend.last().map(|point| point.amount), Some(eur(9_000)));
 
@@ -725,7 +735,7 @@ fn money_paid_into_a_securities_account_is_saved_not_spent() {
 
     let giro = report(&analysis, ReportScope::Account(GIRO), analysis.current_period(ReportScope::Account(GIRO)));
 
-    let to_savings = giro.spending_by_category.iter().find(|line| line.kind == LineKind::Savings).unwrap();
+    let to_savings = giro.moved_out_by_account.iter().find(|line| line.kind == LineKind::Savings).unwrap();
     assert_eq!(to_savings.amount, eur(50_000));
     assert_eq!(to_savings.children[0].kind, LineKind::Account(TransferCounterpart::Account(depot)));
 }
@@ -775,33 +785,31 @@ fn a_fixed_salary_gives_every_period_the_same_real_figures_whatever_passes_throu
         let trend = analysis.trend(scope, usize::MAX).unwrap();
         assert_eq!(trend.len(), 11, "one period per salary");
         for point in &trend {
-            assert_eq!((point.real_income, point.saved), (eur(360_000), eur(150_000)), "{scope:?} {point:?}");
+            assert_eq!((point.income, point.saved), (eur(360_000), eur(150_000)), "{scope:?} {point:?}");
         }
     }
     let giro = report(&analysis, ReportScope::Account(GIRO), 10);
-    assert_eq!(giro.average.unwrap().periods, 6);
-    assert_eq!(report(&analysis, ReportScope::All, 10).average.unwrap().income, eur(360_000));
+    assert_eq!(giro.usual.unwrap().income.periods, 10);
+    assert_eq!(report(&analysis, ReportScope::All, 10).usual.unwrap().income.amount, eur(360_000));
 }
 
 #[test]
-#[ignore = "R5: the averages of one account count money moved between own accounts as income and spending"]
 fn money_passing_through_an_account_is_no_average_income_or_spending() {
-    // Three times in half a year, or once in the 90 days a first sync reads.
+    // Three times in half a year, or once in a short history.
     let half_year = salaried(1, &[date(2026, 7, 10), date(2026, 9, 10), date(2026, 11, 10)]);
-    let first_sync = salaried(9, &[date(2026, 11, 10)]);
-    for (database, periods) in [(half_year, 6), (first_sync, 2)] {
+    let short = salaried(8, &[date(2026, 11, 10)]);
+    for (database, periods) in [(half_year, 10), (short, 3)] {
         let analysis = Analysis::build(&database, MID_DECEMBER);
         let scope = ReportScope::Account(GIRO);
 
-        let average = report(&analysis, scope, analysis.current_period(scope)).average.unwrap();
+        let usual = report(&analysis, scope, analysis.current_period(scope)).usual.unwrap();
 
-        assert_eq!(average.periods, periods);
-        assert_eq!((average.income, average.spending), (eur(360_000), eur(210_000)), "{periods} periods");
+        assert_eq!(usual.income.periods, periods);
+        assert_eq!((usual.income.amount, usual.spending.amount), (eur(360_000), eur(210_000)), "{periods} periods");
     }
 }
 
 #[test]
-#[ignore = "R5: securities trades without a depot entry count as income and spending"]
 fn securities_trades_the_depot_has_no_entry_for_are_moved_not_earned_or_spent() {
     let mut database = database();
     database.add_account("Bank", "Depot".to_string(), AccountType::Depot, eur(0));
@@ -810,14 +818,16 @@ fn securities_trades_the_depot_has_no_entry_for_are_moved_not_earned_or_spent() 
     push(&mut database, tx(GIRO, "Depotbank", "Wertpapierabrechnung Kauf LU0290358497", -1_500_000, day(6)));
     let analysis = Analysis::build(&database, day(20));
 
-    let report = report(&analysis, ReportScope::All, 0);
-
-    assert_eq!((report.moved_in, report.moved_out), (eur(1_500_000), eur(1_500_000)));
-    assert!(report.income_by_category.iter().all(|line| line.kind == LineKind::Savings));
+    let giro = report(&analysis, ReportScope::Account(GIRO), 0);
+    assert_eq!((giro.income, giro.spending), (eur(0), eur(0)));
+    assert_eq!((giro.moved_in, giro.moved_out), (eur(1_500_000), eur(1_500_000)));
+    assert!(giro.moved_in_by_account.iter().all(|line| line.kind == LineKind::Savings));
+    // With the depot in the selection it never left.
+    let all = report(&analysis, ReportScope::All, 0);
+    assert_eq!((all.income, all.spending, all.moved_in, all.moved_out), (eur(0), eur(0), eur(0), eur(0)));
 }
 
 #[test]
-#[ignore = "R5: an account fed from the user's other accounts always reads as overspent"]
 fn an_account_fed_from_another_one_is_not_overspent_while_it_has_money_left() {
     // A household account: 1,500 € by standing order, 1,400 € spent.
     let mut database = database();
@@ -835,7 +845,6 @@ fn an_account_fed_from_another_one_is_not_overspent_while_it_has_money_left() {
 }
 
 #[test]
-#[ignore = "R5: a salary taken back counts as spending and halves the savings rate"]
 fn a_salary_taken_back_and_paid_again_counts_once() {
     let mut database = database();
     let day = |d| date(2026, 2, d);
@@ -852,11 +861,10 @@ fn a_salary_taken_back_and_paid_again_counts_once() {
     let point = analysis.trend(ReportScope::All, 1).unwrap()[0];
 
     assert_eq!(point.saved, eur(150_000));
-    assert_eq!((point.real_income, point.savings_rate_permille), (eur(300_000), Some(500)));
+    assert_eq!((point.income, point.savings_rate_permille), (eur(300_000), Some(500)));
 }
 
 #[test]
-#[ignore = "R5: card bills from before the card's own history are in no figure"]
 fn card_bills_from_before_the_cards_history_count_as_spending() {
     let mut database = database();
     let card = database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
@@ -876,7 +884,6 @@ fn card_bills_from_before_the_cards_history_count_as_spending() {
 }
 
 #[test]
-#[ignore = "R5: a card bill without its other side is missing from the account that paid it"]
 fn a_card_bill_leaves_the_account_that_paid_it() {
     let mut database = database();
     database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
@@ -889,7 +896,6 @@ fn a_card_bill_leaves_the_account_that_paid_it() {
 }
 
 #[test]
-#[ignore = "R5: trends and their averages count periods before the account's first transaction"]
 fn a_trend_starts_with_the_accounts_own_history() {
     let mut database = salaried(1, &[]);
     let card = database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
@@ -905,4 +911,350 @@ fn a_trend_starts_with_the_accounts_own_history() {
 
     let history = analysis.period_containing(scope, date(2026, 9, 10)).unwrap();
     assert_eq!((first, first_of_category), (history, history));
+}
+
+#[test]
+fn a_card_bill_is_moved_to_the_card_where_its_purchases_are_known() {
+    let mut database = database();
+    let card = database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
+    push(&mut database, tx(card, "Zalando SE", "", -80_000, date(2026, 2, 2)));
+    push(&mut database, tx(GIRO, "Bank", "Kreditkartenabrechnung", -80_000, date(2026, 2, 25)));
+    let analysis = Analysis::build(&database, date(2026, 2, 27));
+
+    let giro = report(&analysis, ReportScope::Account(GIRO), 0);
+    assert_eq!((giro.spending, giro.moved_out, giro.left_over), (eur(0), eur(80_000), eur(-80_000)));
+    assert_eq!(giro.moved_out_by_account[0].children[0].kind, LineKind::Account(TransferCounterpart::Account(card)));
+    let all = report(&analysis, ReportScope::All, 0);
+    assert_eq!((all.spending, all.moved_out), (eur(80_000), eur(0)), "the purchases, once");
+}
+
+#[test]
+fn the_users_category_wins_over_the_text_of_a_securities_trade() {
+    let mut database = database();
+    database.add_account("Bank", "Depot".to_string(), AccountType::Depot, eur(0));
+    let course = tx(GIRO, "Akademie", "Seminar Wertpapierhandel", -20_000, date(2026, 2, 5));
+    let id = push(&mut database, course);
+    let build = |database: &Database| Analysis::build(database, date(2026, 2, 20));
+    let found = build(&database).assignment(id).unwrap();
+    assert_eq!(found.source, crate::reports::AssignmentSource::SecuritiesTrade);
+
+    let education = key(&database, BuiltinCategory::Education);
+    database.transactions.make_mut(0).category_id = Some(education);
+    assert_eq!(report(&build(&database), ReportScope::All, 0).spending, eur(20_000));
+
+    database.transactions.make_mut(0).category_id = None;
+    database.transactions.make_mut(0).transfer = Some(crate::reports::TransferMark::NotTransfer);
+    assert_eq!(report(&build(&database), ReportScope::All, 0).spending, eur(20_000));
+}
+
+/// Salary periods from the last banking day of January 2025 to 17 December
+/// 2026 (`salaried` without moves, a year longer).
+fn two_years() -> Database {
+    let mut database = salaried(1, &[]);
+    let rule = crate::reports::PayDay::DayOfMonth { day: 31, shift: crate::reports::Shift::Earlier };
+    let to = |iban: &str, tx: Transaction| Transaction { counterparty_iban: Some(iban.to_string()), ..tx };
+    for day in (1..=12).map(|month| rule.date_in(2025, month)) {
+        push(&mut database, to(&iban(900), tx(GIRO, "ACME GmbH", "Gehalt", 300_000, day)));
+        push(&mut database, to(&iban(901), tx(GIRO, "Kim Partner", "Anteil Miete", 60_000, day.add_days(3))));
+        push(&mut database, to(&iban(902), tx(GIRO, "Hausverwaltung", "Miete", -120_000, day.add_days(4))));
+        for week in 1..=3 {
+            push(&mut database, tx(GIRO, "REWE Markt", "", -30_000, day.add_days(5 * week)));
+        }
+    }
+    database
+}
+
+#[test]
+fn a_yearly_payment_counts_with_its_share_before_and_after_it_is_paid() {
+    let mut database = two_years();
+    for year in [2025, 2026] {
+        let insurance = Transaction {
+            creditor_id: Some("DE98ZZZ09999999999".to_string()),
+            mandate_reference: Some("KFZ-4711".to_string()),
+            ..tx(GIRO, "HUK-COBURG", "Beitrag", -90_000, date(year, 10, 5))
+        };
+        push(&mut database, insurance);
+    }
+    let analysis = Analysis::build(&database, MID_DECEMBER);
+    let scope = ReportScope::Account(GIRO);
+
+    for index in [analysis.current_period(scope), analysis.current_period(scope) - 5] {
+        let usual = report(&analysis, scope, index).usual.unwrap();
+        assert_eq!(usual.spending.amount, eur(210_000 + 7_500), "rent, food and a twelfth of 900");
+        assert_eq!(usual.income.amount, eur(360_000));
+    }
+    let paid = report(&analysis, scope, analysis.period_containing(scope, date(2026, 10, 5)).unwrap());
+    assert_eq!(paid.spending, eur(300_000), "the period it is paid in has it in full");
+}
+
+#[test]
+fn a_payment_every_two_months_counts_with_half_of_it_not_on_top_of_it() {
+    let mut database = salaried(1, &[]);
+    for month in [1, 3, 5, 7, 9, 11] {
+        let fee = Transaction {
+            creditor_id: Some("DE98ZZZ09999999999".to_string()),
+            mandate_reference: Some("ABFALL-1".to_string()),
+            ..tx(GIRO, "Stadtreinigung", "", -6_000, date(2026, month, 5))
+        };
+        push(&mut database, fee);
+    }
+
+    let usual = Analysis::build(&database, MID_DECEMBER).usual(ReportScope::All).unwrap().unwrap();
+
+    assert_eq!(usual.spending.amount, eur(210_000 + 3_000));
+}
+
+#[test]
+fn a_pay_rise_is_usual_from_the_third_salary_on_and_a_bonus_never_is() {
+    let mut database = salaried(1, &[]);
+    let salaries: Vec<usize> =
+        (0..database.transactions.len()).filter(|&i| database.transactions[i].counterparty == "ACME GmbH").collect();
+    // A bonus in the June period, 300 more from the September salary on.
+    let bonus = tx(GIRO, "ACME GmbH", "Bonus", 800_000, date(2026, 6, 15));
+    push(&mut database, Transaction { counterparty_iban: Some(iban(900)), ..bonus });
+    for &index in &salaries[8..] {
+        database.transactions.make_mut(index).amount = eur(330_000);
+    }
+    let analysis = Analysis::build(&database, MID_DECEMBER);
+    let usual = |index| report(&analysis, ReportScope::All, index).usual.unwrap().income;
+
+    assert_eq!(analysis.periods(ReportScope::All).len(), 11);
+    for index in 3..10 {
+        assert_eq!(usual(index).amount, eur(360_000), "{index}");
+    }
+    // September and October are over; November is the third.
+    let later = Analysis::build(&database, date(2027, 1, 20));
+    let later = later.usual(ReportScope::All).unwrap().unwrap().income;
+    assert_eq!((later.amount, later.periods, later.since_change), (eur(390_000), 3, true));
+}
+
+#[test]
+fn periods_missing_from_the_history_are_in_no_figure_but_the_trend() {
+    let mut database = salaried(1, &[]);
+    // A file until March, a sync from October on.
+    let gap = date(2026, 3, 31)..date(2026, 9, 30);
+    let kept: Vec<Transaction> =
+        database.transactions.iter().filter(|tx| !gap.contains(&tx.booking_date)).cloned().collect();
+    database.transactions = kept.into_iter().collect();
+    database.set_period_mode(PeriodMode::CalendarMonth).unwrap();
+    // A second checking account used once in a while has no gaps.
+    let second = database.add_account("Bank", "Second".to_string(), AccountType::Checking, eur(0));
+    for month in [2, 8] {
+        push(&mut database, tx(second, "Verein", "", -1_000, date(2026, month, 3)));
+    }
+    let analysis = Analysis::build(&database, MID_DECEMBER);
+
+    let trend = analysis.trend(ReportScope::All, usize::MAX).unwrap();
+    let complete: Vec<u32> = trend
+        .iter()
+        .filter(|point| point.complete)
+        .map(|point| analysis.periods(ReportScope::All)[point.period_index].start.month())
+        .collect();
+    assert_eq!(complete, [2, 3, 9, 10, 11], "April to August are missing, January began before the history");
+    let usual = analysis.usual(ReportScope::All).unwrap().unwrap();
+    assert_eq!((usual.income.periods, usual.income.amount), (5, eur(360_000)));
+}
+
+/// A year with everything that once was wrong: a card with a shorter
+/// history than its bills, a depot with linked and unlinked trades, money
+/// passing through, a household account in its own group, refunds, a
+/// salary taken back, an excluded category, pending entries and one dated
+/// ahead, and a group of a savings account with the depot it pays for.
+struct Year {
+    database: Database,
+    card: u64,
+    household: u64,
+    /// The depots with the payments that name them.
+    depots: [(u64, Vec<u64>); 2],
+    /// Proceeds of sales in one of the depots, by their text only.
+    by_text: Vec<u64>,
+}
+
+fn realistic_year() -> Year {
+    let mut database = salaried(1, &[date(2026, 7, 10), date(2026, 11, 10)]);
+    let to = |iban: &str, tx: Transaction| Transaction { counterparty_iban: Some(iban.to_string()), ..tx };
+    let card = database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
+    let household = database.add_account("Home", "Household".to_string(), AccountType::Checking, eur(0));
+    let depot = database.add_account("Bank", "Depot".to_string(), AccountType::Depot, eur(0));
+    database.account_mut(household).unwrap().iban = Some(iban(7));
+    for day in salary_days(1, 11) {
+        push(&mut database, to(&iban(7), tx(GIRO, "Me", "", -70_000, day.add_days(1))));
+        push(&mut database, to(GIRO_IBAN, tx(household, "Me", "", 70_000, day.add_days(1))));
+        push(&mut database, tx(household, "Stadtwerke", "Strom", -65_000, day.add_days(8)));
+        push(&mut database, tx(GIRO, "Bank", "Kreditkartenabrechnung", -40_000, day.add_days(10)));
+        // The card's bank gave its history from June on.
+        if day >= date(2026, 6, 1) {
+            push(&mut database, tx(card, "Zalando SE", "Bestellung", -50_000, day.add_days(6)));
+            push(&mut database, tx(card, "Zalando SE", "Retoure", 10_000, day.add_days(9)));
+            push(&mut database, tx(card, "Bank", "Kreditkartenabrechnung", 40_000, day.add_days(10)));
+        }
+    }
+    let salary = key(&database, BuiltinCategory::Salary);
+    let uncounted = key(&database, BuiltinCategory::Transfers);
+    let taken_back = tx(GIRO, "ACME GmbH", "Storno Gehalt", -300_000, date(2026, 5, 4));
+    push(&mut database, Transaction { category_id: Some(salary), ..taken_back });
+    push(&mut database, to(&iban(900), tx(GIRO, "ACME GmbH", "Korrektur Gehalt", 300_000, date(2026, 5, 5))));
+    push(
+        &mut database,
+        Transaction { category_id: Some(uncounted), ..tx(GIRO, "Kasse", "", -5_000, date(2026, 8, 4)) },
+    );
+    push(&mut database, tx(GIRO, "Finanzamt", "Erstattung", 45_000, date(2026, 8, 12)));
+    push(&mut database, tx(GIRO, "Booking.com", "Urlaub", -310_000, date(2026, 8, 13)));
+    let sale = push(&mut database, tx(GIRO, "Depotbank", "Wertpapierabrechnung Verkauf", 500_000, date(2026, 4, 14)));
+    let linked = push(&mut database, to(&iban(8), tx(GIRO, "Broker", "Kauf", -120_000, date(2026, 9, 14))));
+    database.account_mut(depot).unwrap().iban = Some(iban(8));
+    let pending = |tx| Transaction { status: BookingStatus::Pending, ..tx };
+    push(&mut database, pending(tx(GIRO, "Shell", "", -6_000, date(2026, 12, 18))));
+    // The retirement provision: a savings account and the depot it pays
+    // for, fed from the checking account.
+    let provision = database.add_account("Retirement", "Provision".to_string(), AccountType::Savings, eur(0));
+    let fund = database.add_account("Retirement", "Fund".to_string(), AccountType::Depot, eur(0));
+    database.account_mut(provision).unwrap().iban = Some(iban(9));
+    database.account_mut(fund).unwrap().iban = Some(iban(10));
+    let mut into_fund = Vec::new();
+    for day in salary_days(1, 11) {
+        push(&mut database, to(&iban(9), tx(GIRO, "Me", "", -25_000, day.add_days(2))));
+        push(&mut database, to(GIRO_IBAN, tx(provision, "Me", "", 25_000, day.add_days(2))));
+        into_fund.push(push(&mut database, to(&iban(10), tx(provision, "Broker", "Kauf", -30_000, day.add_days(4)))));
+    }
+    push(&mut database, tx(provision, "Broker", "Dividende DE0005140008", 4_000, date(2026, 5, 20)));
+    push(&mut database, tx(provision, "Bank", "Habenzinsen", 1_200, date(2026, 10, 20)));
+    let by_text = push(&mut database, tx(provision, "Broker", "Wertpapierabrechnung Verkauf", 7_000, date(2026, 6, 9)));
+    Year { database, card, household, depots: [(depot, vec![linked]), (fund, into_fund)], by_text: vec![sale, by_text] }
+}
+
+#[test]
+fn over_a_year_every_figure_agrees_with_the_balance_and_with_each_other() {
+    let Year { mut database, card, household, depots, by_text } = realistic_year();
+    let usd = Currency::new("USD").unwrap();
+    push(
+        &mut database,
+        Transaction { amount: Money::from_minor(-900, usd), ..tx(GIRO, "Shop", "", 0, date(2026, 6, 3)) },
+    );
+    let analysis = Analysis::build(&database, MID_DECEMBER);
+    let groups = database.account_groups.iter().map(|group| ReportScope::Group(group.id));
+    let retirement = database.account_groups.iter().find(|group| group.name == "Retirement").unwrap().clone();
+    let accounts = [GIRO, SAVINGS, card, household, retirement.accounts[0].id].map(ReportScope::Account);
+    let in_scope = |scope, account: u64| match scope {
+        ReportScope::All => true,
+        ReportScope::Group(id) => database.group_of_account(account) == Some(id),
+        ReportScope::Account(id) => account == id,
+    };
+
+    for scope in [ReportScope::All].into_iter().chain(groups).chain(accounts) {
+        let mut checked = 0;
+        for point in analysis.trend(scope, usize::MAX).unwrap() {
+            let index = point.period_index;
+            let r = report(&analysis, scope, index);
+            let at = format!("{scope:?} {}", r.period.start);
+            // The balance, from the transactions themselves.
+            let balance: i64 = database
+                .transactions
+                .iter()
+                .filter(|tx| in_scope(scope, tx.account_id) && r.period.contains(tx.booking_date))
+                .filter(|tx| tx.amount.currency() == Currency::EUR)
+                // What the group put into its own depots is still there.
+                .filter(|tx| !depots.iter().any(|(depot, paid)| in_scope(scope, *depot) && paid.contains(&tx.id)))
+                // Which depot a text means may be open: both could be it.
+                .filter(|tx| !by_text.contains(&tx.id) || !depots.iter().all(|(depot, _)| in_scope(scope, *depot)))
+                .map(|tx| tx.amount.minor())
+                .sum();
+            assert_eq!(r.left_over, eur(balance), "{at}: the balance change");
+            let sum = r.income.minor() - r.spending.minor() + r.moved_in.minor() - r.moved_out.minor();
+            assert_eq!(sum, balance, "{at}: income - spending + moved");
+            assert!(!r.spending.is_negative(), "{at}");
+
+            assert_eq!((point.income, point.spending, point.left_over), (r.income, r.spending, r.left_over), "{at}");
+            let total = |lines: &[CategoryLine]| lines.iter().map(|line| line.amount.minor()).sum::<i64>();
+            assert_eq!(total(&r.income_by_category), r.income.minor(), "{at}");
+            assert_eq!(total(&r.spending_by_category), r.spending.minor(), "{at}");
+            assert_eq!(total(&r.moved_in_by_account), r.moved_in.minor(), "{at}");
+            assert_eq!(total(&r.moved_out_by_account), r.moved_out.minor(), "{at}");
+            for (lines, sign) in [(&r.income_by_category, 1), (&r.spending_by_category, -1)] {
+                for line in lines {
+                    let LineKind::Category(id) = line.kind else { continue };
+                    let trend = analysis.category_trend(scope, id, usize::MAX).unwrap();
+                    let in_trend = trend.iter().find(|point| point.period_index == index).unwrap();
+                    assert_eq!(in_trend.amount, line.amount, "{at}: the category's trend");
+                    let shown = analysis.drill_down(scope, index, Selection::Category { id, direction: None });
+                    let amounts = shown.iter().map(|&id| database.transaction(id).unwrap().amount.minor());
+                    assert_eq!((shown.len(), amounts.sum::<i64>() * sign), (line.count, line.amount.minor()), "{at}");
+                    if let (Some(average), true) = (line.average, index == analysis.current_period(scope)) {
+                        let complete: Vec<i64> =
+                            trend.iter().filter(|p| p.complete).map(|p| p.amount.minor()).collect();
+                        let mean = div_round(complete.iter().map(|&a| i128::from(a)).sum(), complete.len() as i128);
+                        assert_eq!(i128::from(average.amount.minor()), mean, "{at}: the trend's average");
+                    }
+                }
+            }
+            checked += 1;
+        }
+        assert!(checked >= 6 || checked == 1, "{scope:?}: {checked}");
+    }
+
+    // And they are what this household would say.
+    let usual = analysis.usual(ReportScope::All).unwrap().unwrap();
+    assert_eq!(usual.income.amount, eur(360_000));
+    assert_eq!(usual.spending.amount, eur(120_000 + 90_000 + 65_000 + 40_000));
+    let home = analysis.usual(ReportScope::Account(household)).unwrap().unwrap();
+    assert_eq!((home.income.amount, home.spending.amount, home.left_over.amount), (eur(0), eur(65_000), eur(5_000)));
+    let provision = analysis.usual(ReportScope::Group(retirement.id)).unwrap().unwrap();
+    assert_eq!((provision.spending.amount, provision.left_over.amount), (eur(0), eur(25_000)), "paid in, still there");
+}
+
+/// A group "Retirement" with a savings account and a depot, and a checking
+/// account elsewhere. Returns the group, the savings account and the depot.
+fn retirement() -> (Database, ReportScope, u64, u64) {
+    let mut database = database();
+    let savings = database.add_account("Retirement", "Provision".to_string(), AccountType::Savings, eur(0));
+    let depot = database.add_account("Retirement", "Fund".to_string(), AccountType::Depot, eur(0));
+    database.account_mut(savings).unwrap().iban = Some(iban(9));
+    let group = ReportScope::Group(database.group_of_account(depot).unwrap());
+    (database, group, savings, depot)
+}
+
+#[test]
+fn a_group_buying_securities_from_its_own_account_neither_spends_nor_moves_money() {
+    let (mut database, group, savings, depot) = retirement();
+    let day = |d| date(2026, 2, d);
+    let fed = Transaction { counterparty_iban: Some(GIRO_IBAN.into()), ..tx(savings, "Me", "", 10_000, day(1)) };
+    push(&mut database, fed);
+    push(&mut database, tx(savings, "Broker", "Wertpapierabrechnung Kauf IE00B4L5Y983", -90_000, day(3)));
+    push(&mut database, tx(savings, "Broker", "Dividende IE00B4L5Y983", 1_500, day(4)));
+    push(&mut database, tx(savings, "Bank", "Habenzinsen", 500, day(5)));
+    push(&mut database, tx(savings, "Bank", "Kontoführung", -100, day(6)));
+    let analysis = Analysis::build(&database, day(20));
+
+    let all = report(&analysis, group, 0);
+    assert_eq!((all.income, all.spending), (eur(2_000), eur(100)), "dividend and interest stay income");
+    assert_eq!((all.moved_in, all.moved_out), (eur(10_000), eur(0)), "only what was paid in");
+    assert_eq!(all.left_over, eur(11_900), "78,100 less on the account, 90,000 more in the depot");
+    assert_eq!(all.overspent(), None);
+
+    let alone = report(&analysis, ReportScope::Account(savings), 0);
+    assert_eq!((alone.income, alone.spending, alone.moved_out), (eur(2_000), eur(100), eur(90_000)));
+    assert_eq!((alone.left_over, alone.overspent()), (eur(-78_100), None), "buying securities is no overspending");
+    assert_eq!(report(&analysis, ReportScope::Account(depot), 0).transaction_count, 0);
+}
+
+#[test]
+fn a_trade_that_may_be_with_a_depot_outside_the_group_is_moved_money() {
+    let (mut database, group, savings, depot) = retirement();
+    push(&mut database, tx(savings, "Broker", "Wertpapierkauf", -90_000, date(2026, 2, 3)));
+    let moved_out =
+        |database: &Database, scope| report(&Analysis::build(database, date(2026, 2, 20)), scope, 0).moved_out;
+    assert_eq!(moved_out(&database, group), eur(0), "there is only this depot");
+
+    // Nothing says which of two depots it was.
+    let other = database.add_account("Broker", "Trading".to_string(), AccountType::Depot, eur(0));
+    assert_eq!(moved_out(&database, group), eur(90_000));
+    assert_eq!(moved_out(&database, ReportScope::All), eur(0), "either way it stays in the selection");
+
+    // Known to be paid from this account, it is the group's.
+    database.set_reference_account(depot, Some(savings)).unwrap();
+    assert_eq!(moved_out(&database, group), eur(0));
+    // Known to be paid from others only, neither has bought it.
+    database.set_reference_account(depot, Some(GIRO)).unwrap();
+    database.set_reference_account(other, Some(GIRO)).unwrap();
+    assert_eq!(moved_out(&database, ReportScope::All), eur(90_000));
 }

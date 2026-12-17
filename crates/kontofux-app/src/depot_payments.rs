@@ -31,9 +31,11 @@
 //   (the GNOME app's `transfers_dialog`) and the Reports tab's hint about
 //   them.
 
+use std::collections::BTreeMap;
+
 use crate::i18n::{gettext, ngettext};
 use kontofux_core::depot::{DepotPaymentSuggestion, EntryKind, PaymentDirection, PaymentLink};
-use kontofux_core::reports::TransferFound;
+use kontofux_core::reports::{TransferFound, TransferSuggestion};
 use kontofux_core::{Currency, Database, Date, Money, Settings, Transaction};
 
 use crate::dates;
@@ -272,29 +274,41 @@ pub fn suggestion_texts(
 }
 
 /// The Reports tab's hint about what "Transfers Between Your Accounts"
-/// asks: `payees` possible transfers and `payments` possible payments of
-/// securities trades; `None` without either.
-pub fn suggestions_hint(payees: usize, payments: usize) -> Option<String> {
+/// asks: possible `transfers`, with how much may have been moved, and
+/// `payments` possible payments of securities trades; `None` without either.
+pub fn suggestions_hint(transfers: &[TransferSuggestion], payments: usize, settings: Settings) -> Option<String> {
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    match (payees, payments) {
-        (0, 0) => None,
-        (0, n) => Some(
+    if transfers.is_empty() {
+        return (payments > 0).then(|| {
             ngettext(
                 "{n} transaction may be the payment of a securities purchase or sale.",
                 "{n} transactions may be payments of securities purchases or sales.",
-                count(n),
+                count(payments),
             )
-            .replace("{n}", &n.to_string()),
-        ),
-        (n, _) => Some(
-            ngettext(
-                "Money to or from {n} payee may have moved between your own accounts.",
-                "Money to or from {n} payees may have moved between your own accounts.",
-                count(n),
-            )
-            .replace("{n}", &n.to_string()),
-        ),
+            .replace("{n}", &payments.to_string())
+        });
     }
+    let n = transfers.iter().map(|suggestion| suggestion.transactions.len()).sum();
+    let mut sums: BTreeMap<Currency, i128> = BTreeMap::new();
+    for suggestion in transfers {
+        *sums.entry(suggestion.moved.currency()).or_default() += i128::from(suggestion.moved.minor());
+    }
+    let amounts: Vec<String> = sums
+        .into_iter()
+        .filter_map(|(currency, sum)| Money::from_minor_i128(sum, currency).ok())
+        .map(|sum| money_text(sum, settings))
+        .collect();
+    Some(
+        // Translators: {amount} is how much money it is in all, e.g.
+        // "43.000,00 €".
+        ngettext(
+            "{n} transaction ({amount}) may have moved money between your own accounts. Until you say so, it counts as income or spending.",
+            "{n} transactions ({amount} in all) may have moved money between your own accounts. Until you say so, they count as income or spending.",
+            count(n),
+        )
+        .replace("{n}", &n.to_string())
+        .replace("{amount}", &amounts.join(" + ")),
+    )
 }
 
 #[cfg(test)]

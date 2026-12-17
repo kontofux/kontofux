@@ -84,6 +84,10 @@ pub enum AssignmentSource {
     Rule(u64),
     /// The built-in rule with this id (see [`builtin_rules`]).
     Builtin(&'static str),
+    /// Its text speaks of a purchase or sale of securities and there is a
+    /// securities account: "Savings & Investments" (only `Analysis` looks
+    /// for this).
+    SecuritiesTrade,
     /// Nothing applies.
     Uncategorised,
 }

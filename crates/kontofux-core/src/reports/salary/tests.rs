@@ -1042,7 +1042,7 @@ fn a_new_job_after_a_long_break_keeps_the_old_job_s_periods() {
 }
 
 #[test]
-fn entries_dated_after_the_current_period_count_in_it() {
+fn entries_dated_after_the_current_period_dont_count_in_it_yet() {
     let mut database = database();
     add_salaries(&mut database, &pay_days(LAST_BANKING_DAY, 2025, 10, 13), 300_000);
     // A card payment the bank dates after the period's expected end, and
@@ -1064,10 +1064,9 @@ fn entries_dated_after_the_current_period_count_in_it() {
     let current = analysis.current_period(ReportScope::All);
     assert!(analysis.periods(ReportScope::All)[current].end < date(2026, 12, 3));
     let report = analysis.period_report(ReportScope::All, current).unwrap().unwrap();
-    assert_eq!(report.spending, eur(140_000));
-    assert_eq!(report.pending_count, 2);
-    let spent = analysis.drill_down(ReportScope::All, current, crate::reports::Selection::Spending);
-    assert!(spent.contains(&hold) && spent.contains(&rent));
+    assert_eq!((report.spending, report.pending_count), (eur(0), 0));
+    let forecast = analysis.forecast(ReportScope::All).unwrap().unwrap();
+    assert_eq!(forecast.ahead.iter().map(|p| p.transaction).collect::<Vec<_>>(), [hold, rent], "named there");
 }
 
 #[test]

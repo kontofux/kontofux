@@ -130,15 +130,15 @@ fn a_payment_the_bank_shows_ahead_is_counted_once() {
 }
 
 #[test]
-fn without_two_complete_periods_only_payments_due_are_known() {
+fn without_three_complete_periods_only_payments_due_are_known() {
     let mut database = database(100_000);
     for month in [9, 10, 11] {
         push(&mut database, tx("Telekom", -3_995, date(2026, month, 2)));
         push(&mut database, tx("Laden", -12_345 * i64::from(month), date(2026, month, 5)));
     }
-    // September started before the earliest transaction: only October
-    // is complete.
-    push(&mut database, tx("Erste Buchung", -100, date(2026, 9, 2)));
+    // August started before the earliest transaction: only September and
+    // October are complete.
+    push(&mut database, tx("Erste Buchung", -100, date(2026, 8, 2)));
 
     let forecast = forecast(&database, date(2026, 11, 17), ReportScope::All);
 
@@ -291,11 +291,11 @@ fn an_ended_subscription_is_neither_due_nor_everyday_spending() {
     let forecast = forecast(&database, date(2026, 11, 17), ReportScope::All);
 
     assert!(forecast.due.iter().all(|p| p.name != "Fitness Club"));
-    // May to October: nothing everyday in May to July (only the
-    // subscription), then 130, 260 and 390 € over the 13 days left.
+    // Nothing everyday in February to July (only the subscription), then
+    // 130, 260 and 390 € over the 13 days left: a lasting change.
     let projection = forecast.projection.unwrap();
-    assert_eq!(projection.periods, 6);
-    assert_eq!(projection.everyday_out, eur(6_500), "the median of 0, 0, 0, 130, 260, 390");
+    assert_eq!(projection.periods, 3);
+    assert_eq!(projection.everyday_out, eur(26_000), "the median of 130, 260, 390");
 }
 
 // Adversarial histories.
@@ -360,7 +360,7 @@ fn a_big_one_off_purchase_moves_neither_the_expectation_nor_the_range() {
 }
 
 #[test]
-fn a_payment_dated_after_the_period_end_is_committed_once_not_due() {
+fn a_payment_dated_after_the_period_end_is_named_but_still_there_at_its_end() {
     let mut database = history();
     // On 28 November the bank already shows the rent for 1 December.
     push(
@@ -370,16 +370,19 @@ fn a_payment_dated_after_the_period_end_is_committed_once_not_due() {
 
     let forecast = forecast(&database, date(2026, 11, 28), ReportScope::All);
 
-    assert_eq!(forecast.balance_now, eur(200_000 - 95_000), "committed money is gone");
+    assert_eq!(forecast.balance_now, eur(200_000), "the rent is paid on 1 December");
     assert!(forecast.due.iter().all(|p| p.name != "Hausverwaltung"), "{:#?}", forecast.due);
-    assert_eq!(forecast.actual.last().map(|d| d.balance), Some(eur(105_000)));
+    assert_eq!(forecast.actual.last().map(|d| d.balance), Some(eur(200_000)));
+    assert_eq!(forecast.actual[0].balance, eur(200_000), "as it was");
+    let ahead: Vec<_> = forecast.ahead.iter().map(|p| (p.name.as_str(), p.date, p.amount)).collect();
+    assert_eq!(ahead, [("Hausverwaltung", date(2026, 12, 1), eur(-95_000))]);
 }
 
 #[test]
 fn a_credit_card_alone_has_a_forecast_without_a_per_day_amount() {
     let mut database = history();
     let card = database.add_account("Bank", "Visa".to_string(), AccountType::CreditCard, eur(-30_000));
-    for month in [8, 9, 10] {
+    for month in [7, 8, 9, 10] {
         push(
             &mut database,
             Transaction { account_id: card, ..tx(&format!("Shop {month}"), -15_000, date(2026, month, 9)) },
@@ -445,4 +448,19 @@ fn while_the_salary_is_late_only_late_payments_are_due() {
     assert!(forecast.salary_overdue);
     assert!(forecast.due.iter().all(|p| p.date <= date(2026, 12, 3)), "{:#?}", forecast.due);
     assert!(forecast.due.iter().all(|p| p.name != "ACME GmbH"));
+}
+
+#[test]
+fn one_large_transfer_to_savings_is_no_everyday_spending() {
+    let plain = forecast(&history(), date(2026, 11, 17), ReportScope::All).projection.unwrap();
+    let mut database = history();
+    let to_savings =
+        Transaction { counterparty_iban: Some(SAVINGS_IBAN.to_string()), ..tx("Me", -1_000_000, date(2026, 10, 14)) };
+    push(&mut database, to_savings);
+    push(&mut database, tx("Scalable Capital", -700_000, date(2026, 9, 14)));
+
+    let projection = forecast(&database, date(2026, 11, 17), ReportScope::All).projection.unwrap();
+
+    assert_eq!(projection.everyday_out, plain.everyday_out);
+    assert_eq!((projection.low_end, projection.high_end), (plain.low_end, plain.high_end));
 }

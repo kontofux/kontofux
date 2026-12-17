@@ -118,9 +118,9 @@ fn a_periods_limit_is_the_last_set_by_its_end_and_changes_keep_earlier_periods()
     assert_eq!(
         trend,
         [
-            CategoryTrendPoint { period_index: 1, amount: eur(10_000), budget: Some(eur(30_000)) },
-            CategoryTrendPoint { period_index: 2, amount: eur(20_000), budget: Some(eur(30_000)) },
-            CategoryTrendPoint { period_index: 3, amount: eur(5_000), budget: Some(eur(15_000)) },
+            CategoryTrendPoint { period_index: 1, complete: true, amount: eur(10_000), budget: Some(eur(30_000)) },
+            CategoryTrendPoint { period_index: 2, complete: true, amount: eur(20_000), budget: Some(eur(30_000)) },
+            CategoryTrendPoint { period_index: 3, complete: false, amount: eur(5_000), budget: Some(eur(15_000)) },
         ]
     );
 }
@@ -287,16 +287,18 @@ fn limits_in_another_currency_and_budgets_of_deleted_categories_are_left_out() {
 }
 
 #[test]
-fn suggestions_take_the_median_rounded_up_and_need_two_complete_periods() {
-    let (database, supermarket) = four_months([12_000, 7_000, 7_001, 500]);
+fn suggestions_take_what_is_usual_rounded_up_and_need_three_complete_periods() {
+    let (mut database, supermarket) = four_months([12_000, 7_000, 7_001, 500]);
     let groceries = key(&database, BuiltinCategory::Groceries);
-    let analysis = Analysis::build(&database, today());
+
+    // Starting on the 5th, December is incomplete: January and February.
+    let two = Analysis::build(&database, today());
+    assert_eq!(two.budget_suggestion(ReportScope::All, groceries).unwrap(), None, "two complete periods");
 
     // December starts on the earliest transaction (1st): three complete
     // periods before March.
-    let mut database_dec1 = database.clone();
-    database_dec1.transactions.make_mut(0).booking_date = date(2025, 12, 1);
-    let complete = Analysis::build(&database_dec1, today());
+    database.transactions.make_mut(0).booking_date = date(2025, 12, 1);
+    let complete = Analysis::build(&database, today());
     let suggestion = complete.budget_suggestion(ReportScope::All, groceries).unwrap().unwrap();
     assert_eq!(
         suggestion,
@@ -305,21 +307,57 @@ fn suggestions_take_the_median_rounded_up_and_need_two_complete_periods() {
     );
     assert_eq!(complete.budget_suggestion(ReportScope::All, supermarket).unwrap(), Some(suggestion));
 
-    // Starting on the 5th, December is incomplete: January and February.
-    let two = analysis.budget_suggestion(ReportScope::All, groceries).unwrap().unwrap();
-    assert_eq!((two.typical, two.amount, two.periods), (eur(7_001), eur(8_000), 2));
-
-    let early = Analysis::build(&database_dec1, date(2026, 1, 20));
-    assert_eq!(early.budget_suggestion(ReportScope::All, groceries).unwrap(), None, "one complete period");
     let eating_out = key(&database, BuiltinCategory::EatingOut);
-    assert_eq!(analysis.budget_suggestion(ReportScope::All, eating_out).unwrap(), None, "nothing spent");
-    assert_eq!(analysis.budget_suggestion(ReportScope::All, 9_999).unwrap(), None);
-    let exact = Analysis::build(&four_months([1_000, 10_000, 10_000, 0]).0, today());
-    assert_eq!(
-        exact.budget_suggestion(ReportScope::All, groceries).unwrap().unwrap().amount,
-        eur(10_000),
-        "already round"
-    );
+    assert_eq!(complete.budget_suggestion(ReportScope::All, eating_out).unwrap(), None, "nothing spent");
+    assert_eq!(complete.budget_suggestion(ReportScope::All, 9_999).unwrap(), None);
+    let (mut round, _) = four_months([1_000, 10_000, 10_000, 0]);
+    round.transactions.make_mut(0).booking_date = date(2025, 12, 1);
+    let suggestion = Analysis::build(&round, today()).budget_suggestion(ReportScope::All, groceries);
+    assert_eq!(suggestion.unwrap().unwrap().amount, eur(10_000), "already round");
+}
+
+#[test]
+fn a_yearly_payment_is_suggested_with_its_share_of_a_month() {
+    let mut database = database();
+    let insurance = key(&database, BuiltinCategory::Insurance);
+    for day in [date(2024, 4, 1), date(2025, 4, 1)] {
+        book(&mut database, GIRO, insurance, -60_000, day);
+    }
+
+    let suggestion = Analysis::build(&database, today()).budget_suggestion(ReportScope::All, insurance);
+
+    let suggestion = suggestion.unwrap().unwrap();
+    assert_eq!((suggestion.typical, suggestion.amount), (eur(5_000), eur(5_000)), "not the 0 of a usual month");
+}
+
+#[test]
+fn rent_paid_in_full_needs_no_attention_but_other_spending_beside_it_does() {
+    let mut database = database();
+    let housing = key(&database, BuiltinCategory::Housing);
+    for month in [10, 11, 12, 1, 2, 3] {
+        let year = if month >= 10 { 2025 } else { 2026 };
+        book(&mut database, GIRO, housing, -95_000, date(year, month, 2));
+    }
+    let pace_with = |database: &mut Database, limit: i64| {
+        database.set_budget(housing, eur(limit), date(2025, 10, 1), false).unwrap();
+        statuses(&Analysis::build(database, date(2026, 3, 10)), ReportScope::All, 5)[0].pace
+    };
+
+    assert_eq!(pace_with(&mut database, 95_000), BudgetPace::OnTrack, "all of it used, by the rent");
+    assert_eq!(pace_with(&mut database, 130_000), BudgetPace::OnTrack, "73 % used after a third of the month");
+    assert_eq!(pace_with(&mut database, 94_000), BudgetPace::Over);
+
+    database.transactions.make_mut(0).counterparty = "Shop".to_string();
+    let id = database.transactions.len() as u64 + 1;
+    let repair = Transaction {
+        id,
+        counterparty: "Handwerker".to_string(),
+        amount: eur(-20_000),
+        ..(*database.transactions[5]).clone()
+    };
+    database.transactions.push(repair);
+    assert_eq!(pace_with(&mut database, 130_000), BudgetPace::AbovePace, "200 of the 350 beside the rent");
+    assert_eq!(pace_with(&mut database, 116_000), BudgetPace::Near, "200 of 210");
 }
 
 #[test]
@@ -382,10 +420,11 @@ fn a_refund_a_period_later_credits_the_budget_then() {
 
 #[test]
 fn a_suggestion_counts_a_period_with_more_refunded_than_spent_as_nothing_spent() {
-    // January and February complete: 300 back in January, 100 spent in
-    // February. Budgets count January as 0, so does the suggestion.
-    let (database, supermarket) = four_months([0, -30_000, 10_000, 0]);
+    // 300 back in January, 100 spent in December and February. Budgets
+    // count January as 0, so does the suggestion.
+    let (mut database, supermarket) = four_months([10_000, -30_000, 10_000, 0]);
+    database.transactions.make_mut(0).booking_date = date(2025, 12, 1);
     let analysis = Analysis::build(&database, today());
     let suggestion = analysis.budget_suggestion(ReportScope::All, supermarket).unwrap().unwrap();
-    assert_eq!((suggestion.typical, suggestion.periods), (eur(5_000), 2));
+    assert_eq!((suggestion.typical, suggestion.periods), (eur(10_000), 3));
 }
