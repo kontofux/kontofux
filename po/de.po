@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-16 14:32+0100\n"
+"POT-Creation-Date: 2026-12-17 16:12+0100\n"
 "PO-Revision-Date: 2026-12-16 12:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -8930,41 +8930,41 @@ msgstr "Kopie speichern"
 msgid "Copy saved"
 msgstr "Kopie gespeichert"
 
-#: crates/kontofux-app/src/save_copy.rs:75
+#: crates/kontofux-app/src/save_copy.rs:77
 msgid "The copy could not be saved."
 msgstr "Die Kopie konnte nicht gespeichert werden."
 
-#: crates/kontofux-app/src/save_copy.rs:76
+#: crates/kontofux-app/src/save_copy.rs:78
 msgid "No copy saved: your latest changes could not be saved."
 msgstr ""
 "Keine Kopie gespeichert: Ihre letzten Änderungen konnten nicht gespeichert "
 "werden."
 
-#: crates/kontofux-app/src/save_copy.rs:77
+#: crates/kontofux-app/src/save_copy.rs:79
 msgid "No copy saved: the database file was replaced outside Kontofux."
 msgstr ""
 "Keine Kopie gespeichert: Die Datenbankdatei wurde außerhalb von Kontofux "
 "ersetzt."
 
-#: crates/kontofux-app/src/save_copy.rs:79
+#: crates/kontofux-app/src/save_copy.rs:81
 msgid ""
 "No copy saved: choose a folder outside the one Kontofux keeps its data in."
 msgstr ""
 "Keine Kopie gespeichert: Wählen Sie einen Ordner außerhalb des Ordners, in "
 "dem Kontofux seine Daten aufbewahrt."
 
-#: crates/kontofux-app/src/save_copy.rs:82
+#: crates/kontofux-app/src/save_copy.rs:84
 msgid ""
 "No copy saved: Kontofux can only save the copy to a file on this computer."
 msgstr ""
 "Keine Kopie gespeichert: Kontofux kann die Kopie nur in eine Datei auf "
 "diesem Computer speichern."
 
-#: crates/kontofux-app/src/save_copy.rs:84
+#: crates/kontofux-app/src/save_copy.rs:86
 msgid "No copy saved: the disk is full."
 msgstr "Keine Kopie gespeichert: Der Datenträger ist voll."
 
-#: crates/kontofux-app/src/save_copy.rs:86
+#: crates/kontofux-app/src/save_copy.rs:88
 msgid ""
 "No copy saved: the disk is full. The file you chose was overwritten and is "
 "gone."
@@ -8972,7 +8972,7 @@ msgstr ""
 "Keine Kopie gespeichert: Der Datenträger ist voll. Die gewählte Datei wurde "
 "überschrieben und ist nicht mehr vorhanden."
 
-#: crates/kontofux-app/src/save_copy.rs:89
+#: crates/kontofux-app/src/save_copy.rs:91
 msgid ""
 "The copy could not be saved. The file you chose was overwritten and is gone."
 msgstr ""

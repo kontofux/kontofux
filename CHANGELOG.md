@@ -7,20 +7,25 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.0.6] - 2026-12-17
+
 ### Added
 
 - Backups of your database, in the folder `backups/` next to it: one when
   you first change something each day (or week), one before an import,
   before deleting an account or a category, before a password change and
   before a restore, and one whenever you choose **Back Up Now**. A backup
-  costs little space until the database changes after it.
+  costs little space until the database changes after it. Backups on the
+  same disk don't help if you lose the disk: see **Save a Copy…** below.
 - Preferences → **Backups**: turn automatic backups on or off, choose how
-  often and how many are kept (2 to 50, 10 by default; the five newest from
-  before risky changes are kept), open the folder, and see every backup
-  with its reason, size and whether it opens with another password than
-  your database has now. Each can be restored or deleted;
-  **Delete Backups With Another Password…** deletes those you no longer
-  want after a password change.
+  often and how many of them are kept (2 to 50, 10 by default), open the
+  folder, and see every backup with its reason, its size and "Other
+  password" if it doesn't open with the password your database has now. Of
+  the backups before risky changes the five newest are kept; those you make
+  yourself stay until you delete them. Each backup can be restored or
+  deleted. **Delete Backups With Another Password…** deletes them together,
+  except the copies of what a restore or another program replaced, which may
+  be your newest data.
 - Restoring a backup first checks it (asking for its password if it was
   made with another one) and says what it holds and what restoring
   changes. Your current database is kept as a backup first, and **Undo**
@@ -32,18 +37,20 @@ A release's section is also its release notes on GitHub.
   current password and holds the remembered bank PINs.
 - When another program replaced the database file while Kontofux had it
   open, **Keep My Version…** saves your version over it; the other version
-  is kept as a backup.
+  is kept as a backup until you delete it.
 - Kontofux tells you when it converts your database to a newer format
   ("Converting Database…" while unlocking), and that the old file is kept
-  for older versions of Kontofux.
+  for older versions of Kontofux. This version doesn't change the format:
+  only a database from Kontofux 0.0.2 or older is converted.
 
 ### Changed
 
-- Changing your password no longer deletes the copies Kontofux keeps: the
-  backup of the last session, the original of a converted database and
-  every backup keep opening with the password they were made with, until
-  you delete them. After a password change Kontofux tells you how many
-  backups still open with the earlier password.
+- Changing your password or the remembered bank PINs no longer deletes the
+  copies Kontofux keeps (the backup of the last session and the original of
+  a converted database). Like every backup, they open with the password they
+  were made with and hold the PINs remembered then. After a password change
+  Kontofux tells you how many backups still open with an earlier password;
+  delete them if someone else may know it.
 - Documents (statements, receipts) a backup still refers to are kept as
   long as that backup exists.
 - The strength text under a weak password is shown in red.
@@ -375,7 +382,8 @@ The first release.
   files.
 - English and German user interface.
 
-[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.5...HEAD
+[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.6...HEAD
+[0.0.6]: https://github.com/kontofux/kontofux/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/kontofux/kontofux/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/kontofux/kontofux/compare/v0.0.2...v0.0.4
 [0.0.2]: https://github.com/kontofux/kontofux/compare/v0.0.1...v0.0.2
