@@ -1706,9 +1706,25 @@ The account sidebar is a `GtkListBox` of `AdwActionRow`s (a few dozen rows,
 no virtualization needed): "All Accounts" and the groups at depth 0, the
 accounts one fixed step deeper (`sidebar_layout.rs`, GTK-free and tested),
 so every row's menu button sits in the same column. `accounts::SidebarRows`
-keeps a key per row (place, name, menu entries); a refresh with the same
-keys only updates balances, tooltips and badges in place, anything else
-rebuilds the list.
+keeps a key per row (place, name, menu entries, the currencies of a group's
+total); a refresh with the same keys only updates balances, totals, tooltips
+and badges in place, anything else rebuilds the list and gives the keyboard
+focus back to the row that had it. A group's total
+(`accounts::group_total_lines`, if its `show_total` is on) is
+`Database::total_balances` of its accounts, as the Overview's total.
+
+Accounts and groups are moved with their menus, Alt+Up and Alt+Down, and by
+dragging. What a move does is decided by plain functions in
+`kontofux-app`'s `sidebar_moves.rs`: `step_move` (one step), `drop_at` (the
+drop at a height of the list, given the rows' places, and how it is marked;
+`None` where it changes nothing), `scroll_speed` (near the list's edges).
+`App::move_in_sidebar` does it as an undoable change (`Change::Sidebar` for
+an order, `Change::Ledger` into another group) and gives the toast's text
+and the announcement for screen readers. `sidebar_drag.rs` connects `drop_at`
+with GTK: one drag source and one drop target on the list, none on its rows,
+so that a refresh during a drag (a sync) neither ends it nor leaves a mark;
+the content is an id in a type of the program's own, which other programs
+can't read or offer, and the database checks the move again.
 
 Pages follow what the sidebar's selection holds (`depot_rows::Pages`,
 GTK-free and tested): one securities account has Overview and Holdings,

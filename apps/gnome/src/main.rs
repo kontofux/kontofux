@@ -83,6 +83,7 @@ mod secure_text;
 mod settings_dialog;
 mod shortcuts;
 mod side_by_side;
+mod sidebar_drag;
 mod sidebar_layout;
 mod standing_orders_view;
 mod statements_view;

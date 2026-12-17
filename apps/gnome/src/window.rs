@@ -65,7 +65,7 @@ use kontofux_app::depot_rows::{self, ScopeContent};
 use kontofux_app::lifecycle::{close_after_save, close_decision, CloseAction, CloseState, PendingClose};
 use kontofux_app::row_list::Pending;
 use kontofux_app::saver::{keep_my_version_question, SaveFailure, SaveRemedy};
-use kontofux_app::sidebar_moves::{step_move, Direction, Moved, SidebarItem, SidebarMove};
+use kontofux_app::sidebar_moves::{drop_at, step_move, Direction, Moved, SidebarItem, SidebarMove};
 use kontofux_app::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use kontofux_app::transaction_rows::transfer_of;
 use kontofux_app::window::{
@@ -332,6 +332,20 @@ mod imp {
             accounts::connect_move_keys(&self.account_list, move |item, direction| {
                 win.upgrade().is_some_and(|win| win.step_sidebar_item(item, direction))
             });
+            let (win, dropping) = (obj.downgrade(), obj.downgrade());
+            crate::sidebar_drag::connect(
+                &self.account_list,
+                move |item, rows, y| {
+                    // Nothing while locked: there are no rows either.
+                    let app = win.upgrade()?.app();
+                    app.core().with_database(|db| drop_at(&db.account_groups, item, rows, y))?
+                },
+                move |change| {
+                    if let Some(win) = dropping.upgrade() {
+                        win.move_in_sidebar(change);
+                    }
+                },
+            );
 
             // A tab catches up once it is shown.
             let win = obj.downgrade();

@@ -26,7 +26,8 @@
 // so their menu buttons line up. Each menu has a
 // visible button and also opens on right-click, long press, the Menu key
 // and Shift+F10 (see `crate::context_menu`). Accounts and groups are moved
-// with their menus and with Alt+Up and Alt+Down; what a move does is
+// with their menus, with Alt+Up and Alt+Down, and by dragging them
+// (`crate::sidebar_drag`); what a move does is
 // `kontofux_app::sidebar_moves`. Selecting any of these — "All
 // Accounts", a group, or a single account — drives what the rest of the
 // main view (summary, chart, transactions) is scoped to; see
@@ -257,7 +258,7 @@ impl SidebarRows {
 /// in a moment: a row just added has no place yet, and a menu or dialog
 /// closing now first gives the focus back to where it was.
 pub(crate) fn focus_row_soon(account_list: &gtk::ListBox, filter: AccountFilter) {
-    let Some(row) = find_row_by_name(account_list, &widget_name_for(filter)) else {
+    let Some(row) = find_row(account_list, filter) else {
         return;
     };
     // A frame's tick comes before its layout: by the second one, the row has
@@ -331,7 +332,7 @@ pub(crate) fn connect_selection_changed(
     on_selection_changed: impl Fn(AccountFilter) + 'static,
 ) {
     account_list.connect_row_selected(move |_, row| {
-        if let Some(filter) = row.and_then(|row| parse_widget_name(&row.widget_name())) {
+        if let Some(filter) = row.and_then(row_filter) {
             on_selection_changed(filter);
         }
     });
@@ -352,7 +353,7 @@ pub(crate) fn connect_move_keys(
             let item = list
                 .downcast_ref::<gtk::ListBox>()
                 .and_then(focused_row)
-                .and_then(|row| parse_widget_name(&row.widget_name()))
+                .and_then(|row| row_filter(&row))
                 .and_then(SidebarItem::of);
             if !item.is_some_and(|item| on_step(item, direction)) {
                 // "All Accounts", or already at the very end.
@@ -371,6 +372,16 @@ fn widget_name_for(filter: AccountFilter) -> String {
         AccountFilter::Account(id) => format!("account:{id}"),
         AccountFilter::Group(id) => format!("group:{id}"),
     }
+}
+
+/// The scope the row stands for.
+pub(crate) fn row_filter(row: &gtk::ListBoxRow) -> Option<AccountFilter> {
+    parse_widget_name(&row.widget_name())
+}
+
+/// The row of `filter`.
+pub(crate) fn find_row(account_list: &gtk::ListBox, filter: AccountFilter) -> Option<gtk::ListBoxRow> {
+    find_row_by_name(account_list, &widget_name_for(filter))
 }
 
 fn parse_widget_name(name: &str) -> Option<AccountFilter> {
