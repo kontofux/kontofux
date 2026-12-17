@@ -1243,7 +1243,8 @@ mod tests {
     use crate::*;
 
     use crate::schema::tests::{
-        fixture_path, sample_database_v1_migrated, sample_database_v2_migrated, v1_fixture_plaintext, FIXTURE_PASSWORD,
+        fixture_path, sample_database_v1_migrated, sample_database_v2_migrated, sample_database_v3_migrated,
+        v1_fixture_plaintext, FIXTURE_PASSWORD,
     };
 
     /// The format guard fixture: `schema::tests::sample_database()` written
@@ -2850,6 +2851,37 @@ mod tests {
         assert!(!v1_backup(&path).exists(), "only the version it was written with");
     }
 
+    /// A version 3 file (Kontofux 0.0.4 to 0.0.6) through the whole open and
+    /// save: its original is kept as `.v3.bak`.
+    #[test]
+    fn the_version_3_fixture_opens_and_its_first_save_keeps_it() {
+        let dir = TempDir::new("storage-v3-fixture");
+        let path = dir.join("db.kfxdb");
+        let fixture = fs::read(fixture_path(3)).unwrap();
+        fs::write(&path, &fixture).unwrap();
+        let unlocked = open_test(&path, FIXTURE_PASSWORD).unwrap();
+        assert_eq!(unlocked.database, as_opened(sample_database_v3_migrated()));
+        let original = sibling(&path, ".v3.bak");
+        assert_eq!(unlocked.conversion, Some(Conversion { from_schema: 3, original: original.clone() }));
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        assert_eq!(fs::read(&original).unwrap(), fixture);
+        assert_eq!(super::peek_schema_version(&path).unwrap(), Some(schema::CURRENT_VERSION));
+    }
+
+    /// Kontofux 0.0.4 to 0.0.6, which know versions up to 3, name the
+    /// version they can't read instead of calling the file damaged or the
+    /// password wrong.
+    #[test]
+    fn earlier_releases_refuse_the_current_format_by_its_version() {
+        let sealed = fs::read(current_format_fixture()).unwrap();
+        for password in [FIXTURE_PASSWORD, "wrong"] {
+            assert!(matches!(
+                crypto::open(password, &sealed, 3, TEST_KDF),
+                Err(DatabaseError::UnsupportedVersion(FormatVersion::Schema(4)))
+            ));
+        }
+    }
+
     /// A database converted from version 1 by 0.0.2 and then from version 2
     /// by this build keeps both originals.
     #[test]
@@ -2881,7 +2913,7 @@ mod tests {
     /// The format guard: fails as soon as the envelope or the encoding of
     /// `crate::model` changes. See `tests/fixtures/README.md` for what to
     /// do then: the fixtures of released versions, the current one
-    /// included, stand for users' files (0.0.1's, 0.0.2's, 0.0.4's), so
+    /// included, stand for users' files (0.0.1's, 0.0.2's, 0.0.4's, 0.0.7's), so
     /// bump the version and migrate instead of editing them.
     #[test]
     fn current_format_fixture_decodes_to_the_sample() {

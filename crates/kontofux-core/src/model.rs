@@ -28,7 +28,8 @@
 // what to do then (before and after the first release) is described in
 // `docs/architecture.md`, "Schema versioning and migration policy".
 // Categories, rules and report settings are persisted types too; they live
-// in `crate::reports::model` under the same rule.
+// in `crate::reports::model` under the same rule, as do the types of
+// `crate::statement_schedule`.
 //
 // The model is independent of the banking backend that talks to banks:
 // backend-specific identifiers and data are opaque strings/bytes tagged with
@@ -49,7 +50,7 @@ use crate::crypto::BlobKey;
 use crate::extras::keys;
 use crate::fingerprint::{FingerprintKey, TransactionFingerprint};
 use crate::login_pin::PinStorage;
-use crate::{BankExtras, BookingStatus, Currency, Money};
+use crate::{BankExtras, BookingStatus, Currency, Money, StatementFetch};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
@@ -139,6 +140,9 @@ pub struct AccountGroup {
     pub id: u64,
     pub name: String,
     pub accounts: Vec<Account>,
+    /// Whether the account list shows the total of its accounts (see
+    /// [`crate::Database::total_balances`]). Off unless the user wants it.
+    pub show_total: bool,
 }
 
 /// One set of online-banking credentials — a FinTS login, for example —
@@ -206,6 +210,9 @@ pub struct AccountLink {
     /// that kept less of what the bank says: the next sync reads the first
     /// sync's range again to complete them.
     pub backfill_due: bool,
+    /// When its electronic statements are fetched with a sync, and the last
+    /// attempt.
+    pub statement_fetch: StatementFetch,
 }
 
 /// File formats a transaction can have been imported from.

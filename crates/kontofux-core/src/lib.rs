@@ -52,6 +52,7 @@ pub mod reports;
 mod robustness;
 mod schema;
 mod settings;
+mod statement_schedule;
 mod storage;
 mod sync;
 #[cfg(any(test, feature = "test-support"))]
@@ -84,7 +85,9 @@ pub use attachments::{
 pub use backups::{BackupClass, BackupEntry, BackupId, BackupKind, BackupReason, PasswordEra, KEEP_BEFORE_CHANGE};
 pub use bank_link::{LinkDecision, LinkError, LinkProposal};
 pub use crypto::{BlobKey, DatabaseKey};
-pub use database::{AccountDeletion, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError};
+pub use database::{
+    AccountDeletion, ArrangeError, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError,
+};
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
 pub use import::{ImportAccountMatch, ImportSummary, ParsedStatement, MAX_IMPORT_FILE_LEN};
@@ -109,6 +112,7 @@ pub use settings::{
     AutoLock, BackupInterval, BackupSettings, ColorPalette, DecimalSeparator, FlickerSettings, Language, Settings,
     SettingsError,
 };
+pub use statement_schedule::{StatementAttempt, StatementFetch, StatementOutcome, StatementSchedule, Weekday};
 pub use storage::{
     BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, Conversion, CopyError, DatabaseFile,
     OutsideVersion, ReplacedFile, Restored, SaveReport, UnlockedDatabase,

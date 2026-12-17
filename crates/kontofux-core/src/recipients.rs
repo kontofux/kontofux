@@ -353,6 +353,7 @@ mod tests {
                 services: None,
                 depot_synced_through: None,
                 backfill_due: false,
+                statement_fetch: Default::default(),
             });
         }
 

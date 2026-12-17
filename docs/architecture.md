@@ -362,7 +362,7 @@ book in `contacts.rs`).
 
 | Collection | Type | Notes |
 |------------|------|-------|
-| `account_groups` | `AccountGroup { id, name, accounts: Vec<Account> }` | User-defined grouping; empty groups are removed. |
+| `account_groups` | `AccountGroup { id, name, accounts: Vec<Account>, show_total }` | User-defined grouping: every account is in exactly one group, and the order of both lists is the order the user sees (`Database::place_account`, `place_group`). A group stays when its last account leaves it, until the user deletes it (`remove_empty_group`). `show_total`: the account list shows the total of its accounts. |
 | — | `Account` | `account_type` (`Checking`, `Savings`, `CreditCard`, `Cash`, `Loan`, `Investment`: an account with only a balance, `Depot`: a securities account, see "Securities accounts" below), `balance: Money` (its currency *is* the account currency), `available_balance: Option<Money>` (same currency), IBAN/BIC/local account number and bank code, `balance_date`, `reference: ReferenceChoice` (`Unset`, `Cleared` by the user, or `Account(id)`: the account its money moves to and from by default: a depot's clearing account, a savings account's account to transfer to; any other account that isn't a depot, set only through `Database::set_reference_account`, `Unset` again when that account is deleted; only an `Unset` one is ever preset), `extras`: what the bank says with the balance (below). |
 | `transactions` | `Transaction` | `amount: Money` (signed), dates, `status: BookingStatus` (`Booked`, or provisional: `Pending`, `Future`), SEPA/bank fields, user fields (category, transfer mark `TransferMark::{Transfer \| NotTransfer}`, comment, checkmark), `extras` (below), `provenance`. In memory a `Transactions` (`transactions.rs`): each transaction behind its own `Arc`, so copies of the database share them (see §7); stored exactly like a `Vec<Transaction>`. |
 | `categories` | `Category { id, parent_id, builtin, name, role, color }` | At most two levels. Default categories carry a `BuiltinCategory` key and `name: None` (the UI shows the translated label until the user renames them). `role` (Spending, Income, Saving, Excluded) is set on top-level categories; children copy it. Types in `reports/model.rs`. |
@@ -370,7 +370,7 @@ book in `contacts.rs`).
 | `budgets` | `Budget { id, category_id, limits, rollover }` | One per spending category: the amount per report period over time (`BudgetLimit { from, amount }`, sorted, a period's limit is the last starting by its end) and whether what is left carries over. |
 | `report_settings` | `ReportSettings` | Period mode of all accounts (salary, calendar month, fixed day) and those of groups and accounts with their own (`ScopePeriod { owner: PeriodOwner::{Group \| Account}, mode }`), salary choice, switched-off built-in rules, decisions about recurring payments (`RecurringOverride { key: SeriesKey { payee, direction, amount }, decision: NotRecurring \| Ended { last } }`), payments marked as recurring (`ManualRecurring { key, cadence, next, transaction }`), the user's accounts outside Kontofux (`OtherAccount { id, name, iban, kind: Savings \| Everyday }`, at most 100, unique IBANs no account in Kontofux has) and payees rejected as own accounts (`rejected_transfers: Vec<PayeeKey>`, IBAN or name keys, at most 1,000). |
 | `bank_connections` | `BankConnection` | One online-banking login: `kind: ConnectionKind`, `backend: BackendId`, `backend_ref`, `last_sync`, `pin: PinStorage` (`Off` by default, `Pending`, or `Stored(LoginSecret)` — the login PIN, only if the user turned on "Remember PIN"; see §9 "Remembered PINs"). Never holds a TAN. |
-| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements); `backfill_due`: its transactions were stored by a version that kept less of what the bank says (set by the migration to version 3), so the next sync reads the first sync's range again, until one is complete (§9). |
+| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements); `backfill_due`: its transactions were stored by a version that kept less of what the bank says (set by the migration to version 3), so the next sync reads the first sync's range again, until one is complete (§9); `statement_fetch`: when its statements are fetched automatically and the last attempt (`statement_schedule.rs`: `StatementFetch::is_due`, `next_due`, pure and by calendar day), kept when the connection's accounts are linked again. |
 | `payment_orders` | `PaymentOrder` | Outgoing transfers and standing orders (new or changed) with an explicit state machine (`Draft ⇄ Validated → Sending → Accepted/Rejected/NotSent/Unknown/Cancelled`, `Unknown → Accepted/Cancelled`, a booking proving `Rejected/NotSent/Cancelled → Accepted`) and its history (whose last entry is the state; fields private, made only by validation), the unique end-to-end reference, the backend's reserved job reference (`backend_ref`), the Verification-of-Payee result, whether the user sent despite the payee warning, and the booking it was matched with. See §9 "Payments". |
 | `attachments` | `Attachment` | Metadata of encrypted documents (e-statements: `StatementInfo` with year/number/period, `acknowledged`, `viewed`); size + BLAKE2s-256 `content_hash`; content in a separate encrypted blob (`BlobId`, see §5 "Attachment blobs"). |
 | `backend_states` | `Vec<BackendState>` | Persistent data of the banking backend, one per login (`(backend, login)`, `Database::set_backend_state`), kept only inside the encrypted database. `Debug` never prints the content. |
@@ -1234,7 +1234,7 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
 
 ## 6. Schema versioning and migration policy
 
-`schema/mod.rs` owns `CURRENT_VERSION` (3) and the encoding; `crypto.rs` owns
+`schema/mod.rs` owns `CURRENT_VERSION` (4) and the encoding; `crypto.rs` owns
 the envelope version (1).
 
 postcard is positional: **adding, removing, reordering or retyping any field of
@@ -1266,16 +1266,18 @@ beyond the fields"). The rules:
   stored by 0.0.1 and 0.0.2 could come in twice, none could get lost.)
 
 **Status.** Version 0.0.1, the first release, writes schema version 1, 0.0.2
-(securities accounts) version 2 and 0.0.4 (the address book, `BankExtras`)
-version 3, the current one; 0.0.3 was never released. The fixtures of released
-versions (`db-v1-sample.kfxdb`, `db-v2-sample.kfxdb`, and
-`db-v3-sample.kfxdb` from 0.0.4 on) are never changed.
+(securities accounts) version 2, 0.0.4 (the address book, `BankExtras`)
+version 3 and 0.0.7 (totals of groups, automatic statements) version 4, the
+current one; 0.0.3 was never released. The fixtures of released versions
+(`db-v1-sample.kfxdb`, `db-v2-sample.kfxdb`, `db-v3-sample.kfxdb`, and
+`db-v4-sample.kfxdb` from 0.0.7 on) are never changed.
 
 | Version | Written by | Frozen in | Migration |
 |---------|------------|-----------|-----------|
 | 1 | 0.0.1 | `schema/v1.rs` | `v1::migrate` → 2: `AccountType::Depot`, the depot fields of `AccountServices` (`holdings`, `depot_movements`: `BankDecides` until the bank's next report; `holdings_tan_required: false`) and `AccountLink.depot_synced_through` (`None`), `Account.reference` (`ReferenceChoice::Unset`), the counters `security` and `security_entry` (0) and the four depot collections (empty) are new; nothing else changes meaning. |
-| 2 | 0.0.2 | `schema/v2.rs` | `v2::migrate` → 3: the counter `contact` (0), `contacts`, the address book (empty), `statement_records` (empty), the `extras` of ten types (none, but `READ_EARLIER_THROUGH` on accounts with bookings from a bank or a file, §9) and `AccountLink.backfill_due` (true) are new; nothing else changes. `v1::migrate` produces these types (version 1 reaches 3 through 2); the value checks (dates, currencies, decimals, ISINs, …) are `v2`'s. |
-| 3 | 0.0.4 | — (current) | — |
+| 2 | 0.0.2 | `schema/v2.rs` | `v2::migrate` → 3: the counter `contact` (0), `contacts`, the address book (empty), `statement_records` (empty), the `extras` of ten types (none, but `READ_EARLIER_THROUGH` on accounts with bookings from a bank or a file, §9) and `AccountLink.backfill_due` (true) are new; nothing else changes. `v1::migrate` produces these types. |
+| 3 | 0.0.4 | `schema/v3.rs` | `v3::migrate` → 4: `AccountGroup.show_total` (false), `AccountLink.statement_fetch` (no schedule, no attempt) and `AccountServices.statements_tan_required` (false until the bank's next report) are new; nothing else changes. `v2::migrate` produces these types (versions 1 and 2 reach 4 through it); the value checks (dates, currencies, decimals, ISINs, …) are `v3`'s. `BankExtras` is decoded with the current type: its shapes may only change with a new version, which then freezes today's. |
+| 4 | 0.0.7 | — (current) | — |
 
 Every format change follows this procedure:
 
@@ -1290,9 +1292,8 @@ Every format change follows this procedure:
    dispatch on the header's version in `schema::decode`. An older version
    migrates through every newer one.
 4. Test the migration against the committed fixtures of every older version
-   (`schema::tests::sample_database_v1_migrated` and
-   `sample_database_v2_migrated` are what the version 1 and 2 fixtures
-   become), plus unit tests for edge cases; add the new version's sample
+   (`schema::tests::sample_database_v<N>_migrated` is what the version N
+   fixture becomes), plus unit tests for edge cases; add the new version's sample
    fixture. The frozen module of the version before is retargeted to
    produce the newly frozen types, so every older version passes through
    each newer migration.
@@ -1985,7 +1986,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (28). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (29). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).

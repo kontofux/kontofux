@@ -155,6 +155,7 @@ fn services(balance: Availability, transactions: Availability) -> AccountService
         holdings: Availability::NotOffered,
         holdings_tan_required: false,
         depot_movements: Availability::NotOffered,
+        statements_tan_required: false,
     }
 }
 
@@ -205,6 +206,7 @@ fn link(synced_through: Option<Date>) -> AccountLink {
         services: None,
         depot_synced_through: None,
         backfill_due: false,
+        statement_fetch: Default::default(),
     }
 }
 
@@ -533,6 +535,7 @@ fn depot_services(holdings: Availability, depot_movements: Availability, tan: bo
     AccountServices {
         holdings,
         depot_movements,
+        statements_tan_required: false,
         holdings_tan_required: tan,
         ..services(Availability::NotOffered, Availability::NotOffered)
     }

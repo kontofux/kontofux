@@ -385,6 +385,7 @@ impl Database {
                     services: previous.and_then(|link| link.services),
                     depot_synced_through: previous.and_then(|link| link.depot_synced_through),
                     backfill_due: previous.is_some_and(|link| link.backfill_due),
+                    statement_fetch: previous.map(|link| link.statement_fetch).unwrap_or_default(),
                 });
             }
             result.push(target);
@@ -454,7 +455,7 @@ fn fill_missing_details(target: &mut Account, account: &BankAccount) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Availability;
+    use crate::{Availability, Date, StatementAttempt, StatementFetch, StatementOutcome, StatementSchedule, Weekday};
 
     fn eur(minor: i64) -> Money {
         Money::from_minor(minor, Currency::EUR)
@@ -607,6 +608,7 @@ mod tests {
             holdings: Availability::NotOffered,
             holdings_tan_required: false,
             depot_movements: Availability::NotOffered,
+            statements_tan_required: false,
         }
     }
 
@@ -644,6 +646,7 @@ mod tests {
             services: None,
             depot_synced_through: None,
             backfill_due: false,
+            statement_fetch: Default::default(),
         };
         assert!(link_refers_to(&link, &remote("7", None, None)));
         assert!(link_refers_to(&link, &remote("8", Some(IBAN), None)), "the IBAN outranks a renumbered reference");
@@ -807,16 +810,23 @@ mod tests {
         let link = db.account_links.iter_mut().find(|l| l.account_id == a).unwrap();
         (link.last_sync, link.synced_through) = synced;
         link.backfill_due = true;
+        let weekly = StatementFetch {
+            schedule: Some(StatementSchedule::Weekly(Weekday::Monday)),
+            last: Some(StatementAttempt { day: Date::new(2026, 12, 14).unwrap(), outcome: StatementOutcome::Done }),
+        };
+        link.statement_fetch = weekly;
 
         db.link_bank_accounts(connection, &[(bank_account.clone(), LinkDecision::Link(a))]).unwrap();
         let link = db.account_link(a).unwrap();
         assert_eq!((link.last_sync, link.synced_through), synced);
         assert!(link.backfill_due);
+        assert_eq!(link.statement_fetch, weekly);
 
         db.link_bank_accounts(connection, &[(bank_account, LinkDecision::Link(b))]).unwrap();
         let link = db.account_link(b).unwrap();
         assert_eq!((link.last_sync, link.synced_through), (None, None));
         assert!(!link.backfill_due, "a first sync reads as much anyway");
+        assert_eq!(link.statement_fetch, StatementFetch::default(), "nobody chose that for this account");
     }
 
     #[test]

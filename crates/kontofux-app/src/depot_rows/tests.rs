@@ -467,6 +467,7 @@ fn a_linked_depot_says_when_its_bank_sends_nothing_or_needs_a_tan() {
         holdings,
         holdings_tan_required: tan,
         depot_movements: Availability::NotOffered,
+        statements_tan_required: false,
     };
     let nothing = services(Availability::NotOffered, false);
     assert!(bank_note(true, Some(&nothing), false).unwrap().contains("doesn’t provide statements"));

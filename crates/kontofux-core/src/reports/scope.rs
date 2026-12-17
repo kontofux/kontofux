@@ -85,7 +85,8 @@ impl Database {
                 if let Some(mode) = own(PeriodOwner::Account(id)) {
                     return ScopePeriodMode { mode, source: PeriodSource::Own };
                 }
-                self.group_of_account(id)
+                self.group_of(id)
+                    .map(|group| group.id)
                     .and_then(|group| {
                         let mode = own(PeriodOwner::Group(group))?;
                         Some(ScopePeriodMode { mode, source: PeriodSource::Group(group) })
@@ -93,11 +94,6 @@ impl Database {
                     .unwrap_or(all)
             }
         }
-    }
-
-    /// The id of the group holding account `id`.
-    pub(crate) fn group_of_account(&self, id: u64) -> Option<u64> {
-        self.account_groups.iter().find(|group| group.accounts.iter().any(|a| a.id == id)).map(|group| group.id)
     }
 
     /// Whether `owner` (a group or an account) exists.
@@ -127,7 +123,7 @@ mod tests {
         let mut database = Database::empty();
         let giro = database.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
         let card = database.add_account("Cards", "Card".into(), AccountType::CreditCard, Money::zero(Currency::EUR));
-        let group = database.group_of_account(card).unwrap();
+        let group = database.group_of(card).unwrap().id;
         (database, giro, card, group)
     }
 
@@ -193,8 +189,10 @@ mod tests {
         database.set_scope_period_mode(PeriodOwner::Account(giro), Some(PeriodMode::CalendarMonth)).unwrap();
         database.set_scope_period_mode(PeriodOwner::Group(cards), Some(PeriodMode::CalendarMonth)).unwrap();
 
-        // The card's group empties and goes.
+        // The card's group empties, but stays, and so does its cycle.
         assert!(database.move_account_to_group(card, "Bank"));
+        assert_eq!(database.report_settings().scope_periods.len(), 2);
+        database.remove_empty_group(cards).unwrap();
         assert_eq!(
             database.report_settings().scope_periods.iter().map(|p| p.owner).collect::<Vec<_>>(),
             [PeriodOwner::Account(giro)]
