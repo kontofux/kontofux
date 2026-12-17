@@ -61,8 +61,8 @@ pub mod store;
 pub mod tracked;
 
 use kontofux_banking::types::{
-    AccountFetchResult, AccountRef, AccountStatementsResult, Capabilities, ComponentVersion, ConnectionProtocol,
-    ConnectionRef, FetchRequest, ImportFileRequest, ImportedFile, StatementsRequest, SupportedOperations,
+    AccountRef, AccountStatementsResult, Capabilities, ComponentVersion, ConnectionProtocol, ConnectionRef,
+    FetchRequest, FetchedData, ImportFileRequest, ImportedFile, StatementsRequest, SupportedOperations,
     SupportedTanKinds,
 };
 use kontofux_banking::{
@@ -141,7 +141,7 @@ impl<C: Connector> BankBackend for FintsBackend<C> {
         op: &Operation,
         connection: &ConnectionRef,
         fetch: &FetchRequest,
-    ) -> Result<Vec<AccountFetchResult>, BankError> {
+    ) -> Result<FetchedData, BankError> {
         read::fetch_account_data(&self.connector, op, connection, fetch)
     }
 

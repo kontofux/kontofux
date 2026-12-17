@@ -39,7 +39,8 @@ pub mod payee;
 
 use kontofux_banking::types::{
     AccountFetchResult, AccountRef, AccountStatements, AccountStatementsResult, Capabilities, ConnectionProtocol,
-    ConnectionRef, FetchRequest, StatementsRequest, SupportedOperations, SupportedTanKinds,
+    ConnectionRef, FetchRequest, FetchedData, StatementsRequest, SupportedOperations, SupportedTanKinds,
+    UnattendedStatements, UnattendedStatementsResult,
 };
 use kontofux_banking::{
     AccountData, BankBackend, BankError, BankErrorKind, Event, LoginInfo, LoginStatus, Operation, OrderRequest,
@@ -250,10 +251,17 @@ impl BankBackend for DemoBackend {
         op: &Operation,
         connection: &ConnectionRef,
         fetch: &FetchRequest,
-    ) -> Result<Vec<AccountFetchResult>, BankError> {
+    ) -> Result<FetchedData, BankError> {
         serves(connection)?;
         log_in(op)?;
-        Ok(fetch
+        let statements = fetch.statements.iter().map(|account| UnattendedStatementsResult {
+            account: account.clone(),
+            outcome: match demo_account(account) {
+                Ok(_) => UnattendedStatements::Fetched(AccountStatements::default()),
+                Err(error) => UnattendedStatements::Failed(error),
+            },
+        });
+        let accounts = fetch
             .accounts
             .iter()
             .map(|asked| AccountFetchResult {
@@ -264,7 +272,8 @@ impl BankBackend for DemoBackend {
                     ..AccountData::default()
                 }),
             })
-            .collect())
+            .collect();
+        Ok(FetchedData { accounts, statements: statements.collect() })
     }
 
     fn fetch_statements(
@@ -386,7 +395,7 @@ pub(crate) mod tests {
         for other in [other_login, real_bank] {
             assert_eq!(serves(&other).unwrap_err().kind, BankErrorKind::NotFound);
             let script = ScriptedInteraction::new();
-            let fetch = FetchRequest { accounts: vec![], movements_without_tan: false };
+            let fetch = FetchRequest { accounts: vec![], movements_without_tan: false, statements: vec![] };
             let error = backend.fetch_account_data(&operation(&script), &other, &fetch).unwrap_err();
             assert_eq!(error.kind, BankErrorKind::NotFound);
             assert!(script.prompts().is_empty(), "refused before anything is asked");
@@ -406,15 +415,19 @@ pub(crate) mod tests {
             depot_movements: None,
         };
         let stranger = AccountRef { iban: Some("DE53123456780000004300".into()), ..AccountRef::default() };
-        let fetch = FetchRequest { accounts: vec![asked(account(0)), asked(stranger)], movements_without_tan: false };
+        let fetch = FetchRequest {
+            accounts: vec![asked(account(0)), asked(stranger)],
+            movements_without_tan: false,
+            statements: vec![],
+        };
 
         let results = DemoBackend::on(today()).fetch_account_data(&operation(&script), &connection(), &fetch).unwrap();
 
-        assert!(results.iter().zip(&fetch.accounts).all(|(result, asked)| result.answers(asked)));
-        let data = results[0].outcome.as_ref().unwrap();
+        assert!(results.answers(&fetch));
+        let data = results.accounts[0].outcome.as_ref().unwrap();
         assert_eq!((data.transactions.as_deref(), data.read_range), (Some(&[][..]), Some(range)));
         assert_eq!(data.booked_balance, None);
-        assert_eq!(results[1].outcome.as_ref().unwrap_err().kind, BankErrorKind::NotFound);
+        assert_eq!(results.accounts[1].outcome.as_ref().unwrap_err().kind, BankErrorKind::NotFound);
         let prompts = script.prompts();
         assert!(matches!(&prompts[..], [Prompt::Secret(p)] if p.login.as_deref() == Some("demo")), "{prompts:?}");
         assert_eq!(script.events(), [Event::PinChecked { login: "demo".into(), accepted: true }]);

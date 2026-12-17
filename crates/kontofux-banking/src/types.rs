@@ -311,9 +311,62 @@ pub struct AccountFetch {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchRequest {
     pub accounts: Vec<AccountFetch>,
+    /// Then, after all of `accounts`, the new electronic statements of these
+    /// (as [`StatementsRequest`] does), without asking the user for a TAN:
+    /// they come along with a sync nobody started for them. Their documents
+    /// name an account by its index here.
+    pub statements: Vec<AccountRef>,
     /// Leave out the movements of depots whose bank asks for a TAN for them
     /// ([`AccountData::movements_need_tan`]).
     pub movements_without_tan: bool,
+}
+
+/// What a [`FetchRequest`] brought.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchedData {
+    /// One result per account of [`FetchRequest::accounts`], in its order.
+    pub accounts: Vec<AccountFetchResult>,
+    /// One result per account of [`FetchRequest::statements`], in its order.
+    pub statements: Vec<UnattendedStatementsResult>,
+}
+
+impl From<Vec<AccountFetchResult>> for FetchedData {
+    /// The data of a request without statements.
+    fn from(accounts: Vec<AccountFetchResult>) -> Self {
+        Self { accounts, statements: Vec::new() }
+    }
+}
+
+impl FetchedData {
+    /// Whether it answers `request`: one result per account it names, in
+    /// its order, and only what was asked for.
+    pub fn answers(&self, request: &FetchRequest) -> bool {
+        self.accounts.len() == request.accounts.len()
+            && self.accounts.iter().zip(&request.accounts).all(|(result, asked)| result.answers(asked))
+            && self.statements.len() == request.statements.len()
+            && self.statements.iter().zip(&request.statements).all(|(result, asked)| result.account == *asked)
+    }
+}
+
+/// The outcome for one account of [`FetchRequest::statements`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnattendedStatementsResult {
+    pub account: AccountRef,
+    pub outcome: UnattendedStatements,
+}
+
+/// How fetching an account's statements without the user went. Whatever it
+/// is, the account data of the same request are in the response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnattendedStatements {
+    Fetched(AccountStatements),
+    /// The bank asks for a TAN, which nobody was asked for. Also the result
+    /// of the accounts after it: declining the TAN ends the dialog.
+    NeedsTan,
+    Failed(BankError),
+    /// The operation ended before the account's turn; another account's
+    /// result says why, unless the user cancelled it.
+    NotTried,
 }
 
 /// What the bank said in one statement (or report) beyond its transactions
@@ -879,8 +932,29 @@ impl Validate for AccountFetch {
 
 impl Validate for FetchRequest {
     fn validate(&self) -> validate::Result {
-        ensure(!self.accounts.is_empty(), "fetch.accounts", "empty")?;
-        validate::items("fetch.accounts", &self.accounts, validate::MAX_CHOICES)
+        ensure(!self.accounts.is_empty() || !self.statements.is_empty(), "fetch.accounts", "empty")?;
+        validate::items("fetch.accounts", &self.accounts, validate::MAX_CHOICES)?;
+        validate::items("fetch.statements", &self.statements, validate::MAX_CHOICES)
+    }
+}
+
+impl Validate for FetchedData {
+    fn validate(&self) -> validate::Result {
+        validate::items("account_data", &self.accounts, validate::MAX_CHOICES)?;
+        validate_account_data_totals(&self.accounts)?;
+        validate::items("account_data.documents", &self.statements, validate::MAX_CHOICES)
+    }
+}
+
+impl Validate for UnattendedStatementsResult {
+    fn validate(&self) -> validate::Result {
+        self.account.validate()?;
+        match &self.outcome {
+            UnattendedStatements::Failed(error) => error.validate(),
+            UnattendedStatements::Fetched(_) | UnattendedStatements::NeedsTan | UnattendedStatements::NotTried => {
+                Ok(())
+            }
+        }
     }
 }
 
@@ -958,7 +1032,7 @@ impl Validate for RemoteDepotMovements {
 
 /// The limits over all accounts of an account data response: positions
 /// and depot movements (each account's are checked with it).
-pub(crate) fn validate_account_data_totals(results: &[AccountFetchResult]) -> validate::Result {
+fn validate_account_data_totals(results: &[AccountFetchResult]) -> validate::Result {
     let data = || results.iter().filter_map(|result| result.outcome.as_ref().ok());
     let positions: usize = data().filter_map(|data| data.holdings.as_ref()).map(|h| h.positions.len()).sum();
     ensure(positions <= validate::MAX_POSITIONS_TOTAL, "account_data.holdings", "too many positions")?;

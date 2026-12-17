@@ -449,7 +449,7 @@ mod tests {
             ];
         let response = ServiceMessage::Response {
             request: RequestId(1),
-            outcome: Ok(crate::protocol::Response::AccountData(results)),
+            outcome: Ok(crate::protocol::Response::AccountData(results.into())),
         };
         assert!(encode_message(&response).unwrap().len() < MAX_MESSAGE_LEN, "small ones still go");
     }

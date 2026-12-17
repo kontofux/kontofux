@@ -143,7 +143,7 @@ pub fn problem_text(problem: PaymentProblem) -> String {
 }
 
 /// The name of a weekday, 1 = Monday.
-fn weekday_name(day: u8) -> String {
+pub(crate) fn weekday_name(day: u8) -> String {
     match day {
         1 => gettext("Monday"),
         2 => gettext("Tuesday"),

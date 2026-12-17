@@ -1728,8 +1728,12 @@ can't read or offer, and the database checks the move again.
 Pages follow what the sidebar's selection holds (`depot_rows::Pages`,
 GTK-free and tested): one securities account has Overview and Holdings,
 a group of only securities accounts Overview and an empty Transactions page,
-anything with a cash account Overview, Transactions and Reports; a page that
-disappears falls back to the Overview. The Holdings tab
+anything with a cash account Overview, Transactions and Reports, and every
+selection Statements; a page that disappears falls back to the Overview. The
+view switcher is in the header where that has room for the names of all pages
+of the selection, else at the bottom: its breakpoint's width depends on their
+number (`switcher_condition`), apart from the one that collapses the sidebar.
+The Holdings tab
 (`holdings_view.rs`) and the depot cards of the Overview
 (`depot_overview.rs`) only show what `depot_rows.rs` computes from the
 database (`Database::depot_position`, `depot_position_history`,
@@ -2001,7 +2005,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (29). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (30). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -2074,7 +2078,8 @@ stored data has (§6).
   (`Request::may_prompt`), a payee check only while an order is sent
   (`Request::sends_order`), a PIN prompt or `PinChecked` naming only the
   request's own login, checkpoints only for requests that may checkpoint
-  (`Request::may_checkpoint`: submitting an order, fetching statements),
+  (`Request::may_checkpoint`: submitting an order, fetching statements, also
+  along with a sync),
   and a `LoginReport` at most once, just before the response, only for an
   existing login.
 - **Backend state and checkpoints**: see "Backend state per login".
@@ -2129,7 +2134,7 @@ database is the only place for bank data at rest; the helper keeps nothing.
   → not stored). If it wasn't stored, the write fails with `NotSaved` and
   the library sends nothing; the operation hands the *old* record back, so
   a response never carries a record whose write was refused. Reading
-  requests can't checkpoint: their required writes (settlements, discarded
+  requests that bring no documents can't checkpoint: their required writes (settlements, discarded
   challenges) go with the response, because the library reports them again
   after a crash and reading requests never carry an order's intent — a
   deliberate narrowing of the library's store contract. The status
@@ -2369,6 +2374,10 @@ fetched. Summary toast, or a dialog listing failures with the bank's own
 words, plus notes (`sync::SyncNotes`): entries left out, an incomplete
 answer, a range the bank's retention shortened; the depots left out, or
 synced without their movements, for a TAN are a sentence of the summary.
+`App::synchronize_connection` (kontofux-app, tested headlessly) does one
+connection's part; the GNOME app runs the series and shows the report. The
+electronic statements due by the accounts' schedules come along in the same
+request (see "Electronic statements").
 
 The adapter (`read.rs`) lists the accounts with every login (one request
 more per sync: some banks need the BIC to address an account), reads the
@@ -2777,8 +2786,34 @@ as delivered that the app hasn't stored:
   acknowledgement. The response says per account only how many documents
   were left at the bank (`AccountStatements { left_at_bank }`, the most of
   one fetch).
+- With a sync (`FetchRequest::statements`, answered by `FetchedData {
+  accounts, statements }`): the same, in the sync's dialog, after the data of
+  all accounts (`documents::fetch_unattended`), and without the user: the
+  session runs with `Attendance::Unattended`, so a challenge is cancelled at
+  once and nobody sees a prompt. Each account's result is `Fetched`,
+  `NeedsTan` (also for those after it: cancelling ends the dialog), `Failed`
+  or `NotTried` (the operation ended before its turn); none of them changes
+  the account data's results. Where the bank's parameters require a TAN for
+  statements (`AccountServices::statements_tan_required`, from `HKEKP`'s or
+  else `HKEKA`'s entry in `HIPINS`) it isn't asked at all; an absent
+  requirement is no promise. A request with statements alone (e.g. of a depot
+  "Synchronize All" leaves out) doesn't ask for a TAN to log in either. The
+  one way statements can cost a sync its account data is a helper that dies
+  over them: the app then takes the statements as failed for that day, so the
+  next sync runs without them.
+- Schedule (`kontofux_core::statement_schedule`): `AccountLink::statement_fetch`
+  has the user's schedule (none by default) and the last attempt, its day and
+  `Done`, `Failed` or `NeedsTan`. `is_due` compares calendar days only;
+  `sync::plan` adds the accounts in scope that are due on the day the sync
+  starts (none to a sync for older transactions). A fetch by hand counts as
+  an attempt, too. What never reached the bank, a failed login and an account
+  whose turn never came don't count (`statements::outcome_with_sync`,
+  `outcome_by_hand`): the next sync tries again. `Failed` is tried again on
+  the next day; `NeedsTan` pauses the schedule until a fetch by hand
+  succeeds.
 - App (`kontofux_banking_app::statements::{pair, receive}`,
-  `BankService::run_storing` with a `DocumentStore`): at each checkpoint
+  `kontofux_app::statement_fetch`, `BankService::run_storing` with a
+  `DocumentStore`): at each checkpoint
   the new documents are written as encrypted blobs, added with
   `Database::add_statement` and flushed; `stored: true` only if every new
   document is kept (one whose account was removed meanwhile is not). A
@@ -2798,7 +2833,10 @@ as delivered that the app hasn't stored:
   stored statements) and the badge of new statements on its row select the
   account and open the tab. "Fetch New" fetches the selection
   (`StatementScope::{All, Group, Account}`), but asks no bank that said it
-  has no statements for an account. Documents left at the bank are reported
+  has no statements for an account. "Automatic Fetching…"
+  (`statement_schedule_dialog.rs`, texts in
+  `kontofux_app::statement_schedule`) sets the schedules; a line below the
+  buttons says what is set. Documents left at the bank are reported
   ("waiting in your online banking"). "Import Transactions from File…"
   (camt/MT94x into transactions) is a different thing; its menu entry and
   dialog title don't speak of statements.
@@ -3111,7 +3149,8 @@ the order.
   transfers, standing orders and their changes as `Availability::{Offered,
   NotOffered, BankDecides}`, payee verification, lead days, standing order
   change rules and dated changes/deletions, retention days of the format
-  read, statements of holdings with their TAN need and depot movements)
+  read, statements of holdings with their TAN need and depot movements,
+  whether electronic statements always need a TAN)
   replaces any knowledge of library or bank versions.
 - A depot's holdings and movements (`mapping/securities.rs`): the
   library's decimals are the model's `Decimal` one to one (scale kept),

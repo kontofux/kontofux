@@ -23,10 +23,13 @@
 //! protocol's limits over all its accounts: what goes beyond is left out,
 //! counted and marked incomplete.
 //!
+//! Electronic statements, if the request wants some, come last, when all of
+//! that is read ([`documents::fetch_unattended`]).
+//!
 //! Only counts are logged, never what a depot holds.
 
 use kontofux_banking::types::{
-    AccountData, AccountFetch, AccountFetchResult, Balance, ConnectionRef, DateRange, FetchRequest,
+    AccountData, AccountFetch, AccountFetchResult, Balance, ConnectionRef, DateRange, FetchRequest, FetchedData,
 };
 use kontofux_banking::validate::{MAX_DEPOT_MOVEMENTS, MAX_DEPOT_POSITIONS, MAX_POSITIONS_TOTAL};
 use kontofux_banking::{BankError, Operation};
@@ -35,14 +38,15 @@ use kontofux_fints_banking::{Account, Error, Period, Transactions};
 
 use crate::access::Connector;
 use crate::challenge::Failure;
+use crate::documents;
 use crate::login::LoginOperation;
 use crate::mapping::securities::{self, FaceCurrencies};
 use crate::mapping::{self, bank_date, money, Budget};
 use crate::services;
 use crate::store::Checkpoints;
 
-/// Fetches what `fetch` asks for, one result per requested account in its
-/// order.
+/// Fetches what `fetch` asks for: first one result per requested account in
+/// its order, then the statements, which can't take any of them away.
 ///
 /// # Errors
 ///
@@ -53,11 +57,33 @@ pub fn fetch_account_data<C: Connector>(
     op: &Operation,
     connection: &ConnectionRef,
     fetch: &FetchRequest,
-) -> Result<Vec<AccountFetchResult>, BankError> {
-    let mut login = LoginOperation::open(connector, op, connection, Checkpoints::Unavailable)?;
-    let result = fetch_all(&mut login, fetch);
+) -> Result<FetchedData, BankError> {
+    // Only a request that brings documents may have the app store something
+    // before it ends.
+    let checkpoints = if fetch.statements.is_empty() { Checkpoints::Unavailable } else { Checkpoints::Available };
+    let mut login = LoginOperation::open(connector, op, connection, checkpoints)?;
+    let result = fetch_data_and_statements(&mut login, fetch);
     login.finish();
     result
+}
+
+fn fetch_data_and_statements<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    fetch: &FetchRequest,
+) -> Result<FetchedData, BankError> {
+    if fetch.accounts.is_empty() {
+        // Nothing the user is there for: not even the login asks for a TAN.
+        let statements = documents::fetch_alone_unattended(login, &fetch.statements)?;
+        return Ok(FetchedData { accounts: Vec::new(), statements });
+    }
+    let accounts = fetch_all(login, fetch)?;
+    let mut statements = Vec::new();
+    if !fetch.statements.is_empty() {
+        // Listed already for the account data.
+        let listed = login.accounts()?;
+        statements = documents::fetch_unattended(login, &listed, &fetch.statements);
+    }
+    Ok(FetchedData { accounts, statements })
 }
 
 fn fetch_all<C: Connector>(

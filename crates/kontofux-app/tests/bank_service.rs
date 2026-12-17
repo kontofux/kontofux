@@ -38,6 +38,7 @@ use kontofux_app::bank_service::{
     Answering, BankFailure, BankNotice, BankService, BankShell, HelperChannels, HelperLauncher, HelperProcess,
     OutcomeRecorder, ProgressCancel, ProgressView, Question, Reply,
 };
+use kontofux_app::bank_sync::SyncReport;
 use kontofux_app::change::Change;
 use kontofux_app::host::{Host, LocalFuture};
 use kontofux_app::lifecycle::LockTrigger;
@@ -47,16 +48,19 @@ use kontofux_banking::sandbox::{LandlockReport, SandboxReport, SeccompReport};
 use kontofux_banking::service::{serve, ServiceConfig};
 use kontofux_banking::types::{AccountFetchResult, ConnectionRef, FetchRequest};
 use kontofux_banking::{
-    AccountData, Answer, BankBackend, BankError, BankErrorKind, Capabilities, DecoupledPrompt, Event, Operation,
-    OrderRequest, OrderResult, PaymentOutcome, PreparedOrder, Prompt, Request, Response, Secret, SecretPrompt,
-    Severity, TanChallenge, TanPrompt,
+    AccountData, AccountStatements, AccountStatementsResult, Answer, BankBackend, BankError, BankErrorKind,
+    Capabilities, DecoupledPrompt, Event, FetchedData, Operation, OrderRequest, OrderResult, PaymentOutcome,
+    PreparedOrder, Prompt, Request, Response, Secret, SecretPrompt, Severity, Statement, StatementsRequest,
+    TanChallenge, TanPrompt, UnattendedStatements, UnattendedStatementsResult,
 };
 use kontofux_banking_app::payments::{self, Delivery};
-use kontofux_banking_app::sync::{self, SyncOptions, SyncScope};
+use kontofux_banking_app::statements::StatementScope;
+use kontofux_banking_app::sync::{self, ConnectionPlan, SyncOptions, SyncScope};
 use kontofux_banking_demo::DemoBackend;
 use kontofux_core::{
     generate_end_to_end_reference, offline_demo, BackendId, BankExtras, Currency, Database, Date, LoginSecret, Money,
-    PaymentDraft, PaymentOrderKind, PaymentOrderState, PaymentRules, PinChange, Timestamp,
+    PaymentDraft, PaymentOrderKind, PaymentOrderState, PaymentRules, PinChange, StatementOutcome, StatementSchedule,
+    Timestamp,
 };
 use kontofux_platform::helper::{Input, Output};
 
@@ -85,6 +89,8 @@ const BEFORE_TAN: &str = "before the TAN";
 /// a sync's approval while it is open, and once it was closed;
 const APPROVAL_OPEN: &str = "approval open";
 const APPROVAL_CLOSED: &str = "approval closed";
+/// a sync after its account data, before its electronic statements;
+const BEFORE_STATEMENTS: &str = "before the statements";
 /// a query of the capabilities;
 const CAPABILITIES: &str = "capabilities";
 /// the "helper" before its first question reaches the app: then it
@@ -110,8 +116,22 @@ struct Bank {
     /// A sync asks for an approval on another device instead of a TAN, and
     /// closes it itself (the bank got the approval).
     approval: bool,
+    /// What it does with a request for electronic statements.
+    statements: Statements,
+    /// The statements the app kept ([`Operation::store_statements`]).
+    acknowledged: Vec<u32>,
     /// Where the bank waits for the test, by name; see [`Bank::pause`].
     gates: HashMap<&'static str, Gate>,
+}
+
+/// What the test bank does when it is asked for electronic statements.
+#[derive(Default, Clone, Copy)]
+enum Statements {
+    /// One per account, numbered by its place in the request from 1 on.
+    #[default]
+    OneEach,
+    AsksForTan,
+    Refuses,
 }
 
 /// The bank's side of a [`Waypoint`].
@@ -179,6 +199,30 @@ impl TestBackend {
         }
     }
 
+    /// Hands the statement of the request's account `index` to the app;
+    /// `None` if the bank asks for a TAN instead.
+    fn hand_over(&self, op: &Operation, index: u32) -> Result<Option<AccountStatements>, BankError> {
+        let does = lock(&self.bank).statements;
+        match does {
+            Statements::AsksForTan => return Ok(None),
+            Statements::Refuses => return Err(BankError::new(BankErrorKind::Rejected, "9010")),
+            Statements::OneEach => {}
+        }
+        let statement = Statement {
+            backend_ref: None,
+            media_type: "application/pdf".into(),
+            data: format!("%PDF-1.7 {index}").into_bytes(),
+            year: Some(2026),
+            number: Some(index + 1),
+            period_start: None,
+            period_end: None,
+            extras: BankExtras::default(),
+        };
+        op.store_statements(index, vec![statement])?;
+        lock(&self.bank).acknowledged.push(index + 1);
+        Ok(Some(AccountStatements::default()))
+    }
+
     fn ask_tan(&self, op: &Operation) -> Result<(), BankError> {
         let prompt = TanPrompt {
             text: "TAN".into(),
@@ -210,7 +254,7 @@ impl BankBackend for TestBackend {
         op: &Operation,
         _connection: &ConnectionRef,
         fetch: &FetchRequest,
-    ) -> Result<Vec<AccountFetchResult>, BankError> {
+    ) -> Result<FetchedData, BankError> {
         lock(&self.bank).requests += 1;
         self.log_in(op)?;
         op.emit(Event::Log { severity: Severity::Info, text: "Umsätze werden abgerufen".into() });
@@ -232,7 +276,7 @@ impl BankBackend for TestBackend {
             Bank::pause(&self.bank, BEFORE_TAN);
             self.ask_tan(op)?;
         }
-        Ok(fetch
+        let accounts = fetch
             .accounts
             .iter()
             .map(|asked| AccountFetchResult {
@@ -243,6 +287,30 @@ impl BankBackend for TestBackend {
                     ..AccountData::default()
                 }),
             })
+            .collect();
+        Bank::pause(&self.bank, BEFORE_STATEMENTS);
+        let statements = (0..).zip(&fetch.statements).map(|(index, account)| UnattendedStatementsResult {
+            account: account.clone(),
+            outcome: match self.hand_over(op, index) {
+                Ok(Some(statements)) => UnattendedStatements::Fetched(statements),
+                Ok(None) => UnattendedStatements::NeedsTan,
+                Err(error) => UnattendedStatements::Failed(error),
+            },
+        });
+        Ok(FetchedData { accounts, statements: statements.collect() })
+    }
+
+    fn fetch_statements(
+        &mut self,
+        op: &Operation,
+        _connection: &ConnectionRef,
+        request: &StatementsRequest,
+    ) -> Result<Vec<AccountStatementsResult>, BankError> {
+        self.log_in(op)?;
+        let outcome = |index| self.hand_over(op, index).map(|statements| statements.expect("no TAN by hand"));
+        let accounts = (0..).zip(&request.accounts);
+        Ok(accounts
+            .map(|(index, account)| AccountStatementsResult { account: account.clone(), outcome: outcome(index) })
             .collect())
     }
 
@@ -790,14 +858,69 @@ impl Banking {
 
     /// The sync of every account of the demo connection.
     fn sync_request(&self) -> Request {
+        self.sync_plan().request()
+    }
+
+    fn sync_plan(&self) -> ConnectionPlan {
         let operations = self.fixture.host.wait({
             let service = Rc::clone(&self.service);
             async move { service.capabilities().await }
         });
         let options = SyncOptions { today: self.today, history_from: None };
-        let plans = self.read(|database| sync::plan(database, SyncScope::All, options, operations.unwrap().operations));
+        let mut plans =
+            self.read(|database| sync::plan(database, SyncScope::All, options, operations.unwrap().operations));
         assert_eq!(plans.len(), 1, "the demo connection");
-        plans[0].request()
+        plans.remove(0)
+    }
+
+    /// Synchronizes the demo connection as `plan` says, with the PIN and the
+    /// TAN of its account data; what it reports arrives in the slot.
+    fn start_sync(&self, plan: ConnectionPlan) -> Rc<RefCell<Option<SyncReport>>> {
+        self.shell.answers([Scripted::Types(PIN, false), Scripted::Types(TAN, false)]);
+        let (app, service, today) = (self.fixture.app.clone(), Rc::clone(&self.service), self.today);
+        let result = Rc::new(RefCell::new(None));
+        let slot = Rc::clone(&result);
+        self.fixture.host.spawn(Box::pin(async move {
+            let mut report = SyncReport::default();
+            app.synchronize_connection(&service, &plan, today, &mut report).await;
+            slot.replace(Some(report));
+        }));
+        result
+    }
+
+    /// Synchronizes everything that is due now, to its end.
+    fn synchronize(&self) -> SyncReport {
+        let report = self.start_sync(self.sync_plan());
+        self.fixture.host.run_until(|| report.borrow().is_some());
+        let report = report.take();
+        report.unwrap()
+    }
+
+    /// Has the statements of the demo connection's first two accounts
+    /// fetched daily; their ids.
+    fn fetch_statements_daily(&self) -> [u64; 2] {
+        let connection = self.connection_id();
+        let accounts: Vec<u64> =
+            self.read(|db| db.account_links_of(connection).take(2).map(|link| link.account_id).collect());
+        for account in &accounts {
+            self.fixture.app.set_statement_schedule(*account, Some(StatementSchedule::EveryDays(1)));
+        }
+        accounts.try_into().unwrap()
+    }
+
+    /// How the last fetch of the statements of `account` went, if it was
+    /// today, and how many are stored.
+    fn statements_of(&self, account: u64) -> (Option<StatementOutcome>, usize) {
+        self.read(|db| {
+            let last = db.account_link(account).unwrap().statement_fetch.last;
+            assert!(last.is_none_or(|last| last.day == self.today));
+            (last.map(|last| last.outcome), db.statements_of(account).len())
+        })
+    }
+
+    /// Whether the next sync today fetches statements.
+    fn statements_are_due(&self) -> bool {
+        !self.sync_plan().statements.is_empty()
     }
 
     fn bank(&self) -> MutexGuard<'_, Bank> {
@@ -829,7 +952,10 @@ fn a_sync_asks_for_the_pin_and_a_tan_and_returns_the_accounts() {
 
     let response = banking.run(request);
 
-    assert!(matches!(response, Ok(Response::AccountData(ref accounts)) if !accounts.is_empty()), "{response:?}");
+    assert!(
+        matches!(response, Ok(Response::AccountData(ref accounts)) if !accounts.accounts.is_empty()),
+        "{response:?}"
+    );
     assert_eq!(banking.shell.asked(), [("pin", true), ("tan", false)], "\"Remember PIN\" with the PIN only");
     let asked = banking.shell.asked.borrow();
     let pin = asked[0].pin.as_ref().expect("the PIN dialog names the connection");
@@ -1226,4 +1352,121 @@ fn a_second_operation_fails_as_busy_but_waits_for_a_quick_query() {
     host.run_until(|| quick.borrow().is_some() && next.borrow().is_some());
     assert!(quick.take().unwrap().is_ok() && next.take().unwrap().is_ok());
     assert_eq!(banking.launcher.started.borrow().len(), started + 1);
+}
+
+// -- Electronic statements -----------------------------------------------------
+
+#[test]
+fn statements_that_are_due_come_along_with_a_sync_once_a_day() {
+    let banking = Banking::new("statements-due", full_sandbox());
+    let accounts = banking.fetch_statements_daily();
+
+    let report = banking.synchronize();
+
+    assert_eq!(banking.shell.asked(), [("pin", true), ("tan", false)], "one PIN; the TAN is the account data's");
+    assert_eq!(banking.bank().requests, 1, "one request");
+    assert_eq!((report.new_statements, report.failures.len(), report.notices.len()), (2, 0, 0));
+    assert!(report.updated_accounts > 0 && report.summary().ends_with(", 2 new statements"), "{}", report.summary());
+    assert_eq!(banking.bank().acknowledged, [1, 2]);
+    for account in accounts {
+        assert_eq!(banking.statements_of(account), (Some(StatementOutcome::Done), 1));
+    }
+    assert!(!banking.statements_are_due(), "fetched today");
+
+    // Switched off, by hand and tomorrow's sync are independent of it.
+    banking.fixture.app.set_statement_schedule(accounts[0], None);
+    let tomorrow = SyncOptions { today: banking.today.add_days(1), history_from: None };
+    let operations = kontofux_banking::SupportedOperations { statements: true, ..Default::default() };
+    let plans = banking.read(|db| sync::plan(db, SyncScope::All, tomorrow, operations));
+    let due: Vec<u64> = plans.iter().flat_map(|plan| &plan.statements).map(|planned| planned.account_id).collect();
+    assert_eq!(due, [accounts[1]]);
+}
+
+#[test]
+fn a_statement_that_cannot_be_stored_costs_the_sync_nothing_else() {
+    let banking = Banking::new("statements-not-stored", full_sandbox());
+    let accounts = banking.fetch_statements_daily();
+    // No directory can be where a file is.
+    let directory = banking.fixture.app.dirs().database_path().with_file_name("attachments");
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::write(&directory, "in the way").unwrap();
+
+    let report = banking.synchronize();
+
+    assert!(report.updated_accounts > 0 && report.failures.is_empty(), "{report:?}");
+    assert_eq!((report.new_statements, report.notices.len()), (0, 2));
+    assert!(banking.bank().acknowledged.is_empty(), "the bank offers them again");
+    assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::Failed), 0));
+    assert!(!banking.statements_are_due(), "tried again tomorrow");
+    assert_eq!(report.heading(), "Synchronization Complete");
+}
+
+#[test]
+fn a_bank_s_wish_for_a_tan_pauses_the_schedule_until_a_fetch_by_hand() {
+    let banking = Banking::new("statements-tan", full_sandbox());
+    let accounts = banking.fetch_statements_daily();
+    banking.bank().statements = Statements::AsksForTan;
+
+    let report = banking.synchronize();
+
+    assert!(report.updated_accounts > 0 && report.failures.is_empty() && !report.stopped, "{report:?}");
+    assert_eq!(report.notices.len(), 1, "one notice for both accounts");
+    assert!(report.notices[0].message.contains("“Fetch New”"));
+    assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::NeedsTan), 0));
+    assert!(!banking.statements_are_due());
+
+    // A fetch by hand the bank refuses changes nothing about that.
+    let by_hand = || {
+        banking.shell.answers([Scripted::Types(PIN, false)]);
+        let (app, service, today) = (banking.fixture.app.clone(), Rc::clone(&banking.service), banking.today);
+        let scope = StatementScope::Account(accounts[0]);
+        let fetched = async move { app.fetch_statements(&service, scope, today).await };
+        banking.fixture.host.wait(fetched).expect("unlocked").expect("a bank")
+    };
+    banking.bank().statements = Statements::Refuses;
+    assert_eq!(by_hand().failures.len(), 1);
+    assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::NeedsTan), 0));
+    banking.bank().statements = Statements::OneEach;
+    let fetched = by_hand();
+    assert_eq!((fetched.stored, fetched.failures.len()), (1, 0));
+    assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::Done), 1));
+    let next = banking.read(|db| db.account_link(accounts[0]).unwrap().statement_fetch.next_due(banking.today));
+    assert_eq!(next, Some(banking.today.add_days(1)), "on again, and done for today");
+}
+
+/// The one case in which statements cost a sync its account data: the
+/// helper is gone. The next sync, on the same day, gets them.
+#[test]
+fn a_helper_lost_at_the_statements_does_not_keep_the_next_sync_from_the_account_data() {
+    let banking = Banking::new("statements-lost", full_sandbox());
+    let accounts = banking.fetch_statements_daily();
+    let plan = banking.sync_plan();
+    let at_statements = banking.stop_at(BEFORE_STATEMENTS);
+    let report = banking.start_sync(plan);
+    banking.until_reached(&at_statements);
+
+    banking.process().die();
+    at_statements.go_on();
+    banking.fixture.host.run_until(|| report.borrow().is_some());
+
+    let report = report.take().unwrap();
+    assert_eq!((report.updated_accounts, report.failures.len()), (0, 1));
+    assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::Failed), 0));
+    assert!(!banking.statements_are_due());
+    assert!(banking.synchronize().updated_accounts > 0);
+}
+
+#[test]
+fn a_failed_login_is_no_attempt_to_fetch_statements() {
+    let banking = Banking::new("statements-login", full_sandbox());
+    let accounts = banking.fetch_statements_daily();
+    let plan = banking.sync_plan();
+    banking.shell.answers([Scripted::Types("99999", false)]);
+
+    let report = banking.start_sync(plan);
+    banking.fixture.host.run_until(|| report.borrow().is_some());
+
+    assert_eq!(report.take().unwrap().failures.len(), 1);
+    assert_eq!(banking.statements_of(accounts[0]), (None, 0));
+    assert!(banking.statements_are_due(), "the next sync tries again");
 }

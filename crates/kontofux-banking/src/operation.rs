@@ -261,10 +261,12 @@ impl Operation {
     }
 
     /// Hands `statements` of the request's account number `account` (its
-    /// index in [`crate::StatementsRequest::accounts`]) to the client and
+    /// index in [`crate::StatementsRequest::accounts`] or
+    /// [`crate::FetchRequest::statements`]) to the client and
     /// waits until the client has stored them durably, like
     /// [`Operation::checkpoint`]: only then may the backend acknowledge
-    /// them to the bank. Only for [`crate::Request::FetchStatements`].
+    /// them to the bank. Only for a request with
+    /// [`crate::Request::statement_accounts`].
     ///
     /// # Errors
     ///

@@ -31,6 +31,7 @@ fn everything() -> SupportedOperations {
         transactions: true,
         holdings: true,
         depot_movements: true,
+        statements: true,
         ..SupportedOperations::default()
     }
 }
@@ -92,7 +93,90 @@ fn planned_ids(plans: &[ConnectionPlan]) -> Vec<(u64, Vec<u64>)> {
     plans.iter().map(|plan| (plan.connection_id, plan.accounts.iter().map(|a| a.account_id).collect())).collect()
 }
 
+/// Has the statements of `account` fetched daily, last on `last`.
+fn fetch_daily(db: &mut Database, account: u64, last: Option<Date>) {
+    use kontofux_core::{StatementAttempt, StatementOutcome, StatementSchedule};
+    assert!(db.set_statement_schedule(account, Some(StatementSchedule::EveryDays(1))));
+    if let Some(day) = last {
+        db.record_statement_attempt(account, StatementAttempt { day, outcome: StatementOutcome::Done });
+    }
+}
+
+/// The accounts whose statements each connection of `plans` fetches along.
+fn planned_statements(plans: &[ConnectionPlan]) -> Vec<(u64, Vec<u64>)> {
+    let with_statements = plans.iter().filter(|plan| !plan.statements.is_empty());
+    with_statements
+        .map(|plan| (plan.connection_id, plan.statements.iter().map(|planned| planned.account_id).collect()))
+        .collect()
+}
+
 // -- Planning ------------------------------------------------------------------
+
+#[test]
+fn statements_come_along_for_the_accounts_in_scope_whose_fetch_is_due() {
+    let mut f = fixture();
+    let of = |db: &Database, scope, options| planned_statements(&plan(db, scope, options, everything()));
+    assert!(of(&f.db, SyncScope::All, options()).is_empty(), "off by default");
+
+    fetch_daily(&mut f.db, f.savings, Some(TODAY.add_days(-1)));
+    fetch_daily(&mut f.db, f.card, None);
+    fetch_daily(&mut f.db, f.giro, Some(TODAY));
+
+    assert_eq!(of(&f.db, SyncScope::All, options()), [(f.first, vec![f.savings]), (f.second, vec![f.card])]);
+    assert_eq!(of(&f.db, SyncScope::Connection(f.second), options()), [(f.second, vec![f.card])]);
+    assert_eq!(of(&f.db, SyncScope::Account(f.savings), options()), [(f.first, vec![f.savings])]);
+    assert!(of(&f.db, SyncScope::Account(f.giro), options()).is_empty(), "fetched today already");
+    let older = SyncOptions { history_from: Some(TODAY.add_days(-200)), ..options() };
+    assert!(of(&f.db, SyncScope::Account(f.savings), older).is_empty(), "older transactions bring none");
+    let unable = SupportedOperations { statements: false, ..everything() };
+    assert!(planned_statements(&plan(&f.db, SyncScope::All, options(), unable)).is_empty());
+
+    let plans = plan(&f.db, SyncScope::Connection(f.first), options(), everything());
+    let Request::FetchAccountData { fetch, .. } = plans[0].request() else { panic!("a fetch") };
+    assert_eq!(fetch.accounts.len(), 2, "in the sync's own request");
+    let named: Vec<_> = fetch.statements.iter().map(|account| account.backend_ref.as_deref()).collect();
+    assert_eq!(named, [Some("12")]);
+    assert!(plans[0].request().may_checkpoint());
+}
+
+#[test]
+fn no_statements_come_along_that_the_bank_has_none_of_or_wants_a_tan_for() {
+    let mut f = fixture();
+    fetch_daily(&mut f.db, f.card, None);
+    let offered = AccountServices {
+        statements: Availability::BankDecides,
+        ..services(Availability::Offered, Availability::Offered)
+    };
+    for (statements, tan, planned) in [
+        (Availability::BankDecides, false, true),
+        (Availability::NotOffered, false, false),
+        (Availability::Offered, true, false),
+    ] {
+        let services = AccountServices { statements, statements_tan_required: tan, ..offered };
+        f.db.account_links.iter_mut().find(|link| link.account_id == f.card).unwrap().services = Some(services);
+        let plans = plan(&f.db, SyncScope::Account(f.card), options(), everything());
+        assert_eq!(!planned_statements(&plans).is_empty(), planned, "{statements:?}, TAN {tan}");
+        assert_eq!(plans[0].accounts.len(), 1, "the account itself is synchronized all the same");
+    }
+}
+
+/// E.g. a depot "Synchronize All" leaves out because of its TAN.
+#[test]
+fn a_connection_with_nothing_but_statements_due_is_contacted() {
+    let mut f = fixture();
+    fetch_daily(&mut f.db, f.card, None);
+    let nothing = AccountServices {
+        statements: Availability::Offered,
+        ..services(Availability::NotOffered, Availability::NotOffered)
+    };
+    f.db.account_links.iter_mut().find(|link| link.account_id == f.card).unwrap().services = Some(nothing);
+
+    let plans = plan(&f.db, SyncScope::Connection(f.second), options(), everything());
+
+    assert_eq!((plans.len(), plans[0].accounts.len(), plans[0].statements.len()), (1, 0, 1));
+    use kontofux_banking::Validate;
+    assert!(plans[0].request().validate().is_ok());
+}
 
 #[test]
 fn scopes_select_connections_and_accounts() {

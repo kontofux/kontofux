@@ -223,7 +223,7 @@ fn depot_response() -> ServiceMessage {
         ..AccountData::default()
     };
     let result = AccountFetchResult { account: AccountRef::default(), outcome: Ok(data) };
-    ServiceMessage::Response { request: RequestId(1), outcome: Ok(Response::AccountData(vec![result])) }
+    ServiceMessage::Response { request: RequestId(1), outcome: Ok(Response::AccountData(vec![result].into())) }
 }
 
 /// A database with a depot linked to a connection: its ids.
@@ -257,7 +257,7 @@ fn synced_depot_data_applies_safely() {
             return;
         };
         let (mut db, connection_id, account_id) = database_with_depot();
-        for result in results {
+        for result in results.accounts {
             let Ok(data) = result.outcome else { continue };
             for fetched_on in [DAY, IMPORT_DAY] {
                 let batch = SyncBatch {

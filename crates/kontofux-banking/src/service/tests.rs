@@ -982,7 +982,7 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
         AccountFetchResult { account: account("DE3"), outcome: Ok(AccountData { transactions: None, ..data(0..0) }) },
         AccountFetchResult { account: account("DE4"), outcome: Ok(data(60_000..60_500)) },
     ];
-    let original = Ok(Response::AccountData(results));
+    let original = Ok(Response::AccountData(results.into()));
     let whole = ServiceMessage::Response { request: RequestId(1), outcome: original.clone() };
     assert!(
         matches!(framing::encode_message(&whole), Err(FrameError::Encode)),
@@ -1002,7 +1002,7 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
     };
     let request = Request::FetchAccountData {
         connection: connection(),
-        fetch: FetchRequest { accounts: vec![fetch], movements_without_tan: false },
+        fetch: FetchRequest { accounts: vec![fetch], movements_without_tan: false, statements: vec![] },
     };
     let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap() else {
         panic!("not a request")
@@ -1076,7 +1076,8 @@ fn depot_movements_larger_than_one_frame_arrive_complete() {
         ..AccountData::default()
     };
     let account = AccountRef { account_number: Some("9900000001".into()), ..AccountRef::default() };
-    let original = Ok(Response::AccountData(vec![AccountFetchResult { account: account.clone(), outcome: Ok(data) }]));
+    let original =
+        Ok(Response::AccountData(vec![AccountFetchResult { account: account.clone(), outcome: Ok(data) }].into()));
     assert!(original.as_ref().unwrap().validate().is_ok());
     let whole = ServiceMessage::Response { request: RequestId(1), outcome: original.clone() };
     assert!(matches!(framing::encode_message(&whole), Err(FrameError::Encode)), "more than one frame");
@@ -1094,7 +1095,7 @@ fn depot_movements_larger_than_one_frame_arrive_complete() {
     };
     let request = Request::FetchAccountData {
         connection: connection(),
-        fetch: FetchRequest { accounts: vec![fetch], movements_without_tan: false },
+        fetch: FetchRequest { accounts: vec![fetch], movements_without_tan: false, statements: vec![] },
     };
     let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap() else {
         panic!("not a request")
@@ -1162,7 +1163,7 @@ fn the_most_positions_fit_one_response() {
             outcome: Ok(depot(depot_index * per_depot..(depot_index + 1) * per_depot)),
         })
         .collect();
-    let response = Response::AccountData(results);
+    let response = Response::AccountData(results.into());
     assert!(response.validate().is_ok());
 
     let frame = framing::encode_message(&ServiceMessage::Response { request: RequestId(1), outcome: Ok(response) });

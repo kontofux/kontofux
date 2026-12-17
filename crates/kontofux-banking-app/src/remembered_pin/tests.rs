@@ -293,7 +293,10 @@ fn backend() -> BackendId {
 }
 
 fn fetch(connection: ConnectionRef) -> Request {
-    Request::FetchAccountData { connection, fetch: FetchRequest { accounts: vec![], movements_without_tan: false } }
+    Request::FetchAccountData {
+        connection,
+        fetch: FetchRequest { accounts: vec![], movements_without_tan: false, statements: vec![] },
+    }
 }
 
 #[test]

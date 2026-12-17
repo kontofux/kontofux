@@ -101,10 +101,10 @@ impl App {
         connection: &kontofux_banking::ConnectionRef,
         fetch: Vec<AccountFetch>,
     ) -> Vec<Outcome<AccountData>> {
-        let request = FetchRequest { accounts: fetch, movements_without_tan: false };
+        let request = FetchRequest { accounts: fetch, movements_without_tan: false, statements: vec![] };
         let results = self
             .run(&[fixtures::PIN, fixtures::TAN], |backend, op| backend.fetch_account_data(op, connection, &request));
-        results.unwrap().into_iter().map(|result| result.outcome).collect()
+        results.unwrap().accounts.into_iter().map(|result| result.outcome).collect()
     }
 
     fn secret_prompts(&self) -> usize {
@@ -403,8 +403,11 @@ fn a_wrong_pin_fails_the_sync_and_is_reported_refused() {
     let mock = MockBank::new(bank());
     let mut app = App::new(&mock);
     let (login, account) = set_up(&mut app);
-    let request =
-        FetchRequest { accounts: vec![fetch_of(&account.reference, day(1, 1))], movements_without_tan: false };
+    let request = FetchRequest {
+        accounts: vec![fetch_of(&account.reference, day(1, 1))],
+        movements_without_tan: false,
+        statements: vec![],
+    };
 
     let result = app.run(&["99999"], |backend, op| backend.fetch_account_data(op, &connection(&login), &request));
 

@@ -24,13 +24,11 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gettextrs::{gettext, ngettext};
+use gettextrs::gettext;
 use gtk::{gio, glib};
-use kontofux_banking::Response;
-use kontofux_banking_app::statements::{self, ReceivedStatement, StatementScope};
-use kontofux_core::{Attachment, Database, Timestamp};
+use kontofux_banking_app::statements::StatementScope;
+use kontofux_core::{Attachment, Database};
 
-use crate::application::KontofuxApplication;
 use crate::detail_row::detail_row;
 use crate::item_list::{factory, fill, leave_to_list_item, list_view};
 use crate::plain_text::{self, PlainDescriptionExt};
@@ -38,21 +36,20 @@ use crate::row_stack::RowStack;
 use crate::widgets::{self, with_item};
 use crate::KontofuxWindow;
 use kontofux_app::accounts::AccountFilter;
-use kontofux_app::bank_service::BankFailure;
-use kontofux_app::bank_service::{DocumentStore, ProgressScope};
-use kontofux_app::change::Change;
 use kontofux_app::dates::today;
 use kontofux_app::depot_rows::STATEMENTS_PAGE;
 use kontofux_app::detail_row::DetailTexts;
-use kontofux_app::statements_view::{
-    new_text, none_offered_text, recorded, statement_items, Recorded, Scope, StatementItem, StatementTexts,
-};
+use kontofux_app::statement_fetch::left_at_bank_text;
+use kontofux_app::statement_schedule;
+use kontofux_app::statements_view::{new_text, statement_items, Scope, StatementItem, StatementTexts};
 
 /// What the user asks of a statement or of the tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StatementsAction {
     /// Fetch new statements for the selection.
     Fetch,
+    /// Set when statements are fetched automatically.
+    Automatic,
     /// Open the statement with this attachment id in the default viewer.
     Open(u64),
     /// Save a copy of it.
@@ -69,6 +66,9 @@ pub(crate) struct StatementsView {
     stack: gtk::Stack,
     empty: adw::StatusPage,
     fetch_button: gtk::Button,
+    automatic_button: gtk::Button,
+    /// What is set for automatic fetching.
+    automatic: gtk::Label,
     store: gio::ListStore,
     scrolled: gtk::ScrolledWindow,
     /// The selection the list shows: another one is shown from its top.
@@ -91,16 +91,32 @@ impl StatementsView {
         fetch_button.set_tooltip_text(Some(&gettext("Fetch new statements from the bank")));
         let on_fetch = Rc::clone(&handler);
         fetch_button.connect_clicked(move |_| on_fetch(StatementsAction::Fetch));
+        let automatic_button = gtk::Button::with_mnemonic(&gettext("_Automatic Fetching…"));
+        let on_automatic = Rc::clone(&handler);
+        automatic_button.connect_clicked(move |_| on_automatic(StatementsAction::Automatic));
+        // Their words stay whole in the least window, also with large text.
+        for button in [&fetch_button, &automatic_button] {
+            widgets::set_button_wraps(button, true);
+        }
+        let automatic = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .margin_start(16)
+            .margin_end(16)
+            .margin_bottom(6)
+            .css_classes(["dim-label", "caption"])
+            .build();
         let header = adw::WrapBox::builder()
             .child_spacing(12)
             .line_spacing(6)
-            .align(1.0)
             .margin_top(12)
             .margin_bottom(6)
             .margin_start(16)
             .margin_end(16)
             .build();
         header.append(&fetch_button);
+        header.append(&automatic_button);
 
         let empty = adw::StatusPage::builder()
             .icon_name("x-office-document-symbolic")
@@ -122,8 +138,19 @@ impl StatementsView {
         stack.add_named(&scrolled, Some(LIST));
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.append(&header);
+        content.append(&automatic);
         content.append(&stack);
-        StatementsView { content, stack, empty, fetch_button, store, scrolled, shown: Cell::new(None) }
+        StatementsView {
+            content,
+            stack,
+            empty,
+            fetch_button,
+            automatic_button,
+            automatic,
+            store,
+            scrolled,
+            shown: Cell::new(None),
+        }
     }
 
     pub(crate) fn widget(&self) -> &gtk::Box {
@@ -139,6 +166,7 @@ impl StatementsView {
         let to_top = self.shown.replace(Some(filter)) != Some(filter);
         let items = statement_items(database, &scope);
         self.fetch_button.set_visible(scope.offers_fetch());
+        self.show_automatic(statement_schedule::summary(database, &scope, today()));
         self.stack.set_visible_child_name(if items.is_empty() { EMPTY } else { LIST });
         if items.is_empty() {
             self.empty.set_plain_description(&scope.empty_description());
@@ -149,11 +177,20 @@ impl StatementsView {
         }
     }
 
+    /// Shows the line on automatic fetching, or hides it and its button
+    /// where no account is linked to a bank.
+    fn show_automatic(&self, text: Option<String>) {
+        self.automatic_button.set_visible(text.is_some());
+        self.automatic.set_visible(text.is_some());
+        self.automatic.set_label(text.as_deref().unwrap_or_default());
+    }
+
     /// Forgets everything shown of the database.
     pub(crate) fn clear(&self) {
         self.store.remove_all();
         self.shown.set(None);
         self.fetch_button.set_visible(false);
+        self.show_automatic(None);
         self.stack.set_visible_child_name(EMPTY);
     }
 }
@@ -296,10 +333,11 @@ impl KontofuxWindow {
                 StatementsAction::Fetch => {
                     glib::spawn_future_local(async move {
                         let scope = kontofux_app::statements_view::statement_scope(win.imp().selected_filter.get());
-                        if let Some(message) = fetch_new_statements(&win, scope).await {
-                            win.show_toast(&message);
-                        }
+                        fetch_new_statements(&win, scope).await;
                     });
+                }
+                StatementsAction::Automatic => {
+                    crate::statement_schedule_dialog::present(&win, win.imp().selected_filter.get());
                 }
                 StatementsAction::Open(id) => {
                     if let Some(attachment) = win.statement(id) {
@@ -358,7 +396,7 @@ impl KontofuxWindow {
                 return;
             }
         };
-        self.mark_statement_viewed(id);
+        app.core().mark_statement_viewed(id);
         {
             // The viewer has the document by then (see `kontofux_platform::documents`).
             let path = path.clone();
@@ -402,7 +440,7 @@ impl KontofuxWindow {
         };
         match written {
             Ok(()) => {
-                self.mark_statement_viewed(id);
+                app.core().mark_statement_viewed(id);
                 self.show_toast(&gettext("Statement saved"));
             }
             Err(e) => {
@@ -411,196 +449,30 @@ impl KontofuxWindow {
             }
         }
     }
-
-    /// Marks a statement as seen (no longer "New") and saves.
-    fn mark_statement_viewed(&self, id: u64) {
-        let _ =
-            self.app()
-                .core()
-                .try_mutate(Change::Sidebar, |db| if db.mark_statement_viewed(id) { Ok(()) } else { Err(()) });
-    }
 }
 
-/// Fetches new statements for `scope`; each batch is stored encrypted and
-/// saved before the bank may count it as delivered ([`Receiver`]).
-/// Returns what it brought, for a toast; failures are shown in a dialog.
-async fn fetch_new_statements(window: &KontofuxWindow, scope: StatementScope) -> Option<String> {
-    let app = window.application().and_downcast::<KontofuxApplication>()?;
-    // What the bank sends is stored before the database may lock.
-    let _unlocked = app.core().hold_unlocked();
-    let capabilities = match app.bank_service().capabilities().await {
-        Ok(capabilities) => capabilities,
+/// Fetches new statements for `scope` by hand (see `App::fetch_statements`)
+/// and says what that brought; failures are shown in a dialog.
+async fn fetch_new_statements(window: &KontofuxWindow, scope: StatementScope) {
+    let app = window.app();
+    let Some(fetched) = app.core().fetch_statements(app.bank_service(), scope, today()).await else {
+        return;
+    };
+    let fetched = match fetched {
+        Ok(fetched) => fetched,
         Err(failure) => {
             crate::bank_setup::show_failure(window, &gettext("Could Not Fetch Statements"), &failure);
-            return None;
+            return;
         }
     };
-    let plans = app.session().as_ref().map(|s| statements::plan(&s.database, scope, capabilities.operations))?;
-    if plans.is_empty() {
-        return Some(none_offered_text(scope));
-    }
-    let mut stored = 0usize;
-    // Documents the bank offers that Kontofux can't take: they stay new
-    // at the bank.
-    let mut left_at_bank = 0u32;
-    let mut failures: Vec<BankFailure> = Vec::new();
-    let progress = ProgressScope::dialog(app.bank_service());
-    let total = u32::try_from(plans.len()).unwrap_or(u32::MAX);
-    for (number, plan) in (1..).zip(plans) {
-        if progress.is_cancelled() {
-            break;
-        }
-        let name = crate::bank_sync::connection_name(&app, plan.connection_id);
-        progress.set_step(&name, number, total);
-        let receiver = Receiver { app: app.clone(), plan, stored: Default::default() };
-        let response = app.bank_service().run_storing(receiver.plan.request(), &receiver).await;
-        stored += receiver.stored.get();
-        let outcomes = match response {
-            Ok(Response::Statements(results)) => {
-                statements::outcomes(&receiver.plan, results).map_err(BankFailure::Bank)
-            }
-            Ok(_) => Err(BankFailure::Interrupted("unexpected response to a statements request".into())),
-            Err(failure) => Err(failure),
-        };
-        match outcomes {
-            Ok(outcomes) => {
-                for outcome in outcomes {
-                    match outcome.result {
-                        Ok(result) => left_at_bank = left_at_bank.saturating_add(result.left_at_bank),
-                        Err(error) => failures.push(BankFailure::Bank(error)),
-                    }
-                }
-            }
-            Err(failure) => {
-                let stop = failure.is_cancelled();
-                failures.push(failure);
-                if stop {
-                    break;
-                }
-            }
-        }
-    }
-    drop(progress);
-    if let Some(failure) = failures.first() {
+    if let Some(failure) = fetched.failures.first() {
         crate::bank_setup::show_failure(window, &gettext("Could Not Fetch All Statements"), failure);
     }
-    if left_at_bank > 0 {
-        show_left_at_bank(window, left_at_bank);
+    if fetched.left_at_bank > 0 {
+        // The bank keeps offering them.
+        widgets::alert(window, &gettext("Some Statements Stay at Your Bank"), &left_at_bank_text(fetched.left_at_bank));
     }
-    let message = if stored == 0 {
-        gettext("No new statements")
-    } else {
-        ngettext("{n} new statement", "{n} new statements", u32::try_from(stored).unwrap_or(u32::MAX))
-            .replace("{n}", &stored.to_string())
-    };
-    Some(message)
-}
-
-/// Stores the statements of one plan's request as they arrive, at its
-/// checkpoints.
-struct Receiver {
-    app: KontofuxApplication,
-    plan: statements::StatementPlan,
-    /// How many new statements were stored.
-    stored: std::cell::Cell<usize>,
-}
-
-impl DocumentStore for Receiver {
-    fn store(
-        &self,
-        documents: Vec<(u32, kontofux_banking::Statement)>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + '_>> {
-        let app = &self.app;
-        Box::pin(async move {
-            // Hashing up to hundreds of MiB of documents: not on the main
-            // thread.
-            let plan = self.plan.clone();
-            let paired = match gio::spawn_blocking(move || statements::pair(&plan, documents)).await {
-                Ok(Ok(paired)) => paired,
-                Ok(Err(error)) => {
-                    log::error!("Statements that can't be stored arrived: {error}");
-                    return false;
-                }
-                Err(_) => {
-                    log::error!("Hashing the statements failed");
-                    return false;
-                }
-            };
-            let received = match app.session().as_ref() {
-                Some(session) => statements::receive(&session.database, paired, today()),
-                // Locked meanwhile: nothing is stored, so nothing counts as
-                // delivered.
-                None => return false,
-            };
-            let (new, failed) = store(app, received.new).await;
-            self.stored.set(self.stored.get() + new);
-            failed == 0
-        })
-    }
-}
-
-/// Tells the user that statements their bank offers can't be taken into
-/// Kontofux (not a PDF, too large): the bank keeps offering them.
-fn show_left_at_bank(window: &KontofuxWindow, count: u32) {
-    let dialog = adw::AlertDialog::new(
-        Some(&gettext("Some Statements Stay at Your Bank")),
-        Some(
-            &ngettext(
-                "Your bank offers {n} statement Kontofux can't store. It stays available in your online banking: download it there.",
-                "Your bank offers {n} statements Kontofux can't store. They stay available in your online banking: download them there.",
-                count,
-            )
-            .replace("{n}", &count.to_string()),
-        ),
-    );
-    dialog.add_response("close", &gettext("_Close"));
-    dialog.present(Some(window));
-}
-
-/// Encrypts each statement into a blob (worker thread), then records it;
-/// the checkpoint that handed them over saves the database. Returns how
-/// many were stored, and how many could not be (one stored already with the
-/// same content counts as neither).
-async fn store(app: &KontofuxApplication, received: Vec<ReceivedStatement>) -> (usize, usize) {
-    let mut stored = 0;
-    let mut failed = 0;
-    let total = received.len();
-    for (index, statement) in received.into_iter().enumerate() {
-        if app.session().is_none() {
-            // Locked meanwhile: the rest can't be stored.
-            return (stored, failed + (total - index));
-        }
-        let ReceivedStatement { statement, data } = statement;
-        let store = app.core().dirs().attachment_store();
-        let blob = gio::spawn_blocking(move || store.write(&data)).await;
-        let blob = match blob {
-            Ok(Ok(blob)) => blob,
-            Ok(Err(e)) => {
-                log::error!("Could not store a statement: {e}");
-                failed += 1;
-                continue;
-            }
-            Err(_) => {
-                log::error!("Could not store a statement: worker thread panicked");
-                failed += 1;
-                continue;
-            }
-        };
-        let blob_id = blob.id;
-        let added = app.core().try_mutate(Change::Sidebar, |db| db.add_statement(statement, blob, Timestamp::now()));
-        match recorded(added) {
-            Recorded::Stored => {
-                stored += 1;
-                continue;
-            }
-            Recorded::AlreadyStored => {}
-            Recorded::NotKept => failed += 1,
-        }
-        if let Err(e) = app.core().dirs().attachment_store().remove(blob_id) {
-            log::warn!("Could not remove an unused statement file: {e}");
-        }
-    }
-    (stored, failed)
+    window.show_toast(&fetched.summary(scope));
 }
 
 #[cfg(test)]
@@ -638,7 +510,7 @@ mod tests {
             };
             let (file_name, media_type) = ("a.pdf".to_owned(), "application/pdf".to_owned());
             let new = NewStatement { account_id, file_name, media_type, info };
-            db.add_statement(new, blob, Timestamp(1_780_401_600)).unwrap();
+            db.add_statement(new, blob, kontofux_core::Timestamp(1_780_401_600)).unwrap();
         }
         db
     }
@@ -761,7 +633,8 @@ mod tests {
             view.clear();
             lay_out(&view);
             assert_eq!((view.store.n_items(), items(&view).len()), (0, 0));
-            assert!(!view.fetch_button.get_visible());
+            assert!(!view.fetch_button.get_visible() && !view.automatic_button.get_visible());
+            assert!(view.automatic.label().is_empty());
             window.destroy();
         });
     }
@@ -773,6 +646,8 @@ mod tests {
                 let _scaled = crate::display_test::text_scale(scale);
                 let (view, _, window) = shown(&database(2));
                 view.fetch_button.set_visible(true);
+                let paused = "{schedule}, paused: your bank asked for a TAN. Use “Fetch New” once to go on.";
+                view.show_automatic(Some(paused.replace("{schedule}", "Monthly on day 31 or the last one")));
                 for german in [false, true] {
                     if german {
                         crate::display_test::show_german(view.widget().upcast_ref());

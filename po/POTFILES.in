@@ -96,6 +96,9 @@ crates/kontofux-app/src/settings_dialog.rs
 apps/gnome/src/shortcuts.rs
 crates/kontofux-app/src/sidebar_moves.rs
 apps/gnome/src/standing_orders_view.rs
+crates/kontofux-app/src/statement_fetch.rs
+crates/kontofux-app/src/statement_schedule.rs
+apps/gnome/src/statement_schedule_dialog.rs
 apps/gnome/src/statements_view.rs
 crates/kontofux-app/src/statements_view.rs
 apps/gnome/src/tan_image.rs

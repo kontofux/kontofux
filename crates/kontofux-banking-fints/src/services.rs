@@ -21,6 +21,10 @@
 //!   bank, they are read, as Kontofux 0.0.2 did: the bank may not ask.
 //! - the movements where the bank requires a TAN for them, as the helper
 //!   decides with the parameters it has at that moment ([`movements_need_tan`]).
+//!
+//! The same goes for electronic statements that come along with a sync
+//! ([`statements_need_tan`]): the app offers it only where the bank doesn't
+//! require a TAN for them.
 
 use kontofux_banking::types::{AccountServicesReport, LoginReport};
 use kontofux_fints_banking::{
@@ -74,9 +78,7 @@ pub fn of_account(capabilities: &Capabilities<'_>, account: &Account) -> Account
         holdings,
         holdings_tan_required: matches!(securities, Offer::Offered { tan: TanNeed::Required }),
         depot_movements: service(Service::SecuritiesTransactions),
-        // Not read yet: statements are only fetched by hand, where a TAN can
-        // be entered.
-        statements_tan_required: false,
+        statements_tan_required: statements_need_tan(capabilities),
     }
 }
 
@@ -87,6 +89,22 @@ const DEPOT_TRANSACTIONS: SegmentId = SegmentId::from_static("HKWDU");
 /// depot's movements.
 pub fn movements_need_tan(capabilities: &Capabilities<'_>) -> bool {
     capabilities.segment_tan_need(DEPOT_TRANSACTIONS) == TanNeed::Required
+}
+
+/// The request segments of electronic statements: as PDF documents, which
+/// the library prefers, and in other formats.
+const PDF_STATEMENTS: SegmentId = SegmentId::from_static("HKEKP");
+const STATEMENTS: SegmentId = SegmentId::from_static("HKEKA");
+
+/// Whether the bank's parameters require a TAN each time it sends
+/// electronic statements. `false` is no promise: a bank may ask for one all
+/// the same, e.g. every 180 days.
+pub fn statements_need_tan(capabilities: &Capabilities<'_>) -> bool {
+    let need = match capabilities.segment_tan_need(PDF_STATEMENTS) {
+        TanNeed::Unknown => capabilities.segment_tan_need(STATEMENTS),
+        known => known,
+    };
+    need == TanNeed::Required
 }
 
 /// What the bank's parameters let a change of a standing order touch.

@@ -87,6 +87,7 @@ mod side_by_side;
 mod sidebar_drag;
 mod sidebar_layout;
 mod standing_orders_view;
+mod statement_schedule_dialog;
 mod statements_view;
 mod style;
 mod tan_image;

@@ -19,8 +19,9 @@
  */
 
 // "Synchronize": fetches balances and transactions (a securities
-// account's holdings and movements) from the banks and stores them (see `kontofux_banking_app::sync` and
-// `Database::apply_sync_batch`). One bank-helper run per connection, one
+// account's holdings and movements), and the electronic statements due by
+// the accounts' schedules, from the banks and stores them (see
+// `App::synchronize_connection`). One bank-helper run per connection, one
 // after the other, in one progress dialog that names the bank and how many
 // are left, with PIN/TAN prompts and Cancel (see `bank_service`). Every connection's results are stored
 // and saved as soon as they arrive, account by account, so one failing
@@ -31,18 +32,20 @@
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use kontofux_banking::Response;
 use kontofux_banking_app::sync::{self, SyncOptions, SyncScope};
-use kontofux_core::{Date, Timestamp};
+use kontofux_core::Date;
 
 use crate::application::KontofuxApplication;
 use crate::bank_setup::bank_message_label;
+use crate::plain_text;
 use crate::KontofuxWindow;
-use kontofux_app::bank_service::BankFailure;
+use kontofux_app::accounts::AccountFilter;
 use kontofux_app::bank_service::ProgressScope;
 use kontofux_app::bank_sync::{left_out_text, Failure, SyncReport};
-use kontofux_app::change::Change;
 use kontofux_app::dates::today;
+
+/// The response of the summary that shows the new statements.
+const SHOW_STATEMENTS: &str = "show-statements";
 
 /// Synchronizes the accounts in `scope`, fetching transactions from
 /// `history_from` on at least (if given; the bank may then ask for a TAN).
@@ -88,28 +91,8 @@ pub(crate) async fn synchronize(window: &KontofuxWindow, scope: SyncScope, histo
     let mut report = SyncReport { left_out_for_tan: left_out, ..SyncReport::default() };
     let total = u32::try_from(plans.len()).unwrap_or(u32::MAX);
     for (number, plan) in (1..).zip(plans) {
-        let connection_name = connection_name(&app, plan.connection_id);
-        progress.set_step(&connection_name, number, total);
-        let response = app.bank_service().run(plan.request()).await;
-        let fetched_at = Timestamp::now();
-        let outcomes = match response {
-            Ok(Response::AccountData(results)) => {
-                sync::batches(&plan, results, fetched_at, today()).map_err(BankFailure::Bank)
-            }
-            Ok(_) => Err(BankFailure::Interrupted("unexpected response to a fetch request".into())),
-            Err(failure) => Err(failure),
-        };
-        match outcomes {
-            Ok(outcomes) => {
-                let reports =
-                    app.core().mutate(Change::Ledger, |database| sync::apply(database, outcomes)).unwrap_or_default();
-                for account in &reports {
-                    let name = account_name(&app, account.account_id);
-                    report.add_account(name, account);
-                }
-            }
-            Err(failure) => report.add_connection_failure(connection_name, &failure),
-        }
+        progress.set_step(&app.core().connection_name(plan.connection_id), number, total);
+        app.core().synchronize_connection(app.bank_service(), &plan, options.today, &mut report).await;
         if progress.is_cancelled() {
             // Also when the dialog's Cancel came between two banks.
             report.note_cancelled();
@@ -121,23 +104,6 @@ pub(crate) async fn synchronize(window: &KontofuxWindow, scope: SyncScope, histo
     drop(progress);
     present(&report, window);
     crate::payment_orders_view::warn_executed_despite(window, report.payments_executed_despite);
-}
-
-/// The name of bank connection `id`, empty if it is gone.
-pub(crate) fn connection_name(app: &KontofuxApplication, id: u64) -> String {
-    let session = app.session();
-    session
-        .as_ref()
-        .and_then(|session| session.database.bank_connection(id).map(|connection| connection.name.clone()))
-        .unwrap_or_default()
-}
-
-fn account_name(app: &KontofuxApplication, id: u64) -> String {
-    let session = app.session();
-    session
-        .as_ref()
-        .and_then(|session| session.database.account(id).map(|account| account.name.clone()))
-        .unwrap_or_default()
 }
 
 /// The failures as plain, selectable text, scrollable if long.
@@ -170,7 +136,7 @@ fn failure_list(failures: &[Failure]) -> gtk::Widget {
 }
 
 /// Tells the user what `report` says: a toast, or a dialog listing its
-/// failures and notices.
+/// failures and notices. Both offer to show new statements.
 fn present(report: &SyncReport, window: &KontofuxWindow) {
     if report.failures.is_empty() && report.notices.is_empty() {
         let text = if report.cancelled {
@@ -179,7 +145,17 @@ fn present(report: &SyncReport, window: &KontofuxWindow) {
         } else {
             report.summary()
         };
-        window.show_toast(&text);
+        let toast = plain_text::toast(&text);
+        if report.new_statements > 0 {
+            toast.set_button_label(Some(&gettext("_Show")));
+            let weak = window.downgrade();
+            toast.connect_button_clicked(move |_| {
+                if let Some(window) = weak.upgrade() {
+                    window.show_statements(AccountFilter::All);
+                }
+            });
+        }
+        window.add_toast(toast);
         return;
     }
     let dialog = adw::AlertDialog::new(Some(&report.heading()), Some(&report.summary()));
@@ -187,6 +163,15 @@ fn present(report: &SyncReport, window: &KontofuxWindow) {
     let listed: Vec<Failure> = report.failures.iter().chain(&report.notices).cloned().collect();
     dialog.set_extra_child(Some(&failure_list(&listed)));
     dialog.add_response("close", &gettext("_Close"));
+    if report.new_statements > 0 {
+        dialog.add_response(SHOW_STATEMENTS, &gettext("_Show Statements"));
+        let weak = window.downgrade();
+        dialog.connect_response(Some(SHOW_STATEMENTS), move |_, _| {
+            if let Some(window) = weak.upgrade() {
+                window.show_statements(AccountFilter::All);
+            }
+        });
+    }
     dialog.set_default_response(Some("close"));
     dialog.set_close_response("close");
     dialog.present(Some(window));

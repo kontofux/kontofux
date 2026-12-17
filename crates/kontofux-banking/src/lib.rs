@@ -72,8 +72,9 @@ pub use secret::Secret;
 pub use types::{
     AccountData, AccountFetch, AccountFetchResult, AccountRef, AccountServicesReport, AccountStatements,
     AccountStatementsResult, Balance, BankDirectoryEntry, Capabilities, ClientInfo, ComponentVersion,
-    ConnectionProtocol, ConnectionRef, DateRange, FetchRequest, FileFormat, ImportFileRequest, ImportedAccount,
-    ImportedFile, LoginInfo, LoginReport, LoginStatus, RemoteAccount, RemoteTransaction, Statement, StatementsRequest,
-    SupportedOperations, SupportedTanKinds, TanMediumInfo, TanMethodInfo,
+    ConnectionProtocol, ConnectionRef, DateRange, FetchRequest, FetchedData, FileFormat, ImportFileRequest,
+    ImportedAccount, ImportedFile, LoginInfo, LoginReport, LoginStatus, RemoteAccount, RemoteTransaction, Statement,
+    StatementsRequest, SupportedOperations, SupportedTanKinds, TanMediumInfo, TanMethodInfo, UnattendedStatements,
+    UnattendedStatementsResult,
 };
 pub use validate::{Validate, ValidationError};

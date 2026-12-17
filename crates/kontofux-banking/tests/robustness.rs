@@ -36,7 +36,7 @@ use kontofux_banking::{
     FieldConversion, FileFormat, ImageFormat, ImportFileRequest, ImportedAccount, InstantStatus, OrderField,
     OrderRequest, OrderResult, OrderSummary, PayeeCheck, PayeeVerificationPrompt, PaymentKind, PaymentOutcome,
     PaymentRequest, PreparedOrder, Prompt, RemoteTransaction, Request, Response, Secret, SecretPrompt, SetupRequest,
-    SupportedOperations, SupportedTanKinds, TanChallenge, TanPrompt, PROTOCOL_VERSION,
+    SupportedOperations, SupportedTanKinds, TanChallenge, TanPrompt, UnattendedStatements, PROTOCOL_VERSION,
 };
 use kontofux_fuzz::{leb128, text, Campaign, TrackingAllocator};
 use kontofux_model::extras::{keys, ExactAmount, Key, Moment, Record, TimeOfDay, MAX_EXTRAS_RECORDS};
@@ -404,6 +404,7 @@ fn client_messages() -> Vec<ClientMessage> {
                         },
                     ],
                     movements_without_tan: false,
+                    statements: vec![account()],
                 },
             },
         ),
@@ -514,10 +515,20 @@ fn service_messages() -> Vec<ServiceMessage> {
         ),
         ServiceMessage::PromptClosed { request: RequestId(1), prompt: PromptId(1) },
         response(Ok(Response::Capabilities(capabilities()))),
-        response(Ok(Response::AccountData(vec![
-            kontofux_banking::AccountFetchResult { account: account(), outcome: Ok(account_data()) },
-            kontofux_banking::AccountFetchResult { account: account(), outcome: Ok(depot_data()) },
-        ]))),
+        response(Ok(Response::AccountData(kontofux_banking::FetchedData {
+            accounts: vec![
+                kontofux_banking::AccountFetchResult { account: account(), outcome: Ok(account_data()) },
+                kontofux_banking::AccountFetchResult { account: account(), outcome: Ok(depot_data()) },
+            ],
+            statements: [
+                UnattendedStatements::Fetched(kontofux_banking::AccountStatements { left_at_bank: 2 }),
+                UnattendedStatements::NeedsTan,
+                UnattendedStatements::Failed(BankError::cancelled()),
+                UnattendedStatements::NotTried,
+            ]
+            .map(|outcome| kontofux_banking::UnattendedStatementsResult { account: account(), outcome })
+            .into(),
+        }))),
         response(Ok(Response::Imported(kontofux_banking::ImportedFile {
             format: FileFormat::Camt,
             accounts: vec![ImportedAccount {
@@ -922,7 +933,7 @@ fn a_full_message_frame_decodes_into_bounded_memory() {
 fn decodes_within(budget: usize, data: AccountData) {
     let response = ServiceMessage::Response {
         request: RequestId(1),
-        outcome: Ok(Response::AccountData(vec![AccountFetchResult { account: account(), outcome: Ok(data) }])),
+        outcome: Ok(Response::AccountData(vec![AccountFetchResult { account: account(), outcome: Ok(data) }].into())),
     };
     let frame = framing::encode_message(&response).unwrap();
     let payload = &frame[HEADER_LEN..];

@@ -27,6 +27,10 @@
 //! approval of an order becomes an order in doubt. A kind of challenge this
 //! adapter doesn't know is cancelled the same way. The bank's messages to
 //! the user come along as [`Event::BankMessage`].
+//!
+//! Where nobody is to be asked ([`Attendance::Unattended`]: statements
+//! fetched along with a sync), every challenge is cancelled at once, without
+//! a prompt: the call fails with [`Failure::Declined`].
 
 mod decoupled;
 pub(crate) mod payee;
@@ -67,6 +71,18 @@ pub enum Failure {
     /// The operation stopped before the call: the PIN prompt was declined,
     /// or the PIN was refused earlier.
     Stopped(BankError),
+    /// The bank asked for a TAN (or another answer of the user) in a call
+    /// nobody is to be asked for. The challenge was cancelled, which ends
+    /// the dialog.
+    Declined,
+}
+
+/// Whether the user may be asked during a call to the bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attendance {
+    Attended,
+    /// No challenge reaches the user.
+    Unattended,
 }
 
 impl From<BankError> for Failure {
@@ -93,12 +109,13 @@ pub struct Session<'a, 'p, T, S> {
     pub pins: &'a mut Pins<'p>,
     pub op: &'p Operation,
     pub payee: &'a mut PayeeNote,
+    pub attendance: Attendance,
 }
 
 impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
-    /// The session of `bank` in `op`.
+    /// The session of `bank` in `op`, in which the user may be asked.
     pub fn new(bank: &'a mut Bank<T, S>, pins: &'a mut Pins<'p>, op: &'p Operation, payee: &'a mut PayeeNote) -> Self {
-        Self { bank, pins, op, payee }
+        Self { bank, pins, op, payee, attendance: Attendance::Attended }
     }
 
     /// Runs `call` with the login's credentials (asked now, if they weren't
@@ -127,6 +144,13 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
 
     /// Answers `challenge` and resumes the call with the answer.
     fn answer<O: Request + Call>(&mut self, challenge: Challenge<O>) -> Result<Stepped<O::Value, O>, Failure> {
+        if self.attendance == Attendance::Unattended {
+            log::info!("the bank asks for a TAN, for which nobody is asked; cancelled");
+            // Whether the cancelling worked makes no difference: the library
+            // discards a challenge left over before the next operation.
+            let _ = self.resume(challenge.cancel());
+            return Err(Failure::Declined);
+        }
         if challenge.not_sent().is_some() {
             // The answer never reached the bank: nothing is lost.
             self.op.emit(Event::AnswerNotDelivered);

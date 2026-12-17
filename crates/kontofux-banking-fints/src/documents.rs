@@ -20,9 +20,15 @@
 //! the user it is waiting there. A refused checkpoint sends no
 //! acknowledgement at all, so nothing the app hasn't stored ever counts as
 //! delivered.
+//!
+//! Statements also come along with a sync ([`fetch_unattended`]), in its
+//! dialog, after all account data. Nobody asked for them at that moment, so
+//! a bank that wants a TAN for them gets none, and whatever goes wrong is
+//! only their result.
 
 use kontofux_banking::types::{
-    AccountStatements, AccountStatementsResult, ConnectionRef, Statement, StatementsRequest,
+    AccountRef, AccountStatements, AccountStatementsResult, ConnectionRef, Statement, StatementsRequest,
+    UnattendedStatements, UnattendedStatementsResult,
 };
 use kontofux_banking::validate::{
     MAX_DOCUMENT_LEN, MAX_SHORT_TEXT, MAX_STATEMENTS_PER_CHECKPOINT, MAX_STATEMENT_BYTES_PER_CHECKPOINT,
@@ -35,7 +41,7 @@ use kontofux_model::BankExtras;
 
 use crate::access::Connector;
 use crate::challenge::Failure;
-use crate::login::LoginOperation;
+use crate::login::{LoginOperation, Turn};
 use crate::mapping::{self, transactions::bounded};
 use crate::services;
 use crate::store::Checkpoints;
@@ -78,6 +84,79 @@ pub fn fetch_statements<C: Connector>(
         .zip(outcomes?)
         .map(|(account, outcome)| AccountStatementsResult { account: account.clone(), outcome })
         .collect())
+}
+
+/// [`fetch_unattended`] for an operation that fetches nothing else: it logs
+/// in first, also without asking for a TAN. Where the bank wants one to log
+/// in, the accounts need one.
+///
+/// # Errors
+///
+/// Why else the login failed or its accounts can't be listed.
+pub fn fetch_alone_unattended<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    wanted: &[AccountRef],
+) -> Result<Vec<UnattendedStatementsResult>, BankError> {
+    login.leave_user_alone();
+    match login.log_in().and_then(|()| login.accounts()) {
+        Ok(accounts) => Ok(fetch_unattended(login, &accounts, wanted)),
+        Err(Failure::Declined) => Ok(wanted
+            .iter()
+            .map(|account| UnattendedStatementsResult {
+                account: account.clone(),
+                outcome: UnattendedStatements::NeedsTan,
+            })
+            .collect()),
+        Err(failure) => Err(failure.into()),
+    }
+}
+
+/// Fetches the new statements of those of the login's `accounts` that
+/// `wanted` names, in the open dialog of `login` and without asking the user
+/// anything; one result per account, in its order. Where the bank wants a
+/// TAN for one account, it would for the next ones, too, and cancelling it
+/// ended the dialog: all of them need one.
+pub fn fetch_unattended<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    accounts: &[Account],
+    wanted: &[AccountRef],
+) -> Vec<UnattendedStatementsResult> {
+    login.leave_user_alone();
+    let mut declined_from: Option<u32> = None;
+    if services::statements_need_tan(&login.bank.capabilities()) {
+        // Asking would only send the user an approval to their phone.
+        log::info!("left out electronic statements: the bank asks for a TAN for them");
+        declined_from = Some(0);
+    }
+    let turns = if declined_from.is_some() {
+        Vec::new()
+    } else {
+        login.each_account(
+            accounts,
+            wanted,
+            |account| account,
+            |login, index, _, account| {
+                fetch_account(login, index, account).inspect_err(|failure| {
+                    if matches!(failure, Failure::Declined) {
+                        declined_from = Some(index);
+                    }
+                })
+            },
+        )
+    };
+    let mut turns = turns.into_iter();
+    let outcome = |index: u32| match turns.next() {
+        _ if declined_from.is_some_and(|from| index >= from) => UnattendedStatements::NeedsTan,
+        Some(Turn::Taken(Ok(statements))) => UnattendedStatements::Fetched(statements),
+        Some(Turn::Taken(Err(error))) => UnattendedStatements::Failed(error),
+        Some(Turn::NeverCame(_)) | None => UnattendedStatements::NotTried,
+    };
+    let outcomes: Vec<UnattendedStatements> = (0..).take(wanted.len()).map(outcome).collect();
+    wanted
+        .iter()
+        .zip(outcomes)
+        .map(|(account, outcome)| UnattendedStatementsResult { account: account.clone(), outcome })
+        .collect()
 }
 
 /// The new statements of `account`, the request's account number `index`,

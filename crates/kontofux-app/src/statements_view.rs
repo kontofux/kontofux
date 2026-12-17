@@ -8,9 +8,7 @@
 // The Statements tab (the GNOME app's `statements_view` shows it): the
 // statements of the sidebar's selection (`Scope`), newest first with a
 // heading per year, how each is titled, what the bank has to tell with it,
-// and what the tab says without any. Also what became of a statement the
-// database was asked to record (one of a deleted account is not kept, so
-// the bank offers it again).
+// and what the tab says without any.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -18,7 +16,7 @@ use std::rc::Rc;
 
 use kontofux_banking_app::statements::{may_have_statements, StatementScope};
 use kontofux_core::extras::keys;
-use kontofux_core::{Attachment, AttachmentError, AttachmentKind, Database, Date, StatementInfo, Timestamp};
+use kontofux_core::{Attachment, AttachmentKind, Database, Date, StatementInfo, Timestamp};
 use kontofux_platform::time;
 
 use crate::accounts::AccountFilter;
@@ -294,39 +292,9 @@ pub fn none_offered_text(scope: StatementScope) -> String {
     }
 }
 
-/// What became of a statement the database was asked to record.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Recorded {
-    Stored,
-    /// The same document is stored already.
-    AlreadyStored,
-    /// Its account was deleted meanwhile, or the database locked: not
-    /// kept, so the bank must offer it again.
-    NotKept,
-}
-
-pub fn recorded(added: Option<Result<u64, AttachmentError>>) -> Recorded {
-    match added {
-        Some(Ok(_)) => Recorded::Stored,
-        Some(Err(AttachmentError::Duplicate(_))) => Recorded::AlreadyStored,
-        Some(Err(AttachmentError::UnknownAccount(_))) | None => Recorded::NotKept,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Regression: a statement of an account deleted while the fetch ran
-    /// counted as neither stored nor failed, so the bank was told it had
-    /// arrived.
-    #[test]
-    fn a_statement_of_a_deleted_account_is_not_kept() {
-        assert_eq!(recorded(Some(Err(AttachmentError::UnknownAccount(3)))), Recorded::NotKept);
-        assert_eq!(recorded(None), Recorded::NotKept);
-        assert_eq!(recorded(Some(Err(AttachmentError::Duplicate(1)))), Recorded::AlreadyStored);
-        assert_eq!(recorded(Some(Ok(1))), Recorded::Stored);
-    }
 
     /// A database with a linked "Giro" and an unlinked "Savings" in "Bank",
     /// and "Cash" in "Wallet".

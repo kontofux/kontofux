@@ -179,11 +179,7 @@ struct Documents {
 
 impl Documents {
     fn for_request(request: &Request) -> Self {
-        let accounts = match request {
-            Request::FetchStatements { request, .. } => request.accounts.len(),
-            _ => 0,
-        };
-        Self { accounts, ..Self::default() }
+        Self { accounts: request.statement_accounts(), ..Self::default() }
     }
 
     /// Keeps `statement` for the next checkpoint, unless it belongs to no
@@ -285,7 +281,8 @@ impl Ahead {
         };
         for (account, batch) in self.transactions.received {
             let list = match &mut *response {
-                Response::AccountData(results) => results
+                Response::AccountData(data) => data
+                    .accounts
                     .get_mut(account as usize)
                     .and_then(|result| result.outcome.as_mut().ok())
                     .and_then(|data| data.transactions.as_mut()),
@@ -300,10 +297,11 @@ impl Ahead {
             }
         }
         for (account, batch) in self.movements.received {
-            let Response::AccountData(results) = &mut *response else {
+            let Response::AccountData(data) = &mut *response else {
                 return Err(ClientError::Protocol("depot movements without an account data response"));
             };
-            let list = results
+            let list = data
+                .accounts
                 .get_mut(account as usize)
                 .and_then(|result| result.outcome.as_mut().ok())
                 .and_then(|data| data.depot_movements.as_mut());
@@ -1446,7 +1444,11 @@ mod tests {
         };
         let request = Request::FetchAccountData {
             connection: connection(),
-            fetch: crate::types::FetchRequest { accounts: vec![fetch], movements_without_tan: false },
+            fetch: crate::types::FetchRequest {
+                accounts: vec![fetch],
+                movements_without_tan: false,
+                statements: vec![],
+            },
         };
         let (session, id) = running_request(request);
         let data = |transactions| crate::types::AccountData {
@@ -1463,11 +1465,9 @@ mod tests {
             movements_need_tan: false,
         };
         let result = |outcome| crate::types::AccountFetchResult { account: account.clone(), outcome };
-        let response = Response::AccountData(vec![
-            result(Ok(data(Some(Vec::new())))),
-            result(Err(BankError::cancelled())),
-            result(Ok(data(None))),
-        ]);
+        let results =
+            vec![result(Ok(data(Some(Vec::new())))), result(Err(BankError::cancelled())), result(Ok(data(None)))];
+        let response = Response::AccountData(results.into());
         (session, id, Ok(response))
     }
 
@@ -1483,7 +1483,7 @@ mod tests {
         else {
             panic!("not finished")
         };
-        let refs: Vec<_> = results[0]
+        let refs: Vec<_> = results.accounts[0]
             .outcome
             .as_ref()
             .unwrap()
@@ -1586,7 +1586,7 @@ mod tests {
         let (session, id, response) = fetching_account_data();
         let Ok(Response::AccountData(mut results)) = response else { unreachable!() };
         let read_range = crate::types::DateRange { from: kontofux_model::Date::new(2026, 5, 1).unwrap(), to: None };
-        if let Ok(data) = &mut results[0].outcome {
+        if let Ok(data) = &mut results.accounts[0].outcome {
             data.depot_movements = Some(crate::types::RemoteDepotMovements {
                 read_range,
                 entries: vec![],
@@ -1610,7 +1610,7 @@ mod tests {
         else {
             panic!("not finished")
         };
-        let movements = results[0].outcome.as_ref().unwrap().depot_movements.as_ref().unwrap();
+        let movements = results.accounts[0].outcome.as_ref().unwrap().depot_movements.as_ref().unwrap();
         let narratives: Vec<_> = movements.entries.iter().map(|m| m.narrative.as_str()).collect();
         assert_eq!(narratives, ["1", "2", "3"]);
     }

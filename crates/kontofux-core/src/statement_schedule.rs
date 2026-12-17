@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::Date;
+use crate::{Database, Date};
 
 /// A day of the week.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -145,6 +145,36 @@ impl StatementFetch {
         };
         Some(next.max(today))
     }
+
+    /// Takes note of `attempt`. A fetch paused because the bank asked for a
+    /// TAN stays so until one by hand succeeds: that another one failed
+    /// doesn't resume it.
+    fn record(&mut self, attempt: StatementAttempt) {
+        let paused = self.last.is_some_and(|last| last.outcome == StatementOutcome::NeedsTan);
+        if !(paused && attempt.outcome == StatementOutcome::Failed) {
+            self.last = Some(attempt);
+        }
+    }
+}
+
+impl Database {
+    /// Sets when the statements of `account_id` are fetched with a sync
+    /// (`None`: only by hand). Whether that changed anything: not for an
+    /// account without a link to a bank.
+    pub fn set_statement_schedule(&mut self, account_id: u64, schedule: Option<StatementSchedule>) -> bool {
+        let Some(link) = self.account_links.iter_mut().find(|link| link.account_id == account_id) else {
+            return false;
+        };
+        std::mem::replace(&mut link.statement_fetch.schedule, schedule) != schedule
+    }
+
+    /// Keeps that the statements of `account_id` were fetched, or were to
+    /// be; nothing if it isn't linked to a bank any more.
+    pub fn record_statement_attempt(&mut self, account_id: u64, attempt: StatementAttempt) {
+        if let Some(link) = self.account_links.iter_mut().find(|link| link.account_id == account_id) {
+            link.statement_fetch.record(attempt);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -267,6 +297,47 @@ mod tests {
             assert_eq!(done(schedule, last).next_due(last), Some(due), "{schedule:?}");
         }
         assert!(done(MONDAYS, Date::MAX).is_due(Date::MAX), "nothing to add to the last date");
+    }
+
+    #[test]
+    fn a_failed_fetch_by_hand_does_not_resume_a_paused_schedule() {
+        let today = day(2026, 12, 17);
+        let mut fetch = fetched(DAILY, day(2026, 12, 1), StatementOutcome::NeedsTan);
+
+        fetch.record(StatementAttempt { day: today, outcome: StatementOutcome::Failed });
+        assert_eq!(fetch.next_due(today.add_days(1)), None, "still paused");
+
+        fetch.record(StatementAttempt { day: today, outcome: StatementOutcome::Done });
+        assert_eq!(fetch.next_due(today), Some(today.add_days(1)), "resumed, and fetched today already");
+    }
+
+    #[test]
+    fn a_schedule_and_its_attempts_belong_to_a_link() {
+        let mut db = Database::default();
+        let zero = crate::Money::zero(crate::Currency::EUR);
+        let account = db.add_account("Bank", "Giro".into(), crate::AccountType::Checking, zero);
+        assert!(!db.set_statement_schedule(account, Some(DAILY)), "not linked to a bank");
+        let kind = crate::ConnectionKind::FinTsPinTan(crate::FinTsPinTan {
+            bank_code: "12030000".into(),
+            bic: None,
+            server_url: "https://fints.example.com/".into(),
+            user_id: "login".into(),
+            customer_id: None,
+            tan_method: None,
+            tan_medium: None,
+        });
+        let connection = db.add_bank_connection("Bank".into(), kind, crate::BackendId::new("fake").unwrap(), None);
+        db.link_bank_accounts(connection, &[(Default::default(), crate::LinkDecision::Link(account))]).unwrap();
+
+        assert!(db.set_statement_schedule(account, Some(DAILY)));
+        assert!(!db.set_statement_schedule(account, Some(DAILY)), "nothing changed");
+        let attempt = StatementAttempt { day: day(2026, 12, 17), outcome: StatementOutcome::Done };
+        db.record_statement_attempt(account, attempt);
+        assert!(db.set_statement_schedule(account, Some(MONDAYS)));
+
+        let fetch = db.account_link(account).unwrap().statement_fetch;
+        assert_eq!(fetch, StatementFetch { schedule: Some(MONDAYS), last: Some(attempt) }, "the last attempt stays");
+        db.record_statement_attempt(account + 1, attempt);
     }
 
     /// Two syncs a day for a leap year, every fetch successful.

@@ -34,6 +34,7 @@ impl From<Failure> for BankError {
         match failure {
             Failure::Bank(error) => bank_error(&error),
             Failure::Stopped(error) => error,
+            Failure::Declined => BankError::new(BankErrorKind::Cancelled, "a TAN nobody was asked for"),
         }
     }
 }
@@ -62,6 +63,8 @@ pub fn order_outcome(failure: &Failure) -> PaymentOutcome {
         Failure::Bank(error) => error,
         Failure::Stopped(error) if error.kind == BankErrorKind::Cancelled => return PaymentOutcome::Cancelled,
         Failure::Stopped(error) => return PaymentOutcome::NotSent(error.clone()),
+        // Never for an order: the user is there to authorise it.
+        Failure::Declined => return PaymentOutcome::Cancelled,
     };
     if error.order_fate() != OrderFate::NotExecuted {
         return PaymentOutcome::Unknown;
