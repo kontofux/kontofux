@@ -237,11 +237,16 @@ impl AppObserver for WindowsObserver {
         for window in &windows {
             window.show_main_view();
         }
+        let active = self.app.upgrade().and_then(|app| app.active_window()).and_downcast::<KontofuxWindow>();
+        let Some(window) = active.or_else(|| windows.first().cloned()) else { return };
         if unlocked.interrupted_payments > 0 {
-            let active = self.app.upgrade().and_then(|app| app.active_window()).and_downcast::<KontofuxWindow>();
-            if let Some(window) = active.or_else(|| windows.first().cloned()) {
-                window.report_interrupted_payments(unlocked.interrupted_payments);
-            }
+            window.report_interrupted_payments(unlocked.interrupted_payments);
+        }
+        if let Some(restored) = &unlocked.restored {
+            window.report_restored(restored);
+        }
+        if let Some(converted) = &unlocked.converted {
+            window.report_converted(converted);
         }
     }
 
@@ -286,11 +291,15 @@ impl AppObserver for WindowsObserver {
         }
     }
 
-    /// Closes open dialogs and clears every view; then removes the
-    /// decrypted copies of documents the user viewed.
-    fn locked(&self, _: LockTrigger) {
+    /// Closes open dialogs and clears every view (a restore then shows
+    /// that it runs); then removes the decrypted copies of documents the
+    /// user viewed.
+    fn locked(&self, trigger: LockTrigger) {
         for window in self.windows() {
             window.show_locked();
+            if trigger == LockTrigger::Restore {
+                window.show_restoring(true);
+            }
         }
         let dir = self.app.upgrade().and_then(|app| app.core().dirs().opened_documents_dir());
         if let Some(dir) = dir {
@@ -369,7 +378,7 @@ impl KontofuxApplication {
         self.core().analysis()
     }
 
-    fn kontofux_windows(&self) -> Vec<KontofuxWindow> {
+    pub(crate) fn kontofux_windows(&self) -> Vec<KontofuxWindow> {
         self.windows().into_iter().filter_map(|window| window.downcast::<KontofuxWindow>().ok()).collect()
     }
 
@@ -416,6 +425,13 @@ impl KontofuxApplication {
     /// window: a dialog without a parent then shows as its own window.
     fn show_preferences(&self) {
         let dialog = KontofuxSettingsDialog::new(self);
+        dialog.present(self.active_window().as_ref());
+    }
+
+    /// The Preferences, showing the page named `name` (e.g. "backups").
+    pub(crate) fn show_preferences_page(&self, name: &str) {
+        let dialog = KontofuxSettingsDialog::new(self);
+        dialog.set_visible_page_name(name);
         dialog.present(self.active_window().as_ref());
     }
 

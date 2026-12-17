@@ -65,7 +65,7 @@ use kontofux_core::{Database, DatabaseError, DatabaseFile, DatabaseKey, Settings
 
 use crate::application::{App, Notice};
 use crate::host::{KeepAlive, TimerId};
-use crate::message::UserMessage;
+use crate::message::{Question, UserMessage};
 use crate::worker;
 
 use crate::i18n::gettext;
@@ -269,6 +269,12 @@ impl<W> SaverState<W> {
         !self.is_busy() && self.saved < self.changed
     }
 
+    /// Whether every change is on disk: none is unsaved, and no save runs
+    /// or is due.
+    pub fn all_saved(&self) -> bool {
+        !self.is_busy() && self.saved >= self.changed
+    }
+
     /// Generation of the newest change.
     pub fn generation(&self) -> u64 {
         self.changed
@@ -334,6 +340,14 @@ impl SaveFailure {
         self != SaveFailure::ChangedOnDisk
     }
 
+    /// What the user is offered to do about it.
+    pub fn remedy(self) -> SaveRemedy {
+        match self {
+            SaveFailure::ChangedOnDisk => SaveRemedy::KeepMyVersion,
+            _ => SaveRemedy::TryAgain,
+        }
+    }
+
     /// One line for the banner that tells the user.
     pub fn message(self) -> UserMessage {
         UserMessage::text(match self {
@@ -345,6 +359,77 @@ impl SaveFailure {
             SaveFailure::ReadOnly => gettext("Changes not saved: the disk is read-only"),
             SaveFailure::Other => gettext("Your latest changes could not be saved"),
         })
+    }
+}
+
+/// What the user can do about a failed save, offered with the failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveRemedy {
+    /// Save again ([`crate::application::App::retry_save`]).
+    TryAgain,
+    /// Save over the file replaced from outside, keeping that one as a
+    /// backup ([`crate::application::App::keep_my_version`]; ask first with
+    /// [`keep_my_version_question`] where the user didn't see why).
+    KeepMyVersion,
+}
+
+impl SaveRemedy {
+    /// The label of the banner's button (no mnemonic).
+    pub fn banner_label(self) -> String {
+        match self {
+            SaveRemedy::TryAgain => gettext("Try Again"),
+            SaveRemedy::KeepMyVersion => gettext("Keep My Version…"),
+        }
+    }
+
+    /// The label of an alert's response (with a mnemonic); "Keep My
+    /// Version…" asks first.
+    pub fn response_label(self) -> String {
+        match self {
+            SaveRemedy::TryAgain => gettext("_Try Again"),
+            SaveRemedy::KeepMyVersion => gettext("_Keep My Version…"),
+        }
+    }
+}
+
+/// Asks before the session's version is saved over a database file that
+/// was replaced from outside.
+pub fn keep_my_version_question() -> Question {
+    Question {
+        message: UserMessage::alert(
+            gettext("Keep Your Version?"),
+            gettext(
+                "Another program replaced the database file. Your version is saved over it; the other version is kept as a backup, so nothing is lost.",
+            ),
+        ),
+        cancel: gettext("_Cancel"),
+        confirm: gettext("_Keep My Version"),
+        destructive: false,
+    }
+}
+
+/// Why "Keep My Version" did nothing ([`crate::application::App::keep_my_version`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepMyVersionError {
+    /// The database is locked.
+    Locked,
+    /// The other version could not be kept (logged): it was not saved over.
+    Failed,
+}
+
+impl KeepMyVersionError {
+    pub fn message(self) -> UserMessage {
+        match self {
+            KeepMyVersionError::Locked => {
+                UserMessage::text(gettext("Your version was not saved: the database is locked"))
+            }
+            KeepMyVersionError::Failed => UserMessage::alert(
+                gettext("Your Version Was Not Saved"),
+                gettext(
+                    "The other version of the database file could not be kept as a backup, so Kontofux did not save over it.",
+                ),
+            ),
+        }
     }
 }
 
@@ -439,7 +524,7 @@ impl Saver {
     pub(crate) fn save_at_exit(&self, app: &App) {
         let Some(Snapshot { file, key, database }) = app.save_snapshot() else { return };
         match self.gate.last_save(|| kontofux_core::save_database(&file, &key, &database)) {
-            Ok(()) => log::info!("Saved the latest changes while quitting"),
+            Ok(_) => log::info!("Saved the latest changes while quitting"),
             Err(e) => log::error!("Failed to save the latest changes while quitting: {e}"),
         }
     }
@@ -475,6 +560,11 @@ impl Saver {
     /// due.
     pub(crate) fn has_unsaved_changes(&self) -> bool {
         self.state.borrow().has_unsaved_changes()
+    }
+
+    /// Whether every change is on disk (see [`SaverState::all_saved`]).
+    pub(crate) fn all_saved(&self) -> bool {
+        self.state.borrow().all_saved()
     }
 
     /// Why the most recent save failed, if it did.
@@ -581,7 +671,13 @@ impl Saver {
         let host = app.host_rc();
         host.spawn(Box::pin(async move {
             let result = match saving.await {
-                Ok(Some(Ok(()))) => Ok(()),
+                Ok(Some(Ok(report))) => {
+                    // Best effort: the save itself succeeded.
+                    if let Some(Err(error)) = report.automatic_backup {
+                        app.backup_not_made(error);
+                    }
+                    Ok(())
+                }
                 // The process is ending: nobody is left to tell.
                 Ok(None) => Err(SaveFailure::Other),
                 Ok(Some(Err(e))) => {
@@ -725,6 +821,23 @@ mod tests {
         assert_eq!(state.finish(true, at(DELAY + 50)).next, Next::Nothing);
         assert!(!state.is_busy());
         assert!(!state.has_unsaved_changes());
+    }
+
+    /// Everything is saved only with no change in memory, due or being
+    /// written: a backup may link the file then instead of writing a copy.
+    #[test]
+    fn all_is_saved_only_once_the_newest_change_is_on_disk() {
+        let mut state = SaverState::<()>::default();
+        assert!(state.all_saved(), "a new session");
+        state.change(at(0));
+        assert!(!state.all_saved(), "due");
+        assert_eq!(state.tick(at(DELAY)), Next::Save(1));
+        assert!(!state.all_saved(), "being written");
+        state.finish(false, at(DELAY + 10));
+        assert!(!state.all_saved(), "failed");
+        assert_eq!(state.retry(at(DELAY + 20)), Next::Save(1));
+        state.finish(true, at(DELAY + 30));
+        assert!(state.all_saved());
     }
 
     /// Changes at `times` (ms) and then the timer, as the app drives it;
@@ -991,6 +1104,8 @@ mod tests {
         assert_eq!(SaveFailure::of(&DatabaseError::Encryption), SaveFailure::Other);
         assert!(!SaveFailure::ChangedOnDisk.is_retryable(), "saving again would hit the same refusal");
         assert!(SaveFailure::DiskFull.is_retryable());
+        assert_eq!(SaveFailure::ChangedOnDisk.remedy(), SaveRemedy::KeepMyVersion, "retrying can't help");
+        assert_eq!(SaveFailure::DiskFull.remedy(), SaveRemedy::TryAgain);
         let messages = [
             SaveFailure::ChangedOnDisk,
             SaveFailure::DiskFull,

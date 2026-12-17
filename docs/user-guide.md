@@ -682,6 +682,62 @@ menu offers **Add Payee to Address Book…** when the other side's IBAN is known
 from your bank or from the transfer you sent. Neither appears for an IBAN that is yours or already in the address
 book. Contacts are kept only in your encrypted database.
 
+## Backups
+
+Kontofux keeps backups of your database by itself, in the folder `backups/`
+next to it (see [Where your data is](#where-your-data-is)):
+
+- **Automatically** when you first change something each day (or each week,
+  see below): the database as it was before that change, so the backup is
+  how your data looked at the start of the day.
+- **Before risky changes**: an import, deleting an account or a category,
+  a password change, and a restore. The five newest of these are kept.
+- **Back Up Now** in Preferences → **Backups** makes one you keep until you
+  delete it.
+
+Preferences → **Backups** shows them, newest first, with the reason, the
+size and whether a backup opens with **Other password** than your database
+has now. There you can turn **Back Up Automatically** off (this also stops
+the backups before risky changes), choose **How Often** (every day or every
+week) and how many **Automatic Backups Kept** (2 to 50; the oldest are
+deleted once there are more), and open the folder. A backup on the same
+disk protects against mistakes and a damaged file, not against losing the
+disk: see **Save a Copy…** below. A backup costs little space until the
+database changes after it was made; a disk that is almost full gets no new
+backups, and Kontofux says so once.
+
+**Restore…** on a backup first checks it (a backup made with another
+password asks for that password) and tells you what it holds: how many
+accounts and transactions, the newest booking, and what restoring it
+changes. Your current database is kept as a backup first, so **Undo** in the
+message after the restore (or restoring that backup later) brings it back.
+Payment orders that were not finished in the backup are never sent again:
+their outcome is marked as unknown, so check them with your bank. The next
+synchronization fetches the bookings since the backup was made. Restoring
+waits until a bank operation has finished.
+
+Each backup opens with the password your database had when it was made and
+holds the bank PINs remembered then, also after you change your password.
+After a password change Kontofux tells you how many backups still open with
+the earlier one; **Delete Backups With Another Password…** deletes them
+(except the copies of what a restore or another program replaced, which may
+be your newest data) if you think an old password became known. A single backup can be deleted with the
+button on its row.
+
+**Save a Copy…** in the main menu saves a copy of the database where you
+choose, e.g. on a USB stick or another disk. The copy opens with the
+password you have now, also after you change it, and contains the
+remembered bank PINs: keep it somewhere safe. To use it, put it in place of
+`database.kfxdb` while Kontofux is closed.
+
+If another program replaces the database file while Kontofux has it open
+(e.g. a sync tool, or a copy put back by hand), Kontofux stops saving and
+says so. **Keep My Version…** then saves your version over it; the other
+version is kept in `backups/` ("Replaced by another program") and can be
+restored like any backup. Payment orders sent from the other version (e.g.
+on another computer) are only in that backup: Kontofux doesn't track them
+any more, so check their outcome with your bank.
+
 ## Where your data is
 
 - Native installation: `~/.local/share/kontofux/`
@@ -689,15 +745,25 @@ book. Contacts are kept only in your encrypted database.
 
 `database.kfxdb` (the encrypted database), `database.kfxdb.bak` (the
 version from before your last session, as protection against damage),
-`database.kfxdb.v1.bak` and `database.kfxdb.v2.bak` (if you used Kontofux
-0.0.1 or 0.0.2: your database as that version left it, kept when a newer
-version first saved it, until you change your password or the remembered
-PINs), `attachments/` (encrypted statements) and `settings.xml` (preferences, not
-secret). Back up the directory to back up Kontofux; the backup is as safe as
-your password. If `database.kfxdb` is ever damaged, the password page
-offers **Restore Backup…**: it puts the backup in its place and keeps the
-damaged file as `database.kfxdb.damaged`. Changes made after the backup was
-written are not in it.
+`database.kfxdb.v1.bak`, `database.kfxdb.v2.bak`, … (your database as an
+older version of Kontofux left it, kept when a newer version first converted
+it; Kontofux tells you when it converts the database, and the older version
+can still open that file), `backups/` (see [Backups](#backups)),
+`attachments/` (encrypted statements) and `settings.xml` (preferences, not
+secret). Back up the directory to back up Kontofux; the backup is as safe
+as your password. Copies Kontofux keeps open with the password they were
+made with and hold the PINs remembered then, also after you change your
+password: delete them if you think an old password became known.
+
+If `database.kfxdb` is ever damaged, the password page offers **Restore
+Backup…**: choose a backup; the damaged file is kept in `backups/` and the
+backup is put in its place. Changes made after the backup was made are not
+in it. If `database.kfxdb` is missing but backups or documents of it are
+there, Kontofux says so instead of creating a new database, and offers to restore
+a backup or to start over (the backups and documents found are moved to
+a folder `orphaned-<date and time>`, nothing is deleted). If Kontofux can't
+write to the folder (e.g. on a disk mounted read-only), it says so and names
+the folder instead of opening the database.
 
 ## Trying Kontofux with demo data
 

@@ -441,14 +441,16 @@ impl Import {
         let targets = self.targets();
         let statements = self.statements.borrow();
         let today = dates::today();
-        let imported = app.core().mutate_with_undo(Change::Ledger, |db| {
-            Ok::<_, std::convert::Infallible>(apply_import(
-                db,
-                &statements,
-                &targets,
-                today,
-                kontofux_core::Timestamp::now(),
-            ))
+        let imported = app.core().with_backup(kontofux_core::BackupReason::BeforeImport, |core| {
+            core.mutate_with_undo(Change::Ledger, |db| {
+                Ok::<_, std::convert::Infallible>(apply_import(
+                    db,
+                    &statements,
+                    &targets,
+                    today,
+                    kontofux_core::Timestamp::now(),
+                ))
+            })
         });
         let Some(Ok((total, token))) = imported else {
             return;

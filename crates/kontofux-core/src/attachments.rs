@@ -24,7 +24,21 @@
 //! - Unreferenced blobs (a crash before the database was saved, removed
 //!   attachments) are deleted by [`BlobStore::collect_garbage`] once they
 //!   are old enough that they can't belong to a statement being stored
-//!   right now, or to a database file that is older than the blobs.
+//!   right now, or to a database file that is older than the blobs, and
+//!   older than every backup of the database (which may still refer to
+//!   them).
+//! - A blob's modification time is the time it was written or, once a
+//!   save dropped it from the database, the time of that save: the save
+//!   *retires* it ([`BlobStore::retire`]) before it publishes the new
+//!   version. A backup's modification time is the time of its content, so
+//!   a blob retired after the oldest backup was made may still be needed by
+//!   it, and stays.
+//! - Kontofux before 0.0.6 did not retire blobs: a blob it dropped still has
+//!   the time it was written, and may look older than a backup that refers
+//!   to it. So the first collection in a directory without the marker file
+//!   [`DATED_MARKER`] deletes nothing that is not a temp file: it retires
+//!   every blob it would have deleted instead, then writes the marker. Older
+//!   versions ignore the marker (it is not named like a blob).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -53,6 +67,10 @@ pub const UNREFERENCED_BLOB_GRACE: Duration = Duration::from_secs(7 * 24 * 3600)
 
 /// A temp file of a blob write younger than this may still be in flight.
 const TEMP_FILE_GRACE: Duration = Duration::from_secs(24 * 3600);
+
+/// The file in the blob directory that says its unreferenced blobs are
+/// dated by when a save dropped them (see the module documentation).
+pub(crate) const DATED_MARKER: &str = ".dated";
 
 /// BLAKE2s-256 of `data`, as stored in [`Attachment::content_hash`].
 pub fn content_hash(data: &[u8]) -> [u8; 32] {
@@ -186,6 +204,45 @@ impl BlobStore {
         Ok(plaintext)
     }
 
+    /// Marks a blob the database no longer refers to as retired now: its
+    /// modification time becomes `now` (see the module documentation). One
+    /// that doesn't exist is no error.
+    pub(crate) fn retire(&self, id: BlobId, now: SystemTime) -> io::Result<()> {
+        match fs_atomic::set_modified_durably(&self.path_of(id), now) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    /// Retires (see [`Self::retire`]) every blob in the directory that is
+    /// not in `keep`, at `at`: for a restore, whose replaced version may
+    /// refer to any of them. Regular files named like blobs only, never
+    /// through a symlink. Returns how many were dated.
+    pub(crate) fn retire_all_but(&self, keep: &HashSet<BlobId>, at: SystemTime) -> io::Result<usize> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        let mut dated = 0;
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let blob = name.to_str().and_then(|name| name.strip_suffix(&format!(".{BLOB_EXTENSION}")));
+            if blob.and_then(BlobId::from_hex).is_none_or(|id| keep.contains(&id)) || !entry.file_type()?.is_file() {
+                continue;
+            }
+            fs_atomic::set_modified_durably(&entry.path(), at)?;
+            dated += 1;
+        }
+        Ok(dated)
+    }
+
+    /// Whether the blob `id` is there.
+    pub(crate) fn contains(&self, id: BlobId) -> bool {
+        self.path_of(id).is_file()
+    }
+
     /// Deletes a blob; one that doesn't exist counts as deleted.
     pub fn remove(&self, id: BlobId) -> Result<(), BlobError> {
         match fs::remove_file(self.path_of(id)) {
@@ -200,17 +257,41 @@ impl BlobStore {
     /// files), never through a symlink, and only those last modified long
     /// enough before `now` ([`UNREFERENCED_BLOB_GRACE`], a day for temp
     /// files): a blob written after `referenced` was taken, or a database
-    /// older than its blobs, must not cost the user a document.
-    pub fn collect_garbage(&self, referenced: &HashSet<BlobId>, now: SystemTime) -> Result<GarbageReport, BlobError> {
+    /// older than its blobs, must not cost the user a document. A blob is
+    /// deleted only if it was also last modified before `oldest_backup`,
+    /// the content time of the database's oldest backup (see
+    /// `crate::oldest_backup_time`): a blob retired later may belong to it.
+    ///
+    /// The first collection in a directory that blobs were dropped from by
+    /// a Kontofux before 0.0.6 retires those blobs instead of deleting them
+    /// (see the module documentation). A blob directory that is a symlink
+    /// is refused: its documents are never deleted automatically (they may
+    /// belong to another database).
+    pub fn collect_garbage(
+        &self,
+        referenced: &HashSet<BlobId>,
+        now: SystemTime,
+        oldest_backup: Option<SystemTime>,
+    ) -> Result<GarbageReport, BlobError> {
         let mut report = GarbageReport::default();
-        let entries = match fs::read_dir(&self.dir) {
-            Ok(entries) => entries,
+        match fs::symlink_metadata(&self.dir) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(BlobError::Io(io::Error::other(
+                    "the attachments folder is a symbolic link: nothing in it is deleted automatically",
+                )));
+            }
+            Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 report.missing = sorted(referenced.iter().copied());
                 return Ok(report);
             }
             Err(e) => return Err(BlobError::Io(e)),
-        };
+        }
+        let marker = self.dir.join(DATED_MARKER);
+        let undated = fs::symlink_metadata(&marker).is_err();
+        // Without backups no blob is needed by one, dated or not.
+        let date_first = undated && oldest_backup.is_some();
+        let entries = fs::read_dir(&self.dir).map_err(BlobError::Io)?;
         let mut present = HashSet::new();
         for entry in entries {
             let entry = entry.map_err(BlobError::Io)?;
@@ -236,15 +317,15 @@ impl BlobStore {
             if !metadata.file_type().is_file() {
                 continue;
             }
-            let grace = if is_temp { TEMP_FILE_GRACE } else { UNREFERENCED_BLOB_GRACE };
-            // A modification time in the future (clock changes) or unknown
-            // counts as recent.
-            let old_enough = metadata
-                .modified()
-                .ok()
-                .and_then(|modified| now.duration_since(modified).ok())
-                .is_some_and(|age| age >= grace);
-            if !old_enough {
+            if !may_delete(is_temp, metadata.modified().ok(), now, oldest_backup) {
+                report.kept_recent += 1;
+                continue;
+            }
+            if date_first && !is_temp {
+                // Dropped by an older Kontofux, maybe after a backup that
+                // still refers to it was made: dated now, it stays as long
+                // as the backups from before.
+                fs_atomic::set_modified_durably(&entry.path(), now).map_err(BlobError::Io)?;
                 report.kept_recent += 1;
                 continue;
             }
@@ -254,9 +335,30 @@ impl BlobStore {
                 Err(e) => return Err(BlobError::Io(e)),
             }
         }
+        if undated {
+            match fs_atomic::write_new_atomically(&marker, b"") {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(BlobError::Io(e)),
+                _ => {}
+            }
+        }
         report.missing = sorted(referenced.difference(&present).copied());
         Ok(report)
     }
+}
+
+/// Whether an unreferenced blob (or, `is_temp`, a temp file of a blob
+/// write) last modified at `modified` (`None`: unknown) may be deleted at
+/// `now`: only once past its grace period, and a blob only if it was
+/// retired before the content of the oldest backup (`oldest_backup`), which
+/// may still refer to it otherwise. Temp files belong to no backup. An
+/// unknown modification time, or one in the future (clock changes), counts
+/// as recent.
+fn may_delete(is_temp: bool, modified: Option<SystemTime>, now: SystemTime, oldest_backup: Option<SystemTime>) -> bool {
+    let grace = if is_temp { TEMP_FILE_GRACE } else { UNREFERENCED_BLOB_GRACE };
+    let past_grace = modified.and_then(|modified| now.duration_since(modified).ok()).is_some_and(|age| age >= grace);
+    let before_backups =
+        is_temp || oldest_backup.is_none_or(|backup| modified.is_some_and(|modified| modified < backup));
+    past_grace && before_backups
 }
 
 fn sorted(ids: impl Iterator<Item = BlobId>) -> Vec<BlobId> {
@@ -537,13 +639,14 @@ mod tests {
         age(&dir.path().join("notes.txt"), 30 * DAY);
         fs::create_dir(dir.path().join(format!("{}.kfxblob", BlobId([8; 16]).to_hex()))).unwrap();
 
-        let report = store.collect_garbage(&HashSet::from([kept.id, missing]), SystemTime::now()).unwrap();
+        let report = store.collect_garbage(&HashSet::from([kept.id, missing]), SystemTime::now(), None).unwrap();
 
         assert_eq!(report, GarbageReport { removed: 2, kept_recent: 0, missing: vec![missing] });
         assert!(store.path_of(kept.id).exists());
         assert!(!store.path_of(orphan.id).exists());
         assert!(!temp.exists());
         assert!(dir.path().join("notes.txt").exists(), "unknown files are never touched");
+        assert!(dir.path().join(DATED_MARKER).exists(), "without backups nothing needed dating");
     }
 
     #[test]
@@ -559,12 +662,134 @@ mod tests {
         let week_old = store.write(b"six days").unwrap();
         age(&store.path_of(week_old.id), 6 * DAY);
 
-        let report = store.collect_garbage(&referenced, SystemTime::now()).unwrap();
+        let report = store.collect_garbage(&referenced, SystemTime::now(), None).unwrap();
 
         assert_eq!(report, GarbageReport { removed: 0, kept_recent: 3, missing: vec![] });
         assert!(store.path_of(fresh.id).exists());
         assert!(store.path_of(week_old.id).exists());
         assert!(temp.exists());
+    }
+
+    /// A blob retired after the oldest backup was made may belong to that
+    /// backup: it stays until the backup is gone, however old it is.
+    #[test]
+    fn garbage_collection_keeps_blobs_a_backup_may_still_need() {
+        let dir = TempDir::new("blobs");
+        let store = BlobStore::new(dir.path());
+        mark_dated(&dir);
+        let now = SystemTime::now();
+        let retired_before = store.write(b"retired before the oldest backup").unwrap();
+        store.retire(retired_before.id, now - 40 * DAY).unwrap();
+        let retired_after = store.write(b"retired after it").unwrap();
+        store.retire(retired_after.id, now - 20 * DAY).unwrap();
+        let temp = dir.path().join(format!(".{}.kfxblob.tmp-1-ab", BlobId([9; 16]).to_hex()));
+        fs::write(&temp, b"half").unwrap();
+        age(&temp, 2 * DAY);
+        let oldest_backup = now - 30 * DAY;
+
+        let report = store.collect_garbage(&HashSet::new(), now, Some(oldest_backup)).unwrap();
+
+        assert_eq!(report, GarbageReport { removed: 2, kept_recent: 1, missing: vec![] });
+        assert!(!store.path_of(retired_before.id).exists());
+        assert!(store.path_of(retired_after.id).exists());
+        assert!(!temp.exists(), "temp files belong to no backup");
+    }
+
+    /// What a Kontofux from 0.0.6 on leaves: every unreferenced blob is
+    /// dated by when it was dropped.
+    fn mark_dated(dir: &TempDir) {
+        fs::write(dir.path().join(DATED_MARKER), b"").unwrap();
+    }
+
+    /// Kontofux before 0.0.6 left a dropped blob with the time it was
+    /// written, maybe long before a backup that still refers to it: the
+    /// first collection dates it instead of deleting it, so it stays as
+    /// long as the backups from before.
+    #[test]
+    fn the_first_collection_after_the_upgrade_dates_old_drops_instead_of_deleting_them() {
+        let dir = TempDir::new("blobs");
+        let store = BlobStore::new(dir.path());
+        let now = SystemTime::now();
+        let dropped_by_0_0_5 = store.write(b"removed in the last session").unwrap();
+        age(&store.path_of(dropped_by_0_0_5.id), 60 * DAY);
+        let temp = dir.path().join(format!(".{}.kfxblob.tmp-1-ab", BlobId([9; 16]).to_hex()));
+        fs::write(&temp, b"half").unwrap();
+        age(&temp, 2 * DAY);
+        let backup = now - 10 * DAY;
+
+        let report = store.collect_garbage(&HashSet::new(), now, Some(backup)).unwrap();
+
+        assert_eq!(report, GarbageReport { removed: 1, kept_recent: 1, missing: vec![] });
+        assert!(!temp.exists(), "temp files belong to no backup");
+        let blob_file = store.path_of(dropped_by_0_0_5.id);
+        assert_eq!(fs::metadata(&blob_file).unwrap().modified().unwrap(), now, "dated");
+        assert!(dir.path().join(DATED_MARKER).exists());
+
+        let later = now + 30 * DAY;
+        assert_eq!(store.collect_garbage(&HashSet::new(), later, Some(backup)).unwrap().removed, 0);
+        assert!(blob_file.exists(), "kept while the backup from before is there");
+        assert_eq!(store.collect_garbage(&HashSet::new(), later, Some(now + DAY)).unwrap().removed, 1);
+        assert!(!blob_file.exists(), "collected once the backups from before are gone");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_blob_directory_is_never_collected() {
+        let dir = TempDir::new("blobs-link");
+        let elsewhere = TempDir::new("blobs-elsewhere");
+        let blob = BlobStore::new(elsewhere.path()).write(b"another database's").unwrap();
+        age(&BlobStore::new(elsewhere.path()).path_of(blob.id), 60 * DAY);
+        std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("attachments")).unwrap();
+        let store = BlobStore::new(dir.path().join("attachments"));
+
+        let collected = store.collect_garbage(&HashSet::new(), SystemTime::now(), None);
+
+        assert!(matches!(collected, Err(BlobError::Io(_))), "{collected:?}");
+        assert!(store.path_of(blob.id).exists());
+        assert!(!elsewhere.path().join(DATED_MARKER).exists(), "nothing written through it");
+    }
+
+    #[test]
+    fn what_may_be_deleted_depends_on_age_and_the_oldest_backup() {
+        let now = SystemTime::UNIX_EPOCH + 1_000 * DAY;
+        let (old, older) = (Some(now - 20 * DAY), Some(now - 40 * DAY));
+        let backup = Some(now - 30 * DAY);
+        let cases = [
+            // (is_temp, modified, oldest_backup, may delete)
+            (false, older, None, true),
+            (false, Some(now - 6 * DAY), None, false),
+            (false, Some(now + DAY), None, false),
+            (false, None, None, false),
+            (false, older, backup, true),
+            (false, old, backup, false),
+            (false, backup, backup, false),
+            (false, None, backup, false),
+            (true, Some(now - 2 * DAY), backup, true),
+            (true, Some(now - DAY / 2), None, false),
+            (true, None, backup, false),
+        ];
+        for (is_temp, modified, oldest_backup, expected) in cases {
+            assert_eq!(
+                may_delete(is_temp, modified, now, oldest_backup),
+                expected,
+                "{is_temp} {modified:?} {oldest_backup:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn retiring_a_blob_dates_it_and_a_missing_one_is_no_error() {
+        let dir = TempDir::new("blobs");
+        let store = BlobStore::new(dir.path());
+        let blob = store.write(b"document").unwrap();
+        let at = SystemTime::UNIX_EPOCH + 1_000 * DAY;
+
+        store.retire(blob.id, at).unwrap();
+
+        assert_eq!(fs::metadata(store.path_of(blob.id)).unwrap().modified().unwrap(), at);
+        assert_eq!(fs::read(store.path_of(blob.id)).unwrap().len(), b"document".len() + BLOB_OVERHEAD, "unchanged");
+        store.retire(BlobId([3; 16]), at).unwrap();
+        assert!(!store.path_of(BlobId([3; 16])).exists(), "not created");
     }
 
     #[cfg(unix)]
@@ -577,7 +802,7 @@ mod tests {
         age(&target, 30 * DAY);
         std::os::unix::fs::symlink(&target, store.path_of(BlobId([5; 16]))).unwrap();
 
-        let report = store.collect_garbage(&HashSet::new(), SystemTime::now() + 30 * DAY).unwrap();
+        let report = store.collect_garbage(&HashSet::new(), SystemTime::now() + 30 * DAY, None).unwrap();
 
         assert_eq!(report.removed, 0);
         assert!(target.exists());
@@ -588,7 +813,7 @@ mod tests {
     fn garbage_collection_without_a_directory_reports_missing_blobs() {
         let dir = TempDir::new("blobs");
         let store = BlobStore::new(dir.path().join("absent"));
-        let report = store.collect_garbage(&HashSet::from([BlobId([1; 16])]), SystemTime::now()).unwrap();
+        let report = store.collect_garbage(&HashSet::from([BlobId([1; 16])]), SystemTime::now(), None).unwrap();
         assert_eq!(report.missing, [BlobId([1; 16])]);
     }
 

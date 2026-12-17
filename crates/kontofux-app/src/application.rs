@@ -25,6 +25,7 @@
 // "Application layer". Locking is in `lock`, unlocking, creating and the
 // password change in `password`.
 
+mod backups;
 mod lock;
 mod password;
 
@@ -37,6 +38,8 @@ use std::sync::Arc;
 use kontofux_core::reports::Analysis;
 use kontofux_core::{Database, Date, FlickerSettings, Settings};
 
+use self::backups::BackupJobs;
+pub use self::backups::CheckedBackup;
 use self::lock::LockRequest;
 pub use self::lock::{OrderHold, UnlockHold};
 pub use self::password::Unlocked;
@@ -92,6 +95,11 @@ struct Inner {
     /// Makes the desktop session's end wait for an order being sent or a
     /// save (see [`App::session_ending`]).
     session_inhibition: RefCell<SessionInhibition<SessionEndInhibitor>>,
+    /// The time of a start over that failed part way, so that trying again
+    /// moves the rest into the same folder (see [`App::plan_start_over`]).
+    failed_start_over: Cell<Option<std::time::SystemTime>>,
+    /// Backups being written (see `backups`).
+    backup_jobs: BackupJobs,
     observers: Observers,
 }
 
@@ -220,6 +228,8 @@ pub enum Notice {
     /// The preferences could not be saved (shown where the user changes
     /// them, if that is open).
     SettingsNotSaved,
+    /// A backup was not made: the disk is almost full (once per session).
+    BackupSkipped,
 }
 
 impl Notice {
@@ -228,6 +238,7 @@ impl Notice {
             Notice::LocksAfterBankActivity => gettext("Kontofux locks once the bank operation has finished"),
             Notice::CantLockWhileUnsaved => gettext("Kontofux can't lock while your latest changes are not saved"),
             Notice::SettingsNotSaved => gettext("Preferences could not be saved and apply only until Kontofux quits"),
+            Notice::BackupSkipped => crate::backups::no_space_text(),
         })
     }
 }
@@ -301,6 +312,8 @@ impl App {
             idle: IdleMonitor::new(now),
             lock: LockRequest::default(),
             session_inhibition: RefCell::default(),
+            failed_start_over: Cell::new(None),
+            backup_jobs: BackupJobs::default(),
             observers: Observers::default(),
         }))
     }
@@ -337,8 +350,12 @@ impl App {
         if self.settings() == settings {
             return;
         }
+        let backups_changed = self.settings().backups != settings.backups;
         self.0.settings.set(settings);
         self.persist_settings(settings);
+        if backups_changed {
+            self.apply_backup_policy();
+        }
         self.0.observers.tell(|observer| observer.settings_changed(settings));
     }
 
@@ -402,8 +419,8 @@ impl App {
     }
 
     /// [`Self::mutate`] for a change that may be refused: saves and tells
-    /// the observers only if `f` succeeded (it must leave the database
-    /// unchanged when it fails).
+    /// the observers only if `f` succeeded; if it fails, the database stays
+    /// as it was before `f`, whatever `f` changed.
     pub fn try_mutate<T, E>(
         &self,
         change: impl Into<Changed>,
@@ -455,20 +472,24 @@ impl App {
         self.0.undo.borrow_mut().forget(token);
     }
 
-    /// Applies a change that may fail; the one place for it.
-    ///
-    /// Known issue (docs/architecture.md, "Application layer"): an `f` that
-    /// changed the database and then failed leaves that change in memory,
-    /// unannounced; the next save writes it. The fix belongs here: put the
-    /// version from before back on `Err`.
+    /// Applies a change that may fail; the one place for it. A refused
+    /// change leaves the database as it was, also if `f` changed it before
+    /// failing: the version from before is put back, unannounced.
     fn change_database<T, E>(
         &self,
         change: Changed,
         f: impl FnOnce(&mut Database) -> Result<T, E>,
     ) -> Option<Result<T, E>> {
+        // Shared with the session's version: `f` changes a copy.
+        let before = self.database()?;
         let result = self.apply(f)?;
-        if result.is_ok() {
-            self.database_changed(change);
+        match &result {
+            Ok(_) => self.database_changed(change),
+            Err(_) => {
+                if let Some(session) = self.0.session.borrow_mut().as_mut() {
+                    session.database = before;
+                }
+            }
         }
         Some(result)
     }

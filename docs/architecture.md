@@ -97,8 +97,9 @@ are kept working there now, so that such an app can be built on them later:
   no `std::os`, no `cfg(unix)`, `cfg(windows)` or `cfg(target_os)`, no GUI
   toolkit. The exceptions are `kontofux-core/src/fs_atomic.rs` (durable,
   owner-only writes and the database's lock file belong to the storage
-  format's guarantees; its `renameat2` call is core's only `unsafe` code,
-  under `#![deny(unsafe_code)]`), `kontofux-platform`, whose functions are
+  format's guarantees; its renames that never replace, `renameat2` on
+  Linux, `renamex_np` on macOS and `MoveFileExW` on Windows, are core's only
+  `unsafe` code, under `#![deny(unsafe_code)]`), `kontofux-platform`, whose functions are
   the per-system implementations of what `std` lacks (`time.rs`: the C
   library's local time; `documents.rs`: the private directory's checks;
   `helper/`: starting the bank helper; all its `unsafe` code is in these
@@ -131,10 +132,20 @@ Known gaps, port work for a Windows or macOS app (not needed by Linux):
   `MOVEFILE_WRITE_THROUGH` would make it durable at once. A rename over a
   file another program holds open (a virus scanner, a backup tool) fails;
   the saver's retry covers that.
-- New files are published without replacing (`write_new_atomically`) by
-  `renameat2(RENAME_NOREPLACE)` on Linux and by a hard link elsewhere
-  (APFS and NTFS have them); `renamex_np(RENAME_EXCL)` on macOS and
-  `MoveFileExW` without replacing on Windows would avoid the second name.
+- New files (`write_new_atomically`, backups in `backups/`) are published
+  without replacing by `renameat2(RENAME_NOREPLACE)` on Linux,
+  `renamex_np(RENAME_EXCL)` on macOS (APFS, HFS+) and `MoveFileExW` without
+  `MOVEFILE_REPLACE_EXISTING` (written through) on Windows. Where the file
+  system lacks that (some Linux and macOS file systems), by a hard link, and
+  where there are no hard links either (FAT, exFAT, some network and FUSE
+  mounts), by a rename checked just before: not atomic, but every caller
+  writes under the database's lock or an unguessable name. Before any of
+  these, the target name is looked up and anything there refuses the move:
+  Windows' rename without replacing still renames onto another hard link
+  of the same file (deleting that link), and macOS' isn't documented for
+  that case; a temp name linked to the database is such a link when a
+  backup of it was just linked in the same second. `MoveFileExW` needs
+  Windows' long path support for paths over `MAX_PATH`.
 - macOS: `File::sync_all` is `fcntl(F_FULLFSYNC)`, also for the directory
   fsync; CI's macOS job runs the storage tests against it.
 - Windows: the bank helper launcher (`kontofux_platform::helper`) only
@@ -243,12 +254,12 @@ exports; a test in the GNOME app (`change_ratchet.rs`) keeps the number of
 their call sites from growing, and it goes down as modules move to named
 commands.
 
-Known issue (kept as it is; to be fixed with the backups work): a
-`try_mutate` or `mutate_with_undo` whose closure changed the database and
-then returned `Err` leaves that partial change in memory; it is neither
-announced nor saved on its own, but the next change's save writes it. Both
-go through one private function (`change_database`), so the fix, putting
-the version from before back, is local to it.
+A `try_mutate` or `mutate_with_undo` whose closure returns `Err` changes
+nothing, also if it changed the database before failing: both go through
+one private function (`change_database`), which keeps the version from
+before (an `Arc` clone, so the change copies the database's shared parts
+first) and puts it back. The refused change is not announced, saved or
+recorded for undo.
 
 **Undo**: an undoable change returns an `UndoToken`; the shell shows its own
 toast and calls `undo(token) -> UndoOutcome` or `forget_undo(token)`
@@ -959,26 +970,154 @@ Files next to `database.kfxdb` (`storage.rs`):
   Kontofux process gets `DatabaseError::Locked` before any key derivation.
   Never deleted.
 - `database.kfxdb.bak`: the previous generation. The first save of a session
-  copies the version the session started from there. When a save changes the
-  key block (password change, KDF upgrade) or the remembered PINs, the backup
-  is deleted *before* the new file is published and replaced by a copy of it
-  afterwards, so it never keeps an old password or a forgotten PIN alive; a
-  crash in between leaves no backup, never a stale one. To use it, rename it
-  to `database.kfxdb` while Kontofux is closed.
+  moves the version the session started from there (a hard link renamed over
+  the older one; a copy where the file system has no links). To use it,
+  rename it to `database.kfxdb` while Kontofux is closed.
 - `database.kfxdb.v<N>.bak`: the original file of a database an older Kontofux
-  wrote with schema version N (`.v1.bak`: 0.0.1, `.v2.bak`: 0.0.2), copied
-  byte for byte before the migrated database is first saved (§6); a
-  database converted twice keeps both. Never overwritten; deleted together with the
-  backup above when a save changes the secrets, for the same reason, and
-  never made if the first save already changes them (a key derivation
-  upgraded when opening, a password or PIN change as the first action).
-- Leftover `.database.kfxdb.tmp-*`, `.database.kfxdb.bak.tmp-*` and
-  `.database.kfxdb.v<N>.bak.tmp-*` files of
+  wrote with schema version N (`.v1.bak`: 0.0.1, `.v2.bak`: 0.0.2), linked
+  there as soon as the migrated database opened (where links are impossible,
+  written before its first save; §6); a database converted twice keeps both.
+  Never overwritten.
+- `backups/`: backups named `<UTC time>-<reason>.kfxdb` (`backups.rs`; a
+  `-2` … `-9` after the reason for more in one second), each a complete
+  database file that opens with the password it was made with. See
+  "Backups" below.
+- No backup is rewritten or deleted because of a password or PIN change:
+  each keeps the password and PINs it was made with until the user deletes
+  it (threat model, "Disk").
+- Kontofux never edits the database file in place, it replaces it by
+  rename; a hard link therefore keeps one version for good and costs
+  nothing until the next save. Before the file on disk is linked or rotated
+  its bytes are compared with what the session last read or wrote (a
+  BLAKE2s hash kept with the session, the file hashed in 64 KiB chunks): a
+  file that rotted on disk, was edited in place or can't be read whole (an
+  I/O error) keeps the older `.bak` and makes no backup; the save itself
+  goes on and replaces it.
+- The database file should be a regular file. If it is a symlink (into a
+  sync folder), backups and `.v<N>.bak` get a copy of what it points to,
+  never a link of the symlink.
+- Leftover `.database.kfxdb.tmp-*`, `.database.kfxdb.bak.tmp-*`,
+  `.database.kfxdb.v<N>.bak.tmp-*` and `backups/.*.kfxdb.tmp-*` files of
   interrupted saves (complete old copies) are deleted after the next
   successful unlock, under the lock.
 - A save refuses (`ChangedOnDisk`) to overwrite a file whose payload nonce
   differs from the one this session read or last wrote (restored or synced
-  from outside while the app runs).
+  from outside while the app runs). The check and the rename that follows
+  are two steps: a file replaced from outside in between is overwritten.
+  Only another program can do that (other Kontofux processes are kept out
+  by the lock), and it would have to write in the milliseconds of a save.
+- The lock is advisory and local: on network file systems (NFS, SMB) the
+  server may not pass `flock`/`LockFileEx` on to other machines, so two
+  computers opening the same database file there are not kept apart.
+  Kontofux keeps its data in the local app-data directory; a database on a
+  network share is not supported.
+- When the main file is missing but backups or documents of an earlier
+  database are next to it (`leftovers.rs`), the app never offers a new
+  database: it offers to restore the backup or to move the leftovers into
+  `orphaned-<UTC time>/` first (by rename); `create` refuses while any
+  leftover exists. Leftovers are `.bak`, `.v<N>.bak`, `.damaged*`, the
+  temp files of the database and its backups (a crash's, often complete,
+  copies), a non-empty `backups/` and an `attachments/` with documents. A
+  symlink with such a name is one too: it is moved as a link, never
+  followed (left in place, a new database would use, and collect, what it
+  points to).
+
+### Backups
+
+- Kinds (the reason in the name): `daily` (automatic: the first save after
+  the interval, a day or a week as set, links the file it replaces; checked
+  at every save, the newest time read once per session), `before-import`,
+  `before-account-deletion`, `before-category-deletion` (the version before
+  the change, on a worker: `App::with_backup`; a link of the file if
+  everything was saved, else sealed from memory), `before-password-change`
+  (a link, in the save that changes the key block), `before-restore` (the
+  database a restore replaced, saved by the session the restore ended),
+  `set-aside` (a database file a restore replaced that no session opened:
+  damaged, or from a newer version), `manual` ("Back Up Now": saves, then
+  links), `replaced` (a file another program put in place, kept when the
+  user chose "Keep My Version", see below). The UI names a backup only by
+  the `BackupId` the list made.
+- Every backup's modification time is the time of its content: links share
+  the file's, a version sealed from memory gets the time it was taken
+  (before the change), even when a save of the change ran first. The
+  collection of unused documents relies on it.
+- Retention (`backups::prune`, after a backup of that class): the newest
+  automatic ones as set (2–50, default 10), the newest 5 "before …" ones;
+  `manual`, `set-aside`, `replaced`, `.bak`, `.v<N>.bak`, `.damaged*` and
+  unknown files are never deleted automatically. The backup just made is
+  never pruned and counts as the newest (also when the clock is behind),
+  nor is the newest of the others, nor one dated more than a day ahead
+  (clock changes). One switch ("Back Up Automatically") turns off the
+  automatic and every "before …" backup, the one before a password change
+  too (a restore always keeps the database it replaces).
+- A backup is skipped (logged, told once per session) unless twice the
+  database's size is free on its disk (`kontofux_platform::disk`; unknown:
+  made). A backup never fails or delays a save.
+- The list reads only each file's header: a key block other than the
+  session's (or, locked, the database file's) means another password. Not
+  necessarily an earlier one: a restored backup brings back the password
+  it was made with. "Delete Backups With Another Password…" deletes those
+  backups, but no copy of what a restore replaced (`before-restore`,
+  `set-aside`, `.damaged*`: after the restore of a backup with an earlier
+  password, that is the newer data), no version another program put in
+  place (`replaced`: Keep My Version promised to keep it) and no file
+  Kontofux didn't make; the question names how many stay.
+- Restore (`App::check_backup`, `App::restore_backup`): the backup is
+  decrypted first (with the session's key if it has its key block, else
+  with its own password) and summarised; then the app saves, ends the
+  session (`LockTrigger::Restore`), and core `restore_backup` keeps the
+  database file (`before-restore`, or `set-aside` from the pages before
+  unlocking, which offer a restore only for a damaged or missing file),
+  retires the documents the restored version doesn't refer to, gives every
+  unfinished payment order of the backup an unknown outcome
+  (`Database::settle_after_restore`: it may have been sent after the backup
+  was made), and puts the backup (sealed again with its own key, in the
+  current schema) in place by rename. The session starts from it without a
+  second key derivation, if a window still wants it; its first save leaves
+  `.bak` alone. Restoring `before-restore` undoes it (no undo for a
+  set-aside file). Refused while bank activity holds the database; a
+  restore waits for the backups being made.
+- "Keep My Version" (`App::keep_my_version`, core
+  `DatabaseFile::adopt_outside_version`): after a save was refused with
+  `ChangedOnDisk`, the banner and the close alert offer it instead of
+  "Try Again" (`SaveFailure::remedy`). The file on disk is kept as
+  `replaced` (a link, else a copy; if that fails nothing is adopted and
+  nothing is saved over it), then the session adopts the payload nonce and
+  hash *of the kept copy*, so a file replaced once more meanwhile is
+  refused again; so is a file that is no longer what was kept (still being
+  written in place while it was copied: the copy stays). The documents the
+  session's version doesn't refer to are dated now (the other version may
+  refer to any of them); `.bak` keeps what it had. Then the saves go on.
+  Cost: while a `replaced` backup exists, the collection keeps every
+  document retired after its modification time (which is the other
+  program's, possibly old), until the user deletes it.
+- "Save a Copy…" (`App::save_copy`, core `DatabaseFile::copy_to`): saves,
+  then copies the database file to a file the user chose with the
+  toolkit's file chooser (in the Flatpak through the file portal, which
+  grants that one file: no temp file beside it, written in place, synced;
+  made owner-only). Under the file's lock: only a file exactly as last
+  written is copied (hashed before the destination is touched, and again
+  as it is copied; the copy is not read back); a destination in the data
+  folder is refused, on Unix also another name (hard link) of a file in it
+  or in its subfolders; a destination that already has exactly these
+  bytes (the database under another name) is left alone, so it is never
+  truncated; a failed copy is deleted, and if the destination held a file
+  before (an earlier copy), the message says that it is gone. The copy
+  carries the current key block and PINs (threat model, "Disk"). No
+  automatic external location.
+
+Opening a database or a backup logs what `Database::consistency_report`
+(`consistency.rs`) finds: duplicate ids, id counters not above the ids in
+use, and references the deletions keep up to date that point at nothing
+(kinds and counts only, never fatal); then the id counters behind the ids
+in use are moved past them (`Database::raise_counters_behind`, saved with
+the next change: Kontofux's own code never lets one fall behind, but a
+file made elsewhere could, and a re-issued id would inherit what is still
+recorded under it). The mutation tests assert a clean report after every
+merge; `deletions_leave_the_database_consistent` checks the deletions
+against it. A lock that can't be taken because the folder is
+read-only or not writable (or the lock file belongs to another user) is
+told as such (`UnlockError::ReadOnly`); there is no read-only session.
 
 The schema version sits in the authenticated header, *outside* the postcard
 encoding, so a reader knows which types to decode before decoding. Envelope
@@ -1052,13 +1191,39 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
   with the `Attachment` (`BlobStore::read`).
 - Ordering: the blob is written (worker thread) *before* its `Attachment` is
   added and the database saved; a crash in between leaves an unreferenced
-  blob. `BlobStore::collect_garbage(referenced, now)` runs on a worker thread
-  after unlocking and deletes unreferenced blobs older than 7 days and
-  leftover temp files older than a day (regular files named like blobs only,
-  never through a symlink); younger ones may belong to a statement being
-  stored right now, or to a database file older than its blobs (restored on
-  its own, or synced late). Missing blobs are logged. Removing an account or
-  a transaction removes its attachments; their blobs go a week later.
+  blob. `BlobStore::collect_garbage(referenced, now, oldest_backup)` runs on
+  a worker thread after unlocking (not after creating a database) and
+  deletes unreferenced blobs older than 7 days and leftover temp files older
+  than a day (regular files named like blobs only, never through a symlink);
+  younger ones may belong to a statement being stored right now, or to a
+  database file older than its blobs (restored on its own, or synced late).
+  Missing blobs are logged.
+- Retirement: a blob's modification time is the time it was written, or the
+  time of the save that dropped it from the database: `DatabaseFile::save`
+  sets it (`BlobStore::retire`) for every blob the version on disk refers to
+  and the new one doesn't, *before* publishing (a crash then leaves only a
+  later time). Every backup's modification time is the time of its content
+  (links share it, copies get it), so a blob retired after the oldest
+  backup's content (`kontofux_core::oldest_backup_time`: `.bak`,
+  `.v<N>.bak`, legacy `.damaged*`, everything in `backups/`) may belong to
+  that backup and is kept until the backup is gone; if the backups can't be
+  checked, nothing is collected. Removing an account or a transaction
+  removes its attachments; their blobs go a week later, or once the backups
+  from before are gone. The cost: blobs retired after the oldest kept
+  backup stay as long as that backup.
+- The retire time is the save's time, but at least a second after the
+  modification time of the file the save replaces (a clock set back must
+  not date a blob before backups that share that file's time), and it is
+  synced to disk before the new version is published. A blob that can't be
+  dated fails no save (every later save would fail too); it keeps its time
+  and is logged.
+- Kontofux before 0.0.6 did not retire blobs. The first collection in an
+  `attachments/` without the marker file `.dated` (while there are
+  backups) retires every blob it would have deleted instead, then writes
+  the marker: the documents a backup from before the upgrade refers to
+  stay as long as that backup. Older versions ignore the marker.
+- An `attachments/` that is a symlink (documents moved to another disk) is
+  never collected: its documents may belong to another database.
 - Viewing: the blob is decrypted on a worker thread into a 0600 file with a
   random name in `$XDG_RUNTIME_DIR/kontofux[_dev]/documents` (0700,
   memory-backed, outside the bank helper's directory) and opened with
@@ -1133,13 +1298,17 @@ Every format change follows this procedure:
    each newer migration.
 5. At runtime, keep a byte-identical backup of the original file before the
    migrated database is first saved, and never drop data silently: values
-   that can't be represented are reported to the user. `storage` copies the
-   original to `<name>.v<N>.bak` (e.g. `database.kfxdb.v1.bak`) before the
-   first save of a migrated database. It is never overwritten (a later
-   migration of the same file keeps the first copy) and is deleted only
-   together with the rolling backup, by a save that changes the secrets
-   (password, key derivation parameters, remembered PINs; §4): a backup must
-   not keep alive what the user revoked.
+   that can't be represented are reported to the user. `storage` links the
+   original to `<name>.v<N>.bak` (e.g. `database.kfxdb.v1.bak`) as soon as a
+   migrated database opened (written before its first save where links are
+   impossible). It is never overwritten (a later migration of the same file
+   keeps the first copy) and, like every backup, not deleted when the
+   password or the remembered PINs change (§4). The user sees it happen:
+   unlocking reads the schema version from the header first and the
+   password page says "Converting Database…" (`UnlockStage`); the session
+   then saves the new format at once and tells once where the old file is
+   (`Unlocked::converted`; if that save fails, the next unlock converts and
+   tells again).
 6. Update this document and `tests/fixtures/README.md`.
 
 ## 7. Saving model
@@ -1258,7 +1427,8 @@ Every format change follows this procedure:
   it.
 - Files are written atomically (`fs_atomic.rs`): uniquely named temp file
   (pid + 64 random bits) in the same directory, fsync, rename (no-clobber
-  creation: `renameat2(RENAME_NOREPLACE)`, else a hard link), directory fsync
+  creation: a rename that never replaces, else a hard link, else a rename
+  checked just before; see "Portability"), directory fsync
   (a failure is reported); 0600 files. A directory the write creates is 0700
   from the start; an existing one is left as it is. Paths without a directory
   part are refused.

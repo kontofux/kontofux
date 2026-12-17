@@ -73,6 +73,11 @@ pub enum DatabaseError {
     EmptyPassword,
     /// [`crate::create_database`] never overwrites an existing file.
     AlreadyExists(PathBuf),
+    /// [`crate::create_database`] refuses while backups of an earlier
+    /// database are next to the missing file (see
+    /// [`crate::database_leftovers`]): the new database's saves would
+    /// replace or mix with them.
+    LeftoversExist,
     Io {
         action: IoAction,
         source: io::Error,
@@ -116,6 +121,9 @@ impl fmt::Display for DatabaseError {
                     IoAction::Lock => "lock the database file",
                 };
                 write!(f, "failed to {action}: {source}")
+            }
+            DatabaseError::LeftoversExist => {
+                f.write_str("backups of an earlier database are next to it; not creating a new one")
             }
             DatabaseError::NotADatabase => f.write_str("not a Kontofux database file"),
             DatabaseError::UnsupportedVersion(FormatVersion::Envelope(version)) => {

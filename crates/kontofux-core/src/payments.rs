@@ -892,6 +892,29 @@ impl Database {
         recovered
     }
 
+    /// After a restore of a backup: every order that is not final (being
+    /// entered, ready to send, being sent) may have been sent since the
+    /// backup was made, in the history the restore replaced, so its
+    /// outcome becomes unknown: it is never sent (again) automatically, and
+    /// a later synchronization finds its booking or the user settles it.
+    /// Returns how many orders changed.
+    pub fn settle_after_restore(&mut self, at: Timestamp) -> usize {
+        let mut settled = 0;
+        for order in self.payment_orders.iter_mut().filter(|order| settled_by_a_restore(order.state())) {
+            // Outside the lifecycle on purpose: an order that was ready to
+            // send may have been sent in the lost history.
+            order.history.push(PaymentOrderEvent { at, state: PaymentOrderState::Unknown });
+            settled += 1;
+        }
+        settled
+    }
+
+    /// How many orders [`Self::settle_after_restore`] would change: those
+    /// not final whose outcome is not unknown already.
+    pub fn orders_settled_by_a_restore(&self) -> usize {
+        self.payment_orders().filter(|order| settled_by_a_restore(order.state())).count()
+    }
+
     /// The stored orders the user should be reminded of before sending
     /// `order`: same account, payee IBAN and amount, and either still open
     /// (sending, unknown outcome; of any age) or accepted in the 24 hours
@@ -1025,6 +1048,17 @@ fn date_of(timestamp: Timestamp) -> Date {
 
 #[cfg(test)]
 impl PaymentOrder {
+    /// Moves the order to another account, whether it exists or not (the
+    /// consistency report's tests).
+    pub(crate) fn set_account_for_tests(&mut self, account_id: u64) {
+        self.account_id = account_id;
+    }
+
+    /// Matches the order with a transaction, whether it exists or not.
+    pub(crate) fn set_matched_for_tests(&mut self, transaction_id: Option<u64>) {
+        self.matched_transaction_id = transaction_id;
+    }
+
     /// An order with every field set and the given history, for the format
     /// guard (`schema::tests::sample_database`); the orders' ids spread
     /// them over every instant status (and none).
@@ -1067,6 +1101,11 @@ impl PaymentOrder {
     pub(crate) fn without_extras(self) -> Self {
         Self { extras: BankExtras::default(), ..self }
     }
+}
+
+/// Whether a restore makes the outcome of an order in this state unknown.
+fn settled_by_a_restore(state: &PaymentOrderState) -> bool {
+    !state.is_final() && *state != PaymentOrderState::Unknown
 }
 
 #[cfg(test)]

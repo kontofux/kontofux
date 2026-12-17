@@ -510,6 +510,31 @@ fn orders_left_sending_become_unknown_after_a_restart() {
     assert!(db.recover_interrupted_payments(Timestamp(NOW.0 + 200)).is_empty());
 }
 
+/// A restored backup may hold orders that were sent after it was made:
+/// every unfinished one gets an unknown outcome (never sent again); those
+/// already unknown or final stay as they are.
+#[test]
+fn a_restore_makes_every_unfinished_order_unknown() {
+    let mut db = database();
+    let sending = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    let unknown = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    db.record_payment_outcome(unknown, outcome(PaymentOrderState::Unknown), NOW).unwrap();
+    let accepted = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    db.record_payment_outcome(accepted, outcome(PaymentOrderState::Accepted), NOW).unwrap();
+    let unknown_history = db.payment_order(unknown).unwrap().history().len();
+    assert_eq!(db.orders_settled_by_a_restore(), 1, "counted as settled: the already unknown one not");
+
+    assert_eq!(db.settle_after_restore(Timestamp(NOW.0 + 100)), 1);
+
+    let order = db.payment_order(sending).unwrap();
+    assert_eq!(*order.state(), PaymentOrderState::Unknown);
+    assert_eq!(order.history().last().unwrap().at, Timestamp(NOW.0 + 100));
+    assert_eq!(db.payment_order(unknown).unwrap().history().len(), unknown_history, "already unknown");
+    assert_eq!(*db.payment_order(accepted).unwrap().state(), PaymentOrderState::Accepted);
+    assert_eq!(db.settle_after_restore(Timestamp(NOW.0 + 200)), 0);
+    assert_eq!(db.orders_settled_by_a_restore(), 0);
+}
+
 #[test]
 fn the_user_resolves_unknown_outcomes_only() {
     let mut db = database();

@@ -146,6 +146,11 @@ impl FakeHost {
         left
     }
 
+    /// The futures spawned that haven't ended.
+    pub fn tasks(&self) -> usize {
+        self.tasks.borrow().len()
+    }
+
     /// The keep-alive guards that live.
     pub fn kept_alive(&self) -> usize {
         self.kept_alive.get()
@@ -315,7 +320,15 @@ impl Recorder {
 
 impl AppObserver for Recorder {
     fn session_started(&self, unlocked: Unlocked) {
-        self.note(format!("session started: {} interrupted", unlocked.interrupted_payments));
+        let restored = match &unlocked.restored {
+            Some(restored) => format!(
+                ", restored with {} unfinished{}",
+                restored.unfinished_orders,
+                if restored.before_restore.is_some() { ", undo" } else { "" }
+            ),
+            None => String::new(),
+        };
+        self.note(format!("session started: {} interrupted{restored}", unlocked.interrupted_payments));
     }
 
     fn database_changed(&self, change: Changed) {
@@ -389,7 +402,7 @@ impl Fixture {
         let fixture = Fixture::without_database(label, Settings::default());
         let path = fixture.app.dirs().database_path();
         drop(kontofux_core::create_database(&path, PASSWORD, demo_data_until).expect("a database"));
-        let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
+        let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true, |_| {}));
         assert!(matches!(unlocked, Ok(Some(_))), "unlocked: {unlocked:?}");
         fixture.recorder.forget();
         fixture

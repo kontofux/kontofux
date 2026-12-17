@@ -68,7 +68,7 @@ use std::mem::MaybeUninit;
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use blake2::{Blake2s256, Digest};
-use chacha20poly1305::aead::{Aead, Payload};
+use chacha20poly1305::aead::{Aead, AeadInOut, Payload};
 use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -109,6 +109,12 @@ impl KdfParams {
     /// can brute-force the password offline without limit, so the KDF is
     /// deliberately expensive (roughly half a second on typical desktop
     /// hardware).
+    ///
+    /// Raising it gives every database a new key block at its next unlock,
+    /// with the same password: its backups would then count as having
+    /// another password (`backups::PasswordEra`), ask for "the password
+    /// this backup was made with" and be offered for the bulk delete. Teach
+    /// the backups which key blocks share the password first.
     pub(crate) const RECOMMENDED: KdfParams = KdfParams { m_cost_kib: 64 * 1024, t_cost: 3, p_cost: 4 };
 
     /// Upper bounds for parameters read from a file. The parameters are
@@ -229,6 +235,12 @@ impl DatabaseKey {
         Self::create(new_password, self.kdf_params().at_least(minimum))
     }
 
+    /// The same key (data key and key block) in memory of its own, for a
+    /// second owner (a backup opened with the session's key).
+    pub(crate) fn duplicate(&self) -> Self {
+        DatabaseKey { data_key: SecretKey::copy_of(&self.data_key.0), key_block: self.key_block }
+    }
+
     /// The bytes this key writes into the header after the envelope version.
     pub(crate) fn key_block(&self) -> &[u8; KEY_BLOCK_LEN] {
         &self.key_block
@@ -338,24 +350,33 @@ pub(crate) struct Opened {
 
 /// Encrypts `plaintext` (encoded with schema `schema_version`) under `key`
 /// with a fresh nonce, returning the complete file contents.
+///
+/// Allocates exactly one buffer of the file's size and encrypts in it, in
+/// place: a database of S bytes costs S here, not a ciphertext and a copy
+/// of it besides. The buffer holds plaintext until it is encrypted, so it
+/// is wiped if encrypting fails.
 pub(crate) fn seal(key: &DatabaseKey, schema_version: u32, plaintext: &[u8]) -> Result<Vec<u8>, DatabaseError> {
     let nonce: [u8; NONCE_LEN] = random_array().map_err(|_| DatabaseError::Randomness)?;
 
-    let mut sealed = Vec::with_capacity(HEADER_LEN + plaintext.len() + TAG_LEN);
+    let mut sealed = Zeroizing::new(Vec::with_capacity(HEADER_LEN + plaintext.len() + TAG_LEN));
     sealed.extend_from_slice(MAGIC);
     sealed.push(ENVELOPE_CURRENT);
     sealed.extend_from_slice(&key.key_block);
     sealed.extend_from_slice(&schema_version.to_le_bytes());
     sealed.extend_from_slice(&nonce);
     debug_assert_eq!(sealed.len(), HEADER_LEN);
+    sealed.extend_from_slice(plaintext);
 
-    let ciphertext = key
+    let (header, payload) = sealed.split_at_mut(HEADER_LEN);
+    let tag = key
         .data_key
         .cipher()
-        .encrypt(nonce_ref(&nonce), Payload { msg: plaintext, aad: &sealed })
+        .encrypt_inout_detached(nonce_ref(&nonce), header, payload.into())
         .map_err(|_| DatabaseError::Encryption)?;
-    sealed.extend_from_slice(&ciphertext);
-    Ok(sealed)
+    sealed.extend_from_slice(&tag);
+    debug_assert_eq!(sealed.len(), sealed.capacity());
+    // Encrypted now: nothing left to wipe.
+    Ok(std::mem::take(&mut *sealed))
 }
 
 /// Decrypts a file produced by [`seal`].
@@ -373,6 +394,42 @@ pub(crate) fn open(
     newest_schema: u32,
     minimum_kdf: KdfParams,
 ) -> Result<Opened, DatabaseError> {
+    let schema_version = check_versions(sealed, newest_schema)?;
+    let key = DatabaseKey::unlock(password, &sealed[..KEY_BLOCK_END])?;
+    let plaintext = decrypt_payload(&key, sealed)?;
+
+    // Opportunistic: if no stronger key can be made now, the old one still
+    // works and the next unlock tries again.
+    let (key, kdf_upgraded) = match key.with_kdf_at_least(password, minimum_kdf) {
+        Ok(Some(upgraded)) => (upgraded, true),
+        Ok(None) | Err(_) => (key, false),
+    };
+    Ok(Opened { key, kdf_upgraded, schema_version, plaintext })
+}
+
+/// Decrypts a file produced by [`seal`] with an already unlocked `key`,
+/// without the password and its key derivation: for a copy of the
+/// database (a backup) that still has `key`'s key block. A file with
+/// another key block (made before a password change) is refused with
+/// [`DatabaseError::WrongPassword`]: it opens only with its own password.
+/// Returns the schema version and the plaintext.
+pub(crate) fn open_with_key(
+    key: &DatabaseKey,
+    sealed: &[u8],
+    newest_schema: u32,
+) -> Result<(u32, Zeroizing<Vec<u8>>), DatabaseError> {
+    let schema_version = check_versions(sealed, newest_schema)?;
+    if file_key_block(sealed) != Some(key.key_block.as_slice()) {
+        return Err(DatabaseError::WrongPassword);
+    }
+    Ok((schema_version, decrypt_payload(key, sealed)?))
+}
+
+/// Checks the magic bytes, the envelope and the schema version of a sealed
+/// file before anything is derived or decrypted (a file from a newer
+/// Kontofux is reported as such, whatever the password); returns the
+/// schema version.
+fn check_versions(sealed: &[u8], newest_schema: u32) -> Result<u32, DatabaseError> {
     if sealed.len() < PREFIX_LEN || &sealed[..MAGIC.len()] != MAGIC {
         return Err(DatabaseError::NotADatabase);
     }
@@ -391,23 +448,19 @@ pub(crate) fn open(
     if schema_version > newest_schema {
         return Err(DatabaseError::UnsupportedVersion(FormatVersion::Schema(schema_version)));
     }
+    Ok(schema_version)
+}
 
-    let key = DatabaseKey::unlock(password, &sealed[..KEY_BLOCK_END])?;
+/// Decrypts the payload of `sealed` (checked by [`check_versions`]) with
+/// `key`'s data key.
+fn decrypt_payload(key: &DatabaseKey, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, DatabaseError> {
     let (header, ciphertext) = sealed.split_at(HEADER_LEN);
     let plaintext = key
         .data_key
         .cipher()
         .decrypt(nonce_ref(&header[PAYLOAD_NONCE_AT..]), Payload { msg: ciphertext, aad: header })
         .map_err(|_| DatabaseError::Corrupted(Corruption::Payload))?;
-    let plaintext = Zeroizing::new(plaintext);
-
-    // Opportunistic: if no stronger key can be made now, the old one still
-    // works and the next unlock tries again.
-    let (key, kdf_upgraded) = match key.with_kdf_at_least(password, minimum_kdf) {
-        Ok(Some(upgraded)) => (upgraded, true),
-        Ok(None) | Err(_) => (key, false),
-    };
-    Ok(Opened { key, kdf_upgraded, schema_version, plaintext })
+    Ok(Zeroizing::new(plaintext))
 }
 
 /// The payload nonce of a sealed file, which changes with every save:
@@ -420,7 +473,17 @@ pub(crate) fn payload_nonce(sealed: &[u8]) -> Option<[u8; NONCE_LEN]> {
     sealed[PAYLOAD_NONCE_AT..HEADER_LEN].try_into().ok()
 }
 
-/// Bytes [`payload_nonce`] needs to see.
+/// The schema version a sealed file's header names, unauthenticated: for
+/// labels and logs only, never to decide how to read it. `None` if
+/// `sealed` is too short to name one or isn't a database file.
+pub(crate) fn schema_version(sealed: &[u8]) -> Option<u32> {
+    if sealed.len() < PAYLOAD_NONCE_AT || &sealed[..MAGIC.len()] != MAGIC {
+        return None;
+    }
+    Some(u32::from_le_bytes(sealed[KEY_BLOCK_END..PAYLOAD_NONCE_AT].try_into().ok()?))
+}
+
+/// Bytes [`payload_nonce`] and [`schema_version`] need to see.
 pub(crate) const HEADER_BYTES: usize = HEADER_LEN;
 
 /// The key block of a sealed file (what [`DatabaseKey::key_block`] is for
@@ -608,11 +671,52 @@ mod tests {
         Ok(opened.plaintext.to_vec())
     }
 
+    /// A copy with the key's own key block opens without the password;
+    /// one with another key block (an earlier password) is refused before
+    /// anything is decrypted, and a damaged payload is told as damage.
+    #[test]
+    fn a_file_with_the_keys_own_key_block_opens_with_the_key_alone() {
+        let key = DatabaseKey::create("pw", TEST_KDF).unwrap();
+        let mut sealed = seal(&key, SCHEMA, b"content").unwrap();
+
+        let (schema, plaintext) = open_with_key(&key, &sealed, SCHEMA).unwrap();
+        assert_eq!((schema, plaintext.as_slice()), (SCHEMA, b"content".as_slice()));
+
+        let other = DatabaseKey::create("pw", TEST_KDF).unwrap();
+        assert!(matches!(open_with_key(&other, &sealed, SCHEMA), Err(DatabaseError::WrongPassword)));
+        assert!(matches!(
+            open_with_key(&key, &sealed, SCHEMA - 1),
+            Err(DatabaseError::UnsupportedVersion(FormatVersion::Schema(SCHEMA)))
+        ));
+        *sealed.last_mut().unwrap() ^= 1;
+        assert!(matches!(open_with_key(&key, &sealed, SCHEMA), Err(DatabaseError::Corrupted(Corruption::Payload))));
+    }
+
     /// Writes a fresh header check after a deliberate change to the key
     /// block, so the change reaches the code behind the check.
     fn fix_header_check(sealed: &mut [u8]) {
         let check = header_check(&sealed[..WRAPPED_END]);
         sealed[WRAPPED_END..KEY_BLOCK_END].copy_from_slice(&check);
+    }
+
+    /// One buffer of exactly the file's size, never grown (which would
+    /// copy it, leaving an unwiped plaintext copy behind), and still the
+    /// envelope `open` reads.
+    #[test]
+    fn sealing_allocates_one_buffer_of_the_files_size() {
+        let key = DatabaseKey::create("pw", TEST_KDF).unwrap();
+        for len in [0, 1, 4096, 1 << 20] {
+            let plaintext = vec![0x5a; len];
+
+            let sealed = seal(&key, SCHEMA, &plaintext).unwrap();
+
+            assert_eq!(sealed.len(), HEADER_LEN + len + TAG_LEN, "{len}");
+            assert_eq!(sealed.capacity(), sealed.len(), "{len}");
+            assert_eq!(open_plaintext("pw", &sealed).unwrap(), plaintext, "{len}");
+            if len > 64 {
+                assert!(!sealed.windows(64).any(|window| window == &plaintext[..64]), "encrypted: {len}");
+            }
+        }
     }
 
     fn data_key_of(key: &DatabaseKey) -> [u8; KEY_LEN] {
@@ -888,6 +992,11 @@ mod tests {
     #[test]
     fn recommended_parameters_are_within_the_bounds() {
         assert!(KdfParams::RECOMMENDED.to_argon2().is_some());
+        // See RECOMMENDED: a change needs the backups to know it first.
+        assert_eq!(
+            (KdfParams::RECOMMENDED.m_cost_kib, KdfParams::RECOMMENDED.t_cost, KdfParams::RECOMMENDED.p_cost),
+            (64 * 1024, 3, 4)
+        );
     }
 
     #[test]

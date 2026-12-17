@@ -29,7 +29,9 @@
 #![deny(unsafe_code)]
 
 mod attachments;
+mod backups;
 mod bank_link;
+pub mod consistency;
 pub mod contacts;
 mod crypto;
 mod database;
@@ -39,6 +41,7 @@ mod error;
 mod fingerprint;
 mod fs_atomic;
 mod import;
+mod leftovers;
 mod login_pin;
 mod model;
 mod number_format;
@@ -78,12 +81,14 @@ pub use attachments::{
     content_hash, AttachmentError, BlobError, BlobStore, GarbageReport, NewStatement, StatementCounts, StoredBlob,
     MAX_ATTACHMENT_LEN, UNREFERENCED_BLOB_GRACE,
 };
+pub use backups::{BackupClass, BackupEntry, BackupId, BackupKind, BackupReason, PasswordEra, KEEP_BEFORE_CHANGE};
 pub use bank_link::{LinkDecision, LinkError, LinkProposal};
 pub use crypto::{BlobKey, DatabaseKey};
 pub use database::{AccountDeletion, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError};
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
 pub use import::{ImportAccountMatch, ImportSummary, ParsedStatement, MAX_IMPORT_FILE_LEN};
+pub use leftovers::Leftovers;
 pub use login_pin::{LoginSecret, LoginSecretError, PinChange, PinStorage};
 pub use model::{
     Account, AccountGroup, AccountLink, AccountServices, AccountType, Attachment, AttachmentKind, Availability,
@@ -100,8 +105,14 @@ pub use payments::{
     Reconciliation,
 };
 pub use reports::Category;
-pub use settings::{AutoLock, ColorPalette, DecimalSeparator, FlickerSettings, Language, Settings, SettingsError};
-pub use storage::{DatabaseFile, UnlockedDatabase};
+pub use settings::{
+    AutoLock, BackupInterval, BackupSettings, ColorPalette, DecimalSeparator, FlickerSettings, Language, Settings,
+    SettingsError,
+};
+pub use storage::{
+    BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, Conversion, CopyError, DatabaseFile,
+    OutsideVersion, ReplacedFile, Restored, SaveReport, UnlockedDatabase,
+};
 pub use sync::{
     BalanceUpdate, BankStatement, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions,
     MAX_DISMISSED_PER_ACCOUNT, MAX_STATEMENTS_PER_ACCOUNT,
@@ -187,7 +198,9 @@ pub fn open_database(path: &Path, password: &str) -> Result<UnlockedDatabase, Da
 /// should start with real content, not demo data) or left empty aside from
 /// the default category tree.
 ///
-/// Never overwrites an existing file ([`DatabaseError::AlreadyExists`]).
+/// Never overwrites an existing file ([`DatabaseError::AlreadyExists`]),
+/// and refuses next to backups of an earlier database
+/// ([`DatabaseError::LeftoversExist`], see [`database_leftovers`]).
 /// Runs the key derivation, so call it off the UI thread.
 pub fn create_database(
     path: &Path,
@@ -207,9 +220,11 @@ pub fn create_database(
 /// Nothing is written: the change takes effect when the database is next
 /// saved with the returned key, which replaces the file atomically (until
 /// then it still opens with the current password; afterwards only with the
-/// new one) and replaces the backup. Attachment blobs stay readable: each
-/// has its own key, stored in the database. Runs the key derivation twice,
-/// so call it off the UI thread.
+/// new one) and first keeps the file from before in `backups/`. Backups
+/// are never rewritten: each still opens with the password it was made
+/// with. Attachment blobs stay readable: each has its own key, stored in
+/// the database. Runs the key derivation twice, so call it off the UI
+/// thread.
 pub fn change_password(
     key: &DatabaseKey,
     current_password: &str,
@@ -219,31 +234,112 @@ pub fn change_password(
 }
 
 /// Encrypts `database` with the already unlocked `key` and atomically
-/// rewrites `file`, keeping the previous generation as backup (see
-/// [`DatabaseFile`]). No key derivation: fast enough to run after every
-/// change, though it still does file I/O and belongs off the UI thread.
+/// rewrites `file`, keeping the previous generation as backup (and the
+/// automatic backup when it is due, see [`DatabaseFile::set_backup_policy`]).
+/// No key derivation: fast enough to run after every change, though it
+/// still does file I/O and belongs off the UI thread.
 ///
 /// Refuses with [`DatabaseError::ChangedOnDisk`] to overwrite a file that
 /// something else replaced since this session read or last wrote it.
-pub fn save_database(file: &DatabaseFile, key: &DatabaseKey, database: &Database) -> Result<(), DatabaseError> {
+pub fn save_database(file: &DatabaseFile, key: &DatabaseKey, database: &Database) -> Result<SaveReport, DatabaseError> {
     file.save(key, database)
 }
 
-/// Whether the database at `path` has a backup of an earlier version
-/// (`<name>.bak`: the version a session started from, written by its first
-/// save).
-pub fn database_backup_exists(path: &Path) -> bool {
-    storage::backup_exists(path)
+/// The schema version the header of the database file at `path` names,
+/// read without the password and unauthenticated: for labels and logs only
+/// (e.g. which version a file Kontofux can't read was written with).
+/// `None` if the file is no database file; [`std::io::ErrorKind::NotFound`]
+/// is `Ok(None)` too. Reads the first 150 bytes only.
+pub fn peek_schema_version(path: &Path) -> std::io::Result<Option<u32>> {
+    storage::peek_schema_version(path)
 }
 
-/// Makes the backup of the database at `path` the database again, for a
-/// file that can't be opened because it is damaged. The damaged file is
-/// kept as `<name>.damaged` (returned), never deleted; the backup stays.
-/// Changes made after the backup was written are not in it. Refuses with
-/// [`DatabaseError::Locked`] while the database is open. Does file I/O:
+/// The schema version this build writes; a database file with an older
+/// one is converted when it is opened (see [`peek_schema_version`]).
+pub const CURRENT_SCHEMA_VERSION: u32 = schema::CURRENT_VERSION;
+
+/// The time of the oldest content any backup of the database at `path`
+/// holds (`.bak`, `.v<N>.bak`, legacy `.damaged` files, `backups/`), for
+/// [`BlobStore::collect_garbage`]: attachment files retired after it may
+/// still belong to a backup. `None` without backups. Does file I/O: call
+/// it off the UI thread.
+pub fn oldest_backup_time(path: &Path) -> std::io::Result<Option<std::time::SystemTime>> {
+    backups::oldest_content_time(path)
+}
+
+/// The backups of the database at `path`, newest first (see
+/// [`BackupEntry`]): those in `backups/` and the older copies next to the
+/// file (`.bak`, `.v<N>.bak`, `.damaged`). Which password each opens with
+/// is told by comparing its key block with `key`'s (the session's), or,
+/// while the database is locked, with the database file's. Reads only the
+/// first bytes of each file: call it off the UI thread.
+pub fn list_backups(path: &Path, key: Option<&DatabaseKey>) -> std::io::Result<Vec<BackupEntry>> {
+    backups::list(path, key.map(|key| key.key_block().as_slice()))
+}
+
+/// Deletes the backup `id` of the database at `path`, durably (one that is
+/// gone already counts as deleted). Does file I/O: call it off the UI
+/// thread.
+pub fn delete_backup(path: &Path, id: &BackupId) -> std::io::Result<()> {
+    backups::delete(path, id)
+}
+
+/// Opens the backup `id` of the database at `path` to restore it (see
+/// [`restore_backup`]), changing nothing: decrypts it with the session's
+/// key or with the password it was made with ([`BackupUnlock`]), and
+/// decodes it. [`DatabaseError::Corrupted`] means it is damaged and can't
+/// be restored; [`DatabaseError::WrongPassword`] with a key means it was
+/// made with another password. Runs the key derivation for a password:
 /// call it off the UI thread.
-pub fn restore_database_backup(path: &Path) -> Result<Option<std::path::PathBuf>, DatabaseError> {
-    storage::restore_backup(path)
+pub fn open_backup(path: &Path, id: &BackupId, unlock: BackupUnlock<'_>) -> Result<BackupCandidate, DatabaseError> {
+    storage::open_backup(path, id, unlock)
+}
+
+/// Makes the opened backup `candidate` the database at `path` and returns
+/// it open, without a second key derivation: the current file is kept
+/// first (as `replaced` says: a `before-restore` backup, whose restore
+/// undoes it, or a `set-aside` file), the backup's unfinished payment
+/// orders get an unknown outcome, and the backup replaces the file
+/// atomically. Refuses with [`DatabaseError::Locked`] while a session has
+/// the database open; on failure the database file is unchanged. Does file
+/// I/O: call it off the UI thread.
+pub fn restore_backup(
+    path: &Path,
+    candidate: BackupCandidate,
+    replaced: ReplacedFile,
+    now: std::time::SystemTime,
+) -> Result<(UnlockedDatabase, Restored), DatabaseError> {
+    storage::restore(path, candidate, replaced, now)
+}
+
+/// What an earlier database left next to the database file at `path`:
+/// its backups and documents (counts only, nothing is opened). Next to a
+/// missing database file they mean the database was lost or moved, and
+/// creating a new one would endanger them: [`create_database`] refuses
+/// while they hold backups ([`DatabaseError::LeftoversExist`]). Does file
+/// I/O: call it off the UI thread.
+pub fn database_leftovers(path: &Path) -> std::io::Result<Leftovers> {
+    leftovers::find(path)
+}
+
+/// The name of the folder [`set_aside_database_leftovers`] moves the
+/// leftovers into at `now` (`orphaned-<UTC time>`, next to the database).
+pub fn leftovers_folder_name(now: std::time::SystemTime) -> String {
+    leftovers::folder_name(now)
+}
+
+/// Moves the leftovers of an earlier database next to the missing file at
+/// `path` into the folder [`leftovers_folder_name`] names, by renaming:
+/// nothing is copied or deleted. Returns that folder, `None` if nothing
+/// was left. Refuses with [`DatabaseError::AlreadyExists`] if the database
+/// file exists and with [`DatabaseError::Locked`] while it is open; after a
+/// failure, calling it again with the same `now` moves the rest into the
+/// same folder. Does file I/O: call it off the UI thread.
+pub fn set_aside_database_leftovers(
+    path: &Path,
+    now: std::time::SystemTime,
+) -> Result<Option<std::path::PathBuf>, DatabaseError> {
+    storage::set_aside_leftovers(path, now)
 }
 
 /// Loads user preferences from `path`, creating the file with default

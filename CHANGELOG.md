@@ -7,6 +7,67 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+### Added
+
+- Backups of your database, in the folder `backups/` next to it: one when
+  you first change something each day (or week), one before an import,
+  before deleting an account or a category, before a password change and
+  before a restore, and one whenever you choose **Back Up Now**. A backup
+  costs little space until the database changes after it.
+- Preferences → **Backups**: turn automatic backups on or off, choose how
+  often and how many are kept (2 to 50, 10 by default; the five newest from
+  before risky changes are kept), open the folder, and see every backup
+  with its reason, size and whether it opens with another password than
+  your database has now. Each can be restored or deleted;
+  **Delete Backups With Another Password…** deletes those you no longer
+  want after a password change.
+- Restoring a backup first checks it (asking for its password if it was
+  made with another one) and says what it holds and what restoring
+  changes. Your current database is kept as a backup first, and **Undo**
+  brings it back. Payment orders that were not finished in the backup are
+  never sent again: their outcome is marked as unknown. The password page
+  offers the same list when the database is damaged or missing.
+- Main menu → **Save a Copy…** saves a copy of the database where you
+  choose, for example on a USB stick, after saying that it opens with your
+  current password and holds the remembered bank PINs.
+- When another program replaced the database file while Kontofux had it
+  open, **Keep My Version…** saves your version over it; the other version
+  is kept as a backup.
+- Kontofux tells you when it converts your database to a newer format
+  ("Converting Database…" while unlocking), and that the old file is kept
+  for older versions of Kontofux.
+
+### Changed
+
+- Changing your password no longer deletes the copies Kontofux keeps: the
+  backup of the last session, the original of a converted database and
+  every backup keep opening with the password they were made with, until
+  you delete them. After a password change Kontofux tells you how many
+  backups still open with the earlier password.
+- Documents (statements, receipts) a backup still refers to are kept as
+  long as that backup exists.
+- The strength text under a weak password is shown in red.
+- Saving needs less memory, and the backup of the last session is made
+  without reading and writing the whole database again.
+
+### Fixed
+
+- If the database file is missing but backups or documents of it are
+  there, Kontofux no longer offers to create a new database that would
+  replace them: it offers to restore a backup or to start over, moving what
+  it found into a folder of its own (nothing is deleted).
+- The backup of the last session is no longer replaced by a database file
+  that was damaged on disk or changed by another program.
+- Restoring a backup always leaves a database file in place, also if it is
+  interrupted.
+- A database that opens with the right password but that this version of
+  Kontofux can't read is no longer reported as damaged; Kontofux says so,
+  offers no restore and leaves the file alone.
+- A change that was refused halfway no longer leaves part of it in the
+  database.
+- A data folder Kontofux can't write to (e.g. on a disk mounted read-only)
+  is named as such instead of "The database file could not be read".
+
 ## [0.0.5] - 2026-12-16
 
 ### Changed

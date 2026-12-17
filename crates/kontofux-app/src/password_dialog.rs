@@ -21,7 +21,7 @@
 // The outcomes of changing the database's password and what the Change
 // Password dialog says about them (see `App::change_password`).
 
-use crate::i18n::gettext;
+use crate::i18n::{gettext, ngettext};
 use crate::message::UserMessage;
 
 /// Why the password was not changed.
@@ -51,18 +51,34 @@ impl ChangePasswordError {
 /// The password was changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasswordChanged {
-    /// The database is saved with the new password.
-    Saved,
+    /// The database is saved with the new password; this many backups
+    /// (all made before) still open with an earlier one.
+    Saved { with_earlier_password: usize },
     /// The save failed: the file still opens with the old password until
     /// a save succeeds.
     NotSavedYet,
 }
 
 impl PasswordChanged {
+    /// The label of the toast's button that shows the backups (to delete
+    /// those with an earlier password), if there are any.
+    pub fn backups_label(self) -> Option<String> {
+        matches!(self, PasswordChanged::Saved { with_earlier_password } if with_earlier_password > 0)
+            .then(|| gettext("_Backups"))
+    }
+
     /// A toast for [`Self::Saved`], an alert for [`Self::NotSavedYet`].
     pub fn message(self) -> UserMessage {
         match self {
-            PasswordChanged::Saved => UserMessage::text(gettext("Password changed")),
+            PasswordChanged::Saved { with_earlier_password: 0 } => UserMessage::text(gettext("Password changed")),
+            PasswordChanged::Saved { with_earlier_password } => UserMessage::text(
+                ngettext(
+                    "Password changed. {n} backup still opens with an earlier password.",
+                    "Password changed. {n} backups still open with an earlier password.",
+                    u32::try_from(with_earlier_password).unwrap_or(u32::MAX),
+                )
+                .replace("{n}", &with_earlier_password.to_string()),
+            ),
             PasswordChanged::NotSavedYet => UserMessage::alert(
                 gettext("New Password Not Saved Yet"),
                 gettext(
@@ -70,5 +86,24 @@ impl PasswordChanged {
                 ),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The toast tells of backups with an earlier password, and offers
+    /// them, only when there are some.
+    #[test]
+    fn the_changed_toast_names_backups_with_an_earlier_password_only_if_there_are() {
+        let none = PasswordChanged::Saved { with_earlier_password: 0 };
+        assert_eq!(none.message().body, "Password changed");
+        assert_eq!(none.backups_label(), None);
+
+        let two = PasswordChanged::Saved { with_earlier_password: 2 };
+        assert_eq!(two.message().body, "Password changed. 2 backups still open with an earlier password.");
+        assert_eq!(two.backups_label().as_deref(), Some("_Backups"));
+        assert_eq!(PasswordChanged::NotSavedYet.backups_label(), None);
     }
 }

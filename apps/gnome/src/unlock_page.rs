@@ -19,9 +19,10 @@
  */
 
 // The pages of `KontofuxWindow` before the database is unlocked: the
-// password page and the first-start setup page, their busy states and
-// error messages, and the offer to restore the backup when the database
-// file is damaged.
+// password page, the first-start setup page and the page for a missing
+// database next to an earlier one's backups, their busy states and error
+// messages, and the offer to restore a backup (`crate::backups_page`) when
+// the database file is damaged or missing.
 //
 // Unlocking and creating run the deliberately slow password key
 // derivation on a worker thread (`App::unlock`, `App::create`). Passwords
@@ -35,9 +36,14 @@ use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 
+use crate::plain_text::PlainDescriptionExt;
 use crate::window::KontofuxWindow;
+use kontofux_app::backups::RestoredBackup;
+use kontofux_app::message::UserMessage;
 use kontofux_app::unlock_page::{
-    password_strength, strength_text, validate_new_password, NewPasswordError, PasswordStrength, MIN_PASSWORD_LEN,
+    missing_database_message, needs_weak_confirmation, password_strength, restore_backup_label, start_over_label,
+    strength_text, validate_new_password, weak_password_warning, CreateError, FirstPage, NewPasswordError,
+    PasswordStrength, StartOverError, UnlockStage,
 };
 
 impl KontofuxWindow {
@@ -60,9 +66,26 @@ impl KontofuxWindow {
         let win = self.downgrade();
         imp.restore_backup_button.connect_clicked(move |_| {
             if let Some(w) = win.upgrade() {
-                w.confirm_restore_backup();
+                crate::backups_page::present_restore_dialog(&w);
             }
         });
+        let win = self.downgrade();
+        imp.recover_restore_button.connect_clicked(move |_| {
+            if let Some(w) = win.upgrade() {
+                crate::backups_page::present_restore_dialog(&w);
+            }
+        });
+        let win = self.downgrade();
+        imp.recover_start_over_button.connect_clicked(move |_| {
+            if let Some(w) = win.upgrade() {
+                w.confirm_start_over();
+            }
+        });
+        let message = missing_database_message();
+        imp.recover_status_page.set_title(message.heading.as_deref().unwrap_or_default());
+        imp.recover_status_page.set_plain_description(&message.body);
+        imp.recover_restore_button.set_label(&restore_backup_label());
+        imp.recover_start_over_button.set_label(&start_over_label());
         let win = self.downgrade();
         imp.show_database_button.connect_clicked(move |_| {
             if let Some(w) = win.upgrade() {
@@ -104,12 +127,70 @@ impl KontofuxWindow {
         });
     }
 
-    /// Shows the first page: the first start (no database file yet) asks
-    /// the user to choose a password; every subsequent start asks them to
-    /// unlock instead. Called once the window belongs to the application.
+    /// Shows the first page once it is decided on a worker (see
+    /// `FirstPage`): the first start (nothing in the data directory) asks
+    /// the user to choose a password, a missing database next to an
+    /// earlier one's backups offers to restore or start over, every other
+    /// start asks to unlock. Called once the window belongs to the
+    /// application, and again when what decides it changed.
     pub(crate) fn show_first_page(&self) {
-        let initial_page = if self.app().core().dirs().database_path().exists() { "login" } else { "setup" };
-        self.imp().stack.set_visible_child_name(initial_page);
+        let imp = self.imp();
+        imp.stack.set_visible_child_name("starting");
+        let deciding = self.app().core().first_page();
+        let weak_win = self.downgrade();
+        glib::spawn_future_local(async move {
+            let page = deciding.await;
+            let Some(win) = weak_win.upgrade() else { return };
+            let imp = win.imp();
+            // The session started meanwhile (another window), or the
+            // database locked: that page stays.
+            if imp.stack.visible_child_name().as_deref() != Some("starting") || win.app().session().is_some() {
+                return;
+            }
+            match page {
+                FirstPage::Login => imp.stack.set_visible_child_name("login"),
+                FirstPage::Setup => imp.stack.set_visible_child_name("setup"),
+                FirstPage::Recover(left) => {
+                    imp.recover_error_label.set_visible(false);
+                    let backups = left.backup || left.migration_originals > 0 || left.backups > 0;
+                    imp.recover_restore_button.set_visible(backups);
+                    imp.stack.set_visible_child_name("recover");
+                }
+            }
+        });
+    }
+
+    /// Asks whether to start over with an empty database next to an
+    /// earlier one's leftovers, then moves them aside and shows the setup
+    /// page.
+    fn confirm_start_over(&self) {
+        let plan = self.app().core().plan_start_over();
+        let weak_win = self.downgrade();
+        crate::widgets::ask(self, &plan.question(), move || {
+            let Some(win) = weak_win.upgrade() else { return };
+            let imp = win.imp();
+            imp.recover_error_label.set_visible(false);
+            imp.recover_restore_button.set_sensitive(false);
+            imp.recover_start_over_button.set_sensitive(false);
+            let moving = win.app().core().start_over(plan);
+            let weak_win = win.downgrade();
+            glib::spawn_future_local(async move {
+                let result = moving.await;
+                let Some(win) = weak_win.upgrade() else { return };
+                let imp = win.imp();
+                imp.recover_restore_button.set_sensitive(true);
+                imp.recover_start_over_button.set_sensitive(true);
+                match result {
+                    Ok(()) => imp.stack.set_visible_child_name("setup"),
+                    // Unlock it instead.
+                    Err(StartOverError::DatabaseFound) => win.show_first_page(),
+                    Err(error) => {
+                        imp.recover_error_label.set_label(&error.message().body);
+                        imp.recover_error_label.set_visible(true);
+                    }
+                }
+            });
+        });
     }
 
     /// Unlocks the database with the typed password on a worker thread.
@@ -120,9 +201,15 @@ impl KontofuxWindow {
         imp.login_error_label.set_visible(false);
         imp.restore_backup_button.set_visible(false);
         imp.show_database_button.set_visible(false);
-        self.set_login_busy(true);
+        self.set_login_busy(Some(UnlockStage::Unlocking));
 
-        let unlocking = self.app().core().unlock(password, self.still_open());
+        let weak_win = self.downgrade();
+        let on_stage = move |stage| {
+            if let (UnlockStage::Converting, Some(win)) = (stage, weak_win.upgrade()) {
+                win.set_login_busy(Some(stage));
+            }
+        };
+        let unlocking = self.app().core().unlock(password, self.still_open(), on_stage);
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
             let result = unlocking.await;
@@ -130,7 +217,7 @@ impl KontofuxWindow {
             let Some(win) = weak_win.upgrade() else {
                 return;
             };
-            win.set_login_busy(false);
+            win.set_login_busy(None);
             match result {
                 // The application's observer shows the session, and what
                 // it found, in every window.
@@ -165,11 +252,11 @@ impl KontofuxWindow {
 
     /// Shows the "Restore Backup…" button if there is a backup to restore.
     fn offer_backup(&self) {
-        let path = self.app().core().dirs().database_path();
+        let listing = self.app().core().backups();
         let weak_win = self.downgrade();
         glib::spawn_future_local(async move {
-            let exists = gio::spawn_blocking(move || kontofux_core::database_backup_exists(&path)).await;
-            if let (Ok(true), Some(win)) = (exists, weak_win.upgrade()) {
+            let restorable = listing.await.is_ok_and(|list| list.rows.iter().any(|row| row.restorable));
+            if let (true, Some(win)) = (restorable, weak_win.upgrade()) {
                 win.imp().restore_backup_button.set_visible(true);
             }
         });
@@ -186,60 +273,22 @@ impl KontofuxWindow {
         });
     }
 
-    fn confirm_restore_backup(&self) {
-        let dialog = adw::AlertDialog::new(
-            Some(&gettext("Restore the Backup?")),
-            Some(&gettext(
-                "The database file is damaged. Kontofux keeps a backup of the database as it was when you last started working with it. Changes made after that are not in the backup.\n\nThe damaged file is kept next to the database, so nothing is deleted.",
-            )),
-        );
-        dialog.add_response("cancel", &gettext("_Cancel"));
-        dialog.add_response("restore", &gettext("_Restore Backup"));
-        dialog.set_response_appearance("restore", adw::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
-        let weak_win = self.downgrade();
-        dialog.connect_response(Some("restore"), move |_, _| {
-            if let Some(win) = weak_win.upgrade() {
-                win.restore_backup();
-            }
-        });
-        dialog.present(Some(self));
-    }
-
-    fn restore_backup(&self) {
+    /// Shows on the password page that a backup is being restored (the
+    /// password field waits), or no longer.
+    pub(crate) fn show_restoring(&self, restoring: bool) {
         let imp = self.imp();
-        imp.restore_backup_button.set_visible(false);
-        imp.show_database_button.set_visible(false);
-        imp.login_error_label.set_visible(false);
-        let path = self.app().core().dirs().database_path();
-        let weak_win = self.downgrade();
-        glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || kontofux_core::restore_database_backup(&path)).await;
-            let Some(win) = weak_win.upgrade() else {
-                return;
-            };
-            match result {
-                Ok(Ok(set_aside)) => {
-                    let message = match set_aside.as_ref().and_then(|path| path.file_name()) {
-                        Some(name) => gettext(
-                            "The backup was restored; the damaged file was kept as “{file}”. Enter your password to open the backup.",
-                        )
-                        .replace("{file}", &name.to_string_lossy()),
-                        None => gettext("The backup was restored. Enter your password to open it."),
-                    };
-                    log::info!("Restored the database backup");
-                    win.show_login_error(&message);
-                }
-                Ok(Err(e)) => {
-                    log::error!("Failed to restore the database backup: {e}");
-                    win.show_login_error(&gettext("The backup could not be restored."));
-                }
-                Err(_) => {
-                    log::error!("Failed to restore the database backup: the worker thread panicked");
-                    win.show_login_error(&gettext("The backup could not be restored."));
-                }
-            }
+        if restoring {
+            imp.login_error_label.set_visible(false);
+            imp.restore_backup_button.set_visible(false);
+            imp.show_database_button.set_visible(false);
+            imp.stack.set_visible_child_name("login");
+        }
+        imp.password_entry.set_sensitive(!restoring);
+        imp.login_button.set_sensitive(!restoring);
+        imp.login_button.set_label(&if restoring {
+            kontofux_app::backups::restoring_label()
+        } else {
+            gettext("Unlock")
         });
     }
 
@@ -282,7 +331,7 @@ impl KontofuxWindow {
         }
 
         drop(confirm);
-        if !confirmed_weak && password_strength(&password) == PasswordStrength::Weak {
+        if needs_weak_confirmation(&password, confirmed_weak) {
             drop(password);
             // Asked from the next main-loop iteration: Enter in the confirm
             // entry lands here from within its own handler.
@@ -322,6 +371,8 @@ impl KontofuxWindow {
 
             match result {
                 Ok(_) => {}
+                // The page for an earlier database's backups says why.
+                Err(CreateError::LeftoversFound) => win.show_first_page(),
                 Err(error) => win.show_setup_error(&error.message().body),
             }
         });
@@ -341,17 +392,37 @@ impl KontofuxWindow {
     /// so disabling that same still-focused entry inline would be exactly
     /// the reentrancy that trips GTK's "did not receive a focus-out event"
     /// warning. Deferring to the next main-loop iteration sidesteps that.
-    fn set_login_busy(&self, busy: bool) {
+    ///
+    /// A database that is converted shows a spinner next to the label: it
+    /// takes longer. The stages arrive in order, each deferred alike.
+    fn set_login_busy(&self, busy: Option<UnlockStage>) {
         let win = self.downgrade();
         glib::idle_add_local_once(move || {
             let Some(win) = win.upgrade() else {
                 return;
             };
             let imp = win.imp();
-            imp.password_entry.set_sensitive(!busy);
-            imp.login_button.set_sensitive(!busy);
-            imp.login_button.set_label(&if busy { gettext("Unlocking…") } else { gettext("Unlock") });
+            imp.password_entry.set_sensitive(busy.is_none());
+            imp.login_button.set_sensitive(busy.is_none());
+            match busy {
+                None => imp.login_button.set_label(&gettext("Unlock")),
+                Some(UnlockStage::Unlocking) => imp.login_button.set_label(&UnlockStage::Unlocking.label()),
+                Some(stage @ UnlockStage::Converting) => {
+                    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    content.set_halign(gtk::Align::Center);
+                    content.append(&adw::Spinner::new());
+                    content.append(&gtk::Label::new(Some(&stage.label())));
+                    imp.login_button.set_child(Some(&content));
+                }
+            }
         });
+    }
+
+    /// Tells once that the database was converted, and where the old file
+    /// is.
+    pub(crate) fn report_converted(&self, converted: &kontofux_app::unlock_page::Converted) {
+        let message = converted.message();
+        crate::widgets::alert(self, message.heading.as_deref().unwrap_or_default(), &message.body);
     }
 
     /// Enables/disables the setup form and shows progress on its button
@@ -406,17 +477,44 @@ impl KontofuxWindow {
     /// Tells the user that `count` payments were being sent when Kontofux
     /// stopped last time, so their outcome is unknown.
     pub(crate) fn report_interrupted_payments(&self, count: usize) {
-        let dialog = adw::AlertDialog::new(
-            Some(&gettext("Payment Outcome Unknown")),
-            Some(
-                &ngettext(
-                    "Kontofux stopped while sending a payment. Check your account to see whether the bank executed it before you send it again.",
-                    "Kontofux stopped while sending {n} payments. Check your account to see whether the bank executed them before you send them again.",
-                    u32::try_from(count).unwrap_or(u32::MAX),
-                )
-                .replace("{n}", &count.to_string()),
-            ),
-        );
+        let body = ngettext(
+            "Kontofux stopped while sending {n} payment. Check your account to see whether the bank executed it before you send it again.",
+            "Kontofux stopped while sending {n} payments. Check your account to see whether the bank executed them before you send them again.",
+            u32::try_from(count).unwrap_or(u32::MAX),
+        )
+        .replace("{n}", &count.to_string());
+        self.report_unknown_payments(&UserMessage::alert(gettext("Payment Outcome Unknown"), body));
+    }
+
+    /// Says that a backup was restored, offering to undo it, and tells of
+    /// the payment orders of it whose outcome is unknown now.
+    pub(crate) fn report_restored(&self, restored: &RestoredBackup) {
+        let message = restored.message();
+        let mut toast = crate::plain_text::toast_builder().title(message.body);
+        if let Some(before) = restored.before_restore.clone() {
+            toast = toast.button_label(RestoredBackup::undo_label());
+            let built = toast.build();
+            let weak = self.downgrade();
+            built.connect_button_clicked(move |_| {
+                if let Some(win) = weak.upgrade() {
+                    crate::backups_page::undo_restore(&win, before.clone());
+                }
+            });
+            self.add_toast(built);
+        } else {
+            self.add_toast(toast.build());
+        }
+        if let Some(orders) = restored.orders_message() {
+            self.report_unknown_payments(&orders);
+        }
+    }
+
+    /// An alert about payments whose outcome is unknown, offering the
+    /// payment orders.
+    fn report_unknown_payments(&self, message: &UserMessage) {
+        let dialog = adw::AlertDialog::new(message.heading.as_deref(), Some(&message.body));
+        dialog.set_heading_use_markup(false);
+        dialog.set_body_use_markup(false);
         dialog.add_response("close", &gettext("_Close"));
         dialog.add_response("orders", &gettext("_Payment Orders"));
         dialog.set_response_appearance("orders", adw::ResponseAppearance::Suggested);
@@ -446,7 +544,7 @@ pub(crate) fn prepare_strength(bar: &gtk::LevelBar) {
 }
 
 /// Shows how strong the password in `entry` is (nothing while it is
-/// empty).
+/// empty); the text of a weak one in the error colour, a warning.
 pub(crate) fn show_strength(bar: &gtk::LevelBar, label: &gtk::Label, entry: &impl IsA<gtk::Editable>) {
     let password = crate::secure_text::read_text(entry);
     let strength = (!password.is_empty()).then(|| password_strength(&password));
@@ -455,25 +553,19 @@ pub(crate) fn show_strength(bar: &gtk::LevelBar, label: &gtk::Label, entry: &imp
     if let Some(strength) = strength {
         bar.set_value(f64::from(strength as u8 + 1));
         label.set_text(&strength_text(strength));
+        let weak = strength == PasswordStrength::Weak;
+        // Dimmed, the error colour would be hard to read.
+        for (class, on) in [("error", weak), ("dim-label", !weak)] {
+            if on {
+                label.add_css_class(class);
+            } else {
+                label.remove_css_class(class);
+            }
+        }
     }
 }
 
 /// Asks whether to use a weak password anyway; `on_use` runs if so.
 pub(crate) fn confirm_weak_password(parent: &impl IsA<gtk::Widget>, on_use: impl Fn() + 'static) {
-    let dialog = adw::AlertDialog::new(
-        Some(&gettext("Use a Weak Password?")),
-        Some(
-            &gettext(
-                "This password is easy to guess. Everything in Kontofux, including remembered bank PINs, is only as safe as it. A good password has at least {n} characters; several unrelated words make one that is easy to remember.",
-            )
-            .replace("{n}", &MIN_PASSWORD_LEN.to_string()),
-        ),
-    );
-    dialog.add_response("change", &gettext("_Choose Another"));
-    dialog.add_response("use", &gettext("_Use Anyway"));
-    dialog.set_response_appearance("use", adw::ResponseAppearance::Destructive);
-    dialog.set_default_response(Some("change"));
-    dialog.set_close_response("change");
-    dialog.connect_response(Some("use"), move |_, _| on_use());
-    dialog.present(Some(parent));
+    crate::widgets::ask(parent, &weak_password_warning(), on_use);
 }

@@ -35,10 +35,10 @@ use kontofux_app::lifecycle::LockTrigger;
 use kontofux_app::password_dialog::{ChangePasswordError, PasswordChanged};
 use kontofux_app::saver::SAVE_DELAY;
 use kontofux_app::undo::UndoOutcome;
-use kontofux_app::unlock_page::UnlockError;
+use kontofux_app::unlock_page::{Converted, CreateError, FirstPage, UnlockError, UnlockStage};
 use kontofux_core::{
-    AccountType, AutoLock, Currency, Database, DatabaseError, Money, PaymentDraft, PaymentOrder, PaymentOrderKind,
-    PaymentOrderState, PaymentRules, Settings, Timestamp,
+    AccountType, AutoLock, Currency, Database, DatabaseError, Leftovers, Money, PaymentDraft, PaymentOrder,
+    PaymentOrderKind, PaymentOrderState, PaymentRules, Settings, Timestamp,
 };
 
 use support::{Fixture, PASSWORD};
@@ -53,6 +53,12 @@ fn has_account(db: &Database, name: &str) -> bool {
     db.account_groups.iter().flat_map(|group| &group.accounts).any(|account| account.name == name)
 }
 
+/// What a session start says when it found `interrupted` payments and
+/// nothing else.
+fn plain_start(interrupted: usize) -> Unlocked {
+    Unlocked { interrupted_payments: interrupted, restored: None, converted: None }
+}
+
 /// The database as it is on disk; the application must be locked.
 fn reopen(fixture: &Fixture, password: &str) -> Result<Database, DatabaseError> {
     kontofux_core::open_database(&fixture.app.dirs().database_path(), password).map(|unlocked| unlocked.database)
@@ -62,9 +68,9 @@ fn reopen(fixture: &Fixture, password: &str) -> Result<Database, DatabaseError> 
 fn unlocking_starts_the_session_and_its_analysis() {
     let fixture = Fixture::new("unlock");
 
-    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
+    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true, |_| {}));
 
-    assert_eq!(unlocked, Ok(Some(Unlocked { interrupted_payments: 0 })));
+    assert_eq!(unlocked, Ok(Some(plain_start(0))));
     assert!(fixture.app.session().is_some());
     assert_eq!(fixture.recorder.heard(), ["session started: 0 interrupted"]);
     assert!(fixture.host.timers().contains(&DEBOUNCE), "the analysis is asked for");
@@ -108,9 +114,9 @@ fn payments_interrupted_last_time_are_told_with_the_start_of_the_session() {
     let fixture = Fixture::new("interrupted");
     let order = leave_a_payment_sending(&fixture);
 
-    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
+    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true, |_| {}));
 
-    assert_eq!(unlocked, Ok(Some(Unlocked { interrupted_payments: 1 })));
+    assert_eq!(unlocked, Ok(Some(plain_start(1))));
     assert_eq!(fixture.recorder.heard(), ["session started: 1 interrupted"], "the session's first news");
     assert_eq!(fixture.app.with_database(|db| payment_state(db, order)), Some(PaymentOrderState::Unknown));
     assert!(fixture.app.save_busy(), "the outcome's change is saved");
@@ -124,15 +130,15 @@ fn an_unlock_nobody_wants_any_more_leaves_the_database_untouched_and_locked() {
     let fixture = Fixture::new("unwanted");
     let order = leave_a_payment_sending(&fixture);
 
-    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || false));
+    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || false, |_| {}));
 
     assert_eq!(unlocked, Ok(None));
     assert!(fixture.app.session().is_none());
     assert!(fixture.recorder.heard().is_empty(), "{:?}", fixture.recorder.heard());
     assert!(fixture.host.timers().is_empty(), "no session's timers: {:?}", fixture.host.timers());
     assert_eq!(payment_state(&reopen(&fixture, PASSWORD).unwrap(), order), PaymentOrderState::Sending);
-    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true));
-    assert_eq!(unlocked, Ok(Some(Unlocked { interrupted_payments: 1 })), "the next unlock tells");
+    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true, |_| {}));
+    assert_eq!(unlocked, Ok(Some(plain_start(1))), "the next unlock tells");
 }
 
 #[test]
@@ -147,11 +153,142 @@ fn a_created_database_nobody_wants_any_more_stays_locked() {
     assert!(reopen(&fixture, PASSWORD).is_ok(), "created, and its file lock released");
 }
 
+/// Leaves what an earlier database leaves next to its file: the backup
+/// and an old document nothing refers to.
+fn leave_an_earlier_database(fixture: &Fixture) -> std::path::PathBuf {
+    let data = fixture.app.dirs().app_data_dir();
+    std::fs::create_dir_all(data).unwrap();
+    std::fs::write(data.join("database.kfxdb.bak"), b"the backup").unwrap();
+    leave_an_old_document(data)
+}
+
+/// Leaves a month-old document nothing refers to in `data`'s
+/// `attachments/`; its file.
+fn leave_an_old_document(data: &std::path::Path) -> std::path::PathBuf {
+    std::fs::create_dir_all(data.join("attachments")).unwrap();
+    let blob = data.join("attachments").join(format!("{}.kfxblob", "ab".repeat(16)));
+    std::fs::write(&blob, b"a document").unwrap();
+    let month_ago = std::time::SystemTime::now() - Duration::from_secs(30 * 86_400);
+    std::fs::File::options().write(true).open(&blob).unwrap().set_modified(month_ago).unwrap();
+    blob
+}
+
+#[test]
+fn the_first_page_is_setup_only_when_nothing_was_left() {
+    let fixture = Fixture::without_database("first-page", Settings::default());
+    assert_eq!(fixture.host.wait(fixture.app.first_page()), FirstPage::Setup);
+
+    leave_an_earlier_database(&fixture);
+
+    assert_eq!(
+        fixture.host.wait(fixture.app.first_page()),
+        FirstPage::Recover(Leftovers { backup: true, attachments: 1, ..Leftovers::default() })
+    );
+    assert_eq!(fixture.host.wait(Fixture::new("first-page-login").app.first_page()), FirstPage::Login);
+}
+
+#[test]
+fn starting_over_sets_the_leftovers_aside_and_then_a_database_can_be_created() {
+    let fixture = Fixture::without_database("start-over", Settings::default());
+    let blob = leave_an_earlier_database(&fixture);
+    let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), || true));
+    assert_eq!(created, Err(CreateError::LeftoversFound), "never next to the backups");
+    let plan = fixture.app.plan_start_over();
+
+    assert_eq!(fixture.host.wait(fixture.app.start_over(plan)), Ok(()));
+
+    let folder = fixture.app.dirs().app_data_dir().join(plan.folder_name());
+    assert_eq!(std::fs::read(folder.join("database.kfxdb.bak")).unwrap(), b"the backup");
+    assert!(folder.join("attachments").join(blob.file_name().unwrap()).exists());
+    assert_eq!(fixture.host.wait(fixture.app.first_page()), FirstPage::Setup);
+    let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), || true));
+    assert!(matches!(created, Ok(Some(_))), "{created:?}");
+}
+
+/// Documents that appear next to a database while it is created (a
+/// file-sync tool restoring the folder) belong to an earlier one: the
+/// created database's session must not collect them.
+#[test]
+fn a_created_database_collects_no_documents_it_never_had() {
+    let fixture = Fixture::without_database("create-no-gc", Settings::default());
+    let data = fixture.app.dirs().app_data_dir().to_path_buf();
+    let blob = data.join("attachments").join(format!("{}.kfxblob", "ab".repeat(16)));
+
+    let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), move || {
+        leave_an_old_document(&data);
+        true
+    }));
+
+    assert!(matches!(created, Ok(Some(_))), "{created:?}");
+    // A collection would be a task waiting for its worker.
+    fixture.host.run_until(|| fixture.host.tasks() == 0);
+    assert!(blob.exists(), "the earlier database's document stays");
+}
+
+/// Writes an unreferenced blob last modified `days_ago`; its file.
+fn leave_a_blob(fixture: &Fixture, id: u8, days_ago: u64) -> std::path::PathBuf {
+    let dir = fixture.app.dirs().app_data_dir().join("attachments");
+    std::fs::create_dir_all(&dir).unwrap();
+    let blob = dir.join(format!("{}.kfxblob", format!("{id:02x}").repeat(16)));
+    std::fs::write(&blob, b"a document").unwrap();
+    let modified = std::time::SystemTime::now() - Duration::from_secs(days_ago * 86_400);
+    std::fs::File::options().write(true).open(&blob).unwrap().set_modified(modified).unwrap();
+    blob
+}
+
+/// Leaves a backup in `backups/` whose content is `days_ago` old.
+fn leave_a_backup(fixture: &Fixture, days_ago: u64) {
+    let dir = fixture.app.dirs().app_data_dir().join("backups");
+    std::fs::create_dir_all(&dir).unwrap();
+    let backup = dir.join("2026-11-01T000000Z-manual.kfxdb");
+    std::fs::write(&backup, b"an old backup").unwrap();
+    let modified = std::time::SystemTime::now() - Duration::from_secs(days_ago * 86_400);
+    std::fs::File::options().write(true).open(&backup).unwrap().set_modified(modified).unwrap();
+}
+
+/// The marker a Kontofux from 0.0.6 on keeps in `attachments/`: every
+/// document there that the database dropped is dated by when it did.
+fn mark_documents_dated(fixture: &Fixture) {
+    std::fs::write(fixture.app.dirs().app_data_dir().join("attachments").join(".dated"), b"").unwrap();
+}
+
+#[test]
+fn unlocking_collects_only_documents_no_backup_may_need() {
+    let fixture = Fixture::new("gc-backups");
+    leave_a_backup(&fixture, 45);
+    let before_backup = leave_a_blob(&fixture, 1, 60);
+    let after_backup = leave_a_blob(&fixture, 2, 30);
+    mark_documents_dated(&fixture);
+
+    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true, |_| {}));
+
+    assert!(matches!(unlocked, Ok(Some(_))), "{unlocked:?}");
+    fixture.host.run_until(|| fixture.host.tasks() == 0 && !before_backup.exists());
+    assert!(after_backup.exists(), "retired after the oldest backup: it may need it");
+}
+
+/// Kontofux before 0.0.6 left a document it dropped with the time it was
+/// written: a backup from before the upgrade may still need it, so the
+/// first unlock dates it instead of collecting it.
+#[test]
+fn the_first_unlock_after_the_upgrade_keeps_documents_the_backups_may_need() {
+    let fixture = Fixture::new("gc-upgrade");
+    leave_a_backup(&fixture, 10);
+    let dropped_before_the_upgrade = leave_a_blob(&fixture, 1, 60);
+    let marker = fixture.app.dirs().app_data_dir().join("attachments").join(".dated");
+
+    let unlocked = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true, |_| {}));
+
+    assert!(matches!(unlocked, Ok(Some(_))), "{unlocked:?}");
+    fixture.host.run_until(|| fixture.host.tasks() == 0 && marker.exists());
+    assert!(dropped_before_the_upgrade.exists());
+}
+
 #[test]
 fn a_wrong_password_gives_its_typed_error_and_message() {
     let fixture = Fixture::new("wrong-password");
 
-    let unlocked = fixture.host.wait(fixture.app.unlock("not the password".to_owned().into(), || true));
+    let unlocked = fixture.host.wait(fixture.app.unlock("not the password".to_owned().into(), || true, |_| {}));
 
     let error = unlocked.expect_err("refused");
     assert_eq!(error, UnlockError::WrongPassword);
@@ -167,7 +304,8 @@ fn a_damaged_file_names_where_it_is() {
     let path = fixture.app.dirs().database_path();
     std::fs::write(&path, b"not a database").unwrap();
 
-    let error = fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true)).expect_err("refused");
+    let error =
+        fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true, |_| {})).expect_err("refused");
 
     assert!(error.is_damaged());
     assert!(error.message().body.contains(&path.display().to_string()), "{}", error.message().body);
@@ -236,6 +374,38 @@ fn a_refused_change_is_neither_announced_nor_saved() {
 }
 
 #[test]
+fn a_change_refused_after_it_changed_the_database_leaves_it_as_it_was() {
+    let fixture = Fixture::unlocked("refused-partial");
+    let app = &fixture.app;
+    let (_, token) =
+        app.mutate_with_undo(Change::Ledger, |db| Ok::<_, ()>(add_account(db, "Savings"))).unwrap().unwrap();
+    fixture.recorder.forget();
+    let before = app.database().expect("unlocked");
+
+    let refused = app.try_mutate(Change::Ledger, |db| {
+        add_account(db, "Half done");
+        Err::<(), _>("refused")
+    });
+    let refused_with_undo = app.mutate_with_undo(Change::Ledger, |db| {
+        add_account(db, "Half done too");
+        Err::<(), _>("refused")
+    });
+
+    assert_eq!((refused, refused_with_undo.map(|r| r.map(|_| ()))), (Some(Err("refused")), Some(Err("refused"))));
+    assert_eq!(app.database().as_deref(), Some(&*before), "nothing of the refused changes");
+    assert!(fixture.recorder.heard().is_empty(), "{:?}", fixture.recorder.heard());
+    assert_eq!(app.undo(token), UndoOutcome::Restored, "the change before is still the newest");
+    fixture.host.advance(SAVE_DELAY);
+    fixture.wait_to_hear("saved: true");
+    app.request_lock(LockTrigger::User);
+    fixture.wait_to_hear("locked: User");
+    let saved = reopen(&fixture, PASSWORD).unwrap();
+    assert!(
+        !has_account(&saved, "Half done") && !has_account(&saved, "Half done too") && !has_account(&saved, "Savings")
+    );
+}
+
+#[test]
 fn a_lock_waits_for_the_running_save() {
     let fixture = Fixture::unlocked("lock-save");
     let app = &fixture.app;
@@ -274,7 +444,7 @@ fn inactivity_locks_after_the_configured_time() {
     let settings = Settings { auto_lock: AutoLock::After5Minutes, ..Settings::default() };
     let fixture = Fixture::without_database("inactivity", settings);
     drop(kontofux_core::create_database(&fixture.app.dirs().database_path(), PASSWORD, None).unwrap());
-    fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true)).unwrap();
+    fixture.host.wait(fixture.app.unlock(PASSWORD.to_owned().into(), || true, |_| {})).unwrap();
     let minute = Duration::from_secs(60);
 
     fixture.host.advance(4 * minute);
@@ -408,7 +578,9 @@ fn changing_the_password_saves_the_database_with_the_new_one() {
 
     let changed = host.wait(app.change_password(PASSWORD.to_owned().into(), new.to_owned().into()));
 
-    assert_eq!(changed, Ok(PasswordChanged::Saved));
+    // The file from before the change: before the password change, as the
+    // day's automatic backup, and as `.bak`.
+    assert_eq!(changed, Ok(PasswordChanged::Saved { with_earlier_password: 3 }));
     app.request_lock(LockTrigger::User);
     assert!(app.session().is_none());
     assert!(reopen(&fixture, new).is_ok());
@@ -421,7 +593,7 @@ fn a_new_database_starts_its_session_with_demo_data_in_dev_mode() {
 
     let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), || true));
 
-    assert_eq!(created, Ok(Some(Unlocked { interrupted_payments: 0 })));
+    assert_eq!(created, Ok(Some(plain_start(0))));
     assert_eq!(fixture.recorder.heard()[0], "session started: 0 interrupted");
     assert_eq!(fixture.app.with_database(|db| !db.account_groups.is_empty()), Some(true), "demo data");
     assert!(fixture.app.dirs().database_path().exists());
@@ -470,4 +642,47 @@ fn a_change_while_the_database_locks_is_refused() {
     assert!(fixture.host.timers().is_empty(), "nothing due: {:?}", fixture.host.timers());
     assert_eq!(fixture.app.mutate(Change::Ledger, |db| add_account(db, "Later")), None, "locked");
     fixture.app.remove_observer(token);
+}
+
+/// A database written by an older Kontofux is converted while unlocking:
+/// the password page hears so before the key derivation, the session says
+/// once where the old file is, and the new format is saved at once.
+#[test]
+fn a_database_of_an_older_format_is_converted_and_told_once() {
+    let fixture = Fixture::without_database("converted", Settings::default());
+    let path = fixture.app.dirs().database_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let v1 =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kontofux-core/tests/fixtures/db-v1-sample.kfxdb");
+    std::fs::copy(v1, &path).unwrap();
+    let stages = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&stages);
+
+    let unlocked = fixture.host.wait(fixture.app.unlock(
+        "kontofux-fixture-password".to_owned().into(),
+        || true,
+        move |stage| heard.borrow_mut().push(stage),
+    ));
+
+    assert_eq!(*stages.borrow(), [UnlockStage::Converting]);
+    let converted = unlocked.unwrap().unwrap().converted;
+    assert_eq!(converted, Some(Converted { from_schema: 1, original: "database.kfxdb.v1.bak".into() }));
+    // At once: the manual clock never moves, so a save that waited for the
+    // usual delay would never start. (Whether it still runs when the
+    // unlock ends depends on the worker's speed.)
+    fixture.wait_to_hear("saved: true");
+    assert_eq!(kontofux_core::peek_schema_version(&path).unwrap(), Some(kontofux_core::CURRENT_SCHEMA_VERSION));
+    assert!(path.with_file_name("database.kfxdb.v1.bak").is_file());
+
+    fixture.app.request_lock(LockTrigger::User);
+    fixture.wait_to_hear("locked: User");
+    let stages = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&stages);
+    let again = fixture.host.wait(fixture.app.unlock(
+        "kontofux-fixture-password".to_owned().into(),
+        || true,
+        move |stage| heard.borrow_mut().push(stage),
+    ));
+    assert_eq!(again.unwrap().unwrap().converted, None, "told once");
+    assert_eq!(*stages.borrow(), [UnlockStage::Unlocking]);
 }
