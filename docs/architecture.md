@@ -691,20 +691,25 @@ count on today), then:
   between two accounts in the scope is ignored, so is a securities purchase
   or sale between a cash account and a securities account in it: by its
   linked entry, else by its text (`AssignmentSource::SecuritiesTrade`,
-  `depot/trade_text.rs`: only strong evidence, a word that names a trade, a
-  securities word with a trade word, or a trade word with an ISIN, WKN, the
-  depot's number or bank; never fees, interest, taxes or loans, nor a
-  dividend unless sold; built-in categories but savings win; a test table of
-  German and English bank texts). Which securities account a text means may be
+  `depot/trade_text.rs`: only evidence of one depot, its number in the text,
+  or an ISIN (of a country ISINs use) or a WKN with an explicit word for a
+  purchase or sale; a bank code or a trade word alone never; a text about a
+  fee, interest or a tax first is none, costs after the trade word don't
+  matter; no dividend unless sold; built-in categories but savings win; a
+  test table of German and English bank texts. A false trade would hide
+  money, a missed one stays visible and is suggested for linking). Which securities account a text means may be
   open: it stays in the scope only if all it may be with are in it (those
   paid from the booking's account, else those of which no such account is
   known), else it is moved to or from savings. Dividends and interest are
   income. A transfer to an account in the scope from before Kontofux knows
   its transactions is moved (spending for a credit card), one to an account
-  in another currency too. A card bill without its booking on the card is
-  ignored where the purchases of the cards it may be for (by the scheme its
-  text names) are in the scope, moved to the card where they are outside it,
-  and spending for a card not in Kontofux or from before the card's history.
+  in another currency too; a credit card without any transactions is like
+  one before its history. A card bill whose booking on the card is missing
+  (it would pair them) is never ignored: it may be for another card. It is
+  moved, to the card only where its scheme names exactly that one, and
+  spending where no card's purchases are known then. A salary is taken back
+  (filed under Salary) by money to its payer of its amount, or with "Storno"
+  and the word "Gehalt" and a salary's amount, never by a word part.
   A property test checks that every booked transaction of every scope is in
   exactly one figure or internal with its other side present. An entry dated
   after the current period's end isn't counted yet (`Forecast::ahead`).
@@ -717,8 +722,10 @@ count on today), then:
   left over, the savings rate below the chart, the pace, budget suggestions
   and everyday spending in the forecast, meant to tell what the next periods
   bring: the median of up to 12 complete periods, or of those since a lasting
-  change (the latest three or more, all but one in four beyond the periods
-  before, at least 5 % away and about alike), so a one-off never moves it, a
+  change (the latest three or more, all beyond the periods before but one in
+  four, which must lie beyond their far side, at least 5 % away and about
+  alike, and not a season: the same step a year before, from up to 21
+  periods), so a one-off never moves it, a
   pay rise or new rent counts from the third period on and a fall with an
   extra payment in it from the fourth. Left over is usual income less usual
   spending plus the money usually moved. Payments that come every two months or less often are taken out
