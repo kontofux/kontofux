@@ -87,6 +87,23 @@ impl ScopeContent {
         ScopeContent { cash: depots.len() < accounts.len(), depots, single }
     }
 
+    /// What the sidebar's selection `filter` holds in `database`, its
+    /// accounts in the sidebar's order (groups in theirs, then the accounts
+    /// in each): the one source of the pages and of the Holdings' depot
+    /// order, so a move in the sidebar reorders them too.
+    pub fn of_filter(database: &Database, filter: crate::accounts::AccountFilter) -> ScopeContent {
+        use crate::accounts::AccountFilter;
+        let accounts: Vec<(u64, AccountType)> = database
+            .account_groups
+            .iter()
+            .filter(|group| !matches!(filter, AccountFilter::Group(id) if group.id != id))
+            .flat_map(|group| &group.accounts)
+            .filter(|account| !matches!(filter, AccountFilter::Account(id) if account.id != id))
+            .map(|account| (account.id, account.account_type))
+            .collect();
+        ScopeContent::of(&accounts, matches!(filter, AccountFilter::Account(_)))
+    }
+
     /// No account at all: an empty group.
     pub fn is_empty(&self) -> bool {
         self.depots.is_empty() && !self.cash
@@ -783,6 +800,24 @@ pub fn holdings_items_by_depot(
     items
 }
 
+/// [`position_texts`] of a row among several depots' (`depot`: its depot's
+/// name, `None` with one depot): a closed position names its depot where it
+/// can be seen, an open one (under its depot's heading) for assistive
+/// technology only, so the same security in two depots reads differently.
+pub fn position_texts_among(
+    row: &PositionRow,
+    statement_date: Option<Date>,
+    depot: Option<&str>,
+    settings: Settings,
+) -> PositionTexts {
+    let mut texts = position_texts(row, statement_date, depot.filter(|_| row.closed), settings);
+    if let Some(depot) = depot.filter(|_| !row.closed) {
+        let rest = texts.accessible.strip_prefix(row.name.as_str()).unwrap_or_default().to_string();
+        texts.accessible = format!("{}, {depot}{rest}", row.name);
+    }
+    texts
+}
+
 /// What a depot's heading says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadingTexts {
@@ -856,8 +891,15 @@ pub struct DepotSummary {
 /// The header figures of the depot `account_id` with the positions `rows`.
 pub fn depot_summary(database: &Database, account_id: u64, rows: &[PositionRow]) -> DepotSummary {
     let valuation = database.depot_valuation(account_id);
+    // A new depot, holding nothing and without a statement yet, is worth
+    // nothing (not "unknown", which would make every sum unknown too).
+    let empty = valuation.is_none()
+        && rows.is_empty()
+        && database.depot_snapshots(account_id).is_empty()
+        && database.security_entries(account_id).next().is_none();
+    let nothing = database.account(account_id).map(|account| Money::zero(account.currency())).filter(|_| empty);
     DepotSummary {
-        value: valuation.and_then(|valuation| valuation.total),
+        value: valuation.and_then(|valuation| valuation.total).or(nothing),
         prices: valuation.map(|valuation| (valuation.as_of, valuation.as_of_minutes, valuation.source)),
         incomplete: valuation.is_some_and(|valuation| valuation.incomplete),
         ..summary_of_rows(rows.iter())

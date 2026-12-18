@@ -1070,16 +1070,19 @@ impl KontofuxWindow {
         {
             return;
         }
-        let depots = imp.scope_content.borrow().depots.clone();
-        if depots.is_empty() {
-            return;
-        }
         let app = self.app();
         let session_ref = app.session();
         let Some(session) = session_ref.as_ref() else {
             return;
         };
         let database = &session.database;
+        // From the database, not the pages' last state: a move in the
+        // sidebar (`Change::Sidebar`) reorders the depots without
+        // refreshing the Overview.
+        let depots = kontofux_app::depot_rows::ScopeContent::of_filter(database, imp.selected_filter.get()).depots;
+        if depots.is_empty() {
+            return;
+        }
         let name = kontofux_app::accounts::selection_name(database, imp.selected_filter.get());
         self.holdings_view().update(database, &depots, &name, app.settings(), kontofux_app::dates::today());
         imp.holdings_dirty.set(false);

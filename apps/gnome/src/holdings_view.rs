@@ -45,6 +45,7 @@
 // and kept; the window updates it while it is shown (see `crate::window`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -750,7 +751,9 @@ impl HoldingsView {
         let state = &self.state;
         let pages: Vec<DepotPage> =
             depots.iter().filter_map(|account_id| depot_rows::depot_page(database, *account_id, today)).collect();
-        let ids = |pages: &[DepotPage]| pages.iter().map(|page| page.account_id).collect::<Vec<_>>();
+        // As a set: a new order alone keeps the filter, the open detail and
+        // the scroll position.
+        let ids = |pages: &[DepotPage]| pages.iter().map(|page| page.account_id).collect::<BTreeSet<_>>();
         // The rows show their depot's name and compare their prices' days
         // with its newest statement's.
         let marks =
@@ -780,7 +783,10 @@ impl HoldingsView {
         state.kinds.replace(kinds);
         let movements = match pages.as_slice() {
             [page] => depot_rows::movement_rows(database, page.account_id, None),
-            _ => depot_rows::depots_movement_rows(database, &ids(&pages)),
+            _ => depot_rows::depots_movement_rows(
+                database,
+                &pages.iter().map(|page| page.account_id).collect::<Vec<_>>(),
+            ),
         };
         state.pages.replace(pages);
         self.show_positions(another, rebind);
@@ -1299,9 +1305,11 @@ impl PositionWidgets {
             }
             HoldingsItem::Position(row) => {
                 // Closed positions follow those of all depots: they say whose.
-                let depot = state.depot_name(row.account_id).filter(|_| row.closed);
+                // Open ones say it to screen readers.
+                let depot = state.depot_name(row.account_id);
                 let statement_date = state.statement_date(row.account_id);
-                let texts = depot_rows::position_texts(row, statement_date, depot.as_deref(), state.settings.get());
+                let texts =
+                    depot_rows::position_texts_among(row, statement_date, depot.as_deref(), state.settings.get());
                 self.row.set_title(&texts.title);
                 self.row.set_subtitle(&texts.subtitle);
                 self.value.set_label(&texts.value);
@@ -2262,8 +2270,16 @@ mod tests {
     #[test]
     fn one_depot_in_a_group_shows_exactly_its_own_page() {
         crate::display_test::with_gtk(|| {
-            let database = depot();
+            let mut database = depot();
+            // The group holds a savings account too; its depots are taken as
+            // the window takes them.
+            database.add_account("Investments", "Savings".into(), AccountType::Savings, Money::zero(Currency::EUR));
+            let group = database.group_of(DEPOT).unwrap().id;
             let (view, window, _) = unshown_view(&database);
+            let filter = kontofux_app::accounts::AccountFilter::Group(group);
+            let depots = depot_rows::ScopeContent::of_filter(&database, filter).depots;
+            assert_eq!(depots, [DEPOT]);
+            view.update(&database, &depots, "Investments", Settings::default(), Date::new(2026, 6, 1).unwrap());
 
             let rows = depot_rows::position_rows(&database, DEPOT, 2026);
             let expected = depot_rows::holdings_items(rows, PositionSort::Value, None, true);

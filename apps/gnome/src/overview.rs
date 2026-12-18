@@ -623,19 +623,7 @@ impl KontofuxWindow {
     /// holds in `scope_content`.
     fn update_pages(&self, database: &kontofux_core::Database) {
         let imp = self.imp();
-        let filter = imp.selected_filter.get();
-        let accounts: Vec<(u64, kontofux_core::AccountType)> = database
-            .account_groups
-            .iter()
-            .filter(|group| match filter {
-                AccountFilter::Group(id) => group.id == id,
-                AccountFilter::All | AccountFilter::Account(_) => true,
-            })
-            .flat_map(|group| &group.accounts)
-            .filter(|account| !matches!(filter, AccountFilter::Account(id) if account.id != id))
-            .map(|account| (account.id, account.account_type))
-            .collect();
-        let content = ScopeContent::of(&accounts, matches!(filter, AccountFilter::Account(_)));
+        let content = ScopeContent::of_filter(database, imp.selected_filter.get());
         // Without any account, the window shows "No Accounts Yet" instead.
         let page = if content.is_empty() { "empty-group" } else { "figures" };
         imp.overview_stack.set_visible_child_name(page);

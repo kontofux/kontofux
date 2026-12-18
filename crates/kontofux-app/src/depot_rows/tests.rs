@@ -686,9 +686,16 @@ fn several_depots_add_up_their_figures_only_where_all_are_known_in_one_currency(
         if row.realised_this_year != YearGain::NoSales {
             row.realised_this_year = YearGain::Known(usd);
         }
+        // Its open positions in dollars too, value and gain.
+        row.value = row.value.map(|value| Money::from_minor(value.minor(), usd.currency()));
+        if let Some(gain) = &mut row.gain {
+            gain.amount = Money::from_minor(gain.amount.minor(), usd.currency());
+        }
     }
     let summary = combined_summary(&dollars);
     assert_eq!(summary.value, None);
+    assert_eq!(summary.unrealised, None, "gains in euros and dollars aren't added");
+    assert_eq!(unrealised_text(&summary, settings()).text, UNKNOWN);
     assert_eq!(realised_text(&summary, Currency::EUR, settings()).text, UNKNOWN);
     assert_eq!(left_out_text(&summary), left_out_text(&combined_summary(&pages)), "no position left out");
 }
@@ -769,4 +776,77 @@ fn several_depots_bank_notes_are_named_by_depot() {
     let note = depots_note(&pages).unwrap();
     assert!(note.starts_with("Retirement: Your bank asks for a TAN"), "{note}");
     assert!(!note.contains('\n'), "one line per note");
+}
+
+#[test]
+fn the_depots_of_a_selection_follow_the_sidebars_order_after_a_move() {
+    use crate::accounts::AccountFilter;
+    let mut database = Database::default();
+    let broker = database.add_account("Retirement", "Broker".into(), AccountType::Depot, eur(0));
+    let savings = database.add_account("Retirement", "Savings".into(), AccountType::Savings, eur(0));
+    let fund = database.add_account("Retirement", "Fund".into(), AccountType::Depot, eur(0));
+    let other = database.add_account("Other", "Other Depot".into(), AccountType::Depot, eur(0));
+    let group = database.group_of(fund).unwrap().id;
+    let content = |database: &Database, filter| ScopeContent::of_filter(database, filter);
+    assert_eq!(content(&database, AccountFilter::Group(group)).depots, [broker, fund]);
+    assert!(content(&database, AccountFilter::Group(group)).cash);
+
+    assert!(database.place_account(fund, group, Some(broker)).unwrap());
+
+    assert_eq!(content(&database, AccountFilter::Group(group)).depots, [fund, broker], "the group's new order");
+    assert_eq!(content(&database, AccountFilter::All).depots, [fund, broker, other]);
+    let other_group = database.group_of(other).unwrap().id;
+    assert!(database.place_group(other_group, Some(group)).unwrap());
+    assert_eq!(content(&database, AccountFilter::All).depots, [other, fund, broker], "groups in their order");
+    let single = content(&database, AccountFilter::Account(savings));
+    assert_eq!((single.depots.len(), single.cash, single.single), (0, true, true));
+    assert_eq!(content(&database, AccountFilter::Account(broker)).selected_depot(), Some(broker));
+}
+
+#[test]
+fn a_new_empty_depot_is_worth_nothing_and_keeps_the_sums_known() {
+    let (mut database, ..) = two_depots();
+    let new = database.add_account("Bank", "New Depot".into(), AccountType::Depot, eur(0));
+    let today = day(6, 2);
+    let mut pages = pages_of(&database, today);
+    let empty = depot_page(&database, new, today).unwrap();
+    assert_eq!(empty.summary.value, Some(eur(0)));
+    pages.push(empty);
+
+    assert_eq!(combined_summary(&pages).value, Some(eur(194_850 + 26_000)));
+    let items = holdings_items_by_depot(&pages, PositionSort::Value, None, true);
+    assert_eq!(heading_texts(heading_of(&items, new), settings()).value, "0,00 €");
+
+    // One with an entry but no prices yet is unknown, not nothing.
+    let security = database.securities()[0].id;
+    let entry = EntryDraft {
+        security_id: security,
+        date: day(6, 1),
+        settlement_date: None,
+        kind: EntryKind::TransferIn {
+            quantity: kontofux_core::Quantity { kind: kontofux_core::QuantityKind::Units, value: "1".parse().unwrap() },
+            cost: None,
+        },
+        payment: kontofux_core::depot::PaymentLink::Open,
+        note: None,
+    };
+    database.add_security_entry(new, entry).unwrap();
+    assert_eq!(depot_page(&database, new, today).unwrap().summary.value, None);
+}
+
+#[test]
+fn among_several_depots_an_open_row_names_its_depot_to_screen_readers_only() {
+    let (database, ..) = two_depots();
+    let pages = pages_of(&database, day(6, 2));
+    let open = pages[0].rows.iter().find(|row| !row.closed).unwrap();
+
+    let alone = position_texts(open, pages[0].statement_date, None, settings());
+    let among = position_texts_among(open, pages[0].statement_date, Some("Broker"), settings());
+
+    assert_eq!(among.subtitle, alone.subtitle, "the heading above says whose");
+    assert_eq!(among.accessible, alone.accessible.replacen(&open.name, &format!("{}, Broker", open.name), 1));
+    assert_eq!(position_texts_among(open, None, None, settings()), position_texts(open, None, None, settings()));
+    let closed = pages.iter().flat_map(|page| &page.rows).find(|row| row.closed).unwrap();
+    let texts = position_texts_among(closed, None, Some("Broker"), settings());
+    assert!(texts.subtitle.starts_with("Broker"), "{}", texts.subtitle);
 }
