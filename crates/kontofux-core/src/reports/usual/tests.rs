@@ -80,6 +80,8 @@ fn at(period: usize, amount: i128) -> i128 {
 
 fn scenarios() -> Vec<Scenario> {
     let since = |period: usize, amount: i128| if period >= EVENT { amount } else { 0 };
+    // Eight periods part time, then full time again.
+    let leave = |period: usize| if (EVENT..EVENT + 8).contains(&period) { 1_200 } else { 0 };
     let partner = [600, 600, 0, 1_200, 600, 0, 600, 1_200, 600, 600, 0, 600, 1_200];
     vec![
         scenario("one-time bonus", |p| (3_000, at(p, 5_000), 0), |_| 3_000),
@@ -100,6 +102,23 @@ fn scenarios() -> Vec<Scenario> {
             |_| 2_100,
         ),
         scenario("new rent", |p| (1_200 + since(p, 400), everyday(p), 0), |p| 2_100 + since(p, 400)),
+        scenario("fall, extra in 1st", |p| (3_000 - since(p, 1_200), at(p, 1_500), 0), |p| 3_000 - since(p, 1_200)),
+        scenario(
+            "fall, extra in 2nd",
+            |p| (3_000 - since(p, 1_200), at(p.saturating_sub(1), 1_500), 0),
+            |p| 3_000 - since(p, 1_200),
+        ),
+        scenario(
+            "fall, extra in 3rd",
+            |p| (3_000 - since(p, 1_200), at(p.saturating_sub(2), 1_500), 0),
+            |p| 3_000 - since(p, 1_200),
+        ),
+        scenario("parental leave", |p| (3_000 - leave(p), 0, 0), |p| 3_000 - leave(p)),
+        scenario(
+            "spending falls, one-off",
+            |p| (1_200 - since(p, 400), everyday(p) + at(p.saturating_sub(1), 1_500), 0),
+            |p| 2_100 - since(p, 400),
+        ),
         Scenario {
             from: MIN_USUAL_PERIODS,
             ..scenario("3 or 4 periods", |p| (1_200, if p == 1 { 3_900 } else { everyday(p) }, 0), |_| 2_100)
@@ -195,26 +214,26 @@ fn worst(method: Method, scenario: &Scenario, settled: usize) -> i128 {
 #[test]
 fn the_methods_compared() {
     let scenarios = scenarios();
-    println!("How far off at worst, from the 3rd period after a change on:");
+    println!("How far off at worst, from the 4th period after a change on:");
     for (name, method) in METHODS {
-        let row: Vec<String> = scenarios.iter().map(|s| format!("{} {}", s.name, worst(method, s, 3))).collect();
+        let row: Vec<String> = scenarios.iter().map(|s| format!("{} {}", s.name, worst(method, s, 4))).collect();
         println!("{name}: {}", row.join(", "));
     }
     let of = |method: &str, scenario: &str| {
         let method = METHODS.iter().find(|(name, _)| *name == method).unwrap().1;
-        worst(method, scenarios.iter().find(|s| s.name == scenario).unwrap(), 3)
+        worst(method, scenarios.iter().find(|s| s.name == scenario).unwrap(), 4)
     };
 
     // The method in use is never far off …
     for scenario in &scenarios {
-        let off = worst(in_use, scenario, 3);
+        let off = worst(in_use, scenario, 4);
         assert!(off <= 90, "{}: {off} off", scenario.name);
     }
     // … where each other one fails at something.
     assert!(of("mean of 6", "one-time bonus") > 800 && of("mean of 12", "one-time bonus") > 400);
-    assert!(of("median of 12", "pay rise") == 300 && of("median of 6", "pay rise") == 150);
+    assert!(of("median of 12", "pay rise") == 300 && of("median of 6", "fall, extra in 1st") == 600);
     assert!(of("trimmed mean", "pay rise") > 200 && of("winsorised mean", "new rent") > 200);
-    assert!(of("weighted median", "pay rise") == 300);
+    assert!(of("weighted median", "fall, extra in 2nd") == 1_200);
     assert!(of("median of 12", "yearly insurance") >= 75, "the insurance is missing");
 }
 
@@ -244,6 +263,62 @@ fn one_odd_period_changes_nothing_and_a_lasting_change_counts_from_the_third_per
     assert_eq!(with(&[8_000, 3_100, 7_000]).value, 3_000);
     // A bonus after the change doesn't hide it.
     assert_eq!(with(&[3_300, 3_300, 3_300, 9_000]).value, 3_300);
+}
+
+#[test]
+fn a_clean_change_counts_from_the_third_period_on() {
+    let scenarios = scenarios();
+    for name in ["pay rise", "new rent", "parental leave"] {
+        let scenario = scenarios.iter().find(|s| s.name == name).unwrap();
+        assert!(worst(in_use, scenario, 3) <= 90, "{name}");
+    }
+}
+
+/// A pseudo-random number generator, the same on every run.
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % bound
+    }
+}
+
+#[test]
+fn after_spending_falls_random_one_offs_rarely_keep_the_old_level() {
+    // Everyday spending of about 2,100 falls by 400; in one period of eight
+    // something costs 500 to 3,000 more.
+    let mut kept = 0;
+    let runs = 400;
+    for seed in 0..runs {
+        let mut random = Lcg(seed);
+        let values: Vec<i128> = (0..EVENT + 6)
+            .map(|period| {
+                let level = if period >= EVENT { 1_700 } else { 2_100 };
+                let one_off = if random.below(8) == 0 { 500 + random.below(2_500) as i128 } else { 0 };
+                level + random.below(200) as i128 - 100 + one_off
+            })
+            .collect();
+        if typical(&values).unwrap().value > 1_900 {
+            kept += 1;
+        }
+    }
+    assert!(kept * 100 <= runs * 20, "{kept} of {runs} still more than half the change off in the 6th period");
+}
+
+#[test]
+fn noise_alone_seldom_looks_like_a_change() {
+    let mut changes = 0;
+    let runs = 400;
+    for seed in 0..runs {
+        let mut random = Lcg(seed + 1_000);
+        let values: Vec<i128> = (0..12).map(|_| 2_000 + random.below(200) as i128 - 100).collect();
+        changes += usize::from(typical(&values).unwrap().since_change);
+    }
+    assert!(changes * 100 <= runs as usize * 6, "{changes} of {runs}");
+    // A change of less than 5 % is none.
+    let small = [[2_000; 9].as_slice(), &[2_080, 2_090, 2_085]].concat();
+    assert!(!typical(&small).unwrap().since_change);
 }
 
 #[test]

@@ -156,13 +156,15 @@ impl PeriodReport {
     }
 }
 
-/// What is usual in a scope (see `reports::usual`), each figure on its own:
-/// they needn't add up exactly. Payments that come every two months or
+/// What is usual in a scope (see `reports::usual`): income, spending and
+/// the money moved each on its own, left over from them. Payments that come every two months or
 /// less often count with their share of a month.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usual {
     pub income: UsualAmount,
     pub spending: UsualAmount,
+    /// `income - spending` and what is usually moved; from the most periods
+    /// any of them is from.
     pub left_over: UsualAmount,
 }
 
@@ -903,15 +905,24 @@ impl Analysis {
             let amount = money(typical.value + rare, filter.currency)?;
             Ok(Some(UsualAmount { amount, periods: typical.periods, since_change: typical.since_change }))
         };
-        let figures = (
+        let (Some(income), Some(spending), Some(moved)) = (
             usual(&Totals::income, rare.sum(|flow, share| if flow == Flow::Income { share } else { 0 }))?,
             usual(&Totals::spending, rare.sum(|flow, share| if flow == Flow::Spending { -share } else { 0 }))?,
-            usual(&Totals::left_over, rare.sum(|_, share| share))?,
-        );
-        Ok(match figures {
-            (Some(income), Some(spending), Some(left_over)) => Some(Usual { income, spending, left_over }),
-            _ => None,
-        })
+            usual(
+                &|totals| totals.moved_in - totals.moved_out,
+                rare.sum(|flow, share| if flow == Flow::Moved { share } else { 0 }),
+            )?,
+        ) else {
+            return Ok(None);
+        };
+        // From the others, so the summary can't contradict itself.
+        let minor = |usual: UsualAmount| i128::from(usual.amount.minor());
+        let left_over = UsualAmount {
+            amount: money(minor(income) - minor(spending) + minor(moved), filter.currency)?,
+            periods: income.periods.max(spending.periods).max(moved.periods),
+            since_change: income.since_change || spending.since_change || moved.since_change,
+        };
+        Ok(Some(Usual { income, spending, left_over }))
     }
 
     /// The payments known before `day` that come every two months or less

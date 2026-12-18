@@ -1258,3 +1258,28 @@ fn a_trade_that_may_be_with_a_depot_outside_the_group_is_moved_money() {
     database.set_reference_account(other, Some(GIRO)).unwrap();
     assert_eq!(moved_out(&database, ReportScope::All), eur(90_000));
 }
+
+#[test]
+fn the_usual_figures_agree_with_each_other_after_a_fall_with_a_refund() {
+    // Pay 3,000, from January part time 1,800; a tax refund in February.
+    let mut database = two_years();
+    let kept: Vec<Transaction> = database.transactions.iter().filter(|tx| tx.counterparty != "Me").cloned().collect();
+    database.transactions = kept.into_iter().collect();
+    let salaries: Vec<usize> =
+        (0..database.transactions.len()).filter(|&i| database.transactions[i].counterparty == "ACME GmbH").collect();
+    for &index in &salaries {
+        if database.transactions[index].booking_date >= date(2026, 1, 1) {
+            database.transactions.make_mut(index).amount = eur(180_000);
+        }
+    }
+    push(&mut database, tx(GIRO, "Finanzamt", "Steuererstattung", 220_000, date(2026, 2, 10)));
+    let analysis = Analysis::build(&database, MID_DECEMBER);
+
+    for index in 3..analysis.periods(ReportScope::Account(GIRO)).len() {
+        let r = report(&analysis, ReportScope::Account(GIRO), index);
+        let Some(usual) = r.usual else { continue };
+        let (income, spending, left) =
+            (usual.income.amount.minor(), usual.spending.amount.minor(), usual.left_over.amount.minor());
+        assert_eq!(left, income - spending, "{index}: {usual:?}");
+    }
+}
