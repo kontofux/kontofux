@@ -112,6 +112,11 @@ fn trades_are_recognised_by_evidence_of_one_depot_only() {
         ("Amazon", "Purchase security camera", None, -8_999, None),
         ("Shop", "Kauf Order RE2026123451", None, -2_000, None),
         ("Versand", "Kauf Bestellung DE2026123459", None, -2_000, None),
+        // Words that only begin like a trade word.
+        ("Kaufland", "Kaufland Filiale 1234 IE00B4L5Y983", None, -5_000, None),
+        ("Salesforce", "Salesforce Lizenz US79466L3024", None, -9_900, None),
+        ("Gemüsehof", "Sellerie und Möhren DE0005140008", None, -800, None),
+        ("Bundeswehr", "Soldat Dienstbezüge DE0001102580", None, 250_000, None),
         // Fees, interest, taxes, loans, dividends: what they are.
         ("Depotbank", "Sollzinsen Wertpapierkredit", None, -4_000, None),
         ("Depotbank", "Depotentgelt 0001234567", None, -1_500, None),

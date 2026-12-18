@@ -92,7 +92,8 @@ pub(crate) struct TradeText {
 const PARTS: &[&str] =
     &["kauf", "verkauf", "abrechnung", "sparplan", "buy", "sell", "purchase", "sale", "sold", "bought"];
 
-/// Explicit words for a purchase or sale (prefixes).
+/// Explicit words for a purchase or sale (whole words: "Kaufland" and
+/// "Sellerie" aren't).
 const TRADE_WORDS: &[&str] = &[
     "kauf",
     "verkauf",
@@ -104,8 +105,10 @@ const TRADE_WORDS: &[&str] = &[
     "effektenkauf",
     "effektenverkauf",
     "sparplan",
+    "sparplanausfuehrung",
     "fondssparplan",
     "wertpapiersparplan",
+    "etfsparplan",
     "buy",
     "bought",
     "sell",
@@ -113,7 +116,7 @@ const TRADE_WORDS: &[&str] = &[
     "purchase",
     "sale",
 ];
-/// Words for a sale (prefixes).
+/// Words for a sale (whole words).
 const SALE: &[&str] = &["verkauf", "wertpapierverkauf", "wpverkauf", "effektenverkauf", "sale", "sell", "sold"];
 /// Word parts of fees, interest, taxes and loans: a text about them first is
 /// no trade.
@@ -177,13 +180,13 @@ impl SecuritiesTrades {
             return None;
         }
         let words: Vec<String> = texts().flat_map(words).collect();
-        let is_trade = |word: &String| TRADE_WORDS.iter().any(|start| word.starts_with(start));
+        let is_trade = |word: &String| TRADE_WORDS.contains(&word.as_str());
         let first_trade = words.iter().position(is_trade);
         let first_other = words.iter().position(|word| NOT_TRADES.iter().any(|part| word.contains(part)));
         if first_other.is_some_and(|other| first_trade.is_none_or(|trade| other < trade)) {
             return None;
         }
-        let sale = words.iter().any(|word| SALE.iter().any(|start| word.starts_with(start)));
+        let sale = words.iter().any(|word| SALE.contains(&word.as_str()));
         let income = |word: &String| is_dividend_word(word) || word.starts_with("wertpapierertr");
         if tx.amount.minor() > 0 && !sale && words.iter().any(income) {
             return None;
