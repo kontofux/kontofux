@@ -343,8 +343,9 @@ if the category counts as spending again.
 **By category.** **Spending by Category** lists what you spent by
 category, net of refunds; **Income by Category** lists your income by
 category and, as **Refunded Spending**, refunds beyond what was spent in
-their category; **Moved Money** lists what moved to and from savings and
-your other accounts. Each category is compared with its average over the
+their category; **Moved Money** lists what moved to and from savings, your
+other accounts and categories that count as neither income nor spending
+(such as a card bill paid from this account). Each category is compared with its average over the
 same periods that make what is usual ("18 % above the average of 6
 periods", never coloured: whether more for health or travel is bad isn't
 Kontofux's to say). Categories have an average rather than a middle value,
@@ -352,7 +353,8 @@ as most of them have periods without any spending. Select a line to see its
 transactions on the Transactions tab (**Show All** there shows every
 transaction again). A category's menu also shows its trend over all periods
 and sets a budget. The **Income and Spending** chart shows every period
-since the selection's first transaction; select a bar to view that period.
+since the selection's first transaction, once there are three complete
+periods (as for what is usual); select a bar to view that period.
 **Category Trend** shows one category over these periods with its average
 and, if it has one, its budget. A chart wider
 than the window moves sideways with horizontal scrolling (on a touchpad, or

@@ -1926,13 +1926,18 @@ mod tests {
                 &["Overview", "Transactions", "Reports", "Statements"],
                 &["Overview", "Transactions", "Holdings", "Reports", "Statements"],
             ];
+            // The switcher's own, short "Statements" (window.ui).
+            let german = |title: &str| match title {
+                "Statements" => crate::display_test::german_in("view switcher", title),
+                _ => crate::display_test::german(title),
+            };
             for scale in [1.0, 1.5, 2.0] {
                 let _scaled = crate::display_test::text_scale(scale);
                 for titles in selections {
                     let pages = titles.len();
                     let stack = adw::ViewStack::new();
                     for title in titles {
-                        let title = crate::display_test::german(title).unwrap();
+                        let title = german(title).unwrap();
                         stack.add_titled_with_icon(&gtk::Box::default(), None, title, "reports-symbolic");
                     }
                     let switcher = adw::ViewSwitcher::builder().policy(adw::ViewSwitcherPolicy::Wide).stack(&stack);

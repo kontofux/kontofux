@@ -438,6 +438,13 @@ pub fn moved_gap_note(gap: &kontofux_core::reports::Gap, names: &dyn Fn(u64) -> 
         .replace("{reason}", &crate::overview::gap_text(gap, names))
 }
 
+/// What the Reports' charts say before they show: they need as many
+/// complete periods as what is usual, so their line can be drawn.
+pub fn trends_empty_text() -> String {
+    // Translators: {least} a number, e.g. 3.
+    gettext("Trends appear after {least} complete periods.").replace("{least}", &MIN_USUAL_PERIODS.to_string())
+}
+
 /// The pace line of the current period.
 pub fn pace_text(pace: Pace, settings: Settings) -> String {
     // Translators: {spent} and {usual} are amounts.
@@ -935,7 +942,9 @@ pub fn forecast_text(forecast: &Forecast, salary_periods: bool, settings: Settin
     }
     let Some(projection) = &forecast.projection else {
         return ForecastText {
-            headline: gettext("A forecast needs at least three complete periods of history."),
+            // Translators: {least} a number, e.g. 3.
+            headline: gettext("A forecast needs at least {least} complete periods of history.")
+                .replace("{least}", &MIN_USUAL_PERIODS.to_string()),
             lines: Vec::new(),
             note: gettext("Until then, only payments that are still due are shown."),
         };
@@ -1207,7 +1216,7 @@ pub fn composition_lines(report: &PeriodReport, settings: Settings) -> Vec<Strin
         // Translators: money moved between the user's accounts and savings,
         // {in} and {out} are amounts.
         lines.push(
-            gettext("Moved: {in} in, {out} out (savings and your other accounts).")
+            gettext("Moved: {in} in, {out} out (savings, your other accounts and categories that count as neither income nor spending).")
                 .replace("{in}", &money_text(settings, report.moved_in))
                 .replace("{out}", &money_text(settings, report.moved_out)),
         );
@@ -1565,6 +1574,8 @@ mod tests {
             "Usually left over: -100,00 € per period (last 12 periods)"
         );
         assert_eq!(trend_footer(None, false, settings), "What is usual shows after 3 complete periods.");
+        // The charts appear with what is usual, never before it.
+        assert_eq!(trends_empty_text(), "Trends appear after 3 complete periods.");
         assert!(trend_footer(Some(&usual(3_000, 2_580, 420)), true, settings).ends_with(", with what was invested"));
     }
 
@@ -1918,7 +1929,7 @@ mod tests {
         assert!(late.headline.starts_with("Your salary is late"), "{}", late.headline);
         assert!(late.lines.is_empty());
         let new = forecast_text(&forecast(None, false), true, settings);
-        assert_eq!(new.headline, "A forecast needs at least three complete periods of history.");
+        assert_eq!(new.headline, "A forecast needs at least 3 complete periods of history.");
         assert_eq!(
             forecast_summary(&forecast(None, false), date(2026, 11, 17), settings).as_deref(),
             Some("Balance today 1.000,00 €.")
@@ -2021,7 +2032,7 @@ mod tests {
         assert_eq!(
             composition_lines(&moved, settings),
             [
-                "Moved: 300,00 € in, 50,00 € out (savings and your other accounts).",
+                "Moved: 300,00 € in, 50,00 € out (savings, your other accounts and categories that count as neither income nor spending).",
                 "120,00 € refunded is taken off the spending of its categories; what is more than was spent there is income."
             ]
         );

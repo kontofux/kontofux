@@ -118,6 +118,17 @@ pub(crate) fn german(text: &str) -> Option<&'static str> {
     catalog.get(text).map(String::as_str)
 }
 
+/// The German translation of `text` in the message context `context`
+/// (`msgctxt`, as `pgettext` and `context=` in `.ui` files give it).
+pub(crate) fn german_in(context: &str, text: &str) -> Option<&'static str> {
+    german(&with_context(context, text))
+}
+
+/// The key of a message with a context, as gettext joins them.
+fn with_context(context: &str, text: &str) -> String {
+    format!("{context}\u{4}{text}")
+}
+
 /// The messages of the catalog `po` and their translations; of a plural
 /// both forms.
 fn parse_catalog(po: &str) -> HashMap<String, String> {
@@ -132,12 +143,18 @@ fn parse_catalog(po: &str) -> HashMap<String, String> {
             fields.entry(field).or_default().push_str(&text.replace("\\n", "\n").replace("\\\"", "\""));
         }
         let mut messages = Vec::new();
-        // The header is the translation of the empty message.
-        if let Some(message) = fields.remove("msgid").filter(|message| !message.is_empty()) {
+        // The header is the translation of the empty message. A message
+        // with a context is another message than the same text without.
+        let context = fields.remove("msgctxt");
+        let keyed = |message: String| match &context {
+            Some(context) => with_context(context, &message),
+            None => message,
+        };
+        if let Some(message) = fields.remove("msgid").filter(|message| !message.is_empty()).map(&keyed) {
             match fields.remove("msgid_plural") {
                 Some(plural) => {
                     messages.extend(fields.remove("msgstr[0]").map(|singular| (message, singular)));
-                    messages.extend(fields.remove("msgstr[1]").map(|translation| (plural, translation)));
+                    messages.extend(fields.remove("msgstr[1]").map(|translation| (keyed(plural), translation)));
                 }
                 None => messages.extend(fields.remove("msgstr").map(|translation| (message, translation))),
             }
@@ -408,5 +425,12 @@ mod tests {
         assert_eq!(german_text("1,50 € charged\n0,50 € credited"), format!("{charged}\n{credited}"));
         assert_eq!(german_text("Not a message"), "Not a message");
         assert_eq!(german_text("DE02120300000000202051 · Main Account"), "DE02120300000000202051 · Main Account");
+    }
+
+    #[test]
+    fn a_message_with_a_context_has_its_own_translation() {
+        assert_eq!(german_in("view switcher", "Statements"), Some("Auszüge"));
+        assert_eq!(german("Statements"), Some("Kontoauszüge"));
+        assert_eq!(german_in("no such context", "Statements"), None);
     }
 }

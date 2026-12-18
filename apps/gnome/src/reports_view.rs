@@ -70,8 +70,9 @@ use kontofux_app::report_text::{self, money_text, Badge, Comparison, ReportList}
 
 /// How many periods the chart's description and footer look at.
 const RECENT_PERIODS: usize = 12;
-/// The charts show from this many complete periods on.
-const MIN_TREND_PERIODS: usize = 2;
+/// The charts show from this many complete periods on: as many as what is
+/// usual (and an average) needs, so the chart never appears without them.
+const MIN_TREND_PERIODS: usize = kontofux_core::reports::MIN_USUAL_PERIODS;
 /// Shown instead of a figure that couldn't be computed.
 const UNAVAILABLE: &str = "—";
 /// How many category trends are kept per analysis and scope.
@@ -322,6 +323,10 @@ mod imp {
         #[template_child]
         pub chart_title: TemplateChild<gtk::Label>,
         #[template_child]
+        pub chart_empty_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub trend_empty_label: TemplateChild<gtk::Label>,
+        #[template_child]
         pub moved_list: TemplateChild<gtk::ListBox>,
         #[template_child]
         pub chart_stack: TemplateChild<gtk::Stack>,
@@ -432,6 +437,9 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             let obj = self.obj();
+            for label in [&*self.chart_empty_label, &*self.trend_empty_label] {
+                label.set_label(&report_text::trends_empty_text());
+            }
             let select = |weak: glib::WeakRef<super::KontofuxReportsView>| {
                 move |index| {
                     if let Some(view) = weak.upgrade() {

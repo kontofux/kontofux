@@ -42,7 +42,8 @@ A release's section is also its release notes on GitHub.
   the value at the start and end of the period, what was bought and sold,
   and the gain or loss.
 - Money moved between your own accounts has its own line in Reports
-  ("Moved: … in, … out") and its own list, **Moved Money**.
+  ("Moved: … in, … out") and its own list, **Moved Money**, together with
+  categories that count as neither income nor spending (such as a card bill).
 
 ### Changed
 
@@ -68,8 +69,9 @@ A release's section is also its release notes on GitHub.
   2.900,00 € (last 12 periods)") is the middle of up to 12 complete periods,
   or of those since a lasting change, instead of the average of 6, and the
   Reports tab says so: a one-time bonus, a tax refund or a holiday no longer
-  moves it, a pay rise counts from its third period. It, the forecast and budget suggestions need three complete
-  periods; periods with a gap in an account's history don't count.
+  moves it, a pay rise counts from its third period. It, the forecast, budget
+  suggestions and the Reports' charts need three complete periods; periods
+  with a gap in an account's history don't count.
 - A period still running is no longer compared with whole periods ("90 %
   less than usual" on its second day).
 - Bank transfers are taken for securities purchases and sales by their

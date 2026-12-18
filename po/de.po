@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-18 11:45+0100\n"
+"POT-Creation-Date: 2026-12-18 12:00+0100\n"
 "PO-Revision-Date: 2026-12-18 12:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -79,7 +79,7 @@ msgstr "Kommentar"
 
 #: apps/gnome/resources/account-dialog.ui:95
 #: apps/gnome/resources/account-dialog.ui:99
-#: crates/kontofux-app/src/overview.rs:197 apps/gnome/src/reports_view.rs:460
+#: crates/kontofux-app/src/overview.rs:197 apps/gnome/src/reports_view.rs:468
 msgid "Balance"
 msgstr "Kontostand"
 
@@ -182,7 +182,7 @@ msgstr "Auswertungsoptionen"
 
 #: apps/gnome/resources/reports-view.ui:187
 #: apps/gnome/resources/reports-view.ui:1066
-#: apps/gnome/src/reports_view.rs:1232
+#: apps/gnome/src/reports_view.rs:1240
 msgid "C_hoose Salary…"
 msgstr "Gehalt _wählen …"
 
@@ -197,13 +197,13 @@ msgstr "Zu beachten"
 
 #: apps/gnome/resources/reports-view.ui:271
 #: crates/kontofux-app/src/categories_dialog.rs:36
-#: crates/kontofux-app/src/overview.rs:337 apps/gnome/src/reports_view.rs:451
+#: crates/kontofux-app/src/overview.rs:337 apps/gnome/src/reports_view.rs:459
 msgid "Income"
 msgstr "Einnahmen"
 
 #: apps/gnome/resources/reports-view.ui:317
 #: crates/kontofux-app/src/categories_dialog.rs:35
-#: crates/kontofux-app/src/overview.rs:340 apps/gnome/src/reports_view.rs:452
+#: crates/kontofux-app/src/overview.rs:340 apps/gnome/src/reports_view.rs:460
 msgid "Spending"
 msgstr "Ausgaben"
 
@@ -223,7 +223,7 @@ msgstr "Diagramm der Kontostandsprognose"
 msgid "Payments Still Due"
 msgstr "Noch fällige Zahlungen"
 
-#: apps/gnome/resources/reports-view.ui:534 apps/gnome/src/reports_view.rs:1821
+#: apps/gnome/resources/reports-view.ui:534 apps/gnome/src/reports_view.rs:1829
 msgid "_Categorise…"
 msgstr "_Kategorisieren …"
 
@@ -258,10 +258,11 @@ msgstr "Umbuchungen"
 
 #: apps/gnome/resources/reports-view.ui:689
 msgid ""
-"To and from savings and your other accounts: neither income nor spending."
+"To and from savings, your other accounts and categories that count as "
+"neither income nor spending."
 msgstr ""
-"Zu und von Sparen & Anlegen und Ihren anderen Konten: weder Einnahmen noch "
-"Ausgaben."
+"Zu und von Sparen & Anlegen, Ihren anderen Konten und Kategorien, die weder "
+"als Einnahmen noch als Ausgaben zählen."
 
 #. Translators: the purchase or sale of securities a transaction paid for.
 #: apps/gnome/resources/reports-view.ui:720
@@ -271,18 +272,13 @@ msgstr ""
 msgid "Securities"
 msgstr "Wertpapiere"
 
-#: apps/gnome/resources/reports-view.ui:758 apps/gnome/src/reports_view.rs:1445
+#: apps/gnome/resources/reports-view.ui:758 apps/gnome/src/reports_view.rs:1453
 msgid "Income and Spending"
 msgstr "Einnahmen und Ausgaben"
 
 #: apps/gnome/resources/reports-view.ui:807
 msgid "Income and spending chart"
 msgstr "Diagramm der Einnahmen und Ausgaben"
-
-#: apps/gnome/resources/reports-view.ui:835
-#: apps/gnome/resources/reports-view.ui:968
-msgid "Trends appear after two complete periods."
-msgstr "Verläufe erscheinen nach zwei vollständigen Zeiträumen."
 
 #: apps/gnome/resources/reports-view.ui:880
 msgid "Category Trend"
@@ -2022,8 +2018,8 @@ msgid "Batch Booking"
 msgstr "Sammelbuchung"
 
 #: crates/kontofux-app/src/bank_details.rs:400
-#: crates/kontofux-app/src/report_text.rs:985
-#: apps/gnome/src/reports_view.rs:1204
+#: crates/kontofux-app/src/report_text.rs:994
+#: apps/gnome/src/reports_view.rs:1212
 msgid "{n} payment"
 msgid_plural "{n} payments"
 msgstr[0] "{n} Zahlung"
@@ -3722,7 +3718,7 @@ msgstr ""
 "Was in einem Zeitraum übrig bleibt, kommt zum nächsten hinzu, und "
 "Mehrausgaben werden davon abgezogen."
 
-#: apps/gnome/src/budget_dialog.rs:96 apps/gnome/src/reports_view.rs:1059
+#: apps/gnome/src/budget_dialog.rs:96 apps/gnome/src/reports_view.rs:1067
 msgid "Budget"
 msgstr "Budget"
 
@@ -3989,8 +3985,8 @@ msgstr "Kreditkartenabrechnung"
 #. Never written by Kontofux (the database refuses it), only
 #. possible in a hand-made file.
 #. Deleted since the analysis was made; the next one drops it.
-#: crates/kontofux-app/src/categories.rs:96 apps/gnome/src/reports_view.rs:1043
-#: apps/gnome/src/reports_view.rs:1698
+#: crates/kontofux-app/src/categories.rs:96 apps/gnome/src/reports_view.rs:1051
+#: apps/gnome/src/reports_view.rs:1706
 msgctxt "category"
 msgid "Unnamed"
 msgstr "Ohne Namen"
@@ -4316,8 +4312,8 @@ msgid "Categorise Transactions"
 msgstr "Transaktionen kategorisieren"
 
 #: crates/kontofux-app/src/categorise_dialog.rs:23
-#: crates/kontofux-app/src/report_text.rs:461
-#: crates/kontofux-app/src/report_text.rs:1236
+#: crates/kontofux-app/src/report_text.rs:468
+#: crates/kontofux-app/src/report_text.rs:1245
 #: apps/gnome/src/transactions.rs:1018 crates/kontofux-app/src/window.rs:26
 msgid "{n} transaction"
 msgid_plural "{n} transactions"
@@ -4326,7 +4322,7 @@ msgstr[1] "{n} Transaktionen"
 
 #. Translators: {date} the newest transaction's date.
 #: crates/kontofux-app/src/categorise_dialog.rs:26
-#: crates/kontofux-app/src/report_text.rs:1239
+#: crates/kontofux-app/src/report_text.rs:1248
 msgid "latest {date}"
 msgstr "zuletzt am {date}"
 
@@ -4381,8 +4377,8 @@ msgid "Current choice"
 msgstr "Aktuelle Wahl"
 
 #: crates/kontofux-app/src/category_picker.rs:51
-#: crates/kontofux-app/src/report_text.rs:1187
-#: apps/gnome/src/reports_view.rs:1699 apps/gnome/src/transactions.rs:2094
+#: crates/kontofux-app/src/report_text.rs:1196
+#: apps/gnome/src/reports_view.rs:1707 apps/gnome/src/transactions.rs:2094
 msgid "Without category"
 msgstr "Ohne Kategorie"
 
@@ -4754,7 +4750,7 @@ msgstr "Notiz"
 msgid "Payment"
 msgstr "Zahlung"
 
-#: apps/gnome/src/depot_dialogs.rs:352 apps/gnome/src/reports_view.rs:1833
+#: apps/gnome/src/depot_dialogs.rs:352 apps/gnome/src/reports_view.rs:1841
 msgid "_Change…"
 msgstr "_Ändern …"
 
@@ -5384,7 +5380,7 @@ msgid "Other"
 msgstr "Sonstiges"
 
 #: crates/kontofux-app/src/depot_edit.rs:1021
-#: crates/kontofux-app/src/i18n.rs:179 apps/gnome/src/reports_view.rs:1151
+#: crates/kontofux-app/src/i18n.rs:179 apps/gnome/src/reports_view.rs:1159
 msgid "Unknown"
 msgstr "Unbekannt"
 
@@ -6777,7 +6773,7 @@ msgstr ""
 "Zeiträume)"
 
 #: crates/kontofux-app/src/overview.rs:528
-#: crates/kontofux-app/src/report_text.rs:554
+#: crates/kontofux-app/src/report_text.rs:561
 msgid "What is usual shows after {least} complete periods."
 msgstr "Das Übliche erscheint nach {least} vollständigen Zeiträumen."
 
@@ -6858,7 +6854,7 @@ msgid "late, {day}"
 msgstr "überfällig, {day}"
 
 #: crates/kontofux-app/src/overview.rs:715
-#: crates/kontofux-app/src/report_text.rs:982
+#: crates/kontofux-app/src/report_text.rs:991
 msgid "Nothing more is due in this period."
 msgstr "In diesem Zeitraum ist nichts mehr fällig."
 
@@ -7355,13 +7351,13 @@ msgid "Frequency"
 msgstr "Rhythmus"
 
 #: apps/gnome/src/payment_form.rs:585
-#: crates/kontofux-app/src/report_text.rs:782
+#: crates/kontofux-app/src/report_text.rs:789
 #: crates/kontofux-app/src/statement_schedule.rs:46
 msgid "Monthly"
 msgstr "Monatlich"
 
 #: apps/gnome/src/payment_form.rs:585
-#: crates/kontofux-app/src/report_text.rs:780
+#: crates/kontofux-app/src/report_text.rs:787
 #: crates/kontofux-app/src/statement_schedule.rs:45
 msgid "Weekly"
 msgstr "Wöchentlich"
@@ -8346,23 +8342,28 @@ msgstr "Sparquote {rate}"
 msgid "Money moved for securities may be missing. {reason}"
 msgstr "Umbuchungen für Wertpapiere fehlen vielleicht. {reason}"
 
+#. Translators: {least} a number, e.g. 3.
+#: crates/kontofux-app/src/report_text.rs:445
+msgid "Trends appear after {least} complete periods."
+msgstr "Verläufe erscheinen nach {least} vollständigen Zeiträumen."
+
 #. Translators: {spent} and {usual} are amounts.
-#: crates/kontofux-app/src/report_text.rs:444
+#: crates/kontofux-app/src/report_text.rs:451
 msgid "{spent} spent so far. Usually {usual} by this day."
 msgstr "Bisher {spent} ausgegeben. Üblich sind {usual} bis zu diesem Tag."
 
 #. Translators: money that came back, e.g. "+70,00 €".
-#: crates/kontofux-app/src/report_text.rs:493
+#: crates/kontofux-app/src/report_text.rs:500
 msgid "+{amount}"
 msgstr "+{amount}"
 
 #. Translators: a month and a two-digit year on the chart's axis,
 #. e.g. "Jan '27".
-#: crates/kontofux-app/src/report_text.rs:511
+#: crates/kontofux-app/src/report_text.rs:518
 msgid "{month} '{year}"
 msgstr "{month} ’{year}"
 
-#: crates/kontofux-app/src/report_text.rs:529
+#: crates/kontofux-app/src/report_text.rs:536
 msgid ""
 "Income and spending of {n} periods from {start} to {end}. Most spent: "
 "{highest}. Least spent: {lowest}."
@@ -8372,14 +8373,14 @@ msgstr ""
 
 #. Translators: an amount and a period, e.g. "1.200,00 € (28 Oct – 27
 #. Nov)".
-#: crates/kontofux-app/src/report_text.rs:542
-#: crates/kontofux-app/src/report_text.rs:1098
+#: crates/kontofux-app/src/report_text.rs:549
+#: crates/kontofux-app/src/report_text.rs:1107
 msgid "{amount} ({period})"
 msgstr "{amount} ({period})"
 
 #. Translators: {amount} e.g. "410,00 €", {rate} e.g. "14 %", {n} a
 #. number from 3 on.
-#: crates/kontofux-app/src/report_text.rs:561
+#: crates/kontofux-app/src/report_text.rs:568
 msgid ""
 "Usually left over: {amount} per period (last {n} periods), savings rate "
 "{rate}"
@@ -8387,154 +8388,154 @@ msgstr ""
 "Üblicherweise übrig: {amount} pro Zeitraum (letzte {n} Zeiträume), Sparquote "
 "{rate}"
 
-#: crates/kontofux-app/src/report_text.rs:563
+#: crates/kontofux-app/src/report_text.rs:570
 msgid "Usually left over: {amount} per period (last {n} periods)"
 msgstr "Üblicherweise übrig: {amount} pro Zeitraum (letzte {n} Zeiträume)"
 
 #. Translators: {text} is the line under the chart; what is left
 #. over includes what was invested in securities.
-#: crates/kontofux-app/src/report_text.rs:569
+#: crates/kontofux-app/src/report_text.rs:576
 msgid "{text}, with what was invested"
 msgstr "{text}, einschließlich des Angelegten"
 
 #. Translators: {spent} and {available} are amounts, e.g. "312,00 € of
 #. 400,00 €".
-#: crates/kontofux-app/src/report_text.rs:581
+#: crates/kontofux-app/src/report_text.rs:588
 msgid "{spent} of {available}"
 msgstr "{spent} von {available}"
 
 #
 #. Translators: {amount} came back (refunds) beyond this period's
 #. spending and adds to the budget.
-#: crates/kontofux-app/src/report_text.rs:587
+#: crates/kontofux-app/src/report_text.rs:594
 msgid "{amount} refunded"
 msgstr "{amount} erstattet"
 
 #. Translators: {amount} was overspent in earlier periods and is
 #. taken from this one.
-#: crates/kontofux-app/src/report_text.rs:594
+#: crates/kontofux-app/src/report_text.rs:601
 msgid "{amount} less after overspending"
 msgstr "{amount} weniger nach Mehrausgaben"
 
-#: crates/kontofux-app/src/report_text.rs:596
+#: crates/kontofux-app/src/report_text.rs:603
 msgid "{amount} carried over"
 msgstr "{amount} übertragen"
 
 #. Translators: {amount} more than the budget was spent.
-#: crates/kontofux-app/src/report_text.rs:602
-#: crates/kontofux-app/src/report_text.rs:759
+#: crates/kontofux-app/src/report_text.rs:609
+#: crates/kontofux-app/src/report_text.rs:766
 msgid "{amount} over"
 msgstr "{amount} darüber"
 
-#: crates/kontofux-app/src/report_text.rs:604
-#: crates/kontofux-app/src/report_text.rs:761
+#: crates/kontofux-app/src/report_text.rs:611
+#: crates/kontofux-app/src/report_text.rs:768
 msgid "{amount} left"
 msgstr "{amount} übrig"
 
-#: crates/kontofux-app/src/report_text.rs:607
+#: crates/kontofux-app/src/report_text.rs:614
 msgid "On track"
 msgstr "Im Plan"
 
 #. Translators: a badge, {amount} e.g. "120,00 €".
-#: crates/kontofux-app/src/report_text.rs:637
+#: crates/kontofux-app/src/report_text.rs:644
 msgid "{amount} over budget"
 msgstr "{amount} über Budget"
 
 #. Translators: what screen readers say for the badge.
-#: crates/kontofux-app/src/report_text.rs:639
+#: crates/kontofux-app/src/report_text.rs:646
 msgid "Over budget by {amount}"
 msgstr "Budget um {amount} überschritten"
 
 #. Translators: a badge, {percent} e.g. "92%".
-#: crates/kontofux-app/src/report_text.rs:646
+#: crates/kontofux-app/src/report_text.rs:653
 msgid "{percent} used"
 msgstr "{percent} verbraucht"
 
 #. Translators: what screen readers say for the badge.
-#: crates/kontofux-app/src/report_text.rs:648
+#: crates/kontofux-app/src/report_text.rs:655
 msgid "Nearly used up: {percent} of the budget"
 msgstr "Fast aufgebraucht: {percent} des Budgets"
 
 #. Translators: a badge.
-#: crates/kontofux-app/src/report_text.rs:653
+#: crates/kontofux-app/src/report_text.rs:660
 msgid "Faster than planned"
 msgstr "Schneller als geplant"
 
 #. Translators: what screen readers say for the badge.
-#: crates/kontofux-app/src/report_text.rs:655
+#: crates/kontofux-app/src/report_text.rs:662
 msgid "Spending faster than planned for this point of the period"
 msgstr "Schneller ausgegeben als für diesen Zeitpunkt der Periode geplant"
 
 #. Translators: a badge, {amount} e.g. "120,00 €".
-#: crates/kontofux-app/src/report_text.rs:667
+#: crates/kontofux-app/src/report_text.rs:674
 msgid "{amount} more spent than received"
 msgstr "{amount} mehr ausgegeben als eingenommen"
 
 #. Translators: what screen readers say for the badge.
-#: crates/kontofux-app/src/report_text.rs:669
+#: crates/kontofux-app/src/report_text.rs:676
 msgid "Over: {amount} more spent than received"
 msgstr "Überschritten: {amount} mehr ausgegeben als eingenommen"
 
 #. Translators: a badge, {amount} e.g. "8,00 €".
-#: crates/kontofux-app/src/report_text.rs:681
+#: crates/kontofux-app/src/report_text.rs:688
 msgid "Short by {amount} until your salary"
 msgstr "Bis zum Gehalt fehlen {amount}"
 
 #. Translators: what screen readers say for the badge; {date}
 #. e.g. "24 Nov".
-#: crates/kontofux-app/src/report_text.rs:684
+#: crates/kontofux-app/src/report_text.rs:691
 msgid "Expected to be short by {amount} until your salary, from {date}"
 msgstr "Bis zum Gehalt fehlen voraussichtlich {amount}, ab {date}"
 
-#: crates/kontofux-app/src/report_text.rs:688
+#: crates/kontofux-app/src/report_text.rs:695
 msgid "Short by {amount} before the period ends"
 msgstr "Bis zum Periodenende fehlen {amount}"
 
-#: crates/kontofux-app/src/report_text.rs:689
+#: crates/kontofux-app/src/report_text.rs:696
 msgid "Expected to be short by {amount} before the period ends, from {date}"
 msgstr "Bis zum Periodenende fehlen voraussichtlich {amount}, ab {date}"
 
-#: crates/kontofux-app/src/report_text.rs:717
+#: crates/kontofux-app/src/report_text.rs:724
 msgid "{category}: {what}"
 msgstr "{category}: {what}"
 
 #. Translators: {date} e.g. "24 Nov".
-#: crates/kontofux-app/src/report_text.rs:722
+#: crates/kontofux-app/src/report_text.rs:729
 msgid "Expected from {date}. The forecast lists the payments still due."
 msgstr ""
 "Voraussichtlich ab {date}. Die Prognose zeigt die noch fälligen Zahlungen."
 
-#: crates/kontofux-app/src/report_text.rs:727
+#: crates/kontofux-app/src/report_text.rs:734
 msgid "Spending by Category shows where it went."
 msgstr "„Ausgaben nach Kategorie“ zeigt, wofür das Geld ausgegeben wurde."
 
 #. Translators: {percent} e.g. "92%".
-#: crates/kontofux-app/src/report_text.rs:733
+#: crates/kontofux-app/src/report_text.rs:740
 msgid "{percent} of the budget used"
 msgstr "{percent} des Budgets verbraucht"
 
-#: crates/kontofux-app/src/report_text.rs:736
+#: crates/kontofux-app/src/report_text.rs:743
 msgid "spending faster than planned"
 msgstr "schneller ausgegeben als geplant"
 
-#: crates/kontofux-app/src/report_text.rs:742
+#: crates/kontofux-app/src/report_text.rs:749
 msgid "Its transactions show what added up; the budget can be changed too."
 msgstr ""
 "Die Umsätze zeigen, was sich summiert hat; das Budget lässt sich auch "
 "anpassen."
 
 #. Translators: {amount} e.g. "32,00 €", {date} e.g. "27 Nov".
-#: crates/kontofux-app/src/report_text.rs:745
+#: crates/kontofux-app/src/report_text.rs:752
 msgid "{amount} left until {date}"
 msgstr "{amount} übrig bis {date}"
 
 #. Translators: a budget's level bar for screen readers; {spent} and
 #. {available} are amounts, {left} e.g. "88,00 € left" or "38,00 € over".
-#: crates/kontofux-app/src/report_text.rs:765
+#: crates/kontofux-app/src/report_text.rs:772
 msgid "{spent} of {available} spent, {left}"
 msgstr "{spent} von {available} ausgegeben, {left}"
 
-#: crates/kontofux-app/src/report_text.rs:773
+#: crates/kontofux-app/src/report_text.rs:780
 msgid ""
 "Paused: this category no longer counts as spending. Remove the budget, or "
 "make the category count as spending again."
@@ -8542,128 +8543,129 @@ msgstr ""
 "Pausiert: Diese Kategorie zählt nicht mehr als Ausgaben. Entfernen Sie das "
 "Budget, oder lassen Sie die Kategorie wieder als Ausgaben zählen."
 
-#: crates/kontofux-app/src/report_text.rs:781
+#: crates/kontofux-app/src/report_text.rs:788
 msgid "Every 2 weeks"
 msgstr "Alle 2 Wochen"
 
-#: crates/kontofux-app/src/report_text.rs:783
+#: crates/kontofux-app/src/report_text.rs:790
 msgid "Every 2 months"
 msgstr "Alle 2 Monate"
 
-#: crates/kontofux-app/src/report_text.rs:784
+#: crates/kontofux-app/src/report_text.rs:791
 msgid "Every 3 months"
 msgstr "Alle 3 Monate"
 
-#: crates/kontofux-app/src/report_text.rs:785
+#: crates/kontofux-app/src/report_text.rs:792
 msgid "Every 6 months"
 msgstr "Alle 6 Monate"
 
-#: crates/kontofux-app/src/report_text.rs:786
+#: crates/kontofux-app/src/report_text.rs:793
 msgid "Yearly"
 msgstr "Jährlich"
 
-#: crates/kontofux-app/src/report_text.rs:797
+#: crates/kontofux-app/src/report_text.rs:804
 msgid "amount varies"
 msgstr "Betrag schwankt"
 
-#: crates/kontofux-app/src/report_text.rs:800
-#: crates/kontofux-app/src/report_text.rs:833
+#: crates/kontofux-app/src/report_text.rs:807
+#: crates/kontofux-app/src/report_text.rs:840
 msgid "marked by you"
 msgstr "von Ihnen markiert"
 
 #. Translators: {date} e.g. "3 Dec".
-#: crates/kontofux-app/src/report_text.rs:804
+#: crates/kontofux-app/src/report_text.rs:811
 msgid "next {date}"
 msgstr "nächste am {date}"
 
-#: crates/kontofux-app/src/report_text.rs:807
+#: crates/kontofux-app/src/report_text.rs:814
 msgid "expected {date}, not booked"
 msgstr "erwartet am {date}, nicht gebucht"
 
 #. Translators: {date} e.g. "3 Aug".
-#: crates/kontofux-app/src/report_text.rs:810
+#: crates/kontofux-app/src/report_text.rs:817
 msgid "last {date}"
 msgstr "zuletzt am {date}"
 
-#: crates/kontofux-app/src/report_text.rs:833
+#: crates/kontofux-app/src/report_text.rs:840
 msgid "found automatically"
 msgstr "automatisch erkannt"
 
 #. Translators: the amount before a price change, e.g. "was 9,99 €".
-#: crates/kontofux-app/src/report_text.rs:845
+#: crates/kontofux-app/src/report_text.rs:852
 msgid "was {amount}"
 msgstr "vorher {amount}"
 
 #. Translators: a price change read out by a screen reader, e.g.
 #. "2,00 € less, was 9,99 €".
-#: crates/kontofux-app/src/report_text.rs:855
+#: crates/kontofux-app/src/report_text.rs:862
 msgid "{amount} less, {was}"
 msgstr "{amount} weniger, {was}"
 
 #. Translators: e.g. "2,00 € more, was 9,99 €".
-#: crates/kontofux-app/src/report_text.rs:858
+#: crates/kontofux-app/src/report_text.rs:865
 msgid "{amount} more, {was}"
 msgstr "{amount} mehr, {was}"
 
-#: crates/kontofux-app/src/report_text.rs:884
+#: crates/kontofux-app/src/report_text.rs:891
 msgid "About {amount} per month in fixed costs and subscriptions."
 msgstr "Etwa {amount} pro Monat an Fixkosten und Abos."
 
-#: crates/kontofux-app/src/report_text.rs:891
+#: crates/kontofux-app/src/report_text.rs:898
 msgid "Regular savings: about {amount} per month."
 msgstr "Regelmäßiges Sparen: etwa {amount} pro Monat."
 
-#: crates/kontofux-app/src/report_text.rs:898
+#: crates/kontofux-app/src/report_text.rs:905
 msgid "Regular income: about {amount} per month."
 msgstr "Regelmäßige Einnahmen: etwa {amount} pro Monat."
 
-#: crates/kontofux-app/src/report_text.rs:931
+#: crates/kontofux-app/src/report_text.rs:938
 msgid "Your salary is late, so the end of this period can’t be forecast yet."
 msgstr ""
 "Ihr Gehalt ist spät dran, daher lässt sich das Ende dieses Zeitraums noch "
 "nicht vorhersagen."
 
-#: crates/kontofux-app/src/report_text.rs:933
+#: crates/kontofux-app/src/report_text.rs:940
 msgid "The forecast continues once it arrives."
 msgstr "Die Prognose geht weiter, sobald es eingeht."
 
-#: crates/kontofux-app/src/report_text.rs:938
-msgid "A forecast needs at least three complete periods of history."
-msgstr "Eine Prognose braucht mindestens drei vollständige Zeiträume Verlauf."
+#. Translators: {least} a number, e.g. 3.
+#: crates/kontofux-app/src/report_text.rs:946
+msgid "A forecast needs at least {least} complete periods of history."
+msgstr "Eine Prognose braucht mindestens {least} vollständige Zeiträume Verlauf."
 
-#: crates/kontofux-app/src/report_text.rs:940
+#: crates/kontofux-app/src/report_text.rs:949
 msgid "Until then, only payments that are still due are shown."
 msgstr "Bis dahin werden nur noch fällige Zahlungen angezeigt."
 
 #. Translators: {amount} e.g. "412,00 €".
-#: crates/kontofux-app/src/report_text.rs:946
+#: crates/kontofux-app/src/report_text.rs:955
 msgid "Expected before your next salary: {amount}"
 msgstr "Erwartet vor Ihrem nächsten Gehalt: {amount}"
 
-#: crates/kontofux-app/src/report_text.rs:948
+#: crates/kontofux-app/src/report_text.rs:957
 msgid "Expected at the end of the period: {amount}"
 msgstr "Erwartet am Ende des Zeitraums: {amount}"
 
 #. Translators: {low} and {high} are amounts.
-#: crates/kontofux-app/src/report_text.rs:952
+#: crates/kontofux-app/src/report_text.rs:961
 msgid "Likely between {low} and {high}"
 msgstr "Wahrscheinlich zwischen {low} und {high}"
 
-#: crates/kontofux-app/src/report_text.rs:958
+#: crates/kontofux-app/src/report_text.rs:967
 msgid "Nothing is left to spend per day after the payments still due."
 msgstr ""
 "Nach den noch fälligen Zahlungen bleibt pro Tag nichts zum Ausgeben übrig."
 
 #. Translators: {amount} e.g. "23 €".
-#: crates/kontofux-app/src/report_text.rs:961
+#: crates/kontofux-app/src/report_text.rs:970
 msgid "About {amount} per day until your salary"
 msgstr "Etwa {amount} pro Tag bis zu Ihrem Gehalt"
 
-#: crates/kontofux-app/src/report_text.rs:964
+#: crates/kontofux-app/src/report_text.rs:973
 msgid "About {amount} per day until the end of the period"
 msgstr "Etwa {amount} pro Tag bis zum Ende des Zeitraums"
 
-#: crates/kontofux-app/src/report_text.rs:969
+#: crates/kontofux-app/src/report_text.rs:978
 msgid ""
 "From your regular payments and everyday spending in the last {n} period."
 msgid_plural ""
@@ -8675,48 +8677,48 @@ msgstr[1] ""
 "Aus Ihren regelmäßigen Zahlungen und den Alltagsausgaben in den letzten {n} "
 "Zeiträumen."
 
-#: crates/kontofux-app/src/report_text.rs:992
+#: crates/kontofux-app/src/report_text.rs:1001
 msgid "{amount} in {n} payment"
 msgid_plural "{amount} in {n} payments"
 msgstr[0] "{amount} in {n} Zahlung"
 msgstr[1] "{amount} in {n} Zahlungen"
 
 #. Translators: {amount} e.g. "250,00 €" of regular income.
-#: crates/kontofux-app/src/report_text.rs:999
+#: crates/kontofux-app/src/report_text.rs:1008
 msgid "{amount} coming in"
 msgstr "{amount} gehen ein"
 
-#: crates/kontofux-app/src/report_text.rs:1005
+#: crates/kontofux-app/src/report_text.rs:1014
 msgid "{n} dated after this period"
 msgid_plural "{n} dated after this period"
 msgstr[0] "{n} mit Datum nach diesem Zeitraum"
 msgstr[1] "{n} mit Datum nach diesem Zeitraum"
 
 #. Translators: an entry the bank booked with a date after this period.
-#: crates/kontofux-app/src/report_text.rs:1017
+#: crates/kontofux-app/src/report_text.rs:1026
 msgid "after this period, already in the balance"
 msgstr "nach diesem Zeitraum, schon im Kontostand"
 
-#: crates/kontofux-app/src/report_text.rs:1019
+#: crates/kontofux-app/src/report_text.rs:1028
 msgid "after this period, not counted yet"
 msgstr "nach diesem Zeitraum, noch nicht gezählt"
 
 #. Translators: {date} e.g. "3 Nov".
-#: crates/kontofux-app/src/report_text.rs:1029
+#: crates/kontofux-app/src/report_text.rs:1038
 msgid "expected {date}, late"
 msgstr "erwartet am {date}, verspätet"
 
 #. Translators: {amount} the balance today.
-#: crates/kontofux-app/src/report_text.rs:1040
+#: crates/kontofux-app/src/report_text.rs:1049
 msgid "Balance today {amount}."
 msgstr "Kontostand heute {amount}."
 
-#: crates/kontofux-app/src/report_text.rs:1046
+#: crates/kontofux-app/src/report_text.rs:1055
 msgid "Expected {expected} on {date}, likely between {low} and {high}."
 msgstr ""
 "Erwartet {expected} am {date}, wahrscheinlich zwischen {low} und {high}."
 
-#: crates/kontofux-app/src/report_text.rs:1056
+#: crates/kontofux-app/src/report_text.rs:1065
 msgid "{n} payment still due."
 msgid_plural "{n} payments still due."
 msgstr[0] "{n} Zahlung noch fällig."
@@ -8725,7 +8727,7 @@ msgstr[1] "{n} Zahlungen noch fällig."
 #. Translators: the category trend chart for screen readers. {name} is
 #. a category, {n} a number of periods, {start} and {end} days,
 #. {highest} and {lowest} amounts with their period.
-#: crates/kontofux-app/src/report_text.rs:1105
+#: crates/kontofux-app/src/report_text.rs:1114
 msgid ""
 "{name} in {n} periods from {start} to {end}. Highest: {highest}. Lowest: "
 "{lowest}."
@@ -8734,48 +8736,48 @@ msgstr ""
 "niedrigsten: {lowest}."
 
 #. Translators: {amount} e.g. "312,00 €", {n} a number from 3 on.
-#: crates/kontofux-app/src/report_text.rs:1125
+#: crates/kontofux-app/src/report_text.rs:1134
 msgid "Average {amount} per period (last {n} periods)"
 msgstr "Durchschnittlich {amount} pro Zeitraum (letzte {n} Zeiträume)"
 
-#: crates/kontofux-app/src/report_text.rs:1128
+#: crates/kontofux-app/src/report_text.rs:1137
 msgid "An average shows after {least} complete periods."
 msgstr "Ein Durchschnitt erscheint nach {least} vollständigen Zeiträumen."
 
 #. Translators: {amount} e.g. "400,00 €".
-#: crates/kontofux-app/src/report_text.rs:1133
-#: apps/gnome/src/reports_view.rs:1543
+#: crates/kontofux-app/src/report_text.rs:1142
+#: apps/gnome/src/reports_view.rs:1551
 msgid "Budget {amount}"
 msgstr "Budget {amount}"
 
 #
 #. Translators: a transfer between the user's accounts, {account}
 #. its other account's name.
-#: crates/kontofux-app/src/report_text.rs:1157
+#: crates/kontofux-app/src/report_text.rs:1166
 msgid "To “{account}”"
 msgstr "An „{account}“"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1158
+#: crates/kontofux-app/src/report_text.rs:1167
 msgid "From “{account}”"
 msgstr "Von „{account}“"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1159
+#: crates/kontofux-app/src/report_text.rs:1168
 msgid "To your other account"
 msgstr "An Ihr anderes Konto"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1160
+#: crates/kontofux-app/src/report_text.rs:1169
 msgid "From your other account"
 msgstr "Von Ihrem anderen Konto"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1168
+#: crates/kontofux-app/src/report_text.rs:1177
 msgid "A transfer between your accounts, found by its IBAN"
 msgstr "Eine Umbuchung zwischen Ihren Konten, an der IBAN erkannt"
 
-#: crates/kontofux-app/src/report_text.rs:1169
+#: crates/kontofux-app/src/report_text.rs:1178
 msgid ""
 "A transfer between your accounts, matched with its booking on the other one"
 msgstr ""
@@ -8783,11 +8785,11 @@ msgstr ""
 "Konto abgeglichen"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1170
+#: crates/kontofux-app/src/report_text.rs:1179
 msgid "A transfer between your accounts, marked by you"
 msgstr "Eine Umbuchung zwischen Ihren Konten, von Ihnen markiert"
 
-#: crates/kontofux-app/src/report_text.rs:1172
+#: crates/kontofux-app/src/report_text.rs:1181
 msgid ""
 "Money moved to or from a securities account, linked to a purchase or sale"
 msgstr ""
@@ -8795,43 +8797,45 @@ msgstr ""
 
 #
 #. Translators: money back (refunds, returns) in spending categories.
-#: crates/kontofux-app/src/report_text.rs:1189
+#: crates/kontofux-app/src/report_text.rs:1198
 msgid "Refunded Spending"
 msgstr "Erstattete Ausgaben"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1190
+#: crates/kontofux-app/src/report_text.rs:1199
 msgid "From Savings and Investments"
 msgstr "Aus Sparen & Anlegen"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1191
+#: crates/kontofux-app/src/report_text.rs:1200
 msgid "To Savings and Investments"
 msgstr "In Sparen & Anlegen"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1192
+#: crates/kontofux-app/src/report_text.rs:1201
 msgid "From Your Other Accounts"
 msgstr "Von Ihren anderen Konten"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1193
+#: crates/kontofux-app/src/report_text.rs:1202
 msgid "To Your Other Accounts"
 msgstr "An Ihre anderen Konten"
 
 #. Translators: the other account of a transfer the user marked
 #. when Kontofux doesn't know which account it is.
-#: crates/kontofux-app/src/report_text.rs:1197
+#: crates/kontofux-app/src/report_text.rs:1206
 msgid "Unknown Account"
 msgstr "Unbekanntes Konto"
 
-#: crates/kontofux-app/src/report_text.rs:1210
-msgid "Moved: {in} in, {out} out (savings and your other accounts)."
+#: crates/kontofux-app/src/report_text.rs:1219
+msgid ""
+"Moved: {in} in, {out} out (savings, your other accounts and categories that "
+"count as neither income nor spending)."
 msgstr ""
-"Umbuchungen: {in} Eingang, {out} Ausgang (Sparen & Anlegen und Ihre anderen "
-"Konten)."
+"Umbuchungen: {in} Eingang, {out} Ausgang (Sparen & Anlegen, Ihre anderen "
+"Konten und Kategorien, die weder als Einnahmen noch als Ausgaben zählen)."
 
-#: crates/kontofux-app/src/report_text.rs:1218
+#: crates/kontofux-app/src/report_text.rs:1227
 msgid ""
 "{refunds} refunded is taken off the spending of its categories; what is more "
 "than was spent there is income."
@@ -8840,12 +8844,12 @@ msgstr ""
 "was dort mehr ist als ausgegeben wurde, zählt als Einnahme."
 
 #
-#: crates/kontofux-app/src/report_text.rs:1230
+#: crates/kontofux-app/src/report_text.rs:1239
 msgid "Named like an account holder"
 msgstr "Heißt wie ein Kontoinhaber"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1231
+#: crates/kontofux-app/src/report_text.rs:1240
 msgid "Its text says it is a transfer"
 msgstr "Laut Text eine Umbuchung"
 
@@ -9102,23 +9106,23 @@ msgstr "Dieser Vorschlag kann nicht geändert werden."
 msgid "Too many suggestions were rejected."
 msgstr "Es wurden zu viele Vorschläge abgelehnt."
 
-#: apps/gnome/src/reports_view.rs:453
+#: apps/gnome/src/reports_view.rs:461
 msgid "Left over"
 msgstr "Übrig"
 
-#: apps/gnome/src/reports_view.rs:461
+#: apps/gnome/src/reports_view.rs:469
 msgid "Expected"
 msgstr "Erwartet"
 
-#: apps/gnome/src/reports_view.rs:462
+#: apps/gnome/src/reports_view.rs:470
 msgid "Likely range"
 msgstr "Wahrscheinlicher Bereich"
 
-#: apps/gnome/src/reports_view.rs:463
+#: apps/gnome/src/reports_view.rs:471
 msgid "Payment due"
 msgstr "Fällige Zahlung"
 
-#: apps/gnome/src/reports_view.rs:893
+#: apps/gnome/src/reports_view.rs:901
 msgid ""
 "Teach Kontofux your categories: {n} transaction in this period has none."
 msgid_plural ""
@@ -9130,59 +9134,59 @@ msgstr[1] ""
 "Bringen Sie Kontofux Ihre Kategorien bei: {n} Transaktionen in diesem "
 "Zeitraum haben keine."
 
-#: apps/gnome/src/reports_view.rs:945
+#: apps/gnome/src/reports_view.rs:953
 msgid "No spending in this period."
 msgstr "Keine Ausgaben in diesem Zeitraum."
 
-#: apps/gnome/src/reports_view.rs:952
+#: apps/gnome/src/reports_view.rs:960
 msgid "No income in this period."
 msgstr "Keine Einnahmen in diesem Zeitraum."
 
-#: apps/gnome/src/reports_view.rs:1057
+#: apps/gnome/src/reports_view.rs:1065
 msgid "Average"
 msgstr "Durchschnitt"
 
-#: apps/gnome/src/reports_view.rs:1136 apps/gnome/src/reports_view.rs:1139
+#: apps/gnome/src/reports_view.rs:1144 apps/gnome/src/reports_view.rs:1147
 msgid "Still Due"
 msgstr "Noch fällig"
 
-#: apps/gnome/src/reports_view.rs:1173
+#: apps/gnome/src/reports_view.rs:1181
 msgid "Regular payments show here once they have repeated a few times."
 msgstr ""
 "Regelmäßige Zahlungen erscheinen hier, sobald sie sich einige Male "
 "wiederholt haben."
 
-#: apps/gnome/src/reports_view.rs:1180
+#: apps/gnome/src/reports_view.rs:1188
 msgid "No fixed costs or subscriptions found yet."
 msgstr "Noch keine Fixkosten oder Abos gefunden."
 
-#: apps/gnome/src/reports_view.rs:1189
+#: apps/gnome/src/reports_view.rs:1197
 msgid "Regular Savings"
 msgstr "Regelmäßiges Sparen"
 
-#: apps/gnome/src/reports_view.rs:1190
+#: apps/gnome/src/reports_view.rs:1198
 msgid "Regular Income"
 msgstr "Regelmäßige Einnahmen"
 
-#: apps/gnome/src/reports_view.rs:1193
+#: apps/gnome/src/reports_view.rs:1201
 msgid "Possibly Ended"
 msgstr "Möglicherweise beendet"
 
-#: apps/gnome/src/reports_view.rs:1194
+#: apps/gnome/src/reports_view.rs:1202
 msgid "Ended"
 msgstr "Beendet"
 
-#: apps/gnome/src/reports_view.rs:1230 apps/gnome/src/transactions.rs:2103
+#: apps/gnome/src/reports_view.rs:1238 apps/gnome/src/transactions.rs:2103
 msgid "C_hange…"
 msgstr "Ä_ndern …"
 
-#: apps/gnome/src/reports_view.rs:1293
+#: apps/gnome/src/reports_view.rs:1301
 msgid "Includes {n} pending transaction."
 msgid_plural "Includes {n} pending transactions."
 msgstr[0] "Enthält {n} vorgemerkte Transaktion."
 msgstr[1] "Enthält {n} vorgemerkte Transaktionen."
 
-#: apps/gnome/src/reports_view.rs:1304
+#: apps/gnome/src/reports_view.rs:1312
 msgid ""
 "Transactions in {currencies} are left out: reports show {currency} only."
 msgstr ""
@@ -9190,18 +9194,18 @@ msgstr ""
 "{currency}."
 
 #. A savings group: what came in per period, against what is usual.
-#: apps/gnome/src/reports_view.rs:1433
+#: apps/gnome/src/reports_view.rs:1441
 msgid "Moved In per Period"
 msgstr "Umbuchungen (Eingang) pro Zeitraum"
 
 #. Translators: what a filtered transaction list shows, e.g. "Groceries
 #. · 28 Oct – 27 Nov".
-#: apps/gnome/src/reports_view.rs:1498
+#: apps/gnome/src/reports_view.rs:1506
 msgid "{what} · {period}"
 msgstr "{what} · {period}"
 
 #. Translators: a period's figures in the chart's tooltip.
-#: apps/gnome/src/reports_view.rs:1503
+#: apps/gnome/src/reports_view.rs:1511
 msgid ""
 "{period}\n"
 "Income: {income}\n"
@@ -9214,7 +9218,7 @@ msgstr ""
 "Übrig: {left}"
 
 #. Translators: a period's figure in the chart's tooltip.
-#: apps/gnome/src/reports_view.rs:1524
+#: apps/gnome/src/reports_view.rs:1532
 msgid ""
 "{period}\n"
 "Moved in: {amount}"
@@ -9223,7 +9227,7 @@ msgstr ""
 "Umbuchungen (Eingang): {amount}"
 
 #. Translators: a period's figure in the category trend's tooltip.
-#: apps/gnome/src/reports_view.rs:1537
+#: apps/gnome/src/reports_view.rs:1545
 msgid ""
 "{period}\n"
 "{category}: {amount}"
@@ -9231,81 +9235,81 @@ msgstr ""
 "{period}\n"
 "{category}: {amount}"
 
-#: apps/gnome/src/reports_view.rs:1737 apps/gnome/src/transfers_dialog.rs:146
+#: apps/gnome/src/reports_view.rs:1745 apps/gnome/src/transfers_dialog.rs:146
 msgid "Show Transactions"
 msgstr "Transaktionen anzeigen"
 
-#: apps/gnome/src/reports_view.rs:1808 apps/gnome/src/reports_view.rs:1820
-#: apps/gnome/src/reports_view.rs:1825 apps/gnome/src/reports_view.rs:1832
+#: apps/gnome/src/reports_view.rs:1816 apps/gnome/src/reports_view.rs:1828
+#: apps/gnome/src/reports_view.rs:1833 apps/gnome/src/reports_view.rs:1840
 msgid "Show _Transactions"
 msgstr "_Transaktionen anzeigen"
 
-#: apps/gnome/src/reports_view.rs:1809 apps/gnome/src/reports_view.rs:1826
+#: apps/gnome/src/reports_view.rs:1817 apps/gnome/src/reports_view.rs:1834
 msgid "Show T_rend"
 msgstr "_Verlauf anzeigen"
 
-#: apps/gnome/src/reports_view.rs:1812 apps/gnome/src/reports_view.rs:1824
+#: apps/gnome/src/reports_view.rs:1820 apps/gnome/src/reports_view.rs:1832
 msgid "_Edit Budget…"
 msgstr "Budget _bearbeiten …"
 
-#: apps/gnome/src/reports_view.rs:1814
+#: apps/gnome/src/reports_view.rs:1822
 msgid "Set _Budget…"
 msgstr "_Budget festlegen …"
 
-#: apps/gnome/src/reports_view.rs:1828
+#: apps/gnome/src/reports_view.rs:1836
 msgid "_Remove Budget"
 msgstr "Budget _entfernen"
 
-#: apps/gnome/src/reports_view.rs:1836
+#: apps/gnome/src/reports_view.rs:1844
 msgid "_Still Active"
 msgstr "Noch _aktiv"
 
-#: apps/gnome/src/reports_view.rs:1838
+#: apps/gnome/src/reports_view.rs:1846
 msgid "Has _Ended"
 msgstr "Ist _beendet"
 
-#: apps/gnome/src/reports_view.rs:1843
+#: apps/gnome/src/reports_view.rs:1851
 msgid "Remove _Mark"
 msgstr "_Markierung entfernen"
 
-#: apps/gnome/src/reports_view.rs:1845
+#: apps/gnome/src/reports_view.rs:1853
 msgid "_Not Recurring"
 msgstr "_Nicht regelmäßig"
 
-#: apps/gnome/src/reports_view.rs:1850
+#: apps/gnome/src/reports_view.rs:1858
 msgid "More Options"
 msgstr "Weitere Optionen"
 
-#: apps/gnome/src/reports_view.rs:1916
+#: apps/gnome/src/reports_view.rs:1924
 msgid "All Transactions of This Category"
 msgstr "Alle Transaktionen dieser Kategorie"
 
 #
-#: apps/gnome/src/reports_view.rs:1917
+#: apps/gnome/src/reports_view.rs:1925
 msgid "All of These Transactions"
 msgstr "Alle diese Transaktionen"
 
-#: apps/gnome/src/reports_view.rs:1936
+#: apps/gnome/src/reports_view.rs:1944
 msgid "Set a limit for a category to see how you’re doing."
 msgstr ""
 "Legen Sie eine Grenze für eine Kategorie fest, um zu sehen, wie Sie damit "
 "auskommen."
 
-#: apps/gnome/src/reports_view.rs:1959
+#: apps/gnome/src/reports_view.rs:1967
 msgid "Remove Budget"
 msgstr "Budget entfernen"
 
-#: apps/gnome/src/reports_view.rs:1968
+#: apps/gnome/src/reports_view.rs:1976
 msgid "Remove Budget of {category}"
 msgstr "Budget für {category} entfernen"
 
-#: apps/gnome/src/reports_view.rs:1980
+#: apps/gnome/src/reports_view.rs:1988
 msgid "Edit Budget"
 msgstr "Budget bearbeiten"
 
 #. Translators: the accessible name of a budget's level bar, e.g.
 #. "Budget of Groceries".
-#: apps/gnome/src/reports_view.rs:1992
+#: apps/gnome/src/reports_view.rs:2000
 msgid "Budget of {category}"
 msgstr "Budget für {category}"
 
