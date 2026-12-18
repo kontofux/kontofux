@@ -1367,7 +1367,6 @@ fn salary_periods(input: &ReportInput) -> bool {
     analysis.period_mode(input.scope) == PeriodMode::Salary && analysis.next_salary(input.scope).is_some()
 }
 
-/// Shows `badge` in `slot` (hidden without one).
 /// Shows `comparison` ("18 % more than usual") on `label` in the colour of
 /// its `development`; hides the label without one.
 fn show_comparison(label: &gtk::Label, comparison: Option<Comparison>, development: Development, settings: Settings) {
@@ -1376,6 +1375,7 @@ fn show_comparison(label: &gtk::Label, comparison: Option<Comparison>, developme
     style::mark_development(label, development);
 }
 
+/// Shows `badge` in `slot` (hidden without one).
 fn show_badge(slot: &gtk::Box, badge: Option<&Badge>) {
     crate::widgets::remove_children(slot);
     slot.set_visible(badge.is_some());

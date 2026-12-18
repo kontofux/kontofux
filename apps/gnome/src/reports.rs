@@ -252,6 +252,9 @@ impl KontofuxWindow {
         self.update_transactions_if_needed();
         imp.reports_dirty.set(true);
         self.update_reports_if_needed();
+        // Its change, income, spending and what is due are the analysis'.
+        imp.overview_dirty.set(true);
+        self.update_overview_if_needed();
         crate::categorise_dialog::analysis_changed(self);
         crate::transfers_dialog::analysis_changed(self);
     }

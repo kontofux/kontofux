@@ -18,25 +18,574 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// The Overview tab of `KontofuxWindow`: the income/spending summary, the
-// total balance and the balance chart, all scoped to the sidebar's
-// selection.
+// The Overview tab of `KontofuxWindow`, scoped to the sidebar's selection
+// (the blocks and words are `kontofux_app::overview`'s):
+//
+// - What needs attention (one row, leading to Reports), only with an
+//   everyday account.
+// - The balance with how it changed since the period began, and the
+//   period's parts (money moved, income, spending, securities, still being
+//   booked). The balance shows at once; the change and the parts come from
+//   the published report analysis, queried on a worker and kept per
+//   analysis and selection. Their lines stay in place meanwhile, so nothing
+//   jumps when they arrive.
+// - The newest transactions, and what is still due or the largest
+//   positions; a group of only securities accounts lists them instead.
+// - The balance chart, at a fixed height. One securities account keeps its
+//   own cards (`crate::depot_overview`).
 //
 // The chart pans horizontally (`crate::chart_pan`) and opens at the newest
 // data: whenever the series or the period changes it shows the end, and it
 // keeps following the end as long as the user hasn't panned away from it.
 
+use std::rc::Rc;
+use std::sync::Arc;
+
+use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
-use gtk::prelude::*;
+use gtk::{gio, glib};
+use kontofux_core::reports::{needs_attention, Analysis, Attention, Forecast, PeriodChange, PeriodMode, ReportScope};
+use kontofux_core::{Database, Date, MoneyError, Settings};
 
 use crate::chart;
 use crate::chart_pan::ChartPan;
+use crate::plain_text;
+use crate::style;
 use crate::window::KontofuxWindow;
-use kontofux_app::accounts::{total_lines, AccountFilter, AmountLine, UNAVAILABLE};
+use kontofux_app::accounts::{self, total_lines, AccountFilter, AmountLine, UNAVAILABLE};
 use kontofux_app::depot_rows::{self, Pages, ScopeContent};
+use kontofux_app::development::Development;
+use kontofux_app::overview::{self as texts, Blocks, LowerRight, Selection};
+
+/// What the Overview takes from the report analysis for one selection.
+#[derive(Debug)]
+pub(crate) struct Answer {
+    change: Option<Result<PeriodChange, MoneyError>>,
+    /// The most urgent of what needs attention.
+    attention: Option<Attention>,
+    /// Of the current period, with an everyday account.
+    forecast: Option<Forecast>,
+    salary_periods: bool,
+}
+
+/// The newest answer, for the analysis and selection it is of.
+#[derive(Debug)]
+pub(crate) struct OverviewCache {
+    analysis: Arc<Analysis>,
+    scope: ReportScope,
+    everyday: bool,
+    answer: Rc<Answer>,
+}
+
+/// The Overview's blocks, built once per window.
+#[derive(Debug)]
+pub(crate) struct OverviewCards {
+    attention: gtk::ListBox,
+    balance_card: gtk::Frame,
+    balance_title: gtk::Label,
+    balance_amounts: gtk::Box,
+    change_lines: gtk::Box,
+    change_reason: gtk::Label,
+    split: gtk::Grid,
+    depot_list: gtk::ListBox,
+    period_card: gtk::Frame,
+    period_heading: gtk::Label,
+    period_lines: gtk::Grid,
+    period_note: gtk::Label,
+    latest_block: gtk::Box,
+    latest_list: gtk::ListBox,
+    /// The transaction of each row of `latest_list`.
+    latest_ids: std::cell::RefCell<Vec<u64>>,
+    lower_block: gtk::Box,
+    lower_heading: gtk::Label,
+    lower_button: gtk::Button,
+    lower_list: gtk::ListBox,
+    lower_note: gtk::Label,
+}
+
+/// A card: a frame with vertical content.
+fn card(content: &gtk::Box) -> gtk::Frame {
+    content.set_margin_start(20);
+    content.set_margin_end(20);
+    content.set_margin_top(20);
+    content.set_margin_bottom(20);
+    let frame = gtk::Frame::builder().child(content).build();
+    frame.add_css_class("card");
+    frame
+}
+
+fn label(classes: &[&str]) -> gtk::Label {
+    let label = gtk::Label::builder().xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).build();
+    for class in classes {
+        label.add_css_class(class);
+    }
+    label
+}
+
+fn vertical(spacing: i32) -> gtk::Box {
+    gtk::Box::new(gtk::Orientation::Vertical, spacing)
+}
+
+/// A list block: a heading with a link to the tab with the details, and a
+/// boxed list.
+fn list_block(heading: &gtk::Label, button: &gtk::Button, list: &gtk::ListBox) -> gtk::Box {
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    heading.set_hexpand(true);
+    heading.set_valign(gtk::Align::Center);
+    header.append(heading);
+    button.add_css_class("flat");
+    header.append(button);
+    let block = vertical(6);
+    block.append(&header);
+    block.append(list);
+    block
+}
+
+/// A link button to another tab: its words and an arrow.
+fn link_button(text: &str) -> gtk::Button {
+    let content = adw::ButtonContent::builder().label(text).icon_name("go-next-symbolic").build();
+    gtk::Button::builder().child(&content).valign(gtk::Align::Center).build()
+}
+
+/// A row of a list with an amount at its end (red where `negative`).
+fn amount_row(title: &str, subtitle: &str, amount: &str, development: Development) -> adw::ActionRow {
+    let row = plain_text::action_row(title, subtitle);
+    let value = figure_label(amount);
+    value.add_css_class("numeric");
+    style::mark_development(&value, development);
+    row.add_suffix(&value);
+    row
+}
+
+/// An amount at the end of a row; long ones break rather than widen the
+/// row past a narrow window.
+fn figure_label(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(1.0)
+        .justify(gtk::Justification::Right)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .max_width_chars(18)
+        .build()
+}
+
+/// "Worse" for a negative amount (red), else no colour: a level or flow.
+fn negative(negative: bool) -> Development {
+    if negative {
+        Development::Worse
+    } else {
+        Development::Same
+    }
+}
 
 impl KontofuxWindow {
+    /// Builds the Overview's blocks into the page, once.
+    pub(crate) fn build_overview_cards(&self) -> OverviewCards {
+        let imp = self.imp();
+        let attention = crate::widgets::boxed_list();
+        imp.overview_attention.append(&attention);
+
+        let balance_title = label(&["caption-heading"]);
+        let balance_amounts = vertical(0);
+        let change_lines = vertical(2);
+        let change_reason = label(&["caption", "dim-label"]);
+        let split = gtk::Grid::builder().row_spacing(4).column_spacing(12).build();
+        let balance = vertical(6);
+        for child in [
+            balance_title.upcast_ref::<gtk::Widget>(),
+            balance_amounts.upcast_ref(),
+            change_lines.upcast_ref(),
+            change_reason.upcast_ref(),
+            split.upcast_ref(),
+        ] {
+            balance.append(child);
+        }
+        let balance_card = card(&balance);
+        imp.summary_cards.append(&balance_card);
+
+        let period_heading = label(&["caption-heading"]);
+        let period_lines = gtk::Grid::builder().row_spacing(6).column_spacing(12).build();
+        let period_note = label(&["caption", "dim-label"]);
+        let period = vertical(10);
+        period.append(&period_heading);
+        period.append(&period_lines);
+        period.append(&period_note);
+        let period_card = card(&period);
+        imp.summary_cards.append(&period_card);
+
+        let depot_list = crate::widgets::boxed_list();
+        depot_list.set_visible(false);
+        imp.overview_lists.append(&depot_list);
+
+        let latest_heading = label(&["heading"]);
+        latest_heading.set_label(&gettext("Latest Transactions"));
+        let latest_button = link_button(&gettext("All"));
+        latest_button.set_tooltip_text(Some(&gettext("Show all transactions")));
+        let latest_list = crate::widgets::boxed_list();
+        let latest_block = list_block(&latest_heading, &latest_button, &latest_list);
+        imp.overview_lists.append(&latest_block);
+
+        let lower_heading = label(&["heading"]);
+        let lower_button = link_button("");
+        let lower_list = crate::widgets::boxed_list();
+        let lower_block = list_block(&lower_heading, &lower_button, &lower_list);
+        let lower_note = label(&["caption", "dim-label"]);
+        lower_block.append(&lower_note);
+        imp.overview_lists.append(&lower_block);
+
+        let win = self.downgrade();
+        let show = move |page: &'static str| {
+            let win = win.clone();
+            move || {
+                if let Some(win) = win.upgrade() {
+                    win.imp().view_stack.set_visible_child_name(page);
+                }
+            }
+        };
+        let to_transactions = show(depot_rows::TRANSACTIONS_PAGE);
+        latest_button.connect_clicked(move |_| to_transactions());
+        let to_reports = show(depot_rows::REPORTS_PAGE);
+        attention.connect_row_activated(move |_, _| to_reports());
+        let win = self.downgrade();
+        lower_button.connect_clicked(move |button| {
+            let Some(win) = win.upgrade() else { return };
+            let page = button.widget_name();
+            win.imp().view_stack.set_visible_child_name(&page);
+        });
+        let win = self.downgrade();
+        latest_list.connect_row_activated(move |_, row| {
+            let Some(win) = win.upgrade() else { return };
+            let Some(cards) = win.imp().overview_cards.get() else { return };
+            let id = usize::try_from(row.index()).ok().and_then(|index| cards.latest_ids.borrow().get(index).copied());
+            if let Some(id) = id {
+                win.show_transactions(&gettext("Transaction"), vec![id]);
+            }
+        });
+
+        OverviewCards {
+            attention,
+            balance_card,
+            balance_title,
+            balance_amounts,
+            change_lines,
+            change_reason,
+            split,
+            depot_list,
+            period_card,
+            period_heading,
+            period_lines,
+            period_note,
+            latest_block,
+            latest_list,
+            latest_ids: std::cell::RefCell::default(),
+            lower_block,
+            lower_heading,
+            lower_button,
+            lower_list,
+            lower_note,
+        }
+    }
+
+    fn overview_cards(&self) -> &OverviewCards {
+        self.imp().overview_cards.get().expect("built in constructed")
+    }
+
+    /// Recomputes the Overview from the session, scoped to the sidebar's
+    /// selection, if it is stale and shown: what the database says at once,
+    /// what the report analysis says when it is there.
+    pub(crate) fn update_overview_if_needed(&self) {
+        let imp = self.imp();
+        if !imp.overview_dirty.get()
+            || imp.view_stack.visible_child_name().as_deref() != Some(depot_rows::OVERVIEW_PAGE)
+        {
+            return;
+        }
+        let app = self.app();
+        let settings = app.settings();
+        let today = kontofux_app::dates::today();
+        let (scope, everyday) = {
+            let session = app.session();
+            let Some(session) = session.as_ref() else {
+                return;
+            };
+            imp.overview_dirty.set(false);
+            let database = &session.database;
+            let account_ids = self.selected_account_ids(database);
+            let account_ids = account_ids.as_deref();
+            let filter = imp.selected_filter.get();
+            let content = imp.scope_content.borrow().clone();
+            let selection = selection_of(database, account_ids, matches!(filter, AccountFilter::Account(_)));
+            let blocks = texts::blocks(selection);
+            self.show_depot_cards(database, &content, settings);
+            let figures = database.overview_figures(account_ids, imp.selected_period.get());
+            let name = accounts::selection_name(database, filter);
+            self.show_balance(&total_lines(figures.totals, settings), &name, filter);
+            self.show_blocks(database, account_ids, &content, blocks, settings, today);
+            self.show_chart(figures.history, settings);
+            (self.selected_report_scope(), blocks.attention)
+        };
+        app.core().refresh_analysis_if_outdated(today);
+        let Some(analysis) = app.analysis() else {
+            self.show_overview_waiting();
+            return;
+        };
+        let cached = imp.overview_cache.borrow().as_ref().and_then(|cache| {
+            (Arc::ptr_eq(&cache.analysis, &analysis) && cache.scope == scope && cache.everyday == everyday)
+                .then(|| Rc::clone(&cache.answer))
+        });
+        match cached {
+            Some(answer) => self.show_answer(&answer),
+            None => self.query_overview(analysis, scope, everyday),
+        }
+    }
+
+    /// Queries what the Overview takes from the analysis on a worker; only
+    /// the newest query's answer is shown.
+    fn query_overview(&self, analysis: Arc<Analysis>, scope: ReportScope, everyday: bool) {
+        let imp = self.imp();
+        let request = imp.overview_request.get() + 1;
+        imp.overview_request.set(request);
+        self.show_overview_waiting();
+        let weak = self.downgrade();
+        let worker = Arc::clone(&analysis);
+        glib::spawn_future_local(async move {
+            let answer = gio::spawn_blocking(move || query(&worker, scope, everyday)).await;
+            let Some(win) = weak.upgrade() else { return };
+            let imp = win.imp();
+            if imp.overview_request.get() != request || win.app().session().is_none() {
+                return;
+            }
+            let Ok(answer) = answer else {
+                log::error!("Computing the Overview failed: the worker thread panicked");
+                return;
+            };
+            let answer = Rc::new(answer);
+            imp.overview_cache.replace(Some(OverviewCache { analysis, scope, everyday, answer: Rc::clone(&answer) }));
+            win.show_answer(&answer);
+        });
+    }
+
+    /// Shows the balance, one line per currency (negative ones red), under
+    /// its title.
+    fn show_balance(&self, lines: &[AmountLine], name: &str, filter: AccountFilter) {
+        let cards = self.overview_cards();
+        cards.balance_title.set_label(&texts::balance_title(
+            filter == AccountFilter::All,
+            matches!(filter, AccountFilter::Account(_)),
+            name,
+        ));
+        crate::widgets::remove_children(&cards.balance_amounts);
+        for AmountLine { text, negative } in lines {
+            let label = label(&["title-1", "numeric"]);
+            label.set_label(text);
+            style::mark_negative(&label, *negative);
+            cards.balance_amounts.append(&label);
+        }
+    }
+
+    /// Shows the blocks of the selection that need only the database.
+    fn show_blocks(
+        &self,
+        database: &Database,
+        account_ids: Option<&[u64]>,
+        content: &ScopeContent,
+        blocks: Blocks,
+        settings: Settings,
+        today: Date,
+    ) {
+        let cards = self.overview_cards();
+        cards.balance_card.set_visible(blocks.balance);
+        cards.period_card.set_visible(blocks.balance);
+        self.imp().overview_attention.set_visible(false);
+
+        // The parts of a mixed selection's total.
+        while let Some(child) = cards.split.first_child() {
+            cards.split.remove(&child);
+        }
+        cards.split.set_visible(blocks.split_total);
+        if blocks.split_total {
+            let ids: Vec<u64> = account_ids.map_or_else(
+                || database.account_groups.iter().flat_map(|g| &g.accounts).map(|a| a.id).collect(),
+                <[u64]>::to_vec,
+            );
+            for (row, (name, amount)) in (0..).zip(texts::split_total(database, &ids, settings)) {
+                let name_label = label(&["dim-label"]);
+                name_label.set_label(&name);
+                name_label.set_hexpand(true);
+                let amount_label = label(&["numeric"]);
+                amount_label.set_label(&amount);
+                amount_label.set_xalign(1.0);
+                cards.split.attach(&name_label, 0, row, 1, 1);
+                cards.split.attach(&amount_label, 1, row, 1, 1);
+            }
+        }
+
+        // One row per securities account of a group of only those.
+        cards.depot_list.remove_all();
+        cards.depot_list.set_visible(blocks.depot_rows);
+        if blocks.depot_rows {
+            for line in texts::depot_lines(database, &content.depots, today, settings) {
+                cards.depot_list.append(&holding_row(&line));
+            }
+        }
+
+        cards.latest_block.set_visible(blocks.latest);
+        cards.latest_list.remove_all();
+        if blocks.latest {
+            let rows = texts::latest_transactions(database, account_ids, texts::LATEST_TRANSACTIONS, today, settings);
+            if rows.is_empty() {
+                cards.latest_list.append(&plain_text::action_row(&texts::no_transactions_text(), ""));
+            }
+            for row in &rows {
+                let subtitle =
+                    if row.pending { format!("{} · {}", row.day, gettext("Pending")) } else { row.day.clone() };
+                let list_row = amount_row(&row.name, &subtitle, &row.amount, negative(row.negative));
+                list_row.set_activatable(true);
+                list_row.update_property(&[gtk::accessible::Property::Label(&row.spoken)]);
+                cards.latest_list.append(&list_row);
+            }
+            cards.latest_ids.replace(rows.iter().map(|row| row.id).collect());
+        }
+
+        cards.lower_block.set_visible(blocks.lower_right != LowerRight::Nothing);
+        cards.lower_list.remove_all();
+        cards.lower_note.set_visible(false);
+        match blocks.lower_right {
+            LowerRight::LargestPositions => {
+                cards.lower_heading.set_label(&gettext("Largest Positions"));
+                set_link(&cards.lower_button, &gettext("Holdings"), depot_rows::HOLDINGS_PAGE);
+                let lines =
+                    texts::largest_positions(database, &content.depots, texts::LARGEST_POSITIONS, today, settings);
+                if lines.is_empty() {
+                    cards.lower_list.append(&plain_text::action_row(&gettext("No positions with a value yet."), ""));
+                }
+                for line in &lines {
+                    cards.lower_list.append(&holding_row(line));
+                }
+            }
+            LowerRight::ComingUp => {
+                cards.lower_heading.set_label(&gettext("Coming Up"));
+                set_link(&cards.lower_button, &gettext("Forecast"), depot_rows::REPORTS_PAGE);
+            }
+            LowerRight::Nothing => {}
+        }
+        // The analysis' part keeps its place until its answer arrives.
+        cards
+            .lower_list
+            .set_visible(blocks.lower_right != LowerRight::ComingUp || cards.lower_list.first_child().is_some());
+    }
+
+    /// The analysis isn't there yet: its figures wait in their places.
+    fn show_overview_waiting(&self) {
+        let cards = self.overview_cards();
+        let mut child = cards.period_lines.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if let Some(label) = widget.downcast_ref::<gtk::Label>().filter(|label| label.xalign() == 1.0) {
+                label.set_label("…");
+                style::mark_development(label, Development::Same);
+            }
+        }
+        for line in [&cards.change_reason, &cards.period_note] {
+            line.set_visible(false);
+        }
+        crate::widgets::remove_children(&cards.change_lines);
+        let waiting = label(&["dim-label"]);
+        waiting.set_label("…");
+        cards.change_lines.append(&waiting);
+    }
+
+    /// Shows what the analysis says.
+    fn show_answer(&self, answer: &Answer) {
+        let cards = self.overview_cards();
+        let app = self.app();
+        let settings = app.settings();
+        let today = kontofux_app::dates::today();
+        let session = app.session();
+        let Some(session) = session.as_ref() else { return };
+        let database = &session.database;
+        let names = |id: u64| database.account(id).map(|account| account.name.clone()).unwrap_or_default();
+        let content = self.imp().scope_content.borrow().clone();
+
+        match &answer.change {
+            Some(Ok(change)) => {
+                let (lines, reason) = texts::change_lines(change, &names, settings);
+                crate::widgets::remove_children(&cards.change_lines);
+                for line in lines {
+                    let text = label(&["numeric"]);
+                    text.set_label(&line.text);
+                    style::mark_development(&text, line.development);
+                    text.update_property(&[gtk::accessible::Property::Label(&line.spoken)]);
+                    cards.change_lines.append(&text);
+                }
+                cards.change_reason.set_visible(reason.is_some());
+                cards.change_reason.set_label(reason.as_deref().unwrap_or_default());
+                cards.period_heading.set_label(&texts::period_heading(&change.period));
+                self.show_period_lines(&texts::period_lines(change, content.cash, &names, settings));
+                let note = texts::prices_note(change);
+                cards.period_note.set_visible(note.is_some());
+                cards.period_note.set_label(note.as_deref().unwrap_or_default());
+            }
+            Some(Err(error)) => {
+                log::error!("Computing the Overview's change failed: {error}");
+                self.show_overview_unavailable();
+            }
+            None => self.show_overview_unavailable(),
+        }
+
+        let attention = self.imp().overview_attention.get();
+        cards.attention.remove_all();
+        attention.set_visible(answer.attention.is_some());
+        if let Some(item) = &answer.attention {
+            let category = match item {
+                Attention::Budget(status) => kontofux_app::categories::full_names(database.categories())
+                    .remove(&status.category)
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            let end = answer.forecast.as_ref().map_or(today, |forecast| forecast.period_end);
+            let words =
+                kontofux_app::report_text::attention_text(item, &category, answer.salary_periods, end, today, settings);
+            let row = plain_text::action_row(&words.title, &words.subtitle);
+            row.set_activatable(true);
+            let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+            icon.add_css_class("warning");
+            icon.set_accessible_role(gtk::AccessibleRole::Presentation);
+            row.add_prefix(&icon);
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            cards.attention.append(&row);
+        }
+
+        if let Some(forecast) = &answer.forecast {
+            cards.lower_heading.set_label(&texts::coming_up_heading(forecast));
+            let (rows, summary) = texts::coming_up(forecast, answer.salary_periods, today, settings);
+            cards.lower_list.remove_all();
+            for row in &rows {
+                cards.lower_list.append(&amount_row(&row.name, &row.day, &row.amount, negative(row.negative)));
+            }
+            cards.lower_list.set_visible(!rows.is_empty());
+            cards.lower_note.set_visible(true);
+            cards.lower_note.set_label(&summary);
+        }
+    }
+
+    /// Fills the period card with `lines`: name, amount (in its colour) and
+    /// why it isn't known.
+    fn show_period_lines(&self, lines: &[texts::PeriodLine]) {
+        fill_period_lines(&self.overview_cards().period_lines, lines);
+    }
+
+    /// The analysis' figures can't be computed.
+    fn show_overview_unavailable(&self) {
+        let cards = self.overview_cards();
+        crate::widgets::remove_children(&cards.change_lines);
+        cards.change_reason.set_visible(false);
+        self.show_period_lines(&[]);
+        cards.period_heading.set_label(UNAVAILABLE);
+        cards.period_note.set_visible(false);
+    }
     /// Wires the chart's panning once: redraw on panning (the visible
     /// slice decides the scale) and on style changes.
     pub(crate) fn setup_chart_scrolling(&self) {
@@ -67,33 +616,6 @@ impl KontofuxWindow {
         }
         self.imp().overview_dirty.set(true);
         self.update_overview_if_needed();
-    }
-
-    /// Recomputes the summary labels, the cards and the chart from the
-    /// session, scoped to the sidebar's selection, if they are stale and
-    /// the Overview is shown.
-    pub(crate) fn update_overview_if_needed(&self) {
-        let imp = self.imp();
-        if !imp.overview_dirty.get()
-            || imp.view_stack.visible_child_name().as_deref() != Some(depot_rows::OVERVIEW_PAGE)
-        {
-            return;
-        }
-        let app = self.app();
-        let settings = app.settings();
-        let session = app.session();
-        let Some(session) = session.as_ref() else {
-            return;
-        };
-        imp.overview_dirty.set(false);
-        let database = &session.database;
-        let account_ids = self.selected_account_ids(database);
-        let account_ids = account_ids.as_deref();
-        self.show_depot_cards(database, &imp.scope_content.borrow(), settings);
-
-        let figures = database.overview_figures(account_ids, imp.selected_period.get());
-        self.show_total(&total_lines(figures.totals, settings));
-        self.show_chart(figures.history, settings);
     }
 
     /// Shows the pages the selection has (see [`Pages`]), switching to the
@@ -133,20 +655,12 @@ impl KontofuxWindow {
         }
     }
 
-    /// Shows the Overview's cards for what the selection holds: of one
-    /// securities account its value, gain and distribution; no income and
-    /// spending where there can't be any.
-    fn show_depot_cards(
-        &self,
-        database: &kontofux_core::Database,
-        content: &ScopeContent,
-        settings: kontofux_core::Settings,
-    ) {
+    /// Shows one securities account's own cards (value, gains,
+    /// distribution) if that is what is selected, and names the chart.
+    fn show_depot_cards(&self, database: &Database, content: &ScopeContent, settings: Settings) {
         let imp = self.imp();
         let depot = self.depot_overview();
         let selected_depot = content.selected_depot();
-        imp.summary_cards.set_visible(selected_depot.is_none());
-        imp.income_card.set_visible(content.cash);
         depot.set_shown(selected_depot.is_some());
         if let Some(account_id) = selected_depot {
             depot.update(database, account_id, settings, kontofux_app::dates::today());
@@ -166,26 +680,29 @@ impl KontofuxWindow {
         imp.chart_empty_label.set_label(&empty);
     }
 
-    /// Redraws just the balance chart (the period changed).
-    pub(crate) fn refresh_chart(&self) {
-        let app = self.app();
-        let session = app.session();
-        let Some(session) = session.as_ref() else {
-            return;
-        };
-        let account_ids = self.selected_account_ids(&session.database);
-        self.draw_chart(&session.database, account_ids.as_deref(), app.settings());
-    }
-
     /// Empties the overview (the database locked): no figures stay on
     /// screen or in the chart's draw functions.
     pub(crate) fn clear_overview(&self) {
         let imp = self.imp();
-        for label in [&*imp.period_label, &*imp.income_label, &*imp.spending_label] {
-            label.set_label(UNAVAILABLE);
+        imp.overview_request.set(imp.overview_request.get() + 1);
+        imp.overview_cache.take();
+        let cards = self.overview_cards();
+        self.show_balance(&[AmountLine { text: UNAVAILABLE.to_string(), negative: false }], "", AccountFilter::All);
+        crate::widgets::remove_children(&cards.change_lines);
+        cards.change_reason.set_label("");
+        cards.split.set_visible(false);
+        while let Some(child) = cards.split.first_child() {
+            cards.split.remove(&child);
         }
-        crate::style::mark_negative(&*imp.spending_label, false);
-        self.show_total(&[AmountLine { text: UNAVAILABLE.to_string(), negative: false }]);
+        self.show_period_lines(&[]);
+        cards.period_heading.set_label("");
+        cards.period_note.set_label("");
+        for list in [&cards.attention, &cards.depot_list, &cards.latest_list, &cards.lower_list] {
+            list.remove_all();
+        }
+        cards.latest_ids.take();
+        cards.lower_note.set_label("");
+        imp.overview_attention.set_visible(false);
         if let Some(pan) = self.chart_pan() {
             chart::draw_balance_chart(
                 &imp.balance_chart_axis,
@@ -198,19 +715,18 @@ impl KontofuxWindow {
         }
     }
 
-    /// Shows the total balance, one line per currency, negative ones red.
-    fn show_total(&self, lines: &[AmountLine]) {
-        let container = &self.imp().total_balance_box;
-        crate::widgets::remove_children(container);
-        for AmountLine { text, negative } in lines {
-            let label = gtk::Label::builder().label(text).halign(gtk::Align::Center).build();
-            label.add_css_class("title-1");
-            label.add_css_class("numeric");
-            crate::style::mark_negative(&label, *negative);
-            container.append(&label);
-        }
+    /// Redraws just the balance chart (the period changed).
+    pub(crate) fn refresh_chart(&self) {
+        let app = self.app();
+        let session = app.session();
+        let Some(session) = session.as_ref() else {
+            return;
+        };
+        let account_ids = self.selected_account_ids(&session.database);
+        self.draw_chart(&session.database, account_ids.as_deref(), app.settings());
     }
 
+    /// Empties the overview (the database locked): no figures stay on
     /// `balance_history` returns one series per currency; the chart itself
     /// only draws a single line today, so this picks EUR (or, failing
     /// that, whichever currency sorts first) as a stopgap until the chart
@@ -256,6 +772,112 @@ impl KontofuxWindow {
     }
 }
 
+/// Fills `grid` with the period's `lines`: name, amount (in its colour)
+/// and why it isn't known.
+fn fill_period_lines(grid: &gtk::Grid, lines: &[texts::PeriodLine]) {
+    while let Some(child) = grid.first_child() {
+        grid.remove(&child);
+    }
+    let mut row = 0;
+    for line in lines {
+        let name = gtk::Label::builder()
+            .label(&line.label)
+            .xalign(0.0)
+            .hexpand(true)
+            .wrap(true)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build();
+        // Long amounts break rather than widen the card past a narrow window.
+        let amount = gtk::Label::builder()
+            .label(&line.amount)
+            .xalign(1.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .build();
+        amount.add_css_class("numeric");
+        style::mark_development(&amount, line.development);
+        amount.update_property(&[gtk::accessible::Property::Label(&texts::line_spoken(line))]);
+        grid.attach(&name, 0, row, 1, 1);
+        grid.attach(&amount, 1, row, 1, 1);
+        row += 1;
+        if let Some(reason) = &line.reason {
+            let why = label(&["caption", "dim-label"]);
+            why.set_label(reason);
+            why.set_accessible_role(gtk::AccessibleRole::Presentation);
+            grid.attach(&why, 0, row, 2, 1);
+            row += 1;
+        }
+    }
+}
+
+/// What the selected accounts are (`account_ids`: `None` for all).
+fn selection_of(database: &Database, account_ids: Option<&[u64]>, single: bool) -> Selection {
+    let types: Vec<kontofux_core::AccountType> = database
+        .account_groups
+        .iter()
+        .flat_map(|group| &group.accounts)
+        .filter(|account| account_ids.is_none_or(|ids| ids.contains(&account.id)))
+        .map(|account| account.account_type)
+        .collect();
+    Selection::of(&types, single)
+}
+
+/// Queries what the Overview takes from `analysis` for `scope`: the
+/// current period's change, what needs attention and (with an everyday
+/// account) what is still due. On a worker.
+fn query(analysis: &Analysis, scope: ReportScope, everyday: bool) -> Answer {
+    let index = analysis.current_period(scope);
+    let change = analysis.period_change(scope, index);
+    let forecast = if everyday {
+        analysis.forecast(scope).unwrap_or_else(|error| {
+            log::error!("Computing the forecast failed: {error}");
+            None
+        })
+    } else {
+        None
+    };
+    let attention = match (everyday, analysis.period_report(scope, index)) {
+        (true, Some(Ok(report))) => {
+            let budgets = match analysis.budgets(scope, index) {
+                Some(Ok(budgets)) => budgets,
+                _ => Vec::new(),
+            };
+            needs_attention(&report, &budgets, forecast.as_ref()).into_iter().next()
+        }
+        _ => None,
+    };
+    let salary_periods = analysis.period_mode(scope) == PeriodMode::Salary && analysis.next_salary(scope).is_some();
+    Answer { change, attention, forecast, salary_periods }
+}
+
+/// A position's or securities account's row: name, gain in its colour,
+/// value.
+fn holding_row(line: &texts::HoldingLine) -> adw::ActionRow {
+    let row = plain_text::action_row(&line.name, "");
+    let figures = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+    let value = figure_label(&line.value);
+    value.add_css_class("numeric");
+    figures.append(&value);
+    if !line.gain.is_empty() {
+        let gain = figure_label(&line.gain);
+        gain.add_css_class("numeric");
+        gain.add_css_class("caption");
+        style::mark_development(&gain, line.development);
+        figures.append(&gain);
+    }
+    row.add_suffix(&figures);
+    row.update_property(&[gtk::accessible::Property::Label(&line.spoken)]);
+    row
+}
+
+/// Makes `button` lead to the tab `page`, saying `text`.
+fn set_link(button: &gtk::Button, text: &str, page: &str) {
+    if let Some(content) = button.child().and_downcast::<adw::ButtonContent>() {
+        content.set_label(text);
+    }
+    button.set_widget_name(page);
+}
+
 /// Maps `period_toggle_group`'s `AdwToggle` `name` values (set in
 /// `window.ui`) back to the [`kontofux_core::BalancePeriod`] they stand
 /// for. `None` for anything unrecognized, which in practice only happens
@@ -274,6 +896,75 @@ pub(crate) fn period_from_toggle_name(name: Option<&str>) -> Option<kontofux_cor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GNOME's least window, less the page's margins at that width.
+    const LEAST_ROOM: i32 = 360 - 2 * 12;
+
+    #[test]
+    fn the_cards_and_lists_fit_the_least_window_with_large_text_and_long_amounts() {
+        use kontofux_app::overview::{LineKind, PeriodLine};
+        crate::display_test::with_gtk(|| {
+            for scale in [1.0, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                let line = |kind, label: &str, amount: &str, reason: Option<&str>| PeriodLine {
+                    kind,
+                    label: label.to_string(),
+                    amount: amount.to_string(),
+                    development: Development::Worse,
+                    reason: reason.map(str::to_string),
+                };
+                let grid = gtk::Grid::builder().row_spacing(6).column_spacing(12).build();
+                fill_period_lines(
+                    &grid,
+                    &[
+                        line(LineKind::MovedOut, "Moved Out", "1.234.567.890,12 €", None),
+                        line(LineKind::StillBooking, "Still Being Booked", "-1.234.567,89 €", None),
+                        line(
+                            LineKind::Securities,
+                            "Securities",
+                            "—",
+                            Some("Retirement Provision Depot: the purchases and sales don’t explain how the holdings changed."),
+                        ),
+                    ],
+                );
+                let amount = label(&["title-1", "numeric"]);
+                amount.set_label("-1.234.567.890,12 €");
+                let change = label(&["numeric"]);
+                change.set_label("+1.234.567.890,12 € since 28 Nov");
+                let content = vertical(6);
+                content.append(&amount);
+                content.append(&change);
+                content.append(&grid);
+                let frame = card(&content);
+                let least = frame.measure(gtk::Orientation::Horizontal, -1).0;
+                assert!(least <= LEAST_ROOM, "card, text {scale}: {least} of {LEAST_ROOM}");
+
+                let line = texts::HoldingLine {
+                    name: "iShares Core MSCI World UCITS ETF USD (Acc)".into(),
+                    value: "1.234.567.890,12 €".into(),
+                    gain: "+123.456.789,12 € · +1.234,5 %".into(),
+                    development: Development::Better,
+                    spoken: String::new(),
+                };
+                let rows = [
+                    holding_row(&line).upcast::<gtk::Widget>(),
+                    amount_row(
+                        "Telekom Deutschland GmbH",
+                        "late, 28 Nov · Pending",
+                        "-1.234.567,89 €",
+                        Development::Worse,
+                    )
+                    .upcast(),
+                ];
+                for row in rows {
+                    let list = crate::widgets::boxed_list();
+                    list.append(&row);
+                    let least = list.measure(gtk::Orientation::Horizontal, -1).0;
+                    assert!(least <= LEAST_ROOM, "row, text {scale}: {least} of {LEAST_ROOM}");
+                }
+            }
+        });
+    }
 
     #[test]
     fn every_period_toggle_name_maps_to_its_period() {

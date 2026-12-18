@@ -184,21 +184,15 @@ mod imp {
         #[template_child]
         pub summary_cards: TemplateChild<gtk::Box>,
         #[template_child]
-        pub income_card: TemplateChild<gtk::Frame>,
+        pub overview_attention: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub overview_lists: TemplateChild<gtk::Box>,
         #[template_child]
         pub chart_title_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub chart_empty_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub holdings_box: TemplateChild<gtk::Box>,
-        #[template_child]
-        pub period_label: TemplateChild<gtk::Label>,
-        #[template_child]
-        pub income_label: TemplateChild<gtk::Label>,
-        #[template_child]
-        pub spending_label: TemplateChild<gtk::Label>,
-        #[template_child]
-        pub total_balance_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub balance_chart_axis: TemplateChild<gtk::DrawingArea>,
         #[template_child]
@@ -262,6 +256,10 @@ mod imp {
         pub(crate) statements_dirty: Cell<bool>,
         /// The Overview's cards of one securities account, built once.
         pub(crate) depot_overview: OnceCell<DepotOverview>,
+        pub(crate) overview_cards: OnceCell<crate::overview::OverviewCards>,
+        /// Counts the Overview's queries, so an older answer is dropped.
+        pub(crate) overview_request: Cell<u64>,
+        pub(crate) overview_cache: RefCell<Option<crate::overview::OverviewCache>>,
         /// The Reports figure whose transactions the Transactions tab shows
         /// alone, if any.
         pub(crate) drill_down: RefCell<Option<DrillDown>>,
@@ -341,6 +339,7 @@ mod imp {
             self.overview_box.insert_child_after(&depot_overview.cards, Some(&*self.summary_cards));
             self.overview_box.append(&depot_overview.distribution);
             let _ = self.depot_overview.set(depot_overview);
+            let _ = self.overview_cards.set(obj.build_overview_cards());
 
             // Selecting a sidebar row — "All Accounts", a group, or a
             // single account — stores the choice and re-renders the

@@ -68,6 +68,7 @@ crates/kontofux-app/src/import_dialog.rs
 apps/gnome/src/order_review.rs
 crates/kontofux-app/src/order_review.rs
 apps/gnome/src/overview.rs
+crates/kontofux-app/src/overview.rs
 apps/gnome/src/password_dialog.rs
 crates/kontofux-app/src/password_dialog.rs
 apps/gnome/src/payment_dialog.rs
