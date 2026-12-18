@@ -19,9 +19,7 @@
 
 use kontofux_banking::hhd::FlickerCode;
 use kontofux_banking::{ConnectionRef, DecoupledPrompt, OrderRequest, PaymentKind, Request, TanChallenge};
-use kontofux_core::{
-    ConnectionKind, Date, HeldPayment, Money, PayeeVerification, StandingOrderSchedule, StandingOrderSuspension,
-};
+use kontofux_core::{Date, HeldPayment, Money, PayeeVerification, StandingOrderSchedule, StandingOrderSuspension};
 
 use crate::i18n::{gettext, ngettext};
 
@@ -175,14 +173,15 @@ pub struct PinContext {
 }
 
 impl PinContext {
-    /// The context of `connection` (named `name` in Kontofux, if known).
-    pub fn of(connection: &ConnectionRef, name: Option<&str>) -> Self {
-        let ConnectionKind::FinTsPinTan(login) = &connection.kind;
-        Self {
+    /// The context of `connection` (named `name` in Kontofux, if known);
+    /// `None` for a plugin's login, which has no bank code and login name.
+    pub fn of(connection: &ConnectionRef, name: Option<&str>) -> Option<Self> {
+        let login = connection.kind.fints()?;
+        Some(Self {
             name: name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned),
             bank_code: login.bank_code.clone(),
             login_name: login.user_id.clone(),
-        }
+        })
     }
 }
 
@@ -579,13 +578,13 @@ mod tests {
     #[test]
     fn the_pin_dialog_names_the_connection_from_the_apps_data() {
         let connection = connection();
-        let context = PinContext::of(&connection, Some("Sparkasse "));
+        let context = PinContext::of(&connection, Some("Sparkasse ")).unwrap();
         assert_eq!(context.name.as_deref(), Some("Sparkasse"));
         let (heading, body) = pin_texts(Some(&context));
         assert_eq!(heading, "Enter PIN");
         assert_eq!(body, "The online banking PIN for “Sparkasse”.\nBank code 12030000 · Login name login");
         // Before the connection has a name (during setup).
-        let unnamed = PinContext::of(&connection, Some("  "));
+        let unnamed = PinContext::of(&connection, Some("  ")).unwrap();
         assert!(pin_texts(Some(&unnamed)).1.starts_with("The online banking PIN for this"));
     }
 }

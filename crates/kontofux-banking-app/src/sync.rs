@@ -256,13 +256,12 @@ fn becomes_depot(database: &Database, link: &AccountLink) -> bool {
 }
 
 pub(crate) fn account_ref(connection: &BankConnection, link: &AccountLink) -> AccountRef {
-    let kontofux_core::ConnectionKind::FinTsPinTan(settings) = &connection.kind;
     AccountRef {
         backend_ref: link.backend_ref.clone(),
         iban: link.iban.clone(),
         account_number: link.account_number.clone(),
         sub_account_id: link.sub_account_id.clone(),
-        bank_code: Some(settings.bank_code.clone()),
+        bank_code: connection.kind.fints().map(|settings| settings.bank_code.clone()),
     }
 }
 

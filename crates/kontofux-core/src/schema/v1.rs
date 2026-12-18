@@ -30,9 +30,9 @@
 // current wiping types, so they are never held in plain memory.
 //
 // `migrate` turns a version 1 database into a version 2 one (`super::v2`),
-// field by field, which `v2` takes on through version 3 (`super::v3`, which
-// checks the values) to the current version. What version 2 added starts
-// empty or as the bank's default:
+// field by field, which `v2` takes on through versions 3 and 4 (`super::v4`,
+// which checks the values) to the current version. What version 2 added
+// starts empty or as the bank's default:
 // - `AccountType` gained `Depot` (no existing type changes meaning);
 // - `Account` gained `reference` (`ReferenceChoice::Unset`);
 // - `AccountServices` gained `holdings`, `depot_movements` (both
@@ -50,7 +50,7 @@ use super::v2 as next;
 use crate::error::DatabaseError;
 
 /// Decodes a version 1 payload and migrates it to the current schema,
-/// through versions 2 and 3.
+/// through versions 2 to 4.
 pub(super) fn decode(plaintext: &[u8]) -> Result<crate::Database, DatabaseError> {
     let database: Database = super::decode_exact(plaintext)?;
     super::v2::migrate_to_current(migrate(database))
@@ -58,7 +58,7 @@ pub(super) fn decode(plaintext: &[u8]) -> Result<crate::Database, DatabaseError>
 
 /// The version 2 database holding everything `database` holds. Pure and
 /// infallible: version 2 only added to version 1. Its values are checked
-/// when `v3::migrate` takes them on.
+/// when `v4::migrate` takes them on.
 pub(super) fn migrate(database: Database) -> next::Database {
     database.migrate()
 }

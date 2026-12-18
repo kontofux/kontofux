@@ -32,12 +32,15 @@ use crate::validate::{self, ensure, Validate};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ConnectionProtocol {
     FinTsPinTan,
+    /// A login through a plugin.
+    Plugin,
 }
 
 impl ConnectionProtocol {
     pub fn of(kind: &ConnectionKind) -> Self {
         match kind {
             ConnectionKind::FinTsPinTan(_) => Self::FinTsPinTan,
+            ConnectionKind::Plugin(_) => Self::Plugin,
         }
     }
 }
@@ -672,6 +675,9 @@ impl Validate for ConnectionKind {
     fn validate(&self) -> validate::Result {
         match self {
             ConnectionKind::FinTsPinTan(settings) => validate_fints(settings),
+            // Its id and settings are checked when decoded (`PluginId`,
+            // `PluginSettings`); the signer is any hash.
+            ConnectionKind::Plugin(_) => Ok(()),
         }
     }
 }

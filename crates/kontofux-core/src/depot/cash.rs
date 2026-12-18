@@ -70,7 +70,7 @@ use aho_corasick::AhoCorasick;
 use super::model::{DividendLink, EntryKind, EntryState, PaymentLink};
 use super::{DepotError, DepotSettings, MAX_DIVIDEND_LINKS};
 use crate::reports::{normalize_capped, TransferMark, MAX_TRANSACTION_TEXT_LEN};
-use crate::{Account, AccountType, ConnectionKind, Currency, Database, Date, Money, Transaction};
+use crate::{Account, AccountType, Currency, Database, Date, Money, Transaction};
 
 /// The most days a payment may be booked before or after its entry's
 /// settlement date for automatic matching (as for transfers between own
@@ -170,9 +170,8 @@ impl DepotBank {
             .iter()
             .filter(|link| link.account_id == depot.id)
             .filter_map(|link| database.bank_connection(link.connection_id))
-            .map(|connection| match &connection.kind {
-                ConnectionKind::FinTsPinTan(settings) => (settings.bic.clone(), Some(settings.bank_code.clone())),
-            });
+            .filter_map(|connection| connection.kind.fints())
+            .map(|settings| (settings.bic.clone(), Some(settings.bank_code.clone())));
         let own =
             (depot.bic.clone(), depot.bank_code.clone().or_else(|| depot.iban.as_deref().and_then(iban_bank_code)));
         let mut bank = DepotBank::default();

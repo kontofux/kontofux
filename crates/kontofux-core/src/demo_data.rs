@@ -97,6 +97,7 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 balance_date: None,
                 reference: ReferenceChoice::Unset,
                 extras: BankExtras::default(),
+                same_as: None,
             }],
             show_total: false,
         },
@@ -120,6 +121,7 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 // Paid from and to the main account.
                 reference: ReferenceChoice::Account(MAIN_ACCOUNT),
                 extras: BankExtras::default(),
+                same_as: None,
             }],
             show_total: false,
         },
@@ -153,6 +155,7 @@ fn account(
         balance_date: None,
         reference: ReferenceChoice::Unset,
         extras: BankExtras::default(),
+        same_as: None,
     }
 }
 

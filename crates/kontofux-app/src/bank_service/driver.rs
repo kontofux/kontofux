@@ -612,7 +612,7 @@ async fn run_with_pin(
         Err(failure) => return (Err(failure), setup_pin),
     };
 
-    let pin_context = request.connection().map(|connection| {
+    let pin_context = request.connection().and_then(|connection| {
         let name = setup_name
             .or_else(|| app.session().as_ref().and_then(|session| connection_name(&session.database, connection)));
         PinContext::of(connection, name.as_deref())

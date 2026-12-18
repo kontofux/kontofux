@@ -45,10 +45,12 @@ pub enum Entity {
     Security,
     SecurityEntry,
     Contact,
+    ImportBatch,
+    ImportProfile,
 }
 
 impl Entity {
-    const ALL: [Entity; 13] = [
+    const ALL: [Entity; 15] = [
         Entity::Group,
         Entity::Account,
         Entity::Transaction,
@@ -62,6 +64,8 @@ impl Entity {
         Entity::Security,
         Entity::SecurityEntry,
         Entity::Contact,
+        Entity::ImportBatch,
+        Entity::ImportProfile,
     ];
 }
 
@@ -76,6 +80,8 @@ pub enum Reference {
     TransactionOrigin,
     /// An account's reference account.
     AccountReference,
+    /// The account an account is a copy of.
+    AccountSameAs,
     /// The account of a link to the bank.
     LinkAccount,
     /// The connection of a link to the bank.
@@ -118,6 +124,10 @@ pub enum Reference {
     SecurityEntrySecurity,
     /// The transaction that paid for a security entry.
     SecurityEntryPayment,
+    /// An account an import's record names.
+    ImportBatchAccount,
+    /// The account an import profile preselects.
+    ImportProfileAccount,
 }
 
 /// One way a database does not hold together.
@@ -129,6 +139,8 @@ pub enum Inconsistency {
     CounterBehind(Entity),
     /// This field refers to an entity that does not exist.
     Dangling(Reference),
+    /// An account is recorded as a copy of itself or of another copy.
+    SameAsChain,
 }
 
 /// What [`Database::consistency_report`] found: how often each
@@ -221,6 +233,8 @@ fn counter_mut(counters: &mut IdCounters, entity: Entity) -> &mut u64 {
         Entity::Security => &mut counters.security,
         Entity::SecurityEntry => &mut counters.security_entry,
         Entity::Contact => &mut counters.contact,
+        Entity::ImportBatch => &mut counters.import_batch,
+        Entity::ImportProfile => &mut counters.import_profile,
     }
 }
 
@@ -250,6 +264,8 @@ impl Database {
             Entity::Security => Box::new(self.securities.iter().map(|security| security.id)),
             Entity::SecurityEntry => Box::new(self.security_entries.iter().map(|entry| entry.id)),
             Entity::Contact => Box::new(self.contacts.iter().map(|contact| contact.id)),
+            Entity::ImportBatch => Box::new(self.import_batches.iter().map(|batch| batch.id)),
+            Entity::ImportProfile => Box::new(self.import_profiles.iter().map(|saved| saved.id)),
         }
     }
 
@@ -304,6 +320,10 @@ impl Database {
             Reference::AccountReference,
             accounts.missing(self.accounts().filter_map(|account| account.reference_account_id())),
         );
+        let same_as = accounts.missing(self.accounts().filter_map(|account| account.same_as_id()));
+        dangling(Reference::AccountSameAs, same_as);
+        report.add(Inconsistency::SameAsChain, self.invalid_same_as().len().saturating_sub(same_as));
+        let mut dangling = |reference, count| report.add(Inconsistency::Dangling(reference), count);
         dangling(Reference::LinkAccount, accounts.missing(self.account_links.iter().map(|link| link.account_id)));
         dangling(
             Reference::LinkConnection,
@@ -383,6 +403,14 @@ impl Database {
                 PaymentLink::Matched(id) | PaymentLink::Chosen(id) => Some(id),
                 PaymentLink::Open | PaymentLink::Removed => None,
             })),
+        );
+        dangling(
+            Reference::ImportBatchAccount,
+            accounts.missing(self.import_batches.iter().flat_map(|batch| batch.accounts.iter().copied())),
+        );
+        dangling(
+            Reference::ImportProfileAccount,
+            accounts.missing(self.import_profiles.iter().filter_map(|saved| saved.last_account)),
         );
         report
     }
@@ -491,7 +519,7 @@ mod tests {
     #[test]
     fn every_dangling_reference_is_reported_as_what_it_is() {
         type Change = fn(&mut Database);
-        let cases: [(Reference, Change); 25] = [
+        let cases: [(Reference, Change); 28] = [
             (Reference::TransactionAccount, |db| db.transactions.make_mut(0).account_id = NOWHERE),
             (Reference::TransactionCategory, |db| db.transactions.make_mut(0).category_id = Some(NOWHERE)),
             (Reference::TransactionOrigin, |db| {
@@ -500,6 +528,10 @@ mod tests {
             (Reference::AccountReference, |db| {
                 let account = db.account_groups[0].accounts.first_mut().unwrap();
                 account.reference = crate::model::ReferenceChoice::Account(NOWHERE);
+            }),
+            (Reference::AccountSameAs, |db| {
+                let copy = db.account_groups[0].accounts.iter_mut().find(|a| a.same_as.is_some()).unwrap();
+                copy.same_as = Some(NOWHERE);
             }),
             (Reference::LinkAccount, |db| db.account_links[0].account_id = NOWHERE),
             (Reference::LinkConnection, |db| db.account_links[0].connection_id = NOWHERE),
@@ -530,6 +562,8 @@ mod tests {
             (Reference::SecurityEntryAccount, |db| db.security_entries[0].account_id = NOWHERE),
             (Reference::SecurityEntrySecurity, |db| db.security_entries[0].security_id = NOWHERE),
             (Reference::SecurityEntryPayment, |db| db.security_entries[0].payment = PaymentLink::Chosen(NOWHERE)),
+            (Reference::ImportBatchAccount, |db| db.import_batches[0].accounts.push(NOWHERE)),
+            (Reference::ImportProfileAccount, |db| db.import_profiles[0].last_account = Some(NOWHERE)),
         ];
         for (reference, change) in cases {
             assert_eq!(reported(change), only(Inconsistency::Dangling(reference), 1), "{reference:?}");
@@ -538,6 +572,19 @@ mod tests {
 
     /// The deletions keep up every reference the report checks: each one
     /// applied to the sample (which refers to everything) leaves it clean.
+    /// A copy of a copy, of itself, or a cycle: each account with such a
+    /// link counts once.
+    #[test]
+    fn copies_that_chain_are_reported() {
+        let copy = |db: &mut Database, id: u64, of: u64| db.account_mut(id).unwrap().same_as = Some(of);
+        assert_eq!(reported(|db| copy(db, 3, 3)), only(Inconsistency::SameAsChain, 1));
+        // The sample's account 2 is a copy of account 1.
+        assert_eq!(reported(|db| copy(db, 3, 2)), only(Inconsistency::SameAsChain, 1));
+        assert_eq!(reported(|db| copy(db, 1, 2)), only(Inconsistency::SameAsChain, 2));
+        // Making the original a copy breaks its copy's link too.
+        assert_eq!(reported(|db| copy(db, 1, 3)), only(Inconsistency::SameAsChain, 1));
+    }
+
     #[test]
     fn deletions_leave_the_database_consistent() {
         let mut database = sample();

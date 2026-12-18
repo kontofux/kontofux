@@ -355,7 +355,6 @@ impl BankBackend for DemoBackend {
 pub(crate) mod tests {
     use kontofux_banking::testing::ScriptedInteraction;
     use kontofux_banking::{AccountFetch, Answer, DateRange, Prompt, Secret};
-    use kontofux_model::ConnectionKind;
 
     use super::*;
 
@@ -398,9 +397,9 @@ pub(crate) mod tests {
     fn only_the_demo_connection_is_served() {
         assert_eq!(serves(&connection()), Ok(()));
         let other_login = ConnectionRef { backend_ref: Some("1".into()), ..connection() };
-        let ConnectionKind::FinTsPinTan(mut real) = offline_demo::connection_kind();
-        real.server_url = "https://fints.example.com/".into();
-        let real_bank = ConnectionRef { kind: ConnectionKind::FinTsPinTan(real), ..connection() };
+        let mut real = offline_demo::connection_kind();
+        real.fints_mut().unwrap().server_url = "https://fints.example.com/".into();
+        let real_bank = ConnectionRef { kind: real, ..connection() };
         let mut backend = DemoBackend::on(today());
         for other in [other_login, real_bank] {
             assert_eq!(serves(&other).unwrap_err().kind, BankErrorKind::NotFound);

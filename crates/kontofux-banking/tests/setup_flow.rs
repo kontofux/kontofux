@@ -242,6 +242,9 @@ impl BankBackend for FakeBackend {
                 encode(op, &login);
                 Ok(SetupResponse::Login(info(&login)))
             }
+            SetupRequest::CreateLogin { kind: ConnectionKind::Plugin(_), .. } => {
+                Err(BankError::new(BankErrorKind::InvalidRequest, "no FinTS login"))
+            }
             SetupRequest::ActivateLogin { connection } => {
                 let mut login = find(stored, connection)?;
                 // The bank registers the system before asking for the TAN:
@@ -464,7 +467,7 @@ fn the_whole_setup_ends_with_linked_accounts() {
     // 4. Choose the TAN method (offline).
     let select = SetupRequest::SelectTanMethod { connection: connection(&login), method: 942, medium: None };
     let login = login_of(&app.run(select, never_asked));
-    let ConnectionKind::FinTsPinTan(settings) = &login.kind;
+    let settings = login.kind.fints().unwrap();
     let chosen = settings.tan_method.as_ref().map(|m| (m.function, m.name.as_deref()));
     assert_eq!(chosen, Some((942, Some("pushTAN 2.0"))), "stored with its name");
     assert_eq!(login.status, LoginStatus::Ready);
@@ -592,7 +595,7 @@ fn a_tan_method_with_a_medium_is_chosen_in_two_steps() {
     let chosen = login_of(&app.run(select(Some("Alle Geräte")), never_asked));
 
     assert_eq!(chosen.status, LoginStatus::Ready);
-    let ConnectionKind::FinTsPinTan(settings) = &chosen.kind;
+    let settings = chosen.kind.fints().unwrap();
     assert_eq!(settings.tan_medium.as_deref(), Some("Alle Geräte"));
 }
 

@@ -193,7 +193,7 @@ fn a_whole_setup_leads_to_the_accounts_and_two_syncs() {
     assert!(app.prompts.is_empty() && mock.ledger().messages().is_empty(), "offline");
 
     let (login, account) = set_up(&mut app);
-    let ConnectionKind::FinTsPinTan(chosen) = &login.kind;
+    let chosen = login.kind.fints().unwrap();
     assert_eq!(chosen.tan_method.as_ref().map(|method| method.function), Some(u32::from(fixtures::TAN_METHOD)));
     assert_eq!(account.reference.iban.as_deref(), Some(fixtures::IBAN));
     assert_eq!(account.owner.as_deref(), Some(fixtures::HOLDER));
@@ -323,7 +323,7 @@ fn a_method_that_needs_a_medium_lists_the_media_to_choose_from() {
 
     let chosen = app.login(&[], select(&activated, Some(fixtures::TAN_MEDIUM))).unwrap();
     assert_eq!(chosen.status, LoginStatus::Ready);
-    let ConnectionKind::FinTsPinTan(settings) = &chosen.kind;
+    let settings = chosen.kind.fints().unwrap();
     assert_eq!(settings.tan_medium.as_deref(), Some(fixtures::TAN_MEDIUM));
     let accounts = app.setup(
         &[fixtures::PIN, fixtures::TAN, fixtures::TAN],

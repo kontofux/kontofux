@@ -54,8 +54,10 @@ impl fmt::Display for LoginSecretError {
 impl std::error::Error for LoginSecretError {}
 
 impl LoginSecret {
-    /// Longest secret, in bytes (no bank login PIN comes near it).
-    pub const MAX_LEN: usize = 1024;
+    /// Longest secret, in bytes: room for a plugin login's credentials (an
+    /// API key with its key file). A PIN or password is limited further, to
+    /// what the helper protocol carries (1 KiB).
+    pub const MAX_LEN: usize = 8 * 1024;
 
     /// Takes ownership of `text` (no copy is left behind).
     pub fn new(text: String) -> Result<Self, LoginSecretError> {
@@ -183,6 +185,7 @@ mod tests {
         assert_eq!(LoginSecret::new(String::new()), Err(LoginSecretError::Empty));
         assert_eq!(LoginSecret::new("a\0b".into()), Err(LoginSecretError::ContainsNul));
         assert_eq!(LoginSecret::new("1".repeat(LoginSecret::MAX_LEN + 1)), Err(LoginSecretError::TooLong));
+        assert!(LoginSecret::new("1".repeat(8 * 1024)).is_ok(), "a plugin's credentials fit");
         let secret = pin("12345");
         assert_eq!(secret.expose(), "12345");
         assert_eq!(format!("{secret:?}"), "LoginSecret(<redacted>)");

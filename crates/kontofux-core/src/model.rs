@@ -97,6 +97,13 @@ pub struct Account {
     /// (`keys::READ_EARLIER_THROUGH`): a later balance replaces only what the
     /// bank said.
     pub extras: BankExtras,
+    /// The account this one is a separate copy of: the same account at the
+    /// bank, kept twice because the user chose so when a second source found
+    /// it. Changed only through [`crate::Database::set_same_as`]; read
+    /// through [`crate::Database::original_of`], which ignores one that is no
+    /// longer valid (a copy of a copy is none). Cleared when either account
+    /// is deleted.
+    pub(crate) same_as: Option<u64>,
 }
 
 /// An account's reference account as stored (see
@@ -132,6 +139,12 @@ impl Account {
     /// user removed: only then may one be preset.
     pub fn reference_unset(&self) -> bool {
         self.reference == ReferenceChoice::Unset
+    }
+
+    /// The id of the account it is a copy of, as stored (see
+    /// [`crate::Database::original_of`] for the validated one).
+    pub fn same_as_id(&self) -> Option<u64> {
+        self.same_as
     }
 }
 
@@ -213,6 +226,10 @@ pub struct AccountLink {
     /// When its electronic statements are fetched with a sync, and the last
     /// attempt.
     pub statement_fetch: StatementFetch,
+    /// The day this connection took over the account from another source,
+    /// if it did: the syncs around it look for bookings both sources have.
+    /// `None` for a link that was the account's first.
+    pub source_start: Option<Date>,
 }
 
 /// File formats a transaction can have been imported from.
@@ -222,6 +239,15 @@ pub enum ImportFormat {
     Camt,
     /// SWIFT MT940/MT942.
     Mt940,
+    /// A table of bookings in text (CSV), read with a mapping of its
+    /// columns.
+    Csv,
+    /// Quicken Interchange Format.
+    Qif,
+    /// Open Financial Exchange (also QFX).
+    Ofx,
+    /// A spreadsheet's table of bookings (XLSX, XLS, ODS), read like CSV.
+    Spreadsheet,
 }
 
 /// Where a [`Transaction`] came from.
@@ -257,6 +283,10 @@ pub struct TransactionProvenance {
     /// Stays when the user moves the transaction to another account, so the
     /// source's next data for that account still recognises it.
     pub origin_account_id: Option<u64>,
+    /// The import ([`crate::ImportBatch`]) that brought it in, if it came
+    /// from a file imported since Kontofux 0.0.8. Stays when that import's
+    /// record is pruned.
+    pub import_batch: Option<u64>,
 }
 
 /// A booking from a bank sync or statement file that the user deleted.

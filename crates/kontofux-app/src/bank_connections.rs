@@ -67,10 +67,13 @@ pub fn pin_status_text(status: PinStatus) -> String {
     }
 }
 
-/// "Bank code · login name" for a connection.
+/// "Bank code · login name" for a connection; a plugin's id for a plugin
+/// connection.
 pub fn connection_subtitle(connection: &ConnectionInfo) -> String {
-    let ConnectionKind::FinTsPinTan(settings) = &connection.kind;
-    format!("{} · {}", settings.bank_code, settings.user_id)
+    match &connection.kind {
+        ConnectionKind::FinTsPinTan(settings) => format!("{} · {}", settings.bank_code, settings.user_id),
+        ConnectionKind::Plugin(login) => login.plugin.to_string(),
+    }
 }
 
 pub fn connection_ref(connection: &ConnectionInfo) -> ConnectionRef {

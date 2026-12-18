@@ -26,12 +26,12 @@
 // so a reader knows what it is about to decode.
 //
 // Kontofux 0.0.1, the first release, wrote schema version 1, 0.0.2 version 2,
-// 0.0.4 version 3 and 0.0.7 version 4, the current one: users have such
-// databases, so the encoding of a released version never changes. Data a bank sends that is
-// stored later needs no new version: it gets a key of
-// `kontofux_model::extras`. Each older version is frozen
-// in its own module (`v1`, `v2`, `v3`) and migrated step by step to the
-// current version when it is opened: each version to the next one.
+// 0.0.4 version 3, 0.0.7 version 4 and 0.0.8 version 5, the current one:
+// users have such databases, so the encoding of a released version never
+// changes. Data a bank sends that is stored later needs no new version: it
+// gets a key of `kontofux_model::extras`. Each older version is frozen in its
+// own module (`v1` to `v4`) and migrated step by step to the current version
+// when it is opened: each version to the next one.
 // Every change of the encoding needs a version bump and a tested migration
 // — see docs/architecture.md, "Schema versioning and migration policy", and
 // `tests/fixtures/README.md`.
@@ -39,6 +39,7 @@
 mod v1;
 mod v2;
 mod v3;
+mod v4;
 
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
@@ -48,7 +49,7 @@ use crate::Database;
 
 /// The schema version this build writes. It reads this one and every
 /// older one, migrating them.
-pub(crate) const CURRENT_VERSION: u32 = 4;
+pub(crate) const CURRENT_VERSION: u32 = 5;
 
 /// Decodes a payload of `schema_version`, migrating an older version to the
 /// current one. Newer versions were already refused by the envelope;
@@ -56,6 +57,7 @@ pub(crate) const CURRENT_VERSION: u32 = 4;
 pub(crate) fn decode(schema_version: u32, plaintext: &[u8]) -> Result<Database, DatabaseError> {
     match schema_version {
         CURRENT_VERSION => decode_exact(plaintext),
+        4 => v4::decode(plaintext),
         3 => v3::decode(plaintext),
         2 => v2::decode(plaintext),
         1 => v1::decode(plaintext),
@@ -100,6 +102,7 @@ pub(crate) mod tests {
     use crate::extras::{keys, ExactAmount, Moment, Record, TimeOfDay};
     use crate::fingerprint::FingerprintKey;
     use crate::model::ReferenceChoice;
+    use crate::plugins::{LoginPermission, PluginApproval, PluginLinks, PluginPermissions, PluginRegistry, TrustedKey};
     use crate::reports::{
         Budget, BudgetLimit, BuiltinCategory, Cadence, CategoryColor, CategoryRole, CategoryRule, Direction,
         ManualRecurring, OtherAccount, OtherAccountKind, PayeeKey, PayerKey, PeriodMode, PeriodOwner,
@@ -107,13 +110,18 @@ pub(crate) mod tests {
         TransferMark,
     };
     use crate::*;
+    use kontofux_model::plugin::{
+        PluginId, PluginKind, PluginLogin, PluginSetting, PluginSettings, PluginVersion, SignerId,
+    };
+    use kontofux_model::ImportProfile;
 
     /// A database exercising every persisted type and enum variant, with
-    /// deterministic content. `tests/fixtures/db-v4-sample.kfxdb` holds
+    /// deterministic content. `tests/fixtures/db-v5-sample.kfxdb` holds
     /// exactly this, so any change to the encoding of `crate::model` makes
     /// the format guard (`current_format_fixture_decodes_to_the_sample`)
     /// fail. Extend it whenever a persisted type or variant is added, with a
-    /// new schema version and fixture once version 4 is released (0.0.7).
+    /// new schema version and fixture once version 5 is released (0.0.8);
+    /// until then the fixture is generated again.
     pub(crate) fn sample_database() -> Database {
         let eur = |minor| Money::from_minor(minor, Currency::EUR);
         let date = |day| Date::new(2026, 5, day).unwrap();
@@ -145,6 +153,8 @@ pub(crate) mod tests {
                 _ => ReferenceChoice::Unset,
             },
             extras: if id == 1 { text(keys::PRODUCT_NAME, "Girokonto") } else { BankExtras::default() },
+            // The same account at the bank as account 1, kept twice.
+            same_as: (id == 2).then_some(1),
         };
         let some = |s: &str| Some(s.to_string());
         let decimal = |text: &str| text.parse::<Decimal>().unwrap();
@@ -204,12 +214,24 @@ pub(crate) mod tests {
                 external_id: some("FI-1"),
                 fingerprint: Some(fingerprint),
                 origin_account_id: Some(1),
+                import_batch: None,
             },
             extras: match id {
                 1 => BankExtras::default(),
                 4 => kept_by_the_app(),
                 _ => every_shape(),
             },
+        };
+        // From the file formats of version 5, with the record of their import.
+        let imported = |id, format, batch| {
+            let mut imported = transaction(id, TransactionSource::FileImport(format));
+            imported.provenance.import_batch = batch;
+            if id == 8 {
+                let mut extras = BankExtras::builder();
+                extras.mark(keys::POSSIBLE_DUPLICATE, true);
+                imported.extras = extras.build();
+            }
+            imported
         };
         let history = |state: PaymentOrderState| {
             vec![
@@ -265,6 +287,7 @@ pub(crate) mod tests {
                 last: outcome.map(|outcome| StatementAttempt { day: date(29), outcome }),
                 failed_days: if outcome == Some(StatementOutcome::Failed) { 2 } else { 0 },
             },
+            source_start: None,
         };
 
         Database {
@@ -295,6 +318,10 @@ pub(crate) mod tests {
                 transaction(2, TransactionSource::FileImport(ImportFormat::Camt)),
                 transaction(3, TransactionSource::FileImport(ImportFormat::Mt940)),
                 transaction(4, TransactionSource::BankSync { connection_id: 1 }),
+                imported(5, ImportFormat::Csv, Some(1)),
+                imported(6, ImportFormat::Qif, Some(3)),
+                imported(7, ImportFormat::Ofx, Some(2)),
+                imported(8, ImportFormat::Spreadsheet, None),
             ]
             .into(),
             categories: sample_categories(),
@@ -518,6 +545,30 @@ pub(crate) mod tests {
                     settled_orders: vec![],
                     extras: BankExtras::default(),
                 },
+                BankConnection {
+                    id: 4,
+                    name: "Card".to_string(),
+                    kind: ConnectionKind::Plugin(PluginLogin {
+                        plugin: website_plugin(),
+                        signer: SignerId::from_bytes([0x11; 32]),
+                        settings: PluginSettings::new([
+                            PluginSetting { key: "user".to_string(), value: "erika".to_string() },
+                            PluginSetting { key: "region".to_string(), value: "de".to_string() },
+                        ])
+                        .unwrap(),
+                    }),
+                    backend: website_plugin().backend_id(),
+                    backend_ref: some("p1.AAAAAAAAAAAAAAAAAAAAAA"),
+                    last_sync: Some(Timestamp(1_780_000_200)),
+                    pin: PinStorage::Pending,
+                    tracked_orders: vec![],
+                    settled_orders: vec![],
+                    extras: {
+                        let mut extras = BankExtras::builder();
+                        extras.put(keys::CONSENT_VALID_UNTIL, date(28)).text(keys::PLUGIN_VERSION, "1.2.3");
+                        extras.build()
+                    },
+                },
             ],
             account_links: vec![AccountLink {
                 statement_fetch: StatementFetch {
@@ -566,6 +617,7 @@ pub(crate) mod tests {
                     statements_tan_required: true,
                 }),
                 backfill_due: true,
+                source_start: Some(date(25)),
             }]
             .into_iter()
             .chain([
@@ -702,13 +754,22 @@ pub(crate) mod tests {
                     created_at: Timestamp(1_780_000_000),
                 })
                 .collect(),
-            backend_states: vec![BackendState {
-                backend: backend(),
-                login: "login-1".into(),
-                format: 1,
-                data: vec![1, 2, 3, 255],
-                captured_at: Timestamp(1_780_000_000),
-            }],
+            backend_states: vec![
+                BackendState {
+                    backend: backend(),
+                    login: "login-1".into(),
+                    format: 1,
+                    data: vec![1, 2, 3, 255],
+                    captured_at: Timestamp(1_780_000_000),
+                },
+                BackendState {
+                    backend: website_plugin().backend_id(),
+                    login: "p1.AAAAAAAAAAAAAAAAAAAAAA".into(),
+                    format: 3,
+                    data: vec![9, 8, 7],
+                    captured_at: Timestamp(1_780_000_200),
+                },
+            ],
             dismissed_bookings: vec![DismissedBooking {
                 account_id: 1,
                 booking_date: date(4),
@@ -733,6 +794,8 @@ pub(crate) mod tests {
                 security: 4,
                 security_entry: 6,
                 contact: 4,
+                import_batch: 5,
+                import_profile: 7,
             },
             securities: vec![
                 Security {
@@ -886,7 +949,220 @@ pub(crate) mod tests {
                 StatementRecord { account_id: 1, day: date(30), extras: every_shape() },
                 StatementRecord { account_id: 7, day: date(31), extras: text(keys::STATEMENT_NUMBER, "8") },
             ],
+            import_batches: vec![
+                ImportBatch {
+                    id: 1,
+                    imported_at: Timestamp(1_780_000_300),
+                    file_name: "Umsätze.csv".to_string(),
+                    format: ImportFormat::Csv,
+                    profile: Some(ProfileUsed::Saved(1)),
+                    accounts: vec![1],
+                    counts: ImportCounts { added: 1, known: 2, skipped: 3, unreadable: 4 },
+                },
+                ImportBatch {
+                    id: 2,
+                    imported_at: Timestamp(1_780_000_400),
+                    file_name: "statement.ofx".to_string(),
+                    format: ImportFormat::Ofx,
+                    profile: Some(ProfileUsed::BuiltIn { id: "example-bank".to_string(), version: 2 }),
+                    accounts: vec![1, 3],
+                    counts: ImportCounts::default(),
+                },
+                // Record 3 was pruned: transaction 6 keeps naming it.
+                ImportBatch {
+                    id: 4,
+                    imported_at: Timestamp(1_780_000_500),
+                    file_name: "card.qif".to_string(),
+                    format: ImportFormat::Qif,
+                    profile: None,
+                    accounts: vec![3],
+                    counts: ImportCounts { added: 0, known: 7, skipped: 0, unreadable: 0 },
+                },
+            ],
+            import_profiles: sample_import_profiles(),
+            plugins: PluginRegistry {
+                allowed: true,
+                approvals: vec![
+                    PluginApproval {
+                        plugin: website_plugin(),
+                        signer: SignerId::from_bytes([0x11; 32]),
+                        enabled: true,
+                        bundle_hash: [0x22; 32],
+                        permissions: PluginPermissions {
+                            kind: PluginKind::Website,
+                            hosts: vec!["www.example.com".to_string(), "api.example.com".to_string()],
+                            login_hosts: vec!["login.example.com".to_string()],
+                            logins: vec![LoginPermission {
+                                id: "main".to_string(),
+                                start: "https://login.example.com/".to_string(),
+                                success: "https://www.example.com/overview".to_string(),
+                            }],
+                            links: PluginLinks {
+                                renew: None,
+                                revoke: None,
+                                help: some("https://www.example.com/help"),
+                            },
+                            account_types: vec![AccountType::CreditCard],
+                        },
+                        highest_version: PluginVersion { major: 1, minor: 2, patch: 3 },
+                    },
+                    PluginApproval {
+                        plugin: PluginId::new("aggregator").unwrap(),
+                        signer: SignerId::from_bytes([0x33; 32]),
+                        enabled: false,
+                        bundle_hash: [0x44; 32],
+                        permissions: PluginPermissions {
+                            kind: PluginKind::Aggregator,
+                            hosts: vec!["api.example.org".to_string()],
+                            login_hosts: vec![],
+                            logins: vec![],
+                            links: PluginLinks {
+                                renew: some("https://app.example.org/renew"),
+                                revoke: some("https://app.example.org/revoke"),
+                                help: None,
+                            },
+                            account_types: vec![AccountType::Checking, AccountType::Savings],
+                        },
+                        highest_version: PluginVersion { major: 0, minor: 10, patch: 0 },
+                    },
+                ],
+                trusted_keys: vec![TrustedKey {
+                    signer: SignerId::from_bytes([0x33; 32]),
+                    name: "Erika Mustermann".to_string(),
+                }],
+            },
         }
+    }
+
+    /// The website plugin of the sample.
+    fn website_plugin() -> PluginId {
+        PluginId::new("example-card").unwrap()
+    }
+
+    /// The user's import profiles of the sample: every encoding, delimiter,
+    /// date format and separator, number format, sign rule, column role,
+    /// status meaning and preamble field.
+    fn sample_import_profiles() -> Vec<SavedImportProfile> {
+        use kontofux_model::import_profile::{
+            ColumnRole as Role, DateFormat, DateSeparator, Delimiter, NumberFormat, PreambleField, PreambleValue,
+            SignRule, StatusMeaning, StatusValue, TextEncoding,
+        };
+        let roles = [
+            Role::Ignore,
+            Role::BookingDate,
+            Role::ValueDate,
+            Role::Amount,
+            Role::Debit,
+            Role::Credit,
+            Role::Direction,
+            Role::Currency,
+            Role::Counterparty,
+            Role::CounterpartyIban,
+            Role::CounterpartyBic,
+            Role::Purpose,
+            Role::BookingText,
+            Role::EndToEndReference,
+            Role::MandateReference,
+            Role::CreditorId,
+            Role::Reference,
+            Role::Status,
+            Role::Balance,
+            Role::Fee,
+            Role::OriginalAmount,
+            Role::OriginalCurrency,
+            Role::CardHolder,
+        ];
+        let full = ImportProfile {
+            name: "Every Column".to_string(),
+            header: roles.iter().map(|role| format!("{role:?}")).collect(),
+            preamble_labels: vec!["Kontonummer:".to_string(), "Zeitraum:".to_string()],
+            encoding: Some(TextEncoding::Utf8),
+            delimiter: Some(Delimiter::Semicolon),
+            date_format: DateFormat::DayMonthYear(DateSeparator::Dot),
+            number_format: NumberFormat::DecimalComma,
+            sign: SignRule::Signed,
+            columns: roles.to_vec(),
+            status_values: vec![
+                StatusValue { text: "Gebucht".to_string(), meaning: StatusMeaning::Booked },
+                StatusValue { text: "Vorgemerkt".to_string(), meaning: StatusMeaning::Pending },
+                StatusValue { text: "Abgelehnt".to_string(), meaning: StatusMeaning::Skip },
+            ],
+            metadata: vec![
+                PreambleValue { label: "Kontonummer:".to_string(), field: PreambleField::Iban },
+                PreambleValue { label: "Zeitraum:".to_string(), field: PreambleField::Period },
+                PreambleValue { label: "Kontostand:".to_string(), field: PreambleField::Balance },
+            ],
+        };
+        let variant = |name: &str, encoding, delimiter, date_format, number_format, sign| ImportProfile {
+            name: name.to_string(),
+            header: vec!["Date".to_string(), "Amount".to_string()],
+            preamble_labels: vec![],
+            encoding,
+            delimiter,
+            date_format,
+            number_format,
+            sign,
+            columns: vec![Role::BookingDate, Role::Amount],
+            status_values: vec![],
+            metadata: vec![],
+        };
+        let direction = SignRule::Direction { outgoing: vec!["S".to_string()], incoming: vec!["H".to_string()] };
+        let profiles = [
+            full,
+            variant(
+                "Reversed",
+                Some(TextEncoding::Utf16Le),
+                Some(Delimiter::Comma),
+                DateFormat::DayMonthShortYear(DateSeparator::Dash),
+                NumberFormat::DecimalPoint,
+                SignRule::Reversed,
+            ),
+            variant(
+                "Debit and Credit",
+                Some(TextEncoding::Utf16Be),
+                Some(Delimiter::Tab),
+                DateFormat::MonthDayYear(DateSeparator::Slash),
+                NumberFormat::DecimalComma,
+                SignRule::DebitCredit,
+            ),
+            variant(
+                "Direction",
+                Some(TextEncoding::Windows1252),
+                Some(Delimiter::Pipe),
+                DateFormat::MonthDayShortYear(DateSeparator::Slash),
+                NumberFormat::DecimalComma,
+                direction,
+            ),
+            variant(
+                "Soll and Haben",
+                Some(TextEncoding::Iso8859_15),
+                None,
+                DateFormat::YearMonthDay(DateSeparator::Dash),
+                NumberFormat::DecimalComma,
+                SignRule::SollHabenSuffix,
+            ),
+            variant(
+                "With Fees",
+                None,
+                None,
+                DateFormat::IsoTimestamp,
+                NumberFormat::DecimalPoint,
+                SignRule::AmountPlusFee,
+            ),
+        ];
+        profiles
+            .into_iter()
+            .zip(1..)
+            .map(|(profile, id)| SavedImportProfile {
+                id,
+                profile,
+                last_account: match id {
+                    1 => Some(1),
+                    4 => Some(3),
+                    _ => None,
+                },
+            })
+            .collect()
     }
 
     /// Bank data with a value of every shape (`kontofux_model::extras`).
@@ -943,12 +1219,35 @@ pub(crate) mod tests {
         database
     }
 
-    /// What the version 3 fixture (`tests/fixtures/db-v3-sample.kfxdb`,
-    /// the `sample_database()` of version 3) migrates to: [`sample_database`]
-    /// without what version 4 added (and the sample with it: an empty group,
-    /// more links).
-    pub(crate) fn sample_database_v3_migrated() -> Database {
+    /// What the version 4 fixture (`tests/fixtures/db-v4-sample.kfxdb`,
+    /// the `sample_database()` of version 4) migrates to: [`sample_database`]
+    /// without what version 5 added (and the sample with it: the
+    /// transactions of the new formats, the plugin connection and its
+    /// state).
+    pub(crate) fn sample_database_v4_migrated() -> Database {
         let mut database = sample_database();
+        database.transactions.retain(|transaction| transaction.id <= 4);
+        database.transactions.filter_mut(|_| true).for_each(|transaction| transaction.provenance.import_batch = None);
+        for account in database.account_groups.iter_mut().flat_map(|group| &mut group.accounts) {
+            account.same_as = None;
+        }
+        database.account_links.iter_mut().for_each(|link| link.source_start = None);
+        database.bank_connections.retain(|connection| connection.kind.fints().is_some());
+        database.backend_states.retain(|state| state.backend != website_plugin().backend_id());
+        database.import_batches.clear();
+        database.import_profiles.clear();
+        database.plugins = PluginRegistry::default();
+        database.next_ids.import_batch = 0;
+        database.next_ids.import_profile = 0;
+        database
+    }
+
+    /// What the version 3 fixture (`tests/fixtures/db-v3-sample.kfxdb`,
+    /// the `sample_database()` of version 3) migrates to:
+    /// [`sample_database_v4_migrated`] without what version 4 added (and the
+    /// sample with it: an empty group, more links).
+    pub(crate) fn sample_database_v3_migrated() -> Database {
+        let mut database = sample_database_v4_migrated();
         database.account_groups.truncate(1);
         database.account_groups[0].show_total = false;
         database.next_ids.group = 2;
@@ -1036,6 +1335,13 @@ pub(crate) mod tests {
     pub(crate) fn v3_fixture_plaintext() -> &'static [u8] {
         static PLAINTEXT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
         PLAINTEXT.get_or_init(|| fixture_plaintext(3))
+    }
+
+    /// The decrypted payload of the version 4 fixture, the format of
+    /// Kontofux 0.0.7 (one key derivation per test run).
+    pub(crate) fn v4_fixture_plaintext() -> &'static [u8] {
+        static PLAINTEXT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        PLAINTEXT.get_or_init(|| fixture_plaintext(4))
     }
 
     fn fixture_plaintext(version: u32) -> Vec<u8> {
@@ -1142,7 +1448,7 @@ pub(crate) mod tests {
     }
 
     /// Every 0.0.1 database opens and loses nothing: the 0.0.1 sample
-    /// migrates (through versions 2 and 3) to the same content in the current
+    /// migrates (through versions 2 to 4) to the same content in the current
     /// schema.
     #[test]
     fn the_version_1_fixture_migrates_to_the_sample_without_what_later_versions_added() {
@@ -1163,11 +1469,38 @@ pub(crate) mod tests {
         assert_eq!(decode(3, v3_fixture_plaintext()).unwrap(), sample_database_v3_migrated());
     }
 
+    /// Every database of 0.0.7 opens and loses nothing: the version 4 sample
+    /// migrates to the same content in the current schema.
+    #[test]
+    fn the_version_4_fixture_migrates_to_the_sample_without_what_version_5_added() {
+        assert_eq!(decode(4, v4_fixture_plaintext()).unwrap(), sample_database_v4_migrated());
+    }
+
+    /// An update starts no plugin and changes no account by itself: plugins
+    /// are not allowed, nothing is approved or trusted, no account is a copy
+    /// of another or taken over from another source, and no import was
+    /// recorded.
+    #[test]
+    fn migrating_starts_with_plugins_off_and_nothing_of_version_5() {
+        for (version, plaintext) in older_fixtures() {
+            let migrated = decode(version, plaintext).unwrap();
+            assert!(!migrated.bank_connections.is_empty() && !migrated.account_links.is_empty());
+            assert_eq!(*migrated.plugins(), PluginRegistry::default(), "version {version}");
+            assert!(!migrated.plugins().allowed(), "version {version}");
+            assert!(migrated.bank_connections.iter().all(|c| c.kind.plugin().is_none()), "version {version}");
+            assert!(migrated.accounts().all(|account| account.same_as_id().is_none()), "version {version}");
+            assert!(migrated.account_links.iter().all(|link| link.source_start.is_none()), "version {version}");
+            assert!(migrated.transactions.iter().all(|tx| tx.provenance.import_batch.is_none()), "version {version}");
+            assert!(migrated.import_batches().is_empty() && migrated.import_profiles().is_empty());
+            assert_eq!((migrated.next_ids.import_batch, migrated.next_ids.import_profile), (0, 0));
+        }
+    }
+
     /// An update changes nobody's account list and fetches nothing by
     /// itself.
     #[test]
     fn migrating_switches_totals_and_automatic_statements_off() {
-        for (version, plaintext) in older_fixtures() {
+        for (version, plaintext) in older_fixtures().into_iter().filter(|(version, _)| *version < 4) {
             let migrated = decode(version, plaintext).unwrap();
             assert!(!migrated.account_groups.is_empty() && !migrated.account_links.is_empty());
             assert!(migrated.account_groups.iter().all(|group| !group.show_total), "version {version}");
@@ -1193,8 +1526,13 @@ pub(crate) mod tests {
     }
 
     /// The committed file of every older version, decrypted.
-    fn older_fixtures() -> [(u32, &'static [u8]); 3] {
-        [(1, v1_fixture_plaintext()), (2, v2_fixture_plaintext()), (3, v3_fixture_plaintext())]
+    fn older_fixtures() -> [(u32, &'static [u8]); 4] {
+        [
+            (1, v1_fixture_plaintext()),
+            (2, v2_fixture_plaintext()),
+            (3, v3_fixture_plaintext()),
+            (4, v4_fixture_plaintext()),
+        ]
     }
 
     /// Transactions stored before version 3 lack what it keeps: each linked
@@ -1236,17 +1574,20 @@ pub(crate) mod tests {
         assert_eq!(migrated.next_ids.account, 7);
     }
 
-    /// Version 4 appended nothing an empty database holds, version 3 a
-    /// counter to `IdCounters` and two lists to `Database`, version 2 two
-    /// counters and four lists: in an empty database each is a single zero
-    /// byte, so an empty version 3 database is an empty version 4 one, an
-    /// empty version 2 database the same without its last three bytes, and
-    /// an empty version 1 database without its last nine.
+    /// Version 5 appended two counters to `IdCounters` and two lists and
+    /// the plugin registry (three zero bytes) to `Database`, version 4
+    /// nothing an empty database holds, version 3 a counter and two lists,
+    /// version 2 two counters and four lists: in an empty database each
+    /// counter and list is a single zero byte, and the database ends in its
+    /// counters and lists. So an empty version 4 or 3 database is an empty
+    /// current one without its last seven bytes, an empty version 2 one
+    /// without its last ten, and an empty version 1 one without its last
+    /// sixteen.
     #[test]
     fn empty_older_databases_migrate_to_an_empty_one() {
         let current = encode(&Database::default()).unwrap();
-        assert_eq!(&current[current.len() - 9..], &[0; 9]);
-        for (version, appended) in [(3, 0), (2, 3), (1, 9)] {
+        assert_eq!(&current[current.len() - 26..], &[0; 26], "15 counters, 8 lists, the registry");
+        for (version, appended) in [(4, 7), (3, 7), (2, 10), (1, 16)] {
             let older = &current[..current.len() - appended];
             assert_eq!(decode(version, older).unwrap(), Database::default(), "version {version}");
             let extended = [older, &[0]].concat();
@@ -1277,8 +1618,8 @@ pub(crate) mod tests {
     }
 
     /// Values no build ever wrote fail the migration, not just the
-    /// decoding: here an invalid date, which versions 1 to 3 hold as its
-    /// parts and only version 3's migration checks (the older ones' on the
+    /// decoding: here an invalid date, which versions 1 to 4 hold as its
+    /// parts and only version 4's migration checks (the older ones' on the
     /// way through it).
     #[test]
     fn invalid_values_in_older_versions_are_refused() {
@@ -1288,16 +1629,19 @@ pub(crate) mod tests {
         let mut current = encode(&database).unwrap().to_vec();
         assert_eq!(decode(CURRENT_VERSION, &current).unwrap(), database);
         // The day is the only byte 28 (the year is two bytes, 212 and 31);
-        // the account's `reference` (`Unset`, version 2) and its `extras`
-        // (none, version 3) follow it, and then the group's `show_total`
-        // (off, version 4).
+        // the account's `reference` (`Unset`, version 2), its `extras`
+        // (none, version 3) and `same_as` (none, version 5) follow it, and
+        // then the group's `show_total` (off, version 4). The database ends
+        // in zero bytes, the last seven of them version 5's (see
+        // `empty_older_databases_migrate_to_an_empty_one`).
         let day = current.iter().position(|&byte| byte == 28).unwrap();
-        assert_eq!(current[day + 1..day + 4], [0, 0, 0]);
+        assert_eq!(current[day + 1..day + 5], [0, 0, 0, 0]);
         current[day] = 30;
-        let v3 = [&current[..day + 3], &current[day + 4..]].concat();
+        let v4 = [&current[..day + 3], &current[day + 4..current.len() - 7]].concat();
+        let v3 = [&v4[..day + 3], &v4[day + 4..]].concat();
         let v2 = [&v3[..=day + 1], &v3[day + 3..v3.len() - 3]].concat();
         let v1 = [&v3[..=day], &v3[day + 3..v3.len() - 9]].concat();
-        for (version, older) in [(3, v3), (2, v2), (1, v1)] {
+        for (version, older) in [(4, v4), (3, v3), (2, v2), (1, v1)] {
             assert!(
                 matches!(decode(version, &older), Err(DatabaseError::Corrupted(Corruption::Encoding))),
                 "version {version}"

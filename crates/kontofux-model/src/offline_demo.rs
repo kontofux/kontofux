@@ -116,8 +116,7 @@ pub fn connection_kind() -> ConnectionKind {
 /// Whether `kind` names the demo bank's server: the only connections the
 /// demo backend serves.
 pub fn is_demo_connection(kind: &ConnectionKind) -> bool {
-    let ConnectionKind::FinTsPinTan(settings) = kind;
-    settings.server_url == SERVER_URL
+    kind.fints().is_some_and(|settings| settings.server_url == SERVER_URL)
 }
 
 /// The demo account with `iban` (compared normalized), if it is one.
@@ -152,9 +151,15 @@ mod tests {
     #[test]
     fn the_demo_connection_is_the_only_one_served() {
         assert!(is_demo_connection(&connection_kind()));
-        let ConnectionKind::FinTsPinTan(mut other) = connection_kind();
-        other.server_url = "https://fints.example.com/".into();
-        assert!(!is_demo_connection(&ConnectionKind::FinTsPinTan(other)));
+        let mut other = connection_kind();
+        other.fints_mut().unwrap().server_url = "https://fints.example.com/".into();
+        assert!(!is_demo_connection(&other));
+        let plugin = crate::PluginLogin {
+            plugin: crate::PluginId::new("demo").unwrap(),
+            signer: crate::SignerId::from_bytes([0; 32]),
+            settings: crate::PluginSettings::default(),
+        };
+        assert!(!is_demo_connection(&ConnectionKind::Plugin(plugin)));
         assert!(crate::BackendId::new(BACKEND_ID).is_ok());
     }
 

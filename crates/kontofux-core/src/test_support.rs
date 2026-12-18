@@ -170,6 +170,7 @@ fn booking_on(random: &mut Lcg, account_id: u64, date: Date) -> Transaction {
         booking_text: Some(if direct_debit { "Lastschrift" } else { "Kartenzahlung" }.to_string()),
         primanota_number: Some(format!("{:04}", pick % 10_000)),
         provenance: TransactionProvenance {
+            import_batch: None,
             source: TransactionSource::BankSync { connection_id: 1 },
             bank_ref: Some(format!("ASR{reference:016X}")),
             external_id: None,
@@ -194,5 +195,26 @@ impl Lcg {
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         self.0 >> 11
+    }
+}
+
+/// A saved way to read a semicolon-separated file with German dates and
+/// amounts: for tests that need any import profile.
+pub fn sample_import_profile() -> kontofux_model::ImportProfile {
+    use kontofux_model::import_profile::{
+        ColumnRole, DateFormat, DateSeparator, Delimiter, ImportProfile, NumberFormat, SignRule, TextEncoding,
+    };
+    ImportProfile {
+        name: "Example Bank".to_string(),
+        header: ["Buchungstag", "Empfänger", "Verwendungszweck", "Betrag"].map(String::from).to_vec(),
+        preamble_labels: vec![],
+        encoding: Some(TextEncoding::Utf8),
+        delimiter: Some(Delimiter::Semicolon),
+        date_format: DateFormat::DayMonthYear(DateSeparator::Dot),
+        number_format: NumberFormat::DecimalComma,
+        sign: SignRule::Signed,
+        columns: vec![ColumnRole::BookingDate, ColumnRole::Counterparty, ColumnRole::Purpose, ColumnRole::Amount],
+        status_values: vec![],
+        metadata: vec![],
     }
 }

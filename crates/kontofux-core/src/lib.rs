@@ -46,6 +46,7 @@ mod login_pin;
 mod model;
 mod number_format;
 mod payments;
+mod plugins;
 pub mod recipients;
 pub mod reports;
 #[cfg(test)]
@@ -73,9 +74,9 @@ use std::path::Path;
 // helper uses without this crate's storage and cryptography; re-exported so
 // the app sees one crate.
 pub use kontofux_model::{
-    exact_bytes, extras, fints, offline_demo, sepa, BankAccount, BankExtras, BookingStatus, Currency, CurrencyError,
-    DateInputError, Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin, Money, MoneyError, ParseMoneyError,
-    PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
+    exact_bytes, extras, fints, import_profile, offline_demo, plugin, sepa, BankAccount, BankExtras, BookingStatus,
+    Currency, CurrencyError, DateInputError, Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin, Money,
+    MoneyError, ParseMoneyError, PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
 };
 
 pub use attachments::{
@@ -87,10 +88,14 @@ pub use bank_link::{LinkDecision, LinkError, LinkProposal};
 pub use crypto::{BlobKey, DatabaseKey};
 pub use database::{
     AccountDeletion, ArrangeError, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError,
+    SameAsError,
 };
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
-pub use import::{ImportAccountMatch, ImportSummary, ParsedStatement, MAX_IMPORT_FILE_LEN};
+pub use import::{
+    ImportAccountMatch, ImportBatch, ImportCounts, ImportSummary, ParsedStatement, ProfileUsed, SavedImportProfile,
+    MAX_IMPORT_BATCHES, MAX_IMPORT_FILE_LEN, MAX_IMPORT_FILE_NAME_LEN,
+};
 pub use leftovers::Leftovers;
 pub use login_pin::{LoginSecret, LoginSecretError, PinChange, PinStorage};
 pub use model::{
@@ -106,6 +111,9 @@ pub use number_format::{NumberFormat, ParseDecimalError};
 pub use payments::{
     generate_end_to_end_reference, PaymentDraft, PaymentOrderError, PaymentOutcome, PaymentProblem, PaymentRules,
     Reconciliation,
+};
+pub use plugins::{
+    ApprovalError, LoginPermission, PluginApproval, PluginLinks, PluginPermissions, PluginRegistry, TrustedKey,
 };
 pub use reports::Category;
 pub use settings::{

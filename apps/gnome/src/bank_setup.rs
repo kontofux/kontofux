@@ -936,8 +936,7 @@ impl Assistant {
     }
 
     fn tan_method_page(self: &Rc<Self>, login: &LoginInfo) -> adw::NavigationPage {
-        let ConnectionKind::FinTsPinTan(settings) = &login.kind;
-        let current = settings.tan_method.as_ref().map(|method| method.function);
+        let current = login.kind.fints().and_then(|settings| settings.tan_method.as_ref()).map(|m| m.function);
         let form = Rc::new(TanMethodForm::new(login, current));
         let next = action_button(&gettext("_Next"));
         let update = sensitive_while(&form, &next, |form: &TanMethodForm| form.selection().is_some());
@@ -963,9 +962,9 @@ impl Assistant {
     }
 
     fn tan_medium_page(self: &Rc<Self>, login: &LoginInfo, media: &[TanMediumInfo]) -> adw::NavigationPage {
-        let ConnectionKind::FinTsPinTan(settings) = &login.kind;
-        let method = settings.tan_method.as_ref().map(|method| method.function);
-        let form = Rc::new(TanMediumForm::new(media, settings.tan_medium.as_deref()));
+        let settings = login.kind.fints();
+        let method = settings.and_then(|settings| settings.tan_method.as_ref()).map(|method| method.function);
+        let form = Rc::new(TanMediumForm::new(media, settings.and_then(|settings| settings.tan_medium.as_deref())));
         let next = action_button(&gettext("_Next"));
         let update = sensitive_while(&form, &next, |form: &TanMediumForm| form.selection().is_some());
         update();
@@ -1061,8 +1060,7 @@ impl Assistant {
         let content = adw::PreferencesPage::new();
         let connection_group = adw::PreferencesGroup::new();
         connection_group.set_plain_title(&self.connection_name());
-        if let Some(login) = &login {
-            let ConnectionKind::FinTsPinTan(settings) = &login.kind;
+        if let Some(settings) = login.as_ref().and_then(|login| login.kind.fints()) {
             connection_group.add(&plain_row(&gettext("Bank Code"), Some(&settings.bank_code)));
             connection_group.add(&plain_row(&gettext("FinTS Server Address"), Some(&settings.server_url)));
             connection_group.add(&plain_row(&gettext("Login Name"), Some(&settings.user_id)));
@@ -1131,8 +1129,7 @@ impl Assistant {
         }
         let name = self.connection_name();
         let mut kind = login.kind.clone();
-        let ConnectionKind::FinTsPinTan(settings) = &mut kind;
-        if settings.bic.is_none() {
+        if let Some(settings) = kind.fints_mut().filter(|settings| settings.bic.is_none()) {
             settings.bic = self.bank.borrow().as_ref().and_then(|bank| bank.bic.clone());
         }
         let backend_ref = login.backend_ref.clone();

@@ -36,7 +36,7 @@ use crate::validate::{self, ensure, Validate};
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 32;
+pub const PROTOCOL_VERSION: u32 = 33;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -382,18 +382,21 @@ impl Request {
         matches!(self, Request::SubmitOrder { .. })
     }
 
+    /// The kind of login this request is for: the connection's, or the new
+    /// login's.
+    pub fn connection_kind(&self) -> Option<&ConnectionKind> {
+        match self {
+            Request::Setup(SetupRequest::CreateLogin { kind, .. }) => Some(kind),
+            other => other.connection().map(|connection| &connection.kind),
+        }
+    }
+
     /// The bank servers (URLs) this request names: the connection's, or
     /// the new login's.
     pub fn server_urls(&self) -> Vec<&str> {
-        let kind = match self {
-            Request::Setup(SetupRequest::CreateLogin { kind, .. }) => Some(kind),
-            other => other.connection().map(|connection| &connection.kind),
-        };
-        kind.into_iter()
-            .map(|kind| match kind {
-                ConnectionKind::FinTsPinTan(settings) => settings.server_url.as_str(),
-            })
-            .collect()
+        // A plugin's hosts are its manifest's, not the request's.
+        let settings = self.connection_kind().and_then(ConnectionKind::fints);
+        settings.map(|settings| settings.server_url.as_str()).into_iter().collect()
     }
 
     /// The TCP ports of the bank servers this request names
@@ -710,6 +713,8 @@ impl Validate for SetupRequest {
                 kind.validate()?;
                 match kind {
                     ConnectionKind::FinTsPinTan(settings) => validate_new_fints_login(settings),
+                    // Checked when decoded, like every plugin login.
+                    ConnectionKind::Plugin(_) => Ok(()),
                 }
             }
             SetupRequest::ActivateLogin { connection }
@@ -943,6 +948,25 @@ mod tests {
         assert!(sync("not a url").server_ports().is_empty());
         assert_eq!(sync("https://fints.example/").server_urls(), ["https://fints.example/"]);
         assert!(Request::Capabilities.server_urls().is_empty());
+    }
+
+    /// A plugin login names no server the bank helper could be let reach.
+    #[test]
+    fn a_plugin_login_names_no_server() {
+        let kind = ConnectionKind::Plugin(kontofux_model::PluginLogin {
+            plugin: kontofux_model::PluginId::new("demo").unwrap(),
+            signer: kontofux_model::SignerId::from_bytes([7; 32]),
+            settings: kontofux_model::PluginSettings::default(),
+        });
+        let new_login = Request::Setup(SetupRequest::CreateLogin { name: "Card".into(), kind: kind.clone() });
+        assert!(new_login.validate().is_ok());
+        assert!(new_login.server_urls().is_empty() && new_login.server_ports().is_empty());
+        let connection = ConnectionRef { kind, backend_ref: Some("p1.x".into()) };
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection });
+        assert!(refresh.server_urls().is_empty());
+        assert!(refresh.connection_kind().is_some_and(|kind| kind.plugin().is_some()));
+        assert!(new_login.connection_kind().is_some_and(|kind| kind.plugin().is_some()));
+        assert_eq!(Request::Capabilities.connection_kind(), None);
     }
 
     #[test]

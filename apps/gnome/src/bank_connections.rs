@@ -26,7 +26,7 @@ use gettextrs::gettext;
 use gtk::glib;
 use kontofux_banking::{LoginInfo, LoginStatus, SetupRequest, SetupResponse};
 use kontofux_banking_app::sync::SyncScope;
-use kontofux_core::{ConnectionKind, Date, PinChange};
+use kontofux_core::{Date, PinChange};
 
 use crate::application::KontofuxApplication;
 use crate::bank_setup::{
@@ -202,29 +202,33 @@ impl Connections {
     fn details_page(self: &Rc<Self>, id: u64) -> Option<adw::NavigationPage> {
         let app = self.app()?;
         let connection = self.connection(id)?;
-        let ConnectionKind::FinTsPinTan(settings) = &connection.kind;
+        let fints = connection.kind.fints();
         let content = adw::PreferencesPage::new();
 
         let login_group = adw::PreferencesGroup::new();
         login_group.set_plain_title(&gettext("Login"));
-        login_group.add(&plain_row(&gettext("Bank Code"), Some(&settings.bank_code)));
-        if let Some(bic) = &settings.bic {
-            login_group.add(&plain_row(&gettext("BIC"), Some(bic)));
-        }
-        login_group.add(&plain_row(&gettext("FinTS Server Address"), Some(&settings.server_url)));
-        login_group.add(&plain_row(&gettext("Login Name"), Some(&settings.user_id)));
-        if let Some(customer_id) = &settings.customer_id {
-            login_group.add(&plain_row(&gettext("Customer ID"), Some(customer_id)));
+        if let Some(settings) = fints {
+            login_group.add(&plain_row(&gettext("Bank Code"), Some(&settings.bank_code)));
+            if let Some(bic) = &settings.bic {
+                login_group.add(&plain_row(&gettext("BIC"), Some(bic)));
+            }
+            login_group.add(&plain_row(&gettext("FinTS Server Address"), Some(&settings.server_url)));
+            login_group.add(&plain_row(&gettext("Login Name"), Some(&settings.user_id)));
+            if let Some(customer_id) = &settings.customer_id {
+                login_group.add(&plain_row(&gettext("Customer ID"), Some(customer_id)));
+            }
         }
         let last_sync = connection.last_sync.map_or_else(|| gettext("Never"), kontofux_app::dates::format_timestamp);
         login_group.add(&plain_row(&gettext("Last Synchronized"), Some(&last_sync)));
-        let method = settings.tan_method.as_ref().map_or_else(
-            || gettext("Not chosen"),
-            |method| kontofux_app::bank_setup::tan_method_label(method.function, method.name.as_deref()),
-        );
-        login_group.add(&plain_row(&gettext("TAN Method"), Some(&method)));
-        if let Some(medium) = &settings.tan_medium {
-            login_group.add(&plain_row(&gettext("TAN Medium"), Some(medium)));
+        if let Some(settings) = fints {
+            let method = settings.tan_method.as_ref().map_or_else(
+                || gettext("Not chosen"),
+                |method| kontofux_app::bank_setup::tan_method_label(method.function, method.name.as_deref()),
+            );
+            login_group.add(&plain_row(&gettext("TAN Method"), Some(&method)));
+            if let Some(medium) = &settings.tan_medium {
+                login_group.add(&plain_row(&gettext("TAN Medium"), Some(medium)));
+            }
         }
         content.add(&login_group);
         content.add(&self.pin_group(id, connection.pin));
@@ -408,8 +412,7 @@ impl Connections {
                 return;
             }
         };
-        let ConnectionKind::FinTsPinTan(settings) = &connection.kind;
-        let current = settings.tan_method.as_ref().map(|method| method.function);
+        let current = connection.kind.fints().and_then(|settings| settings.tan_method.as_ref()).map(|m| m.function);
         let form = Rc::new(TanMethodForm::new(&login, current));
         let save = action_button(&gettext("_Save"));
         let update = bank_setup::sensitive_while(&form, &save, |form: &TanMethodForm| form.selection().is_some());
@@ -459,14 +462,11 @@ impl Connections {
                 return;
             }
         };
-        let ConnectionKind::FinTsPinTan(settings) = &login.kind;
-        let Some(method) = settings.tan_method.as_ref().map(|method| method.function) else {
+        let Some(method) = login.kind.fints().and_then(|settings| settings.tan_method.as_ref()).map(|m| m.function)
+        else {
             return;
         };
-        let current = self.connection(id).and_then(|connection| {
-            let ConnectionKind::FinTsPinTan(settings) = connection.kind;
-            settings.tan_medium
-        });
+        let current = self.connection(id).and_then(|connection| connection.kind.fints()?.tan_medium.clone());
         let form = Rc::new(TanMediumForm::new(&media, current.as_deref()));
         let save = action_button(&gettext("_Save"));
         let update = bank_setup::sensitive_while(&form, &save, |form: &TanMediumForm| form.selection().is_some());
@@ -501,7 +501,9 @@ impl Connections {
     /// Keeps the TAN method and medium the backend chose for `login` with
     /// the connection `id`.
     fn save_tan_method(self: &Rc<Self>, id: u64, login: &LoginInfo) {
-        let ConnectionKind::FinTsPinTan(chosen) = &login.kind;
+        let Some(chosen) = login.kind.fints() else {
+            return;
+        };
         let (method, medium) = (chosen.tan_method.clone(), chosen.tan_medium.clone());
         if let Some(app) = self.app() {
             app.core().mutate(Change::Hidden, |database| database.set_connection_tan_method(id, method, medium));

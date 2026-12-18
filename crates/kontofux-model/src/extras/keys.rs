@@ -679,4 +679,18 @@ keys! {
 
     /// Like [`ADDRESS`], of [`INITIATING_PARTY`].
     INITIATING_ADDRESS = 240: Text in [Transaction, BatchPart, Entry];
+
+    // What the app notes about plugin connections and their bookings.
+
+    /// Of a connection through an account-information service: the last day
+    /// the access the user granted there is valid, as the service last said.
+    /// Added by the app only.
+    CONSENT_VALID_UNTIL = 241: Date in [];
+    /// Of a plugin connection: the version of the plugin that last served
+    /// it. Added by the app only.
+    PLUGIN_VERSION = 242: Text in [];
+    /// Of a transaction: it came from a new source of its account in the
+    /// days before the source took over, and no booking of the old source
+    /// matched it, so it may be one of those twice. Added by the app only.
+    POSSIBLE_DUPLICATE = 243: Flag in [];
 }

@@ -20,8 +20,8 @@
 
 //! Kontofux's value types and the rules for them: money and currencies,
 //! exact securities quantities and prices, dates, the identity and
-//! settings of a bank connection, the SEPA and
-//! FinTS input rules, the limits app and bank helper share, and dev mode's
+//! settings of a bank connection and of a plugin login, saved ways to read
+//! a bank's import files, the SEPA and FinTS input rules, the limits app and bank helper share, and dev mode's
 //! offline demo bank ([`offline_demo`]).
 //!
 //! The vocabulary of both processes (see docs/architecture.md, "Crates"):
@@ -44,9 +44,11 @@ pub mod date;
 pub mod exact_bytes;
 pub mod extras;
 pub mod fints;
+pub mod import_profile;
 pub mod money;
 pub mod offline_demo;
 mod payment;
+pub mod plugin;
 pub mod securities;
 pub mod sepa;
 mod services;
@@ -57,11 +59,13 @@ pub use booking::BookingStatus;
 pub use connection::{BackendId, BackendIdError, BackendState, ConnectionKind, FinTsPinTan, FinTsTanMethod};
 pub use date::{Date, DateInputError, InvalidDate, Timestamp};
 pub use extras::BankExtras;
+pub use import_profile::ImportProfile;
 pub use money::{Currency, CurrencyError, Money, MoneyError, ParseMoneyError};
 pub use payment::{
     HeldPayment, HeldStandingOrder, HeldTransfer, InstantStatus, PayeeVerification, StandingOrderChangeRules,
     StandingOrderPart, StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension, MAX_SUSPENDED_EXECUTIONS,
 };
+pub use plugin::{PluginId, PluginKind, PluginLogin, PluginSettings, PluginVersion, SignerId};
 pub use securities::{
     Decimal, DecimalError, InvalidIdentifier, Isin, PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn,
 };

@@ -358,6 +358,7 @@ fn paypal_payments_are_told_apart_by_their_mandate() {
 fn transfers_between_own_accounts_are_recognised_however_the_iban_is_written() {
     let mut database = database();
     database.account_links.push(AccountLink {
+        source_start: None,
         account_id: 2,
         connection_id: 1,
         backend_ref: None,

@@ -342,6 +342,7 @@ mod tests {
 
         fn link(&mut self, account_id: u64, iban: &str) {
             self.db.account_links.push(AccountLink {
+                source_start: None,
                 account_id,
                 connection_id: 1,
                 backend_ref: None,

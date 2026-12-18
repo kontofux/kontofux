@@ -58,6 +58,16 @@ pub fn access_of(settings: &FinTsPinTan) -> Result<AccessId, BankError> {
     Ok(AccessId::new(bank, user, customer))
 }
 
+/// The FinTS settings of a login of `kind`.
+///
+/// # Errors
+///
+/// [`BankErrorKind::InvalidRequest`] for a login of another kind (a
+/// plugin's): this backend serves FinTS logins only.
+pub fn fints_settings(kind: &ConnectionKind) -> Result<&FinTsPinTan, BankError> {
+    kind.fints().ok_or_else(|| BankError::new(BankErrorKind::InvalidRequest, "the login is no FinTS login"))
+}
+
 /// The access `connection` refers to: its reference, which must be the
 /// access its settings describe.
 ///
@@ -65,10 +75,9 @@ pub fn access_of(settings: &FinTsPinTan) -> Result<AccessId, BankError> {
 ///
 /// [`BankErrorKind::NotFound`] if the connection has no reference, one this
 /// backend didn't hand out, or one of another login; the errors of
-/// [`access_of`].
+/// [`fints_settings`] and [`access_of`].
 pub fn resolve_login(connection: &ConnectionRef) -> Result<AccessId, BankError> {
-    let ConnectionKind::FinTsPinTan(settings) = &connection.kind;
-    let described = access_of(settings)?;
+    let described = access_of(fints_settings(&connection.kind)?)?;
     let unknown = || BankError::new(BankErrorKind::NotFound, "the connection refers to no login of this backend");
     let reference = connection.backend_ref.as_deref().ok_or_else(unknown)?;
     let referred = AccessId::from_bytes(&decode(reference).ok_or_else(unknown)?).map_err(|_| unknown())?;
@@ -221,6 +230,20 @@ mod tests {
 
     fn connection(settings: FinTsPinTan, backend_ref: Option<String>) -> ConnectionRef {
         ConnectionRef { kind: ConnectionKind::FinTsPinTan(settings), backend_ref }
+    }
+
+    /// A plugin's login never reaches the FinTS library.
+    #[test]
+    fn a_plugin_login_is_refused() {
+        let kind = ConnectionKind::Plugin(kontofux_model::PluginLogin {
+            plugin: kontofux_model::PluginId::new("demo").unwrap(),
+            signer: kontofux_model::SignerId::from_bytes([1; 32]),
+            settings: kontofux_model::PluginSettings::default(),
+        });
+        assert_eq!(fints_settings(&kind).unwrap_err().kind, BankErrorKind::InvalidRequest);
+        let reference = login_ref(&access_of(&settings("alice", None)).unwrap());
+        let plugin = ConnectionRef { kind, backend_ref: Some(reference) };
+        assert_eq!(resolve_login(&plugin).unwrap_err().kind, BankErrorKind::InvalidRequest);
     }
 
     #[test]

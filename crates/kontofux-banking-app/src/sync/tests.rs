@@ -281,6 +281,7 @@ fn only_supported_data_is_requested() {
 
 fn link(synced_through: Option<Date>) -> AccountLink {
     AccountLink {
+        source_start: None,
         account_id: 1,
         connection_id: 1,
         backend_ref: None,

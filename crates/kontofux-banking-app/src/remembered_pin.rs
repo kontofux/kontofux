@@ -281,12 +281,16 @@ pub fn login_outcome(result: &Result<Response, BankError>) -> Result<(), BankErr
 }
 
 /// Whether two connection settings name the same login at the same bank
-/// (other settings, e.g. the TAN method, may differ).
+/// (other settings, e.g. the TAN method, may differ): for a plugin, the
+/// same plugin of the same signer.
 fn same_login(a: &ConnectionKind, b: &ConnectionKind) -> bool {
     match (a, b) {
         (ConnectionKind::FinTsPinTan(a), ConnectionKind::FinTsPinTan(b)) => {
             a.bank_code == b.bank_code && a.user_id == b.user_id && a.customer_id == b.customer_id
         }
+        (ConnectionKind::Plugin(a), ConnectionKind::Plugin(b)) => a.plugin == b.plugin && a.signer == b.signer,
+        (ConnectionKind::FinTsPinTan(_), ConnectionKind::Plugin(_))
+        | (ConnectionKind::Plugin(_), ConnectionKind::FinTsPinTan(_)) => false,
     }
 }
 

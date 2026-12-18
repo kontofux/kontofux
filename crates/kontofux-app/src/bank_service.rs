@@ -318,13 +318,18 @@ fn stored_connections<'a>(
     database: &'a Database,
     connection: &'a ConnectionRef,
 ) -> impl Iterator<Item = &'a BankConnection> + Clone {
-    let ConnectionKind::FinTsPinTan(wanted) = &connection.kind;
+    let same_login = |stored: &ConnectionKind| match (stored, &connection.kind) {
+        (ConnectionKind::FinTsPinTan(login), ConnectionKind::FinTsPinTan(wanted)) => {
+            login.bank_code == wanted.bank_code && login.user_id == wanted.user_id
+        }
+        (ConnectionKind::Plugin(login), ConnectionKind::Plugin(wanted)) => {
+            login.plugin == wanted.plugin && login.signer == wanted.signer
+        }
+        (ConnectionKind::FinTsPinTan(_), ConnectionKind::Plugin(_))
+        | (ConnectionKind::Plugin(_), ConnectionKind::FinTsPinTan(_)) => false,
+    };
     database.bank_connections.iter().filter(move |stored| {
-        let ConnectionKind::FinTsPinTan(login) = &stored.kind;
-        stored.backend_ref.is_some()
-            && stored.backend_ref == connection.backend_ref
-            && login.bank_code == wanted.bank_code
-            && login.user_id == wanted.user_id
+        stored.backend_ref.is_some() && stored.backend_ref == connection.backend_ref && same_login(&stored.kind)
     })
 }
 
@@ -456,12 +461,17 @@ pub enum HelperMode {
 /// connection of the offline demo backend runs in it, only in dev mode
 /// (outside it the request fails before any helper starts); every other
 /// request as [`demo_bank_for`] says, with the certificate `ca` in dev mode.
+/// A plugin's login is never the bank helper's: its requests fail before
+/// any helper starts, so nothing of them reaches it.
 pub fn helper_mode(
     request: &Request,
     backend: Option<&BackendId>,
     dev_mode: bool,
     ca: Option<PathBuf>,
 ) -> Result<HelperMode, BankFailure> {
+    if request.connection_kind().is_some_and(|kind| kind.plugin().is_some()) {
+        return Err(BankFailure::OtherBackend);
+    }
     match backend {
         Some(backend) if is_offline_demo(backend) => {
             if dev_mode {
@@ -726,6 +736,35 @@ mod tests {
     fn demo_sync() -> Request {
         let connection = ConnectionRef { kind: offline_demo::connection_kind(), backend_ref: Some("demo".into()) };
         Request::Setup(SetupRequest::RefreshAccounts { connection })
+    }
+
+    fn plugin_login() -> ConnectionKind {
+        ConnectionKind::Plugin(kontofux_core::plugin::PluginLogin {
+            plugin: kontofux_core::plugin::PluginId::new("demo").unwrap(),
+            signer: kontofux_core::plugin::SignerId::from_bytes([1; 32]),
+            settings: kontofux_core::plugin::PluginSettings::default(),
+        })
+    }
+
+    /// Whatever the database says the connection's backend is, in either
+    /// mode: no bank helper starts for a plugin's login.
+    #[test]
+    fn a_plugin_login_never_starts_the_bank_helper() {
+        let plugin = BackendId::new("plugin-demo").unwrap();
+        let fints = BackendId::new("kontofux-fints").unwrap();
+        let demo = BackendId::new(offline_demo::BACKEND_ID).unwrap();
+        let connection = ConnectionRef { kind: plugin_login(), backend_ref: Some("p1.x".into()) };
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection });
+        let create = Request::Setup(SetupRequest::CreateLogin { name: "Card".into(), kind: plugin_login() });
+        for request in [refresh, create] {
+            for backend in [None, Some(&plugin), Some(&fints), Some(&demo)] {
+                for dev_mode in [false, true] {
+                    let ca = dev_mode.then(|| PathBuf::from("/srv/demobank/ca.der"));
+                    let mode = helper_mode(&request, backend, dev_mode, ca);
+                    assert_eq!(mode, Err(BankFailure::OtherBackend), "{backend:?} {dev_mode}");
+                }
+            }
+        }
     }
 
     /// The demo connection runs in the offline demo backend, only in dev

@@ -643,7 +643,8 @@ impl DatabaseFile {
 
 /// Logs what [`Database::consistency_report`] finds in a database just
 /// read (kinds and counts only; never fatal), then moves the id counters
-/// that are behind past the ids in use (saved with the next change).
+/// that are behind past the ids in use and clears the links of accounts to
+/// accounts they can't be copies of (both saved with the next change).
 fn check_read_database(what: &str, database: &mut Database) {
     let report = database.consistency_report();
     if !report.is_clean() {
@@ -652,6 +653,10 @@ fn check_read_database(what: &str, database: &mut Database) {
     let raised = database.raise_counters_behind();
     if raised > 0 {
         log::info!("Moved {raised} id counters past the ids in use");
+    }
+    let cleared = database.clear_invalid_same_as();
+    if cleared > 0 {
+        log::info!("Cleared {cleared} links of accounts to accounts they can't be copies of");
     }
 }
 
@@ -1265,7 +1270,7 @@ mod tests {
 
     use crate::schema::tests::{
         fixture_path, sample_database_v1_migrated, sample_database_v2_migrated, sample_database_v3_migrated,
-        v1_fixture_plaintext, FIXTURE_PASSWORD,
+        sample_database_v4_migrated, v1_fixture_plaintext, FIXTURE_PASSWORD,
     };
 
     /// The format guard fixture: `schema::tests::sample_database()` written
@@ -1297,6 +1302,7 @@ mod tests {
     /// past them (`Database::raise_counters_behind`).
     fn as_opened(mut database: Database) -> Database {
         database.raise_counters_behind();
+        database.clear_invalid_same_as();
         database
     }
 
@@ -2935,16 +2941,74 @@ mod tests {
         assert_eq!(super::peek_schema_version(&path).unwrap(), Some(schema::CURRENT_VERSION));
     }
 
-    /// Kontofux 0.0.4 to 0.0.6, which know versions up to 3, name the
+    /// A version 4 file (Kontofux 0.0.7) through the whole open and save:
+    /// its original is kept as `.v4.bak`.
+    #[test]
+    fn the_version_4_fixture_opens_and_its_first_save_keeps_it() {
+        let dir = TempDir::new("storage-v4-fixture");
+        let path = dir.join("db.kfxdb");
+        let fixture = fs::read(fixture_path(4)).unwrap();
+        fs::write(&path, &fixture).unwrap();
+        let unlocked = open_test(&path, FIXTURE_PASSWORD).unwrap();
+        assert_eq!(unlocked.database, as_opened(sample_database_v4_migrated()));
+        let original = sibling(&path, ".v4.bak");
+        assert_eq!(unlocked.conversion, Some(Conversion { from_schema: 4, original: original.clone() }));
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        assert_eq!(fs::read(&original).unwrap(), fixture);
+        assert_eq!(super::peek_schema_version(&path).unwrap(), Some(schema::CURRENT_VERSION));
+        assert_eq!(open_copy(&path, FIXTURE_PASSWORD).unwrap(), as_opened(sample_database_v4_migrated()));
+    }
+
+    /// A version 4 file converted once before keeps that first original:
+    /// another file converted at the same place gets the next free name.
+    #[test]
+    fn a_second_version_4_original_gets_the_next_free_name() {
+        let dir = TempDir::new("storage-v4-second-original");
+        let path = dir.join("db.kfxdb");
+        let fixture = fs::read(fixture_path(4)).unwrap();
+        let earlier = b"an earlier original".to_vec();
+        fs::write(sibling(&path, ".v4.bak"), &earlier).unwrap();
+        fs::write(&path, &fixture).unwrap();
+        let unlocked = open_test(&path, FIXTURE_PASSWORD).unwrap();
+        let original = sibling(&path, ".v4-2.bak");
+        assert_eq!(unlocked.conversion, Some(Conversion { from_schema: 4, original: original.clone() }));
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        assert_eq!(fs::read(sibling(&path, ".v4.bak")).unwrap(), earlier);
+        assert_eq!(fs::read(&original).unwrap(), fixture);
+    }
+
+    /// A file whose accounts circle as copies of each other (only a
+    /// hand-made one) opens with those links cleared.
+    #[test]
+    fn opening_clears_copies_that_circle() {
+        let dir = TempDir::new("storage-same-as-cycle");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        let mut database = Database::default();
+        for name in ["A", "B"] {
+            database.add_account("Group", name.to_string(), crate::AccountType::Cash, eur(0));
+        }
+        database.account_mut(1).unwrap().same_as = Some(2);
+        database.account_mut(2).unwrap().same_as = Some(1);
+        unlocked.file.save(&unlocked.key, &database).unwrap();
+        drop(unlocked);
+
+        let opened = open_test(&path, "pw").unwrap();
+
+        assert!(opened.database.accounts().all(|account| account.same_as_id().is_none()));
+        assert_eq!(opened.database.accounts().count(), 2);
+    }
+
+    /// Kontofux 0.0.4 to 0.0.7, which know versions up to 3 or 4, name the
     /// version they can't read instead of calling the file damaged or the
     /// password wrong.
     #[test]
     fn earlier_releases_refuse_the_current_format_by_its_version() {
         let sealed = fs::read(current_format_fixture()).unwrap();
-        for password in [FIXTURE_PASSWORD, "wrong"] {
+        for (known, password) in [(3, FIXTURE_PASSWORD), (4, FIXTURE_PASSWORD), (4, "wrong")] {
             assert!(matches!(
-                crypto::open(password, &sealed, 3, TEST_KDF),
-                Err(DatabaseError::UnsupportedVersion(FormatVersion::Schema(4)))
+                crypto::open(password, &sealed, known, TEST_KDF),
+                Err(DatabaseError::UnsupportedVersion(FormatVersion::Schema(5)))
             ));
         }
     }
@@ -2980,8 +3044,9 @@ mod tests {
     /// The format guard: fails as soon as the envelope or the encoding of
     /// `crate::model` changes. See `tests/fixtures/README.md` for what to
     /// do then: the fixtures of released versions, the current one
-    /// included, stand for users' files (0.0.1's, 0.0.2's, 0.0.4's, 0.0.7's), so
-    /// bump the version and migrate instead of editing them.
+    /// included once 0.0.8 is released, stand for users' files (0.0.1's,
+    /// 0.0.2's, 0.0.4's, 0.0.7's, 0.0.8's), so bump the version and migrate
+    /// instead of editing them.
     #[test]
     fn current_format_fixture_decodes_to_the_sample() {
         let fixture = current_format_fixture();

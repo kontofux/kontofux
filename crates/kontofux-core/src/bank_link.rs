@@ -234,21 +234,22 @@ impl Database {
         id
     }
 
-    /// Sets the TAN method and medium of a FinTS connection. Returns
-    /// whether the connection exists.
+    /// Sets the TAN method and medium of a FinTS connection (a plugin's has
+    /// none: it stays as it is). Returns whether the connection exists.
     pub fn set_connection_tan_method(
         &mut self,
         id: u64,
         method: Option<FinTsTanMethod>,
         medium: Option<String>,
     ) -> bool {
-        match self.bank_connection_mut(id) {
-            Some(BankConnection { kind: ConnectionKind::FinTsPinTan(settings), .. }) => {
-                let FinTsPinTan { tan_method, tan_medium, .. } = settings;
+        match self.bank_connection_mut(id).map(|connection| connection.kind.fints_mut()) {
+            Some(Some(FinTsPinTan { tan_method, tan_medium, .. })) => {
                 *tan_method = method;
                 *tan_medium = medium;
                 true
             }
+            // A plugin login has no TAN method.
+            Some(None) => true,
             None => false,
         }
     }
@@ -386,6 +387,7 @@ impl Database {
                     depot_synced_through: previous.and_then(|link| link.depot_synced_through),
                     backfill_due: previous.is_some_and(|link| link.backfill_due),
                     statement_fetch: previous.map(|link| link.statement_fetch).unwrap_or_default(),
+                    source_start: previous.and_then(|link| link.source_start),
                 });
             }
             result.push(target);
@@ -635,6 +637,7 @@ mod tests {
     #[test]
     fn links_are_recognised_by_iban_then_reference_then_number() {
         let link = AccountLink {
+            source_start: None,
             account_id: 1,
             connection_id: 1,
             backend_ref: Some("7".into()),
@@ -861,7 +864,7 @@ mod tests {
         let (mut db, connection) = database();
         let method = FinTsTanMethod { function: 942, name: Some("pushTAN 2.0".into()) };
         assert!(db.set_connection_tan_method(connection, Some(method.clone()), Some("Phone".into())));
-        let ConnectionKind::FinTsPinTan(settings) = &db.bank_connection(connection).unwrap().kind;
+        let settings = db.bank_connection(connection).unwrap().kind.fints().unwrap();
         assert_eq!((settings.tan_method.clone(), settings.tan_medium.as_deref()), (Some(method), Some("Phone")));
         assert!(!db.set_connection_tan_method(99, None, None));
     }

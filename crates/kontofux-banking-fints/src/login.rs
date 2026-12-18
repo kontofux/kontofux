@@ -22,7 +22,7 @@ use kontofux_banking::types::{AccountRef, ConnectionRef};
 use kontofux_banking::{BankError, Event, LeftOut, Operation};
 use kontofux_fints_banking::blocking::Bank;
 use kontofux_fints_banking::{Account, Error, Remedy};
-use kontofux_model::{ConnectionKind, FinTsPinTan};
+use kontofux_model::FinTsPinTan;
 
 use crate::access::{self, Connector};
 use crate::challenge::{Asking, Failure, PayeeNote, Session};
@@ -89,7 +89,7 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
         checkpoints: Checkpoints,
     ) -> Result<Self, BankError> {
         let access = identity::resolve_login(connection)?;
-        let ConnectionKind::FinTsPinTan(settings) = &connection.kind;
+        let settings = identity::fints_settings(&connection.kind)?;
         let login = identity::login_ref(&access);
         let setup = access::setup(settings, op.client(), connector.registration())?;
         let store = OperationStore::new(op, access, &login, checkpoints)?;
