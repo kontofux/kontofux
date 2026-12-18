@@ -474,4 +474,5 @@ fn a_booked_entry_dated_after_the_period_end_is_listed_too() {
 
     let ahead: Vec<_> = forecast.ahead.iter().map(|p| (p.name.as_str(), p.date)).collect();
     assert_eq!(ahead, [("Hausverwaltung", date(2026, 12, 1))], "counted in no figure, but named");
+    assert!(forecast.ahead[0].booked, "the bank's balance has it already");
 }

@@ -115,6 +115,8 @@ pub struct AheadPayment {
     pub amount: Money,
     /// The counterparty as the bank wrote it; may be empty.
     pub name: String,
+    /// It is booked: the booked balance has it already (`balance_now` too).
+    pub booked: bool,
 }
 
 /// The expected end of the period.
@@ -299,6 +301,7 @@ impl Analysis {
                 date: row.booked,
                 amount: Money::from_minor(row.amount, row.currency),
                 name: self.ahead.get(&row.transaction).cloned().unwrap_or_default(),
+                booked: !row.pending,
             })
             .collect();
         ahead.sort_by_key(|payment| (payment.date, payment.transaction));

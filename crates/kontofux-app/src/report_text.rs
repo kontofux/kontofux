@@ -954,7 +954,13 @@ pub fn due_summary(forecast: &Forecast, settings: Settings) -> String {
 /// An entry the bank already dates after the period's end, e.g. "1 Jan ·
 /// after this period, not counted yet".
 pub fn ahead_subtitle(payment: &AheadPayment, today: Date) -> String {
-    format!("{} · {}", day_text(payment.date, today), gettext("after this period, not counted yet"))
+    let state = if payment.booked {
+        // Translators: an entry the bank booked with a date after this period.
+        gettext("after this period, already in the balance")
+    } else {
+        gettext("after this period, not counted yet")
+    };
+    format!("{} · {state}", day_text(payment.date, today))
 }
 
 /// A payment still due: when and how often, e.g. "3 Dec · Monthly" or
@@ -1847,9 +1853,16 @@ mod tests {
         due.due_out = eur(82_000);
         due.due_in = eur(25_000);
         assert_eq!(due_summary(&due, Settings::default()), "820,00 € in 2 payments · 250,00 € coming in");
-        let ahead =
-            AheadPayment { transaction: 9, date: date(2026, 12, 1), amount: euros(-950), name: "Vermieter".into() };
+        let ahead = AheadPayment {
+            transaction: 9,
+            date: date(2026, 12, 1),
+            amount: euros(-950),
+            name: "Vermieter".into(),
+            booked: false,
+        };
         assert_eq!(ahead_subtitle(&ahead, today), "1 Dec · after this period, not counted yet");
+        let booked = AheadPayment { booked: true, ..ahead.clone() };
+        assert_eq!(ahead_subtitle(&booked, today), "1 Dec · after this period, already in the balance");
         due.ahead = vec![ahead];
         assert!(due_summary(&due, Settings::default()).ends_with(" · 1 dated after this period"));
         assert_eq!(due_subtitle(&due.due[0], today), "expected 15 Nov, late · Monthly");
