@@ -474,27 +474,70 @@ fn in_a_group_of_only_depots_an_unlinked_purchase_is_money_moved_in() {
     assert_eq!(change.still_booking, None);
 }
 
-#[test]
-fn a_trade_found_by_its_text_leaves_money_moved_unknown() {
-    let mut example = accounts();
-    let (savings, depot) = (example.savings, example.depot);
-    let text = Transaction {
-        account_id: savings,
+/// A booking of `account` taken for a purchase of the fund by its text.
+fn text_trade(example: &mut Example, account: u64) {
+    example.push_tx(Transaction {
+        account_id: account,
         counterparty: "Broker".into(),
         purpose: "Wertpapierabrechnung Kauf IE00B4L5Y983".into(),
         amount: eur(-50_000),
         booking_date: dec(2),
         ..Transaction::default()
-    };
-    example.push_tx(text);
+    });
+}
+
+#[test]
+fn a_trade_found_by_its_text_inside_the_selection_moves_nothing() {
+    let mut example = accounts();
+    let (savings, depot) = (example.savings, example.depot);
+    text_trade(&mut example, savings);
+    example.buy(depot, dec(1), "5", Some(50_000), PaymentLink::Removed);
+    example.database.account_mut(depot).unwrap().reference = ReferenceChoice::Account(savings);
     example.statement(depot, dec(16), 2_214_000, "205");
 
     let change = example.change(example.group);
 
-    assert_eq!(change.moved, Err(gap(savings, GapReason::TradeByText)));
+    assert_eq!(change.moved, moved(0, 0), "internal: from the savings account into the fund");
+    assert_eq!(change.securities, Some(Ok(eur(61_230))));
+    assert_eq!(change.still_booking, None);
+    assert_adds_up(&change);
+    let all = example.change(ReportScope::All);
+    assert_eq!(all.moved, moved(0, 0));
+    assert_eq!(all.still_booking, None);
+}
+
+#[test]
+fn a_trade_found_by_its_text_outside_the_selection_leaves_money_moved_unknown() {
+    let mut example = accounts();
+    let (giro, depot) = (example.giro, example.depot);
+    text_trade(&mut example, giro);
+    example.statement(depot, dec(16), 2_214_000, "205");
+
+    let change = example.change(example.group);
+
+    assert_eq!(change.moved, Err(gap(giro, GapReason::TradeByText)), "it may have paid for the fund");
     assert_eq!(change.securities, Some(Err(gap(depot, GapReason::Depot(Unknown::Unexplained)))));
     assert!(change.change.is_ok());
     assert_eq!(change.still_booking, None);
+    assert!(example.change(ReportScope::All).moved.is_ok(), "nothing is outside all accounts");
+}
+
+#[test]
+fn an_unlinked_purchase_is_paid_inside_where_its_payer_must_be() {
+    // Paid by the savings account without a link: all accounts hold its
+    // payer, and so does a group holding the depot's reference account.
+    let mut example = example(Paid::Unlinked);
+    let (savings, depot) = (example.savings, example.depot);
+
+    let all = example.change(ReportScope::All);
+    assert!(all.moved.is_ok(), "all accounts: paid inside Kontofux");
+    example.database.account_mut(depot).unwrap().reference = ReferenceChoice::Account(savings);
+    let group = example.change(example.group);
+    assert_eq!(group.moved, moved(50_000, 0), "only what came in from the checking account");
+    // The purchase is spending in the reports (not linked, not by its
+    // text), so what was paid is left over as still being booked.
+    assert_eq!(group.still_booking, Some(eur(50_000)));
+    assert_adds_up(&group);
 }
 
 #[test]
@@ -645,7 +688,17 @@ fn in_random_histories_the_parts_add_up_to_the_change_and_nothing_is_left_over()
             example.database.account_groups.iter().map(|group| ReportScope::Group(group.id)).collect();
         let accounts = [giro, savings, depot, other].map(ReportScope::Account);
         for scope in [ReportScope::All].into_iter().chain(groups).chain(accounts) {
-            let change = analysis.period_change(scope, analysis.current_period(scope)).unwrap().unwrap();
+            let index = analysis.current_period(scope);
+            let change = analysis.period_change(scope, index).unwrap().unwrap();
+            // The Reports tab's money moved is the Overview's.
+            let report = analysis.period_report(scope, index).unwrap().unwrap();
+            let reported = Moved { moved_in: report.moved_in, moved_out: report.moved_out };
+            assert_eq!(change.moved, report.moved_gap.map_or(Ok(reported), Err), "seed {seed}, {scope:?}");
+            assert_eq!(
+                report.left_over.minor(),
+                report.income.minor() - report.spending.minor() + reported.moved_in.minor()
+                    - reported.moved_out.minor()
+            );
             assert_eq!(change.still_booking, None, "seed {seed}, {scope:?}: {change:#?}");
             assert!(change.moved.is_ok() && change.change.is_ok(), "seed {seed}, {scope:?}");
             assert_adds_up(&change);

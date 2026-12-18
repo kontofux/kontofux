@@ -48,7 +48,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::aggregate::Filter;
+use super::aggregate::{Filter, PeriodReport};
 use super::analysis::{Analysis, Counterpart, NONE};
 use super::periods::Period;
 use super::scope::ReportScope;
@@ -178,7 +178,7 @@ impl Analysis {
         Some(self.build_report(&filter, index, period).map(|report| {
             let through = period.end.min(self.today);
             let parts = Parts::new(self, &filter, period, through);
-            parts.finish(report.currency, report.income, report.spending, (report.moved_in, report.moved_out))
+            parts.finish(&report)
         }))
     }
 
@@ -212,7 +212,8 @@ impl<'a> Parts<'a> {
         Parts { analysis, filter, period, through, depots }
     }
 
-    fn finish(self, currency: Currency, income: Money, spending: Money, moved: (Money, Money)) -> PeriodChange {
+    fn finish(&self, report: &PeriodReport) -> PeriodChange {
+        let (currency, income, spending) = (report.currency, report.income, report.spending);
         let change = self.change(currency);
         let currencies = self.currencies(currency);
         let single = |gap: Option<Gap>| match gap {
@@ -220,7 +221,9 @@ impl<'a> Parts<'a> {
             None if currencies.len() > 1 => Err(Gap { account: None, reason: GapReason::Currencies }),
             None => Ok(()),
         };
-        let moved = single(None).and_then(|()| self.moved(moved));
+        // The report's: its money moved has what the securities accounts got
+        // from outside (`Analysis::depot_flows`).
+        let moved = single(report.moved_gap).map(|()| Moved { moved_in: report.moved_in, moved_out: report.moved_out });
         let securities = (!self.depots.is_empty()).then(|| single(None).and_then(|()| self.securities(currency)));
         let still_booking = match (&change, &moved, &securities) {
             (Ok(change), Ok(moved), securities) if currencies.len() <= 1 => {
@@ -307,72 +310,6 @@ impl<'a> Parts<'a> {
             .filter(|row| self.filter.mask[row.account as usize] && !analysis.is_depot(row.account))
     }
 
-    /// The report's money moved (`report`: in, out) with what the
-    /// selection's securities accounts got from outside it.
-    fn moved(&self, report: (Money, Money)) -> Result<Moved, Gap> {
-        let analysis = self.analysis;
-        let mask = &self.filter.mask;
-        let currency = report.0.currency();
-        let (mut moved_in, mut moved_out) = (i128::from(report.0.minor()), i128::from(report.1.minor()));
-        let has_cash = (0..mask.len()).any(|index| mask[index] && !analysis.is_depot(index as u32));
-        let in_period = |day: Date| day >= self.period.start && day <= self.through;
-        for (depot, _) in &self.depots {
-            for entry in &depot.entries {
-                let (trade, bought) = match &entry.kind {
-                    EntryKind::Buy(trade) => (trade, true),
-                    EntryKind::Sell(trade) => (trade, false),
-                    _ => continue,
-                };
-                let row = entry.payment.transaction().and_then(|id| analysis.depot_payment_rows.get(&id));
-                let amount = match row.map(|&index| analysis.rows[index as usize]) {
-                    Some(row) => {
-                        if !in_period(row.day) || row.booked > self.period.end || mask[row.account as usize] {
-                            // Another period's, or paid inside the selection.
-                            continue;
-                        }
-                        Money::from_minor(row.amount, row.currency)
-                    }
-                    None if !in_period(entry.date) => continue,
-                    None => {
-                        let settlement = trade.settlement.ok_or(Gap::of(depot.id, GapReason::AmountMissing))?;
-                        let outside = depot.reference.is_some_and(|reference| !mask[reference as usize]);
-                        if has_cash && !outside {
-                            return Err(Gap::of(depot.id, GapReason::Unlinked));
-                        }
-                        // Paid from outside: money out there for a purchase.
-                        if bought {
-                            settlement.checked_neg().map_err(|_| Gap::of(depot.id, GapReason::Overflow))?
-                        } else {
-                            settlement
-                        }
-                    }
-                };
-                if amount.currency() != currency {
-                    return Err(Gap::of(depot.id, GapReason::Currencies));
-                }
-                // The other side of the money that left or reached the
-                // account outside.
-                let minor = -i128::from(amount.minor());
-                moved_in += minor.max(0);
-                moved_out += (-minor).max(0);
-            }
-        }
-        let depots: Vec<u32> = self.depots.iter().map(|(depot, _)| depot.account).collect();
-        let by_text = analysis.rows_between(self.period.start, self.through).iter().find(|row| {
-            row.counterpart == Counterpart::None
-                && row.trade != NONE
-                && row.booked <= self.period.end
-                && analysis.trade_depots[row.trade as usize].iter().any(|depot| depots.contains(depot))
-        });
-        if let Some(row) = by_text {
-            return Err(Gap::of(analysis.accounts[row.account as usize], GapReason::TradeByText));
-        }
-        let money = |minor: i128| {
-            Money::from_minor_i128(minor, currency).map_err(|_| Gap { account: None, reason: GapReason::Overflow })
-        };
-        Ok(Moved { moved_in: money(moved_in)?, moved_out: money(moved_out)? })
-    }
-
     /// What the securities gained, summed over the securities accounts.
     fn securities(&self, currency: Currency) -> Result<Money, Gap> {
         let mut sum = 0i128;
@@ -388,6 +325,117 @@ impl<'a> Parts<'a> {
             sum += i128::from(trades.gain.minor());
         }
         Money::from_minor_i128(sum, currency).map_err(|_| Gap { account: None, reason: GapReason::Overflow })
+    }
+}
+
+/// Money a scope's securities accounts got from outside it, or sent out of
+/// it, in a period: the other side of a trade paid by an account outside
+/// the scope. Money in above zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DepotFlow {
+    pub(super) day: Date,
+    pub(super) amount: i128,
+    /// The account outside the scope it came from or went to.
+    pub(super) counterpart: Counterpart,
+    /// The payment, if a transaction is linked to the trade.
+    pub(super) transaction: Option<u64>,
+}
+
+/// The [`DepotFlow`]s of a period, and why they may be incomplete.
+#[derive(Debug, Default)]
+pub(super) struct DepotFlows {
+    pub(super) flows: Vec<DepotFlow>,
+    pub(super) gap: Option<Gap>,
+}
+
+impl Analysis {
+    /// What the securities accounts of the scope `filter` got from outside
+    /// it from `start` to `end`, as the reports' money moved counts it:
+    ///
+    /// - a trade whose linked payment is outside the scope: the payment's
+    ///   other side, on its day; one inside is internal;
+    /// - a trade without a linked payment, on its trade day: paid inside if
+    ///   the scope holds every account (all accounts), or its depot's
+    ///   reference account; from outside if that account is outside, or the
+    ///   scope has only securities accounts; else it isn't known (a gap);
+    ///   without its amount it isn't known either;
+    /// - a booking outside the scope taken for a trade with one of the
+    ///   scope's depots by its text alone: not known (it may be one of the
+    ///   trades above). One inside the scope is internal and moves nothing.
+    pub(super) fn depot_flows(&self, filter: &Filter, start: Date, end: Date) -> DepotFlows {
+        let mask = &filter.mask;
+        let mut result = DepotFlows::default();
+        let depots: Vec<&DepotFacts> = self.depots.iter().filter(|depot| mask[depot.account as usize]).collect();
+        if depots.is_empty() {
+            return result;
+        }
+        let mut gap = |gap: Gap| {
+            result.gap.get_or_insert(gap);
+        };
+        let has_cash = (0..mask.len()).any(|index| mask[index] && !self.is_depot(index as u32));
+        let everything = self.account_info.iter().zip(mask.iter()).all(|(info, &included)| info.is_none() || included);
+        let mut flows = Vec::new();
+        for depot in &depots {
+            for entry in &depot.entries {
+                let (trade, bought) = match &entry.kind {
+                    EntryKind::Buy(trade) => (trade, true),
+                    EntryKind::Sell(trade) => (trade, false),
+                    _ => continue,
+                };
+                let linked = entry.payment.transaction().and_then(|id| self.depot_payment_rows.get(&id));
+                if let Some(row) = linked.map(|&index| self.rows[index as usize]) {
+                    if row.day < start || row.day > end || row.booked > filter.end() || mask[row.account as usize] {
+                        continue;
+                    }
+                    if row.currency != filter.currency {
+                        gap(Gap::of(depot.id, GapReason::Currencies));
+                        continue;
+                    }
+                    let counterpart = Counterpart::Account(row.account);
+                    let amount = -i128::from(row.amount);
+                    flows.push(DepotFlow { day: row.day, amount, counterpart, transaction: Some(row.transaction) });
+                    continue;
+                }
+                if entry.date < start || entry.date > end {
+                    continue;
+                }
+                let Some(settlement) = trade.settlement else {
+                    gap(Gap::of(depot.id, GapReason::AmountMissing));
+                    continue;
+                };
+                let counterpart = match depot.reference {
+                    _ if everything => continue,
+                    Some(reference) if mask[reference as usize] => continue,
+                    Some(reference) => Counterpart::Account(reference),
+                    None if has_cash => {
+                        gap(Gap::of(depot.id, GapReason::Unlinked));
+                        continue;
+                    }
+                    None => Counterpart::Unknown,
+                };
+                if settlement.currency() != filter.currency {
+                    gap(Gap::of(depot.id, GapReason::Currencies));
+                    continue;
+                }
+                let minor = i128::from(settlement.minor());
+                let amount = if bought { minor } else { -minor };
+                flows.push(DepotFlow { day: entry.date, amount, counterpart, transaction: None });
+            }
+        }
+        let scope_depots: Vec<u32> = depots.iter().map(|depot| depot.account).collect();
+        let by_text = self.rows_between(start, end).iter().find(|row| {
+            !mask[row.account as usize]
+                && row.counterpart == Counterpart::None
+                && row.trade != NONE
+                && row.booked <= filter.end()
+                && self.trade_depots[row.trade as usize].iter().any(|depot| scope_depots.contains(depot))
+        });
+        if let Some(row) = by_text {
+            gap(Gap::of(self.accounts[row.account as usize], GapReason::TradeByText));
+        }
+        flows.sort_by_key(|flow| flow.day);
+        result.flows = flows;
+        result
     }
 }
 

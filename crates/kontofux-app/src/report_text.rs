@@ -428,6 +428,16 @@ pub fn left_over_note(report: &PeriodReport, everyday: bool, settings: Settings)
     parts.join(" · ")
 }
 
+/// The line of the details saying why the money moved may be incomplete,
+/// e.g. "Money moved for securities may be missing. Broker: a purchase or
+/// sale isn’t linked to its payment."
+pub fn moved_gap_note(gap: &kontofux_core::reports::Gap, names: &dyn Fn(u64) -> String) -> String {
+    // Translators: {reason} e.g. "Broker: a purchase or sale isn’t linked to
+    // its payment."
+    gettext("Money moved for securities may be missing. {reason}")
+        .replace("{reason}", &crate::overview::gap_text(gap, names))
+}
+
 /// The pace line of the current period.
 pub fn pace_text(pace: Pace, settings: Settings) -> String {
     // Translators: {spent} and {usual} are amounts.
@@ -1285,6 +1295,7 @@ mod tests {
             spending: euros(spending),
             moved_in: euros(0),
             moved_out: euros(0),
+            moved_gap: None,
             left_over: euros(income - spending),
             refunds: euros(0),
             invested: euros(0),

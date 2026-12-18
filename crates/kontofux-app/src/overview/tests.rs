@@ -271,3 +271,12 @@ fn a_mixed_group_names_its_accounts_and_securities_totals() {
         [("Accounts".to_string(), "2.170,55 €".to_string()), ("Securities".to_string(), "22.140,00 €".to_string())]
     );
 }
+
+#[test]
+fn the_reports_name_why_money_moved_may_be_missing() {
+    let gap = Gap { account: Some(3), reason: GapReason::Unlinked };
+    assert_eq!(
+        crate::report_text::moved_gap_note(&gap, &names),
+        "Money moved for securities may be missing. Broker: a purchase or sale isn’t linked to its payment."
+    );
+}

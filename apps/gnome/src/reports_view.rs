@@ -857,7 +857,8 @@ impl KontofuxReportsView {
             analysis.next_salary(input.scope),
         ));
         self.render_salary_hint(input, report.is_current);
-        self.render_summary(report, input.everyday, settings);
+        let names = |id: u64| input.accounts.get(&TransferCounterpart::Account(id)).cloned().unwrap_or_default();
+        self.render_summary(report, input.everyday, &names, settings);
 
         // Many transactions without a category: offer to categorise them.
         let uncategorised = report.uncategorised_count;
@@ -1205,7 +1206,7 @@ impl KontofuxReportsView {
         imp.salary_confirm_button.set_visible(confirm);
     }
 
-    fn render_summary(&self, report: &PeriodReport, everyday: bool, settings: Settings) {
+    fn render_summary(&self, report: &PeriodReport, everyday: bool, names: &dyn Fn(u64) -> String, settings: Settings) {
         let imp = self.imp();
         match report_text::salary_headline(report, settings) {
             Some(headline) => {
@@ -1249,6 +1250,9 @@ impl KontofuxReportsView {
             details.push(report_text::pace_text(pace, settings));
         }
         details.extend(report_text::composition_lines(report, settings));
+        if let Some(gap) = &report.moved_gap {
+            details.push(report_text::moved_gap_note(gap, names));
+        }
         if report.pending_count > 0 {
             details.push(
                 ngettext(

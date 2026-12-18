@@ -57,7 +57,12 @@
 //   neither income nor spending, so their money is listed with the money
 //   moved to other accounts;
 // - an entry the bank dates after the current period's end isn't counted
-//   yet (the forecast lists it).
+//   yet (the forecast lists it);
+// - a trade of a securities account in the scope paid by an account outside
+//   it is money moved in (a sale's proceeds moved out), as
+//   `Analysis::depot_flows` (`reports::change`) finds them; where a trade's
+//   payment can't be placed, `PeriodReport::moved_gap` says so. The Overview
+//   splits a period's change with the same figures.
 //
 // Income, spending and the money moved always add up to `left_over`: the
 // balance change of the scope's accounts and, if it has securities
@@ -104,10 +109,16 @@ pub struct PeriodReport {
     /// below zero: what came back beyond what was spent in a category is
     /// income.
     pub spending: Money,
-    /// Moved from savings and the user's accounts outside the scope.
+    /// Moved from savings and the user's accounts outside the scope, also
+    /// what the scope's securities accounts got from outside it (a purchase
+    /// paid by an account outside, see `Analysis::depot_flows`).
     pub moved_in: Money,
-    /// Moved to savings and the user's accounts outside the scope.
+    /// Moved to savings and the user's accounts outside the scope (also a
+    /// sale's proceeds paid to an account outside).
     pub moved_out: Money,
+    /// Why the money moved may be incomplete: a trade of the scope's
+    /// securities accounts whose payment can't be placed.
+    pub moved_gap: Option<super::change::Gap>,
     /// How the balance of the scope's accounts changed, with what was put
     /// into its securities accounts but without their price changes:
     /// `income - spending + moved_in - moved_out`.
@@ -115,8 +126,8 @@ pub struct PeriodReport {
     /// Money back in spending categories, which `spending` is net of.
     pub refunds: Money,
     /// Of `left_over`: what was put into the scope's securities accounts
-    /// (purchases less sales paid from or to its accounts); it is no longer
-    /// on them.
+    /// (purchases less sales paid from or to its accounts, or from outside
+    /// it); it is on no cash account of the scope.
     pub invested: Money,
     /// The scope holds a securities account, so `left_over` includes what
     /// was put into it.
@@ -413,6 +424,8 @@ struct Sums {
     moved_in: Lines,
     moved_out: Lines,
     other_currencies: BTreeSet<Currency>,
+    /// See [`PeriodReport::moved_gap`].
+    moved_gap: Option<super::change::Gap>,
 }
 
 /// What card bills in a scope need to know.
@@ -538,6 +551,12 @@ impl Analysis {
                 self.add(totals, row, class);
             }
         });
+        for (offset, totals) in totals.iter_mut().enumerate() {
+            let period = periods[first + offset];
+            for flow in self.depot_flows(&filter, period.start, period.end).flows {
+                add_moved(totals, flow.amount);
+            }
+        }
         totals
             .into_iter()
             .enumerate()
@@ -651,6 +670,19 @@ impl Analysis {
                 }
             })
             .map(|row| row.transaction)
+            .chain(self.depot_flows(&filter, period.start, period.end).flows.into_iter().filter_map(|flow| {
+                let direction = if flow.amount > 0 { Direction::In } else { Direction::Out };
+                let line = self.place(Class::Moved(flow.counterpart), Flow::Moved).map(|(line, _)| line);
+                let picked = match selection {
+                    Selection::Savings(d) => d == direction && line == Some(Line::Savings),
+                    Selection::OtherAccounts(d) => d == direction && line == Some(Line::OtherAccounts),
+                    Selection::Account { account, direction: d } => {
+                        d == direction && self.public_counterpart(flow.counterpart) == account
+                    }
+                    _ => false,
+                };
+                flow.transaction.filter(|_| picked)
+            }))
             .collect()
     }
 
@@ -867,6 +899,9 @@ impl Analysis {
                 self.add(&mut totals, row, class);
             }
         }
+        for flow in self.depot_flows(filter, start, end).flows {
+            add_moved(&mut totals, flow.amount);
+        }
         totals
     }
 
@@ -899,6 +934,22 @@ impl Analysis {
                 child.1 += 1;
             }
         }
+        let depot_flows = self.depot_flows(filter, start, end);
+        for flow in depot_flows.flows {
+            add_moved(&mut sums.totals, flow.amount);
+            let class = Class::Moved(flow.counterpart);
+            let Some((line, child)) = self.place(class, Flow::Moved) else { continue };
+            let lines = if flow.amount > 0 { &mut sums.moved_in } else { &mut sums.moved_out };
+            let sum = lines.entry(line).or_default();
+            sum.total.0 += flow.amount.abs();
+            sum.total.1 += 1;
+            if let Some(child) = child {
+                let child = sum.children.entry(child).or_default();
+                child.0 += flow.amount.abs();
+                child.1 += 1;
+            }
+        }
+        sums.moved_gap = depot_flows.gap;
         sums
     }
 
@@ -939,6 +990,7 @@ impl Analysis {
             spending: money(totals.spending(), currency)?,
             moved_in: money(totals.moved_in, currency)?,
             moved_out: money(totals.moved_out, currency)?,
+            moved_gap: sums.moved_gap,
             left_over: money(totals.left_over(), currency)?,
             refunds: money(totals.refunds, currency)?,
             invested: money(self.invested(filter, &period), currency)?,
@@ -972,12 +1024,16 @@ impl Analysis {
             Counterpart::None => row.trade != NONE,
             _ => false,
         };
-        self.rows_between(period.start, period.end)
+        let inside: i128 = self
+            .rows_between(period.start, period.end)
             .iter()
             .filter(|row| row.booked <= filter.end() && into_depot(row))
             .filter(|row| self.classify(row, filter) == Some(Class::Ignored))
             .map(|row| -i128::from(row.amount))
-            .sum()
+            .sum();
+        let outside: i128 =
+            self.depot_flows(filter, period.start, period.end).flows.iter().map(|flow| flow.amount).sum();
+        inside + outside
     }
 
     /// What is usual from the complete `history` before period `index`.
@@ -1216,6 +1272,13 @@ pub(super) fn money(minor: i128, currency: Currency) -> Result<Money, MoneyError
 }
 
 /// `saved / income` in thousandths, if income is positive.
+/// Adds money moved by a trade with the scope's securities accounts (money
+/// in above zero) to `totals`.
+fn add_moved(totals: &mut Totals, amount: i128) {
+    totals.moved_in += amount.max(0);
+    totals.moved_out += (-amount).max(0);
+}
+
 fn savings_rate(saved: i128, income: i128) -> Option<i32> {
     (income > 0).then(|| div_round(saved * 1000, income).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32)
 }

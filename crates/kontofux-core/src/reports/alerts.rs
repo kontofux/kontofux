@@ -122,6 +122,7 @@ mod tests {
             spending: eur(100_000 - left_over),
             moved_in: eur(0),
             moved_out: eur(0),
+            moved_gap: None,
             left_over: eur(left_over),
             refunds: eur(0),
             invested: eur(0),
