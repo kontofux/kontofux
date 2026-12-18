@@ -246,17 +246,21 @@ fn the_example_changes_by_1_119_90_euros_and_its_parts_add_up_to_the_cent() {
 }
 
 #[test]
-fn income_spending_and_money_moved_are_the_reports() {
+fn income_spending_and_money_moved_are_what_happened() {
+    // Worked out by hand, not from the report the change takes them from.
     let example = example(Paid::FromSavings);
-    let analysis = Analysis::build(&example.database, today());
-    for scope in [example.group, ReportScope::All, ReportScope::Account(example.savings)] {
-        let index = analysis.current_period(scope);
-        let report = analysis.period_report(scope, index).unwrap().unwrap();
+    let expected = [
+        (example.group, 760, 50_000, 0),
+        (ReportScope::All, 760, 0, 0),
+        // In from the checking account, out to the fund.
+        (ReportScope::Account(example.savings), 760, 50_000, 50_000),
+        (ReportScope::Account(example.depot), 0, 50_000, 0),
+    ];
+    for (scope, income, moved_in, moved_out) in expected {
+        let change = example.change(scope);
 
-        let change = analysis.period_change(scope, index).unwrap().unwrap();
-
-        assert_eq!((change.income, change.spending), (report.income, report.spending), "{scope:?}");
-        assert_eq!(change.moved, moved(report.moved_in.minor(), report.moved_out.minor()), "{scope:?}");
+        assert_eq!((change.income, change.spending), (eur(income), eur(0)), "{scope:?}");
+        assert_eq!(change.moved, moved(moved_in, moved_out), "{scope:?}");
     }
 }
 
@@ -634,8 +638,32 @@ impl Random {
     }
 }
 
+/// Money between two accounts in a random history, as it happened.
+struct Movement {
+    date: Date,
+    from: u64,
+    to: u64,
+    amount: i64,
+    /// Kontofux can tell from the booking on `from` that it moved money (a
+    /// transfer or a linked payment), not only from the trade on `to`.
+    known_from: bool,
+}
+
+impl Movement {
+    /// What it moved into `scope` (`all`: every account is in it).
+    fn into(&self, in_scope: &dyn Fn(u64) -> bool, all: bool) -> i64 {
+        let (from, to) = (in_scope(self.from), in_scope(self.to));
+        match (from, to) {
+            (false, true) if self.known_from || !all => self.amount,
+            (true, false) if self.known_from => -self.amount,
+            _ => 0,
+        }
+    }
+}
+
 #[test]
-fn in_random_histories_the_parts_add_up_to_the_change_and_nothing_is_left_over() {
+fn in_random_histories_the_parts_add_up_and_the_money_moved_is_what_happened() {
+    let mut fully_known = 0;
     for seed in 1..=60u64 {
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut example = accounts();
@@ -643,18 +671,27 @@ fn in_random_histories_the_parts_add_up_to_the_change_and_nothing_is_left_over()
         let other = example.database.add_account("Partner", "Joint".into(), AccountType::Checking, eur(0));
         example.database.account_mut(other).unwrap().iban = Some("DE02500105170137075030".into());
         example.push(other, "Employer", 100_000, day(2026, 10, 28));
-        let mut units: i64 = 200;
-        let mut before = 0;
+        // A securities account of its own, its purchases paid without a
+        // link from the checking account.
+        let broker = example.database.add_account("Brokerage", "Broker".into(), AccountType::Depot, eur(0));
+        example.database.account_mut(broker).unwrap().reference = ReferenceChoice::Account(giro);
+        let mut movements: Vec<Movement> = Vec::new();
+        let (mut units, mut broker_units): (i64, i64) = (200, 0);
+        let (mut units_on_23, mut broker_on_27) = (0, 0);
+        let mut unlinked_in_retirement = false;
         for offset in 0..50 {
             let date = day(2026, 11, 1).add_days(offset);
             if date > today() {
                 break;
             }
+            if date == day(2026, 11, 24) {
+                units_on_23 = units;
+            }
             if date == day(2026, 11, 28) {
-                before = units;
+                broker_on_27 = broker_units;
             }
             let amount = 100 + random.below(90_000) as i64;
-            match random.below(7) {
+            match random.below(11) {
                 0 => {
                     example.push(giro, "Employer", amount, date);
                 }
@@ -667,14 +704,14 @@ fn in_random_histories_the_parts_add_up_to_the_change_and_nothing_is_left_over()
                 3 => {
                     let (from, to) = if random.below(2) == 0 { (giro, savings) } else { (savings, giro) };
                     example.transfer(from, to, amount, date);
+                    movements.push(Movement { date, from, to, amount, known_from: true });
                 }
                 4 => {
-                    // To and from the partner's account, both sides.
-                    let joint = "DE02500105170137075030".to_string();
+                    // To the partner's account, both sides.
                     example.push_tx(Transaction {
                         account_id: giro,
                         counterparty: "Joint".into(),
-                        counterparty_iban: Some(joint),
+                        counterparty_iban: Some("DE02500105170137075030".into()),
                         amount: eur(-amount),
                         booking_date: date,
                         ..Transaction::default()
@@ -687,43 +724,104 @@ fn in_random_histories_the_parts_add_up_to_the_change_and_nothing_is_left_over()
                         booking_date: date,
                         ..Transaction::default()
                     });
+                    movements.push(Movement { date, from: giro, to: other, amount, known_from: true });
                 }
-                _ => {
+                5 | 6 => {
+                    // A linked purchase with fees in its settlement.
                     let from = [giro, savings, other][random.below(3) as usize];
                     let bought = 1 + random.below(4) as i64;
                     let paid = example.push(from, "Fund Company", -amount, date);
-                    example.buy(depot, date, &bought.to_string(), Some(amount), PaymentLink::Chosen(paid));
+                    let mut trade = example.trade(&bought.to_string(), Some(amount));
+                    trade.fees = Some(eur(amount.min(990)));
+                    example.entry(depot, date, EntryKind::Buy(trade), PaymentLink::Chosen(paid));
                     units += bought;
+                    movements.push(Movement { date, from, to: depot, amount, known_from: true });
                 }
+                7 if units > 10 => {
+                    // A linked sale, its proceeds after fees and taxes.
+                    let to = [giro, savings][random.below(2) as usize];
+                    let sold = 1 + random.below(4) as i64;
+                    let paid = example.push(to, "Fund Company", amount, date);
+                    let mut trade = example.trade(&sold.to_string(), Some(amount));
+                    trade.taxes = Some(eur(amount / 10));
+                    example.entry(depot, date, EntryKind::Sell(trade), PaymentLink::Chosen(paid));
+                    units -= sold;
+                    movements.push(Movement { date, from: depot, to, amount, known_from: true });
+                }
+                8 | 9 => {
+                    // Unlinked, its payment an ordinary booking.
+                    example.push(giro, "Broker Payment", -amount, date);
+                    let bought = 1 + random.below(3) as i64;
+                    example.buy(broker, date, &bought.to_string(), Some(amount), PaymentLink::Removed);
+                    broker_units += bought;
+                    movements.push(Movement { date, from: giro, to: broker, amount, known_from: false });
+                }
+                10 if random.below(4) == 0 => {
+                    // Rarely, an unlinked purchase in the retirement depot.
+                    example.push(savings, "Fund Company", -amount, date);
+                    example.buy(depot, date, "1", Some(amount), PaymentLink::Removed);
+                    units += 1;
+                    unlinked_in_retirement |= date >= day(2026, 11, 28);
+                    movements.push(Movement { date, from: savings, to: depot, amount, known_from: false });
+                }
+                _ => {}
             }
         }
         example.database.depot_snapshots.clear();
+        // The fund's earlier statement five days before the period: trades
+        // on both sides of its first day.
         let earlier = 1_900_000 + random.below(200_000) as i64;
-        example.statement(depot, day(2026, 11, 27), earlier, &before.to_string());
-        let value = 2_000_000 + random.below(500_000) as i64;
-        example.statement(depot, today(), value, &units.to_string());
+        example.statement(depot, day(2026, 11, 23), earlier, &units_on_23.to_string());
+        example.statement(depot, today(), 2_000_000 + random.below(500_000) as i64, &units.to_string());
+        example.statement(broker, day(2026, 11, 27), broker_on_27 * 1_000, &broker_on_27.to_string());
+        example.statement(broker, today(), broker_units * 1_100, &broker_units.to_string());
+
         let analysis = Analysis::build(&example.database, today());
-        let groups: Vec<ReportScope> =
-            example.database.account_groups.iter().map(|group| ReportScope::Group(group.id)).collect();
-        let accounts = [giro, savings, depot, other].map(ReportScope::Account);
-        for scope in [ReportScope::All].into_iter().chain(groups).chain(accounts) {
+        let groups: Vec<(ReportScope, u64)> =
+            example.database.account_groups.iter().map(|group| (ReportScope::Group(group.id), group.id)).collect();
+        let mut scopes: Vec<ReportScope> = vec![ReportScope::All];
+        scopes.extend(groups.iter().map(|(scope, _)| *scope));
+        scopes.extend([giro, savings, depot, other, broker].map(ReportScope::Account));
+        for scope in scopes {
+            let at = format!("seed {seed}, {scope:?}");
+            let database = &example.database;
+            let in_scope = |account: u64| match scope {
+                ReportScope::All => true,
+                ReportScope::Group(id) => database.group_of(account).map(|group| group.id) == Some(id),
+                ReportScope::Account(id) => account == id,
+            };
             let index = analysis.current_period(scope);
             let change = analysis.period_change(scope, index).unwrap().unwrap();
-            // The Reports tab's money moved is the Overview's.
             let report = analysis.period_report(scope, index).unwrap().unwrap();
-            let reported = Moved { moved_in: report.moved_in, moved_out: report.moved_out };
-            assert_eq!(change.moved, report.moved_gap.map_or(Ok(reported), Err), "seed {seed}, {scope:?}");
             assert_eq!(
                 report.left_over.minor(),
-                report.income.minor() - report.spending.minor() + reported.moved_in.minor()
-                    - reported.moved_out.minor()
+                report.income.minor() - report.spending.minor() + report.moved_in.minor() - report.moved_out.minor(),
+                "{at}"
             );
-            assert_eq!(change.still_booking, None, "seed {seed}, {scope:?}: {change:#?}");
-            assert!(change.moved.is_ok() && change.change.is_ok(), "seed {seed}, {scope:?}");
-            assert_adds_up(&change);
+            assert_eq!(change.still_booking, None, "{at}: nothing is being booked: {change:#?}");
+            if change.unexplained.is_some() {
+                assert_eq!(scope, ReportScope::All, "{at}: only there is an unlinked trade taken as paid inside");
+            }
+            let all = scope == ReportScope::All;
+            if unlinked_in_retirement && in_scope(depot) && in_scope(savings) && !all {
+                assert!(change.moved.is_err(), "{at}: an unlinked trade in a group with cash accounts");
+                continue;
+            }
+            let Ok(moved) = change.moved else {
+                panic!("{at}: money moved unknown: {:?}", change.moved);
+            };
+            // The money moved, as it happened, against the reports'.
+            let start = change.period.start;
+            let expected: i64 = movements.iter().filter(|m| m.date >= start).map(|m| m.into(&in_scope, all)).sum();
+            assert_eq!(moved.moved_in.minor() - moved.moved_out.minor(), expected, "{at}");
+            assert!(change.change.is_ok(), "{at}");
+            if change.unexplained.is_none() {
+                assert_adds_up(&change);
+                fully_known += 1;
+            }
         }
-        assert!(before > 0, "the period starts inside the history");
     }
+    assert!(fully_known > 400, "{fully_known} selections fully known");
 }
 
 #[test]
