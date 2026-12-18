@@ -731,7 +731,7 @@
                                 <child>
                                   <object class="AdwViewStackPage">
                                     <property name="name">statements</property>
-                                    <property name="title" translatable="yes">Statements</property>
+                                    <property name="title" translatable="yes" context="view switcher">Statements</property>
                                     <property name="icon-name">x-office-document-symbolic</property>
                                     <property name="child">
                                       <object class="GtkBox" id="statements_box">

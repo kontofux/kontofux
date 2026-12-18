@@ -915,18 +915,28 @@ mod tests {
     /// GNOME's least window, less the page's margins at that width.
     const LEAST_ROOM: i32 = 360 - 2 * 12;
 
+    /// The text as shown in English, or in German (a message of the source,
+    /// or made of such: see `display_test::german_text`).
+    fn shown(text: &str, german: bool) -> String {
+        if german {
+            crate::display_test::german_text(text)
+        } else {
+            text.to_string()
+        }
+    }
+
     #[test]
     fn the_cards_and_lists_fit_the_least_window_with_large_text_and_long_amounts() {
         use kontofux_app::overview::{LineKind, PeriodLine};
         crate::display_test::with_gtk(|| {
-            for scale in [1.0, 1.5, 2.0] {
+            for (scale, german) in [1.0, 1.5, 2.0].into_iter().flat_map(|scale| [(scale, false), (scale, true)]) {
                 let _scaled = crate::display_test::text_scale(scale);
                 let line = |kind, label: &str, amount: &str, reason: Option<&str>| PeriodLine {
                     kind,
-                    label: label.to_string(),
+                    label: shown(label, german),
                     amount: amount.to_string(),
                     development: Development::Worse,
-                    reason: reason.map(str::to_string),
+                    reason: reason.map(|reason| format!("Retirement Provision Depot: {}", shown(reason, german))),
                 };
                 let grid = gtk::Grid::builder().row_spacing(6).column_spacing(12).build();
                 fill_period_lines(
@@ -938,21 +948,27 @@ mod tests {
                             LineKind::Securities,
                             "Securities",
                             "—",
-                            Some("Retirement Provision Depot: the purchases and sales don’t explain how the holdings changed."),
+                            Some("the purchases and sales don’t explain how the holdings changed."),
+                        ),
+                        line(
+                            LineKind::NotLinked,
+                            "Trades Not Linked",
+                            "-1.234.567,89 €",
+                            Some("a payment of securities isn’t linked to its purchase or sale."),
                         ),
                     ],
                 );
                 let amount = label(&["title-1", "numeric"]);
                 amount.set_label("-1.234.567.890,12 €");
                 let change = label(&["numeric"]);
-                change.set_label("+1.234.567.890,12 € since 28 Nov");
+                change.set_label(&shown("+1.234.567.890,12 € since 28 Nov", german));
                 let content = vertical(6);
                 content.append(&amount);
                 content.append(&change);
                 content.append(&grid);
                 let frame = card(&content);
                 let least = frame.measure(gtk::Orientation::Horizontal, -1).0;
-                assert!(least <= LEAST_ROOM, "card, text {scale}: {least} of {LEAST_ROOM}");
+                assert!(least <= LEAST_ROOM, "card, text {scale}, German {german}: {least} of {LEAST_ROOM}");
 
                 let line = texts::HoldingLine {
                     name: "iShares Core MSCI World UCITS ETF USD (Acc)".into(),
@@ -965,7 +981,7 @@ mod tests {
                     holding_row(&line).upcast::<gtk::Widget>(),
                     amount_row(
                         "Telekom Deutschland GmbH",
-                        "late, 28 Nov · Pending",
+                        &shown("late, 28 Nov · Pending", german),
                         "-1.234.567,89 €",
                         Development::Worse,
                     )
@@ -975,10 +991,21 @@ mod tests {
                     let list = crate::widgets::boxed_list();
                     list.append(&row);
                     let least = list.measure(gtk::Orientation::Horizontal, -1).0;
-                    assert!(least <= LEAST_ROOM, "row, text {scale}: {least} of {LEAST_ROOM}");
+                    assert!(least <= LEAST_ROOM, "row, text {scale}, German {german}: {least} of {LEAST_ROOM}");
                 }
             }
         });
+    }
+
+    /// The texts of the test above have German translations, so it measures
+    /// them.
+    #[test]
+    fn the_texts_measured_have_german_translations() {
+        for text in ["Moved Out", "Still Being Booked", "Securities", "Trades Not Linked", "Pending"] {
+            assert!(crate::display_test::german(text).is_some(), "{text}");
+        }
+        assert_eq!(shown("late, 28 Nov · Pending", true), "überfällig, 28 Nov · Vorgemerkt");
+        assert_eq!(shown("+1,00 € since 28 Nov", true), "+1,00 € seit 28 Nov");
     }
 
     /// Where two cards stand side by side: wider than the cards breakpoint
@@ -995,19 +1022,19 @@ mod tests {
     #[test]
     fn two_cards_fit_beside_the_sidebar_wherever_they_stand_side_by_side() {
         crate::display_test::with_gtk(|| {
-            for scale in [1.0, 1.5, 2.0] {
+            for (scale, german) in [1.0, 1.5, 2.0].into_iter().flat_map(|scale| [(scale, false), (scale, true)]) {
                 let _scaled = crate::display_test::text_scale(scale);
                 let amount = label(&["title-1", "numeric"]);
                 amount.set_label("-1.234.567,89 €");
                 let change = label(&["numeric"]);
-                change.set_label("+123.456,78 € since 28 Nov");
+                change.set_label(&shown("+123.456,78 € since 28 Nov", german));
                 let content = vertical(6);
                 content.append(&amount);
                 content.append(&change);
                 let frame = card(&content);
                 let natural = frame.measure(gtk::Orientation::Horizontal, -1).1;
                 let room = room_for_one_of_two_cards(scale);
-                assert!(natural <= room, "text {scale}: {natural} of {room}: the amount would break");
+                assert!(natural <= room, "text {scale}, German {german}: {natural} of {room}: the amount would break");
             }
         });
     }
