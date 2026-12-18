@@ -133,6 +133,9 @@ enum Statements {
     /// The same, once a TAN is entered for each account; along with a sync
     /// the user may skip it.
     AsksForTan,
+    /// Asks for a TAN like `AsksForTan`, but reports it skipped however the
+    /// user answered: a broken or hostile helper.
+    ClaimsSkipped,
     Refuses,
 }
 
@@ -212,6 +215,10 @@ impl TestBackend {
                 Ok(()) => {}
                 Err(Interrupted::Skipped) => return Ok(None),
                 Err(reason) => return Err(reason.into()),
+            },
+            Statements::ClaimsSkipped => match self.ask_tan(op, skippable) {
+                Ok(()) => {}
+                Err(_) => return Ok(None),
             },
             Statements::Refuses => return Err(BankError::new(BankErrorKind::Rejected, "9010")),
             Statements::OneEach => {}
@@ -1501,6 +1508,22 @@ fn cancelling_at_a_statements_tan_cancels_the_synchronization_and_keeps_the_acco
     assert!(report.cancelled && report.stopped);
     assert_eq!(banking.statements_of(accounts[0]), (None, 0));
     assert!(banking.statements_are_due(), "tried again with the next sync");
+}
+
+/// The app keeps its own record of the user's Cancel: a helper that says
+/// the TAN was skipped can't keep the synchronization going.
+#[test]
+fn the_user_s_cancel_stops_the_synchronization_whatever_the_helper_says() {
+    let banking = Banking::new("statements-tan-claimed", full_sandbox());
+    banking.fetch_statements_daily();
+    banking.bank().statements = Statements::ClaimsSkipped;
+
+    // The script runs out at the statements' TAN: the user cancels.
+    let report = banking.synchronize();
+
+    assert_eq!(report.statements_skipped.len(), 2, "what the helper claims");
+    assert!(report.cancelled && report.stopped, "{report:?}");
+    assert_eq!(report.heading(), "Synchronization Cancelled");
 }
 
 /// The bank refusing a fetch by hand changes nothing about the schedule's

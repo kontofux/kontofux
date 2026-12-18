@@ -109,6 +109,11 @@ impl App {
                 report.add_connection_failure(self.connection_name(plan.connection_id), &failure);
             }
         }
+        if fetched.cancelled {
+            // The app's own record of the user's Cancel, whatever the helper
+            // reported (e.g. a skip): the series stops.
+            report.note_cancelled();
+        }
     }
 
     /// What the steps of `plan` are called, by its accounts' names. A login

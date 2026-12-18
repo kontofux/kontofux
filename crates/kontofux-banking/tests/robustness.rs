@@ -486,6 +486,7 @@ fn service_messages() -> Vec<ServiceMessage> {
             request: RequestId(1),
             event: Event::Progress(kontofux_banking::Progress::Statements { account: 1 }),
         },
+        ServiceMessage::Event { request: RequestId(1), event: Event::Progress(kontofux_banking::Progress::LoggingIn) },
         prompt(
             1,
             Prompt::Secret(SecretPrompt {
