@@ -1718,13 +1718,19 @@ focus back to the row that had it. A group's total
 Accounts and groups are moved with their menus, Alt+Up and Alt+Down, and by
 dragging. What a move does is decided by plain functions in
 `kontofux-app`'s `sidebar_moves.rs`: `step_move` (one step), `drop_at` (the
-drop at a height of the list, given the rows' places, and how it is marked;
-`None` where it changes nothing), `scroll_speed` (near the list's edges).
+drop at a height of the list, given the rows' places, and how it is marked:
+a line in the gap above the row the item lands before, chosen by the result,
+so that it stays put while the pointer crosses the gap, or the group row it
+goes into; `None` where it changes nothing), `line_height` (the middle of
+that gap), `scroll_speed` (near the list's edges).
 `App::move_in_sidebar` does it as an undoable change (`Change::Sidebar` for
 an order, `Change::Ledger` into another group) and gives the toast's text
 and the announcement for screen readers. `sidebar_drag.rs` connects `drop_at`
 with GTK: one drag source and one drop target on the list, none on its rows,
 so that a refresh during a drag (a sync) neither ends it nor leaves a mark;
+the line is a widget of its own in an overlay over the list (a row's border
+or shadow would follow its rounded corners), and the list gets the scrolled
+window's adjustment by hand, since the overlay is its parent;
 the content is an id in a type of the program's own, which other programs
 can't read or offer, and the database checks the move again.
 

@@ -153,23 +153,25 @@ pub struct RowPlace {
     pub bottom: f64,
 }
 
-/// How a drop is marked at a row.
+/// How a drop is marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropMark {
-    /// A line at the row's upper edge.
-    Above,
-    /// A line at the row's lower edge.
-    Below,
-    /// The whole row: into this group.
-    Into,
+    /// A straight line in the gap where the item lands: above the row
+    /// `above`, or below the last row (`None`). The same place has the same
+    /// line, whichever of the rows beside it the pointer is over.
+    Line {
+        above: Option<AccountFilter>,
+        /// An account's place (indented like the accounts), not a group's.
+        account: bool,
+    },
+    /// The whole row of this group: into it, as its last account.
+    Into(AccountFilter),
 }
 
 /// What dropping an item at a place does, and how that is marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SidebarDrop {
     pub change: SidebarMove,
-    /// The row that carries the mark.
-    pub row: AccountFilter,
     pub mark: DropMark,
 }
 
@@ -184,23 +186,22 @@ pub struct SidebarDrop {
 ///   lower half of that group's row and its accounts' rows together.
 pub fn drop_at(groups: &[AccountGroup], item: SidebarItem, rows: &[RowPlace], y: f64) -> Option<SidebarDrop> {
     let target = row_at(rows, y)?;
-    let drop = match item {
+    let change = match item {
         SidebarItem::Account(id) => match target.filter {
             AccountFilter::All => return None,
-            AccountFilter::Group(group) => SidebarDrop {
-                change: SidebarMove::Account { id, group, before: None },
-                row: target.filter,
-                mark: DropMark::Into,
-            },
+            AccountFilter::Group(group) => {
+                let change = SidebarMove::Account { id, group, before: None };
+                return change.changes(groups).then_some(SidebarDrop { change, mark: DropMark::Into(target.filter) });
+            }
             AccountFilter::Account(over) => {
                 let (index, position) = position_of(groups, over)?;
                 let group = &groups[index];
-                let (before, mark) = if in_upper_half(target.top, target.bottom, y) {
-                    (Some(over), DropMark::Above)
+                let before = if in_upper_half(target.top, target.bottom, y) {
+                    Some(over)
                 } else {
-                    (group.accounts.get(position + 1).map(|account| account.id), DropMark::Below)
+                    group.accounts.get(position + 1).map(|account| account.id)
                 };
-                SidebarDrop { change: SidebarMove::Account { id, group: group.id, before }, row: target.filter, mark }
+                SidebarMove::Account { id, group: group.id, before }
             }
         },
         SidebarItem::Group(id) => {
@@ -216,15 +217,47 @@ pub fn drop_at(groups: &[AccountGroup], item: SidebarItem, rows: &[RowPlace], y:
                 Some(account) => place(AccountFilter::Account(account.id))?,
                 None => first,
             };
-            let (before, row, mark) = if in_upper_half(first.top, last.bottom, y) {
-                (Some(over.id), first, DropMark::Above)
+            let before = if in_upper_half(first.top, last.bottom, y) {
+                Some(over.id)
             } else {
-                (groups.get(index + 1).map(|group| group.id), last, DropMark::Below)
+                groups.get(index + 1).map(|group| group.id)
             };
-            SidebarDrop { change: SidebarMove::Group { id, before }, row: row.filter, mark }
+            SidebarMove::Group { id, before }
         }
     };
-    drop.change.changes(groups).then_some(drop)
+    change.changes(groups).then(|| SidebarDrop { change, mark: line_for(groups, change) })
+}
+
+/// The line that marks the place `change` moves an item to: in the gap
+/// above the row the item lands before. That is the account `before`, or
+/// for the end of a group the next group's row (or the list's end), and
+/// for a group the group `before`.
+fn line_for(groups: &[AccountGroup], change: SidebarMove) -> DropMark {
+    let (above, account) = match change {
+        SidebarMove::Account { before: Some(before), .. } => (Some(AccountFilter::Account(before)), true),
+        SidebarMove::Account { group, before: None, .. } => {
+            let next = group_index(groups, group).and_then(|index| groups.get(index + 1));
+            (next.map(|next| AccountFilter::Group(next.id)), true)
+        }
+        SidebarMove::Group { before, .. } => (before.map(AccountFilter::Group), false),
+    };
+    DropMark::Line { above, account }
+}
+
+/// The height of the middle of a line above the row `above` (`None`: below
+/// the last row): in the middle of the gap between that row and the one
+/// before it, at the very top or bottom of the first or last row.
+/// `None` if there is no such row.
+pub fn line_height(rows: &[RowPlace], above: Option<AccountFilter>) -> Option<f64> {
+    let Some(above) = above else {
+        return rows.last().map(|last| last.bottom);
+    };
+    let index = rows.iter().position(|row| row.filter == above)?;
+    let row = &rows[index];
+    Some(match index.checked_sub(1) {
+        Some(previous) => f64::midpoint(rows[previous].bottom, row.top),
+        None => row.top,
+    })
 }
 
 /// The row at the height `y`; one just above a gap between rows has the
@@ -463,54 +496,105 @@ mod tests {
             .collect()
     }
 
+    /// A line above `row` (`None`: at the end), at an account's place.
+    fn account_line(row: Option<AccountFilter>) -> DropMark {
+        DropMark::Line { above: row, account: true }
+    }
+
+    /// A line above `row` (`None`: at the end), at a group's place.
+    fn group_line(row: Option<AccountFilter>) -> DropMark {
+        DropMark::Line { above: row, account: false }
+    }
+
     #[test]
     fn an_account_drops_beside_accounts_and_into_groups() {
         use AccountFilter::{Account, Group};
-        use DropMark::{Above, Below, Into};
         let db = sample();
         let rows = rows(&db);
-        // (dragged, y, the move, the marked row and its mark)
-        for (id, y, change, row, mark) in [
-            (4, 24.0, account(4, 1, Some(1)), Account(1), Above),
-            (4, 28.9, account(4, 1, Some(1)), Account(1), Above),
-            (4, 29.0, account(4, 1, Some(2)), Account(1), Below),
+        // (dragged, y, the move, its mark)
+        for (id, y, change, mark) in [
+            (4, 24.0, account(4, 1, Some(1)), account_line(Some(Account(1)))),
+            (4, 28.9, account(4, 1, Some(1)), account_line(Some(Account(1)))),
+            (4, 29.0, account(4, 1, Some(2)), account_line(Some(Account(2)))),
             // The gap below a row belongs to it.
-            (4, 35.0, account(4, 1, Some(2)), Account(1), Below),
-            (4, 57.0, account(4, 1, None), Account(3), Below),
-            (4, 12.0, account(4, 1, None), Group(1), Into),
-            (4, 69.0, account(4, 2, None), Group(2), Into),
-            (1, 72.0, account(1, 3, None), Group(3), Into),
+            (4, 35.0, account(4, 1, Some(2)), account_line(Some(Account(2)))),
+            (4, 36.0, account(4, 1, Some(2)), account_line(Some(Account(2)))),
+            // The end of a group: above the next group's row.
+            (4, 57.0, account(4, 1, None), account_line(Some(Group(2)))),
+            (4, 12.0, account(4, 1, None), DropMark::Into(Group(1))),
+            (4, 69.0, account(4, 2, None), DropMark::Into(Group(2))),
+            (1, 72.0, account(1, 3, None), DropMark::Into(Group(3))),
+            // The end of the last group: below the last row.
+            (1, 90.0, account(1, 3, None), account_line(None)),
             // Within its own group; onto the group's row: last in it.
-            (1, 48.0, account(1, 1, Some(3)), Account(3), Above),
-            (3, 25.0, account(3, 1, Some(1)), Account(1), Above),
-            (1, 15.0, account(1, 1, None), Group(1), Into),
+            (1, 48.0, account(1, 1, Some(3)), account_line(Some(Account(3)))),
+            (3, 25.0, account(3, 1, Some(1)), account_line(Some(Account(1)))),
+            (1, 15.0, account(1, 1, None), DropMark::Into(Group(1))),
         ] {
             let drop = drop_at(&db.account_groups, SidebarItem::Account(id), &rows, y);
-            assert_eq!(drop, Some(SidebarDrop { change: change.unwrap(), row, mark }), "account {id} at {y}");
+            assert_eq!(drop, Some(SidebarDrop { change: change.unwrap(), mark }), "account {id} at {y}");
         }
     }
 
     #[test]
     fn a_group_drops_before_or_after_the_whole_group_under_the_pointer() {
-        use AccountFilter::{Account, Group};
-        use DropMark::{Above, Below};
+        use AccountFilter::Group;
         let db = sample();
         let rows = rows(&db);
-        for (id, y, change, row, mark) in [
+        for (id, y, change, mark) in [
             // Group 1 with its accounts is at 12 to 58: its middle is 35.
-            (3, 12.0, group(3, Some(1)), Group(1), Above),
-            (3, 34.9, group(3, Some(1)), Group(1), Above),
-            (3, 35.0, group(3, Some(2)), Account(3), Below),
-            (3, 58.0, group(3, Some(2)), Account(3), Below),
-            (3, 60.0, group(3, Some(2)), Group(2), Above),
-            (1, 66.0, group(1, Some(3)), Group(2), Below),
-            (1, 90.0, group(1, None), Account(4), Below),
-            (2, 93.0, group(2, None), Account(4), Below),
-            (2, 20.0, group(2, Some(1)), Group(1), Above),
+            (3, 12.0, group(3, Some(1)), group_line(Some(Group(1)))),
+            (3, 34.9, group(3, Some(1)), group_line(Some(Group(1)))),
+            (3, 35.0, group(3, Some(2)), group_line(Some(Group(2)))),
+            (3, 58.0, group(3, Some(2)), group_line(Some(Group(2)))),
+            (3, 60.0, group(3, Some(2)), group_line(Some(Group(2)))),
+            (1, 66.0, group(1, Some(3)), group_line(Some(Group(3)))),
+            (1, 90.0, group(1, None), group_line(None)),
+            (2, 93.0, group(2, None), group_line(None)),
+            (2, 20.0, group(2, Some(1)), group_line(Some(Group(1)))),
         ] {
             let drop = drop_at(&db.account_groups, SidebarItem::Group(id), &rows, y);
-            assert_eq!(drop, Some(SidebarDrop { change: change.unwrap(), row, mark }), "group {id} at {y}");
+            assert_eq!(drop, Some(SidebarDrop { change: change.unwrap(), mark }), "group {id} at {y}");
         }
+    }
+
+    /// The line doesn't jump between the two rows of a gap: one place, one
+    /// line, wherever the pointer is (a group's highlighted row says "last
+    /// in it" too, in its own way).
+    #[test]
+    fn every_place_has_one_mark_wherever_it_is_dropped() {
+        let db = sample();
+        let rows = rows(&db);
+        let items = [1, 2, 3, 4].map(SidebarItem::Account).into_iter().chain([1, 2, 3].map(SidebarItem::Group));
+        for item in items {
+            let mut marks: Vec<(SidebarMove, DropMark)> = Vec::new();
+            for y in (0..960).map(|tenth| f64::from(tenth) / 10.0) {
+                let Some(drop) = drop_at(&db.account_groups, item, &rows, y) else { continue };
+                if matches!(drop.mark, DropMark::Into(_)) {
+                    continue;
+                }
+                match marks.iter().find(|(change, _)| *change == drop.change) {
+                    Some((_, mark)) => assert_eq!(*mark, drop.mark, "{item:?} at {y}"),
+                    None => marks.push((drop.change, drop.mark)),
+                }
+            }
+            let lines: Vec<DropMark> = marks.iter().map(|(_, mark)| *mark).collect();
+            let mut distinct = lines.clone();
+            distinct.dedup();
+            assert_eq!(distinct.len(), lines.len(), "{item:?}: another place, another mark: {marks:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_is_in_the_middle_of_its_gap_or_at_the_list_s_edge() {
+        use AccountFilter::{Account, All, Group};
+        let rows = rows(&sample());
+        assert_eq!(line_height(&rows, Some(Group(1))), Some(11.0), "between All Accounts and group 1");
+        assert_eq!(line_height(&rows, Some(Account(2))), Some(35.0));
+        assert_eq!(line_height(&rows, Some(All)), Some(0.0), "the first row");
+        assert_eq!(line_height(&rows, None), Some(94.0), "below the last row");
+        assert_eq!(line_height(&rows, Some(Account(99))), None);
+        assert_eq!(line_height(&[], None), None);
     }
 
     #[test]
@@ -542,8 +626,8 @@ mod tests {
         assert_eq!(drop_at(&db.account_groups, Account(1), &[], 0.0), None, "no rows");
     }
 
-    /// Whatever is dropped wherever: the item ends up beside the marked
-    /// row, at the marked side of it.
+    /// Whatever is dropped wherever: the item ends up where the line is,
+    /// or last in the marked group.
     #[test]
     fn every_drop_puts_the_item_where_the_mark_is() {
         let db = sample();
@@ -558,19 +642,22 @@ mod tests {
                 assert_eq!(drop.change.apply(&mut moved), Ok(true), "{item:?} at {y}");
                 let after: Vec<AccountFilter> = rows(&moved).iter().map(|row| row.filter).collect();
                 let at = |filter| after.iter().position(|row| *row == filter).unwrap();
-                let (marked, placed) = (at(drop.row), at(item.filter()));
+                let placed = at(item.filter());
                 // A moved group's rows: its own and its accounts'.
                 let length = match item {
                     SidebarItem::Account(_) => 1,
                     SidebarItem::Group(id) => 1 + db.group(id).unwrap().accounts.len(),
                 };
                 match drop.mark {
-                    DropMark::Above => assert_eq!(placed + length, marked, "{item:?} at {y}"),
-                    DropMark::Below => assert_eq!(placed, marked + 1, "{item:?} at {y}"),
-                    DropMark::Into => {
+                    DropMark::Line { above: Some(row), account } => {
+                        assert_eq!(placed + length, at(row), "{item:?} at {y}");
+                        assert_eq!(account, matches!(item, SidebarItem::Account(_)), "{item:?} at {y}");
+                    }
+                    DropMark::Line { above: None, .. } => assert_eq!(placed + length, after.len(), "{item:?} at {y}"),
+                    DropMark::Into(row) => {
                         let SidebarItem::Account(id) = item else { panic!("{item:?} into a group") };
                         let group = moved.group_of(id).unwrap();
-                        assert_eq!(AccountFilter::Group(group.id), drop.row, "{item:?} at {y}");
+                        assert_eq!(AccountFilter::Group(group.id), row, "{item:?} at {y}");
                         assert_eq!(group.accounts.last().unwrap().id, id, "{item:?} at {y}");
                     }
                 }

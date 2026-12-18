@@ -43,10 +43,10 @@ use kontofux_app::report_text::Badge;
 /// - Negative amounts and spending: the theme's error colour, on a label
 ///   or on a row's subtitle (the sidebar's balances).
 /// - A group's row in the sidebar: its name in bold.
-/// - Where a dragged account or group goes in the sidebar: a line at a
-///   row's upper or lower edge, or the whole group row it goes into (not
-///   GTK's frame around the whole list); the picture of the row that is
-///   dragged gets a background.
+/// - Where a dragged account or group goes in the sidebar: a straight line
+///   in the gap between two rows (a widget of its own over the list), or
+///   the whole group row it goes into (not GTK's frame around the whole
+///   list); the picture of the row that is dragged gets a background.
 /// - An unreviewed transaction's dot: the accent colour.
 /// - A pending transaction: faint diagonal stripes (its "Pending" label
 ///   says it in words).
@@ -63,8 +63,7 @@ const CUSTOM_CSS: &str = "
 label.kontofux-negative, row.kontofux-negative .subtitle { color: var(--error-color); }
 row.kontofux-sidebar-group .title { font-weight: bold; }
 list.navigation-sidebar:drop(active) { box-shadow: none; }
-row.kontofux-drop-above { box-shadow: inset 0 3px 0 0 var(--accent-bg-color); }
-row.kontofux-drop-below { box-shadow: inset 0 -3px 0 0 var(--accent-bg-color); }
+.kontofux-drop-line { min-height: 3px; background-color: var(--accent-bg-color); }
 row.kontofux-drop-into {
   background-color: alpha(var(--accent-bg-color), 0.18); box-shadow: inset 0 0 0 2px var(--accent-bg-color);
 }

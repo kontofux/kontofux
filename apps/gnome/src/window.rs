@@ -176,6 +176,8 @@ mod imp {
         #[template_child]
         pub account_list: TemplateChild<gtk::ListBox>,
         #[template_child]
+        pub drop_line: TemplateChild<gtk::Box>,
+        #[template_child]
         pub overview_stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub overview_box: TemplateChild<gtk::Box>,
@@ -361,8 +363,16 @@ mod imp {
                 win.upgrade().is_some_and(|win| win.step_sidebar_item(item, direction))
             });
             let (win, dropping) = (obj.downgrade(), obj.downgrade());
+            // The list's parent is the overlay with the drop line, not the
+            // viewport, which would give it its scrolling by itself (for
+            // keeping the focused row in view, and scrolling while dragging).
+            if let Some(scrolled) = self.account_list.ancestor(gtk::ScrolledWindow::static_type()) {
+                let scrolled = scrolled.downcast::<gtk::ScrolledWindow>().expect("its type");
+                self.account_list.set_adjustment(Some(&scrolled.vadjustment()));
+            }
             crate::sidebar_drag::connect(
                 &self.account_list,
+                &*self.drop_line,
                 move |item, rows, y| {
                     // Nothing while locked: there are no rows either.
                     let app = win.upgrade()?.app();

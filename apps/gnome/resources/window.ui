@@ -407,11 +407,26 @@
                             <property name="vscrollbar-policy">automatic</property>
                             <property name="vexpand">True</property>
                             <property name="child">
-                              <object class="GtkListBox" id="account_list">
-                                <property name="selection-mode">single</property>
-                                <style>
-                                  <class name="navigation-sidebar"/>
-                                </style>
+                              <object class="GtkOverlay">
+                                <property name="child">
+                                  <object class="GtkListBox" id="account_list">
+                                    <property name="selection-mode">single</property>
+                                    <style>
+                                      <class name="navigation-sidebar"/>
+                                    </style>
+                                  </object>
+                                </property>
+                                <child type="overlay">
+                                  <object class="GtkBox" id="drop_line">
+                                    <property name="visible">False</property>
+                                    <property name="can-target">False</property>
+                                    <property name="valign">start</property>
+                                    <property name="accessible-role">presentation</property>
+                                    <style>
+                                      <class name="kontofux-drop-line"/>
+                                    </style>
+                                  </object>
+                                </child>
                               </object>
                             </property>
                           </object>

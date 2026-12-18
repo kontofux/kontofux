@@ -23,6 +23,9 @@
 //   menu, which offers the same moves.
 // - The content is a type of this program: other programs can neither
 //   receive nor offer it.
+// - A place between rows is marked by one straight line, a widget over the
+//   list in the middle of the gap (a row's own border or shadow would
+//   follow its rounded corners). A drop into a group highlights its row.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -30,7 +33,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use kontofux_app::accounts::AccountFilter;
-use kontofux_app::sidebar_moves::{scroll_speed, DropMark, RowPlace, SidebarDrop, SidebarItem, SidebarMove};
+use kontofux_app::sidebar_moves::{
+    line_height, scroll_speed, DropMark, RowPlace, SidebarDrop, SidebarItem, SidebarMove,
+};
 
 use crate::accounts::{find_row, row_filter};
 
@@ -54,26 +59,33 @@ struct Hovering {
 /// and it holds the list weakly.
 struct DropState {
     list: glib::WeakRef<gtk::ListBox>,
+    /// The line between rows, over the list (see [`connect`]).
+    line: glib::WeakRef<gtk::Widget>,
     find_drop: FindDrop,
     hovering: Cell<Option<Hovering>>,
-    mark: RefCell<Option<Marked>>,
+    /// The group row a drop goes into.
+    into: RefCell<Option<IntoMark>>,
     /// Whether the tick that scrolls near the edges runs.
     scrolling: Cell<bool>,
 }
 
 /// Lets the rows of `list` be dragged to another place: `find_drop` says
 /// what a drop does (`None`: nothing, then it isn't offered), `on_drop` does
-/// it. Connect it once per list.
+/// it. `line` marks a place between rows: a hidden widget over the list (in
+/// a `GtkOverlay` whose child is the list), placed at the top, which this
+/// moves down and shows. Connect it once per list.
 pub(crate) fn connect(
     list: &gtk::ListBox,
+    line: &impl IsA<gtk::Widget>,
     find_drop: impl Fn(SidebarItem, &[RowPlace], f64) -> Option<SidebarDrop> + 'static,
     on_drop: impl Fn(SidebarMove) + 'static,
 ) {
     let state = Rc::new(DropState {
         list: list.downgrade(),
+        line: line.upcast_ref().downgrade(),
         find_drop: Box::new(find_drop),
         hovering: Cell::new(None),
-        mark: RefCell::default(),
+        into: RefCell::default(),
         scrolling: Cell::new(false),
     });
     connect_source(list, &state);
@@ -158,7 +170,10 @@ impl DropState {
     /// Nothing is dragged over the list any more.
     fn end(&self) {
         self.hovering.set(None);
-        self.mark.take();
+        self.into.take();
+        if let Some(line) = self.line.upgrade() {
+            line.set_visible(false);
+        }
     }
 
     fn drop_at(&self, item: SidebarItem, y: f64) -> Option<SidebarDrop> {
@@ -167,14 +182,44 @@ impl DropState {
 
     /// Marks what a drop of `item` at `y` does; whether it does anything.
     fn show_mark(&self, item: SidebarItem, y: f64) -> bool {
-        let drop = self.drop_at(item, y);
-        let shown = self.mark.borrow().as_ref().and_then(Marked::shows);
-        let wanted = drop.map(|drop| (drop.row, drop.mark));
-        if shown != wanted {
-            let marked = self.list.upgrade().zip(wanted).and_then(|(list, (row, mark))| Marked::new(&list, row, mark));
-            self.mark.replace(marked);
+        let Some(list) = self.list.upgrade() else { return false };
+        let rows = row_places(&list);
+        let mark = (self.find_drop)(item, &rows, y).map(|drop| drop.mark);
+        let into = match mark {
+            Some(DropMark::Into(row)) => Some(row),
+            _ => None,
+        };
+        if self.into.borrow().as_ref().and_then(IntoMark::shows) != into {
+            self.into.replace(into.and_then(|row| IntoMark::new(&list, row)));
         }
-        drop.is_some()
+        let line = match mark {
+            Some(DropMark::Line { above, account }) => line_height(&rows, above).map(|height| (height, account)),
+            _ => None,
+        };
+        self.place_line(&list, line);
+        mark.is_some()
+    }
+
+    /// Shows the line with its middle at `height` of `list`, indented for
+    /// an account's place; hides it for `None`.
+    fn place_line(&self, list: &gtk::ListBox, line: Option<(f64, bool)>) {
+        let Some(widget) = self.line.upgrade() else { return };
+        let Some((height, account)) = line else {
+            widget.set_visible(false);
+            return;
+        };
+        let thickness = widget.measure(gtk::Orientation::Vertical, -1).0.max(1);
+        let top = (height - f64::from(thickness) / 2.0).round() as i32;
+        widget.set_margin_top(top.clamp(0, (list.height() - thickness).max(0)));
+        // As wide as the rows (their margins), an account's place as far in
+        // as the accounts.
+        let row = list.row_at_index(0).and_then(|row| row.compute_bounds(list));
+        let (start, width) = row.map_or((0, list.width()), |bounds| (bounds.x() as i32, bounds.width() as i32));
+        let start = start.max(0);
+        let indent = if account { crate::sidebar_layout::indent_for(1).unwrap_or(0) } else { 0 };
+        widget.set_margin_start(start + indent);
+        widget.set_margin_end((list.width() - start - width).max(0));
+        widget.set_visible(true);
     }
 
     /// The scrolling of the list: its value is the first visible height,
@@ -238,40 +283,34 @@ fn row_places(list: &gtk::ListBox) -> Vec<RowPlace> {
         .collect()
 }
 
-/// A drop mark on a row: gone once this is dropped, or with the row.
-struct Marked {
+/// The highlight of the group row a drop goes into: gone once this is
+/// dropped, or with the row.
+struct IntoMark {
     row: glib::WeakRef<gtk::ListBoxRow>,
     filter: AccountFilter,
-    mark: DropMark,
 }
 
-impl Marked {
-    fn new(list: &gtk::ListBox, filter: AccountFilter, mark: DropMark) -> Option<Self> {
+/// The style class of the highlight (see `crate::style`).
+const INTO_CLASS: &str = "kontofux-drop-into";
+
+impl IntoMark {
+    fn new(list: &gtk::ListBox, filter: AccountFilter) -> Option<Self> {
         let row = find_row(list, filter)?;
-        row.add_css_class(mark_class(mark));
-        Some(Marked { row: row.downgrade(), filter, mark })
+        row.add_css_class(INTO_CLASS);
+        Some(IntoMark { row: row.downgrade(), filter })
     }
 
-    /// What is marked how; `None` if the row is gone from the list.
-    fn shows(&self) -> Option<(AccountFilter, DropMark)> {
-        self.row.upgrade().filter(|row| row.parent().is_some()).map(|_| (self.filter, self.mark))
+    /// The row highlighted; `None` if it is gone from the list.
+    fn shows(&self) -> Option<AccountFilter> {
+        self.row.upgrade().filter(|row| row.parent().is_some()).map(|_| self.filter)
     }
 }
 
-impl Drop for Marked {
+impl Drop for IntoMark {
     fn drop(&mut self) {
         if let Some(row) = self.row.upgrade() {
-            row.remove_css_class(mark_class(self.mark));
+            row.remove_css_class(INTO_CLASS);
         }
-    }
-}
-
-/// The style class of a mark (see `crate::style`).
-fn mark_class(mark: DropMark) -> &'static str {
-    match mark {
-        DropMark::Above => "kontofux-drop-above",
-        DropMark::Below => "kontofux-drop-below",
-        DropMark::Into => "kontofux-drop-into",
     }
 }
 
@@ -332,20 +371,28 @@ mod tests {
         }
     }
 
-    /// The state of `list`, where a drop always marks group `row`.
-    fn state(list: &gtk::ListBox, row: &Rc<Cell<Option<u64>>>) -> DropState {
+    /// The state of `list`, where an account's drop always goes into group
+    /// `row`, and a group's before it (a line).
+    fn state(list: &gtk::ListBox, line: &gtk::Box, row: &Rc<Cell<Option<u64>>>) -> DropState {
         let row = Rc::clone(row);
         DropState {
             list: list.downgrade(),
+            line: line.upcast_ref::<gtk::Widget>().downgrade(),
             find_drop: Box::new(move |item, _, _| {
-                let change = match item {
-                    SidebarItem::Account(id) => SidebarMove::Account { id, group: row.get()?, before: None },
-                    SidebarItem::Group(id) => SidebarMove::Group { id, before: row.get() },
-                };
-                Some(SidebarDrop { change, row: AccountFilter::Group(row.get()?), mark: DropMark::Into })
+                let group = row.get()?;
+                Some(match item {
+                    SidebarItem::Account(id) => SidebarDrop {
+                        change: SidebarMove::Account { id, group, before: None },
+                        mark: DropMark::Into(AccountFilter::Group(group)),
+                    },
+                    SidebarItem::Group(id) => SidebarDrop {
+                        change: SidebarMove::Group { id, before: Some(group) },
+                        mark: DropMark::Line { above: Some(AccountFilter::Group(group)), account: false },
+                    },
+                })
             }),
             hovering: Cell::new(None),
-            mark: RefCell::default(),
+            into: RefCell::default(),
             scrolling: Cell::new(false),
         }
     }
@@ -354,7 +401,7 @@ mod tests {
     fn marked(list: &gtk::ListBox) -> Vec<i32> {
         (0..)
             .map_while(|index| Some((index, list.row_at_index(index)?)))
-            .filter(|(_, row)| row.css_classes().iter().any(|class| class.starts_with("kontofux-drop-")))
+            .filter(|(_, row)| row.has_css_class(INTO_CLASS))
             .map(|(index, _)| index)
             .collect()
     }
@@ -362,9 +409,9 @@ mod tests {
     #[test]
     fn one_row_is_marked_at_most_and_none_once_the_drag_left_or_ended() {
         crate::display_test::with_gtk(|| {
-            let list = list();
+            let (list, line) = (list(), gtk::Box::new(gtk::Orientation::Horizontal, 0));
             let target = Rc::new(Cell::new(Some(1)));
-            let state = state(&list, &target);
+            let state = state(&list, &line, &target);
             let item = SidebarItem::Account(7);
 
             assert!(state.show_mark(item, 0.0));
@@ -387,9 +434,9 @@ mod tests {
     #[test]
     fn rebuilt_rows_are_marked_anew() {
         crate::display_test::with_gtk(|| {
-            let list = list();
+            let (list, line) = (list(), gtk::Box::new(gtk::Orientation::Horizontal, 0));
             let target = Rc::new(Cell::new(Some(1)));
-            let state = state(&list, &target);
+            let state = state(&list, &line, &target);
             let item = SidebarItem::Account(7);
             state.show_mark(item, 0.0);
             // Something still holds the old row (as an animation would).
@@ -407,11 +454,37 @@ mod tests {
         });
     }
 
+    /// A line or a highlighted row, never both, and nothing once the drag
+    /// left.
+    #[test]
+    fn a_place_between_rows_shows_the_line_and_no_highlight() {
+        crate::display_test::with_gtk(|| {
+            let (list, line) = (list(), gtk::Box::new(gtk::Orientation::Horizontal, 0));
+            line.set_visible(false);
+            let target = Rc::new(Cell::new(Some(2)));
+            let state = state(&list, &line, &target);
+
+            assert!(state.show_mark(SidebarItem::Group(1), 0.0));
+            assert!(line.is_visible());
+            assert_eq!(line.margin_start(), 0, "a group's place isn't indented");
+            assert_eq!(marked(&list), Vec::<i32>::new());
+
+            assert!(state.show_mark(SidebarItem::Account(7), 0.0));
+            assert!(!line.is_visible(), "into a group: its row is highlighted instead");
+            assert_eq!(marked(&list), [2]);
+
+            state.show_mark(SidebarItem::Group(1), 0.0);
+            state.end();
+            assert!(!line.is_visible());
+            assert_eq!(marked(&list), Vec::<i32>::new());
+        });
+    }
+
     #[test]
     fn the_controllers_do_not_keep_the_list_alive() {
         crate::display_test::with_gtk(|| {
-            let list = list();
-            connect(&list, |_, _, _| None, |_| {});
+            let (list, line) = (list(), gtk::Box::new(gtk::Orientation::Horizontal, 0));
+            connect(&list, &line, |_, _, _| None, |_| {});
             let weak = list.downgrade();
             drop(list);
             assert!(weak.upgrade().is_none());
