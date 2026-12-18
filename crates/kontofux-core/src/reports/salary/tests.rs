@@ -1081,3 +1081,30 @@ fn a_thirteenth_salary_in_the_middle_of_the_month_starts_no_period() {
 
     assert_eq!(starts(&analysis).iter().map(|&(day, _)| day).collect::<Vec<_>>(), days);
 }
+
+#[test]
+fn a_13th_salary_starts_no_period_while_the_regular_one_is_still_due() {
+    let mut database = database();
+    let days = pay_days(LAST_BANKING_DAY, 2026, 1, 10);
+    add_salaries(&mut database, &days, 300_000);
+    add(&mut database, payment("ACME Software GmbH", Some(iban(900)), "Weihnachtsgeld", 300_000, date(2026, 11, 13)));
+
+    let analysis = Analysis::build(&database, date(2026, 11, 20));
+
+    assert_eq!(starts(&analysis).iter().map(|&(day, _)| day).collect::<Vec<_>>(), days);
+    let current = analysis.periods(ReportScope::All)[analysis.current_period(ReportScope::All)];
+    assert_eq!(current.start, *days.last().unwrap());
+}
+
+#[test]
+fn an_early_december_salary_starts_its_period_at_once() {
+    let mut database = database();
+    let mut days = pay_days(LAST_BANKING_DAY, 2025, 12, 11);
+    days.push(date(2026, 12, 15));
+    add_salaries(&mut database, &days, 300_000);
+
+    let analysis = Analysis::build(&database, date(2026, 12, 17));
+
+    let current = analysis.periods(ReportScope::All)[analysis.current_period(ReportScope::All)];
+    assert_eq!(current.start, date(2026, 12, 15));
+}
