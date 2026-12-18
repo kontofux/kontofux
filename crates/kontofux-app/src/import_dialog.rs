@@ -263,6 +263,25 @@ pub fn initial_choice(found: &ImportAccountMatch) -> Choice {
     }
 }
 
+/// The accounts of `found` the dialog offers (`accounts`, see
+/// [`import_accounts`]): a match that isn't offered (a securities account)
+/// is none, so that "Create New Account" is preselected rather than
+/// nothing.
+pub fn offered_match(found: ImportAccountMatch, accounts: &[(u64, String)]) -> ImportAccountMatch {
+    let offered = |id: &u64| accounts.iter().any(|(account, _)| account == id);
+    let ids = match found {
+        ImportAccountMatch::Matched(id) => vec![id],
+        ImportAccountMatch::Ambiguous(ids) => ids,
+        other => return other,
+    };
+    let mut ids: Vec<u64> = ids.into_iter().filter(offered).collect();
+    match ids.len() {
+        0 => ImportAccountMatch::NoMatch,
+        1 => ImportAccountMatch::Matched(ids.remove(0)),
+        _ => ImportAccountMatch::Ambiguous(ids),
+    }
+}
+
 /// What the dialog says below the choice `choice` for the match `found`.
 pub fn hint(found: &ImportAccountMatch, choice: Choice) -> Option<Hint> {
     match (found, choice) {
@@ -657,6 +676,20 @@ mod tests {
         assert_eq!(initial_choice(&ImportAccountMatch::NoMatch), Choice::NewAccount, "one click on Import");
         assert_eq!(initial_choice(&ImportAccountMatch::Ambiguous(vec![4, 9])), Choice::Skip);
         assert_eq!(initial_choice(&ImportAccountMatch::NoIdentifier), Choice::Skip);
+    }
+
+    /// A securities account isn't offered: matching one is no match.
+    #[test]
+    fn only_offered_accounts_count_as_a_match() {
+        use ImportAccountMatch::{Ambiguous, Matched, NoIdentifier, NoMatch};
+        let offered = |found| offered_match(found, &accounts());
+        assert_eq!(offered(Matched(4)), Matched(4));
+        assert_eq!(offered(Matched(7)), NoMatch);
+        assert_eq!(initial_choice(&offered(Matched(7))), Choice::NewAccount);
+        assert_eq!(offered(Ambiguous(vec![4, 7])), Matched(4));
+        assert_eq!(offered(Ambiguous(vec![4, 7, 9])), Ambiguous(vec![4, 9]));
+        assert_eq!(offered(Ambiguous(vec![7, 8])), NoMatch);
+        assert_eq!(offered(NoIdentifier), NoIdentifier);
     }
 
     #[test]

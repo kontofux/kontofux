@@ -50,8 +50,8 @@ use kontofux_app::amount_entry::parse_amount_text;
 use kontofux_app::dates::{self};
 use kontofux_app::import_dialog::{
     add_summary, apply_import, choice_at, choice_position, draft_problem_text, format_name, group_description,
-    group_statements, hint, hint_text, import_accounts, initial_choice, preview_text, read_limited, result_text,
-    statement_title, Choice, FileAccount, ImportPlan, NewAccountDraft, Target,
+    group_statements, hint, hint_text, import_accounts, initial_choice, offered_match, preview_text, read_limited,
+    result_text, statement_title, Choice, FileAccount, ImportPlan, NewAccountDraft, Target,
 };
 
 fn combo_items(accounts: &[(u64, String)]) -> gtk::StringList {
@@ -434,7 +434,7 @@ impl Import {
                 );
                 let combo = plain_text::combo_row(&gettext("Import Into"));
                 combo.set_model(Some(&combo_items(&self.accounts)));
-                let found = session.database.match_import_account(first);
+                let found = offered_match(session.database.match_import_account(first), &self.accounts);
                 let choice = initial_choice(&found);
                 combo.set_selected(choice_position(choice, &self.accounts));
                 let details = FileAccount::of(&members);
@@ -580,25 +580,33 @@ impl Import {
 
     /// Looks the bank of group `index` up by its bank code (offline) and
     /// names the new account and its group after it, where the user didn't.
-    /// A lookup that fails changes nothing.
+    /// A lookup that fails changes nothing, and is tried again when "Create
+    /// New Account" is chosen again (a synchronization refuses it as busy).
+    /// An answer for rows another file replaced meanwhile is dropped.
     async fn look_up_bank(self: Rc<Self>, index: usize, bank_code: String) {
         let Some(app) = self.app.upgrade() else { return };
-        let bank = match app.bank_service().lookup_bank("de".into(), bank_code).await {
+        let asked_for = self.rows.borrow().get(index).map(|row| row.new_account.name.clone());
+        let looked_up = app.bank_service().lookup_bank("de".into(), bank_code).await;
+        let rows = self.rows.borrow();
+        let Some(fields) = rows.get(index).map(|row| &row.new_account) else { return };
+        if asked_for.as_ref() != Some(&fields.name) {
+            return;
+        }
+        let bank = match looked_up {
             Ok(entry) => entry.and_then(|entry| entry.name),
             Err(failure) => {
                 log::debug!("The bank of an imported account could not be looked up: {failure}");
+                fields.looked_up.set(false);
                 None
             }
         };
         let Some(bank) = bank else { return };
-        let rows = self.rows.borrow();
         let taken: Vec<String> = (0..rows.len())
             .filter(|&other| {
                 other != index && choice_at(rows[other].combo.selected(), &self.accounts) == Choice::NewAccount
             })
             .map(|other| rows[other].new_account.name.text().trim().to_owned())
             .collect();
-        let fields = &rows[index].new_account;
         let draft = app.with_database(|db| NewAccountDraft::suggested(db, fields.details.clone(), Some(&bank), &taken));
         if let Some(draft) = draft {
             fields.fill(&draft);
