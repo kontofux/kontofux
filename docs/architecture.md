@@ -2671,9 +2671,19 @@ One dialog (`apps/gnome/src/import_dialog.rs`):
 2. Account per statement (`Database::match_import_account`): equal IBAN, or
    — where one side has none — bank code + account number (zero padding
    ignored; a German IBAN counts as both). Different IBANs never match.
-   Exactly one match is preselected; several (`Ambiguous`), none or an
-   unidentified statement are left to the user ("Do Not Import" preselected
-   with a hint), never guessed. A preview per statement (new / already
+   Exactly one match is preselected; where the file names an account no
+   account matches, "Create New Account" (second in the list) is; several
+   (`Ambiguous`) or an unidentified statement are left to the user ("Do Not
+   Import" preselected with a hint), never guessed. A new account
+   (`kontofux_app::import_dialog::NewAccountDraft`) is prefilled from the
+   file (`FileAccount`: IBAN, BIC, bank code and number, holder, currency)
+   and named after its bank, which an offline lookup by bank code names
+   later (filling in only what the user hasn't typed), else the holder or
+   the IBAN; its group is that of an account at the same bank, else one
+   named after the bank. A file without a balance offers to enter today's.
+   Nothing is created before Import: `App::import_statements` creates the
+   accounts, their groups and the entries as one change, with one backup
+   and one undo (also for a file without entries). A preview per statement (new / already
    imported / completed with more details / provisional replaced) runs `import_transactions` on
    `Database::account_snapshot` (that account only) on a worker thread.
 3. Import (`Database::import_transactions`) applies the same merge as a

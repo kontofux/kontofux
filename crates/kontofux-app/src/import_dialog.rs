@@ -9,49 +9,260 @@
 // `import_dialog` is the dialog): the file is read with a size limit; the
 // statements of one account are grouped (one choice for a file holding a
 // statement per day); the account they go to is preselected only when
-// exactly one account matches, or "New Account" on a first import — never
-// guessed; one new account per account named; and the texts of the
-// preview, the statements and the result.
+// exactly one account matches, or a new account where none does — never
+// guessed. A new account is prefilled from the file (`FileAccount`,
+// `NewAccountDraft`) and created only by the import itself: the accounts,
+// their groups and the entries are one change with one backup and one undo
+// (`App::import_statements`). Also the texts of the preview, the
+// statements and the result.
 
 use std::io::Read;
 
 use kontofux_banking::FileFormat;
 use kontofux_core::{
-    sepa, AccountType, Currency, Database, ImportAccountMatch, ImportSummary, Money, ParsedStatement,
-    MAX_IMPORT_FILE_LEN,
+    sepa, AccountType, BackupReason, Currency, Database, Date, ImportAccountMatch, ImportSummary, Money,
+    ParsedStatement, Timestamp, MAX_IMPORT_FILE_LEN,
 };
 
+use crate::application::App;
+use crate::change::Change;
 use crate::dates::format_date;
 use crate::i18n::{gettext, ngettext};
+use crate::undo::UndoToken;
 
-/// Where a statement goes.
+/// What the "Import Into" list offers, in its order: nothing, a new
+/// account, then the accounts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Skip,
+    NewAccount,
+    Existing(u64),
+}
+
+/// Where the statements of one account go.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Skip,
     Existing(u64),
-    /// A new account made from the statement's own details.
-    NewAccount,
+    /// A new account, as the user filled it in.
+    New(NewAccountDraft),
 }
 
-/// Why the user has to choose the account.
+/// A new account for the statements of one account, as the dialog shows it
+/// (prefilled, see [`NewAccountDraft::suggested`]) and the user changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAccountDraft {
+    pub name: String,
+    pub account_type: AccountType,
+    /// An existing group's name, or a new one.
+    pub group: String,
+    /// The account's balance today, where the file has none (`None`: 0).
+    pub balance: Option<Money>,
+    pub details: FileAccount,
+}
+
+/// What the statements of one account say about it, the first that says
+/// each.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileAccount {
+    pub iban: Option<String>,
+    pub bic: Option<String>,
+    pub bank_code: Option<String>,
+    pub account_number: Option<String>,
+    pub holder: Option<String>,
+    pub currency: Option<Currency>,
+    /// One of them has a closing balance (in the account's currency): the
+    /// import sets the account's balance from it.
+    pub has_balance: bool,
+}
+
+fn first_text(statements: &[&ParsedStatement], field: impl Fn(&ParsedStatement) -> &Option<String>) -> Option<String> {
+    statements
+        .iter()
+        .find_map(|statement| field(statement).as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned))
+}
+
+impl FileAccount {
+    /// The account the statements `members` (of one account) describe.
+    pub fn of(members: &[&ParsedStatement]) -> Self {
+        let currency = members
+            .iter()
+            .find_map(|s| s.closing_balance.map(Money::currency))
+            .or_else(|| members.iter().find_map(|s| s.currency.as_deref().and_then(|c| Currency::new(c.trim()).ok())))
+            .or_else(|| members.iter().find_map(|s| s.transactions.first().map(|t| t.amount.currency())));
+        FileAccount {
+            iban: first_text(members, |s| &s.iban).map(|iban| sepa::normalize_iban(&iban)),
+            bic: first_text(members, |s| &s.bic),
+            bank_code: first_text(members, |s| &s.bank_code),
+            account_number: first_text(members, |s| &s.account_number),
+            holder: first_text(members, |s| &s.account_name),
+            has_balance: members.iter().any(|s| s.closing_balance.is_some_and(|b| Some(b.currency()) == currency)),
+            currency,
+        }
+    }
+
+    pub fn currency(&self) -> Currency {
+        self.currency.unwrap_or(Currency::EUR)
+    }
+
+    /// The German bank code, to look the bank's name up by.
+    pub fn bank_code(&self) -> Option<String> {
+        self.bank_code
+            .as_deref()
+            .map(|code| code.split_whitespace().collect::<String>())
+            .filter(|code| code.len() == 8 && code.bytes().all(|b| b.is_ascii_digit()))
+            .or_else(|| self.iban.as_deref().and_then(sepa::german_bank_code))
+    }
+
+    /// What the new account takes over from the file, in one line.
+    pub fn summary(&self) -> String {
+        let number = self.account_number.as_ref().map(|number| match &self.bank_code {
+            // Translators: a bank code and an account number.
+            Some(code) => {
+                gettext("Bank code {code}, account {number}").replace("{code}", code).replace("{number}", number)
+            }
+            None => number.clone(),
+        });
+        let parts = [
+            self.iban.as_deref().map(sepa::format_iban),
+            self.bic.clone(),
+            number.filter(|_| self.iban.is_none()),
+            self.holder.clone(),
+            Some(self.currency().as_str().to_owned()),
+        ];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
+
+    /// Whether `account` is at the same bank.
+    fn same_bank(&self, account: &kontofux_core::Account) -> bool {
+        let code = |iban: Option<&str>, code: Option<&str>| {
+            code.map(|c| c.split_whitespace().collect::<String>())
+                .filter(|c| !c.is_empty())
+                .or_else(|| iban.and_then(sepa::german_bank_code))
+        };
+        let bic = |bic: Option<&str>| bic.map(sepa::normalize_iban).filter(|b| b.len() >= 8).map(|b| b[..8].to_owned());
+        let ours = code(self.iban.as_deref(), self.bank_code.as_deref());
+        let theirs = code(account.iban.as_deref(), account.bank_code.as_deref());
+        if ours.is_some() && theirs.is_some() {
+            return ours == theirs;
+        }
+        let ours = bic(self.bic.as_deref());
+        ours.is_some() && ours == bic(account.bic.as_deref())
+    }
+}
+
+impl NewAccountDraft {
+    /// The new account the dialog suggests for `details` in `database`,
+    /// with the bank's name once known (`bank`). `taken` are the names the
+    /// file's other new accounts have: two accounts of one bank get a number
+    /// each.
+    pub fn suggested(database: &Database, details: FileAccount, bank: Option<&str>, taken: &[String]) -> Self {
+        let bank = bank.map(str::trim).filter(|bank| !bank.is_empty());
+        let base = bank
+            .map(str::to_owned)
+            .or_else(|| details.holder.clone())
+            .or_else(|| details.iban.as_deref().map(sepa::format_iban))
+            .or_else(|| details.account_number.clone())
+            .unwrap_or_else(|| gettext("Imported Account"));
+        let name = distinct(base, taken);
+        NewAccountDraft {
+            name,
+            account_type: AccountType::Checking,
+            group: suggested_group(database, &details, bank),
+            balance: None,
+            details,
+        }
+    }
+
+    /// Why it can't be created yet.
+    pub fn problem(&self) -> Option<DraftProblem> {
+        if self.name.trim().is_empty() {
+            Some(DraftProblem::NoName)
+        } else if self.group.trim().is_empty() {
+            Some(DraftProblem::NoGroup)
+        } else {
+            None
+        }
+    }
+
+    /// Creates the account in `database`, at the balance the user gave (as
+    /// of `today`), if the file has none.
+    fn create(&self, database: &mut Database, today: Date) -> u64 {
+        let currency = self.details.currency();
+        let balance = self.balance.filter(|balance| balance.currency() == currency && !self.details.has_balance);
+        let id = database.add_account(
+            self.group.trim(),
+            self.name.trim().to_owned(),
+            self.account_type,
+            balance.unwrap_or(Money::zero(currency)),
+        );
+        if let Some(account) = database.account_mut(id) {
+            let details = &self.details;
+            account.iban = details.iban.clone();
+            account.bic = details.bic.clone();
+            account.bank_code = details.bank_code.clone();
+            account.account_number = details.account_number.clone();
+            account.owner = details.holder.clone();
+            account.balance_date = balance.map(|_| today);
+        }
+        id
+    }
+}
+
+/// Why a new account can't be created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftProblem {
+    NoName,
+    NoGroup,
+}
+
+/// `name`, or with " 2", " 3", … whichever isn't `taken`.
+fn distinct(name: String, taken: &[String]) -> String {
+    if !taken.contains(&name) {
+        return name;
+    }
+    (2..).map(|n| format!("{name} {n}")).find(|candidate| !taken.contains(candidate)).unwrap_or(name)
+}
+
+/// The group of an account at the same bank, else a group named after the
+/// bank, else "Imported Accounts".
+fn suggested_group(database: &Database, details: &FileAccount, bank: Option<&str>) -> String {
+    let same_bank = database
+        .account_groups
+        .iter()
+        .find(|group| group.accounts.iter().any(|account| details.same_bank(account)))
+        .map(|group| group.name.clone());
+    same_bank.or_else(|| bank.map(str::to_owned)).unwrap_or_else(|| gettext("Imported Accounts"))
+}
+
+/// Why the user has to choose the account, or check the choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hint {
     SeveralMatch,
-    NoneMatches,
     NotIdentified,
+    /// A new account, though these accounts match.
+    AlreadyThere(Vec<u64>),
 }
 
-/// The preselected target for a match result, and a hint if the user must
-/// decide. Only a unique match is preselected, and a new account for a
-/// statement that names its account while there are no accounts at all
-/// (a first import).
-pub fn initial_choice(found: &ImportAccountMatch, has_accounts: bool) -> (Target, Option<Hint>) {
+/// The preselected choice for a match result: a unique match, else a new
+/// account where the file names one that isn't there. Where several match
+/// or the file names none, the user decides.
+pub fn initial_choice(found: &ImportAccountMatch) -> Choice {
     match found {
-        ImportAccountMatch::Matched(id) => (Target::Existing(*id), None),
-        ImportAccountMatch::Ambiguous(_) => (Target::Skip, Some(Hint::SeveralMatch)),
-        ImportAccountMatch::NoMatch if !has_accounts => (Target::NewAccount, None),
-        ImportAccountMatch::NoMatch => (Target::Skip, Some(Hint::NoneMatches)),
-        ImportAccountMatch::NoIdentifier => (Target::Skip, Some(Hint::NotIdentified)),
+        ImportAccountMatch::Matched(id) => Choice::Existing(*id),
+        ImportAccountMatch::NoMatch => Choice::NewAccount,
+        ImportAccountMatch::Ambiguous(_) | ImportAccountMatch::NoIdentifier => Choice::Skip,
+    }
+}
+
+/// What the dialog says below the choice `choice` for the match `found`.
+pub fn hint(found: &ImportAccountMatch, choice: Choice) -> Option<Hint> {
+    match (found, choice) {
+        (ImportAccountMatch::Ambiguous(ids), Choice::NewAccount) => Some(Hint::AlreadyThere(ids.clone())),
+        (ImportAccountMatch::Matched(id), Choice::NewAccount) => Some(Hint::AlreadyThere(vec![*id])),
+        (ImportAccountMatch::Ambiguous(_), Choice::Skip) => Some(Hint::SeveralMatch),
+        (ImportAccountMatch::NoIdentifier, Choice::Skip) => Some(Hint::NotIdentified),
+        _ => None,
     }
 }
 
@@ -97,69 +308,163 @@ pub fn add_summary(total: &mut ImportSummary, summary: &ImportSummary) {
     total.payments_executed_despite += summary.payments_executed_despite;
 }
 
-/// Imports each statement into its target (`targets[i]` for
-/// `statements[i]`). "New Account" creates one account per account the
-/// statements name, not one per statement: statements of an account that
-/// this import already created go into it.
+/// What an import did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportResult {
+    pub summary: ImportSummary,
+    /// The names of the accounts it created.
+    pub created: Vec<String>,
+}
+
+impl ImportResult {
+    /// Whether it left everything as it was.
+    pub fn changed_nothing(&self) -> bool {
+        self.created.is_empty() && changed_nothing(&self.summary)
+    }
+}
+
+/// Imports the statements of each group of `groups` (indices into
+/// `statements`, see [`group_statements`]) into its target (`targets[i]`
+/// for `groups[i]`): a new account is created once for its group, also for
+/// statements without entries.
 pub fn apply_import(
     db: &mut Database,
     statements: &[ParsedStatement],
+    groups: &[Vec<usize>],
     targets: &[Target],
-    today: kontofux_core::Date,
-    now: kontofux_core::Timestamp,
-) -> ImportSummary {
-    let mut created: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
-    let mut total = ImportSummary::default();
-    for (statement, target) in statements.iter().zip(targets) {
-        let account_id = match *target {
+    today: Date,
+    now: Timestamp,
+) -> ImportResult {
+    let mut result = ImportResult::default();
+    for (members, target) in groups.iter().zip(targets) {
+        let account_id = match target {
             Target::Skip => continue,
-            Target::Existing(id) if db.account(id).is_some() => id,
+            Target::Existing(id) if db.account(*id).is_some() => *id,
             Target::Existing(_) => continue,
-            Target::NewAccount => match account_key(statement) {
-                Some(key) => *created.entry(key).or_insert_with(|| create_account_from_statement(db, statement)),
-                None => create_account_from_statement(db, statement),
-            },
+            Target::New(draft) => {
+                result.created.push(draft.name.trim().to_owned());
+                draft.create(db, today)
+            }
         };
-        add_summary(&mut total, &db.import_transactions(statement, account_id, today, now));
+        for statement in members.iter().filter_map(|&index| statements.get(index)) {
+            add_summary(&mut result.summary, &db.import_transactions(statement, account_id, today, now));
+        }
     }
-    total
+    result
 }
 
-pub fn hint_text(hint: Hint) -> String {
+/// An import, ready to go: the file's statements, grouped by account, and
+/// where each group goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportPlan {
+    pub statements: Vec<ParsedStatement>,
+    pub groups: Vec<Vec<usize>>,
+    pub targets: Vec<Target>,
+}
+
+impl ImportPlan {
+    /// Whether Import can be pressed: something goes somewhere, and every
+    /// new account can be created.
+    pub fn is_ready(&self) -> bool {
+        let new_ok =
+            self.targets.iter().all(|target| !matches!(target, Target::New(draft) if draft.problem().is_some()));
+        new_ok && self.targets.iter().any(|target| *target != Target::Skip)
+    }
+}
+
+impl App {
+    /// Imports as `plan` says, on the local day `today`, as one change: the
+    /// new accounts, their groups and the entries, with a backup before it.
+    /// The undo of the change, unless nothing changed. `None` while locked.
+    pub fn import_statements(&self, plan: &ImportPlan, today: Date) -> Option<(ImportResult, Option<UndoToken>)> {
+        let imported = self.with_backup(BackupReason::BeforeImport, |app| {
+            app.mutate_with_undo(Change::Ledger, |db| {
+                Ok::<_, std::convert::Infallible>(apply_import(
+                    db,
+                    &plan.statements,
+                    &plan.groups,
+                    &plan.targets,
+                    today,
+                    Timestamp::now(),
+                ))
+            })
+        });
+        let Some(Ok((result, token))) = imported else { return None };
+        if result.changed_nothing() {
+            // Nothing worth undoing: don't keep the copy for it.
+            self.forget_undo(token);
+            return Some((result, None));
+        }
+        Some((result, Some(token)))
+    }
+}
+
+/// What the dialog says about `hint`; `accounts` names the accounts.
+pub fn hint_text(hint: &Hint, accounts: &[(u64, String)]) -> String {
     match hint {
         Hint::SeveralMatch => gettext("Several accounts match this statement. Choose one."),
-        Hint::NoneMatches => gettext("No account matches this statement. Choose one or create a new account."),
         Hint::NotIdentified => gettext("The file doesn't name the account. Choose one."),
+        Hint::AlreadyThere(ids) => {
+            let names: Vec<&str> = ids
+                .iter()
+                .filter_map(|id| accounts.iter().find(|(a, _)| a == id))
+                .map(|(_, name)| name.as_str())
+                .collect();
+            // Translators: {accounts} are one or more account names.
+            gettext("This account is in Kontofux already: {accounts}.").replace("{accounts}", &names.join(", "))
+        }
     }
 }
 
-/// The combo row position of `target` (see `combo_items`).
-pub fn target_position(target: Target, accounts: &[(u64, String)]) -> u32 {
-    match target {
-        Target::Skip => 0,
-        Target::Existing(id) => accounts.iter().position(|(a, _)| *a == id).map_or(0, |i| i as u32 + 1),
-        Target::NewAccount => accounts.len() as u32 + 1,
+/// Why a new account can't be created, as the dialog says it.
+pub fn draft_problem_text(problem: DraftProblem) -> String {
+    match problem {
+        DraftProblem::NoName => gettext("Please enter a name."),
+        DraftProblem::NoGroup => gettext("Please enter a group name."),
     }
 }
 
-/// The target at combo row position `position`.
-pub fn target_at(position: u32, accounts: &[(u64, String)]) -> Target {
+/// The "Import Into" list's position of `choice` (see [`Choice`]).
+pub fn choice_position(choice: Choice, accounts: &[(u64, String)]) -> u32 {
+    match choice {
+        Choice::Skip => 0,
+        Choice::NewAccount => 1,
+        Choice::Existing(id) => accounts.iter().position(|(a, _)| *a == id).map_or(0, |i| i as u32 + 2),
+    }
+}
+
+/// The choice at position `position` of the "Import Into" list.
+pub fn choice_at(position: u32, accounts: &[(u64, String)]) -> Choice {
     match position as usize {
-        0 => Target::Skip,
-        i if i <= accounts.len() => Target::Existing(accounts[i - 1].0),
-        _ => Target::NewAccount,
+        0 => Choice::Skip,
+        1 => Choice::NewAccount,
+        i => accounts.get(i - 2).map_or(Choice::Skip, |(id, _)| Choice::Existing(*id)),
     }
+}
+
+/// The accounts the "Import Into" list offers, `(id, "Name (Group)")`:
+/// every account that holds transactions (no securities account).
+pub fn import_accounts(database: &Database) -> Vec<(u64, String)> {
+    database
+        .account_groups
+        .iter()
+        .flat_map(|group| group.accounts.iter().map(move |account| (account, group)))
+        .filter(|(account, _)| account.account_type != AccountType::Depot)
+        .map(|(account, group)| (account.id, format!("{} ({})", account.name, group.name)))
+        .collect()
 }
 
 /// What an import into an existing account would do.
 pub fn preview_text(summary: &ImportSummary) -> String {
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let mut parts = vec![
-        ngettext("{n} new entry", "{n} new entries", count(summary.imported))
-            .replace("{n}", &summary.imported.to_string()),
-        ngettext("{n} already imported", "{n} already imported", count(summary.skipped_duplicates))
-            .replace("{n}", &summary.skipped_duplicates.to_string()),
-    ];
+    let mut parts = vec![ngettext("{n} new entry", "{n} new entries", count(summary.imported))
+        .replace("{n}", &summary.imported.to_string())];
+    if summary.skipped_duplicates > 0 {
+        parts.push(
+            ngettext("{n} already imported", "{n} already imported", count(summary.skipped_duplicates))
+                .replace("{n}", &summary.skipped_duplicates.to_string()),
+        );
+    }
     if summary.completed > 0 {
         parts.push(completed_text(summary.completed));
     }
@@ -204,12 +509,27 @@ fn skipped_text(skipped: usize) -> String {
 }
 
 /// Whether an import left every transaction as it was.
-pub fn changed_nothing(total: &ImportSummary) -> bool {
+fn changed_nothing(total: &ImportSummary) -> bool {
     total.imported == 0 && total.replaced_pending == 0 && total.completed == 0
 }
 
-/// The result of the whole import, for a toast.
-pub fn result_text(total: &ImportSummary) -> String {
+/// The result of the whole import, for a toast: the accounts created, and
+/// what came into them and the others.
+pub fn result_text(result: &ImportResult) -> String {
+    let created = match &result.created[..] {
+        [] => return summary_text(&result.summary),
+        // Translators: {name} is the name of an account the import created.
+        [name] => gettext("Created “{name}”").replace("{name}", name),
+        several => {
+            let n = u32::try_from(several.len()).unwrap_or(u32::MAX);
+            ngettext("Created {n} account", "Created {n} accounts", n).replace("{n}", &several.len().to_string())
+        }
+    };
+    // Translators: e.g. "Created “Sparkasse” · 124 new entries".
+    gettext("{created} · {summary}").replace("{created}", &created).replace("{summary}", &preview_text(&result.summary))
+}
+
+fn summary_text(total: &ImportSummary) -> String {
     if changed_nothing(total) {
         let nothing = gettext("Nothing new to import");
         return match total.skipped_entries {
@@ -301,31 +621,6 @@ pub fn group_description(statements: &[&ParsedStatement], format: FileFormat) ->
     statement_description(single, format)
 }
 
-/// Creates an account from a statement's own details (in the "Imported
-/// Accounts" group; the user can move it later).
-pub fn create_account_from_statement(db: &mut Database, statement: &ParsedStatement) -> u64 {
-    let name = statement
-        .account_name
-        .clone()
-        .or_else(|| statement.iban.clone())
-        .or_else(|| statement.account_number.clone())
-        .unwrap_or_else(|| gettext("Imported Account"));
-    let currency = statement
-        .closing_balance
-        .map(Money::currency)
-        .or_else(|| statement.currency.as_deref().and_then(|c| Currency::new(c.trim()).ok()))
-        .or_else(|| statement.transactions.first().map(|t| t.amount.currency()))
-        .unwrap_or(Currency::EUR);
-    let id = db.add_account(&gettext("Imported Accounts"), name, AccountType::Checking, Money::zero(currency));
-    if let Some(account) = db.account_mut(id) {
-        account.iban = statement.iban.as_deref().map(sepa::normalize_iban);
-        account.bic = statement.bic.clone();
-        account.bank_code = statement.bank_code.clone();
-        account.account_number = statement.account_number.clone();
-    }
-    id
-}
-
 /// Reads a file of at most [`MAX_IMPORT_FILE_LEN`] bytes.
 pub fn read_limited(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -341,38 +636,67 @@ pub fn read_limited(path: &std::path::Path) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    const IBAN: &str = "DE89370400440532013000";
+    const TODAY: Date = Date::new(2026, 11, 16).unwrap();
+
     fn accounts() -> Vec<(u64, String)> {
         vec![(4, "Giro (Bank)".into()), (9, "Savings (Bank)".into())]
     }
 
     #[test]
-    fn only_a_unique_match_is_preselected() {
-        assert_eq!(initial_choice(&ImportAccountMatch::Matched(4), true), (Target::Existing(4), None));
-        assert_eq!(
-            initial_choice(&ImportAccountMatch::Ambiguous(vec![4, 9]), true),
-            (Target::Skip, Some(Hint::SeveralMatch))
-        );
-        assert_eq!(initial_choice(&ImportAccountMatch::NoMatch, true), (Target::Skip, Some(Hint::NoneMatches)));
-        assert_eq!(initial_choice(&ImportAccountMatch::NoIdentifier, true), (Target::Skip, Some(Hint::NotIdentified)));
+    fn a_unique_match_or_else_a_new_account_is_preselected() {
+        assert_eq!(initial_choice(&ImportAccountMatch::Matched(4)), Choice::Existing(4));
+        assert_eq!(initial_choice(&ImportAccountMatch::NoMatch), Choice::NewAccount, "one click on Import");
+        assert_eq!(initial_choice(&ImportAccountMatch::Ambiguous(vec![4, 9])), Choice::Skip);
+        assert_eq!(initial_choice(&ImportAccountMatch::NoIdentifier), Choice::Skip);
     }
 
     #[test]
-    fn a_first_import_preselects_a_new_account_for_identified_statements() {
-        assert_eq!(initial_choice(&ImportAccountMatch::NoMatch, false), (Target::NewAccount, None));
+    fn the_dialog_says_why_to_choose_and_that_a_new_account_may_be_one_too_many() {
+        let several = ImportAccountMatch::Ambiguous(vec![4, 9]);
+        let text = |found, choice| hint(found, choice).map(|hint| hint_text(&hint, &accounts()));
+        assert_eq!(text(&several, Choice::Skip).as_deref(), Some("Several accounts match this statement. Choose one."));
+        assert_eq!(text(&several, Choice::Existing(4)), None);
         assert_eq!(
-            initial_choice(&ImportAccountMatch::NoIdentifier, false),
-            (Target::Skip, Some(Hint::NotIdentified)),
-            "nothing to name the account after"
+            text(&several, Choice::NewAccount).as_deref(),
+            Some("This account is in Kontofux already: Giro (Bank), Savings (Bank).")
         );
+        let one = ImportAccountMatch::Matched(9);
+        assert_eq!(
+            text(&one, Choice::NewAccount).as_deref(),
+            Some("This account is in Kontofux already: Savings (Bank).")
+        );
+        assert_eq!(text(&ImportAccountMatch::NoMatch, Choice::NewAccount), None);
+        assert!(text(&ImportAccountMatch::NoIdentifier, Choice::Skip).is_some());
     }
 
-    fn daily_statement(iban: Option<&str>, day: u32, purpose: &str) -> ParsedStatement {
+    #[test]
+    fn new_account_is_the_second_choice() {
+        let accounts = accounts();
+        for choice in [Choice::Skip, Choice::NewAccount, Choice::Existing(4), Choice::Existing(9)] {
+            assert_eq!(choice_at(choice_position(choice, &accounts), &accounts), choice);
+        }
+        assert_eq!(choice_position(Choice::NewAccount, &accounts), 1);
+        assert_eq!(choice_position(Choice::Existing(77), &accounts), 0, "a vanished account is not chosen");
+        assert_eq!(choice_at(9, &accounts), Choice::Skip);
+    }
+
+    #[test]
+    fn securities_accounts_take_no_transactions() {
+        let mut db = Database::default();
+        let zero = Money::zero(Currency::EUR);
+        let giro = db.add_account("Bank", "Giro".into(), AccountType::Checking, zero);
+        db.add_account("Bank", "Depot".into(), AccountType::Depot, zero);
+        assert_eq!(import_accounts(&db), [(giro, "Giro (Bank)".to_owned())]);
+    }
+
+    fn statement(iban: Option<&str>, day: u32, purpose: &str) -> ParsedStatement {
         ParsedStatement {
             iban: iban.map(Into::into),
             transactions: vec![kontofux_core::Transaction {
                 purpose: purpose.into(),
                 amount: Money::from_minor(-500, Currency::EUR),
-                booking_date: kontofux_core::Date::new(2026, 5, day).unwrap(),
+                booking_date: Date::new(2026, 5, day).unwrap(),
                 ..kontofux_core::Transaction::default()
             }],
             ..ParsedStatement::default()
@@ -382,60 +706,194 @@ mod tests {
     #[test]
     fn statements_of_one_account_are_grouped() {
         let statements = [
-            daily_statement(Some("DE89370400440532013000"), 1, "a"),
-            daily_statement(None, 1, "b"),
-            daily_statement(Some("DE89 3704 0044 0532 0130 00"), 2, "c"),
-            daily_statement(None, 2, "d"),
-            daily_statement(Some("DE02120300000000202051"), 2, "e"),
+            statement(Some(IBAN), 1, "a"),
+            statement(None, 1, "b"),
+            statement(Some("DE89 3704 0044 0532 0130 00"), 2, "c"),
+            statement(None, 2, "d"),
+            statement(Some("DE02120300000000202051"), 2, "e"),
         ];
 
         assert_eq!(group_statements(&statements), [vec![0, 2], vec![1], vec![3], vec![4]]);
     }
 
-    #[test]
-    fn new_account_for_several_statements_of_one_account_creates_one_account() {
-        let mut db = Database::default();
-        let statements = [
-            daily_statement(Some("DE89370400440532013000"), 1, "rent"),
-            daily_statement(Some("DE89370400440532013000"), 2, "power"),
-        ];
-        let today = kontofux_core::Date::new(2026, 11, 16).unwrap();
+    /// What a file of an MT940 statement says about its account.
+    fn mt940() -> ParsedStatement {
+        ParsedStatement {
+            bank_code: Some("37040044".into()),
+            account_number: Some("0532013000".into()),
+            bic: Some("COBADEFFXXX".into()),
+            account_name: Some("Max Mustermann".into()),
+            currency: Some("EUR".into()),
+            ..statement(None, 1, "rent")
+        }
+    }
 
-        let summary = apply_import(
-            &mut db,
-            &statements,
-            &[Target::NewAccount, Target::NewAccount],
-            today,
-            kontofux_core::Timestamp(0),
-        );
-
-        let accounts: Vec<u64> = db.account_groups.iter().flat_map(|g| &g.accounts).map(|a| a.id).collect();
-        assert_eq!(accounts.len(), 1);
-        assert_eq!(summary.imported, 2);
-        assert!(db.transactions.iter().all(|tx| tx.account_id == accounts[0]));
+    fn details(statement: &ParsedStatement) -> FileAccount {
+        FileAccount::of(&[statement])
     }
 
     #[test]
-    fn new_account_never_reuses_an_account_the_import_did_not_create() {
+    fn a_new_account_is_named_by_its_bank_else_by_what_the_file_says() {
+        let db = Database::default();
+        let name =
+            |statement: &ParsedStatement, bank| NewAccountDraft::suggested(&db, details(statement), bank, &[]).name;
+        assert_eq!(name(&mt940(), Some("Commerzbank Köln")), "Commerzbank Köln");
+        assert_eq!(name(&mt940(), Some("  ")), "Max Mustermann", "a blank name from the directory");
+        assert_eq!(name(&statement(Some(IBAN), 1, "x"), None), "DE89 3704 0044 0532 0130 00");
+        let number_only = ParsedStatement { account_number: Some("202051".into()), ..ParsedStatement::default() };
+        assert_eq!(name(&number_only, None), "202051");
+        assert_eq!(name(&ParsedStatement::default(), None), "Imported Account");
+        let taken = ["Commerzbank Köln".to_owned(), "Commerzbank Köln 2".to_owned()];
+        let third = NewAccountDraft::suggested(&db, details(&mt940()), Some("Commerzbank Köln"), &taken);
+        assert_eq!(third.name, "Commerzbank Köln 3", "two accounts of one bank in one file");
+    }
+
+    #[test]
+    fn a_new_account_joins_the_group_of_an_account_at_its_bank() {
+        let mut db = Database::default();
+        let zero = Money::zero(Currency::EUR);
+        let other = db.add_account("Other Bank", "Giro".into(), AccountType::Checking, zero);
+        db.account_mut(other).unwrap().iban = Some("DE02120300000000202051".into());
+        let group = |db: &Database, bank| NewAccountDraft::suggested(db, details(&mt940()), bank, &[]).group;
+        assert_eq!(group(&db, None), "Imported Accounts");
+        assert_eq!(group(&db, Some("Commerzbank")), "Commerzbank", "a new group with the bank's name");
+
+        let same = db.add_account("Commerzbank Accounts", "Savings".into(), AccountType::Savings, zero);
+        db.account_mut(same).unwrap().iban = Some("DE62370400440532013001".into());
+        assert_eq!(group(&db, Some("Commerzbank")), "Commerzbank Accounts", "by the bank code in the IBAN");
+        db.account_mut(same).unwrap().iban = None;
+        db.account_mut(same).unwrap().bic = Some("COBADEFF".into());
+        assert_eq!(group(&db, None), "Commerzbank Accounts", "by the BIC without its branch");
+    }
+
+    #[test]
+    fn a_new_account_takes_over_what_the_file_says_about_it() {
+        let statement = ParsedStatement {
+            closing_balance: Some(Money::from_minor(12_345, Currency::new("CHF").unwrap())),
+            currency: Some("EUR".into()),
+            ..mt940()
+        };
+        let file = details(&statement);
+        assert_eq!(file.currency, Some(Currency::new("CHF").unwrap()), "the closing balance's");
+        assert!(file.has_balance);
+        assert_eq!(file.bank_code().as_deref(), Some("37040044"));
+        assert_eq!(file.summary(), "COBADEFFXXX · Bank code 37040044, account 0532013000 · Max Mustermann · CHF");
+        let iban = details(&statement_with_iban());
+        assert_eq!(iban.bank_code().as_deref(), Some("37040044"), "from a German IBAN");
+        assert_eq!(iban.summary(), "DE89 3704 0044 0532 0130 00 · EUR");
+
+        let mut db = Database::default();
+        let draft = NewAccountDraft {
+            name: " Giro ".into(),
+            group: " Bank ".into(),
+            ..NewAccountDraft::suggested(&db, file, None, &[])
+        };
+        let result = apply_import(&mut db, &[statement], &[vec![0]], &[Target::New(draft)], TODAY, Timestamp(0));
+
+        assert_eq!(result.created, ["Giro"]);
+        let account = db.account_groups.iter().find(|g| g.name == "Bank").unwrap().accounts[0].clone();
+        assert_eq!(account.name, "Giro");
+        assert_eq!(account.owner.as_deref(), Some("Max Mustermann"), "the holder is kept as such");
+        assert_eq!(
+            (account.bank_code.as_deref(), account.account_number.as_deref()),
+            (Some("37040044"), Some("0532013000"))
+        );
+        assert_eq!(account.bic.as_deref(), Some("COBADEFFXXX"));
+        assert_eq!(account.balance, Money::from_minor(12_345, Currency::new("CHF").unwrap()), "set by the import");
+    }
+
+    fn statement_with_iban() -> ParsedStatement {
+        statement(Some("de89 3704 0044 0532 0130 00"), 1, "x")
+    }
+
+    #[test]
+    fn without_a_balance_in_the_file_the_one_the_user_gives_is_today_s() {
+        let mut db = Database::default();
+        let file = details(&statement_with_iban());
+        assert!(!file.has_balance);
+        let balance = Money::from_minor(250_000, Currency::EUR);
+        let draft = NewAccountDraft { balance: Some(balance), ..NewAccountDraft::suggested(&db, file, None, &[]) };
+
+        apply_import(&mut db, &[statement_with_iban()], &[vec![0]], &[Target::New(draft)], TODAY, Timestamp(0));
+
+        let account = db.account_groups[0].accounts[0].clone();
+        assert_eq!((account.balance, account.balance_date), (balance, Some(TODAY)), "its bookings are part of it");
+        assert_eq!(account.iban.as_deref(), Some(IBAN));
+    }
+
+    #[test]
+    fn several_statements_of_one_account_make_one_account() {
+        let mut db = Database::default();
+        let statements = [statement(Some(IBAN), 1, "rent"), statement(Some(IBAN), 2, "power")];
+        let groups = group_statements(&statements);
+        let draft = NewAccountDraft::suggested(&db, details(&statements[0]), None, &[]);
+
+        let result = apply_import(&mut db, &statements, &groups, &[Target::New(draft)], TODAY, Timestamp(0));
+
+        let accounts: Vec<u64> = db.account_groups.iter().flat_map(|g| &g.accounts).map(|a| a.id).collect();
+        assert_eq!((accounts.len(), result.summary.imported), (1, 2));
+        assert!(db.transactions.iter().all(|tx| tx.account_id == accounts[0]));
+        assert_eq!(result_text(&result), "Created “DE89 3704 0044 0532 0130 00” · 2 new entries");
+    }
+
+    #[test]
+    fn two_new_accounts_may_name_the_same_new_group() {
+        let mut db = Database::default();
+        let statements = [statement(Some(IBAN), 1, "rent"), statement(Some("DE62370400440532013001"), 1, "save")];
+        let groups = group_statements(&statements);
+        let draft = |name: &str| {
+            Target::New(NewAccountDraft {
+                name: name.into(),
+                ..NewAccountDraft::suggested(&db, details(&statements[0]), Some("Commerzbank"), &[])
+            })
+        };
+        let targets = [draft("Giro"), draft("Savings")];
+
+        let result = apply_import(&mut db, &statements, &groups, &targets, TODAY, Timestamp(0));
+
+        assert_eq!(db.account_groups.len(), 1);
+        assert_eq!(db.account_groups[0].name, "Commerzbank");
+        assert_eq!(result_text(&result), "Created 2 accounts · 2 new entries");
+    }
+
+    #[test]
+    fn a_new_account_for_a_statement_without_entries_is_a_change() {
+        let mut db = Database::default();
+        let empty = ParsedStatement { iban: Some(IBAN.into()), ..ParsedStatement::default() };
+        let draft = NewAccountDraft::suggested(&db, details(&empty), None, &[]);
+
+        let result = apply_import(&mut db, &[empty], &[vec![0]], &[Target::New(draft)], TODAY, Timestamp(0));
+
+        assert!(!result.changed_nothing(), "to be undone like any other");
+        assert_eq!(result_text(&result), "Created “DE89 3704 0044 0532 0130 00” · 0 new entries");
+    }
+
+    #[test]
+    fn a_new_account_is_made_even_if_the_same_one_exists() {
         let mut db = Database::default();
         let existing = db.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
-        db.account_mut(existing).unwrap().iban = Some("DE89370400440532013000".into());
-        let statements = [daily_statement(Some("DE89370400440532013000"), 1, "rent")];
-        let today = kontofux_core::Date::new(2026, 11, 16).unwrap();
+        db.account_mut(existing).unwrap().iban = Some(IBAN.into());
+        let statements = [statement(Some(IBAN), 1, "rent")];
+        let draft = NewAccountDraft::suggested(&db, details(&statements[0]), None, &[]);
 
-        apply_import(&mut db, &statements, &[Target::NewAccount], today, kontofux_core::Timestamp(0));
+        apply_import(&mut db, &statements, &[vec![0]], &[Target::New(draft)], TODAY, Timestamp(0));
 
         assert_eq!(db.account_groups.iter().flat_map(|g| &g.accounts).count(), 2, "the user asked for a new one");
         assert!(db.transactions.iter().all(|tx| tx.account_id != existing));
     }
 
     #[test]
-    fn combo_positions_round_trip() {
-        let accounts = accounts();
-        for target in [Target::Skip, Target::Existing(4), Target::Existing(9), Target::NewAccount] {
-            assert_eq!(target_at(target_position(target, &accounts), &accounts), target);
-        }
-        assert_eq!(target_position(Target::Existing(77), &accounts), 0, "a vanished account is not chosen");
+    fn import_waits_for_a_name_and_a_group_and_for_something_to_import() {
+        let db = Database::default();
+        let draft = NewAccountDraft::suggested(&db, FileAccount::default(), None, &[]);
+        let plan = |targets| ImportPlan { statements: vec![], groups: vec![], targets };
+        assert!(plan(vec![Target::New(draft.clone())]).is_ready());
+        assert!(!plan(vec![Target::Skip]).is_ready());
+        let unnamed = NewAccountDraft { name: "  ".into(), ..draft.clone() };
+        assert_eq!(unnamed.problem(), Some(DraftProblem::NoName));
+        assert!(!plan(vec![Target::Existing(1), Target::New(unnamed)]).is_ready());
+        let no_group = NewAccountDraft { group: String::new(), ..draft };
+        assert_eq!(no_group.problem(), Some(DraftProblem::NoGroup));
     }
 
     #[test]
@@ -451,35 +909,23 @@ mod tests {
             balance_updated: true,
         };
         assert_eq!(preview_text(&summary), "3 new entries · 1 already imported");
+        assert_eq!(preview_text(&ImportSummary { skipped_duplicates: 0, ..summary }), "3 new entries");
         let with_pending = ImportSummary { replaced_pending: 2, ..summary };
         assert!(preview_text(&with_pending).ends_with("2 pending entries replaced"));
         let with_skipped = ImportSummary { skipped_entries: 1, ..summary };
         assert!(preview_text(&with_skipped).ends_with("1 entry skipped (no booking or no date)"));
         let with_payment = ImportSummary { reconciled_payments: 1, ..summary };
         assert!(preview_text(&with_payment).ends_with("1 sent payment recognised"));
+        let result = |summary| ImportResult { summary, created: vec![] };
         let completing = ImportSummary { imported: 0, skipped_duplicates: 4, completed: 2, ..summary };
         assert_eq!(
-            result_text(&completing),
+            result_text(&result(completing)),
             "Imported: 0 new entries · 4 already imported · 2 completed with more details"
         );
-        assert_eq!(result_text(&ImportSummary::default()), "Nothing new to import");
-        assert!(result_text(&summary).starts_with("Imported: 3 new entries"));
-    }
-
-    #[test]
-    fn new_accounts_take_the_statements_details() {
-        let mut db = Database::default();
-        let statement = ParsedStatement {
-            bank_code: Some("12030000".into()),
-            account_number: Some("202051".into()),
-            currency: Some("CHF".into()),
-            ..ParsedStatement::default()
-        };
-        let id = create_account_from_statement(&mut db, &statement);
-        let account = db.account(id).unwrap();
-        assert_eq!(account.name, "202051");
-        assert_eq!(account.bank_code.as_deref(), Some("12030000"));
-        assert_eq!(account.currency().as_str(), "CHF");
-        assert_eq!(statement_title(&statement, 0), "12030000 / 202051");
+        assert_eq!(result_text(&result(ImportSummary::default())), "Nothing new to import");
+        assert!(result_text(&result(summary)).starts_with("Imported: 3 new entries"));
+        assert_eq!(statement_title(&mt940(), 0), "Max Mustermann");
+        let unnamed = ParsedStatement { account_name: None, ..mt940() };
+        assert_eq!(statement_title(&unnamed, 0), "37040044 / 0532013000");
     }
 }
