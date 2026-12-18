@@ -321,6 +321,50 @@ fn noise_alone_seldom_looks_like_a_change() {
     assert!(!typical(&small).unwrap().since_change);
 }
 
+impl Lcg {
+    /// About normally distributed around 0 with standard deviation `sd`
+    /// (the sum of twelve uniform values).
+    fn normal(&mut self, sd: i128) -> i128 {
+        let sum: i128 = (0..12).map(|_| self.below(1_000) as i128).sum();
+        (sum - 6_000) * sd / 1_000
+    }
+}
+
+#[test]
+fn noise_seldom_looks_like_a_lasting_change_and_usual_stays_steady() {
+    for (sd, most_percent) in [(100, 6), (200, 13)] {
+        let (mut changes, mut off, mut off_median) = (0, 0, 0);
+        let runs = 1_000;
+        for seed in 0..runs {
+            let mut random = Lcg(seed + 5_000);
+            let mut values: Vec<i128> = (0..12).map(|_| 2_100 + random.normal(sd)).collect();
+            let usual = typical(&values).unwrap();
+            changes += usize::from(usual.since_change);
+            off += (usual.value - 2_100).abs();
+            off_median += (median(&mut values).unwrap() - 2_100).abs();
+        }
+        assert!(changes * 100 <= runs as usize * most_percent, "sd {sd}: {changes} of {runs}");
+        assert!(off * 100 <= off_median * 115, "sd {sd}: {off} against {off_median} for the plain median");
+    }
+}
+
+#[test]
+fn dear_winter_months_are_no_lasting_change_once_a_year_shows_them() {
+    // About 2,000 a month; three dear winter months each year.
+    let winter = |period: usize| match period % 12 {
+        0 => 2_400,
+        1 => 2_700,
+        2 => 2_500,
+        _ => 2_000 + (period as i128 % 3) * 20,
+    };
+    let values: Vec<i128> = (0..27).map(winter).collect();
+    assert_eq!(values.len(), MAX_USUAL_PERIODS + SEASON_PERIODS + 6);
+    let usual = typical(&values).unwrap();
+    assert!(!usual.since_change && usual.value < 2_100, "{usual:?}");
+    // Without a year before, three dear months look like a change.
+    assert!(typical(&values[3..15]).unwrap().since_change);
+}
+
 #[test]
 fn fewer_than_three_periods_show_nothing_usual() {
     assert_eq!(typical(&[]), None);

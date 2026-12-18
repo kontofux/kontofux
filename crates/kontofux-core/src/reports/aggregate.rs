@@ -81,7 +81,7 @@ use super::recurring::SeriesStatus;
 use super::scope::ReportScope;
 use super::stats::div_round;
 use super::transfers::TransferCounterpart;
-use super::usual::{typical, MAX_USUAL_PERIODS, MIN_USUAL_PERIODS};
+use super::usual::{typical, MAX_USUAL_PERIODS, MIN_USUAL_PERIODS, SEASON_PERIODS};
 use crate::{AccountType, Currency, Date, Money, MoneyError};
 
 /// The figures of one period in one scope.
@@ -465,13 +465,15 @@ impl Filter<'_> {
     }
 
     /// The latest complete periods before period `index`, at most
-    /// [`MAX_USUAL_PERIODS`], the oldest first: what usual amounts,
-    /// averages, suggestions and the forecast look at.
+    /// [`MAX_USUAL_PERIODS`] and [`SEASON_PERIODS`] before them, the oldest
+    /// first: what usual amounts (the latest twelve, the others to tell a
+    /// season), averages, suggestions and the forecast (the latest twelve)
+    /// look at.
     pub(super) fn complete_before(&self, index: usize) -> Vec<Period> {
         let mut periods: Vec<Period> = (self.first_period()..index.min(self.periods().len()))
             .rev()
             .filter(|&index| self.is_complete(index))
-            .take(MAX_USUAL_PERIODS)
+            .take(MAX_USUAL_PERIODS + SEASON_PERIODS)
             .map(|index| self.periods()[index])
             .collect();
         periods.reverse();
@@ -889,8 +891,9 @@ impl Analysis {
         let sums = self.sums(filter, period.start, period.end);
         let totals = &sums.totals;
         let periods = filter.complete_before(index);
+        let latest = &periods[periods.len().saturating_sub(MAX_USUAL_PERIODS)..];
         let history: Vec<Sums> =
-            periods.iter().map(|previous| self.sums(filter, previous.start, previous.end)).collect();
+            latest.iter().map(|previous| self.sums(filter, previous.start, previous.end)).collect();
         let is_current = index + 1 == filter.periods().len();
         let uncategorised_count = [&sums.income, &sums.spending]
             .iter()
@@ -923,7 +926,7 @@ impl Analysis {
             saved: money(totals.saved(), currency)?,
             savings_rate_permille: savings_rate(totals.saved(), totals.income()),
             usual: self.usual_before(filter, index, &periods)?,
-            complete_before: periods.len(),
+            complete_before: latest.len(),
             spending_by_category,
             income_by_category,
             moved_in_by_account: self.moved_lines(&sums.moved_in, currency)?,
