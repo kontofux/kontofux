@@ -924,7 +924,7 @@ fn a_card_bill_is_moved_to_the_card_where_its_purchases_are_known() {
     assert_eq!((giro.spending, giro.moved_out, giro.left_over), (eur(0), eur(80_000), eur(-80_000)));
     assert_eq!(giro.moved_out_by_account[0].children[0].kind, LineKind::Account(TransferCounterpart::Account(card)));
     let all = report(&analysis, ReportScope::All, 0);
-    assert_eq!((all.spending, all.moved_out), (eur(80_000), eur(0)), "the purchases, once");
+    assert_eq!((all.spending, all.moved_out), (eur(80_000), eur(80_000)), "the purchases, once; the bill visible");
 }
 
 #[test]
@@ -1462,7 +1462,6 @@ fn no_money_vanishes_from_every_figure_in_any_selection() {
     let first_of = |account: u64| {
         database.transactions.iter().filter(|tx| tx.account_id == account).map(|tx| tx.booking_date).min()
     };
-    let card_statement = key(&database, BuiltinCategory::CreditCardStatement);
 
     for scope in scopes {
         let in_scope = |account: u64| match scope {
@@ -1509,12 +1508,6 @@ fn no_money_vanishes_from_every_figure_in_any_selection() {
                     }
                     _ if assignment.source == crate::reports::AssignmentSource::SecuritiesTrade => {
                         depot_ids.iter().all(|&depot| in_scope(depot))
-                    }
-                    _ if assignment.category_id == Some(card_statement) => {
-                        accounts.iter().any(|&account| {
-                            database.account(account).unwrap().account_type == AccountType::CreditCard
-                                && present(account)
-                        }) || tx.amount.minor() > 0
                     }
                     _ => false,
                 };
@@ -1594,4 +1587,41 @@ fn a_savings_plan_for_a_person_is_spending() {
     push(&mut database, tx(GIRO, "Fondsbank", "Fondssparplan 4711", -10_000, date(2026, 2, 4)));
     let r = report(&Analysis::build(&database, date(2026, 2, 20)), ReportScope::All, 0);
     assert_eq!((r.spending, r.moved_out), (eur(5_000), eur(10_000)));
+}
+
+#[test]
+fn a_card_without_any_transactions_paid_by_transfer_is_spending() {
+    let mut database = database();
+    let card = database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
+    database.account_mut(card).unwrap().iban = Some(iban(5));
+    for month in 1..=4 {
+        let paid = tx(GIRO, "Bank", "Ausgleich", -80_000, date(2026, month, 1));
+        push(&mut database, Transaction { counterparty_iban: Some(iban(5)), ..paid });
+    }
+    let analysis = Analysis::build(&database, date(2026, 4, 20));
+
+    let spending: Vec<Money> =
+        analysis.trend(ReportScope::All, usize::MAX).unwrap().iter().map(|point| point.spending).collect();
+
+    assert_eq!(spending, [eur(80_000); 4], "its purchases are missing");
+}
+
+#[test]
+fn a_card_bill_without_the_cards_own_booking_is_never_guessed_away() {
+    let mut database = database();
+    let visa = database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
+    let plain = database.add_account("Cards", "Kreditkarte".to_string(), AccountType::CreditCard, eur(0));
+    push(&mut database, tx(visa, "Zalando SE", "", -10_000, date(2026, 2, 2)));
+    push(&mut database, tx(plain, "Thalia", "", -20_000, date(2026, 2, 3)));
+    // Maybe for a second Visa card that isn't in Kontofux.
+    push(&mut database, tx(GIRO, "Barclays Visa", "Kreditkartenabrechnung", -80_000, date(2026, 2, 25)));
+    let analysis = Analysis::build(&database, date(2026, 2, 27));
+
+    let all = report(&analysis, ReportScope::All, 0);
+    assert_eq!((all.spending, all.moved_out), (eur(30_000), eur(80_000)), "visible, never in no figure");
+    assert_eq!(
+        all.moved_out_by_account[0].children[0].kind,
+        LineKind::Account(TransferCounterpart::Unknown),
+        "two cards may be meant"
+    );
 }

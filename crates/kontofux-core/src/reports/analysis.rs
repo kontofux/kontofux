@@ -206,7 +206,9 @@ pub struct Analysis {
     pub(super) trade_depots: Vec<Vec<u32>>,
     /// The credit cards (by index) card bills may be for: the few
     /// different sets (see `Row::bill`); empty for a card not in Kontofux.
-    pub(super) bill_cards: Vec<Vec<u32>>,
+    /// With whether the bill's text names them (by their scheme, or there is
+    /// no other card).
+    pub(super) bill_cards: Vec<(Vec<u32>, bool)>,
     /// By transaction id: the index of its series in `recurring`.
     pub(super) series_of: HashMap<u64, u32>,
 }
@@ -270,7 +272,7 @@ impl Analysis {
         let mut occurrences = Vec::new();
         let mut ahead = HashMap::new();
         let mut trade_depots: Vec<Vec<u32>> = Vec::new();
-        let mut bill_cards: Vec<Vec<u32>> = Vec::new();
+        let mut bill_cards: Vec<(Vec<u32>, bool)> = Vec::new();
         let card_names = CardNames::new(database);
         let recurring_window =
             today.add_days(-recurring::LONG_LOOKBACK_DAYS)..=today.add_days(recurring::LOOKAHEAD_DAYS);
@@ -332,7 +334,8 @@ impl Analysis {
             let is_bill =
                 category != NONE && categories[category as usize].builtin == Some(BuiltinCategory::CreditCardStatement);
             let bill = if is_bill {
-                let cards: Vec<u32> = card_names.cards_of(tx).into_iter().map(&mut index_of).collect();
+                let (cards, named) = card_names.cards_of(tx);
+                let cards = (cards.into_iter().map(&mut index_of).collect(), named);
                 let known = bill_cards.iter().position(|known| *known == cards);
                 known.unwrap_or_else(|| {
                     bill_cards.push(cards);
@@ -763,8 +766,9 @@ impl CardNames {
 
     /// The cards a bill `tx` may be for: those of the scheme its text names
     /// (or of an unknown one), else all; none if it names only schemes no
-    /// card in Kontofux has.
-    fn cards_of(&self, tx: &Transaction) -> Vec<u64> {
+    /// card in Kontofux has. And whether that names them: a scheme of theirs,
+    /// or no scheme and only one card.
+    fn cards_of(&self, tx: &Transaction) -> (Vec<u64>, bool) {
         let text = [Some(tx.counterparty.as_str()), Some(tx.purpose.as_str()), tx.booking_text.as_deref()]
             .into_iter()
             .flatten()
@@ -772,11 +776,11 @@ impl CardNames {
             .collect::<Vec<_>>()
             .join(" ");
         let named = schemes(&text);
-        self.cards
-            .iter()
-            .filter(|(_, own)| named.is_empty() || own.is_empty() || own.iter().any(|scheme| named.contains(scheme)))
-            .map(|(id, _)| *id)
-            .collect()
+        let fits = |own: &Vec<&str>| own.iter().any(|scheme| named.contains(scheme));
+        let possible: Vec<&(u64, Vec<&str>)> =
+            self.cards.iter().filter(|(_, own)| named.is_empty() || own.is_empty() || fits(own)).collect();
+        let exact = if named.is_empty() { self.cards.len() == 1 } else { possible.iter().all(|(_, own)| fits(own)) };
+        (possible.into_iter().map(|(id, _)| *id).collect(), exact)
     }
 }
 
