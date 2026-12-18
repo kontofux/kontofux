@@ -158,6 +158,8 @@ mod imp {
         #[template_child]
         pub switcher_breakpoint: TemplateChild<adw::Breakpoint>,
         #[template_child]
+        pub cards_breakpoint: TemplateChild<adw::Breakpoint>,
+        #[template_child]
         pub view_switcher: TemplateChild<adw::ViewSwitcher>,
         #[template_child]
         pub switcher_bar: TemplateChild<adw::ViewSwitcherBar>,
@@ -598,7 +600,8 @@ impl KontofuxWindow {
         let main = imp.stack.visible_child_name().as_deref() == Some("main");
         let views = main && imp.content_stack.visible_child_name().as_deref() == Some("views");
         // The switcher's own breakpoint, or the one of a narrow window.
-        let at_the_bottom = self.current_breakpoint().is_some();
+        let at_the_bottom =
+            self.current_breakpoint().is_some_and(|breakpoint| breakpoint != *self.imp().cards_breakpoint);
         imp.view_switcher.set_visible(views && !at_the_bottom);
         imp.switcher_bar.set_reveal(views && at_the_bottom);
         imp.sidebar_button.set_visible(main && imp.split_view.is_collapsed());

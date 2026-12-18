@@ -981,6 +981,37 @@ mod tests {
         });
     }
 
+    /// Where two cards stand side by side: wider than the cards breakpoint
+    /// (`window.ui`) beside the widest sidebar (280 px), less the
+    /// page's margins (2 × 24) and the space between them (16).
+    fn room_for_one_of_two_cards(scale: f64) -> i32 {
+        let ui = include_str!("../resources/window.ui");
+        let after = &ui[ui.find("id=\"cards_breakpoint\"").expect("the cards breakpoint")..];
+        let width = after.split("max-width: ").nth(1).and_then(|rest| rest.split("sp").next()).unwrap();
+        let width: f64 = width.parse().unwrap();
+        ((width * scale) as i32 - 280 - 2 * 24 - 16) / 2
+    }
+
+    #[test]
+    fn two_cards_fit_beside_the_sidebar_wherever_they_stand_side_by_side() {
+        crate::display_test::with_gtk(|| {
+            for scale in [1.0, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                let amount = label(&["title-1", "numeric"]);
+                amount.set_label("-1.234.567,89 €");
+                let change = label(&["numeric"]);
+                change.set_label("+123.456,78 € since 28 Nov");
+                let content = vertical(6);
+                content.append(&amount);
+                content.append(&change);
+                let frame = card(&content);
+                let natural = frame.measure(gtk::Orientation::Horizontal, -1).1;
+                let room = room_for_one_of_two_cards(scale);
+                assert!(natural <= room, "text {scale}: {natural} of {room}: the amount would break");
+            }
+        });
+    }
+
     #[test]
     fn every_period_toggle_name_maps_to_its_period() {
         use kontofux_core::BalancePeriod;
