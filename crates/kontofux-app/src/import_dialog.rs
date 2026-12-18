@@ -140,7 +140,15 @@ impl FileAccount {
                 .filter(|c| !c.is_empty())
                 .or_else(|| iban.and_then(sepa::german_bank_code))
         };
-        let bic = |bic: Option<&str>| bic.map(sepa::normalize_iban).filter(|b| b.len() >= 8).map(|b| b[..8].to_owned());
+        // An account's BIC is free text, and the file's comes from outside:
+        // only well-formed ones count, by their bank and place (8 ASCII
+        // letters and digits; also never a slice inside a character).
+        let bic = |bic: Option<&str>| {
+            bic.and_then(|bic| sepa::validate_bic(bic).ok()).map(|mut bic| {
+                bic.truncate(8);
+                bic
+            })
+        };
         let ours = code(self.iban.as_deref(), self.bank_code.as_deref());
         let theirs = code(account.iban.as_deref(), account.bank_code.as_deref());
         if ours.is_some() && theirs.is_some() {
@@ -764,6 +772,20 @@ mod tests {
         db.account_mut(same).unwrap().iban = None;
         db.account_mut(same).unwrap().bic = Some("COBADEFF".into());
         assert_eq!(group(&db, None), "Commerzbank Accounts", "by the BIC without its branch");
+    }
+
+    /// An account's BIC is free text, a file's comes from outside: one
+    /// with a character of two bytes across byte 8 once crashed the dialog.
+    #[test]
+    fn a_bic_that_is_no_bic_matches_nothing_and_breaks_nothing() {
+        let mut db = Database::default();
+        let zero = Money::zero(Currency::EUR);
+        let typed = db.add_account("Typed", "Savings".into(), AccountType::Savings, zero);
+        db.account_mut(typed).unwrap().bic = Some("Société Générale".into());
+        let foreign = ParsedStatement { bank_code: None, bic: Some("SOCIéTéGéNéRALE".into()), ..mt940() };
+
+        assert_eq!(NewAccountDraft::suggested(&db, details(&foreign), None, &[]).group, "Imported Accounts");
+        assert_eq!(NewAccountDraft::suggested(&db, details(&mt940()), None, &[]).group, "Imported Accounts");
     }
 
     #[test]
