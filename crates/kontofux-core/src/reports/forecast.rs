@@ -79,7 +79,7 @@ pub struct Forecast {
     pub due_in: Money,
     /// Their money out, as a magnitude.
     pub due_out: Money,
-    /// Pending entries the bank already dates after the period's end, by
+    /// Entries the bank already dates after the period's end, booked or not, by
     /// date; in no amount here.
     pub ahead: Vec<AheadPayment>,
     /// The salary is late: the period has no end to forecast.
@@ -287,12 +287,12 @@ impl Analysis {
         !ahead && self.counts(row.account, row.currency, accounts)
     }
 
-    /// The pending entries dated after the period's end, by date.
+    /// The entries dated after the period's end, by date.
     fn ahead_payments(&self, accounts: &Accounts) -> Vec<AheadPayment> {
         let mut ahead: Vec<AheadPayment> = self
             .rows_between(self.today, self.today)
             .iter()
-            .filter(|row| row.pending && row.booked > accounts.filter.end())
+            .filter(|row| row.booked > accounts.filter.end())
             .filter(|row| self.counts(row.account, row.currency, accounts) && !self.internal(row.counterpart, accounts))
             .map(|row| AheadPayment {
                 transaction: row.transaction,

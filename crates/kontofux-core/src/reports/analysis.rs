@@ -198,7 +198,7 @@ pub struct Analysis {
     /// The recurring payments over all accounts, sorted (see
     /// `RecurringReport::series`).
     pub(super) recurring: Vec<Detected>,
-    /// Entries not booked yet that the bank dates after today, by
+    /// Entries the bank dates after today, by
     /// transaction id: their counterparty.
     pub(super) ahead: HashMap<u64, String>,
     /// The securities accounts (by index) trades found by their text may be
@@ -303,7 +303,7 @@ impl Analysis {
             }
             let account = index_of(tx.account_id);
             let day = tx.booking_date.min(today);
-            if tx.booking_date > today && !tx.status.is_booked() {
+            if tx.booking_date > today {
                 ahead.insert(tx.id, tx.counterparty.trim().chars().take(salary::MAX_PAYER_NAME_LEN).collect());
             }
             // What a rule for a group of uncategorised ones could take over.

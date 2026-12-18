@@ -464,3 +464,14 @@ fn one_large_transfer_to_savings_is_no_everyday_spending() {
     assert_eq!(projection.everyday_out, plain.everyday_out);
     assert_eq!((projection.low_end, projection.high_end), (plain.low_end, plain.high_end));
 }
+
+#[test]
+fn a_booked_entry_dated_after_the_period_end_is_listed_too() {
+    let mut database = history();
+    push(&mut database, tx("Hausverwaltung", -95_000, date(2026, 12, 1)));
+
+    let forecast = forecast(&database, date(2026, 11, 28), ReportScope::All);
+
+    let ahead: Vec<_> = forecast.ahead.iter().map(|p| (p.name.as_str(), p.date)).collect();
+    assert_eq!(ahead, [("Hausverwaltung", date(2026, 12, 1))], "counted in no figure, but named");
+}
