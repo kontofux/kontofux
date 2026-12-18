@@ -318,6 +318,9 @@ struct State {
     model: RowModel,
     /// Ids of transactions the user expanded.
     expanded: RefCell<HashSet<u64>>,
+    /// A transaction to show once its row is there (see
+    /// [`TransactionsView::reveal`]).
+    reveal: Cell<Option<u64>>,
     settings: Cell<Settings>,
     /// The columns of every transaction row; changed only through
     /// [`State::set_columns`].
@@ -612,6 +615,20 @@ impl State {
         self.rows_changed();
         let steps = self.warmup.borrow_mut().rows_changed(self.rows_state());
         self.take_steps(steps);
+        self.reveal_waiting();
+    }
+
+    /// Shows the transaction waiting to be revealed, once it has a row: its
+    /// month opened, the row expanded, in view and with the focus.
+    fn reveal_waiting(self: &Rc<Self>) {
+        let Some(id) = self.reveal.get() else { return };
+        let Some(month) = self.list.borrow().month_of(id) else { return };
+        self.reveal.set(None);
+        if self.list.borrow().is_collapsed(month) {
+            self.set_collapsed(month, false);
+        }
+        self.expanded.borrow_mut().insert(id);
+        self.focus_transaction(id);
     }
 
     /// Runs `f` with the rows and whether each is shown.
@@ -789,6 +806,7 @@ impl TransactionsView {
             model: RowModel::new(Rc::clone(&list)),
             list,
             expanded: RefCell::default(),
+            reveal: Cell::default(),
             settings: Cell::default(),
             columns: Cell::default(),
             callbacks,
@@ -975,6 +993,21 @@ impl TransactionsView {
         if let Some(only) = refresh {
             self.state.refresh_details(if reload { None } else { only.as_ref() });
         }
+    }
+
+    /// Shows transaction `id` in the list (once it is loaded, if it isn't
+    /// yet): its month opened, the row expanded, scrolled to and focused. A
+    /// search that hides it is cleared.
+    pub(crate) fn reveal(&self, id: u64) {
+        // A search typed (also one still waiting for the rows' search texts)
+        // may hide it.
+        let hidden = !self.search_entry.text().is_empty() && self.state.list.borrow().position_of(id).is_none();
+        if hidden {
+            self.search_entry.set_text("");
+            self.state.change_filter(|filter| filter.set_search(""));
+        }
+        self.state.reveal.set(Some(id));
+        self.state.reveal_waiting();
     }
 
     /// Shows only the transactions of `selection` (`None`: all again).
@@ -3063,6 +3096,44 @@ mod tests {
     /// Other rows used to start at their end when the first one was
     /// another (rows have no height before they are laid out), and all
     /// about 200 rows GTK asks for got their widgets at once.
+    #[test]
+    fn a_revealed_transaction_is_shown_expanded_and_focused_even_before_it_is_loaded() {
+        crate::display_test::with_gtk(|| {
+            let database = big_database(BigDatabase { accounts: 1, years: 3, per_month: 10 });
+            // An old one, far down the list, in a month collapsed below.
+            let old = database.transactions.iter().min_by_key(|tx| (tx.booking_date, tx.id)).unwrap().id;
+            let (view, pages, window) = unopened_view();
+            pages.set_visible_child_name("transactions");
+            // Asked for before the rows are there: shown once they are.
+            view.reveal(old);
+            assert_eq!(view.state.reveal.get(), Some(old));
+            let source =
+                Source { database: &database, account_ids: None, analysis: None, settings: Settings::default() };
+            view.catch_up(CatchUp::Reload, &source, true);
+            lay_out_pages(&pages);
+            assert_eq!(view.state.reveal.get(), None);
+            assert!(view.state.list.borrow().position_of(old).is_some());
+            assert!(view.state.expanded.borrow().contains(&old));
+
+            // Again, with its month collapsed and a search hiding it.
+            view.state.expanded.borrow_mut().clear();
+            let month = view.state.list.borrow().month_of(old).unwrap();
+            view.state.set_collapsed(month, true);
+            view.search_entry.set_text("no such text");
+            view.state.change_filter(|filter| filter.set_search("no such text"));
+            view.reveal(old);
+            lay_out_pages(&pages);
+            assert!(!view.state.list.borrow().is_collapsed(month));
+            assert!(view.state.list.borrow().position_of(old).is_some(), "the search is cleared");
+            assert_eq!(view.search_entry.text(), "");
+            assert!(view.state.expanded.borrow().contains(&old));
+            let list_view = view.state.list_view.get().and_then(glib::WeakRef::upgrade).unwrap();
+            assert!(position_of(&view).value() > 0.0, "scrolled down to it");
+            assert!(list_view.focus_child().is_some(), "a row has the focus");
+            window.destroy();
+        });
+    }
+
     #[test]
     fn other_rows_start_at_the_top_however_far_down_the_list_was() {
         crate::display_test::with_gtk(|| {

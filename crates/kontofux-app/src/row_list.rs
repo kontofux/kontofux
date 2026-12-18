@@ -158,6 +158,11 @@ impl RowList {
         self.by_id.contains_key(&id)
     }
 
+    /// The month heading transaction `id` is under, if it has a row.
+    pub fn month_of(&self, id: u64) -> Option<MonthKey> {
+        self.by_id.get(&id).map(|row| month_of(row.date))
+    }
+
     /// Where transaction `id` is shown, if it is.
     pub fn position_of(&self, id: u64) -> Option<usize> {
         let index = self.index_of(self.by_id.get(&id)?)?;

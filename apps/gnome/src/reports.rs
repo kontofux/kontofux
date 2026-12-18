@@ -330,6 +330,16 @@ impl KontofuxWindow {
         self.show_drill_down(DrillDown { target: DrillTarget::Transactions(ids), label: label.to_string() });
     }
 
+    /// Opens the Transactions tab at transaction `id`, in the whole list of
+    /// the selection (no drill-down), expanded and focused.
+    pub(crate) fn reveal_transaction(&self, id: u64) {
+        if self.imp().drill_down.take().is_some() {
+            self.apply_drill_down();
+        }
+        self.imp().view_stack.set_visible_child_name("transactions");
+        self.transactions_view().reveal(id);
+    }
+
     /// Shows the transactions behind a figure on the Transactions tab.
     fn show_drill_down(&self, drill_down: DrillDown) {
         self.imp().drill_down.replace(Some(drill_down));

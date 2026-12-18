@@ -260,7 +260,7 @@ impl KontofuxWindow {
             let Some(cards) = win.imp().overview_cards.get() else { return };
             let id = usize::try_from(row.index()).ok().and_then(|index| cards.latest_ids.borrow().get(index).copied());
             if let Some(id) = id {
-                win.show_transactions(&gettext("Transaction"), vec![id]);
+                win.reveal_transaction(id);
             }
         });
 
