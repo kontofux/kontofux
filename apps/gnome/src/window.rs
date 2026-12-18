@@ -581,16 +581,17 @@ impl KontofuxWindow {
     }
 
     /// Shows the view switcher in the header or, where a breakpoint says
-    /// that it has no room there, at the bottom, and the sidebar button
-    /// where the sidebar is collapsed, all only on the main view.
+    /// that it has no room there, at the bottom, only with the views; and
+    /// the sidebar button where the sidebar is collapsed, on the main page
+    /// whatever it shows (its groups stay when no account is left).
     pub(crate) fn update_adaptive_chrome(&self) {
         let imp = self.imp();
-        let main = imp.stack.visible_child_name().as_deref() == Some("main")
-            && imp.content_stack.visible_child_name().as_deref() == Some("views");
+        let main = imp.stack.visible_child_name().as_deref() == Some("main");
+        let views = main && imp.content_stack.visible_child_name().as_deref() == Some("views");
         // The switcher's own breakpoint, or the one of a narrow window.
         let at_the_bottom = self.current_breakpoint().is_some();
-        imp.view_switcher.set_visible(main && !at_the_bottom);
-        imp.switcher_bar.set_reveal(main && at_the_bottom);
+        imp.view_switcher.set_visible(views && !at_the_bottom);
+        imp.switcher_bar.set_reveal(views && at_the_bottom);
         imp.sidebar_button.set_visible(main && imp.split_view.is_collapsed());
     }
 
@@ -1637,16 +1638,31 @@ impl KontofuxWindow {
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
 
+        // Opened from the account's row (its menu): the focus would go back
+        // to that row, which goes away, so the row now at its place gets it.
+        let row = accounts::find_row(&self.imp().account_list, AccountFilter::Account(id));
+        let from_row = row.filter(|row| self.focus().is_some_and(|focus| focus.is_ancestor(row)));
+        let place = Rc::new(Cell::new(None));
         let weak_win = self.downgrade();
+        let deleted_from = Rc::clone(&place);
         dialog.connect_response(Some("delete"), move |_, _| {
             let Some(win) = weak_win.upgrade() else {
                 return;
             };
+            // Before the deletion takes the row out of the list.
+            let index = from_row.as_ref().map(gtk::ListBoxRow::index).filter(|index| *index >= 0);
             let deleted = win.app().core().with_backup(BackupReason::BeforeAccountDeletion, |core| {
                 core.mutate_with_undo(Change::Ledger, |db| if db.remove_account(id) { Ok(()) } else { Err(()) })
             });
             if let Some(Ok(((), token))) = deleted {
+                deleted_from.set(index);
                 win.show_undo_toast(&gettext("“{name}” deleted").replace("{name}", &name), token);
+            }
+        });
+        let weak_win = self.downgrade();
+        dialog.connect_closed(move |_| {
+            if let (Some(win), Some(index)) = (weak_win.upgrade(), place.take()) {
+                accounts::focus_row_at_soon(&win.imp().account_list, index);
             }
         });
         dialog.present(Some(self));

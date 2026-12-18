@@ -178,10 +178,15 @@ impl SidebarRows {
 
         let shape = row_keys(data, &accounts);
         if shape != self.shape {
-            let focused = focused_row(account_list).map(|row| row.widget_name());
+            let focused = focused_row(account_list).map(|row| (row.widget_name(), row.index()));
             let scrolled = account_list.adjustment().map(|adjustment| (adjustment.value(), adjustment));
             self.rebuild(account_list, shape, data.groups, callbacks());
-            if let Some(row) = focused.and_then(|name| find_row_by_name(account_list, &name)) {
+            // A row that went away (deleted from its own menu) leaves the
+            // focus to the one now at its place.
+            let to_focus = focused.and_then(|(name, index)| {
+                find_row_by_name(account_list, &name).or_else(|| row_at_or_last(account_list, index))
+            });
+            if let Some(row) = to_focus {
                 row.grab_focus();
             }
             // The new rows have no place yet, so focusing one may have
@@ -258,9 +263,29 @@ impl SidebarRows {
 /// in a moment: a row just added has no place yet, and a menu or dialog
 /// closing now first gives the focus back to where it was.
 pub(crate) fn focus_row_soon(account_list: &gtk::ListBox, filter: AccountFilter) {
-    let Some(row) = find_row(account_list, filter) else {
-        return;
-    };
+    if let Some(row) = find_row(account_list, filter) {
+        focus_soon(row);
+    }
+}
+
+/// [`focus_row_soon`] for the row at `index`, or the last one if there are
+/// fewer: where a deleted row was.
+pub(crate) fn focus_row_at_soon(account_list: &gtk::ListBox, index: i32) {
+    if let Some(row) = row_at_or_last(account_list, index) {
+        focus_soon(row);
+    }
+}
+
+/// The row at `index`, or the last one if there are fewer.
+fn row_at_or_last(account_list: &gtk::ListBox, index: i32) -> Option<gtk::ListBoxRow> {
+    account_list.row_at_index(index.max(0)).or_else(|| {
+        // Not every child is a row (a placeholder isn't).
+        std::iter::successors(account_list.last_child(), |child| child.prev_sibling())
+            .find_map(|child| child.downcast().ok())
+    })
+}
+
+fn focus_soon(row: gtk::ListBoxRow) {
     // A frame's tick comes before its layout: by the second one, the row has
     // its place.
     let first = std::cell::Cell::new(true);
@@ -472,8 +497,12 @@ fn build_group_row(
                 column.append(&label);
                 label
             })
-            .collect();
+            .collect::<Vec<_>>();
         row.add_suffix(&column);
+        // A row is described by its (here empty) subtitle only: screen
+        // readers would leave the amounts out.
+        let described_by: Vec<&gtk::Accessible> = labels.iter().map(|label| label.upcast_ref()).collect();
+        row.update_relation(&[gtk::accessible::Relation::DescribedBy(&described_by)]);
         labels
     } else {
         Vec::new()
@@ -927,6 +956,67 @@ mod tests {
             assert_eq!(shown, [("0,00 €".to_string(), false), ("-2,00 $".to_string(), true)]);
             assert_eq!(group.row.subtitle().unwrap_or_default(), "");
             assert!(!group.row.has_css_class("kontofux-negative"));
+        });
+    }
+
+    /// The widget name of the row of `list` with the keyboard focus.
+    fn focused_name(list: &gtk::ListBox) -> Option<String> {
+        focused_row(list).map(|row| row.widget_name().to_string())
+    }
+
+    /// A list in a window (never shown), with `db`'s rows.
+    fn in_window(rows: &mut SidebarRows, db: &kontofux_core::Database) -> (gtk::ListBox, gtk::Window) {
+        let list = gtk::ListBox::new();
+        let window = gtk::Window::builder().child(&list).build();
+        show(rows, &list, db);
+        (list, window)
+    }
+
+    /// Moving a row on and on (Alt+Down) acts on the focused row: a new
+    /// order rebuilds the rows, and the moved one keeps the focus.
+    #[test]
+    fn a_rebuilt_list_gives_the_focus_back_to_the_same_row() {
+        crate::display_test::with_gtk(|| {
+            let (mut db, giro) = sample();
+            let mut rows = SidebarRows::default();
+            let (list, window) = in_window(&mut rows, &db);
+            let name = widget_name_for(AccountFilter::Account(giro));
+            assert!(find_row_by_name(&list, &name).unwrap().grab_focus());
+            let wallet = db.account_groups[1].id;
+
+            assert!(db.place_account(giro, wallet, None).unwrap());
+            assert!(show(&mut rows, &list, &db), "rebuilt");
+
+            assert_eq!(focused_name(&list), Some(name));
+            assert_eq!(find_row_by_name(&list, &widget_name_for(AccountFilter::Account(giro))).unwrap().index(), 4);
+            window.destroy();
+        });
+    }
+
+    /// A row deleted from its own menu had the focus: the row now at its
+    /// place gets it, the last one at the end.
+    #[test]
+    fn the_focus_of_a_row_that_went_away_goes_to_the_one_at_its_place() {
+        crate::display_test::with_gtk(|| {
+            let (mut db, _) = sample();
+            let wallet = db.account_groups[1].id;
+            let (middle, last) = (db.add_group("Middle").unwrap(), db.add_group("Last").unwrap());
+            db.place_group(middle, Some(wallet)).unwrap();
+            let mut rows = SidebarRows::default();
+            let (list, window) = in_window(&mut rows, &db);
+            let focus = |filter| assert!(find_row_by_name(&list, &widget_name_for(filter)).unwrap().grab_focus());
+
+            focus(AccountFilter::Group(middle));
+            db.remove_empty_group(middle).unwrap();
+            show(&mut rows, &list, &db);
+            assert_eq!(focused_name(&list), Some(widget_name_for(AccountFilter::Group(wallet))));
+
+            focus(AccountFilter::Group(last));
+            db.remove_empty_group(last).unwrap();
+            show(&mut rows, &list, &db);
+            let cash = db.account_groups[1].accounts[0].id;
+            assert_eq!(focused_name(&list), Some(widget_name_for(AccountFilter::Account(cash))));
+            window.destroy();
         });
     }
 
