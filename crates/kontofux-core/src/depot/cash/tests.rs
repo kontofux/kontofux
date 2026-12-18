@@ -390,7 +390,7 @@ fn a_linked_payment_is_money_moved_to_the_depot_not_spending() {
 }
 
 #[test]
-fn recent_texts_of_securities_trades_are_suggested_until_rejected() {
+fn texts_of_securities_trades_are_suggested_until_rejected_however_old() {
     let (mut database, _) = setup();
     let recent = pay(&mut database, GIRO, -10_000, 18, "WP Kauf 4711");
     let plan = pay(&mut database, GIRO, -15_000, 17, "Sparplan ETF");
@@ -399,8 +399,8 @@ fn recent_texts_of_securities_trades_are_suggested_until_rejected() {
     let marked = pay(&mut database, GIRO, -10_000, 18, "Wertpapierkauf");
     database.set_transfer_marks(&HashSet::from([marked]), Some(TransferMark::Transfer));
     let today = date(20);
-    let old = Date::new(2025, 11, 1).unwrap();
-    database
+    let old = Date::new(2023, 11, 1).unwrap();
+    let old = database
         .add_transaction(
             GIRO,
             Transaction {
@@ -414,12 +414,12 @@ fn recent_texts_of_securities_trades_are_suggested_until_rejected() {
 
     let suggestions = database.depot_payment_suggestions(today);
     let suggested: Vec<(u64, Option<u64>)> = suggestions.iter().map(|s| (s.transaction, s.entry)).collect();
-    assert_eq!(suggested, [(recent, None), (plan, None)]);
+    assert_eq!(suggested, [(recent, None), (plan, None), (old, None)], "old ones can be linked too");
 
     database.reject_depot_payment(DEPOT, recent).unwrap();
     assert_eq!(database.depot_settings(DEPOT).unwrap().rejected_payments, [recent]);
     let left: Vec<u64> = database.depot_payment_suggestions(today).iter().map(|s| s.transaction).collect();
-    assert_eq!(left, [plan]);
+    assert_eq!(left, [plan, old]);
     assert_eq!(database.reject_depot_payment(GIRO, plan), Err(DepotError::NotADepot));
 }
 

@@ -51,8 +51,8 @@
 //    pair matching does for transfers.
 // 3. Weaker signs are suggestions the user confirms or rejects
 //    (`payment_suggestions`): a fitting transaction without such a sign or
-//    that isn't unique, or a recent one whose text speaks of a securities
-//    trade.
+//    that isn't unique, or one whose text speaks of a securities trade,
+//    however old (the newest `MAX_PAYMENT_SUGGESTIONS`).
 //
 // Dividends stay income; a positive payment whose purpose names the ISIN
 // or WKN of a security of one depot plus a dividend word is attributed to
@@ -64,6 +64,8 @@
 // rejected for a depot is never linked to it or suggested again.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+
+use aho_corasick::AhoCorasick;
 
 use super::model::{DividendLink, EntryKind, EntryState, PaymentLink};
 use super::{DepotError, DepotSettings, MAX_DIVIDEND_LINKS};
@@ -83,10 +85,9 @@ pub const MAX_PAYMENT_CANDIDATES: usize = 50;
 pub const MAX_PAYMENT_SUGGESTIONS: usize = 100;
 /// Most payments all depots of a database may have rejected.
 pub const MAX_REJECTED_PAYMENTS: usize = 10_000;
-/// How old a transaction suggested only by its text may be: older ones
-/// were recorded long ago or never will be (a savings plan's years of
-/// history at the first setup).
-const TEXT_SUGGESTION_DAYS: i64 = 90;
+/// Parts of the words [`says_securities_trade`] knows: most texts hold none
+/// and needn't be normalised.
+const TRADE_TEXT_PARTS: &[&str] = &["wertpapier", "sparplan", "effekten", "wp"];
 /// Fewest characters a depot number needs (besides leading zeros) to be
 /// looked for in a purpose.
 const MIN_DEPOT_NUMBER_CHARS: usize = 5;
@@ -748,8 +749,8 @@ impl Database {
     /// the user to confirm or reject (see the module documentation), the
     /// most recent first, at most [`MAX_PAYMENT_SUGGESTIONS`]: those whose
     /// amount and date fit an entry without a link (to the nearest such
-    /// entry), and those of the last days whose text speaks of a
-    /// securities trade.
+    /// entry), and those whose text speaks of a securities trade,
+    /// however old.
     pub fn depot_payment_suggestions(&self, today: Date) -> Vec<DepotPaymentSuggestion> {
         if !self.accounts().any(|account| account.account_type == AccountType::Depot) {
             return Vec::new();
@@ -787,14 +788,16 @@ impl Database {
                 }
             })
             .collect();
-        let since = today.add_days(-TEXT_SUGGESTION_DAYS);
+        // However old: a trade in the history that isn't linked stays
+        // spending or income until it is. The list is bounded by count.
+        let parts = AhoCorasick::builder().ascii_case_insensitive(true).build(TRADE_TEXT_PARTS).ok();
         for index in 0..matcher.candidates.len() {
             let tx = matcher.candidates[index];
             if nearest.contains_key(&index)
                 || linked.contains(&tx.id)
                 || tx.transfer.is_some()
-                || tx.booking_date < since
                 || tx.booking_date > today
+                || parts.as_ref().is_some_and(|parts| !parts.is_match(tx.purpose.as_str()))
             {
                 continue;
             }
