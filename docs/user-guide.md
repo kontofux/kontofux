@@ -826,9 +826,12 @@ statements, Kontofux asks for it in that window like for any other TAN,
 naming the account it is for, and offers **Skip**. Your transactions are
 fetched either way. **Skip** synchronizes without those statements: they are
 asked for again on the next day you synchronize, and skipping doesn't count
-as a failure. **Cancel** stops the synchronization, as everywhere. Where your
-bank asks for a TAN each time, **Automatic Fetching…** says so ("Your bank
-asks for a TAN each time."); you can still switch it on.
+as a failure; a TAN you don't answer in time counts as skipped. **Cancel**
+stops the synchronization, as everywhere. If a bank is contacted only for
+statements, the window says so while it logs in ("Fetching statements from
+Sparkasse"), and skipping that TAN skips the statements of all its accounts.
+Where your bank asks for a TAN each time, **Automatic Fetching…** says so
+("Your bank asks for a TAN each time."); you can still switch it on.
 
 **When fetching fails.** A failure is a sentence in the synchronization's
 summary, and the next synchronization tries again on the next day. After

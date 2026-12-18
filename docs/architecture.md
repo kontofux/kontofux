@@ -2148,7 +2148,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (31). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (32). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -2947,16 +2947,24 @@ as delivered that the app hasn't stored:
   accounts, statements }`): the same, in the sync's dialog, after the data of
   all accounts (`documents::fetch_with_sync`). The backend reports each
   account's turn (`Event::Progress`: `AccountData { account }`, then
-  `Statements { account }`, by the index in the request), which the app names
+  `Statements { account }`, by the index in the request; `LoggingIn` before
+  the login), which the app names
   from its own data (`StepNames`, "Fetching statements for Giro") in the
   progress dialog and in the question a TAN brings (`Question::step`). The
   statements' session runs with `Asking::Skippable`: a TAN or approval
   prompt is marked `skippable`, and the user may answer `Answer::Skip`
   (`Operation::ask_tan` then fails with `Interrupted::Skipped`, which doesn't
-  stop the operation). A skip cancels the challenge, which sends nothing; the
-  library hands the dialog back (`Error::Cancelled`, the dialog kept), the
-  call fails with `Failure::Skipped`, and the next account has its turn in the
-  same dialog. Documents stored and acknowledged before stay so; stored ones
+  stop the operation). A skip cancels the challenge; for an account's
+  statements that sends nothing, the library hands the dialog back
+  (`Error::Cancelled`, the dialog kept), the call fails with
+  `Failure::Skipped`, and the next account has its turn in the same dialog.
+  Whatever else ends such a challenge but the user's Cancel (an approval the
+  bank allows no further check of, a prompt unanswered in time) skips it the
+  same way (`Session::give_up`); an unanswered prompt still ends the
+  operation, so the accounts after it are `NotTried`. A bank may refuse the
+  next account while the skipped challenge is open: a failure after a skip in
+  the same request counts as skipped too (`statements::attempts_with_sync`),
+  so skipping one account can't pause another. Documents stored and acknowledged before stay so; stored ones
   not acknowledged come again and are known by their content. Only a request
   that fetches statements along with a sync may mark a prompt skippable
   (`Request::may_skip`, checked by the client). Each account's result is
@@ -2967,9 +2975,10 @@ as delivered that the app hasn't stored:
   (`AccountServices::statements_tan_required`, from `HKEKP`'s or else
   `HKEKA`'s entry in `HIPINS`), the schedule dialog says so; an absent
   requirement is no promise. A request with statements alone (e.g. of a
-  depot "Synchronize All" leaves out) names the first account's statements
-  before it logs in, and a TAN for the login may be skipped too, which skips
-  them all. The one way statements can cost a sync its account data is a
+  depot "Synchronize All" leaves out) is named by its bank while it logs in
+  ("Fetching statements from Sparkasse", `StepNames::logging_in`), and a TAN
+  for the login may be skipped too, which skips the statements of all its
+  accounts and ends the dialog being opened (its end message is sent). The one way statements can cost a sync its account data is a
   helper that dies over them: the app then takes the statements as failed for
   that day, so the next sync runs without them.
 - Schedule (`kontofux_core::statement_schedule`): `AccountLink::statement_fetch`
@@ -2990,7 +2999,9 @@ as delivered that the app hasn't stored:
   whose syncs declined such a TAN and paused, count the same). A PIN the
   user declines for a connection contacted only for statements is
   `Declined`: that connection is skipped (not the series), and asked again
-  on the next day. What went wrong with statements in a sync, and what was
+  on the next day. The app knows the PIN was declined from its own dialog
+  (`Fetched::pin_declined`); a Cancel of anything else, such as the login's
+  TAN, stops the synchronization. What went wrong with statements in a sync, and what was
   skipped, is a sentence of its summary, not a dialog.
 - App (`kontofux_banking_app::statements::{pair, receive}`,
   `kontofux_app::statement_fetch`, `BankService::fetch` with a
