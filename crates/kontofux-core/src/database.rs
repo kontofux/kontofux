@@ -33,8 +33,8 @@ use crate::sepa::normalize_iban;
 use crate::MAX_BALANCE_POINTS;
 use crate::{
     Account, AccountGroup, AccountLink, AccountType, Attachment, BackendId, BackendState, BalancePeriod, BalancePoint,
-    BankConnection, BankExtras, Category, Currency, CurrencyFlow, Date, DismissedBooking, FinancialSummary, Money,
-    MoneyError, PaymentOrder, StatementRecord, Transaction, TransactionSource, Transactions,
+    BankConnection, BankExtras, Category, Currency, Date, DismissedBooking, Money, MoneyError, PaymentOrder,
+    StatementRecord, Transaction, TransactionSource, Transactions,
 };
 use kontofux_model::money::CurrencyTotals;
 
@@ -609,43 +609,20 @@ impl Database {
         before - self.dismissed_bookings.len()
     }
 
-    /// Income and spending totals for the most recent month present in the
-    /// transaction history, but not after `today`'s month (a scheduled or
-    /// mistyped future entry must not take the overview over), split by
-    /// currency (see [`FinancialSummary`]).
-    /// Within each currency, income is the sum of positive amounts, spending
-    /// the (positive) sum of negative amounts.
-    ///
-    /// `account_ids` restricts this to the given accounts (e.g. every
-    /// account in one group); `None` includes every account. The "most
-    /// recent month" is also computed within that same restriction, so
-    /// filtering to an account whose latest activity was two months ago
-    /// shows that month, not whatever the globally-latest one happens to be.
-    pub fn financial_summary(&self, account_ids: Option<&[u64]>, today: Date) -> Result<FinancialSummary, MoneyError> {
-        let mut flows = LatestMonthFlows::new(today);
-        for tx in self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)) {
-            flows.add(tx);
-        }
-        flows.summary()
-    }
-
-    /// What the Overview shows of the given accounts: the
-    /// [`Self::financial_summary`] up to `today`, the
+    /// What the Overview shows of the given accounts at once: the
     /// [`Self::total_balances`] and the [`Self::balance_history`] by
-    /// `period`, from one pass over the transactions instead of one per
-    /// figure. Each figure fails on its own, as the separate functions do.
-    pub fn overview_figures(&self, account_ids: Option<&[u64]>, period: BalancePeriod, today: Date) -> OverviewFigures {
+    /// `period`. Each figure fails on its own, as the separate functions
+    /// do. (Income, spending and the change of the balance come from the
+    /// report analysis, as in the Reports tab.)
+    pub fn overview_figures(&self, account_ids: Option<&[u64]>, period: BalancePeriod) -> OverviewFigures {
         let scope = BalanceScope::of(self, account_ids);
-        let mut flows = LatestMonthFlows::new(today);
         let mut sums = PeriodSums::new(period);
         for tx in self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)) {
-            flows.add(tx);
             if !scope.depots.contains(&tx.account_id) {
                 sums.add(tx);
             }
         }
         OverviewFigures {
-            summary: flows.summary(),
             totals: self.total_balances(account_ids),
             history: sums.finish().and_then(|sums| self.history_from(&scope, &sums, period)),
         }
@@ -672,8 +649,7 @@ impl Database {
     /// or before its end. Before a depot's first snapshot with a total it
     /// adds nothing; history is never invented for it.
     ///
-    /// `account_ids` restricts this to the given accounts, same as
-    /// [`Self::financial_summary`].
+    /// `account_ids` restricts this to the given accounts (`None`: all).
     pub fn balance_history(
         &self,
         account_ids: Option<&[u64]>,
@@ -1025,8 +1001,6 @@ fn moves_balance(tx: &Transaction) -> bool {
 /// [`Database::overview_figures`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverviewFigures {
-    /// See [`Database::financial_summary`].
-    pub summary: Result<FinancialSummary, MoneyError>,
     /// See [`Database::total_balances`].
     pub totals: Result<Vec<Money>, MoneyError>,
     /// See [`Database::balance_history`].
@@ -1050,61 +1024,6 @@ impl<'a> BalanceScope<'a> {
             .map(|account| account.id)
             .collect();
         BalanceScope { accounts, depots }
-    }
-}
-
-/// Income and spending per currency of the latest month with a
-/// transaction, not after today's month, collected in one pass in any
-/// order (see [`Database::financial_summary`]).
-struct LatestMonthFlows {
-    this_month: (i32, u32),
-    month: Option<(i32, u32)>,
-    /// (income, spending) per currency of `month`, both as positive sums;
-    /// `None` once one overflowed.
-    flows: Option<BTreeMap<Currency, (i128, i128)>>,
-}
-
-impl LatestMonthFlows {
-    fn new(today: Date) -> Self {
-        LatestMonthFlows { this_month: (today.year(), today.month()), month: None, flows: Some(BTreeMap::new()) }
-    }
-
-    fn add(&mut self, tx: &Transaction) {
-        let month = (tx.booking_date.year(), tx.booking_date.month());
-        if month > self.this_month || self.month.is_some_and(|latest| month < latest) {
-            return;
-        }
-        if self.month != Some(month) {
-            // A later month: what the earlier one had doesn't count.
-            self.month = Some(month);
-            self.flows = Some(BTreeMap::new());
-        }
-        let Some(flows) = &mut self.flows else { return };
-        let (income, spending) = flows.entry(tx.amount.currency()).or_insert((0, 0));
-        let minor = i128::from(tx.amount.minor());
-        let total = if minor < 0 { spending } else { income };
-        match total.checked_add(minor.abs()) {
-            Some(sum) => *total = sum,
-            None => self.flows = None,
-        }
-    }
-
-    fn summary(self) -> Result<FinancialSummary, MoneyError> {
-        let Some(period) = self.month else {
-            return Ok(FinancialSummary { period: None, by_currency: vec![] });
-        };
-        let by_currency = self
-            .flows
-            .ok_or(MoneyError::Overflow)?
-            .into_iter()
-            .map(|(currency, (income, spending))| {
-                Ok(CurrencyFlow {
-                    income: Money::from_minor_i128(income, currency)?,
-                    spending: Money::from_minor_i128(spending, currency)?,
-                })
-            })
-            .collect::<Result<_, MoneyError>>()?;
-        Ok(FinancialSummary { period: Some(period), by_currency })
     }
 }
 
@@ -1190,9 +1109,6 @@ mod tests {
     use crate::reports::{PeriodMode, PeriodOwner};
     use crate::test_util::DEMO_DAY;
     use crate::{AttachmentKind, BlobId, Timestamp};
-
-    /// "Today" for the financial summary tests: after every test month.
-    const SUMMARY_DAY: Date = Date::new(2026, 12, 31).unwrap();
 
     fn eur(minor: i64) -> Money {
         Money::from_minor(minor, Currency::EUR)
@@ -1829,103 +1745,17 @@ mod tests {
         for database in [Database::seeded(DEMO_DAY), generated, Database::default()] {
             for scope in [None, Some(&[1][..]), Some(&[2, 3][..])] {
                 for period in [BalancePeriod::Day, BalancePeriod::Month, BalancePeriod::Year] {
-                    for today in [DEMO_DAY, SUMMARY_DAY, Date::new(2025, 6, 15).unwrap()] {
-                        let figures = database.overview_figures(scope, period, today);
+                    let figures = database.overview_figures(scope, period);
 
-                        assert_eq!(figures.summary, database.financial_summary(scope, today));
-                        assert_eq!(figures.totals, database.total_balances(scope));
-                        assert_eq!(figures.history, database.balance_history(scope, period));
-                    }
+                    assert_eq!(figures.totals, database.total_balances(scope));
+                    assert_eq!(figures.history, database.balance_history(scope, period));
                 }
             }
         }
     }
 
     #[test]
-    fn an_overflow_in_an_earlier_month_doesnt_spoil_the_summary() {
-        let huge =
-            |date| Transaction { amount: Money::from_minor(i64::MAX, Currency::EUR), ..named_tx("big", eur(0), date) };
-        let database = Database {
-            transactions: vec![huge((2026, 3, 1)), huge((2026, 3, 2)), named_tx("late", eur(-500), (2026, 4, 1))]
-                .into(),
-            ..Database::default()
-        };
-        let mut overflowing = database.clone();
-        overflowing.transactions.push(huge((2026, 4, 2)));
-        overflowing.transactions.push(huge((2026, 4, 3)));
-
-        let summary = database.financial_summary(None, SUMMARY_DAY).unwrap();
-
-        assert_eq!(summary.period, Some((2026, 4)));
-        assert_eq!(overflowing.financial_summary(None, SUMMARY_DAY), Err(MoneyError::Overflow));
-    }
-
-    #[test]
-    fn financial_summary_is_empty_when_there_are_no_transactions() {
-        let summary = Database::default().financial_summary(None, SUMMARY_DAY).unwrap();
-
-        assert!(summary.by_currency.is_empty());
-        assert_eq!(summary.period, None);
-    }
-
-    #[test]
-    fn financial_summary_only_counts_the_most_recent_month() {
-        let database = Database {
-            transactions: vec![
-                named_tx("Old Employer", eur(100_000), (2026, 4, 1)),
-                named_tx("Employer", eur(200_000), (2026, 5, 1)),
-                named_tx("Landlord", eur(-50_000), (2026, 5, 2)),
-            ]
-            .into(),
-            ..Database::default()
-        };
-
-        let summary = database.financial_summary(None, SUMMARY_DAY).unwrap();
-
-        assert_eq!(summary.period, Some((2026, 5)));
-        assert_eq!(summary.by_currency, vec![CurrencyFlow { income: eur(200_000), spending: eur(50_000) }]);
-    }
-
-    #[test]
-    fn financial_summary_restricted_to_an_account_uses_that_accounts_own_latest_month() {
-        let database = Database {
-            transactions: vec![
-                Transaction { account_id: 1, ..tx(eur(100_000), (2026, 5, 1)) },
-                Transaction { account_id: 2, ..tx(eur(200_000), (2026, 6, 1)) },
-            ]
-            .into(),
-            ..Database::default()
-        };
-
-        // Globally, June is the latest month (account 2's transaction) —
-        // but restricted to account 1, May is the latest *it* has.
-        let summary = database.financial_summary(Some(&[1]), SUMMARY_DAY).unwrap();
-
-        assert_eq!(summary.period, Some((2026, 5)));
-        assert_eq!(summary.by_currency, vec![CurrencyFlow { income: eur(100_000), spending: eur(0) }]);
-    }
-
-    #[test]
-    fn financial_summary_never_merges_different_currencies_in_the_same_month() {
-        let database = Database {
-            transactions: vec![tx(eur(100_000), (2026, 5, 1)), tx(usd(20_000), (2026, 5, 2))].into(),
-            ..Database::default()
-        };
-
-        let by_currency = database.financial_summary(None, SUMMARY_DAY).unwrap().by_currency;
-
-        assert_eq!(
-            by_currency,
-            vec![
-                CurrencyFlow { income: eur(100_000), spending: eur(0) },
-                CurrencyFlow { income: usd(20_000), spending: usd(0) },
-            ]
-        );
-    }
-
-    #[test]
-    #[ignore = "R5: the Overview counts transfers between the user's accounts as income and spending"]
-    fn financial_summary_leaves_out_transfers_between_the_accounts_shown() {
+    fn the_overviews_income_and_spending_leave_out_transfers_between_the_accounts_shown() {
         let mut database = Database::empty();
         let giro = database.add_account("Bank", "Giro".into(), AccountType::Checking, eur(0));
         let savings = database.add_account("Bank", "Savings".into(), AccountType::Savings, eur(0));
@@ -1940,9 +1770,13 @@ mod tests {
             database.add_transaction(account, tx).unwrap();
         }
 
-        let summary = database.financial_summary(None, SUMMARY_DAY).unwrap();
+        // The Overview's source, as the Reports tab's.
+        let analysis = crate::reports::Analysis::build(&database, Date::new(2026, 5, 20).unwrap());
+        let all = crate::reports::ReportScope::All;
+        let change = analysis.period_change(all, analysis.current_period(all)).unwrap().unwrap();
 
-        assert_eq!(summary.by_currency, vec![CurrencyFlow { income: eur(300_000), spending: eur(0) }]);
+        assert_eq!((change.income, change.spending), (eur(300_000), eur(0)));
+        assert_eq!(change.moved.map(|moved| (moved.moved_in, moved.moved_out)), Ok((eur(0), eur(0))));
     }
 
     #[test]
@@ -2099,23 +1933,6 @@ mod tests {
             database.transactions_newest_first(None).iter().map(|tx| tx.counterparty.as_str()).collect();
 
         assert_eq!(order, ["B", "C", "D", "A"]);
-    }
-
-    #[test]
-    fn financial_summary_ignores_months_after_today() {
-        let database = Database {
-            transactions: vec![
-                named_tx("Employer", eur(200_000), (2026, 5, 1)),
-                named_tx("Scheduled", eur(-50_000), (2027, 1, 2)),
-            ]
-            .into(),
-            ..Database::default()
-        };
-
-        let summary = database.financial_summary(None, Date::new(2026, 6, 10).unwrap()).unwrap();
-
-        assert_eq!(summary.period, Some((2026, 5)));
-        assert_eq!(summary.by_currency, vec![CurrencyFlow { income: eur(200_000), spending: eur(0) }]);
     }
 
     #[test]

@@ -44,6 +44,7 @@
 
 pub mod calc;
 mod cash;
+pub mod change;
 mod kind;
 mod ledger;
 pub mod merge;

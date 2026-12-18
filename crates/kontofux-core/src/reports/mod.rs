@@ -34,6 +34,7 @@ mod alerts;
 mod analysis;
 mod budgets;
 mod builtin;
+mod change;
 mod edit;
 mod forecast;
 mod model;
@@ -56,6 +57,7 @@ pub use analysis::Analysis;
 pub use budgets::{BudgetPace, BudgetStatus, BudgetSuggestion, PausedBudget, BUDGET_NEAR_PERMILLE};
 pub(crate) use builtin::default_categories;
 pub use builtin::{builtin_rules, BuiltinMatcher, BuiltinRule};
+pub use change::{Gap, GapReason, Moved, PeriodChange};
 pub use edit::{CategoryDeletion, CategoryPlacement, ConditionError, ReportDataError};
 pub use forecast::{AheadPayment, DuePayment, Forecast, ForecastDay, ProjectedDay, Projection, Shortfall};
 pub use model::{

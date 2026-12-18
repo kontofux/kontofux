@@ -902,7 +902,12 @@ impl Analysis {
         sums
     }
 
-    fn build_report(&self, filter: &Filter, index: usize, period: Period) -> Result<PeriodReport, MoneyError> {
+    pub(super) fn build_report(
+        &self,
+        filter: &Filter,
+        index: usize,
+        period: Period,
+    ) -> Result<PeriodReport, MoneyError> {
         let currency = filter.currency;
         let sums = self.sums(filter, period.start, period.end);
         let totals = &sums.totals;

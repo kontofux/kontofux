@@ -957,8 +957,8 @@ arithmetic.
   entry or adding a non-2 code rescales stored amounts (after the first release
   this needs a migration, §6).
 - Arithmetic is checked: `checked_add/sub/neg/abs` fail on currency mismatch or
-  `i64` overflow. Aggregates (`total_balances`, `financial_summary`,
-  `balance_history`) accumulate in `i128` per currency and range-check once;
+  `i64` overflow. Aggregates (`total_balances`, `balance_history`,
+  the reports) accumulate in `i128` per currency and range-check once;
   they return `Result<_, MoneyError>`. Currencies are never mixed.
 - Balance maintenance: only amounts in the account's currency move its balance
   (a foreign-currency transaction can't be converted without a rate and is
@@ -1390,8 +1390,10 @@ Every format change follows this procedure:
   Reports tabs keep what they must catch up with (a dirty flag;
   `row_list::Pending` for the transaction list: reload, relabel, or the
   rows of some ids) and catch up when they become visible. The Overview's
-  figures come from one pass over the transactions
-  (`Database::overview_figures`: summary, totals, balance history).
+  totals and balance history come from one pass over the transactions
+  (`Database::overview_figures`); its income, spending and the change of
+  the balance come from the published report analysis
+  (`Analysis::period_change`, queried on a worker).
 - The session holds the database in an `Arc`; a change only counts a
   generation up, and a save reads the current version (an `Arc` clone) when it
   starts. A mutation copies the database (`Arc::make_mut`) while a save, a

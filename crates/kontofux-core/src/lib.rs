@@ -123,33 +123,6 @@ pub use sync::{
 };
 pub use transactions::Transactions;
 
-/// Income and spending for the most recent month present in the transaction
-/// history, split by currency: amounts in different currencies are never
-/// added together (a sum of EUR and USD is not a meaningful number).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FinancialSummary {
-    /// Year and month the summary covers (the most recent one with any
-    /// transaction), or `None` if there's no transaction history yet.
-    ///
-    /// Deliberately not a pre-formatted label: turning this into display
-    /// text needs a localized month name, which is a UI concern this
-    /// crate has no gettext dependency to provide (see
-    /// `kontofux-gnome`'s `i18n` module).
-    pub period: Option<(i32, u32)>,
-    /// One entry per currency that had any transaction in `period`, sorted
-    /// by currency code; a currency with no activity that month is simply
-    /// absent rather than listed with zeroes.
-    pub by_currency: Vec<CurrencyFlow>,
-}
-
-/// One currency's income/spending for a [`FinancialSummary`]. Both amounts
-/// are non-negative and in the same currency.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CurrencyFlow {
-    pub income: Money,
-    pub spending: Money,
-}
-
 /// A granularity for [`Database::balance_history`]'s chart data.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum BalancePeriod {

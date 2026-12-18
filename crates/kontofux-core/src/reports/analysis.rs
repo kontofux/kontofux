@@ -35,6 +35,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::change::DepotFacts;
 use super::model::{Budget, BuiltinCategory, CategoryRole, OtherAccountKind, PeriodMode};
 use super::periods::{self, NextSalary, Period};
 use super::recurring::{self, Detected, Occurrence};
@@ -215,6 +216,11 @@ pub struct Analysis {
     pub(super) bill_cards: Vec<(Vec<u32>, bool)>,
     /// By transaction id: the index of its series in `recurring`.
     pub(super) series_of: HashMap<u64, u32>,
+    /// The securities accounts, what a period's change needs of them.
+    pub(super) depots: Vec<DepotFacts>,
+    /// By transaction id: the index into `rows` of the payments linked to
+    /// the securities accounts' entries.
+    pub(super) depot_payment_rows: HashMap<u64, u32>,
 }
 
 impl Analysis {
@@ -371,6 +377,14 @@ impl Analysis {
             });
         }
         rows.sort_unstable_by_key(|row| (row.day, row.transaction));
+        let depots = DepotFacts::of_database(database, &account_index);
+        let linked: HashSet<u64> =
+            depots.iter().flat_map(|depot| &depot.entries).filter_map(|entry| entry.payment.transaction()).collect();
+        let depot_payment_rows: HashMap<u64, u32> = (0..)
+            .zip(&rows)
+            .filter(|(_, row)| linked.contains(&row.transaction))
+            .map(|(index, row)| (row.transaction, index))
+            .collect();
         let depot_payment_suggestions: Vec<DepotPaymentSuggestion> = database
             .depot_payment_suggestions(today)
             .into_iter()
@@ -419,6 +433,8 @@ impl Analysis {
             trade_depots,
             bill_cards,
             series_of: HashMap::new(),
+            depots,
+            depot_payment_rows,
         };
 
         let currency = analysis.report_currency(ReportScope::All);

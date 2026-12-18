@@ -29,7 +29,6 @@
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::prelude::*;
-use kontofux_core::Money;
 
 use crate::chart;
 use crate::chart_pan::ChartPan;
@@ -92,33 +91,7 @@ impl KontofuxWindow {
         let account_ids = account_ids.as_deref();
         self.show_depot_cards(database, &imp.scope_content.borrow(), settings);
 
-        // Amounts in different currencies are never added together (see
-        // `Database::overview_figures`); each currency present is rendered
-        // side by side in the same label.
-        let figures = database.overview_figures(account_ids, imp.selected_period.get(), kontofux_app::dates::today());
-        match figures.summary {
-            Ok(summary) => {
-                let period_label = summary
-                    .period
-                    .map(|(year, month)| kontofux_app::dates::format_month(year, month))
-                    .unwrap_or_default();
-                imp.period_label.set_label(&period_label);
-                imp.income_label
-                    .set_label(&format_currency_amounts(summary.by_currency.iter().map(|c| c.income), settings));
-                imp.spending_label
-                    .set_label(&format_currency_amounts(summary.by_currency.iter().map(|c| c.spending), settings));
-                // Spending is red; the heading says what it is.
-                let spent = summary.by_currency.iter().any(|c| !c.spending.is_zero());
-                crate::style::mark_negative(&*imp.spending_label, spent);
-            }
-            Err(e) => {
-                log::error!("Failed to compute the financial summary: {e}");
-                imp.period_label.set_label("");
-                imp.income_label.set_label(UNAVAILABLE);
-                imp.spending_label.set_label(UNAVAILABLE);
-                crate::style::mark_negative(&*imp.spending_label, false);
-            }
-        }
+        let figures = database.overview_figures(account_ids, imp.selected_period.get());
         self.show_total(&total_lines(figures.totals, settings));
         self.show_chart(figures.history, settings);
     }
@@ -298,38 +271,9 @@ pub(crate) fn period_from_toggle_name(name: Option<&str>) -> Option<kontofux_cor
     }
 }
 
-/// Renders one formatted "amount symbol" pair per currency in `amounts`,
-/// joined with " / " — a stopgap for showing several currencies in a single
-/// label until the summary/total views get proper multi-currency layout.
-/// Falls back to a plain "0.00 €" when there's nothing to show at all, so
-/// an empty database still renders a sensible placeholder rather than a
-/// blank label.
-fn format_currency_amounts(amounts: impl Iterator<Item = Money>, settings: kontofux_core::Settings) -> String {
-    let format = |amount: Money| {
-        format!("{} {}", settings.format_money(amount), kontofux_app::i18n::currency_symbol(amount.currency().as_str()))
-    };
-    let rendered: Vec<String> = amounts.map(format).collect();
-
-    if rendered.is_empty() {
-        format(Money::zero(kontofux_core::Currency::EUR))
-    } else {
-        rendered.join(" / ")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn format_currency_amounts_lists_each_currency_and_falls_back_to_zero_euros() {
-        let settings = kontofux_core::Settings::default();
-        let usd = kontofux_core::Currency::new("USD").unwrap();
-        let amounts = [Money::from_minor(123_456, kontofux_core::Currency::EUR), Money::from_minor(-5, usd)];
-
-        assert_eq!(format_currency_amounts(amounts.into_iter(), settings), "1.234,56 € / -0,05 $");
-        assert_eq!(format_currency_amounts(std::iter::empty(), settings), "0,00 €");
-    }
 
     #[test]
     fn every_period_toggle_name_maps_to_its_period() {

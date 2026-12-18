@@ -267,11 +267,7 @@ mod tests {
             db.set_group_show_total(id, true);
             let group = db.group(id).unwrap();
             let ids: Vec<u64> = group.accounts.iter().map(|account| account.id).collect();
-            let overview = db.overview_figures(
-                Some(&ids),
-                kontofux_core::BalancePeriod::Month,
-                kontofux_core::Date::new(2026, 12, 17).unwrap(),
-            );
+            let overview = db.overview_figures(Some(&ids), kontofux_core::BalancePeriod::Month);
             assert_eq!(group_total_lines(&db, group, settings), Some(total_lines(overview.totals, settings)));
         }
     }
