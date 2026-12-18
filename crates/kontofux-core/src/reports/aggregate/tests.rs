@@ -932,7 +932,7 @@ fn a_card_bill_is_moved_to_the_card_where_its_purchases_are_known() {
 fn the_users_category_wins_over_the_text_of_a_securities_trade() {
     let mut database = database();
     database.add_account("Bank", "Depot".to_string(), AccountType::Depot, eur(0));
-    let course = tx(GIRO, "Akademie", "Seminar Wertpapierhandel", -20_000, date(2026, 2, 5));
+    let course = tx(GIRO, "Akademie", "Wertpapierkauf Seminar", -20_000, date(2026, 2, 5));
     let id = push(&mut database, course);
     let build = |database: &Database| Analysis::build(database, date(2026, 2, 20));
     let found = build(&database).assignment(id).unwrap();

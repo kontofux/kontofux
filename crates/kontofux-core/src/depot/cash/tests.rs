@@ -503,38 +503,3 @@ fn a_linked_payment_goes_the_way_of_its_entry() {
     assert_eq!(database.set_entry_payment(entry, PaymentLink::Chosen(paid)), Err(DepotError::PaymentDirectionMismatch));
     assert_eq!(database.set_entry_payment(entry, PaymentLink::Chosen(received)), Ok(()));
 }
-
-#[test]
-fn texts_of_securities_trades_are_found_for_reports_but_no_dividends() {
-    let (mut database, _) = setup();
-    let mut booked = |purpose: &str, booking_text: Option<&str>| {
-        let id = pay(&mut database, GIRO, -10_000, 18, purpose);
-        let mut tx = database.transaction(id).unwrap().clone();
-        tx.booking_text = booking_text.map(str::to_string);
-        tx
-    };
-    let trades = [
-        booked("Wertpapierabrechnung Kauf LU0290358497", None),
-        booked("WP-KAUF 4711", None),
-        booked("DEPOT 4711", Some("WERTPAPIERE")),
-    ];
-    let others = [
-        booked("Wertpapierabrechnung Dividende", None),
-        booked("Dividende DE0005140008", Some("WERTPAPIERABRECHNUNG")),
-        booked("ETF 4711", Some("WERTPAPIERERTRÄGE")),
-        booked("WP Rechnung 12", None),
-    ];
-    let found = SecuritiesTrades::new(&database).unwrap();
-    assert!(trades.iter().all(|tx| found.depots_of(tx) == Some(vec![DEPOT])));
-    for tx in &others {
-        assert_eq!(found.depots_of(tx), None, "{tx:?}");
-    }
-    assert!(SecuritiesTrades::new(&Database::empty()).is_none(), "only with a securities account");
-
-    // Not this depot's: paid from an account it isn't paid from, or the
-    // user said so.
-    let elsewhere = Transaction { account_id: SAVINGS, ..trades[0].clone() };
-    assert_eq!(found.depots_of(&elsewhere), Some(Vec::new()));
-    database.reject_depot_payment(DEPOT, trades[0].id).unwrap();
-    assert_eq!(SecuritiesTrades::new(&database).unwrap().depots_of(&trades[0]), Some(Vec::new()));
-}

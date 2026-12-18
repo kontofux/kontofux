@@ -51,6 +51,7 @@ mod model;
 mod retention;
 #[cfg(test)]
 mod tests;
+mod trade_text;
 mod uncounted;
 mod views;
 
@@ -58,7 +59,6 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 pub use calc::CalcError;
-pub(crate) use cash::SecuritiesTrades;
 pub use cash::{
     DepotPaymentSuggestion, PaymentDirection, MAX_PAYMENT_CANDIDATES, MAX_PAYMENT_SUGGESTIONS, MAX_REJECTED_PAYMENTS,
     PAYMENT_WINDOW_DAYS, PICKER_WINDOW_DAYS,
@@ -69,6 +69,7 @@ pub use model::{
     SecurityEntry, SecurityKind, SnapshotPosition, SnapshotSource, Trade,
 };
 pub use retention::{DAILY_DAYS, MAX_SNAPSHOTS_PER_ACCOUNT};
+pub(crate) use trade_text::SecuritiesTrades;
 
 use crate::database::allocate_id;
 use crate::reports::normalize_text;

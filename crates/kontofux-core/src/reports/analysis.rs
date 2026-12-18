@@ -722,40 +722,38 @@ fn assign(
     (assigned, trades)
 }
 
-/// Files transactions whose text speaks of a securities trade under
-/// "Savings & Investments" while there is a securities account: money moved
-/// to or from it, also where it has no entry to link the payment to (the
-/// bank gives only its holdings, or the trade is older). The user's category,
-/// rule or mark wins, and dividends, taxes and fees stay what they are.
-/// Returns the securities accounts each may be with, by transaction id.
+/// Files transactions whose text shows a securities trade (see
+/// `depot::SecuritiesTrades`) under "Savings & Investments" while there is a
+/// securities account: money moved to or from it, also where it has no entry
+/// to link the payment to (the bank gives only its holdings, or the trade is
+/// older). The user's category, rule or mark wins, and so does any built-in
+/// category but savings, and interest and dividends for a sale (a fund named
+/// "… Dividende"). Returns the securities accounts each may be with, by
+/// transaction id.
 fn assign_securities_trades(database: &Database, assigned: &mut [Assignment]) -> HashMap<u64, Vec<u64>> {
     let mut found = HashMap::new();
     let Some(trades) = SecuritiesTrades::new(database) else { return found };
+    let builtin = |id: u64| database.categories.iter().find(|category| category.id == id).and_then(|c| c.builtin);
     let savings =
         database.categories.iter().find(|category| category.builtin == Some(BuiltinCategory::SavingsInvestments));
     let Some(savings) = savings else { return found };
-    let kept: HashSet<u64> = database
-        .categories
-        .iter()
-        .filter(|category| {
-            use BuiltinCategory::{BankFees, InterestDividends, Taxes};
-            matches!(category.builtin, Some(BankFees | InterestDividends | Taxes))
-        })
-        .map(|category| category.id)
-        .collect();
     for (tx, assignment) in database.transactions.iter().zip(assigned) {
         let automatic = matches!(assignment.source, AssignmentSource::Builtin(_) | AssignmentSource::Uncategorised);
-        if !automatic
-            || assignment.transfer.is_some()
-            || tx.transfer.is_some()
-            || assignment.category_id.is_some_and(|id| kept.contains(&id))
-        {
+        if !automatic || assignment.transfer.is_some() || tx.transfer.is_some() {
             continue;
         }
-        let Some(depots) = trades.depots_of(tx) else { continue };
-        *assignment =
-            Assignment { category_id: Some(savings.id), source: AssignmentSource::SecuritiesTrade, transfer: None };
-        found.insert(tx.id, depots);
+        let Some(trade) = trades.trade(tx) else { continue };
+        let category = assignment.category_id.and_then(builtin);
+        let overridden = match category {
+            None | Some(BuiltinCategory::SavingsInvestments) => true,
+            Some(BuiltinCategory::InterestDividends) => trade.sale,
+            Some(_) => false,
+        };
+        if overridden {
+            *assignment =
+                Assignment { category_id: Some(savings.id), source: AssignmentSource::SecuritiesTrade, transfer: None };
+            found.insert(tx.id, trade.depots);
+        }
     }
     found
 }
