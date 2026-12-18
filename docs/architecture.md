@@ -693,11 +693,12 @@ count on today), then:
   linked entry, else by its text (`AssignmentSource::SecuritiesTrade`,
   `depot/trade_text.rs`: only evidence of one depot, its number in the text,
   or an ISIN (of a country ISINs use) or a WKN with an explicit word for a
-  purchase or sale; a bank code or a trade word alone never; a text about a
+  purchase or sale (whole words); a bank code or a trade word alone never; a text about a
   fee, interest or a tax first is none, costs after the trade word don't
   matter; no dividend unless sold; built-in categories but savings win; a
   test table of German and English bank texts. A false trade would hide
-  money, a missed one stays visible and is suggested for linking). Which securities account a text means may be
+  money, a missed one stays visible and is suggested for linking, however
+  old). Which securities account a text means may be
   open: it stays in the scope only if all it may be with are in it (those
   paid from the booking's account, else those of which no such account is
   known), else it is moved to or from savings. Dividends and interest are
@@ -705,7 +706,9 @@ count on today), then:
   its transactions is moved (spending for a credit card), one to an account
   in another currency too; a credit card without any transactions is like
   one before its history. A card bill whose booking on the card is missing
-  (it would pair them) is never ignored: it may be for another card. It is
+  (it would pair them) is ignored where it may only be for cards that never
+  book a payment of their own (their bank gives only purchases) and these
+  are in the scope; else it may be for another card and is never ignored:
   moved, to the card only where its scheme names exactly that one, and
   spending where no card's purchases are known then. A salary is taken back
   (filed under Salary) by money to its payer of its amount, or with "Storno"
