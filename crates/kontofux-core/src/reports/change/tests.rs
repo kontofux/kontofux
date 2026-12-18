@@ -1,4 +1,9 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+/* tests.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 
 // A period's change and its parts, on the concept's example ("Retirement":
 // a savings account and a fund depot, a checking account elsewhere), on
