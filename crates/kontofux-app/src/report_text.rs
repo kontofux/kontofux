@@ -532,7 +532,10 @@ fn amount_in_period((point, period): &(TrendPoint, Period), today: Date, setting
 
 /// The line under the chart: what is usually left over and saved, by the
 /// same figures as the summary of the current period.
-pub fn trend_footer(usual: Option<&Usual>, settings: Settings) -> String {
+///
+/// `with_depots`: the selection holds a securities account, so what is left
+/// over includes what was invested.
+pub fn trend_footer(usual: Option<&Usual>, with_depots: bool, settings: Settings) -> String {
     let Some(usual) = usual else {
         return gettext("What is usual shows after {least} complete periods.")
             .replace("{least}", &MIN_USUAL_PERIODS.to_string());
@@ -545,7 +548,14 @@ pub fn trend_footer(usual: Option<&Usual>, settings: Settings) -> String {
             .replace("{rate}", &percent_text(rate, settings.number_format())),
         None => gettext("Usually left over: {amount} per period (last {n} periods)"),
     };
-    text.replace("{amount}", &amount).replace("{n}", &usual.left_over.periods.to_string())
+    let text = text.replace("{amount}", &amount).replace("{n}", &usual.left_over.periods.to_string());
+    if with_depots {
+        // Translators: {text} is the line under the chart; what is left
+        // over includes what was invested in securities.
+        gettext("{text}, with what was invested").replace("{text}", &text)
+    } else {
+        text
+    }
 }
 
 /// A budget's figures in words, e.g. "312,00 € of 400,00 € · 88,00 € left
@@ -1488,14 +1498,15 @@ mod tests {
     fn the_trend_footer_says_what_is_usually_left_over_and_saved() {
         let settings = Settings::default();
         assert_eq!(
-            trend_footer(Some(&usual(3_000, 2_580, 420)), settings),
+            trend_footer(Some(&usual(3_000, 2_580, 420)), false, settings),
             "Usually left over: 420,00 € per period (last 12 periods), savings rate 14%"
         );
         assert_eq!(
-            trend_footer(Some(&usual(0, 100, -100)), settings),
+            trend_footer(Some(&usual(0, 100, -100)), false, settings),
             "Usually left over: -100,00 € per period (last 12 periods)"
         );
-        assert_eq!(trend_footer(None, settings), "What is usual shows after 3 complete periods.");
+        assert_eq!(trend_footer(None, false, settings), "What is usual shows after 3 complete periods.");
+        assert!(trend_footer(Some(&usual(3_000, 2_580, 420)), true, settings).ends_with(", with what was invested"));
     }
 
     fn budget(spent: i64, available: i64, carried: i64, pace: BudgetPace) -> BudgetStatus {

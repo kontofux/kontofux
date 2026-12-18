@@ -905,7 +905,7 @@ impl KontofuxReportsView {
             &gettext("No income in this period."),
         );
         self.render_moved(report, &context);
-        self.render_chart(input, report.period_index, &answer.trend);
+        self.render_chart(input, report.period_index, report.with_depots, &answer.trend);
         let trend_category = imp.trend_category.get().or(answer.category_trend.as_ref().map(|(id, _)| *id));
         self.set_trend_choices(Rc::clone(&input.trend_choices), trend_category);
         match (&answer.category_trend, imp.trend_category.get()) {
@@ -1319,7 +1319,7 @@ impl KontofuxReportsView {
         show_badge(&imp.forecast_badge_slot, None);
     }
 
-    fn render_chart(&self, input: &ReportInput, selected: usize, trend: &SharedTrend) {
+    fn render_chart(&self, input: &ReportInput, selected: usize, with_depots: bool, trend: &SharedTrend) {
         let imp = self.imp();
         let Some(chart) = imp.chart.get() else { return };
         let settings = input.settings;
@@ -1339,7 +1339,7 @@ impl KontofuxReportsView {
             return;
         }
         imp.chart_stack.set_visible_child_name("chart");
-        imp.chart_footer.set_label(&report_text::trend_footer(usual, settings));
+        imp.chart_footer.set_label(&report_text::trend_footer(usual, with_depots, settings));
         imp.chart_footer.set_visible(true);
 
         let with_periods: Vec<(TrendPoint, Period)> =
