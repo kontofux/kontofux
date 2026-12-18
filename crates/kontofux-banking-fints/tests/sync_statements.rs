@@ -209,6 +209,27 @@ fn a_tan_nobody_expected_is_declined_without_asking_and_the_account_data_arrive(
     }
 }
 
+/// A challenge at the second account: the account before it keeps its
+/// own result (here: one the bank doesn't know), only those from the
+/// challenge on need a TAN.
+#[test]
+fn a_tan_at_a_later_account_leaves_the_results_before_it_alone() {
+    let method = MockTanMethod::two_step(fixtures::tan_method(), "chipTAN optisch");
+    let id = method.id();
+    let scenario = bank().tan_methods(vec![method]).hipins_without_tan(PDF).sca(PDF, Sca::Required);
+    let mut app = App::with_method(scenario, id);
+    let unknown = "DE02120300000000202051";
+    let fetch = FetchRequest { statements: vec![account(unknown), account(fixtures::SECOND_IBAN)], ..request() };
+
+    let data = app.sync(&fetch, |_| {}).unwrap();
+
+    assert_account_data_arrived(&data);
+    let outcomes = outcomes(&data);
+    assert!(matches!(outcomes[0], UnattendedStatements::Failed(_)), "{outcomes:?}");
+    assert_eq!(outcomes[1], UnattendedStatements::NeedsTan);
+    app.assert_only_the_pin_was_asked();
+}
+
 /// Asking anyway would send the user an approval to their phone.
 #[test]
 fn a_bank_that_always_wants_a_tan_is_not_asked_and_reported() {
