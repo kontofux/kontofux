@@ -155,8 +155,8 @@ fn status_text(link: &AccountLink, today: Date) -> String {
         return gettext("Only when you fetch them");
     };
     let schedule = schedule_text(schedule);
+    // Paused: the only reason a schedule has no next day.
     let Some(next) = fetch.next_due(today) else {
-        // Paused: the only reason a schedule has no next day.
         // Translators: {schedule} is e.g. "Every Monday".
         return gettext("{schedule}, paused: fetching failed on several days. Use “Fetch New” once to go on.")
             .replace("{schedule}", &schedule);

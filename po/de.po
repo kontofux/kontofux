@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-18 12:00+0100\n"
+"POT-Creation-Date: 2026-12-18 14:31+0100\n"
 "PO-Revision-Date: 2026-12-18 12:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -1061,8 +1061,8 @@ msgstr ""
 #: crates/kontofux-app/src/backups.rs:291
 #: crates/kontofux-app/src/backups.rs:369
 #: apps/gnome/src/bank_connections.rs:381
-#: apps/gnome/src/bank_connections.rs:584 apps/gnome/src/bank_progress.rs:103
-#: apps/gnome/src/bank_prompts.rs:144 apps/gnome/src/bank_prompts.rs:441
+#: apps/gnome/src/bank_connections.rs:584 apps/gnome/src/bank_progress.rs:104
+#: apps/gnome/src/bank_prompts.rs:184 apps/gnome/src/bank_prompts.rs:490
 #: apps/gnome/src/bank_setup.rs:1189 apps/gnome/src/budget_dialog.rs:84
 #: apps/gnome/src/categories_dialog.rs:351
 #: apps/gnome/src/categories_dialog.rs:388
@@ -1259,7 +1259,7 @@ msgstr ""
 "Löschungen und Passwortänderungen"
 
 #: crates/kontofux-app/src/backups.rs:75
-#: apps/gnome/src/statement_schedule_dialog.rs:86
+#: apps/gnome/src/statement_schedule_dialog.rs:87
 msgid "How Often"
 msgstr "Wie oft"
 
@@ -1460,7 +1460,7 @@ msgstr "Passwort der Sicherung"
 msgid "Enter the password this backup was made with."
 msgstr "Geben Sie das Passwort ein, mit dem diese Sicherung angelegt wurde."
 
-#: crates/kontofux-app/src/backups.rs:292 apps/gnome/src/bank_prompts.rs:145
+#: crates/kontofux-app/src/backups.rs:292 apps/gnome/src/bank_prompts.rs:186
 #: apps/gnome/src/held_orders.rs:269 apps/gnome/src/import_dialog.rs:347
 #: apps/gnome/src/payment_dialog.rs:289
 msgid "_Continue"
@@ -1740,7 +1740,7 @@ msgstr "Konten _aktualisieren"
 msgid "Re_move Connection"
 msgstr "Verbindung _entfernen"
 
-#: apps/gnome/src/bank_connections.rs:321 apps/gnome/src/bank_prompts.rs:212
+#: apps/gnome/src/bank_connections.rs:321 apps/gnome/src/bank_prompts.rs:253
 #: apps/gnome/src/bank_setup.rs:1077
 msgid "PIN"
 msgstr "PIN"
@@ -1753,7 +1753,7 @@ msgstr ""
 "Eine gespeicherte PIN ist nur so sicher wie Ihr Datenbankpasswort. TANs "
 "werden nie gespeichert."
 
-#: apps/gnome/src/bank_connections.rs:325 apps/gnome/src/bank_prompts.rs:216
+#: apps/gnome/src/bank_connections.rs:325 apps/gnome/src/bank_prompts.rs:257
 msgid "_Remember PIN"
 msgstr "PIN _merken"
 
@@ -2298,20 +2298,20 @@ msgid_plural "Within {n} days"
 msgstr[0] "Innerhalb von {n} Tag"
 msgstr[1] "Innerhalb von {n} Tagen"
 
-#: apps/gnome/src/bank_progress.rs:59
+#: apps/gnome/src/bank_progress.rs:60
 msgid "Online Banking"
 msgstr "Onlinebanking"
 
-#: apps/gnome/src/bank_progress.rs:70
-#: crates/kontofux-app/src/bank_progress.rs:62
+#: apps/gnome/src/bank_progress.rs:71
+#: crates/kontofux-app/src/bank_progress.rs:106
 msgid "Communicating with your bank…"
 msgstr "Verbindung mit Ihrer Bank …"
 
-#: apps/gnome/src/bank_progress.rs:161
+#: apps/gnome/src/bank_progress.rs:162
 msgid "Cancel While Sending?"
 msgstr "Während des Sendens abbrechen?"
 
-#: apps/gnome/src/bank_progress.rs:163
+#: apps/gnome/src/bank_progress.rs:164
 msgid ""
 "Your bank may already have received the order. If you cancel now, Kontofux "
 "can't tell whether it will be carried out: check your account before you "
@@ -2321,30 +2321,45 @@ msgstr ""
 "abbrechen, kann Kontofux nicht feststellen, ob er ausgeführt wird: Prüfen "
 "Sie Ihr Konto, bevor Sie ihn erneut senden."
 
-#: apps/gnome/src/bank_progress.rs:166
+#: apps/gnome/src/bank_progress.rs:167
 msgid "_Keep Waiting"
 msgstr "_Weiter warten"
 
-#: apps/gnome/src/bank_progress.rs:167
+#: apps/gnome/src/bank_progress.rs:168
 msgid "_Cancel Anyway"
 msgstr "_Trotzdem abbrechen"
 
-#: apps/gnome/src/bank_progress.rs:218
+#: apps/gnome/src/bank_progress.rs:227
 msgid "Cancelling…"
 msgstr "Wird abgebrochen …"
 
-#: crates/kontofux-app/src/bank_progress.rs:34
+#: crates/kontofux-app/src/bank_progress.rs:36
 msgid "Your last answer did not reach the bank. Please answer again."
 msgstr ""
 "Ihre letzte Antwort hat die Bank nicht erreicht. Bitte antworten Sie erneut."
 
-#: crates/kontofux-app/src/bank_progress.rs:43
+#. Translators: {account} is the name of an account.
+#: crates/kontofux-app/src/bank_progress.rs:69
+msgid "Fetching transactions for {account}"
+msgstr "Umsätze für {account} werden abgerufen"
+
+#. Translators: {account} is the name of a securities account.
+#: crates/kontofux-app/src/bank_progress.rs:75
+msgid "Fetching securities for {account}"
+msgstr "Wertpapiere für {account} werden abgerufen"
+
+#. Translators: {account} is the name of an account.
+#: crates/kontofux-app/src/bank_progress.rs:81
+msgid "Fetching statements for {account}"
+msgstr "Kontoauszüge für {account} werden abgerufen"
+
+#: crates/kontofux-app/src/bank_progress.rs:87
 msgid "Your bank listed accounts Kontofux can't use. They are left out."
 msgstr ""
 "Ihre Bank hat Konten aufgeführt, die Kontofux nicht verwenden kann. Sie "
 "werden ausgelassen."
 
-#: crates/kontofux-app/src/bank_progress.rs:45
+#: crates/kontofux-app/src/bank_progress.rs:89
 msgid "Your bank lists more orders than Kontofux shows: {n} is left out."
 msgid_plural ""
 "Your bank lists more orders than Kontofux shows: {n} are left out."
@@ -2355,7 +2370,7 @@ msgstr[1] ""
 "Ihre Bank führt mehr Aufträge auf, als Kontofux anzeigt: {n} werden "
 "ausgelassen."
 
-#: crates/kontofux-app/src/bank_progress.rs:51
+#: crates/kontofux-app/src/bank_progress.rs:95
 msgid "Your bank lists {n} order Kontofux can't read. It is left out."
 msgid_plural ""
 "Your bank lists {n} orders Kontofux can't read. They are left out."
@@ -2366,22 +2381,22 @@ msgstr[1] ""
 "Ihre Bank führt {n} Aufträge auf, die Kontofux nicht lesen kann. Sie werden "
 "ausgelassen."
 
-#: crates/kontofux-app/src/bank_progress.rs:56
+#: crates/kontofux-app/src/bank_progress.rs:100
 msgid "Your bank's list was cut short: it may hold more orders than shown."
 msgstr ""
 "Die Liste Ihrer Bank wurde gekürzt: Sie kann mehr Aufträge enthalten als "
 "angezeigt."
 
 #. Translators: e.g. "2 of 3": the second of three banks being contacted.
-#: crates/kontofux-app/src/bank_progress.rs:73
+#: crates/kontofux-app/src/bank_progress.rs:117
 msgid "{n} of {total}"
 msgstr "{n} von {total}"
 
-#: apps/gnome/src/bank_prompts.rs:91
+#: apps/gnome/src/bank_prompts.rs:98
 msgid "You Are Authorising"
 msgstr "Sie geben frei"
 
-#: apps/gnome/src/bank_prompts.rs:97
+#: apps/gnome/src/bank_prompts.rs:104
 msgid ""
 "Compare this with what your TAN device or banking app shows. If anything "
 "differs, cancel."
@@ -2389,7 +2404,11 @@ msgstr ""
 "Vergleichen Sie dies mit der Anzeige Ihres TAN-Generators oder Ihrer Banking-"
 "App. Brechen Sie ab, wenn etwas abweicht."
 
-#: apps/gnome/src/bank_prompts.rs:223
+#: apps/gnome/src/bank_prompts.rs:167
+msgid "_Skip"
+msgstr "Über_springen"
+
+#: apps/gnome/src/bank_prompts.rs:264
 msgid ""
 "Your bank did not accept the stored PIN, so it has been deleted. Please "
 "enter the PIN."
@@ -2397,7 +2416,7 @@ msgstr ""
 "Ihre Bank hat die gespeicherte PIN nicht angenommen, daher wurde sie "
 "gelöscht. Bitte geben Sie die PIN ein."
 
-#: apps/gnome/src/bank_prompts.rs:230
+#: apps/gnome/src/bank_prompts.rs:271
 msgid ""
 "The PIN is kept in your encrypted database, as safe as its password, and "
 "entered for you next time. TANs are never stored."
@@ -2406,60 +2425,60 @@ msgstr ""
 "deren Passwort, und beim nächsten Mal für Sie eingegeben. TANs werden nie "
 "gespeichert."
 
-#: apps/gnome/src/bank_prompts.rs:276
+#: apps/gnome/src/bank_prompts.rs:317
 #: crates/kontofux-app/src/bank_service.rs:362
 msgid "Message from Your Bank"
 msgid_plural "Messages from Your Bank"
 msgstr[0] "Nachricht Ihrer Bank"
 msgstr[1] "Nachrichten Ihrer Bank"
 
-#: apps/gnome/src/bank_prompts.rs:324
+#: apps/gnome/src/bank_prompts.rs:369
 msgid "Enter Manually Instead"
 msgstr "Stattdessen manuell eingeben"
 
-#: apps/gnome/src/bank_prompts.rs:325
+#: apps/gnome/src/bank_prompts.rs:370
 msgid "If your TAN generator can't read the flicker code"
 msgstr "Falls Ihr TAN-Generator den Flickercode nicht lesen kann"
 
-#: apps/gnome/src/bank_prompts.rs:358
+#: apps/gnome/src/bank_prompts.rs:403
 msgid "Kontofux can't show the challenge itself."
 msgstr "Kontofux kann die Abfrage selbst nicht anzeigen."
 
-#: apps/gnome/src/bank_prompts.rs:370 apps/gnome/src/bank_prompts.rs:371
+#: apps/gnome/src/bank_prompts.rs:415 apps/gnome/src/bank_prompts.rs:416
 msgid "TAN"
 msgstr "TAN"
 
-#: apps/gnome/src/bank_prompts.rs:395
+#: apps/gnome/src/bank_prompts.rs:440
 msgid "Verification of Payee"
 msgstr "Empfängerüberprüfung"
 
-#: apps/gnome/src/bank_prompts.rs:421
+#: apps/gnome/src/bank_prompts.rs:470
 msgid "Waiting for your approval…"
 msgstr "Warten auf Ihre Freigabe …"
 
-#: apps/gnome/src/bank_prompts.rs:442
+#: apps/gnome/src/bank_prompts.rs:492
 msgid "Check _Now"
 msgstr "Jetzt _prüfen"
 
 #. The name the user entered next to the account holder's, with the
 #. payment it is about.
-#: apps/gnome/src/bank_prompts.rs:472
+#: apps/gnome/src/bank_prompts.rs:522
 msgid "You Entered"
 msgstr "Ihre Eingabe"
 
-#: apps/gnome/src/bank_prompts.rs:474
+#: apps/gnome/src/bank_prompts.rs:524
 msgid "Account Holder at the Bank"
 msgstr "Kontoinhaber laut Bank"
 
-#: apps/gnome/src/bank_prompts.rs:480
+#: apps/gnome/src/bank_prompts.rs:530
 msgid "Name of the Account Holder"
 msgstr "Name des Kontoinhabers"
 
-#: apps/gnome/src/bank_prompts.rs:501
+#: apps/gnome/src/bank_prompts.rs:551
 msgid "_Cancel Payment"
 msgstr "Zahlung _abbrechen"
 
-#: apps/gnome/src/bank_prompts.rs:502
+#: apps/gnome/src/bank_prompts.rs:552
 msgid "_Send Anyway"
 msgstr "_Trotzdem senden"
 
@@ -2629,31 +2648,38 @@ msgid "Detail {}"
 msgstr "Angabe {}"
 
 #: crates/kontofux-app/src/bank_prompts.rs:262
+msgid ""
+"If you skip it, these statements are fetched on the next day you synchronize."
+msgstr ""
+"Wenn Sie überspringen, werden diese Kontoauszüge am nächsten Tag abgerufen, "
+"an dem Sie synchronisieren."
+
+#: crates/kontofux-app/src/bank_prompts.rs:268
 msgid "Use your TAN medium “{medium}”."
 msgstr "Verwenden Sie Ihr TAN-Medium „{medium}“."
 
-#: crates/kontofux-app/src/bank_prompts.rs:268
+#: crates/kontofux-app/src/bank_prompts.rs:274
 msgid "The payee name matches the account."
 msgstr "Der Empfängername stimmt mit dem Konto überein."
 
-#: crates/kontofux-app/src/bank_prompts.rs:270
+#: crates/kontofux-app/src/bank_prompts.rs:276
 msgid "The payee name almost matches; the account holder is “{name}”."
 msgstr "Der Empfängername stimmt fast überein; der Kontoinhaber ist „{name}“."
 
-#: crates/kontofux-app/src/bank_prompts.rs:272
+#: crates/kontofux-app/src/bank_prompts.rs:278
 msgid "The payee name almost matches."
 msgstr "Der Empfängername stimmt fast überein."
 
-#: crates/kontofux-app/src/bank_prompts.rs:273
+#: crates/kontofux-app/src/bank_prompts.rs:279
 msgid "The payee name does not match the account."
 msgstr "Der Empfängername stimmt nicht mit dem Konto überein."
 
-#: crates/kontofux-app/src/bank_prompts.rs:274
+#: crates/kontofux-app/src/bank_prompts.rs:280
 #: crates/kontofux-app/src/payment_dialog.rs:320
 msgid "The payee name could not be checked."
 msgstr "Der Empfängername konnte nicht geprüft werden."
 
-#: crates/kontofux-app/src/bank_prompts.rs:276
+#: crates/kontofux-app/src/bank_prompts.rs:282
 #: crates/kontofux-app/src/payment_dialog.rs:322
 msgid ""
 "Your bank reported no deviation of the payee name, but did not confirm it."
@@ -2661,11 +2687,11 @@ msgstr ""
 "Ihre Bank hat keine Abweichung des Empfängernamens gemeldet, ihn aber auch "
 "nicht bestätigt."
 
-#: crates/kontofux-app/src/bank_prompts.rs:278
+#: crates/kontofux-app/src/bank_prompts.rs:284
 msgid "Your bank checked the payee name."
 msgstr "Ihre Bank hat den Empfängernamen geprüft."
 
-#: crates/kontofux-app/src/bank_prompts.rs:287
+#: crates/kontofux-app/src/bank_prompts.rs:293
 msgid ""
 "Open your banking app and approve the request there. Kontofux notices the "
 "approval by itself; choose “Check Now” if you don't want to wait."
@@ -2674,14 +2700,14 @@ msgstr ""
 "bemerkt die Freigabe von selbst; wählen Sie „Jetzt prüfen“, wenn Sie nicht "
 "warten möchten."
 
-#: crates/kontofux-app/src/bank_prompts.rs:290
+#: crates/kontofux-app/src/bank_prompts.rs:296
 msgid ""
 "Open your banking app and approve the request there. Then choose “Check Now”."
 msgstr ""
 "Öffnen Sie Ihre Banking-App und geben Sie den Auftrag dort frei. Wählen Sie "
 "dann „Jetzt prüfen“."
 
-#: crates/kontofux-app/src/bank_prompts.rs:293
+#: crates/kontofux-app/src/bank_prompts.rs:299
 msgid ""
 "Your bank hasn't received the approval yet. Approve the request in your "
 "banking app; Kontofux keeps checking."
@@ -2689,7 +2715,7 @@ msgstr ""
 "Ihre Bank hat die Freigabe noch nicht erhalten. Geben Sie den Auftrag in "
 "Ihrer Banking-App frei; Kontofux prüft weiter."
 
-#: crates/kontofux-app/src/bank_prompts.rs:296
+#: crates/kontofux-app/src/bank_prompts.rs:302
 msgid ""
 "Your bank hasn't received the approval yet. Approve the request in your "
 "banking app, then choose “Check Now” again."
@@ -2697,13 +2723,13 @@ msgstr ""
 "Ihre Bank hat die Freigabe noch nicht erhalten. Geben Sie den Auftrag in "
 "Ihrer Banking-App frei und wählen Sie dann erneut „Jetzt prüfen“."
 
-#: crates/kontofux-app/src/bank_prompts.rs:300
+#: crates/kontofux-app/src/bank_prompts.rs:306
 msgid "Your bank allows {n} more check."
 msgid_plural "Your bank allows {n} more checks."
 msgstr[0] "Ihre Bank erlaubt noch {n} Prüfung."
 msgstr[1] "Ihre Bank erlaubt noch {n} Prüfungen."
 
-#: crates/kontofux-app/src/bank_prompts.rs:306
+#: crates/kontofux-app/src/bank_prompts.rs:312
 msgid ""
 "If you cancel now, Kontofux can't tell whether your bank carries out the "
 "order: you may have approved it already. Check your account before sending "
@@ -2713,26 +2739,26 @@ msgstr ""
 "Auftrag ausführt: Vielleicht haben Sie ihn schon freigegeben. Prüfen Sie Ihr "
 "Konto, bevor Sie ihn erneut senden."
 
-#: crates/kontofux-app/src/bank_prompts.rs:309
+#: crates/kontofux-app/src/bank_prompts.rs:315
 msgid "Approve in Your Banking App"
 msgstr "In der Banking-App freigeben"
 
-#: crates/kontofux-app/src/bank_prompts.rs:316
+#: crates/kontofux-app/src/bank_prompts.rs:322
 msgid "Payee Name Does Not Match"
 msgstr "Empfängername stimmt nicht überein"
 
-#: crates/kontofux-app/src/bank_prompts.rs:317
+#: crates/kontofux-app/src/bank_prompts.rs:323
 msgid ""
 "The name you entered does not match the holder of the account with this IBAN."
 msgstr ""
 "Der eingegebene Name stimmt nicht mit dem Inhaber des Kontos mit dieser IBAN "
 "überein."
 
-#: crates/kontofux-app/src/bank_prompts.rs:320
+#: crates/kontofux-app/src/bank_prompts.rs:326
 msgid "Payee Name Almost Matches"
 msgstr "Empfängername stimmt fast überein"
 
-#: crates/kontofux-app/src/bank_prompts.rs:321
+#: crates/kontofux-app/src/bank_prompts.rs:327
 msgid ""
 "The name you entered is similar to, but not the same as, the name of the "
 "account holder."
@@ -2740,21 +2766,21 @@ msgstr ""
 "Der eingegebene Name ähnelt dem Namen des Kontoinhabers, ist aber nicht "
 "derselbe."
 
-#: crates/kontofux-app/src/bank_prompts.rs:324
+#: crates/kontofux-app/src/bank_prompts.rs:330
 msgid "Payee Could Not Be Checked"
 msgstr "Empfänger konnte nicht geprüft werden"
 
-#: crates/kontofux-app/src/bank_prompts.rs:325
+#: crates/kontofux-app/src/bank_prompts.rs:331
 msgid ""
 "The recipient's bank could not check whether the name matches the account."
 msgstr ""
 "Die Bank des Empfängers konnte nicht prüfen, ob der Name zum Konto passt."
 
-#: crates/kontofux-app/src/bank_prompts.rs:328
+#: crates/kontofux-app/src/bank_prompts.rs:334
 msgid "Payee Name Not Confirmed"
 msgstr "Empfängername nicht bestätigt"
 
-#: crates/kontofux-app/src/bank_prompts.rs:329
+#: crates/kontofux-app/src/bank_prompts.rs:335
 msgid ""
 "Your bank reported no deviation of the payee name, but did not confirm that "
 "it matches."
@@ -2762,11 +2788,11 @@ msgstr ""
 "Ihre Bank hat keine Abweichung des Empfängernamens gemeldet, aber nicht "
 "bestätigt, dass er übereinstimmt."
 
-#: crates/kontofux-app/src/bank_prompts.rs:332
+#: crates/kontofux-app/src/bank_prompts.rs:338
 msgid "Confirm the Payee"
 msgstr "Empfänger bestätigen"
 
-#: crates/kontofux-app/src/bank_prompts.rs:333
+#: crates/kontofux-app/src/bank_prompts.rs:339
 msgid ""
 "The name you entered matches the account holder, but your bank asks you to "
 "confirm it."
@@ -2774,16 +2800,16 @@ msgstr ""
 "Der eingegebene Name stimmt mit dem Kontoinhaber überein, aber Ihre Bank "
 "bittet Sie, ihn zu bestätigen."
 
-#: crates/kontofux-app/src/bank_prompts.rs:335
+#: crates/kontofux-app/src/bank_prompts.rs:341
 msgid "Check the Payee"
 msgstr "Empfänger prüfen"
 
-#: crates/kontofux-app/src/bank_prompts.rs:335
+#: crates/kontofux-app/src/bank_prompts.rs:341
 msgid "Your bank's check of the payee name found a problem."
 msgstr ""
 "Die Prüfung des Empfängernamens durch Ihre Bank hat ein Problem ergeben."
 
-#: crates/kontofux-app/src/bank_prompts.rs:338
+#: crates/kontofux-app/src/bank_prompts.rs:344
 msgid ""
 "If you send the payment anyway, the money may go to someone you didn't "
 "intend, and you may not get it back. Your bank no longer bears this risk."
@@ -2792,7 +2818,7 @@ msgstr ""
 "ankommen als beabsichtigt, und Sie erhalten es womöglich nicht zurück. "
 "Dieses Risiko trägt dann nicht mehr Ihre Bank."
 
-#: apps/gnome/src/bank_service.rs:159
+#: apps/gnome/src/bank_service.rs:160
 msgid ""
 "Online banking runs with reduced protection on this system. See About "
 "Kontofux → Troubleshooting."
@@ -2800,19 +2826,19 @@ msgstr ""
 "Onlinebanking läuft auf diesem System mit eingeschränktem Schutz. Siehe Info "
 "zu Kontofux → Fehlerbehebung."
 
-#: apps/gnome/src/bank_service.rs:171 apps/gnome/src/bank_service.rs:186
-#: apps/gnome/src/bank_sync.rs:166 apps/gnome/src/payment_dialog.rs:203
+#: apps/gnome/src/bank_service.rs:172 apps/gnome/src/bank_service.rs:187
+#: apps/gnome/src/bank_sync.rs:168 apps/gnome/src/payment_dialog.rs:203
 #: apps/gnome/src/payment_orders_view.rs:126
 #: apps/gnome/src/payment_orders_view.rs:159 apps/gnome/src/unlock_page.rs:550
 #: apps/gnome/src/widgets.rs:42
 msgid "_Close"
 msgstr "_Schließen"
 
-#: apps/gnome/src/bank_service.rs:181
+#: apps/gnome/src/bank_service.rs:182
 msgid "Stored PIN Deleted"
 msgstr "Gespeicherte PIN gelöscht"
 
-#: apps/gnome/src/bank_service.rs:183
+#: apps/gnome/src/bank_service.rs:184
 msgid ""
 "Your bank did not accept the stored PIN, so it has been deleted and will not "
 "be sent again. Enter the PIN the next time you are asked; with “Remember "
@@ -2823,7 +2849,7 @@ msgstr ""
 "nächste Mal danach gefragt werden; ist „PIN merken“ ausgewählt, wird die "
 "neue PIN gespeichert, sobald Ihre Bank sie annimmt."
 
-#: apps/gnome/src/bank_service.rs:216
+#: apps/gnome/src/bank_service.rs:217
 msgid "Your bank confirmed a payment order whose outcome was unknown."
 msgid_plural "Your bank confirmed payment orders whose outcome was unknown."
 msgstr[0] ""
@@ -3479,41 +3505,41 @@ msgstr "In der verschlüsselten Datenbank gespeichert"
 msgid "Asked for every time"
 msgstr "Wird jedes Mal abgefragt"
 
-#: apps/gnome/src/bank_sync.rs:59 apps/gnome/src/bank_sync.rs:86
+#: apps/gnome/src/bank_sync.rs:61 apps/gnome/src/bank_sync.rs:88
 msgid "There are no bank accounts to synchronize."
 msgstr "Es gibt keine Bankkonten zum Synchronisieren."
 
-#: apps/gnome/src/bank_sync.rs:63
+#: apps/gnome/src/bank_sync.rs:65
 msgid "A synchronization is already running."
 msgstr "Es läuft bereits eine Synchronisierung."
 
-#: apps/gnome/src/bank_sync.rs:73
+#: apps/gnome/src/bank_sync.rs:75
 msgid "Could Not Synchronize"
 msgstr "Synchronisierung fehlgeschlagen"
 
 #. Translators: {} is a summary like "3 new transactions, 1 account updated".
-#: apps/gnome/src/bank_sync.rs:145
+#: apps/gnome/src/bank_sync.rs:147
 msgid "Synchronization cancelled: {}"
 msgstr "Synchronisierung abgebrochen: {}"
 
-#: apps/gnome/src/bank_sync.rs:151
+#: apps/gnome/src/bank_sync.rs:153
 msgid "_Show"
 msgstr "_Anzeigen"
 
-#: apps/gnome/src/bank_sync.rs:168
+#: apps/gnome/src/bank_sync.rs:170
 msgid "_Show Statements"
 msgstr "Kontoauszüge _anzeigen"
 
 #. Translators: {} is a date and time.
-#: crates/kontofux-app/src/bank_sync.rs:44
+#: crates/kontofux-app/src/bank_sync.rs:47
 msgid "Last synchronized: {}"
 msgstr "Zuletzt synchronisiert: {}"
 
-#: crates/kontofux-app/src/bank_sync.rs:45
+#: crates/kontofux-app/src/bank_sync.rs:48
 msgid "Not synchronized yet"
 msgstr "Noch nicht synchronisiert"
 
-#: crates/kontofux-app/src/bank_sync.rs:226
+#: crates/kontofux-app/src/bank_sync.rs:238
 msgid ""
 "The bank reports this account as a securities account, so it is one now. "
 "While it has no entries, Edit Account can change its type back."
@@ -3522,71 +3548,53 @@ msgstr ""
 "keine Buchungen hat, können Sie den Typ unter „Konto bearbeiten“ "
 "zurückändern."
 
-#: crates/kontofux-app/src/bank_sync.rs:286
-msgid ""
-"Your bank asks for a TAN for statements. Fetch them once with “Fetch New” on "
-"the Statements page; after that they are fetched automatically again."
-msgstr ""
-"Ihre Bank verlangt für Kontoauszüge eine TAN. Rufen Sie sie einmal mit „Neue "
-"abrufen“ auf der Seite „Auszüge“ ab; danach werden sie wieder automatisch "
-"abgerufen."
-
-#: crates/kontofux-app/src/bank_sync.rs:290
-msgid ""
-"Your bank asks for a TAN for statements every time, so they can’t be fetched "
-"automatically. Fetch them with “Fetch New” on the Statements page."
-msgstr ""
-"Ihre Bank verlangt für Kontoauszüge jedes Mal eine TAN, daher können sie "
-"nicht automatisch abgerufen werden. Rufen Sie sie mit „Neue abrufen“ auf der "
-"Seite „Auszüge“ ab."
-
-#: crates/kontofux-app/src/bank_sync.rs:323
+#: crates/kontofux-app/src/bank_sync.rs:316
 msgid "{} new transaction"
 msgid_plural "{} new transactions"
 msgstr[0] "{} neue Transaktion"
 msgstr[1] "{} neue Transaktionen"
 
-#: crates/kontofux-app/src/bank_sync.rs:327
+#: crates/kontofux-app/src/bank_sync.rs:320
 msgid "{} new securities transaction"
 msgid_plural "{} new securities transactions"
 msgstr[0] "{} neue Wertpapierbuchung"
 msgstr[1] "{} neue Wertpapierbuchungen"
 
 #. Translators: e.g. "12 new transactions, 3 new securities transactions".
-#: crates/kontofux-app/src/bank_sync.rs:333
+#: crates/kontofux-app/src/bank_sync.rs:326
 msgid "{transactions}, {securities}"
 msgstr "{transactions}, {securities}"
 
 #. Translators: e.g. "12 new transactions, 40 completed with more details".
-#: crates/kontofux-app/src/bank_sync.rs:339
+#: crates/kontofux-app/src/bank_sync.rs:332
 msgid "{transactions}, {completed}"
 msgstr "{transactions}, {completed}"
 
-#: crates/kontofux-app/src/bank_sync.rs:343
+#: crates/kontofux-app/src/bank_sync.rs:336
 msgid "{} account updated"
 msgid_plural "{} accounts updated"
 msgstr[0] "{} Konto aktualisiert"
 msgstr[1] "{} Konten aktualisiert"
 
 #. Translators: e.g. "12 new transactions, 2 accounts updated".
-#: crates/kontofux-app/src/bank_sync.rs:346
+#: crates/kontofux-app/src/bank_sync.rs:339
 msgid "{transactions}, {accounts}"
 msgstr "{transactions}, {accounts}"
 
 #. Translators: a synchronization's summary, then e.g. "2 new
 #. statements".
-#: crates/kontofux-app/src/bank_sync.rs:352
+#: crates/kontofux-app/src/bank_sync.rs:345
 msgid "{summary}, {statements}"
 msgstr "{summary}, {statements}"
 
 #. Translators: {accounts} are the names of one or more accounts.
-#: crates/kontofux-app/src/bank_sync.rs:363
+#: crates/kontofux-app/src/bank_sync.rs:356
 msgid "Statements of {accounts} could not be fetched; tried again tomorrow."
 msgstr ""
 "Kontoauszüge von {accounts} konnten nicht abgerufen werden; morgen wird es "
 "erneut versucht."
 
-#: crates/kontofux-app/src/bank_sync.rs:369
+#: crates/kontofux-app/src/bank_sync.rs:362
 msgid ""
 "Statements of {accounts} could not be fetched on several days, so they are "
 "no longer fetched automatically. Use “Fetch New” on the Statements page to "
@@ -3596,8 +3604,14 @@ msgstr ""
 "und werden daher nicht mehr automatisch abgerufen. Versuchen Sie es mit "
 "„Neue abrufen“ auf der Seite „Auszüge“."
 
+#. Translators: {accounts} are the names of one or more accounts.
+#: crates/kontofux-app/src/bank_sync.rs:368
+msgid "Statements of {accounts} were skipped; asked again tomorrow."
+msgstr ""
+"Kontoauszüge von {accounts} wurden übersprungen; morgen wird erneut gefragt."
+
 #. Translators: {connections} are the names of one or more bank connections.
-#: crates/kontofux-app/src/bank_sync.rs:375
+#: crates/kontofux-app/src/bank_sync.rs:372
 msgid ""
 "No PIN was entered for the statements of {connections}; asked again tomorrow."
 msgstr ""
@@ -3606,23 +3620,23 @@ msgstr ""
 
 #. Translators: a synchronization's summary, then what it left out
 #. (a sentence of its own).
-#: crates/kontofux-app/src/bank_sync.rs:385
+#: crates/kontofux-app/src/bank_sync.rs:382
 msgid "{summary}. {left_out}"
 msgstr "{summary}. {left_out}"
 
-#: crates/kontofux-app/src/bank_sync.rs:391
+#: crates/kontofux-app/src/bank_sync.rs:388
 msgid "Synchronization Cancelled"
 msgstr "Synchronisierung abgebrochen"
 
-#: crates/kontofux-app/src/bank_sync.rs:393
+#: crates/kontofux-app/src/bank_sync.rs:390
 msgid "Synchronization Complete"
 msgstr "Synchronisierung abgeschlossen"
 
-#: crates/kontofux-app/src/bank_sync.rs:395
+#: crates/kontofux-app/src/bank_sync.rs:392
 msgid "Synchronization Incomplete"
 msgstr "Synchronisierung unvollständig"
 
-#: crates/kontofux-app/src/bank_sync.rs:408
+#: crates/kontofux-app/src/bank_sync.rs:405
 msgid "{} entry from the bank could not be read and was left out."
 msgid_plural "{} entries from the bank could not be read and were left out."
 msgstr[0] ""
@@ -3630,7 +3644,7 @@ msgstr[0] ""
 msgstr[1] ""
 "{} Einträge der Bank konnten nicht gelesen werden und wurden ausgelassen."
 
-#: crates/kontofux-app/src/bank_sync.rs:417
+#: crates/kontofux-app/src/bank_sync.rs:414
 msgid ""
 "The bank did not send all transactions. The booked ones it sent were added; "
 "pending ones were left as they were, and the next synchronization tries "
@@ -3640,13 +3654,13 @@ msgstr ""
 "gesendet hat, wurden hinzugefügt; vorgemerkte blieben unverändert, und die "
 "nächste Synchronisierung versucht es erneut."
 
-#: crates/kontofux-app/src/bank_sync.rs:423
+#: crates/kontofux-app/src/bank_sync.rs:420
 msgid "The bank keeps transactions only since {}; older ones can't be fetched."
 msgstr ""
 "Die Bank hält Transaktionen erst ab {} bereit; ältere können nicht abgerufen "
 "werden."
 
-#: crates/kontofux-app/src/bank_sync.rs:429
+#: crates/kontofux-app/src/bank_sync.rs:426
 msgid ""
 "The bank did not send all of the securities account's data. What it sent was "
 "added, and the next synchronization tries again."
@@ -3654,7 +3668,7 @@ msgstr ""
 "Die Bank hat nicht alle Daten des Depots gesendet. Was sie gesendet hat, "
 "wurde übernommen, und die nächste Synchronisierung versucht es erneut."
 
-#: crates/kontofux-app/src/bank_sync.rs:440
+#: crates/kontofux-app/src/bank_sync.rs:437
 msgid ""
 "{n} securities account was left out: its bank asks for a TAN every time. "
 "Synchronize it on its own."
@@ -3668,7 +3682,7 @@ msgstr[1] ""
 "{n} Depots wurden ausgelassen: Ihre Banken verlangen jedes Mal eine TAN. "
 "Synchronisieren Sie sie einzeln."
 
-#: crates/kontofux-app/src/bank_sync.rs:454
+#: crates/kontofux-app/src/bank_sync.rs:451
 msgid ""
 "The movements of {n} securities account were left out: its bank asks for a "
 "TAN every time. Synchronize it on its own."
@@ -3682,13 +3696,13 @@ msgstr[1] ""
 "Die Bewegungen von {n} Depots wurden ausgelassen: Ihre Banken verlangen "
 "dafür jedes Mal eine TAN. Synchronisieren Sie sie einzeln."
 
-#: crates/kontofux-app/src/bank_sync.rs:475
+#: crates/kontofux-app/src/bank_sync.rs:472
 msgid "The account was removed or unlinked while it was being synchronized."
 msgstr ""
 "Das Konto wurde während der Synchronisierung entfernt oder seine Verknüpfung "
 "aufgehoben."
 
-#: crates/kontofux-app/src/bank_sync.rs:477
+#: crates/kontofux-app/src/bank_sync.rs:474
 msgid "The bank's data could not be used."
 msgstr "Die Daten der Bank konnten nicht verwendet werden."
 
@@ -7352,13 +7366,13 @@ msgstr "Rhythmus"
 
 #: apps/gnome/src/payment_form.rs:585
 #: crates/kontofux-app/src/report_text.rs:789
-#: crates/kontofux-app/src/statement_schedule.rs:46
+#: crates/kontofux-app/src/statement_schedule.rs:48
 msgid "Monthly"
 msgstr "Monatlich"
 
 #: apps/gnome/src/payment_form.rs:585
 #: crates/kontofux-app/src/report_text.rs:787
-#: crates/kontofux-app/src/statement_schedule.rs:45
+#: crates/kontofux-app/src/statement_schedule.rs:47
 msgid "Weekly"
 msgstr "Wöchentlich"
 
@@ -8631,7 +8645,8 @@ msgstr "Die Prognose geht weiter, sobald es eingeht."
 #. Translators: {least} a number, e.g. 3.
 #: crates/kontofux-app/src/report_text.rs:946
 msgid "A forecast needs at least {least} complete periods of history."
-msgstr "Eine Prognose braucht mindestens {least} vollständige Zeiträume Verlauf."
+msgstr ""
+"Eine Prognose braucht mindestens {least} vollständige Zeiträume Verlauf."
 
 #: crates/kontofux-app/src/report_text.rs:949
 msgid "Until then, only payments that are still due are shown."
@@ -8882,7 +8897,7 @@ msgstr "_Kalendermonate"
 msgid "Starting on a _Fixed Day…"
 msgstr "Ab einem _festen Tag …"
 
-#: apps/gnome/src/reports.rs:426 apps/gnome/src/statement_schedule_dialog.rs:97
+#: apps/gnome/src/reports.rs:426 apps/gnome/src/statement_schedule_dialog.rs:98
 msgid "Day of the Month"
 msgstr "Tag des Monats"
 
@@ -9873,11 +9888,11 @@ msgstr "Keine Ausführungen ab"
 msgid "Delete Standing Order"
 msgstr "Dauerauftrag löschen"
 
-#: crates/kontofux-app/src/statement_fetch.rs:157
+#: crates/kontofux-app/src/statement_fetch.rs:158
 msgid "No new statements"
 msgstr "Keine neuen Kontoauszüge"
 
-#: crates/kontofux-app/src/statement_fetch.rs:168
+#: crates/kontofux-app/src/statement_fetch.rs:169
 msgid ""
 "Your bank offers {n} statement Kontofux can't store. It stays available in "
 "your online banking: download it there."
@@ -9891,34 +9906,30 @@ msgstr[1] ""
 "Ihre Bank bietet {n} Kontoauszüge an, die Kontofux nicht speichern kann. Sie "
 "bleiben in Ihrem Onlinebanking verfügbar: Laden Sie sie dort herunter."
 
-#: crates/kontofux-app/src/statement_schedule.rs:43
+#: crates/kontofux-app/src/statement_schedule.rs:45
 msgid "Daily"
 msgstr "Täglich"
 
-#: crates/kontofux-app/src/statement_schedule.rs:44
+#: crates/kontofux-app/src/statement_schedule.rs:46
 msgid "Every Few Days"
 msgstr "Alle paar Tage"
 
-#: crates/kontofux-app/src/statement_schedule.rs:133
+#: crates/kontofux-app/src/statement_schedule.rs:140
+msgid "Your bank asks for a TAN each time."
+msgstr "Ihre Bank verlangt jedes Mal eine TAN."
+
+#: crates/kontofux-app/src/statement_schedule.rs:151
 #: crates/kontofux-app/src/statements_view.rs:288
 msgid "Your bank offers no electronic statements for this account."
 msgstr ""
 "Ihre Bank bietet für dieses Konto keine elektronischen Kontoauszüge an."
 
-#: crates/kontofux-app/src/statement_schedule.rs:136
-msgid ""
-"Your bank asks for a TAN every time, so statements can’t be fetched "
-"automatically."
-msgstr ""
-"Ihre Bank verlangt jedes Mal eine TAN, daher können Kontoauszüge nicht "
-"automatisch abgerufen werden."
-
-#: crates/kontofux-app/src/statement_schedule.rs:140
+#: crates/kontofux-app/src/statement_schedule.rs:155
 msgid "Only when you fetch them"
 msgstr "Nur wenn Sie sie abrufen"
 
 #. Translators: {schedule} is e.g. "Every Monday".
-#: crates/kontofux-app/src/statement_schedule.rs:147
+#: crates/kontofux-app/src/statement_schedule.rs:161
 msgid ""
 "{schedule}, paused: fetching failed on several days. Use “Fetch New” once to "
 "go on."
@@ -9927,62 +9938,54 @@ msgstr ""
 "Verwenden Sie einmal „Neue abrufen“, um fortzufahren."
 
 #. Translators: {schedule} is e.g. "Every Monday".
-#: crates/kontofux-app/src/statement_schedule.rs:150
-msgid ""
-"{schedule}, paused: your bank asked for a TAN. Use “Fetch New” once to go on."
-msgstr ""
-"{schedule}, pausiert: Ihre Bank hat eine TAN verlangt. Verwenden Sie einmal "
-"„Neue abrufen“, um fortzufahren."
-
-#. Translators: {schedule} is e.g. "Every Monday".
-#: crates/kontofux-app/src/statement_schedule.rs:157
+#: crates/kontofux-app/src/statement_schedule.rs:167
 msgid "{schedule}, next with the next synchronization"
 msgstr "{schedule}, nächstes Mal bei der nächsten Synchronisierung"
 
 #. Translators: {schedule} is e.g. "Every Monday", {date} a date.
-#: crates/kontofux-app/src/statement_schedule.rs:159
+#: crates/kontofux-app/src/statement_schedule.rs:169
 msgid "{schedule}, the last time failed, tried again from {date}"
 msgstr "{schedule}, letztes Mal fehlgeschlagen, erneuter Versuch ab {date}"
 
 #. Translators: {schedule} is e.g. "Every Monday", {date} a date.
-#: crates/kontofux-app/src/statement_schedule.rs:161
+#: crates/kontofux-app/src/statement_schedule.rs:171
 msgid "{schedule}, next from {date}"
 msgstr "{schedule}, nächstes Mal ab {date}"
 
-#: crates/kontofux-app/src/statement_schedule.rs:170
+#: crates/kontofux-app/src/statement_schedule.rs:180
 msgid "Every day"
 msgstr "Jeden Tag"
 
-#: crates/kontofux-app/src/statement_schedule.rs:172
+#: crates/kontofux-app/src/statement_schedule.rs:182
 msgid "Every {n} day"
 msgid_plural "Every {n} days"
 msgstr[0] "Jeden {n}. Tag"
 msgstr[1] "Alle {n} Tage"
 
 #. Translators: {weekday} is e.g. "Monday".
-#: crates/kontofux-app/src/statement_schedule.rs:177
+#: crates/kontofux-app/src/statement_schedule.rs:187
 msgid "Every {weekday}"
 msgstr "Jeden {weekday}"
 
-#: crates/kontofux-app/src/statement_schedule.rs:182
+#: crates/kontofux-app/src/statement_schedule.rs:192
 msgid "Monthly on day {day}"
 msgstr "Monatlich am {day}."
 
-#: crates/kontofux-app/src/statement_schedule.rs:183
+#: crates/kontofux-app/src/statement_schedule.rs:193
 msgid "Monthly on day {day} or the last one"
 msgstr "Monatlich am {day}. oder am letzten Tag"
 
 #. Translators: {status} is e.g. "Every Monday, next from 21 December 2026".
-#: crates/kontofux-app/src/statement_schedule.rs:199
+#: crates/kontofux-app/src/statement_schedule.rs:209
 msgid "Automatic fetching: {status}"
 msgstr "Automatischer Abruf: {status}"
 
-#: crates/kontofux-app/src/statement_schedule.rs:200
-#: crates/kontofux-app/src/statement_schedule.rs:215
+#: crates/kontofux-app/src/statement_schedule.rs:210
+#: crates/kontofux-app/src/statement_schedule.rs:225
 msgid "New statements are not fetched automatically."
 msgstr "Neue Kontoauszüge werden nicht automatisch abgerufen."
 
-#: crates/kontofux-app/src/statement_schedule.rs:220
+#: crates/kontofux-app/src/statement_schedule.rs:230
 msgid "New statements of {n} of {total} account are fetched automatically."
 msgid_plural ""
 "New statements of {n} of {total} accounts are fetched automatically."
@@ -9991,17 +9994,7 @@ msgstr[0] ""
 msgstr[1] ""
 "Neue Kontoauszüge werden für {n} von {total} Konten automatisch abgerufen."
 
-#. Translators: {accounts} are the names of one or more accounts.
-#: crates/kontofux-app/src/statement_schedule.rs:239
-msgid ""
-"Paused because a bank asked for a TAN: {accounts}. Use “Fetch New” once to "
-"go on."
-msgstr ""
-"Pausiert, weil eine Bank eine TAN verlangt hat: {accounts}. Verwenden Sie "
-"einmal „Neue abrufen“, um fortzufahren."
-
-#. Translators: {accounts} are the names of one or more accounts.
-#: crates/kontofux-app/src/statement_schedule.rs:243
+#: crates/kontofux-app/src/statement_schedule.rs:250
 msgid ""
 "Paused because fetching failed on several days: {accounts}. Use “Fetch New” "
 "once to go on."
@@ -10009,7 +10002,7 @@ msgstr ""
 "Pausiert, weil der Abruf an mehreren Tagen fehlgeschlagen ist: {accounts}. "
 "Verwenden Sie einmal „Neue abrufen“, um fortzufahren."
 
-#: apps/gnome/src/statement_schedule_dialog.rs:56
+#: apps/gnome/src/statement_schedule_dialog.rs:57
 msgid ""
 "New statements are fetched together with your transactions when you "
 "synchronize, at the first synchronization from the chosen day on. “Fetch "
@@ -10019,15 +10012,15 @@ msgstr ""
 "Transaktionen abgerufen, bei der ersten Synchronisierung ab dem gewählten "
 "Tag. „Neue abrufen“ ruft sie immer ab."
 
-#: apps/gnome/src/statement_schedule_dialog.rs:67
+#: apps/gnome/src/statement_schedule_dialog.rs:68
 msgid "Automatic Fetching"
 msgstr "Automatischer Abruf"
 
-#: apps/gnome/src/statement_schedule_dialog.rs:91
+#: apps/gnome/src/statement_schedule_dialog.rs:92
 msgid "Number of Days"
 msgstr "Anzahl der Tage"
 
-#: apps/gnome/src/statement_schedule_dialog.rs:93
+#: apps/gnome/src/statement_schedule_dialog.rs:94
 msgid "Weekday"
 msgstr "Wochentag"
 
