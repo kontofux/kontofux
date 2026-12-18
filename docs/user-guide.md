@@ -12,16 +12,17 @@ encrypted files next to it). Without the password the data can't be read,
 and it can't be recovered either: choose a strong password you won't
 forget. It can be changed later under main menu → **Change Password…**.
 
-Accounts can be added by hand (**Add Account** on the overview), sorted into
-groups, and filled with transactions manually, from statement files or by
-bank synchronization. The sidebar lists **All Accounts**, then each group
-with its accounts indented below it; selecting a row shows that account,
-group or all accounts. Transactions can be given a category and a comment
-(see [Reports](#reports)). A new database comes with a list of common
-categories (salary, rent, groceries, mobility, …); subcategories are shown
-with their category, as in "Groceries › Supermarket". The overview shows the total balance, income and spending of the current
-month (or the latest month with transactions before it), and the
-development of your balance over a day, week, month, quarter or year.
+Accounts can be added by hand or from your bank, sorted into groups, and
+filled with transactions manually, from statement files or by bank
+synchronization (see [Accounts and groups](#accounts-and-groups)). The
+sidebar lists **All Accounts**, then each group with its accounts indented
+below it; selecting a row shows that account, group or all accounts in the
+tabs **Overview** (see [The Overview](#the-overview)), **Transactions**,
+**Holdings** (where securities accounts are selected), **Reports** and
+**Statements**. Transactions can be given a category and a comment (see
+[Reports](#reports)). A new database comes with a list of common categories
+(salary, rent, groceries, mobility, …); subcategories are shown with their
+category, as in "Groceries › Supermarket".
 
 Every account, group and transaction has a menu: the **⋮** button on its
 row, a right-click, a long press, or the Menu key / Shift+F10. On the
@@ -67,11 +68,20 @@ A dot in the accent colour at the start of
 a row marks a transaction you haven't
 reviewed yet; **Reviewed** in its menu (or Ctrl+M) changes that. Pending transactions — announced by
 the bank but not booked yet — are striped and say **Pending** under the amount. Negative
-amounts and spending are shown in red (red text means nothing else; warnings
-are badges, see Reports). With red-green colour blindness, turn on
-Preferences → General → **Colours for Red-Green Colour Blindness**: negative
-amounts and passed limits then show in orange-red, income in blue, and
-category colours change to ones that stay apart; it applies at once.
+amounts and spending are shown in red; a positive balance, a booking or a total
+keeps the normal text colour. A figure that tells how something developed is
+coloured by whether that is good or bad, not by its sign: green when it is
+better, red when it is worse. These are the gain or loss of securities, the
+change of your balance on the Overview, the income or spending of a complete
+period against what is usual, and a fixed cost's new price. So more spending
+is red and a cheaper subscription green. Such a figure always has its sign or
+says "more" or "less", and screen readers say "gain" or "loss"; single
+categories and a period still running are never coloured. Red text means
+nothing else; warnings are badges, see Reports. With red-green colour
+blindness, turn on Preferences → General → **Colours for Red-Green Colour
+Blindness**: negative amounts, worse developments and passed limits then show
+in orange-red, better developments and income in blue, and category colours
+change to ones that stay apart; it applies at once.
 
 To change several transactions at once, select them: Ctrl+click (or
 Alt+click) selects or deselects one, Shift+click selects everything from the
@@ -96,20 +106,110 @@ changed meanwhile. Deleting an account also deletes its transactions,
 stored statements, bank link and payment orders; Kontofux lists them before
 it asks.
 
+## Accounts and groups
+
+The **+** button above the account list opens a menu: **New Account…** adds
+an account by hand (in the group selected in the sidebar, unless you choose
+another), **New Bank Connection…** connects your bank (see
+[Adding a bank](#adding-a-bank)), and **New Account Group…** adds an empty
+group: enter its name, and whether it shows its total. A name another group
+has already is refused.
+
+Every account is in exactly one group, and a group can hold any kind of
+account, also securities accounts together with others (see
+[Groups with accounts and securities accounts](#groups-with-accounts-and-securities-accounts)).
+**Show Total** in a group's menu, or in **Edit Group…**, shows the sum of its
+accounts under the group's name, the same sum as the Overview's: balances as
+your bank reports them, securities accounts with their value, loans and
+credit cards with their negative balances. Amounts in different currencies
+are never added up: each currency has its own line. A negative total is red.
+It is off for every group until you switch it on.
+
+A group stays when its last account leaves it. Selecting an empty group says
+how to fill it, with **New Account…**. Only an empty group can be deleted:
+**Delete Group** in its menu (with **Undo**).
+
+**Moving accounts and groups.** Drag an account to where it should be: a
+line shows where it will land, in its group or in another one, and dropped
+on a group's row it becomes the last account of that group, also of an empty
+one. Drag a group to move it with its accounts above or below another group;
+**All Accounts** stays first. Near the top or bottom of the list it scrolls.
+Without dragging, the menus of accounts and groups have **Move Up** and
+**Move Down**, and an account's menu has **Move to Group**, with the other
+groups and **New Group…**, which creates a group and moves the account into
+it. Alt+Up and Alt+Down move the account or group whose row has the keyboard
+focus; an account at the edge of its group moves on into the next group.
+Every move can be undone with **Undo** in its message, and a screen reader
+says where it went ("Giro, 2 of 3 in Savings"). On a touch screen, moving
+your finger scrolls the list, and a long press opens the menu with the same
+moves. An account moved into a group whose report periods you set follows
+that group's periods (see [Reports](#reports)), unless it has its own.
+
+## The Overview
+
+The **Overview** tab tells how much there is, which way it is going, what
+came in or went out and what is still due, for what is selected in the
+sidebar. It doesn't repeat the Reports: averages, categories and the savings
+rate stay there.
+
+- When something needs a look (a budget exceeded, the balance expected below
+  zero before your salary), a row at the top says so and leads to Reports.
+- **Total Balance** (all accounts), the group's name or **Balance** (one
+  account), and below it how it changed since the current period began, e.g.
+  "+1.359,90 € since 28 Nov": green when it went up, red when it went down.
+  The period is the one the Reports tab shows first (by default from your
+  last salary). Where the selection holds securities accounts and other
+  accounts, the balance is split into **Accounts** and **Securities**.
+- **Since 28 November** lists the parts of that change: **Moved In** and
+  **Moved Out** (money between the selection and your other accounts),
+  **Income** and **Spending** (the same figures as on the Reports tab), and
+  for securities accounts **Securities**, what the securities gained or lost
+  (green or red), with the day of their prices ("Prices of 16 December").
+  **Still Being Booked** names what is left: pending entries, a purchase
+  paid but not in the holdings yet, a transfer whose other side is booked in
+  another period. Lines that are 0 are left out. A part Kontofux can't know
+  is "—" with the reason below it, never an estimate (see
+  [Groups with accounts and securities accounts](#groups-with-accounts-and-securities-accounts)).
+  Transactions in another currency than most of the selection's are left
+  out of the parts, and a note names them.
+- **Latest Transactions**: the five newest, pending ones marked. Choosing
+  one shows it opened in the Transactions tab; **All** opens the tab.
+- **Coming Up**: the next payments due in this period and what is still due
+  before your salary; **Forecast** leads to the forecast in Reports. Without
+  a checking account, credit card or cash account in the selection (a
+  savings account, a loan, a group of savings) there is no Coming Up; with
+  securities, **Largest Positions** shows instead (**Holdings** opens the
+  tab).
+- **Financial Development**: the balance over a day, week, month, quarter
+  or year, securities included.
+
+A group of only securities accounts shows its value and change, a row per
+securities account with its value and gain, and the chart. One securities
+account has cards of its own (see [Securities accounts](#securities-accounts)).
+What needs the analysis of your transactions (the change, its parts, Coming
+Up, the attention row) appears a moment after unlocking, in its place. In a
+narrow window everything stands in one column.
+
 ## Reports
 
 The **Reports** tab shows where your money went, one period at a time, for
 the account or group selected in the sidebar (all accounts by default). It
 counts pending transactions. Everything it computes stays in your encrypted
 database.
-Until your accounts have transactions it says "No Reports Yet".
+Until your accounts have transactions it says "No Reports Yet". Groups with
+securities accounts, and selections without a checking account, credit card
+or cash account, show some figures differently: see
+[Groups with accounts and securities accounts](#groups-with-accounts-and-securities-accounts).
 
 **Periods.** By default a period runs from one salary to the next: Kontofux
 finds your salary among regular incomes and asks you to confirm it (or to
 choose another payer, or none, under **Choose Salary…**). If the salary is
 late, a note says when it was expected; the period stays open until it
-arrives. Use the arrows (or Alt+Left and Alt+Right) for earlier periods; the
-menu next to them switches to calendar months or periods starting on a fixed
+arrives. A bonus or a 13th salary paid between two salaries, even one as
+large as your salary, starts no period, and neither does a salary paid less
+than 20 days after the last one until its usual day has passed (except in
+December, when salaries often come early). Use the arrows (or Alt+Left and
+Alt+Right) for earlier periods; the menu next to them switches to calendar months or periods starting on a fixed
 day of the month. Its first section names whose periods it sets: all
 accounts, the group or the account selected in the sidebar. So your checking
 account can run from salary to salary while a credit card follows calendar
@@ -124,33 +224,60 @@ it that have periods of their own.
 **Warnings.** What needs a look carries a badge with an icon and words: amber
 with a triangle when a limit comes close (a budget 90 % used, or spent faster
 than the period allows), red with a round sign when it is passed (a budget
-exceeded, more spent than earned, or the balance expected below zero before
-your next salary, "Short by 8 € until your salary"). In the current period,
-**Needs Attention** at the top lists the three most urgent; selecting one
-moves to its budget, the forecast or the spending by category.
+exceeded, more spent than received while the balance went down too, or the
+balance expected below zero before your next salary, "Short by 8 € until
+your salary"). Payments that recur, such as rent paid in full at the start
+of the period, don't count as spending too fast. An account you only fill
+from another of yours (a household account, a credit card) isn't "over"
+while it has money left, and a credit card alone never is. In the current
+period, **Needs Attention** at the top lists the three most urgent;
+selecting one moves to its budget, the forecast or the spending by category.
 
-**Summary.** Income is all money that came in, spending all money that went
-out (never below zero, shown in red), and what is left over is the
-difference: for a single account, exactly how its balance changed, and in
-red with its minus sign when it went down. Each is compared with the
-average of earlier periods. A note says what income and spending include
-besides your income and purchases: refunds, and money moved from or to
-savings or your other accounts. The savings rate looks only at what you
-really earned and spent: refunds lower the spending they belong to, and
-moving money between your accounts is neither. So moving 500 € from your
-checking account to savings doesn't lower your savings rate, and a large
-refund doesn't count as income there. In the current salary period a
-sentence says when your last salary arrived, how much you spent since then
-and what is left, and how that compares with what you usually spent by this
-day.
+**Summary.** **Income** is what you earned: salary, interest, dividends,
+money from other people. **Spending** is what you spent, in red. Money you
+only move between your own accounts is neither, also for a single account:
+a note says how much moved ("Moved: 500,00 € in, 1.200,00 € out") and
+**Moved Money** lists it (see below). A refund is taken off the spending of
+its category; what comes back beyond what was spent there in the period
+(a tax refund, say) is income, under **Refunded Spending**. A salary your
+employer took back and paid again counts once. **Left Over** is income less
+spending plus the money moved: exactly how the balance changed ("Change of
+the balance"), in red with its minus sign when it went down; where securities
+accounts are selected it includes what was put into them ("with what was
+invested"), while their price changes are in no figure (see
+[Groups with accounts and securities accounts](#groups-with-accounts-and-securities-accounts)).
+The savings rate is the share of your income you didn't spend: moving 500 €
+from your checking account to savings doesn't lower it. In the current
+salary period a sentence says when your last salary arrived, how much you
+spent since then and what is left, and how that compares with what you
+usually spent by this day.
+
+**What is usual.** Income, spending and what is left over show what is usual
+for them, e.g. "Usually 2.900,00 € (last 12 periods)". In the words of the
+Reports tab: "Usually" is the middle of up to 12 complete periods, or of
+those since a lasting change, so a one-off doesn't change it; payments that
+come every two months or less often (a yearly insurance) count with their
+share of a month. A one-time bonus, a tax refund or a holiday doesn't move
+it; a pay rise or a new rent counts from its third period on ("Usually …
+(3 periods since it changed)"). A period is complete when it is over, began
+after the selection's first transaction, and none of its accounts has a gap
+in its history then (for example the months between an old statement file
+and the first synchronization). What is usual shows from three complete
+periods on; until then the tab says how many there are. A complete period is
+compared with it: "18 % more than usual" (more income green, more spending
+red; within 5 %, "about as usual", without colour). The current period is
+compared only by the same day ("… spent so far. Usually … by this day"),
+never with whole periods.
 
 **Transfers between your accounts.** Money you move between your own
 accounts is neither income nor spending where both accounts are counted:
 with **All Accounts** every such move cancels out. For one account (or a
-group) a move to an account outside it shows as its own line, **To Savings
-and Investments** (a savings, investment or securities account, or one you
-keep savings on) or **To Your Other Accounts**, and money coming back as **From …**, so
-you never seem to have received more than you did. Kontofux finds such
+group) a move to an account outside it is listed under **Moved Money**, as
+**To Savings and Investments** (a savings, investment or securities account,
+or one you keep savings on) or **To Your Other Accounts**, and money coming
+back as **From …**, so you never seem to have earned or spent more than you
+did. Categories that count as savings, and those that count as neither
+income nor spending, are listed there too. Kontofux finds such
 transfers by itself when the counterparty's IBAN is one of your accounts, or
 when an opposite booking of the same amount is on another of your accounts
 in Kontofux within five days (bank holidays and weekends delay bookings) and
@@ -165,7 +292,8 @@ have outside Kontofux (a depot, an account at another bank) can be added
 under **Transfers Between Your Accounts…** in the Reports menu (**Your Other
 Accounts**), saying whether you keep savings there. Transactions named like an
 account holder or described as a transfer ("Umbuchung", "Übertrag") are only
-suggested there (and in a hint on the Reports tab): **Yes** marks them as
+suggested there, and a hint on the Reports tab names how many there are and
+their sum: until you answer, they count as income or spending. **Yes** marks them as
 transfers (with an IBAN, it adds the account, so later ones are found too),
 **No** means Kontofux won't suggest that payee again. Possible payments of
 securities purchases and sales are suggested there too (see "Payments and
@@ -184,10 +312,13 @@ per day until then. It starts from today's balance (pending transactions
 included), takes off the regular payments still due before the period ends
 (listed under **Still Due**: a payment already booked, also one your bank
 shows ahead of its date, isn't counted again), and the everyday spending of
-your last six periods: the usual amount gives the expected balance, cheaper
-and more expensive periods the range. The chart shows the balance so far,
+the periods that make what is usual: the usual amount gives the expected
+balance, cheaper and more expensive periods the range. Entries your bank
+already dates after the end of the period are listed there too, but belong
+to the next period: "after this period, already in the balance" when booked,
+"not counted yet" when pending. The chart shows the balance so far,
 the expected balance as a dashed line in the shaded range and dots where
-payments are due. With less than two complete periods of history only the
+payments are due. With less than three complete periods of history only the
 payments still due are shown, and while your salary is late there is no
 forecast until it arrives. The per-day amount is never below zero, and money
 still to come in (in calendar months, for example, your salary at the end of
@@ -209,15 +340,21 @@ category stops counting as spending (under **Categories and Rules…**), the
 budget is paused: it says so and can be removed, and it comes back as it was
 if the category counts as spending again.
 
-**By category.** Spending lists your purchases by category, then money moved
-to savings and to your other accounts; income lists income by category,
-**Refunded Spending** (money back in spending categories, by category) and
-money moved from savings or your other accounts. Each line is compared with
-the average of earlier periods; select one to see its transactions on the
-Transactions tab (**Show All** there shows every transaction again). A category's menu also shows its trend over all periods
-and sets a budget. The **Income and Spending** chart shows every period;
-select a bar to view that period. **Category Trend** shows one category over
-all periods with its average and, if it has one, its budget. A chart wider
+**By category.** **Spending by Category** lists what you spent by
+category, net of refunds; **Income by Category** lists your income by
+category and, as **Refunded Spending**, refunds beyond what was spent in
+their category; **Moved Money** lists what moved to and from savings and
+your other accounts. Each category is compared with its average over the
+same periods that make what is usual ("18 % above the average of 6
+periods", never coloured: whether more for health or travel is bad isn't
+Kontofux's to say). Categories have an average rather than a middle value,
+as most of them have periods without any spending. Select a line to see its
+transactions on the Transactions tab (**Show All** there shows every
+transaction again). A category's menu also shows its trend over all periods
+and sets a budget. The **Income and Spending** chart shows every period
+since the selection's first transaction; select a bar to view that period.
+**Category Trend** shows one category over these periods with its average
+and, if it has one, its budget. A chart wider
 than the window moves sideways with horizontal scrolling (on a touchpad, or
 Shift and the mouse wheel) or the scrollbar below it; scrolling up or down
 over it scrolls the page.
@@ -226,9 +363,12 @@ over it scrolls the page.
 subscriptions, phone bills) are found in the last two years, yearly and
 half-yearly ones in the last four: how often they
 come, when the next one is due, the expected amount (whether it varies, and
-"was …" after a recent price change) and about how much they add up to per
-month. Regular income, payments that may have ended (the next one is late)
-and ended ones are grouped below. A payment's menu shows its transactions,
+after a recent price change the difference, "+1,00 € · was 9,99 €": red when
+a fixed cost became dearer, green when it became cheaper) and about how much
+they add up to per month. Savings plans, money moved regularly to savings or
+into a securities account, are no fixed costs: they are listed under
+**Regular Savings**. Regular income, payments that may have ended (the next
+one is late) and ended ones are grouped below. A payment's menu shows its transactions,
 changes it (**Change…**), or tells Kontofux that it **Has Ended** or is **Not
 Recurring** (both can be undone; an ended one can be marked **Still Active**
 again, and a new payment brings it back by itself). The forecast relies only
@@ -268,15 +408,15 @@ changes are never income or spending: a securities account has no
 transactions, and its purchases and sales are paid from another account,
 where they count as money saved or taken back.
 
-With a securities account selected, the main view shows **Overview** and
-**Holdings**:
+With a securities account selected, the main view shows **Overview**,
+**Holdings** and **Statements**:
 
 - **Overview** shows the account's value with the day of its prices (with a
   warning once they are more than five days old), its unrealised gain (what
   the securities held gained since they were bought) and what was realised
-  this year, how the value is spread over the types of security (shares,
-  ETFs, funds, bonds and others), and the value over time, from the
-  holdings recorded for it.
+  this year, its largest positions, how the value is spread over the types
+  of security (shares, ETFs, funds, bonds and others), and the value over
+  time, from the holdings recorded for it.
 - **Holdings** lists the **Positions** (sorted by value, name or gain, and
   for one type of security only if you choose; sold ones under **Closed
   Positions**) or the **Movements**: the purchases, sales, transfers and
@@ -293,10 +433,8 @@ the gain of securities transferred in without a known cost. When your
 entries don't explain the quantity your bank reports, the detail says by
 how much, and a warning sign marks the position in the list. Gains are
 shown before taxes: Kontofux doesn't compute taxes, and its figures are no
-tax statement. Losses are shown in red, and every gain has its sign.
-
-A group with only securities accounts has no Reports, and its Transactions
-page says where purchases and sales are.
+tax statement. Gains are shown in green and losses in red, each with its
+sign.
 
 ### Purchases, sales and prices
 
@@ -399,9 +537,19 @@ dividend that names the security is also counted in its position's
 - Payments Kontofux isn't sure about are suggested under **Transfers
   Between Your Accounts…** (and in the hint on the Reports tab): a
   transaction that fits an entry only by its amount and day, or not as the
-  only one, and recent ones whose text speaks of a securities trade ("Wertpapierkauf", "WP-Kauf",
-  "Sparplan"). **Yes** links it (or records it as a new entry), **No**
-  means it won't be suggested for that account again.
+  only one, and those whose text speaks of a securities trade
+  ("Wertpapierkauf", "WP-Kauf"), however old (the newest 100). **Yes**
+  links it (or records it as a new entry), **No** means it won't be
+  suggested for that account again.
+- A payment that isn't linked still counts as a purchase or sale in the
+  Reports and on the Overview, money moved to or from savings instead of
+  spending or income, when its text proves it: it names the securities
+  account's number, or an ISIN or a WKN (named as such) together with a
+  word for a purchase or a sale. A bank's name, "Kauf", "Order" or a trade
+  word alone are not enough, and a text about a fee, interest or a tax
+  isn't a trade. A payment without such proof stays spending or income
+  (and is suggested) until you link it, so no money disappears from the
+  figures by mistake.
 - Your own choices always win: **Mark as Not a Transfer** keeps a
   transaction from being a payment, and links you made or removed stay as
   they are when Kontofux looks for payments again (after a
@@ -428,6 +576,87 @@ securities account you add by hand goes to the group **Investments**
 unless you choose another. Deleting a securities account
 names how many entries and recorded holdings go with it.
 
+### Groups with accounts and securities accounts
+
+A group can hold securities accounts together with other accounts, for
+example the savings account and the securities account of your retirement
+provision. Such a group, and **All Accounts** with a securities account,
+have the tabs **Overview**, **Transactions**, **Holdings**, **Reports** and
+**Statements**; a group of only securities accounts has **Overview**,
+**Holdings** and **Statements**.
+
+**Holdings** of a selection with one securities account is exactly that
+account's page. With several, the top shows their sums ("—" if the value of
+one isn't known or their currencies differ), and each securities account has
+a heading with its value, its gain, the day of old prices and its own **+**
+menu (**Add Purchase…** and the rest act on that account), with its
+positions below. The same security in two securities accounts is two rows,
+each opening its own detail. Sorting works within each securities account; a
+chosen type of security leaves out the accounts without one, and their
+headings then sum what is shown. The closed positions of all of them are
+under one heading and the movements are one list, each row naming its
+securities account.
+
+**What changed.** On the Overview, the change of such a group since the
+period began is split into what was paid in (**Moved In**), income such as
+interest and dividends, spending such as fees, and what the securities
+gained or lost (**Securities**). A purchase paid from an account in the
+group is money moving inside it, so it is in none of these; a purchase paid
+from an account outside the group is moved in, and a sale's proceeds paid
+out of it are moved out. For example: 500,00 € come in from your checking
+account, the savings account earns 7,60 € interest and buys fund units for
+500,00 €, and the securities, worth 21.027,70 € before the period and
+22.140,00 € now, gained 612,30 €. The Overview shows Moved In 500,00 €,
+Income 7,60 € and Securities +612,30 €, together +1.119,90 €.
+
+The securities' part comes from the holdings your bank reported (or you
+recorded) on the day before the period began, or up to 14 days earlier
+(more than three days earlier, the line names that day: "Securities since
+24 November"), and the newest ones since, less what was bought and plus what was sold in between.
+Fees and taxes of a purchase or sale lower it; dividends aren't part of it,
+they are income on the account they were paid to. There is no percentage for
+the period: with money moving in between, no simple one would be honest.
+
+A figure Kontofux can't know is "—" with the reason below it, and then
+nothing else is named as left over. The reasons, and what helps:
+
+- "no value from before this period", "no new prices since …" or "no prices
+  yet": synchronize the securities account, or record its prices with
+  **Update Prices…**;
+- "a statement of holdings arrived incomplete": synchronize again;
+- "the purchases and sales don't explain how the holdings changed" (your
+  bank sends only holdings, or a spin-off): add the missing entries;
+- "securities were transferred in or out": their value on that day isn't
+  known, so the gain of this period isn't either;
+- "a purchase or sale has no amount and no linked payment": add the amount
+  paid in the entry;
+- "a purchase or sale isn't linked to its payment": in a group with other
+  accounts, Kontofux can't tell whether it was paid from inside the group or
+  from outside. Link its payment (**Payment** → **Change…** in the entry),
+  and the figure appears. With **All Accounts** every payment is inside;
+  what such a purchase may explain there is shown as **Trades Not Linked**;
+- "a payment of securities isn't linked to its purchase or sale": a payment
+  taken for a purchase or sale by its text; link it to its entry;
+- "the amounts are in several currencies".
+
+**Reports** of a group with securities accounts count purchases and sales
+paid inside the group as nothing, and those paid from outside as money
+moved. Dividends and interest stay income, and Left Over includes what was
+invested. The **Securities** block shows, for the period shown, the value
+at the start, what was bought and sold, the gain or loss and the value at
+the end, each value with its day ("Value on 27 November"), with "—" and its
+reason as on the Overview. Earlier periods work as far back as the recorded
+holdings allow (see "Update Prices…" above for what Kontofux keeps).
+
+A group without a checking account, credit card or cash account, such as
+savings and securities, has no savings rate, budgets, **Needs Attention**,
+spending pace or salary hints in its Reports: 7,60 € of interest and no
+spending would read as a savings rate of 100 %. Its **Moved Money** comes
+right after the summary, and **Moved In per Period** replaces the Income and
+Spending chart, with a dashed line for what usually comes in. A savings plan
+paid into a securities account is listed under **Regular Savings**, also
+when it is paid from inside the group.
+
 ## Locking
 
 Main menu → **Lock** (Ctrl+L) closes the database and asks for the password
@@ -440,9 +669,10 @@ before locking; if that fails too, it stays unlocked and tells you so.
 
 ## Adding a bank
 
-Kontofux connects to German banks via FinTS with PIN/TAN. Open the main
-menu → **Add Bank Connection…** and enter your bank code (Bankleitzahl) or
-IBAN. Kontofux looks your bank up in the list of FinTS banks of the German
+Kontofux connects to German banks via FinTS with PIN/TAN. Choose **New Bank
+Connection…** in the **+** menu above the account list (or **Connect Your
+Bank…** while there are no accounts yet) and enter your bank code
+(Bankleitzahl) or IBAN. Kontofux looks your bank up in the list of FinTS banks of the German
 banking industry and fills in its name and FinTS server address; check that
 the bank shown is yours. If the list names no server for it (or your bank
 has a newer address), enter the address your bank publishes, usually on its
@@ -494,7 +724,8 @@ to yours.
 
 To fetch balances and transactions, press the **Synchronize** button in the
 header bar (Ctrl+R): all linked accounts are updated, the first time with the
-last 90 days. Single accounts can be synchronized from their context menu,
+last 90 days. Electronic statements of accounts set to fetch them
+automatically come along (see [Electronic statements](#electronic-statements)). Single accounts can be synchronized from their context menu,
 and **Bank Connections** → a connection → **Fetch Older Transactions…** gets
 older history (most banks ask for a TAN for that; a bank keeps only a
 limited history, and Kontofux tells you when it sent less). Transactions
@@ -547,24 +778,60 @@ chipTAN USB (a TAN generator connected by cable) is not supported.
 
 ## Electronic statements
 
-**Fetch Electronic Statements** in the main menu, or **Fetch New** in the
-statements of an account or group, downloads the PDF statements your bank
-offers. They are stored encrypted next to the database, and only once they
-are stored are they acknowledged to a bank that requires that; a statement
-Kontofux can't keep stays waiting in your online banking. When new ones
-arrived, **Show** on the message lists them.
+The **Statements** tab lists the stored statements of what is selected in the
+sidebar: one account, a group or all accounts, newest first, with a heading
+per year; where several accounts are shown, each row names its account. New
+statements are marked until you open them. An account that has some shows a
+document button in the sidebar, which, like **Statements** in the account's
+menu, selects the account and opens the tab. Choosing a statement opens it
+in your PDF viewer (from a temporary decrypted copy that is removed two
+minutes later, or when Kontofux quits); **Save As…** stores a decrypted copy
+where you choose. A statement your bank sends with information on the
+closing of the account (with the time you have to object to it) or on its
+terms has a button that shows it.
 
-Main menu → **Statements** lists the stored statements of what is selected
-in the sidebar: one account, a group, or all accounts (one list per
-account, with its group's name). An account's context menu → **Statements**
-lists that account's.
-New statements are marked until you open them; an account that has some
-shows a document button in the sidebar, which opens its statements.
-**Open** shows a statement in your PDF viewer (from a temporary decrypted
-copy that is removed two minutes later, or when Kontofux quits); **Save
-As…** stores a decrypted copy where you choose. A statement your bank sends
-with information on the closing of the account (with the time you have to
-object to it) or on its terms can be expanded to read that.
+**Fetch New** downloads the PDF statements your bank offers for the accounts
+shown, leaving out accounts for which your bank said it has none. They are
+stored encrypted next to the database, and only once they are stored are
+they acknowledged to a bank that requires that; a statement Kontofux can't
+keep stays waiting in your online banking. When new ones arrived, **Show** on
+the message opens the tab.
+
+**Automatic fetching.** **Automatic Fetching…** on the tab lists the linked
+accounts shown, each with a switch; it is off until you switch it on. Choose
+**How Often**: **Daily**, **Every Few Days** (2 to 30), **Weekly** on a
+weekday, or **Monthly** on a day of the month (in a shorter month, its last
+day). It starts as weekly on today's weekday, since banks don't always issue
+statements on the same day. New statements are then fetched together with
+your transactions when you synchronize, with the same connection and the
+same PIN: at the first synchronization on or after the day they are due, and
+then not again until the next time is due. If you didn't use Kontofux for a
+while, the next synchronization fetches once, not once for every day missed.
+Synchronizing one account fetches only its statements, and getting older
+transactions fetches none. **Fetch New** always works, and it counts: a daily
+fetch doesn't run again on the same day. The line under the buttons and
+**Automatic Fetching…** say when the next fetch is, e.g. "Every Monday, next
+from 21 December 2026". The synchronization's message counts the new
+statements ("…, 1 new statement") and offers **Show**.
+
+**Never a TAN without you.** A scheduled fetch never asks for a TAN. Where
+your bank always wants one for statements, automatic fetching isn't offered
+for the account and says why. If your bank asks for a TAN anyway, Kontofux
+declines without showing a dialog, your balances and transactions are
+fetched as usual, and automatic fetching of that account pauses; a message
+says so. Fetch the statements once with **Fetch New** (entering the TAN),
+and automatic fetching goes on. With approval in a banking app (pushTAN),
+your bank may still send one request to your phone before Kontofux declines
+it: ignore it. Since fetching pauses then, this happens at most once.
+
+**When fetching fails.** A failure is a sentence in the synchronization's
+summary, and the next synchronization tries again on the next day. After
+failures on three days in a row automatic fetching pauses, with the reason
+on the tab and in **Automatic Fetching…**; a **Fetch New** that succeeds
+resumes it. A bank that a synchronization contacts only for statements asks
+for your PIN as usual (unless it is remembered): if you cancel that, the bank
+is skipped for the day, without counting as a failure, and asked again on
+the next day.
 
 ## Importing transactions from files
 
@@ -574,8 +841,24 @@ itemisation of a direct debit collection), MT940 and MT942 files. Kontofux
 recognises the format (asking only when it can't) and the account (asking when that
 isn't clear), shows what is new, and skips entries it already has — also
 those that came in through a bank sync. Several statements of the same
-account in one file (e.g. one per day) take one choice; **New Account**
-creates a single account for them.
+account in one file (e.g. one per day) take one choice.
+
+**Import Into** decides for each account in the file where its entries go:
+**Do Not Import**, **Create New Account**, or one of your accounts
+(securities accounts aren't offered). When the file names an account, by its
+IBAN or by bank code and account number, that isn't in Kontofux yet, **Create
+New Account** is already chosen, and **Import** creates the account and
+imports into it in one step. Its **Name** (your bank's name, looked up by the
+bank code, else the account holder or the IBAN), **Type** and **Group** (the
+group of an account you have at the same bank, else a new one named after
+the bank, or **New Group…**) can be changed; **Taken from the File** shows
+what the account gets from the file: IBAN, BIC, bank code and account
+number, holder and currency. A file without a balance (MT942, some CAMT
+files) offers **Current Balance (Optional)**: without it the new account
+starts at 0, and its balance and history are off by the difference until you
+enter it, also later in **Edit Account**. Nothing is created before you
+press **Import**, and **Undo** in its message removes the new accounts and
+groups together with the entries.
 
 ## Transfers and standing orders
 
@@ -745,15 +1028,21 @@ any more, so check their outcome with your bank.
 
 `database.kfxdb` (the encrypted database), `database.kfxdb.bak` (the
 version from before your last session, as protection against damage),
-`database.kfxdb.v1.bak`, `database.kfxdb.v2.bak`, … (your database as an
-older version of Kontofux left it, kept when a newer version first converted
-it; Kontofux tells you when it converts the database, and the older version
-can still open that file), `backups/` (see [Backups](#backups)),
-`attachments/` (encrypted statements) and `settings.xml` (preferences, not
-secret). Back up the directory to back up Kontofux; the backup is as safe
-as your password. Copies Kontofux keeps open with the password they were
-made with and hold the PINs remembered then, also after you change your
-password: delete them if you think an old password became known.
+`database.kfxdb.v1.bak`, `database.kfxdb.v2.bak`, `database.kfxdb.v3.bak`
+(see below), `backups/` (see [Backups](#backups)), `attachments/`
+(encrypted statements) and `settings.xml` (preferences, not secret). Back up
+the directory to back up Kontofux; the backup is as safe as your password.
+Copies Kontofux keeps open with the password they were made with and hold
+the PINs remembered then, also after you change your password: delete them
+if you think an old password became known.
+
+When a newer version of Kontofux first opens a database in an older format,
+it converts it once and tells you so. The file as the older version left it
+is kept as `database.kfxdb.v<N>.bak` (Kontofux 0.0.7, for example, keeps a
+database of 0.0.6 as `database.kfxdb.v3.bak`): the older version can still
+open that copy, but not the converted file. If a copy of that name exists
+already with other contents, the new one is called
+`database.kfxdb.v3-2.bak` and so on, and the message names it.
 
 If `database.kfxdb` is ever damaged, the password page offers **Restore
 Backup…**: choose a backup; the damaged file is kept in `backups/` and the

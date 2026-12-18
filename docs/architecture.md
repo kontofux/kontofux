@@ -352,7 +352,7 @@ the GNOME app makes once next to the `App` with its `BankShell`
 (`GtkBankShell`: the question, progress and notice dialogs; see §9
 "Components").
 
-## 2. Data model (schema 3)
+## 2. Data model (schema 4)
 
 The whole database is one in-memory value, `kontofux_core::Database`, loaded
 at unlock and saved as a whole. Types live in `crates/kontofux-core/src/model.rs`
@@ -806,6 +806,25 @@ count on today), then:
   negative. Fewer than three complete periods: payments due
   only; an overdue salary: no projection. Daily balances so far are traced
   back from now, like `balance_history`.
+- **What changed in a period** (`reports/change.rs`,
+  `Analysis::period_change(scope, index)`): the change of the selection's
+  total from the day before the period to its last day (today for the
+  current one), split exactly into money moved in and out, income,
+  spending, what the securities gained (`depot/change.rs`,
+  `securities_change`: per securities account the newest total on or
+  before the day before the period, at most 14 days earlier, and the newest
+  up to its last day, less what the trades between the two statements cost,
+  by the cut the statements show; splits applied) and the rest
+  (`still_booking`: pending entries, trades paid but not in the holdings
+  yet). Income, spending and the money moved are the period's report,
+  unchanged; the money moved includes what the selection's securities
+  accounts got from outside it (`Analysis::depot_flows`, also counted by
+  the report). Nothing is estimated and no partial sum is shown: a part that
+  can't be known is a `Gap { account, reason }` and then the rest isn't
+  known either; a rest an unlinked trade may explain (All Accounts) is
+  `unexplained`. Tests: a worked example to the cent, every gap, trades
+  around both statement days, random histories in which the parts add up
+  and the money moved equals the report's and the money the test moved.
 - **Uncategorised groups** (`reports/uncategorised.rs`): transactions without
   a category, collected while building and grouped by the key `suggest_rule`
   uses (creditor id + mandate, IBAN, normalised name), so one rule per group
@@ -885,6 +904,33 @@ count on today), then:
   Accounts…", and a hint on the tab while there are suggestions; refreshed
   from every new analysis). Nothing of this is stored outside the
   encrypted database.
+
+- **Overview tab** (`overview.rs`, words and blocks in `kontofux-app`'s
+  `overview.rs`): the balance and its history come from the database at
+  once; the current period's change and its parts (`period_change`), the
+  attention row (`reports::needs_attention`, only with an everyday
+  account) and Coming Up (`Forecast::due`) are queried on a worker and
+  cached per analysis and selection. `overview::AnswerGate` keeps only the
+  answer to the newest request, for the selection and analysis it was asked
+  for (every update asks, also on a cache hit), and is cleared on lock;
+  while the selection stays, the old figures stay until the new ones
+  replace them. Which blocks a selection gets (`overview::blocks`) depends
+  on its accounts: securities accounts add the Securities line and the
+  split of the total, an everyday account (checking, credit card, cash)
+  Coming Up and the attention row, else (with securities) Largest
+  Positions; a group of only
+  securities accounts has a row per depot, one securities account its own
+  cards (`depot_overview.rs`). The page is clamped to 960 px; below the
+  cards breakpoint (`window.ui`) cards and lists stand in one column. A
+  transaction row opens the Transactions tab at it
+  (`TransactionsView::reveal`).
+- **Selections without an everyday account** (`reports::everyday_figures`):
+  Reports leave out the savings rate, the overspent warning, the pace,
+  Needs Attention, budgets and salary hints; Moved Money follows the
+  summary and "Moved In per Period" (`TrendPoint::moved`, `Usual::moved`)
+  replaces the income and spending chart. A selection with a securities
+  account gets the Securities block (`overview::securities_lines`, the
+  Overview's figures and gaps).
 
 ### Backend neutrality
 
