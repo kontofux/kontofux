@@ -96,11 +96,13 @@ pub(crate) struct OverviewCards {
     balance_amounts: gtk::Box,
     change_lines: gtk::Box,
     change_reason: gtk::Label,
-    split: gtk::Grid,
+    /// The parts of a mixed selection's total (`line_row`s).
+    split: gtk::Box,
     depot_list: gtk::ListBox,
     period_card: gtk::Frame,
     period_heading: gtk::Label,
-    period_lines: gtk::Grid,
+    /// The period's parts (`fill_period_lines`).
+    period_lines: gtk::Box,
     period_note: gtk::Label,
     latest_block: gtk::Box,
     latest_list: gtk::ListBox,
@@ -200,7 +202,7 @@ impl KontofuxWindow {
         let balance_amounts = vertical(0);
         let change_lines = vertical(2);
         let change_reason = label(&["caption", "dim-label"]);
-        let split = gtk::Grid::builder().row_spacing(4).column_spacing(12).build();
+        let split = vertical(4);
         let balance = vertical(6);
         for child in [
             balance_title.upcast_ref::<gtk::Widget>(),
@@ -215,7 +217,7 @@ impl KontofuxWindow {
         imp.summary_cards.append(&balance_card);
 
         let period_heading = label(&["caption-heading"]);
-        let period_lines = gtk::Grid::builder().row_spacing(6).column_spacing(12).build();
+        let period_lines = vertical(6);
         let period_note = label(&["caption", "dim-label"]);
         let period = vertical(10);
         period.append(&period_heading);
@@ -419,25 +421,14 @@ impl KontofuxWindow {
         }
 
         // The parts of a mixed selection's total.
-        while let Some(child) = cards.split.first_child() {
-            cards.split.remove(&child);
-        }
+        crate::widgets::remove_children(&cards.split);
         cards.split.set_visible(blocks.split_total);
         if blocks.split_total {
             let ids: Vec<u64> = account_ids.map_or_else(
                 || database.account_groups.iter().flat_map(|g| &g.accounts).map(|a| a.id).collect(),
                 <[u64]>::to_vec,
             );
-            for (row, (name, amount)) in (0..).zip(texts::split_total(database, &ids, settings)) {
-                let name_label = label(&["dim-label"]);
-                name_label.set_label(&name);
-                name_label.set_hexpand(true);
-                let amount_label = label(&["numeric"]);
-                amount_label.set_label(&amount);
-                amount_label.set_xalign(1.0);
-                cards.split.attach(&name_label, 0, row, 1, 1);
-                cards.split.attach(&amount_label, 1, row, 1, 1);
-            }
+            fill_split_lines(&cards.split, texts::split_total(database, &ids, settings));
         }
 
         // One row per securities account of a group of only those.
@@ -506,13 +497,9 @@ impl KontofuxWindow {
             return;
         }
         let cards = self.overview_cards();
-        let mut child = cards.period_lines.first_child();
-        while let Some(widget) = child {
-            child = widget.next_sibling();
-            if let Some(label) = widget.downcast_ref::<gtk::Label>().filter(|label| label.xalign() == 1.0) {
-                label.set_label("…");
-                style::mark_development(label, Development::Same);
-            }
+        for amount in line_amounts(&cards.period_lines) {
+            amount.set_label("…");
+            style::mark_development(&amount, Development::Same);
         }
         for line in [&cards.change_reason, &cards.period_note] {
             line.set_visible(false);
@@ -706,9 +693,7 @@ impl KontofuxWindow {
         crate::widgets::remove_children(&cards.change_lines);
         cards.change_reason.set_label("");
         cards.split.set_visible(false);
-        while let Some(child) = cards.split.first_child() {
-            cards.split.remove(&child);
-        }
+        crate::widgets::remove_children(&cards.split);
         self.show_period_lines(&[]);
         cards.period_heading.set_label("");
         cards.period_note.set_label("");
@@ -787,18 +772,50 @@ impl KontofuxWindow {
     }
 }
 
-/// Fills `grid` with the period's `lines`: name, amount (in its colour)
-/// and why it isn't known.
-pub(crate) fn fill_period_lines(grid: &gtk::Grid, lines: &[texts::PeriodLine]) {
-    while let Some(child) = grid.first_child() {
-        grid.remove(&child);
+/// A line of a card: `name`, and `amount` at its end.
+///
+/// Rows of boxes rather than a `GtkGrid`: a grid of wrapping labels gives
+/// as its least height the one at its least width, where each amount
+/// breaks after every character. The cards stand side by side in a
+/// horizontal box, which measures them for the height they get, far less
+/// than that, and GTK warns ("Trying to measure GtkFrame for height of …,
+/// but it needs at least …"). A box's least height is that of its lines
+/// unbroken, which every width gives at least.
+fn line_row(name: &gtk::Label, amount: &gtk::Label) -> gtk::Box {
+    name.set_hexpand(true);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.append(name);
+    row.append(amount);
+    row
+}
+
+/// The amounts of the `line_row`s in `lines`.
+fn line_amounts(lines: &gtk::Box) -> impl Iterator<Item = gtk::Label> {
+    let rows = std::iter::successors(lines.first_child(), gtk::Widget::next_sibling);
+    rows.filter(|row| row.is::<gtk::Box>()).filter_map(|row| row.last_child().and_downcast::<gtk::Label>())
+}
+
+/// Fills `lines` with the parts of a mixed selection's total: each name
+/// and amount.
+fn fill_split_lines(lines: &gtk::Box, parts: impl IntoIterator<Item = (String, String)>) {
+    for (name, amount) in parts {
+        let name_label = label(&["dim-label"]);
+        name_label.set_label(&name);
+        let amount_label = label(&["numeric"]);
+        amount_label.set_label(&amount);
+        amount_label.set_xalign(1.0);
+        lines.append(&line_row(&name_label, &amount_label));
     }
-    let mut row = 0;
+}
+
+/// Fills `container`, a vertical box, with the period's `lines`: name,
+/// amount (in its colour) and why it isn't known.
+pub(crate) fn fill_period_lines(container: &gtk::Box, lines: &[texts::PeriodLine]) {
+    crate::widgets::remove_children(container);
     for line in lines {
         let name = gtk::Label::builder()
             .label(&line.label)
             .xalign(0.0)
-            .hexpand(true)
             .wrap(true)
             .accessible_role(gtk::AccessibleRole::Presentation)
             .build();
@@ -812,15 +829,12 @@ pub(crate) fn fill_period_lines(grid: &gtk::Grid, lines: &[texts::PeriodLine]) {
         amount.add_css_class("numeric");
         style::mark_development(&amount, line.development);
         amount.update_property(&[gtk::accessible::Property::Label(&texts::line_spoken(line))]);
-        grid.attach(&name, 0, row, 1, 1);
-        grid.attach(&amount, 1, row, 1, 1);
-        row += 1;
+        container.append(&line_row(&name, &amount));
         if let Some(reason) = &line.reason {
             let why = label(&["caption", "dim-label"]);
             why.set_label(reason);
             why.set_accessible_role(gtk::AccessibleRole::Presentation);
-            grid.attach(&why, 0, row, 2, 1);
-            row += 1;
+            container.append(&why);
         }
     }
 }
@@ -938,9 +952,9 @@ mod tests {
                     development: Development::Worse,
                     reason: reason.map(|reason| format!("Retirement Provision Depot: {}", shown(reason, german))),
                 };
-                let grid = gtk::Grid::builder().row_spacing(6).column_spacing(12).build();
+                let lines = vertical(6);
                 fill_period_lines(
-                    &grid,
+                    &lines,
                     &[
                         line(LineKind::MovedOut, "Moved Out", "1.234.567.890,12 €", None),
                         line(LineKind::StillBooking, "Still Being Booked", "-1.234.567,89 €", None),
@@ -965,7 +979,7 @@ mod tests {
                 let content = vertical(6);
                 content.append(&amount);
                 content.append(&change);
-                content.append(&grid);
+                content.append(&lines);
                 let frame = card(&content);
                 let least = frame.measure(gtk::Orientation::Horizontal, -1).0;
                 assert!(least <= LEAST_ROOM, "card, text {scale}, German {german}: {least} of {LEAST_ROOM}");
@@ -1036,6 +1050,85 @@ mod tests {
                 let room = room_for_one_of_two_cards(scale);
                 assert!(natural <= room, "text {scale}, German {german}: {natural} of {room}: the amount would break");
             }
+        });
+    }
+
+    /// The horizontal box that sets the cards side by side measures them
+    /// for the height they get there. That may not be less than the least
+    /// height they give, or GTK warns ("Trying to measure GtkFrame for
+    /// height of …, but it needs at least …"), as it did with the lines in
+    /// grids, whose least height is the one with every amount broken after
+    /// each character.
+    #[test]
+    fn cards_side_by_side_get_at_least_their_least_height() {
+        use kontofux_app::overview::{LineKind, PeriodLine};
+        crate::display_test::with_gtk(|| {
+            let _scaled = crate::display_test::text_scale(1.0);
+            let amount = label(&["title-1", "numeric"]);
+            amount.set_label("-1.234.567,89 €");
+            let split = vertical(4);
+            let parts = [("Everyday", "-1.234.567,89 €"), ("Retirement Provision Depot", "123.456,78 €")];
+            fill_split_lines(&split, parts.map(|(name, amount)| (name.to_string(), amount.to_string())));
+            let balance = vertical(6);
+            balance.append(&amount);
+            balance.append(&split);
+
+            let line = |kind, label: &str, amount: &str, reason: Option<&str>| PeriodLine {
+                kind,
+                label: label.to_string(),
+                amount: amount.to_string(),
+                development: Development::Worse,
+                reason: reason.map(str::to_string),
+            };
+            let lines = vertical(6);
+            fill_period_lines(
+                &lines,
+                &[
+                    line(LineKind::MovedOut, "Moved Out", "-1.234.567,89 €", None),
+                    line(LineKind::StillBooking, "Still Being Booked", "-123,45 €", None),
+                    line(LineKind::Securities, "Securities", "—", Some("Depot: the holdings changed otherwise.")),
+                ],
+            );
+            let period = vertical(10);
+            period.append(&lines);
+
+            // As `summary_cards` in `window.ui`.
+            let cards = gtk::Box::builder().spacing(16).homogeneous(true).build();
+            let balance_card = card(&balance);
+            let period_card = card(&period);
+            cards.append(&balance_card);
+            cards.append(&period_card);
+            // Just beside the sidebar, and as wide as the page gets.
+            for width in [2 * room_for_one_of_two_cards(1.0) + 16, 960 - 2 * 24] {
+                let height = cards.measure(gtk::Orientation::Vertical, width).0;
+                for (name, card) in [("balance", &balance_card), ("period", &period_card)] {
+                    let least = card.measure(gtk::Orientation::Vertical, -1).0;
+                    assert!(least <= height, "{name} card, {width} wide: needs {least}, gets {height}");
+                }
+            }
+        });
+    }
+
+    /// The amounts, which show "…" while the analysis' answer is on its
+    /// way, and not why one isn't known.
+    #[test]
+    fn line_amounts_are_the_amounts_of_the_lines() {
+        use kontofux_app::overview::{LineKind, PeriodLine};
+        crate::display_test::with_gtk(|| {
+            let line = |label: &str, amount: &str, reason: Option<&str>| PeriodLine {
+                kind: LineKind::MovedOut,
+                label: label.to_string(),
+                amount: amount.to_string(),
+                development: Development::Same,
+                reason: reason.map(str::to_string),
+            };
+            let lines = vertical(6);
+            fill_period_lines(
+                &lines,
+                &[line("Moved Out", "-1,00 €", Some("Not known.")), line("Income", "2,00 €", None)],
+            );
+            let amounts: Vec<String> = line_amounts(&lines).map(|amount| amount.label().into()).collect();
+            assert_eq!(amounts, ["-1,00 €", "2,00 €"]);
         });
     }
 

@@ -319,7 +319,7 @@ mod imp {
         #[template_child]
         pub securities_section: TemplateChild<gtk::Box>,
         #[template_child]
-        pub securities_grid: TemplateChild<gtk::Grid>,
+        pub securities_lines: TemplateChild<gtk::Box>,
         #[template_child]
         pub chart_title: TemplateChild<gtk::Label>,
         #[template_child]
@@ -570,7 +570,7 @@ impl KontofuxReportsView {
         let imp = self.imp();
         // No other selection's securities figures stay behind.
         imp.securities_section.set_visible(false);
-        crate::overview::fill_period_lines(&imp.securities_grid, &[]);
+        crate::overview::fill_period_lines(&imp.securities_lines, &[]);
         imp.request.set(imp.request.get() + 1);
         imp.trend_request.set(imp.trend_request.get() + 1);
         imp.query_wanted.set(false);
@@ -828,7 +828,7 @@ impl KontofuxReportsView {
         let imp = self.imp();
         // No other selection's securities figures stay behind.
         imp.securities_section.set_visible(false);
-        crate::overview::fill_period_lines(&imp.securities_grid, &[]);
+        crate::overview::fill_period_lines(&imp.securities_lines, &[]);
         // Nothing of the period shown before stays.
         let title = imp.input.borrow().as_ref().and_then(|input| {
             let analysis = &input.analysis;
@@ -1411,7 +1411,7 @@ impl KontofuxReportsView {
             None => Vec::new(),
         };
         imp.securities_section.set_visible(!lines.is_empty());
-        crate::overview::fill_period_lines(&imp.securities_grid, &lines);
+        crate::overview::fill_period_lines(&imp.securities_lines, &lines);
     }
 
     fn render_chart(&self, input: &ReportInput, selected: usize, with_depots: bool, trend: &SharedTrend) {
