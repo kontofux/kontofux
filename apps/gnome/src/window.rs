@@ -257,8 +257,8 @@ mod imp {
         /// The Overview's cards of one securities account, built once.
         pub(crate) depot_overview: OnceCell<DepotOverview>,
         pub(crate) overview_cards: OnceCell<crate::overview::OverviewCards>,
-        /// Counts the Overview's queries, so an older answer is dropped.
-        pub(crate) overview_request: Cell<u64>,
+        /// Which answer of the analysis the Overview may show.
+        pub(crate) overview_gate: RefCell<kontofux_app::overview::AnswerGate<crate::overview::AnswerKey>>,
         pub(crate) overview_cache: RefCell<Option<crate::overview::OverviewCache>>,
         /// The Reports figure whose transactions the Transactions tab shows
         /// alone, if any.

@@ -133,6 +133,57 @@ pub fn blocks(selection: Selection) -> Blocks {
     }
 }
 
+/// Which answer of the report analysis the Overview shows. Every update asks
+/// for one (`want`), also when it is served from a cache or none can be
+/// had, so an answer still computed for an earlier request is dropped: only
+/// the newest request's answer counts, and only for the selection and
+/// analysis (`K`) it was asked for.
+#[derive(Debug)]
+pub struct AnswerGate<K> {
+    request: u64,
+    wanted: Option<K>,
+    shown: Option<K>,
+}
+
+impl<K> Default for AnswerGate<K> {
+    fn default() -> Self {
+        AnswerGate { request: 0, wanted: None, shown: None }
+    }
+}
+
+impl<K: PartialEq + Clone> AnswerGate<K> {
+    /// The Overview now wants the answer for `key`; returns the ticket an
+    /// answer for it must carry.
+    pub fn want(&mut self, key: K) -> u64 {
+        self.request += 1;
+        self.wanted = Some(key);
+        self.request
+    }
+
+    /// Whether an answer computed for `ticket` and `key` may be shown now.
+    pub fn accepts(&self, ticket: u64, key: &K) -> bool {
+        ticket == self.request && self.wanted.as_ref() == Some(key)
+    }
+
+    /// The answer for `key` is shown.
+    pub fn shown(&mut self, key: K) {
+        self.shown = Some(key);
+    }
+
+    /// The key of the answer shown, if any.
+    pub fn showing(&self) -> Option<&K> {
+        self.shown.as_ref()
+    }
+
+    /// Nothing is shown or wanted any more (the database locked); answers
+    /// still being computed are dropped.
+    pub fn clear(&mut self) {
+        self.request += 1;
+        self.wanted = None;
+        self.shown = None;
+    }
+}
+
 /// The balance card's title: "Total Balance" for all accounts, the group's
 /// name, "Balance" for one account.
 pub fn balance_title(all: bool, single: bool, name: &str) -> String {

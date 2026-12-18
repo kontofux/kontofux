@@ -69,6 +69,15 @@ pub(crate) struct Answer {
     salary_periods: bool,
 }
 
+/// What an answer is for: the selection (and whether it has an everyday
+/// account) and the analysis (by address: `Arc::as_ptr`, 0 without one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AnswerKey {
+    scope: ReportScope,
+    everyday: bool,
+    analysis: usize,
+}
+
 /// The newest answer, for the analysis and selection it is of.
 #[derive(Debug)]
 pub(crate) struct OverviewCache {
@@ -322,13 +331,20 @@ impl KontofuxWindow {
             let figures = database.overview_figures(account_ids, imp.selected_period.get());
             let name = accounts::selection_name(database, filter);
             self.show_balance(&total_lines(figures.totals, settings), &name, filter);
-            self.show_blocks(database, account_ids, &content, blocks, settings, today);
+            // The analysis' parts of the same selection stay until its new
+            // answer replaces them (no flicker at every publish).
+            let scope = self.selected_report_scope();
+            let same = imp.overview_gate.borrow().showing().is_some_and(|shown| shown.scope == scope);
+            self.show_blocks(database, account_ids, &content, blocks, today, same);
             self.show_chart(figures.history, settings);
-            (self.selected_report_scope(), blocks.attention)
+            (scope, blocks.attention)
         };
         app.core().refresh_analysis_if_outdated(today);
-        let Some(analysis) = app.analysis() else {
-            self.show_overview_waiting();
+        let analysis = app.analysis();
+        let key = AnswerKey { scope, everyday, analysis: analysis.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize) };
+        let ticket = imp.overview_gate.borrow_mut().want(key);
+        let Some(analysis) = analysis else {
+            self.show_overview_waiting(key);
             return;
         };
         let cached = imp.overview_cache.borrow().as_ref().and_then(|cache| {
@@ -336,25 +352,24 @@ impl KontofuxWindow {
                 .then(|| Rc::clone(&cache.answer))
         });
         match cached {
-            Some(answer) => self.show_answer(&answer),
-            None => self.query_overview(analysis, scope, everyday),
+            Some(answer) => self.show_answer(&answer, key),
+            None => self.query_overview(analysis, key, ticket),
         }
     }
 
     /// Queries what the Overview takes from the analysis on a worker; only
     /// the newest query's answer is shown.
-    fn query_overview(&self, analysis: Arc<Analysis>, scope: ReportScope, everyday: bool) {
-        let imp = self.imp();
-        let request = imp.overview_request.get() + 1;
-        imp.overview_request.set(request);
-        self.show_overview_waiting();
+    fn query_overview(&self, analysis: Arc<Analysis>, key: AnswerKey, ticket: u64) {
+        self.show_overview_waiting(key);
         let weak = self.downgrade();
         let worker = Arc::clone(&analysis);
+        let AnswerKey { scope, everyday, .. } = key;
         glib::spawn_future_local(async move {
             let answer = gio::spawn_blocking(move || query(&worker, scope, everyday)).await;
             let Some(win) = weak.upgrade() else { return };
             let imp = win.imp();
-            if imp.overview_request.get() != request || win.app().session().is_none() {
+            // Only the newest request's answer, for what is selected now.
+            if !imp.overview_gate.borrow().accepts(ticket, &key) || win.app().session().is_none() {
                 return;
             }
             let Ok(answer) = answer else {
@@ -363,7 +378,7 @@ impl KontofuxWindow {
             };
             let answer = Rc::new(answer);
             imp.overview_cache.replace(Some(OverviewCache { analysis, scope, everyday, answer: Rc::clone(&answer) }));
-            win.show_answer(&answer);
+            win.show_answer(&answer, key);
         });
     }
 
@@ -392,13 +407,16 @@ impl KontofuxWindow {
         account_ids: Option<&[u64]>,
         content: &ScopeContent,
         blocks: Blocks,
-        settings: Settings,
         today: Date,
+        keep_answer: bool,
     ) {
+        let settings = self.app().settings();
         let cards = self.overview_cards();
         cards.balance_card.set_visible(blocks.balance);
         cards.period_card.set_visible(blocks.balance);
-        self.imp().overview_attention.set_visible(false);
+        if !keep_answer {
+            self.imp().overview_attention.set_visible(false);
+        }
 
         // The parts of a mixed selection's total.
         while let Some(child) = cards.split.first_child() {
@@ -450,8 +468,11 @@ impl KontofuxWindow {
         }
 
         cards.lower_block.set_visible(blocks.lower_right != LowerRight::Nothing);
-        cards.lower_list.remove_all();
-        cards.lower_note.set_visible(false);
+        let keep_coming_up = keep_answer && blocks.lower_right == LowerRight::ComingUp;
+        if !keep_coming_up {
+            cards.lower_list.remove_all();
+            cards.lower_note.set_visible(false);
+        }
         match blocks.lower_right {
             LowerRight::LargestPositions => {
                 cards.lower_heading.set_label(&gettext("Largest Positions"));
@@ -477,8 +498,13 @@ impl KontofuxWindow {
             .set_visible(blocks.lower_right != LowerRight::ComingUp || cards.lower_list.first_child().is_some());
     }
 
-    /// The analysis isn't there yet: its figures wait in their places.
-    fn show_overview_waiting(&self) {
+    /// The analysis' answer for `key` isn't there yet: its figures wait in
+    /// their places, or those of the same selection stay until it comes.
+    fn show_overview_waiting(&self, key: AnswerKey) {
+        let same = self.imp().overview_gate.borrow().showing().is_some_and(|shown| shown.scope == key.scope);
+        if same {
+            return;
+        }
         let cards = self.overview_cards();
         let mut child = cards.period_lines.first_child();
         while let Some(widget) = child {
@@ -497,8 +523,9 @@ impl KontofuxWindow {
         cards.change_lines.append(&waiting);
     }
 
-    /// Shows what the analysis says.
-    fn show_answer(&self, answer: &Answer) {
+    /// Shows what the analysis says for `key`.
+    fn show_answer(&self, answer: &Answer, key: AnswerKey) {
+        self.imp().overview_gate.borrow_mut().shown(key);
         let cards = self.overview_cards();
         let app = self.app();
         let settings = app.settings();
@@ -672,7 +699,7 @@ impl KontofuxWindow {
     /// screen or in the chart's draw functions.
     pub(crate) fn clear_overview(&self) {
         let imp = self.imp();
-        imp.overview_request.set(imp.overview_request.get() + 1);
+        imp.overview_gate.borrow_mut().clear();
         imp.overview_cache.take();
         let cards = self.overview_cards();
         self.show_balance(&[AmountLine { text: UNAVAILABLE.to_string(), negative: false }], "", AccountFilter::All);

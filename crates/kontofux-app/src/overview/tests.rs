@@ -359,3 +359,35 @@ fn a_savings_groups_chart_says_what_usually_comes_in() {
     assert_eq!(moved_trend_footer(Some(&usual), settings()), "Usually moved in: 500,00 € per period (last 6 periods)");
     assert_eq!(moved_trend_footer(None, settings()), "What is usual shows after 3 complete periods.");
 }
+
+#[test]
+fn only_the_newest_requests_answer_for_the_selection_shown_counts() {
+    // (selection, analysis)
+    let mut gate: AnswerGate<(&str, u32)> = AnswerGate::default();
+    let all = ("all", 1);
+    let retirement = ("retirement", 1);
+
+    // All Accounts from the cache, Retirement queried, back to All
+    // Accounts (cached again) before Retirement's answer arrives.
+    let first = gate.want(all);
+    gate.shown(all);
+    let queried = gate.want(retirement);
+    let back = gate.want(all);
+    gate.shown(all);
+    assert!(!gate.accepts(queried, &retirement), "a late answer for another selection");
+    assert!(!gate.accepts(first, &all), "an older request's");
+    assert!(gate.accepts(back, &all));
+
+    // Two uncached queries: only the second one's answer.
+    let one = gate.want(retirement);
+    let two = gate.want(("giro", 1));
+    assert!(!gate.accepts(one, &retirement));
+    assert!(gate.accepts(two, &("giro", 1)));
+    assert!(!gate.accepts(two, &("giro", 2)), "for another analysis");
+
+    // Locking drops everything still computed.
+    let pending = gate.want(retirement);
+    gate.clear();
+    assert!(!gate.accepts(pending, &retirement));
+    assert_eq!(gate.showing(), None);
+}
