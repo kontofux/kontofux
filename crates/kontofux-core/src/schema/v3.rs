@@ -1709,3 +1709,31 @@ pub(super) enum EntryState {
 
 use current::depot::EntryState as CurrentEntryState;
 migrate_unit_enum!(EntryState => CurrentEntryState { Counted, Excluded, Reversed });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The version 3 fixture holds only some kinds: every byte the frozen
+    /// enum reads must become the current kind 0.0.6 meant by it (the
+    /// current encoding has its own test).
+    #[test]
+    fn every_frozen_security_kind_becomes_the_kind_of_its_byte() {
+        let meant = [
+            CurrentSecurityKind::Unknown,
+            CurrentSecurityKind::Stock,
+            CurrentSecurityKind::Etf,
+            CurrentSecurityKind::Fund,
+            CurrentSecurityKind::Bond,
+            CurrentSecurityKind::Certificate,
+            CurrentSecurityKind::Warrant,
+            CurrentSecurityKind::Etc,
+            CurrentSecurityKind::Other,
+        ];
+        for (byte, kind) in (0u8..).zip(meant) {
+            let frozen: SecurityKind = postcard::from_bytes(&[byte]).unwrap();
+            assert_eq!(frozen.migrate().ok(), Some(kind), "byte {byte}");
+        }
+        assert!(postcard::from_bytes::<SecurityKind>(&[9]).is_err());
+    }
+}

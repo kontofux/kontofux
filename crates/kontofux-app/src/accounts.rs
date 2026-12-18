@@ -213,7 +213,28 @@ mod tests {
         assert_eq!(group_totals(&db, Settings::default()).into_keys().collect::<Vec<_>>(), [shown]);
     }
 
-    /// With a securities account, which counts with its value.
+    /// A securities account counts with its value, not its balance (here
+    /// in another currency, so that a sum of balances would show).
+    #[test]
+    fn a_depot_counts_with_its_value_in_a_group_s_total() {
+        let settings = Settings::default();
+        let mut db = kontofux_core::test_support::demo_database(kontofux_core::Date::new(2026, 12, 17).unwrap());
+        let mut accounts = db.account_groups.iter().flat_map(|g| &g.accounts).map(|a| a.id);
+        let depot = accounts.find(|&id| db.depot_valuation(id).is_some()).expect("the demo data has a depot");
+        let value = db.depot_valuation(depot).unwrap().total.expect("valued");
+        db.account_mut(depot).unwrap().balance = Money::from_minor(1, Currency::new("USD").unwrap());
+        let group = db.add_group("Depot Only").unwrap();
+        assert!(db.place_account(depot, group, None).unwrap());
+        db.set_group_show_total(group, true);
+
+        let lines = group_total_lines(&db, db.group(group).unwrap(), settings).unwrap();
+
+        let shown: Vec<String> = lines.into_iter().map(|line| line.text).collect();
+        assert_eq!(shown, [money_text(value, settings)]);
+        assert_ne!(value.currency(), Currency::new("USD").unwrap());
+    }
+
+    /// The same figures as the Overview, for every group of the demo data.
     #[test]
     fn a_group_s_total_is_the_overview_s_for_the_same_group() {
         let settings = Settings::default();
