@@ -8,9 +8,11 @@
 // "Automatic Fetching" of electronic statements: what its dialog offers for
 // an account (`Choice` with a second value), and what the dialog and the
 // Statements tab say about it (how often, when next, paused, or why it isn't
-// possible). When a fetch is due is `kontofux_core::statement_schedule`.
+// possible). Where the bank asks for a TAN each time, the dialog says so:
+// a synchronization then asks for it. When a fetch is due is
+// `kontofux_core::statement_schedule`.
 
-use kontofux_banking_app::statements::{may_be_fetched_automatically, may_have_statements};
+use kontofux_banking_app::statements::{asks_for_tan_each_time, may_have_statements};
 use kontofux_core::{AccountLink, Database, Date, Pause, StatementOutcome, StatementSchedule, Weekday};
 
 use crate::dates::format_long_date;
@@ -104,9 +106,22 @@ pub struct ScheduleRow {
     pub title: String,
     /// What is set, or why nothing can be.
     pub status: String,
+    /// What else the user should know, e.g. that the bank asks for a TAN
+    /// each time.
+    pub note: Option<String>,
     /// Whether it can be switched on.
     pub possible: bool,
     pub schedule: Option<StatementSchedule>,
+}
+
+impl ScheduleRow {
+    /// The status and the note, one under the other.
+    pub fn status_and_note(&self) -> String {
+        match &self.note {
+            Some(note) => format!("{}\n{note}", self.status),
+            None => self.status.clone(),
+        }
+    }
 }
 
 /// The linked accounts of `scope`, for its dialog on `today`.
@@ -119,9 +134,12 @@ pub fn schedule_rows(database: &Database, scope: &Scope, today: Date) -> Vec<Sch
                 Some(label) => label.to_string(),
                 None => database.account(account.id)?.name.clone(),
             };
-            let possible = may_be_fetched_automatically(link);
+            let possible = may_have_statements(link);
             let schedule = link.statement_fetch.schedule.filter(|_| possible);
-            Some(ScheduleRow { account_id: account.id, title, status: status_text(link, today), possible, schedule })
+            let note =
+                (possible && asks_for_tan_each_time(link)).then(|| gettext("Your bank asks for a TAN each time."));
+            let status = status_text(link, today);
+            Some(ScheduleRow { account_id: account.id, title, status, note, possible, schedule })
         })
         .collect()
 }
@@ -132,24 +150,16 @@ fn status_text(link: &AccountLink, today: Date) -> String {
     if !may_have_statements(link) {
         return gettext("Your bank offers no electronic statements for this account.");
     }
-    if !may_be_fetched_automatically(link) {
-        return gettext("Your bank asks for a TAN every time, so statements can’t be fetched automatically.");
-    }
     let fetch = link.statement_fetch;
     let Some(schedule) = fetch.schedule else {
         return gettext("Only when you fetch them");
     };
     let schedule = schedule_text(schedule);
     let Some(next) = fetch.next_due(today) else {
-        let paused = match fetch.pause() {
-            Some(Pause::KeepsFailing) => {
-                // Translators: {schedule} is e.g. "Every Monday".
-                gettext("{schedule}, paused: fetching failed on several days. Use “Fetch New” once to go on.")
-            }
-            // Translators: {schedule} is e.g. "Every Monday".
-            _ => gettext("{schedule}, paused: your bank asked for a TAN. Use “Fetch New” once to go on."),
-        };
-        return paused.replace("{schedule}", &schedule);
+        // Paused: the only reason a schedule has no next day.
+        // Translators: {schedule} is e.g. "Every Monday".
+        return gettext("{schedule}, paused: fetching failed on several days. Use “Fetch New” once to go on.")
+            .replace("{schedule}", &schedule);
     };
     let failed = fetch.last.is_some_and(|last| last.outcome == StatementOutcome::Failed);
     let pattern = match (failed, next <= today) {
@@ -223,32 +233,23 @@ pub fn summary(database: &Database, scope: &Scope, today: Date) -> Option<String
     )
     .replace("{n}", &on.to_string())
     .replace("{total}", &total.to_string());
-    let paused = |reason: Pause| -> Vec<&str> {
-        rows.iter()
-            .filter(|row| {
-                row.schedule.is_some()
-                    && database.account_link(row.account_id).is_some_and(|link| {
-                        link.statement_fetch.next_due(today).is_none() && link.statement_fetch.pause() == Some(reason)
-                    })
-            })
-            .map(|row| row.title.as_str())
-            .collect()
-    };
-    let sentences = [
+    let paused: Vec<&str> = rows
+        .iter()
+        .filter(|row| {
+            row.schedule.is_some()
+                && database.account_link(row.account_id).is_some_and(|link| {
+                    link.statement_fetch.next_due(today).is_none()
+                        && link.statement_fetch.pause() == Some(Pause::KeepsFailing)
+                })
+        })
+        .map(|row| row.title.as_str())
+        .collect();
+    if !paused.is_empty() {
         // Translators: {accounts} are the names of one or more accounts.
-        (Pause::NeedsTan, gettext("Paused because a bank asked for a TAN: {accounts}. Use “Fetch New” once to go on.")),
-        (
-            Pause::KeepsFailing,
-            // Translators: {accounts} are the names of one or more accounts.
-            gettext("Paused because fetching failed on several days: {accounts}. Use “Fetch New” once to go on."),
-        ),
-    ];
-    for (reason, sentence) in sentences {
-        let accounts = paused(reason);
-        if !accounts.is_empty() {
-            text.push(' ');
-            text.push_str(&sentence.replace("{accounts}", &accounts.join(", ")));
-        }
+        let sentence =
+            gettext("Paused because fetching failed on several days: {accounts}. Use “Fetch New” once to go on.");
+        text.push(' ');
+        text.push_str(&sentence.replace("{accounts}", &paused.join(", ")));
     }
     Some(text)
 }
@@ -367,27 +368,45 @@ mod tests {
         );
         last(&mut db, giro, TODAY, StatementOutcome::Done);
         last(&mut db, giro, TODAY, StatementOutcome::NeedsTan);
-        assert_eq!(
-            status(&db, giro),
-            "Every Monday, paused: your bank asked for a TAN. Use “Fetch New” once to go on."
-        );
+        assert_eq!(status(&db, giro), "Every Monday, next from 18 December 2026", "a TAN skipped");
     }
 
     #[test]
     fn an_account_tells_why_its_statements_cannot_be_fetched_automatically() {
         let (mut db, giro, _) = database();
         db.set_statement_schedule(giro, Some(MONDAYS));
-        let mut with = |statements, statements_tan_required| {
-            let services = AccountServices { statements, statements_tan_required, ..no_bank_services() };
+        let mut with = |statements| {
+            let services = AccountServices { statements, ..no_bank_services() };
             db.account_links[0].services = Some(services);
             let row = schedule_rows(&db, &scope(&db, AccountFilter::All), TODAY).remove(0);
             (row.possible, row.schedule.is_some(), row.status)
         };
         let none = "Your bank offers no electronic statements for this account.";
-        assert_eq!(with(Availability::NotOffered, false), (false, false, none.into()));
-        let tan = "Your bank asks for a TAN every time, so statements can’t be fetched automatically.";
-        assert_eq!(with(Availability::Offered, true), (false, false, tan.into()));
-        assert!(with(Availability::BankDecides, false).0);
+        assert_eq!(with(Availability::NotOffered), (false, false, none.into()));
+        assert!(with(Availability::BankDecides).0);
+    }
+
+    /// A synchronization asks for the TAN, which may be skipped: the
+    /// schedule can be switched on, and the dialog says what to expect.
+    #[test]
+    fn a_bank_that_asks_for_a_tan_each_time_is_named_but_no_obstacle() {
+        let (mut db, giro, _) = database();
+        db.set_statement_schedule(giro, Some(MONDAYS));
+        let mut with = |statements_tan_required| {
+            let statements = Availability::Offered;
+            let services = AccountServices { statements, statements_tan_required, ..no_bank_services() };
+            db.account_links[0].services = Some(services);
+            schedule_rows(&db, &scope(&db, AccountFilter::All), TODAY).remove(0)
+        };
+        let row = with(true);
+        assert!(row.possible && row.schedule == Some(MONDAYS));
+        assert_eq!(row.note.as_deref(), Some("Your bank asks for a TAN each time."));
+        assert_eq!(
+            row.status_and_note(),
+            "Every Monday, next with the next synchronization\nYour bank asks for a TAN each time."
+        );
+        let row = with(false);
+        assert_eq!((row.note.as_deref(), row.status_and_note()), (None, row.status.clone()));
     }
 
     #[test]
@@ -417,13 +436,13 @@ mod tests {
 
         last(&mut db, giro, TODAY, StatementOutcome::NeedsTan);
         db.set_statement_schedule(savings, Some(MONDAYS));
-        let paused = "New statements of 2 of 2 accounts are fetched automatically. Paused because a bank asked for a TAN: Giro (Bank). Use “Fetch New” once to go on.";
-        assert_eq!(text(&db, AccountFilter::All).as_deref(), Some(paused));
+        let both = "New statements of 2 of 2 accounts are fetched automatically.";
+        assert_eq!(text(&db, AccountFilter::All).as_deref(), Some(both), "a skipped TAN pauses nothing");
 
         for day in 0..3 {
             last(&mut db, savings, TODAY.add_days(day), StatementOutcome::Failed);
         }
         let failing = " Paused because fetching failed on several days: Savings (Bank). Use “Fetch New” once to go on.";
-        assert_eq!(text(&db, AccountFilter::All), Some(format!("{paused}{failing}")));
+        assert_eq!(text(&db, AccountFilter::All), Some(format!("{both}{failing}")));
     }
 }

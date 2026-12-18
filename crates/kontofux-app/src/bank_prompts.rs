@@ -256,6 +256,12 @@ pub fn manual_entry_items(code: &FlickerCode) -> Vec<(String, Option<String>)> {
     items
 }
 
+/// What skipping a TAN or approval that may be skipped (the statements a
+/// synchronization fetches along) does.
+pub fn skip_hint() -> String {
+    gettext("If you skip it, these statements are fetched on the next day you synchronize.")
+}
+
 /// Which TAN medium to use, in Kontofux's words; the medium's name is the
 /// bank's.
 pub fn tan_medium_text(medium: &str) -> String {
@@ -545,7 +551,7 @@ mod tests {
     }
 
     fn approval(automatic: bool, retry: bool, polls_left: Option<u32>) -> DecoupledPrompt {
-        DecoupledPrompt { text: String::new(), polls_left, automatic, retry, payee_check: None }
+        DecoupledPrompt { text: String::new(), polls_left, automatic, retry, payee_check: None, skippable: false }
     }
 
     #[test]

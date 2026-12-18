@@ -333,6 +333,7 @@ fn approval_prompt() -> crate::prompt::DecoupledPrompt {
         automatic: true,
         retry: false,
         payee_check: None,
+        skippable: false,
     }
 }
 

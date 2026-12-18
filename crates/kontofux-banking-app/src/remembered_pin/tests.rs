@@ -73,6 +73,7 @@ fn other_prompts_are_never_answered_from_the_stored_pin() {
         min_len: 6,
         max_len: 6,
         numeric: true,
+        skippable: false,
     });
     for prompt in [tan, pin_prompt(None), pin_prompt(Some("8")), pin_prompt(Some(""))] {
         assert_eq!(keeper.on_prompt(&prompt), PinPrompt::NotThisLogin, "{prompt:?}");

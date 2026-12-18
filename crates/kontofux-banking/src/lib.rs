@@ -64,8 +64,8 @@ pub use orders::{
     PaymentOutcome, PaymentRequest, PreparedOrder, StandingOrderRequest,
 };
 pub use prompt::{
-    Answer, DecoupledPrompt, Event, LeftOut, PayeeCheck, PayeeVerificationPrompt, Prompt, SecretPrompt, Severity,
-    TanChallenge, TanPrompt,
+    Answer, DecoupledPrompt, Event, LeftOut, PayeeCheck, PayeeVerificationPrompt, Progress, Prompt, SecretPrompt,
+    Severity, TanChallenge, TanPrompt,
 };
 pub use protocol::{Request, Response, SetupRequest, SetupResponse, StateLogin, PROTOCOL_VERSION};
 pub use secret::Secret;
@@ -74,7 +74,7 @@ pub use types::{
     AccountStatementsResult, Balance, BankDirectoryEntry, Capabilities, ClientInfo, ComponentVersion,
     ConnectionProtocol, ConnectionRef, DateRange, FetchRequest, FetchedData, FileFormat, ImportFileRequest,
     ImportedAccount, ImportedFile, LoginInfo, LoginReport, LoginStatus, RemoteAccount, RemoteTransaction, Statement,
-    StatementsRequest, SupportedOperations, SupportedTanKinds, TanMediumInfo, TanMethodInfo, UnattendedStatements,
-    UnattendedStatementsResult,
+    StatementsRequest, SupportedOperations, SupportedTanKinds, SyncStatements, SyncStatementsResult, TanMediumInfo,
+    TanMethodInfo,
 };
 pub use validate::{Validate, ValidationError};

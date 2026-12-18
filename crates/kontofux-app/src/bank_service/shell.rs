@@ -81,6 +81,10 @@ pub struct Question {
     /// "Remember PIN" is offered with this PIN prompt (only ever with a
     /// [`Prompt::Secret`] of the operation's own login).
     pub remember: Option<RememberOffer>,
+    /// What the operation was doing when it asked, as the app names it
+    /// (e.g. "Fetching statements for Giro"): what a TAN or approval is
+    /// for. `None` where it didn't say.
+    pub step: Option<String>,
 }
 
 /// The user's reply to a [`Question`].
@@ -115,6 +119,10 @@ pub trait ProgressView {
 
     /// Names the operation of a series that runs, or nothing.
     fn set_subtitle(&self, text: Option<String>);
+
+    /// Says what the operation is doing now, e.g. "Fetching transactions
+    /// for Giro"; `None`: the default status. Ignored once cancelling.
+    fn set_status(&self, text: Option<String>);
 
     /// Shows that cancelling was requested; Cancel can't be used again.
     fn set_cancelling(&self);

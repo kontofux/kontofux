@@ -22,9 +22,13 @@ use crate::secret::Secret;
 use crate::types::{ClientInfo, LoginReport, Statement};
 use crate::validate::Validate;
 
-/// Why a prompt got no answer. Each of these stops the operation.
+/// Why a prompt got no answer. Each of these stops the operation, except
+/// [`Interrupted::Skipped`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interrupted {
+    /// The user skipped the prompt, which [offered that](Prompt::is_skippable):
+    /// the operation goes on without what the prompt was for.
+    Skipped,
     /// The user cancelled (the prompt or the whole operation).
     Cancelled,
     /// Nobody answered in time.
@@ -42,6 +46,11 @@ impl From<Interrupted> for BankError {
     fn from(reason: Interrupted) -> Self {
         match reason {
             Interrupted::Cancelled => BankError::cancelled(),
+            // A backend that offers to skip goes on without it: this is a
+            // backend bug.
+            Interrupted::Skipped => {
+                BankError::new(BankErrorKind::Backend, "a skipped prompt was taken for the end of the operation")
+            }
             Interrupted::TimedOut => BankError::new(BankErrorKind::TimedOut, "a prompt was not answered in time"),
             Interrupted::Disconnected => BankError::new(BankErrorKind::Protocol, "the client disconnected"),
             Interrupted::NotAllowed => {
@@ -387,13 +396,20 @@ impl Operation {
     }
 
     /// The interaction's `answer` to `prompt`, checked: a declined prompt,
-    /// an answer that doesn't fit and a failure stop the operation.
+    /// an answer that doesn't fit and a failure stop the operation; a
+    /// skipped one is [`Interrupted::Skipped`], and the operation goes on.
     fn checked(&self, prompt: &Prompt, answer: Result<Answer, Interrupted>) -> Result<Answer, Interrupted> {
         match answer {
             Ok(Answer::Cancel) => Err(self.interrupt(Interrupted::Cancelled)),
+            Ok(Answer::Skip) if prompt.is_skippable() => Err(Interrupted::Skipped),
             Ok(answer) if prompt.accepts(&answer) => Ok(answer),
             Ok(_) => {
                 log::error!("the interaction returned an answer that doesn't fit the prompt");
+                Err(self.interrupt(Interrupted::Disconnected))
+            }
+            Err(Interrupted::Skipped) => {
+                // Only an answer skips, and only a prompt that offers it.
+                log::error!("the interaction skipped a prompt by itself");
                 Err(self.interrupt(Interrupted::Disconnected))
             }
             Err(reason) => Err(self.interrupt(reason)),
@@ -605,7 +621,52 @@ mod tests {
             automatic: true,
             retry: false,
             payee_check: None,
+            skippable: false,
         }
+    }
+
+    fn tan_prompt(skippable: bool) -> TanPrompt {
+        TanPrompt {
+            text: "TAN".into(),
+            challenge: crate::TanChallenge::Text,
+            medium: None,
+            payee_check: None,
+            min_len: 1,
+            max_len: 10,
+            numeric: false,
+            skippable,
+        }
+    }
+
+    /// Skipping goes on without what the prompt was for: the operation
+    /// isn't cancelled and asks the next question.
+    #[test]
+    fn a_skipped_prompt_leaves_the_operation_running() {
+        let script = ScriptedInteraction::new();
+        script.answer(Answer::Skip);
+        script.answer(Answer::Skip);
+        script.answer(Answer::Secret(Secret::new("123456".into())));
+        let op = operation(&script);
+
+        assert_eq!(op.ask_tan(tan_prompt(true)).map(drop), Err(Interrupted::Skipped));
+        let mut approval = op.await_approval(DecoupledPrompt { skippable: true, ..approval_prompt() }).unwrap();
+        assert_eq!(approval.wait(Duration::from_secs(1)), Err(Interrupted::Skipped));
+        drop(approval);
+
+        assert!(!op.is_cancelled() && op.interruption().is_none());
+        assert_eq!(op.ask_tan(tan_prompt(true)).unwrap().expose(), "123456");
+    }
+
+    /// Only a prompt that offers it may be skipped; any other skip is the
+    /// client's fault and ends the operation.
+    #[test]
+    fn a_prompt_that_offers_no_skipping_cannot_be_skipped() {
+        let script = ScriptedInteraction::new();
+        script.answer(Answer::Skip);
+        let op = operation(&script);
+
+        assert_eq!(op.ask_tan(tan_prompt(false)).map(drop), Err(Interrupted::Disconnected));
+        assert!(op.is_cancelled());
     }
 
     #[test]

@@ -22,9 +22,10 @@
 //! - the movements where the bank requires a TAN for them, as the helper
 //!   decides with the parameters it has at that moment ([`movements_need_tan`]).
 //!
-//! The same goes for electronic statements that come along with a sync
-//! ([`statements_need_tan`]): the app offers it only where the bank doesn't
-//! require a TAN for them.
+//! For electronic statements the report says whether the bank requires a
+//! TAN each time ([`statements_need_tan`]): fetched along with a sync, the
+//! TAN is asked like any other, and the app says so where the schedule is
+//! set.
 
 use kontofux_banking::types::{AccountServicesReport, LoginReport};
 use kontofux_fints_banking::{

@@ -99,6 +99,7 @@ impl FakeBackend {
             min_len: 6,
             max_len: 6,
             numeric: true,
+            skippable: false,
         };
         let tan = op.ask_tan(prompt).map_err(BankError::from)?;
         if tan.expose() != TAN {

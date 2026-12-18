@@ -101,7 +101,10 @@ pub enum StatementOutcome {
     Done,
     /// The bank answered with an error.
     Failed,
-    /// The bank asked for a TAN, which a scheduled fetch doesn't enter.
+    /// The bank asked for a TAN (or an approval) for a sync's fetch, and the
+    /// user skipped it: tried again on the next day, and no failure. (Before
+    /// 0.0.7 was released, a sync declined such a TAN without asking;
+    /// attempts kept from then count the same.)
     NeedsTan,
     /// The user declined to enter the PIN for a sync that only came for
     /// the statements: asked again on the next day, and no failure.
@@ -124,7 +127,7 @@ pub struct StatementFetch {
     pub last: Option<StatementAttempt>,
     /// On how many days fetching failed since it last succeeded (by a sync
     /// or by hand); from [`StatementFetch::FAILED_DAYS_TO_PAUSE`] on, syncs
-    /// stop trying.
+    /// stop trying. A skipped TAN or declined PIN is no failure.
     pub failed_days: u8,
 }
 
@@ -132,8 +135,6 @@ pub struct StatementFetch {
 /// schedule, until a fetch by hand succeeds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pause {
-    /// The bank asked for a TAN.
-    NeedsTan,
     /// Fetching failed on [`StatementFetch::FAILED_DAYS_TO_PAUSE`] days in a
     /// row (e.g. the bank refuses them every time).
     KeepsFailing,
@@ -147,11 +148,7 @@ impl StatementFetch {
 
     /// Why the schedule is paused, if it is.
     pub fn pause(&self) -> Option<Pause> {
-        match self.last?.outcome {
-            StatementOutcome::NeedsTan => Some(Pause::NeedsTan),
-            _ if self.failed_days >= Self::FAILED_DAYS_TO_PAUSE => Some(Pause::KeepsFailing),
-            _ => None,
-        }
+        (self.last.is_some() && self.failed_days >= Self::FAILED_DAYS_TO_PAUSE).then_some(Pause::KeepsFailing)
     }
 
     /// Whether a sync on the local day `today` fetches the statements.
@@ -181,12 +178,12 @@ impl StatementFetch {
     }
 
     /// Takes note of `attempt`. A paused fetch stays so until one succeeds
-    /// (by hand): that another one failed, or a PIN was declined, doesn't
-    /// resume it. A failure counts once per day.
+    /// (by hand): that another one failed, or a TAN was skipped or a PIN
+    /// declined, doesn't resume it. A failure counts once per day.
     fn record(&mut self, attempt: StatementAttempt) {
         let paused = self.pause().is_some();
         match attempt.outcome {
-            StatementOutcome::Failed | StatementOutcome::Declined if paused => return,
+            StatementOutcome::Failed | StatementOutcome::Declined | StatementOutcome::NeedsTan if paused => return,
             StatementOutcome::Failed => {
                 let failed_today =
                     self.last.is_some_and(|last| last.outcome == StatementOutcome::Failed && last.day == attempt.day);
@@ -309,14 +306,37 @@ mod tests {
         assert!(fetch.is_due(day(2026, 12, 18)));
     }
 
+    /// The user skipped the TAN the bank asked for: tried again on the next
+    /// day with a sync, whatever the schedule, and no failure. So is an
+    /// attempt kept from before, when a sync declined the TAN itself and
+    /// paused the schedule until a fetch by hand.
     #[test]
-    fn a_tan_request_pauses_the_schedule() {
+    fn a_skipped_tan_is_asked_again_on_the_next_day() {
         let last = day(2026, 12, 17);
-        let fetch = fetched(DAILY, last, StatementOutcome::NeedsTan);
-        for today in [day(2026, 12, 10), last, day(2027, 12, 17)] {
-            assert!(!fetch.is_due(today), "on {today}");
-            assert_eq!(fetch.next_due(today), None);
-        }
+        let mut fetch = fetched(StatementSchedule::Monthly(1), last, StatementOutcome::NeedsTan);
+        assert_eq!((fetch.pause(), fetch.is_due(last)), (None, false));
+        assert_eq!(fetch.next_due(last), Some(last.add_days(1)));
+        assert!(fetch.is_due(day(2027, 12, 17)), "never paused for good");
+
+        fetch.failed_days = 2;
+        fetch.record(StatementAttempt { day: last.add_days(1), outcome: StatementOutcome::NeedsTan });
+        assert_eq!((fetch.failed_days, fetch.pause()), (2, None), "neither a failure nor a success");
+    }
+
+    /// What a file written by a development build of 0.0.7 holds: its
+    /// skipped (formerly declined) TAN no longer pauses the schedule.
+    #[test]
+    fn a_kept_tan_demand_of_the_stored_format_is_due_the_next_day() {
+        let sample = crate::schema::tests::sample_database();
+        let fetch = sample
+            .account_links
+            .iter()
+            .map(|link| link.statement_fetch)
+            .find(|fetch| fetch.last.is_some_and(|last| last.outcome == StatementOutcome::NeedsTan))
+            .expect("the sample keeps one");
+        let last = fetch.last.unwrap().day;
+        assert_eq!(fetch.pause(), None);
+        assert_eq!(fetch.next_due(last), Some(last.add_days(1)));
     }
 
     #[test]
@@ -362,6 +382,13 @@ mod tests {
         assert_eq!(fetch.next_due(first.add_days(30)), None);
         fetch.record(attempt(first.add_days(3), StatementOutcome::Declined));
         assert_eq!(fetch.pause(), Some(Pause::KeepsFailing), "a declined PIN resumes nothing");
+        fetch.record(attempt(first.add_days(3), StatementOutcome::NeedsTan));
+        assert_eq!(fetch.pause(), Some(Pause::KeepsFailing), "nor does a skipped TAN");
+        assert_eq!(
+            fetch.last,
+            Some(attempt(first.add_days(2), StatementOutcome::Failed)),
+            "the failure stays the last"
+        );
 
         fetch.record(attempt(first.add_days(4), StatementOutcome::Done));
         assert_eq!((fetch.failed_days, fetch.pause()), (0, None));
@@ -398,7 +425,8 @@ mod tests {
     #[test]
     fn a_failed_fetch_by_hand_does_not_resume_a_paused_schedule() {
         let today = day(2026, 12, 17);
-        let mut fetch = fetched(DAILY, day(2026, 12, 1), StatementOutcome::NeedsTan);
+        let mut fetch = fetched(DAILY, day(2026, 12, 1), StatementOutcome::Failed);
+        fetch.failed_days = StatementFetch::FAILED_DAYS_TO_PAUSE;
 
         fetch.record(StatementAttempt { day: today, outcome: StatementOutcome::Failed });
         assert_eq!(fetch.next_due(today.add_days(1)), None, "still paused");
@@ -474,7 +502,7 @@ mod tests {
         let schedules = [DAILY, StatementSchedule::EveryDays(9), MONDAYS, StatementSchedule::Monthly(30)];
         for schedule in schedules {
             for last in (-45..=1).map(|offset| today.add_days(offset)) {
-                for outcome in [StatementOutcome::Done, StatementOutcome::Failed] {
+                for outcome in [StatementOutcome::Done, StatementOutcome::Failed, StatementOutcome::NeedsTan] {
                     let fetch = fetched(schedule, last, outcome);
                     let first = (0..).map(|offset| today.add_days(offset)).find(|day| fetch.is_due(*day));
                     assert_eq!(fetch.next_due(today), first, "{schedule:?}, {outcome:?} on {last}");

@@ -36,7 +36,7 @@ use crate::validate::{self, ensure, Validate};
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 30;
+pub const PROTOCOL_VERSION: u32 = 31;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -231,8 +231,8 @@ pub enum Request {
     Capabilities,
     Setup(SetupRequest),
     /// Fetches balances and transactions, and then the new electronic
-    /// statements of some accounts if asked to. May prompt for PIN and TAN,
-    /// but for no TAN for the statements.
+    /// statements of some accounts if asked to. May prompt for PIN and TAN;
+    /// a TAN for the statements the user may skip ([`Request::may_skip`]).
     FetchAccountData {
         connection: ConnectionRef,
         fetch: FetchRequest,
@@ -305,6 +305,14 @@ impl Request {
     /// never wait for the database.
     pub fn may_checkpoint(&self) -> bool {
         self.sends_order() || self.statement_accounts() > 0
+    }
+
+    /// Whether the backend may offer to skip a TAN or approval
+    /// ([`Prompt::is_skippable`]): only for the statements fetched along
+    /// with a sync, which another day's sync fetches again. Whatever else a
+    /// request asks a TAN for is what the user started it for.
+    pub fn may_skip(&self) -> bool {
+        matches!(self, Request::FetchAccountData { fetch, .. } if !fetch.statements.is_empty())
     }
 
     /// For how many accounts the request fetches electronic statements: a

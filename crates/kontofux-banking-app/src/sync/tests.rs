@@ -139,8 +139,10 @@ fn statements_come_along_for_the_accounts_in_scope_whose_fetch_is_due() {
     assert!(plans[0].request().may_checkpoint());
 }
 
+/// A bank that wants a TAN for them each time gets asked: the user chose
+/// the schedule, and may skip the TAN.
 #[test]
-fn no_statements_come_along_that_the_bank_has_none_of_or_wants_a_tan_for() {
+fn no_statements_come_along_that_the_bank_has_none_of() {
     let mut f = fixture();
     fetch_daily(&mut f.db, f.card, None);
     let offered = AccountServices {
@@ -150,7 +152,7 @@ fn no_statements_come_along_that_the_bank_has_none_of_or_wants_a_tan_for() {
     for (statements, tan, planned) in [
         (Availability::BankDecides, false, true),
         (Availability::NotOffered, false, false),
-        (Availability::Offered, true, false),
+        (Availability::Offered, true, true),
     ] {
         let services = AccountServices { statements, statements_tan_required: tan, ..offered };
         f.db.account_links.iter_mut().find(|link| link.account_id == f.card).unwrap().services = Some(services);

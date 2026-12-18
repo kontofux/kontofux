@@ -22,8 +22,10 @@
 // account's holdings and movements), and the electronic statements due by
 // the accounts' schedules, from the banks and stores them (see
 // `App::synchronize_connection`). One bank-helper run per connection, one
-// after the other, in one progress dialog that names the bank and how many
-// are left, with PIN/TAN prompts and Cancel (see `bank_service`). Every connection's results are stored
+// after the other, in one progress dialog that names the bank, how many are
+// left and the current step ("Fetching statements for Giro"), with PIN/TAN
+// prompts and Cancel (see `bank_service`); a TAN for statements may be
+// skipped. Every connection's results are stored
 // and saved as soon as they arrive, account by account, so one failing
 // account or connection doesn't cost the others. Afterwards a toast
 // summarizes what happened, or — if something failed — a dialog lists the

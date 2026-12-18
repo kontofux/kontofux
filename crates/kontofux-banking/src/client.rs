@@ -141,6 +141,8 @@ struct Running {
     sends_order: bool,
     /// Whether it may checkpoint ([`Request::may_checkpoint`]).
     may_checkpoint: bool,
+    /// Whether a prompt may be skippable ([`Request::may_skip`]).
+    may_skip: bool,
     /// Whether it carries an existing login's state, the only requests
     /// with a login report ([`ServiceMessage::LoginReport`]).
     may_report: bool,
@@ -426,13 +428,17 @@ impl ClientSession {
 
     /// Why `prompt` can't be asked now, if it can't (see the module
     /// documentation).
-    fn refuse_prompt(&self, prompt: &Prompt, may_prompt: bool, sends_order: bool) -> Option<&'static str> {
-        if !may_prompt {
+    fn refuse_prompt(&self, prompt: &Prompt, running: &Running) -> Option<&'static str> {
+        if !running.may_prompt {
             return Some("a prompt during a request that never asks the user");
         }
         if self.open_prompt.is_some() {
             return Some("a prompt while another one is open");
         }
+        if prompt.is_skippable() && !running.may_skip {
+            return Some("a prompt to skip during a request that has nothing to skip");
+        }
+        let sends_order = running.sends_order;
         match prompt {
             Prompt::PayeeVerification(_) if !sends_order => Some("a payee warning during a request sending no order"),
             Prompt::Tan(TanPrompt { payee_check: Some(_), .. })
@@ -521,7 +527,7 @@ impl ClientSession {
         if prompt.0 <= self.last_prompt {
             return Err(ClientError::Protocol("prompt ids must increase"));
         }
-        if let Some(problem) = self.refuse_prompt(&body, running.may_prompt, running.sends_order) {
+        if let Some(problem) = self.refuse_prompt(&body, &running) {
             return Err(ClientError::Protocol(problem));
         }
         self.last_prompt = prompt.0;
@@ -629,6 +635,7 @@ impl ClientSession {
             may_prompt: request.may_prompt(),
             sends_order: request.sends_order(),
             may_checkpoint: request.may_checkpoint(),
+            may_skip: request.may_skip(),
             may_report: matches!(request.state_login(), StateLogin::Existing(_)),
         });
         self.end_request();
@@ -1034,6 +1041,7 @@ mod tests {
             automatic: true,
             retry: false,
             payee_check: None,
+            skippable: false,
         }
     }
 
@@ -1049,6 +1057,7 @@ mod tests {
             min_len: 1,
             max_len: 6,
             numeric: true,
+            skippable: false,
         });
         let approval = Prompt::Decoupled(DecoupledPrompt { payee_check: check(), ..decoupled_prompt() });
         for body in [tan, approval] {
@@ -1058,6 +1067,32 @@ mod tests {
             let (mut session, id) = sending();
             let prompt = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body };
             assert!(session.receive(prompt).is_ok());
+        }
+    }
+
+    /// Only the statements fetched along with a sync may be skipped: a
+    /// helper offering it elsewhere (a payment's TAN) breaks the protocol.
+    #[test]
+    fn only_the_statements_of_a_sync_may_be_skipped() {
+        let skippable = Prompt::Decoupled(DecoupledPrompt { skippable: true, ..decoupled_prompt() });
+        let sync = |statements| Request::FetchAccountData {
+            connection: connection(),
+            fetch: crate::types::FetchRequest {
+                accounts: vec![],
+                statements: vec![crate::types::AccountRef::default(); statements],
+                movements_without_tan: false,
+            },
+        };
+        let statements = Request::FetchStatements {
+            connection: connection(),
+            request: crate::types::StatementsRequest { accounts: vec![crate::types::AccountRef::default()] },
+        };
+        for (request, allowed) in [(sync(1), true), (sync(0), false), (statements, false), (refresh_accounts(), false)]
+        {
+            assert_eq!(request.may_skip(), allowed, "{request:?}");
+            let (mut session, id) = running_request(request);
+            let prompt = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: skippable.clone() };
+            assert_eq!(session.receive(prompt).is_ok(), allowed);
         }
     }
 

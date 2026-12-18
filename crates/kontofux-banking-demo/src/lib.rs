@@ -40,11 +40,11 @@ pub mod payee;
 use kontofux_banking::types::{
     AccountFetchResult, AccountRef, AccountStatements, AccountStatementsResult, Capabilities, ConnectionProtocol,
     ConnectionRef, FetchRequest, FetchedData, StatementsRequest, SupportedOperations, SupportedTanKinds,
-    UnattendedStatements, UnattendedStatementsResult,
+    SyncStatements, SyncStatementsResult,
 };
 use kontofux_banking::{
     AccountData, BankBackend, BankError, BankErrorKind, Event, LoginInfo, LoginStatus, Operation, OrderRequest,
-    OrderResult, PreparedOrder, RemoteAccount, ScheduledTransfer, SecretPrompt, SetupRequest, SetupResponse,
+    OrderResult, PreparedOrder, Progress, RemoteAccount, ScheduledTransfer, SecretPrompt, SetupRequest, SetupResponse,
     StandingOrder, TanMethodInfo,
 };
 use kontofux_model::offline_demo::{self, DemoAccount};
@@ -254,26 +254,34 @@ impl BankBackend for DemoBackend {
     ) -> Result<FetchedData, BankError> {
         serves(connection)?;
         log_in(op)?;
-        let statements = fetch.statements.iter().map(|account| UnattendedStatementsResult {
-            account: account.clone(),
-            outcome: match demo_account(account) {
-                Ok(_) => UnattendedStatements::Fetched(AccountStatements::default()),
-                Err(error) => UnattendedStatements::Failed(error),
-            },
-        });
-        let accounts = fetch
-            .accounts
-            .iter()
-            .map(|asked| AccountFetchResult {
-                account: asked.account.clone(),
-                outcome: demo_account(&asked.account).map(|_| AccountData {
-                    transactions: asked.transactions.map(|_| Vec::new()),
-                    read_range: asked.transactions,
-                    ..AccountData::default()
-                }),
+        let accounts = (0..)
+            .zip(&fetch.accounts)
+            .map(|(index, asked)| {
+                op.emit(Event::Progress(Progress::AccountData { account: index }));
+                AccountFetchResult {
+                    account: asked.account.clone(),
+                    outcome: demo_account(&asked.account).map(|_| AccountData {
+                        transactions: asked.transactions.map(|_| Vec::new()),
+                        read_range: asked.transactions,
+                        ..AccountData::default()
+                    }),
+                }
             })
             .collect();
-        Ok(FetchedData { accounts, statements: statements.collect() })
+        let statements = (0..)
+            .zip(&fetch.statements)
+            .map(|(index, account)| {
+                op.emit(Event::Progress(Progress::Statements { account: index }));
+                SyncStatementsResult {
+                    account: account.clone(),
+                    outcome: match demo_account(account) {
+                        Ok(_) => SyncStatements::Fetched(AccountStatements::default()),
+                        Err(error) => SyncStatements::Failed(error),
+                    },
+                }
+            })
+            .collect();
+        Ok(FetchedData { accounts, statements })
     }
 
     fn fetch_statements(
@@ -284,12 +292,14 @@ impl BankBackend for DemoBackend {
     ) -> Result<Vec<AccountStatementsResult>, BankError> {
         serves(connection)?;
         log_in(op)?;
-        Ok(request
-            .accounts
-            .iter()
-            .map(|account| AccountStatementsResult {
-                account: account.clone(),
-                outcome: demo_account(account).map(|_| AccountStatements::default()),
+        Ok((0..)
+            .zip(&request.accounts)
+            .map(|(index, account)| {
+                op.emit(Event::Progress(Progress::Statements { account: index }));
+                AccountStatementsResult {
+                    account: account.clone(),
+                    outcome: demo_account(account).map(|_| AccountStatements::default()),
+                }
             })
             .collect())
     }
@@ -430,7 +440,12 @@ pub(crate) mod tests {
         assert_eq!(results.accounts[1].outcome.as_ref().unwrap_err().kind, BankErrorKind::NotFound);
         let prompts = script.prompts();
         assert!(matches!(&prompts[..], [Prompt::Secret(p)] if p.login.as_deref() == Some("demo")), "{prompts:?}");
-        assert_eq!(script.events(), [Event::PinChecked { login: "demo".into(), accepted: true }]);
+        let events = [
+            Event::PinChecked { login: "demo".into(), accepted: true },
+            Event::Progress(Progress::AccountData { account: 0 }),
+            Event::Progress(Progress::AccountData { account: 1 }),
+        ];
+        assert_eq!(script.events(), events);
     }
 
     #[test]

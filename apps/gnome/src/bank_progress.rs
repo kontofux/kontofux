@@ -8,7 +8,8 @@
 // The progress dialog of a running bank operation: what the backend is
 // doing, its messages, and a button to cancel (Escape cancels too). A
 // series of operations (see `kontofux_app::bank_service::ProgressScope`)
-// shares one dialog, which names the current step. Bank text is shown as
+// shares one dialog, which names the current bank. Its status says what
+// the operation is doing, e.g. "Fetching statements for Giro". Bank text is shown as
 // plain text only; what the backend itself reports comes as typed events,
 // worded in the user's language by `kontofux_app::bank_progress`.
 //
@@ -206,6 +207,14 @@ impl ProgressDialog {
         self.status.set_text(&default_status());
     }
 
+    /// Says what the operation does now; `None`: the default status. Not
+    /// once cancelling, which stays shown.
+    fn set_status(&self, text: Option<&str>) {
+        if self.cancel.is_sensitive() {
+            self.status.set_text(&text.map_or_else(default_status, str::to_owned));
+        }
+    }
+
     /// Names the operation of a series that runs, or nothing.
     fn set_subtitle(&self, text: Option<&str>) {
         self.subtitle.set_text(text.unwrap_or_default());
@@ -309,6 +318,10 @@ impl ProgressView for GtkProgress {
 
     fn set_subtitle(&self, text: Option<String>) {
         self.dialog.set_subtitle(text.as_deref());
+    }
+
+    fn set_status(&self, text: Option<String>) {
+        self.dialog.set_status(text.as_deref());
     }
 
     fn set_cancelling(&self) {

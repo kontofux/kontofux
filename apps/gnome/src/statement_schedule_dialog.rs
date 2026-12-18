@@ -8,7 +8,8 @@
 // "Automatic Fetching": whether and how often a synchronization fetches an
 // account's electronic statements along, one expandable row with a switch
 // per linked account of the Statements tab's selection. A change applies at
-// once. Where it can't work, the row says why and its switch does nothing.
+// once. Where it can't work, the row says why and its switch does nothing;
+// where the bank asks for a TAN each time, the row says so.
 // What it offers and says is `kontofux_app::statement_schedule`.
 
 use std::cell::Cell;
@@ -45,7 +46,7 @@ fn set_schedule(app: &App, account_id: u64, schedule: Option<StatementSchedule>)
     app.set_statement_schedule(account_id, schedule);
     let status = app.with_database(|db| {
         let scope = Scope::of(db, AccountFilter::Account(account_id))?;
-        schedule_rows(db, &scope, today()).pop().map(|row| row.status)
+        schedule_rows(db, &scope, today()).pop().map(|row| row.status_and_note())
     });
     status.flatten()
 }
@@ -78,7 +79,7 @@ fn account_row(account: ScheduleRow, set: &Setter) -> gtk::Widget {
         row.set_sensitive(false);
         return row.upcast();
     }
-    let row = plain_text::expander_row(&account.title, &account.status);
+    let row = plain_text::expander_row(&account.title, &account.status_and_note());
     row.set_show_enable_switch(true);
     row.set_enable_expansion(account.schedule.is_some());
 
@@ -183,8 +184,9 @@ mod tests {
     use super::*;
 
     fn row(possible: bool, schedule: Option<StatementSchedule>) -> ScheduleRow {
-        let status = "Your bank asks for a TAN every time, so statements can’t be fetched automatically.";
-        ScheduleRow { account_id: 7, title: "Girokonto (Sparkasse)".into(), status: status.into(), possible, schedule }
+        let status = "Your bank offers no electronic statements for this account.";
+        let title = "Girokonto (Sparkasse)".into();
+        ScheduleRow { account_id: 7, title, status: status.into(), note: None, possible, schedule }
     }
 
     /// What a row set, and one that notes it.
@@ -254,7 +256,9 @@ mod tests {
             for scale in [1.0, 2.0] {
                 let _scaled = crate::display_test::text_scale(scale);
                 let (_, setter) = noting();
-                let rows = vec![row(true, Some(StatementSchedule::Monthly(31))), row(false, None)];
+                let tan = Some("Your bank asks for a TAN each time.".to_owned());
+                let asks = ScheduleRow { note: tan, ..row(true, Some(StatementSchedule::Monthly(31))) };
+                let rows = vec![asks, row(false, None)];
                 let content = build(rows, &setter).child().unwrap();
                 let least = content.measure(gtk::Orientation::Horizontal, -1).0;
                 assert!(least <= 360, "text {scale}: {least}");

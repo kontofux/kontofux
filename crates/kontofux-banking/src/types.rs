@@ -312,9 +312,10 @@ pub struct AccountFetch {
 pub struct FetchRequest {
     pub accounts: Vec<AccountFetch>,
     /// Then, after all of `accounts`, the new electronic statements of these
-    /// (as [`StatementsRequest`] does), without asking the user for a TAN:
-    /// they come along with a sync nobody started for them. Their documents
-    /// name an account by its index here.
+    /// (as [`StatementsRequest`] does): they come along with a sync, by the
+    /// accounts' schedules. A TAN or approval for them the user may skip
+    /// ([`crate::Prompt::is_skippable`]). Their documents name an account by
+    /// its index here.
     pub statements: Vec<AccountRef>,
     /// Leave out the movements of depots whose bank asks for a TAN for them
     /// ([`AccountData::movements_need_tan`]).
@@ -327,7 +328,7 @@ pub struct FetchedData {
     /// One result per account of [`FetchRequest::accounts`], in its order.
     pub accounts: Vec<AccountFetchResult>,
     /// One result per account of [`FetchRequest::statements`], in its order.
-    pub statements: Vec<UnattendedStatementsResult>,
+    pub statements: Vec<SyncStatementsResult>,
 }
 
 impl From<Vec<AccountFetchResult>> for FetchedData {
@@ -350,19 +351,19 @@ impl FetchedData {
 
 /// The outcome for one account of [`FetchRequest::statements`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnattendedStatementsResult {
+pub struct SyncStatementsResult {
     pub account: AccountRef,
-    pub outcome: UnattendedStatements,
+    pub outcome: SyncStatements,
 }
 
-/// How fetching an account's statements without the user went. Whatever it
+/// How fetching an account's statements along with a sync went. Whatever it
 /// is, the account data of the same request are in the response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum UnattendedStatements {
+pub enum SyncStatements {
     Fetched(AccountStatements),
-    /// The bank asks for a TAN, which nobody was asked for. Also the result
-    /// of the accounts after it: declining the TAN ends the dialog.
-    NeedsTan,
+    /// The bank asked for a TAN (or an approval), and the user skipped it.
+    /// Documents stored before that are kept.
+    Skipped,
     Failed(BankError),
     /// The operation ended before the account's turn; another account's
     /// result says why, unless the user cancelled it.
@@ -946,14 +947,12 @@ impl Validate for FetchedData {
     }
 }
 
-impl Validate for UnattendedStatementsResult {
+impl Validate for SyncStatementsResult {
     fn validate(&self) -> validate::Result {
         self.account.validate()?;
         match &self.outcome {
-            UnattendedStatements::Failed(error) => error.validate(),
-            UnattendedStatements::Fetched(_) | UnattendedStatements::NeedsTan | UnattendedStatements::NotTried => {
-                Ok(())
-            }
+            SyncStatements::Failed(error) => error.validate(),
+            SyncStatements::Fetched(_) | SyncStatements::Skipped | SyncStatements::NotTried => Ok(()),
         }
     }
 }

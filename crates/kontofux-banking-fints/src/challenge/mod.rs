@@ -28,9 +28,11 @@
 //! adapter doesn't know is cancelled the same way. The bank's messages to
 //! the user come along as [`Event::BankMessage`].
 //!
-//! Where nobody is to be asked ([`Attendance::Unattended`]: statements
-//! fetched along with a sync), every challenge is cancelled at once, without
-//! a prompt: the call fails with [`Failure::Declined`].
+//! Where the user may go on without what a call brings ([`Asking::Skippable`]:
+//! statements fetched along with a sync), its TAN and approval prompts offer
+//! to skip it. A skipped challenge is cancelled like a declined one, but the
+//! operation goes on: the call fails with [`Failure::Skipped`], and the
+//! library keeps the dialog open for the next call.
 
 mod decoupled;
 pub(crate) mod payee;
@@ -38,7 +40,7 @@ mod tan;
 
 use std::time::Duration;
 
-use kontofux_banking::{BankError, Event, Operation};
+use kontofux_banking::{BankError, Event, Interrupted, Operation};
 use kontofux_fints_banking::blocking::{Bank, Stepped, Store, Transport};
 use kontofux_fints_banking::ops::Operation as Call;
 use kontofux_fints_banking::{Challenge, Credentials, Error, Reply, Request, Resume, Step};
@@ -71,18 +73,21 @@ pub enum Failure {
     /// The operation stopped before the call: the PIN prompt was declined,
     /// or the PIN was refused earlier.
     Stopped(BankError),
-    /// The bank asked for a TAN (or another answer of the user) in a call
-    /// nobody is to be asked for. The challenge was cancelled, which ends
-    /// the dialog.
-    Declined,
+    /// The user skipped the TAN or approval the bank asked for in a call
+    /// they may skip ([`Asking::Skippable`]). The challenge was cancelled:
+    /// nothing was sent for it, and the dialog stays open.
+    Skipped,
 }
 
-/// Whether the user may be asked during a call to the bank.
+/// Whether the user may skip what a call to the bank asks of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Attendance {
-    Attended,
-    /// No challenge reaches the user.
-    Unattended,
+pub enum Asking {
+    /// The call is what the user is there for: a TAN is entered or the
+    /// operation cancelled.
+    Required,
+    /// The user may go on without the call: its TAN and approval prompts
+    /// can be skipped ([`kontofux_banking::Answer::Skip`]).
+    Skippable,
 }
 
 impl From<BankError> for Failure {
@@ -109,13 +114,13 @@ pub struct Session<'a, 'p, T, S> {
     pub pins: &'a mut Pins<'p>,
     pub op: &'p Operation,
     pub payee: &'a mut PayeeNote,
-    pub attendance: Attendance,
+    pub asking: Asking,
 }
 
 impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
     /// The session of `bank` in `op`, in which the user may be asked.
     pub fn new(bank: &'a mut Bank<T, S>, pins: &'a mut Pins<'p>, op: &'p Operation, payee: &'a mut PayeeNote) -> Self {
-        Self { bank, pins, op, payee, attendance: Attendance::Attended }
+        Self { bank, pins, op, payee, asking: Asking::Required }
     }
 
     /// Runs `call` with the login's credentials (asked now, if they weren't
@@ -144,13 +149,6 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
 
     /// Answers `challenge` and resumes the call with the answer.
     fn answer<O: Request + Call>(&mut self, challenge: Challenge<O>) -> Result<Stepped<O::Value, O>, Failure> {
-        if self.attendance == Attendance::Unattended {
-            log::info!("the bank asks for a TAN, for which nobody is asked; cancelled");
-            // Whether the cancelling worked makes no difference: the library
-            // discards a challenge left over before the next operation.
-            let _ = self.resume(challenge.cancel());
-            return Err(Failure::Declined);
-        }
         if challenge.not_sent().is_some() {
             // The answer never reached the bank: nothing is lost.
             self.op.emit(Event::AnswerNotDelivered);
@@ -163,6 +161,29 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
                 log::warn!("a kind of challenge this backend doesn't know; cancelled");
                 self.resume(other.cancel())
             }
+        }
+    }
+
+    /// Whether the user may skip the prompts of this call.
+    fn skippable(&self) -> bool {
+        self.asking == Asking::Skippable
+    }
+
+    /// Gives up the challenge whose prompt the user `declined`: a skipped
+    /// one fails the call with [`Failure::Skipped`], any other goes on as
+    /// the library says (a cancelled call, an order in doubt).
+    fn give_up<O: Request + Call>(
+        &mut self,
+        cancel: Resume<O>,
+        declined: Interrupted,
+    ) -> Result<Stepped<O::Value, O>, Failure> {
+        let step = self.resume(cancel)?;
+        match step {
+            Err(Error::Cancelled) if declined == Interrupted::Skipped => {
+                log::info!("the user skipped a TAN or approval; the operation goes on");
+                Err(Failure::Skipped)
+            }
+            other => Ok(other),
         }
     }
 

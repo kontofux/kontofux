@@ -116,6 +116,9 @@ pub struct TanPrompt {
     pub max_len: u32,
     /// Only digits are expected.
     pub numeric: bool,
+    /// The user may skip it ([`Answer::Skip`]): the operation goes on
+    /// without what the TAN was for.
+    pub skippable: bool,
 }
 
 /// "Approve this in your banking app" (decoupled SCA, e.g. pushTAN 2.0).
@@ -138,6 +141,9 @@ pub struct DecoupledPrompt {
     /// The bank's Verification of Payee of the order being approved, shown
     /// next to the request.
     pub payee_check: Option<PayeeCheck>,
+    /// The user may skip it ([`Answer::Skip`]): the operation goes on
+    /// without what the approval was for.
+    pub skippable: bool,
 }
 
 /// A Verification of Payee result as the bank reported it: the finding
@@ -194,6 +200,9 @@ pub enum Answer {
     /// The user declined to answer, which cancels the operation. Valid for
     /// every prompt.
     Cancel,
+    /// The user skipped a prompt that [may be skipped](Prompt::is_skippable):
+    /// the operation goes on without what the prompt was for.
+    Skip,
 }
 
 /// Non-blocking information about a running operation.
@@ -215,6 +224,22 @@ pub enum Event {
     /// A message of the bank to the user, untrusted plain text; the app
     /// shows the operation's messages when it is over.
     BankMessage { subject: String, text: String },
+    /// What the operation turns to now, for the app to name it. A fetch
+    /// reports each account's turn.
+    Progress(Progress),
+}
+
+/// A step of a fetch ([`Event::Progress`]). Accounts are named by their
+/// index in the request, so only the app words them, from its own data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Progress {
+    /// The balances, transactions or securities of account `account` of
+    /// [`crate::FetchRequest::accounts`].
+    AccountData { account: u32 },
+    /// The new electronic statements of account `account` of
+    /// [`crate::FetchRequest::statements`] or
+    /// [`crate::StatementsRequest::accounts`].
+    Statements { account: u32 },
 }
 
 /// What a backend left out of a list of the bank's ([`Event::LeftOut`]).
@@ -242,7 +267,17 @@ impl Prompt {
             (Prompt::Secret(p), Answer::Secret(s)) => text_fits(s.expose(), p.min_len, p.max_len, p.numeric),
             (Prompt::Tan(p), Answer::Secret(s)) => text_fits(s.expose(), p.min_len, p.max_len, p.numeric),
             (Prompt::Decoupled(_), Answer::CheckNow) | (Prompt::PayeeVerification(_), Answer::Approved) => true,
+            (_, Answer::Skip) => self.is_skippable(),
             _ => false,
+        }
+    }
+
+    /// Whether the user may skip it ([`Answer::Skip`]).
+    pub fn is_skippable(&self) -> bool {
+        match self {
+            Prompt::Tan(p) => p.skippable,
+            Prompt::Decoupled(p) => p.skippable,
+            Prompt::Secret(_) | Prompt::PayeeVerification(_) => false,
         }
     }
 }
@@ -308,7 +343,7 @@ impl Event {
                 fit_line(subject);
                 fit_message(text);
             }
-            Event::LeftOut(_) | Event::AnswerNotDelivered | Event::PinChecked { .. } => {}
+            Event::LeftOut(_) | Event::AnswerNotDelivered | Event::PinChecked { .. } | Event::Progress(_) => {}
         }
     }
 }
@@ -395,7 +430,7 @@ impl Validate for Answer {
     fn validate(&self) -> validate::Result {
         match self {
             Answer::Secret(secret) => validate::text("answer.secret", secret.expose(), validate::MAX_SECRET_LEN),
-            Answer::Approved | Answer::CheckNow | Answer::Cancel => Ok(()),
+            Answer::Approved | Answer::CheckNow | Answer::Cancel | Answer::Skip => Ok(()),
         }
     }
 }
@@ -404,7 +439,7 @@ impl Validate for Event {
     fn validate(&self) -> validate::Result {
         match self {
             Event::Log { text, .. } => validate::message("log.text", text),
-            Event::LeftOut(_) | Event::AnswerNotDelivered => Ok(()),
+            Event::LeftOut(_) | Event::AnswerNotDelivered | Event::Progress(_) => Ok(()),
             Event::PinChecked { login, .. } => validate::short("pin.login", login),
             Event::BankMessage { subject, text } => {
                 validate::line("bank_message.subject", subject)?;
@@ -460,8 +495,39 @@ mod tests {
         assert!(!payee.accepts(&Answer::Secret(Secret::new("yes".into()))), "only an explicit consent");
     }
 
+    /// Only a prompt the backend marked may be skipped: skipping goes on
+    /// without what it was for, which for most prompts isn't possible.
+    #[test]
+    fn only_a_skippable_prompt_may_be_skipped() {
+        let tan = tan_prompt(TanChallenge::Text);
+        let skippable = [
+            Prompt::Tan(TanPrompt { skippable: true, ..tan.clone() }),
+            Prompt::Decoupled(DecoupledPrompt { skippable: true, ..decoupled_prompt() }),
+        ];
+        for prompt in skippable {
+            assert!(prompt.is_skippable() && prompt.accepts(&Answer::Skip), "{prompt:?}");
+            assert!(prompt.accepts(&Answer::Cancel), "and cancelled: {prompt:?}");
+        }
+        let others = [
+            Prompt::Secret(secret_prompt()),
+            Prompt::Tan(tan),
+            Prompt::Decoupled(decoupled_prompt()),
+            Prompt::PayeeVerification(payee_prompt(None)),
+        ];
+        for prompt in others {
+            assert!(!prompt.is_skippable() && !prompt.accepts(&Answer::Skip), "{prompt:?}");
+        }
+    }
+
     fn decoupled_prompt() -> DecoupledPrompt {
-        DecoupledPrompt { text: "x".into(), polls_left: Some(3), automatic: true, retry: false, payee_check: None }
+        DecoupledPrompt {
+            text: "x".into(),
+            polls_left: Some(3),
+            automatic: true,
+            retry: false,
+            payee_check: None,
+            skippable: false,
+        }
     }
 
     fn payee_prompt(result: Option<PayeeVerification>) -> PayeeVerificationPrompt {
@@ -536,6 +602,7 @@ mod tests {
             min_len: 1,
             max_len: 10,
             numeric: true,
+            skippable: false,
         }
     }
 

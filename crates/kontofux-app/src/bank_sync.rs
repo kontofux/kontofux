@@ -13,24 +13,27 @@
 // a bank service that can't run, stops the series.
 //
 // Electronic statements due by the accounts' schedules come along with the
-// connection's account data. They never count as a failure of the
+// connection's account data, after them. The progress names each account's
+// step ("Fetching statements for Giro"), so a TAN the bank asks for them is
+// asked like any other, and the user may skip it: then they are tried again
+// on the next day with a sync. They never count as a failure of the
 // synchronization, and what went wrong with them is said quietly, in the
 // summary: a bank that keeps refusing them would otherwise bring a dialog
 // with every day's first sync (after a few days the schedule pauses). A
 // PIN declined for a connection that was contacted only for statements
-// skips that connection for the day, not the series. Only a bank's wish
-// for a TAN is a notice: it needs the user to act.
+// skips that connection for the day, not the series.
 
 use std::rc::Rc;
 
-use kontofux_banking::{BankErrorKind, FetchedData, Response, UnattendedStatements};
+use kontofux_banking::{BankErrorKind, FetchedData, Response, SyncStatements};
 use kontofux_banking_app::statements::{self, FetchedWithSync};
 use kontofux_banking_app::sync::{self, AccountFailure, AccountReport, ConnectionPlan, SyncNotes};
 use kontofux_core::{Date, Pause, StatementOutcome, SyncError, Timestamp};
 
 use crate::accounts::new_statements_text;
 use crate::application::App;
-use crate::bank_service::{BankFailure, BankService};
+use crate::bank_progress::{securities_step, statements_step, transactions_step, StepNames};
+use crate::bank_service::{BankFailure, BankService, DocumentStore};
 use crate::change::Change;
 use crate::dates::{format_date, format_timestamp};
 use crate::i18n::{gettext, ngettext};
@@ -61,11 +64,8 @@ impl App {
         report: &mut SyncReport,
     ) {
         let receiver = Receiver::new(self, plan.statements.clone(), today);
-        let response = if plan.statements.is_empty() {
-            service.run(plan.request()).await
-        } else {
-            service.run_storing(plan.request(), &receiver).await
-        };
+        let documents = (!plan.statements.is_empty()).then_some(&receiver as &dyn DocumentStore);
+        let response = service.fetch(plan.request(), &self.sync_steps(plan), documents).await;
         report.new_statements += receiver.stored();
         let data = match response {
             Ok(Response::AccountData(data)) => Ok(data),
@@ -105,11 +105,27 @@ impl App {
         }
     }
 
+    /// What the steps of `plan` are called, by its accounts' names.
+    fn sync_steps(&self, plan: &ConnectionPlan) -> StepNames {
+        let account_data = plan.accounts.iter().map(|planned| {
+            let name = self.account_name(planned.account_id);
+            let depot = planned.fetch.transactions.is_none()
+                && (planned.fetch.holdings || planned.fetch.depot_movements.is_some());
+            if depot {
+                securities_step(&name)
+            } else {
+                transactions_step(&name)
+            }
+        });
+        let statements = plan.statements.iter().map(|planned| statements_step(&self.account_name(planned.account_id)));
+        StepNames { account_data: account_data.collect(), statements: statements.collect() }
+    }
+
     /// Keeps and reports what became of the statements of `plan`.
     fn note_statements(
         &self,
         plan: &ConnectionPlan,
-        results: Vec<kontofux_banking::UnattendedStatementsResult>,
+        results: Vec<kontofux_banking::SyncStatementsResult>,
         today: Date,
         report: &mut SyncReport,
     ) {
@@ -119,22 +135,15 @@ impl App {
         let fetched = statements::fetched_with_sync(&plan.statements, results);
         let attempts = fetched.iter().map(|f| (f.account_id, statements::outcome_with_sync(&f.outcome)));
         self.record_statement_attempts(today, attempts);
-        let mut need_tan = Vec::new();
         for FetchedWithSync { account_id, outcome } in fetched {
-            let name = self.account_name(account_id);
-            if outcome == UnattendedStatements::NeedsTan {
-                // The bank may have said meanwhile that it always wants one.
-                let possible = self.with_database(|db| {
-                    db.account_link(account_id).is_some_and(statements::may_be_fetched_automatically)
-                });
-                need_tan.push((name, possible.unwrap_or(false)));
-            } else {
-                let paused =
-                    self.with_database(|db| db.account_link(account_id).and_then(|link| link.statement_fetch.pause()));
-                report.add_statements(name, &outcome, paused.flatten() == Some(Pause::KeepsFailing));
-            }
+            let paused =
+                self.with_database(|db| db.account_link(account_id).and_then(|link| link.statement_fetch.pause()));
+            report.add_statements(
+                self.account_name(account_id),
+                &outcome,
+                paused.flatten() == Some(Pause::KeepsFailing),
+            );
         }
-        report.add_statements_needing_tan(need_tan);
     }
 
     fn record_statement_attempts(&self, today: Date, attempts: impl Iterator<Item = (u64, Option<StatementOutcome>)>) {
@@ -145,7 +154,7 @@ impl App {
     }
 
     /// The name of account `id`, empty if it is gone.
-    fn account_name(&self, id: u64) -> String {
+    pub(crate) fn account_name(&self, id: u64) -> String {
         self.with_database(|db| db.account(id).map(|account| account.name.clone())).flatten().unwrap_or_default()
     }
 }
@@ -200,6 +209,9 @@ pub struct SyncReport {
     /// Accounts whose statements are no longer fetched along: it failed on
     /// several days.
     pub statements_paused: Vec<String>,
+    /// Accounts whose statements the user skipped a TAN for (tried again
+    /// on another day).
+    pub statements_skipped: Vec<String>,
     /// Connections contacted only for statements, whose PIN the user
     /// declined.
     pub statements_declined: Vec<String>,
@@ -262,36 +274,17 @@ impl SyncReport {
     /// along; `paused`: failing again paused its schedule. Nothing to say if
     /// its turn never came (what ended the operation is reported elsewhere)
     /// or the user cancelled it.
-    fn add_statements(&mut self, name: String, outcome: &UnattendedStatements, paused: bool) {
+    fn add_statements(&mut self, name: String, outcome: &SyncStatements, paused: bool) {
         match outcome {
-            UnattendedStatements::Fetched(fetched) => {
+            SyncStatements::Fetched(fetched) => {
                 self.statements_left_at_bank = self.statements_left_at_bank.saturating_add(fetched.left_at_bank);
             }
-            UnattendedStatements::Failed(error) if error.kind == BankErrorKind::Cancelled => self.note_cancelled(),
-            UnattendedStatements::Failed(_) if paused => self.statements_paused.push(name),
-            UnattendedStatements::Failed(_) => self.statements_failed.push(name),
-            UnattendedStatements::NeedsTan | UnattendedStatements::NotTried => {}
+            SyncStatements::Failed(error) if error.kind == BankErrorKind::Cancelled => self.note_cancelled(),
+            SyncStatements::Failed(_) if paused => self.statements_paused.push(name),
+            SyncStatements::Failed(_) => self.statements_failed.push(name),
+            SyncStatements::Skipped => self.statements_skipped.push(name),
+            SyncStatements::NotTried => {}
         }
-    }
-
-    /// One notice for the accounts of a connection whose bank asks for a TAN
-    /// for their statements: their names, and whether fetching them
-    /// automatically may work again.
-    fn add_statements_needing_tan(&mut self, accounts: Vec<(String, bool)>) {
-        if accounts.is_empty() {
-            return;
-        }
-        let message = if accounts.iter().any(|(_, possible)| *possible) {
-            gettext(
-                "Your bank asks for a TAN for statements. Fetch them once with “Fetch New” on the Statements page; after that they are fetched automatically again.",
-            )
-        } else {
-            gettext(
-                "Your bank asks for a TAN for statements every time, so they can’t be fetched automatically. Fetch them with “Fetch New” on the Statements page.",
-            )
-        };
-        let names: Vec<String> = accounts.into_iter().map(|(name, _)| name).collect();
-        self.notices.push(Failure { subject: names.join(", "), message, bank_message: None });
     }
 
     /// The user cancelled the synchronization.
@@ -369,6 +362,10 @@ impl SyncReport {
                     "Statements of {accounts} could not be fetched on several days, so they are no longer fetched automatically. Use “Fetch New” on the Statements page to try.",
                 )
                 .replace("{accounts}", names)
+            }),
+            names_text(&self.statements_skipped, |names| {
+                // Translators: {accounts} are the names of one or more accounts.
+                gettext("Statements of {accounts} were skipped; asked again tomorrow.").replace("{accounts}", names)
             }),
             names_text(&self.statements_declined, |names| {
                 // Translators: {connections} are the names of one or more bank connections.
@@ -697,29 +694,28 @@ mod tests {
         assert!(report.summary().ends_with(&format!("Synchronize them on their own. {movements}")));
     }
 
-    /// A bank that refuses statements would bring a dialog every day:
-    /// only a wish for a TAN, which needs the user, is a notice.
+    /// A bank that refuses statements would bring a dialog every day, and
+    /// a skipped TAN was the user's choice: neither is a failure or a
+    /// notice.
     #[test]
     fn what_goes_wrong_with_statements_is_said_in_the_summary_and_never_a_failure() {
         let mut report = SyncReport::default();
         report.add_account("Giro".into(), &ok(2));
         let rejected = BankError::new(BankErrorKind::Rejected, "x").with_bank_message("9010 abgelehnt");
-        report.add_statements("Giro".into(), &UnattendedStatements::Failed(rejected.clone()), false);
-        report.add_statements("Card".into(), &UnattendedStatements::Failed(rejected.clone()), false);
-        report.add_statements("Savings".into(), &UnattendedStatements::NotTried, false);
-        report.add_statements_needing_tan(vec![("Giro".into(), true), ("Savings".into(), true)]);
+        report.add_statements("Giro".into(), &SyncStatements::Failed(rejected.clone()), false);
+        report.add_statements("Card".into(), &SyncStatements::Failed(rejected.clone()), false);
+        report.add_statements("Savings".into(), &SyncStatements::NotTried, false);
+        report.add_statements("Depot".into(), &SyncStatements::Skipped, false);
 
-        assert!(report.failures.is_empty() && !report.stopped && !report.cancelled);
+        assert!(report.failures.is_empty() && report.notices.is_empty() && !report.stopped && !report.cancelled);
         assert_eq!(report.heading(), "Synchronization Complete");
-        let subjects: Vec<&str> = report.notices.iter().map(|notice| notice.subject.as_str()).collect();
-        assert_eq!(subjects, ["Giro, Savings"], "the TAN only");
         assert_eq!(
             report.summary(),
-            "2 new transactions, 1 account updated. Statements of Giro, Card could not be fetched; tried again tomorrow."
+            "2 new transactions, 1 account updated. Statements of Giro, Card could not be fetched; tried again tomorrow. Statements of Depot were skipped; asked again tomorrow."
         );
 
         let mut paused = SyncReport::default();
-        paused.add_statements("Giro".into(), &UnattendedStatements::Failed(rejected), true);
+        paused.add_statements("Giro".into(), &SyncStatements::Failed(rejected), true);
         assert!(paused.notices.is_empty() && paused.statements_failed.is_empty());
         assert!(paused.summary().contains("Statements of Giro could not be fetched on several days"));
     }
@@ -732,20 +728,9 @@ mod tests {
     }
 
     #[test]
-    fn a_bank_that_always_wants_a_tan_is_not_promised_to_work_again() {
-        let message = |possible| {
-            let mut report = SyncReport::default();
-            report.add_statements_needing_tan(vec![("Giro".into(), possible)]);
-            report.notices.remove(0).message
-        };
-        assert!(message(true).contains("fetched automatically again"));
-        assert!(message(false).contains("can’t be fetched automatically"));
-    }
-
-    #[test]
     fn cancelling_at_the_statements_cancels_the_synchronization() {
         let mut report = SyncReport::default();
-        report.add_statements("Giro".into(), &UnattendedStatements::Failed(BankError::cancelled()), false);
+        report.add_statements("Giro".into(), &SyncStatements::Failed(BankError::cancelled()), false);
         assert!(report.cancelled && report.stopped && report.notices.is_empty());
     }
 
@@ -756,7 +741,7 @@ mod tests {
         assert_eq!(report.summary(), "12 new transactions, 2 accounts updated, 1 new statement");
         let mut report = SyncReport::default();
         let left = kontofux_banking::AccountStatements { left_at_bank: 1 };
-        report.add_statements("Giro".into(), &UnattendedStatements::Fetched(left), false);
+        report.add_statements("Giro".into(), &SyncStatements::Fetched(left), false);
         assert!(report.summary().contains("updated. Your bank offers 1 statement Kontofux can't store."));
     }
 

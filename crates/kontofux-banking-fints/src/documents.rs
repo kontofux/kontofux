@@ -21,19 +21,24 @@
 //! acknowledgement at all, so nothing the app hasn't stored ever counts as
 //! delivered.
 //!
-//! Statements also come along with a sync ([`fetch_unattended`]), in its
-//! dialog, after all account data. Nobody asked for them at that moment, so
-//! a bank that wants a TAN for them gets none, and whatever goes wrong is
-//! only their result.
+//! Statements also come along with a sync ([`fetch_with_sync`]), in its
+//! dialog, after all account data, and whatever goes wrong with them is
+//! only their result. A TAN or approval the bank wants for them the user
+//! may skip: the challenge is cancelled, which sends nothing and keeps the
+//! dialog, and the next account has its turn. Documents handed over before
+//! are kept, and those acknowledged stay so; the others come again.
+//!
+//! Each account's turn is reported ([`Progress::Statements`]), so the app
+//! can say whose statements a TAN is for.
 
 use kontofux_banking::types::{
     AccountRef, AccountStatements, AccountStatementsResult, ConnectionRef, Statement, StatementsRequest,
-    UnattendedStatements, UnattendedStatementsResult,
+    SyncStatements, SyncStatementsResult,
 };
 use kontofux_banking::validate::{
     MAX_DOCUMENT_LEN, MAX_SHORT_TEXT, MAX_STATEMENTS_PER_CHECKPOINT, MAX_STATEMENT_BYTES_PER_CHECKPOINT,
 };
-use kontofux_banking::{BankError, Operation};
+use kontofux_banking::{BankError, Event, Operation, Progress};
 use kontofux_fints_banking::ops::ElectronicStatement;
 use kontofux_fints_banking::{Account, Documents, Error};
 use kontofux_model::extras::keys;
@@ -75,7 +80,10 @@ pub fn fetch_statements<C: Connector>(
     let outcomes = login.per_account(
         &request.accounts,
         |account| account,
-        |login, index, _, account| fetch_account(login, index, account),
+        |login, index, _, account| {
+            login.op().emit(Event::Progress(Progress::Statements { account: index }));
+            fetch_account(login, index, account)
+        },
     );
     login.finish();
     Ok(request
@@ -86,76 +94,67 @@ pub fn fetch_statements<C: Connector>(
         .collect())
 }
 
-/// [`fetch_unattended`] for an operation that fetches nothing else: it logs
-/// in first, also without asking for a TAN. Where the bank wants one to log
-/// in, the accounts need one.
+/// [`fetch_with_sync`] for a sync that fetches nothing else: it logs in
+/// first. A TAN or approval for the login the user may skip as well, which
+/// skips all of them.
 ///
 /// # Errors
 ///
 /// Why else the login failed or its accounts can't be listed.
-pub fn fetch_alone_unattended<C: Connector>(
+pub fn fetch_alone_with_sync<C: Connector>(
     login: &mut LoginOperation<'_, C>,
     wanted: &[AccountRef],
-) -> Result<Vec<UnattendedStatementsResult>, BankError> {
-    login.leave_user_alone();
+) -> Result<Vec<SyncStatementsResult>, BankError> {
+    login.let_user_skip();
+    if !wanted.is_empty() {
+        // The login is for these statements.
+        login.op().emit(Event::Progress(Progress::Statements { account: 0 }));
+    }
     match login.log_in().and_then(|()| login.accounts()) {
-        Ok(accounts) => Ok(fetch_unattended(login, &accounts, wanted)),
-        Err(Failure::Declined) => Ok(wanted
+        Ok(accounts) => Ok(fetch_with_sync(login, &accounts, wanted)),
+        Err(Failure::Skipped) => Ok(wanted
             .iter()
-            .map(|account| UnattendedStatementsResult {
-                account: account.clone(),
-                outcome: UnattendedStatements::NeedsTan,
-            })
+            .map(|account| SyncStatementsResult { account: account.clone(), outcome: SyncStatements::Skipped })
             .collect()),
         Err(failure) => Err(failure.into()),
     }
 }
 
 /// Fetches the new statements of those of the login's `accounts` that
-/// `wanted` names, in the open dialog of `login` and without asking the user
-/// anything; one result per account, in its order. Where the bank wants a
-/// TAN for one account, it would for the next ones, too, and cancelling it
-/// ended the dialog: all of them need one.
-pub fn fetch_unattended<C: Connector>(
+/// `wanted` names, in the open dialog of `login`; one result per account,
+/// in its order. The user may skip a TAN or approval the bank asks for one
+/// account: its statements are [`SyncStatements::Skipped`], and the next
+/// account has its turn in the same dialog.
+pub fn fetch_with_sync<C: Connector>(
     login: &mut LoginOperation<'_, C>,
     accounts: &[Account],
     wanted: &[AccountRef],
-) -> Vec<UnattendedStatementsResult> {
-    login.leave_user_alone();
-    let mut declined_from: Option<u32> = None;
-    if services::statements_need_tan(&login.bank.capabilities()) {
-        // Asking would only send the user an approval to their phone.
-        log::info!("left out electronic statements: the bank asks for a TAN for them");
-        declined_from = Some(0);
-    }
-    let turns = if declined_from.is_some() {
-        Vec::new()
-    } else {
-        login.each_account(
-            accounts,
-            wanted,
-            |account| account,
-            |login, index, _, account| {
-                fetch_account(login, index, account).inspect_err(|failure| {
-                    if matches!(failure, Failure::Declined) {
-                        declined_from = Some(index);
-                    }
-                })
-            },
-        )
-    };
-    let mut turns = turns.into_iter();
-    let outcome = |index: u32| match turns.next() {
-        _ if declined_from.is_some_and(|from| index >= from) => UnattendedStatements::NeedsTan,
-        Some(Turn::Taken(Ok(statements))) => UnattendedStatements::Fetched(statements),
-        Some(Turn::Taken(Err(error))) => UnattendedStatements::Failed(error),
-        Some(Turn::NeverCame(_)) | None => UnattendedStatements::NotTried,
-    };
-    let outcomes: Vec<UnattendedStatements> = (0..).take(wanted.len()).map(outcome).collect();
+) -> Vec<SyncStatementsResult> {
+    login.let_user_skip();
+    let turns = login.each_account(
+        accounts,
+        wanted,
+        |account| account,
+        |login, index, _, account| {
+            login.op().emit(Event::Progress(Progress::Statements { account: index }));
+            match fetch_account(login, index, account) {
+                Ok(statements) => Ok(SyncStatements::Fetched(statements)),
+                Err(Failure::Skipped) => Ok(SyncStatements::Skipped),
+                Err(failure) => Err(failure),
+            }
+        },
+    );
     wanted
         .iter()
-        .zip(outcomes)
-        .map(|(account, outcome)| UnattendedStatementsResult { account: account.clone(), outcome })
+        .zip(turns)
+        .map(|(account, turn)| SyncStatementsResult {
+            account: account.clone(),
+            outcome: match turn {
+                Turn::Taken(Ok(outcome)) => outcome,
+                Turn::Taken(Err(error)) => SyncStatements::Failed(error),
+                Turn::NeverCame(_) => SyncStatements::NotTried,
+            },
+        })
         .collect()
 }
 

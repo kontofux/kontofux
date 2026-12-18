@@ -24,7 +24,8 @@
 //! counted and marked incomplete.
 //!
 //! Electronic statements, if the request wants some, come last, when all of
-//! that is read ([`documents::fetch_unattended`]).
+//! that is read ([`documents::fetch_with_sync`]). Each account's turn is
+//! reported ([`Progress`]), so the app can name what it is waiting for.
 //!
 //! Only counts are logged, never what a depot holds.
 
@@ -32,7 +33,7 @@ use kontofux_banking::types::{
     AccountData, AccountFetch, AccountFetchResult, Balance, ConnectionRef, DateRange, FetchRequest, FetchedData,
 };
 use kontofux_banking::validate::{MAX_DEPOT_MOVEMENTS, MAX_DEPOT_POSITIONS, MAX_POSITIONS_TOTAL};
-use kontofux_banking::{BankError, Operation};
+use kontofux_banking::{BankError, Event, Operation, Progress};
 use kontofux_fints_banking::ops::Balances;
 use kontofux_fints_banking::{Account, Error, Period, Transactions};
 
@@ -72,8 +73,7 @@ fn fetch_data_and_statements<C: Connector>(
     fetch: &FetchRequest,
 ) -> Result<FetchedData, BankError> {
     if fetch.accounts.is_empty() {
-        // Nothing the user is there for: not even the login asks for a TAN.
-        let statements = documents::fetch_alone_unattended(login, &fetch.statements)?;
+        let statements = documents::fetch_alone_with_sync(login, &fetch.statements)?;
         return Ok(FetchedData { accounts: Vec::new(), statements });
     }
     let accounts = fetch_all(login, fetch)?;
@@ -81,7 +81,7 @@ fn fetch_data_and_statements<C: Connector>(
     if !fetch.statements.is_empty() {
         // Listed already for the account data.
         let listed = login.accounts()?;
-        statements = documents::fetch_unattended(login, &listed, &fetch.statements);
+        statements = documents::fetch_with_sync(login, &listed, &fetch.statements);
     }
     Ok(FetchedData { accounts, statements })
 }
@@ -95,7 +95,8 @@ fn fetch_all<C: Connector>(
     let outcomes = login.per_account(
         &fetch.accounts,
         |wanted| &wanted.account,
-        |login, _, wanted, account| {
+        |login, index, wanted, account| {
+            login.op().emit(Event::Progress(Progress::AccountData { account: index }));
             fetch_account(login, account, wanted, fetch.movements_without_tan, &mut budget, &mut extras)
         },
     )?;

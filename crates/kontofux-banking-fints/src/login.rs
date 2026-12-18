@@ -25,7 +25,7 @@ use kontofux_fints_banking::{Account, Error, Remedy};
 use kontofux_model::{ConnectionKind, FinTsPinTan};
 
 use crate::access::{self, Connector};
-use crate::challenge::{Attendance, Failure, PayeeNote, Session};
+use crate::challenge::{Asking, Failure, PayeeNote, Session};
 use crate::credentials::Pins;
 use crate::errors::bank_error;
 use crate::services;
@@ -45,7 +45,8 @@ pub struct LoginOperation<'op, C: Connector> {
     accounts: Option<Vec<Account>>,
     /// What the bank said about a payee, and the user's decision.
     payee: PayeeNote,
-    attendance: Attendance,
+    /// Whether the user may skip the TANs of the calls from now on.
+    asking: Asking,
     /// Why no further account can be served, once a failure ended the
     /// dialog.
     ended: Option<BankError>,
@@ -107,7 +108,7 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
             settings: settings.clone(),
             accounts: None,
             payee: PayeeNote::default(),
-            attendance: Attendance::Attended,
+            asking: Asking::Required,
             ended: None,
         })
     }
@@ -130,14 +131,14 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
     /// The access with what answering challenges needs.
     pub fn session(&mut self) -> Session<'_, 'op, C::Transport, OperationStore> {
         let mut session = Session::new(&mut self.bank, &mut self.pins, self.op, &mut self.payee);
-        session.attendance = self.attendance;
+        session.asking = self.asking;
         session
     }
 
-    /// From now on the user is asked nothing: a call the bank wants a TAN
-    /// for fails with [`Failure::Declined`].
-    pub fn leave_user_alone(&mut self) {
-        self.attendance = Attendance::Unattended;
+    /// From now on the user may skip a TAN or approval: the call fails
+    /// with [`Failure::Skipped`], and the dialog goes on.
+    pub fn let_user_skip(&mut self) {
+        self.asking = Asking::Skippable;
     }
 
     /// Opens the dialog. Where the bank wants the login synchronised first
@@ -267,12 +268,13 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
 
 /// Whether `failure` ends the dialog, so that no other account can be
 /// served in it. The bank's refusal of one account, or of what it offers,
-/// doesn't.
+/// doesn't, nor does a TAN the user skipped (the library keeps the dialog).
 fn ends_dialog(failure: &Failure) -> bool {
     !matches!(
         failure,
-        Failure::Bank(
-            Error::Rejected(_) | Error::NotOffered(_) | Error::Statement(_) | Error::Limit(_) | Error::WrongTan(_)
-        )
+        Failure::Skipped
+            | Failure::Bank(
+                Error::Rejected(_) | Error::NotOffered(_) | Error::Statement(_) | Error::Limit(_) | Error::WrongTan(_)
+            )
     )
 }

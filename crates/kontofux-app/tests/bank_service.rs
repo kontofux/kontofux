@@ -49,9 +49,9 @@ use kontofux_banking::service::{serve, ServiceConfig};
 use kontofux_banking::types::{AccountFetchResult, ConnectionRef, FetchRequest};
 use kontofux_banking::{
     AccountData, AccountStatements, AccountStatementsResult, Answer, BankBackend, BankError, BankErrorKind,
-    Capabilities, DecoupledPrompt, Event, FetchedData, Operation, OrderRequest, OrderResult, PaymentOutcome,
-    PreparedOrder, Prompt, Request, Response, Secret, SecretPrompt, Severity, Statement, StatementsRequest,
-    TanChallenge, TanPrompt, UnattendedStatements, UnattendedStatementsResult,
+    Capabilities, DecoupledPrompt, Event, FetchedData, Interrupted, Operation, OrderRequest, OrderResult,
+    PaymentOutcome, PreparedOrder, Progress, Prompt, Request, Response, Secret, SecretPrompt, Severity, Statement,
+    StatementsRequest, SyncStatements, SyncStatementsResult, TanChallenge, TanPrompt,
 };
 use kontofux_banking_app::payments::{self, Delivery};
 use kontofux_banking_app::statements::StatementScope;
@@ -130,6 +130,8 @@ enum Statements {
     /// One per account, numbered by its place in the request from 1 on.
     #[default]
     OneEach,
+    /// The same, once a TAN is entered for each account; along with a sync
+    /// the user may skip it.
     AsksForTan,
     Refuses,
 }
@@ -200,11 +202,17 @@ impl TestBackend {
     }
 
     /// Hands the statement of the request's account `index` to the app;
-    /// `None` if the bank asks for a TAN instead.
-    fn hand_over(&self, op: &Operation, index: u32) -> Result<Option<AccountStatements>, BankError> {
+    /// `None` if the user skipped the TAN the bank asked for (`skippable`:
+    /// along with a sync).
+    fn hand_over(&self, op: &Operation, index: u32, skippable: bool) -> Result<Option<AccountStatements>, BankError> {
+        op.emit(Event::Progress(Progress::Statements { account: index }));
         let does = lock(&self.bank).statements;
         match does {
-            Statements::AsksForTan => return Ok(None),
+            Statements::AsksForTan => match self.ask_tan(op, skippable) {
+                Ok(()) => {}
+                Err(Interrupted::Skipped) => return Ok(None),
+                Err(reason) => return Err(reason.into()),
+            },
             Statements::Refuses => return Err(BankError::new(BankErrorKind::Rejected, "9010")),
             Statements::OneEach => {}
         }
@@ -223,7 +231,7 @@ impl TestBackend {
         Ok(Some(AccountStatements::default()))
     }
 
-    fn ask_tan(&self, op: &Operation) -> Result<(), BankError> {
+    fn ask_tan(&self, op: &Operation, skippable: bool) -> Result<(), Interrupted> {
         let prompt = TanPrompt {
             text: "TAN".into(),
             challenge: TanChallenge::Text,
@@ -232,6 +240,7 @@ impl TestBackend {
             min_len: 6,
             max_len: 6,
             numeric: true,
+            skippable,
         };
         let tan = op.ask_tan(prompt)?;
         lock(&self.bank).received.push(tan.expose().to_owned());
@@ -266,6 +275,7 @@ impl BankBackend for TestBackend {
                 automatic: true,
                 retry: false,
                 payee_check: None,
+                skippable: false,
             };
             let open = op.await_approval(prompt)?;
             Bank::pause(&self.bank, APPROVAL_OPEN);
@@ -274,27 +284,29 @@ impl BankBackend for TestBackend {
             Bank::pause(&self.bank, APPROVAL_CLOSED);
         } else {
             Bank::pause(&self.bank, BEFORE_TAN);
-            self.ask_tan(op)?;
+            self.ask_tan(op, false)?;
         }
-        let accounts = fetch
-            .accounts
-            .iter()
-            .map(|asked| AccountFetchResult {
-                account: asked.account.clone(),
-                outcome: Ok(AccountData {
-                    transactions: asked.transactions.map(|_| Vec::new()),
-                    read_range: asked.transactions,
-                    ..AccountData::default()
-                }),
+        let accounts = (0..)
+            .zip(&fetch.accounts)
+            .map(|(index, asked)| {
+                op.emit(Event::Progress(Progress::AccountData { account: index }));
+                AccountFetchResult {
+                    account: asked.account.clone(),
+                    outcome: Ok(AccountData {
+                        transactions: asked.transactions.map(|_| Vec::new()),
+                        read_range: asked.transactions,
+                        ..AccountData::default()
+                    }),
+                }
             })
             .collect();
         Bank::pause(&self.bank, BEFORE_STATEMENTS);
-        let statements = (0..).zip(&fetch.statements).map(|(index, account)| UnattendedStatementsResult {
+        let statements = (0..).zip(&fetch.statements).map(|(index, account)| SyncStatementsResult {
             account: account.clone(),
-            outcome: match self.hand_over(op, index) {
-                Ok(Some(statements)) => UnattendedStatements::Fetched(statements),
-                Ok(None) => UnattendedStatements::NeedsTan,
-                Err(error) => UnattendedStatements::Failed(error),
+            outcome: match self.hand_over(op, index, true) {
+                Ok(Some(statements)) => SyncStatements::Fetched(statements),
+                Ok(None) => SyncStatements::Skipped,
+                Err(error) => SyncStatements::Failed(error),
             },
         });
         Ok(FetchedData { accounts, statements: statements.collect() })
@@ -307,7 +319,7 @@ impl BankBackend for TestBackend {
         request: &StatementsRequest,
     ) -> Result<Vec<AccountStatementsResult>, BankError> {
         self.log_in(op)?;
-        let outcome = |index| self.hand_over(op, index).map(|statements| statements.expect("no TAN by hand"));
+        let outcome = |index| self.hand_over(op, index, false).map(|statements| statements.expect("nothing skipped"));
         let accounts = (0..).zip(&request.accounts);
         Ok(accounts
             .map(|(index, account)| AccountStatementsResult { account: account.clone(), outcome: outcome(index) })
@@ -336,7 +348,7 @@ impl BankBackend for TestBackend {
         op.store_state(offline_demo::LOGIN, 1, b"before the order leaves".to_vec());
         op.checkpoint()?;
         Bank::pause(&self.bank, LEAVING);
-        self.ask_tan(op)?;
+        self.ask_tan(op, false)?;
         Ok(OrderResult {
             order_ref: order.order_ref(),
             outcome: PaymentOutcome::Accepted,
@@ -573,6 +585,8 @@ fn full_sandbox() -> SandboxReport {
 enum Scripted {
     /// Types this PIN or TAN (and checks "Remember PIN" or not).
     Types(&'static str, bool),
+    /// Skips the TAN.
+    Skips,
     /// Leaves the question open until it is withdrawn.
     LeavesOpen,
 }
@@ -598,6 +612,10 @@ impl ProgressView for View {
 
     fn set_subtitle(&self, text: Option<String>) {
         self.calls.borrow_mut().push(format!("subtitle {text:?}"));
+    }
+
+    fn set_status(&self, text: Option<String>) {
+        self.calls.borrow_mut().push(format!("status {text:?}"));
     }
 
     fn set_cancelling(&self) {
@@ -647,6 +665,7 @@ impl BankShell for Shell {
                 let reply = Reply { answer: Answer::Secret(Secret::new(text.into())), remember };
                 Box::pin(std::future::ready(reply))
             }
+            Some(Scripted::Skips) => Box::pin(std::future::ready(Reply { answer: Answer::Skip, remember: false })),
             Some(Scripted::LeavesOpen) => {
                 let (reply, replied) = oneshot::channel();
                 self.open.borrow_mut().insert(id, reply);
@@ -1401,21 +1420,94 @@ fn a_statement_that_cannot_be_stored_costs_the_sync_nothing_else() {
     assert_eq!(report.heading(), "Synchronization Complete");
 }
 
+/// One sync window: the progress names each step, a TAN for statements is
+/// asked like any other, for the step it is for, and may be skipped. A
+/// skipped one is asked again on the next day with a sync, and is no
+/// failure.
 #[test]
-fn a_bank_s_wish_for_a_tan_pauses_the_schedule_until_a_fetch_by_hand() {
+fn a_tan_for_statements_is_asked_for_its_step_and_may_be_skipped() {
     let banking = Banking::new("statements-tan", full_sandbox());
+    let accounts = banking.fetch_statements_daily();
+    let names = accounts.map(|account| banking.read(|db| db.account(account).unwrap().name.clone()));
+    banking.bank().statements = Statements::AsksForTan;
+    let plan = banking.sync_plan();
+
+    let report = banking.start_sync(plan);
+    banking.shell.answers([Scripted::Skips, Scripted::Types(TAN, false)]);
+    banking.fixture.host.run_until(|| report.borrow().is_some());
+    let report = report.take().unwrap();
+
+    let asked: Vec<(String, Option<String>, bool)> = banking
+        .shell
+        .asked
+        .borrow()
+        .iter()
+        .map(|question| {
+            let kind = if matches!(question.prompt, Prompt::Secret(_)) { "pin" } else { "tan" };
+            (kind.to_owned(), question.step.clone(), question.prompt.is_skippable())
+        })
+        .collect();
+    let statements_of = |name: &str| Some(format!("Fetching statements for {name}"));
+    assert_eq!(
+        asked,
+        [
+            ("pin".to_owned(), None, false),
+            ("tan".to_owned(), None, false),
+            ("tan".to_owned(), statements_of(&names[0]), true),
+            ("tan".to_owned(), statements_of(&names[1]), true),
+        ]
+    );
+    let statuses: Vec<String> = banking
+        .shell
+        .views
+        .borrow()
+        .last()
+        .unwrap()
+        .1
+        .calls
+        .borrow()
+        .iter()
+        .filter(|call| call.starts_with("status "))
+        .cloned()
+        .collect();
+    assert!(statuses.iter().any(|status| status.contains("Fetching transactions for")), "{statuses:?}");
+    assert!(statuses.last().is_some_and(|status| status.contains(&format!("Fetching statements for {}", names[1]))));
+
+    assert!(report.updated_accounts > 0 && report.failures.is_empty() && report.notices.is_empty(), "{report:?}");
+    assert!(!report.stopped && !report.cancelled);
+    assert_eq!((report.new_statements, report.statements_skipped.clone()), (1, vec![names[0].clone()]));
+    assert!(report.summary().ends_with(&format!("Statements of {} were skipped; asked again tomorrow.", names[0])));
+    assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::NeedsTan), 0));
+    assert_eq!(banking.statements_of(accounts[1]), (Some(StatementOutcome::Done), 1));
+    assert_eq!(banking.bank().acknowledged, [2], "only what was stored");
+    assert!(!banking.statements_are_due(), "asked again tomorrow, not today");
+    let tomorrow = banking.read(|db| db.account_link(accounts[0]).unwrap().statement_fetch.next_due(banking.today));
+    assert_eq!(tomorrow, Some(banking.today.add_days(1)), "not paused");
+}
+
+/// Cancel is not Skip: the synchronization stops, the account data are
+/// kept, and the statements count as no attempt.
+#[test]
+fn cancelling_at_a_statements_tan_cancels_the_synchronization_and_keeps_the_account_data() {
+    let banking = Banking::new("statements-tan-cancel", full_sandbox());
     let accounts = banking.fetch_statements_daily();
     banking.bank().statements = Statements::AsksForTan;
 
+    // The script runs out at the statements' TAN: the user cancels.
     let report = banking.synchronize();
 
-    assert!(report.updated_accounts > 0 && report.failures.is_empty() && !report.stopped, "{report:?}");
-    assert_eq!(report.notices.len(), 1, "one notice for both accounts");
-    assert!(report.notices[0].message.contains("“Fetch New”"));
-    assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::NeedsTan), 0));
-    assert!(!banking.statements_are_due());
+    assert!(report.updated_accounts > 0 && report.failures.is_empty(), "{report:?}");
+    assert!(report.cancelled && report.stopped);
+    assert_eq!(banking.statements_of(accounts[0]), (None, 0));
+    assert!(banking.statements_are_due(), "tried again with the next sync");
+}
 
-    // A fetch by hand the bank refuses changes nothing about that.
+/// The bank refusing a fetch by hand changes nothing about the schedule's
+/// last attempt; one that succeeds is the last one.
+#[test]
+fn a_fetch_by_hand_counts_for_the_schedule_once_it_reached_the_bank() {
+    let banking = Banking::new("statements-by-hand", full_sandbox());
+    let accounts = banking.fetch_statements_daily();
     let by_hand = || {
         banking.shell.answers([Scripted::Types(PIN, false)]);
         let (app, service, today) = (banking.fixture.app.clone(), Rc::clone(&banking.service), banking.today);
@@ -1425,13 +1517,19 @@ fn a_bank_s_wish_for_a_tan_pauses_the_schedule_until_a_fetch_by_hand() {
     };
     banking.bank().statements = Statements::Refuses;
     assert_eq!(by_hand().failures.len(), 1);
-    assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::NeedsTan), 0));
+    assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::Failed), 0));
     banking.bank().statements = Statements::OneEach;
     let fetched = by_hand();
     assert_eq!((fetched.stored, fetched.failures.len()), (1, 0));
     assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::Done), 1));
     let next = banking.read(|db| db.account_link(accounts[0]).unwrap().statement_fetch.next_due(banking.today));
-    assert_eq!(next, Some(banking.today.add_days(1)), "on again, and done for today");
+    assert_eq!(next, Some(banking.today.add_days(1)), "done for today");
+    let calls = banking.shell.views.borrow().last().unwrap().1.calls.borrow().clone();
+    let step = format!(
+        "status Some({:?})",
+        format!("Fetching statements for {}", banking.read(|db| db.account(accounts[0]).unwrap().name.clone()))
+    );
+    assert!(calls.contains(&step), "{calls:?}");
 }
 
 /// The one case in which statements cost a sync its account data: the

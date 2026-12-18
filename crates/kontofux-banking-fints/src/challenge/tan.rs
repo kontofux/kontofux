@@ -42,7 +42,7 @@ use crate::registration;
 const MAX_TAN_LEN: u32 = 99;
 
 /// Asks for the TAN of `challenge` and resumes the call with it, or
-/// cancels the challenge if the user declines.
+/// cancels the challenge if the user declines or skips it.
 pub(super) fn answer<T: Transport, S: Store, O: Request + Call>(
     session: &mut Session<'_, '_, T, S>,
     challenge: kontofux_fints_banking::TanChallenge<O>,
@@ -51,20 +51,20 @@ pub(super) fn answer<T: Transport, S: Store, O: Request + Call>(
         session.note_payee(check);
     }
     let chiptan = session.bank.selected_tan_method().is_some_and(|method| is_chiptan(method.presentation()));
-    let prompt = tan_prompt(challenge.prompt(), chiptan);
+    let prompt = tan_prompt(challenge.prompt(), chiptan, session.skippable());
     match session.op.ask_tan(prompt) {
         Ok(secret) => {
             // The copy moves into the TAN, which erases it when dropped.
             let tan = Tan::new(secret.expose().to_owned());
             session.resume(challenge.answer(tan))
         }
-        Err(_) => session.resume(challenge.cancel()),
+        Err(declined) => session.give_up(challenge.cancel(), declined),
     }
 }
 
 /// The app's prompt for the bank's TAN `prompt`; `chiptan` if the TAN
-/// method is chipTAN ([`is_chiptan`]).
-pub(crate) fn tan_prompt(prompt: &kontofux_fints_banking::TanPrompt, chiptan: bool) -> TanPrompt {
+/// method is chipTAN ([`is_chiptan`]), `skippable` if the user may skip it.
+pub(crate) fn tan_prompt(prompt: &kontofux_fints_banking::TanPrompt, chiptan: bool, skippable: bool) -> TanPrompt {
     let (challenge, text) = presentation(prompt.hhd_uc(), prompt.text(), chiptan);
     TanPrompt {
         text: registration::scrub(text).into_owned(),
@@ -74,6 +74,7 @@ pub(crate) fn tan_prompt(prompt: &kontofux_fints_banking::TanPrompt, chiptan: bo
         min_len: 1,
         max_len: MAX_TAN_LEN,
         numeric: false,
+        skippable,
     }
 }
 

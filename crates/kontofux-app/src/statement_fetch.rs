@@ -24,6 +24,7 @@ use kontofux_core::{AttachmentError, Date, StatementSchedule, Timestamp};
 
 use crate::accounts::new_statements_text;
 use crate::application::App;
+use crate::bank_progress::{statements_step, StepNames};
 use crate::bank_service::{BankFailure, BankService, DocumentStore, ProgressScope};
 use crate::change::Change;
 use crate::i18n::{gettext, ngettext};
@@ -219,7 +220,9 @@ impl App {
         fetched: &mut FetchedStatements,
     ) -> Result<(), BankFailure> {
         let receiver = Receiver::new(self, plan.accounts.clone(), today);
-        let response = service.run_storing(plan.request(), &receiver).await;
+        let names = plan.accounts.iter().map(|planned| statements_step(&self.account_name(planned.account_id)));
+        let steps = StepNames { statements: names.collect(), ..StepNames::default() };
+        let response = service.fetch(plan.request(), &steps, Some(&receiver)).await;
         fetched.stored += receiver.stored();
         let outcomes = match response? {
             Response::Statements(results) => statements::outcomes(&plan, results).map_err(BankFailure::Bank)?,
