@@ -409,7 +409,10 @@ pub fn usual_note(usual: Option<UsualAmount>, comparison: Option<Comparison>, se
 
 /// The note under what is left over: what it is, the savings rate (unless
 /// more was spent than earned) and what is usual.
-pub fn left_over_note(report: &PeriodReport, settings: Settings) -> String {
+/// `everyday`: the selection has an everyday account (see
+/// [`crate::reports::everyday_figures`]); without one there is no savings
+/// rate.
+pub fn left_over_note(report: &PeriodReport, everyday: bool, settings: Settings) -> String {
     let mut parts = vec![if report.with_depots {
         // Translators: what is left over of a selection with securities
         // accounts: what was put into them counts too.
@@ -417,7 +420,7 @@ pub fn left_over_note(report: &PeriodReport, settings: Settings) -> String {
     } else {
         gettext("Change of the balance")
     }];
-    if let Some(rate) = report.savings_rate_permille.filter(|_| !report.saved.is_negative()) {
+    if let Some(rate) = report.savings_rate_permille.filter(|_| everyday && !report.saved.is_negative()) {
         // Translators: {rate} e.g. "14 %".
         parts.push(gettext("Savings rate {rate}").replace("{rate}", &percent_text(rate, settings.number_format())));
     }
@@ -1350,10 +1353,15 @@ mod tests {
         assert_eq!(known_before(2), "What is usual shows after 3 complete periods; there are 2 before this one.");
         assert_eq!(known_before(1), "What is usual shows after 3 complete periods; there is 1 before this one.");
         assert_eq!(
-            left_over_note(&PeriodReport { savings_rate_permille: Some(200), ..known }, settings),
+            left_over_note(&PeriodReport { savings_rate_permille: Some(200), ..known.clone() }, true, settings),
             "Change of the balance · Savings rate 20% · Usually 1.000,00 € (last 12 periods)"
         );
-        assert!(left_over_note(&PeriodReport { with_depots: true, ..report(1, 1) }, settings)
+        assert_eq!(
+            left_over_note(&PeriodReport { savings_rate_permille: Some(1_000), ..known }, false, settings),
+            "Change of the balance · Usually 1.000,00 € (last 12 periods)",
+            "interest and no spending is no savings rate of 100 %"
+        );
+        assert!(left_over_note(&PeriodReport { with_depots: true, ..report(1, 1) }, true, settings)
             .starts_with("Change of the balance, with what was invested"));
     }
 

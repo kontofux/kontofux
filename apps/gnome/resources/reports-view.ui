@@ -573,7 +573,7 @@
 
                         <!-- Budgets -->
                         <child>
-                          <object class="GtkBox">
+                          <object class="GtkBox" id="budget_section">
                             <property name="orientation">vertical</property>
                             <property name="spacing">8</property>
                             <child>

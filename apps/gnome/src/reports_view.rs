@@ -101,6 +101,11 @@ pub(crate) struct ReportInput {
     /// The user's accounts by how transfers name them.
     pub(crate) accounts: Rc<HashMap<TransferCounterpart, String>>,
     pub(crate) settings: Settings,
+    /// The selection has an everyday account: without one, the savings
+    /// rate, "more spent than received", the pace, what needs attention,
+    /// budgets and salary hints are left out (see
+    /// `kontofux_app::reports::everyday_figures`).
+    pub(crate) everyday: bool,
 }
 
 /// The transactions behind a figure the user asked to see.
@@ -296,6 +301,8 @@ mod imp {
         pub transfers_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub budget_list: TemplateChild<gtk::ListBox>,
+        #[template_child]
+        pub budget_section: TemplateChild<gtk::Box>,
         #[template_child]
         pub spending_list: TemplateChild<gtk::ListBox>,
         #[template_child]
@@ -850,7 +857,7 @@ impl KontofuxReportsView {
             analysis.next_salary(input.scope),
         ));
         self.render_salary_hint(input, report.is_current);
-        self.render_summary(report, settings);
+        self.render_summary(report, input.everyday, settings);
 
         // Many transactions without a category: offer to categorise them.
         let uncategorised = report.uncategorised_count;
@@ -898,9 +905,14 @@ impl KontofuxReportsView {
             }
             None => &[],
         };
-        let budget_rows = fill_budgets(&imp.budget_list, budgets, &analysis.paused_budgets(), &context);
+        // Without an everyday account: no budgets and nothing to warn about.
+        let budgets = if input.everyday { budgets } else { &[] };
+        imp.budget_section.set_visible(input.everyday);
+        let paused = if input.everyday { analysis.paused_budgets() } else { Vec::new() };
+        let budget_rows = fill_budgets(&imp.budget_list, budgets, &paused, &context);
         imp.budget_rows.replace(budget_rows);
-        self.render_attention(&needs_attention(report, budgets, forecast), &context);
+        let attention = if input.everyday { needs_attention(report, budgets, forecast) } else { Vec::new() };
+        self.render_attention(&attention, &context);
         fill_list(
             &imp.spending_list,
             &report.spending_by_category,
@@ -1167,12 +1179,15 @@ impl KontofuxReportsView {
     fn render_salary_hint(&self, input: &ReportInput, viewing_current: bool) {
         let imp = self.imp();
         let analysis = &input.analysis;
+        // Salary hints are about everyday accounts; a savings group keeps
+        // the periods its setting says.
         let hint = report_text::salary_hint(
             analysis.period_mode(input.scope),
             analysis.salary(),
             analysis.next_salary(input.scope),
             viewing_current,
-        );
+        )
+        .filter(|_| input.everyday);
         imp.salary_hint.set_visible(hint.is_some());
         let Some(hint) = hint else { return };
         imp.salary_hint_label.set_label(&hint.text());
@@ -1190,7 +1205,7 @@ impl KontofuxReportsView {
         imp.salary_confirm_button.set_visible(confirm);
     }
 
-    fn render_summary(&self, report: &PeriodReport, settings: Settings) {
+    fn render_summary(&self, report: &PeriodReport, everyday: bool, settings: Settings) {
         let imp = self.imp();
         match report_text::salary_headline(report, settings) {
             Some(headline) => {
@@ -1210,7 +1225,11 @@ impl KontofuxReportsView {
         style::mark_negative(&*imp.left_label, report.left_over.is_negative());
         show_badge(
             &imp.left_badge_slot,
-            report.overspent().map(|amount| report_text::overspent_badge(amount, settings)).as_ref(),
+            report
+                .overspent()
+                .filter(|_| everyday)
+                .map(|amount| report_text::overspent_badge(amount, settings))
+                .as_ref(),
         );
 
         let usual = report.usual;
@@ -1223,10 +1242,10 @@ impl KontofuxReportsView {
         show_comparison(&imp.income_comparison, income, Development::income_change(income), settings);
         let spending = report_text::spending_comparison(report);
         show_comparison(&imp.spending_comparison, spending, Development::spending_change(spending), settings);
-        imp.left_note.set_label(&report_text::left_over_note(report, settings));
+        imp.left_note.set_label(&report_text::left_over_note(report, everyday, settings));
 
         let mut details = Vec::new();
-        if let Some(pace) = report.pace {
+        if let Some(pace) = report.pace.filter(|_| everyday) {
             details.push(report_text::pace_text(pace, settings));
         }
         details.extend(report_text::composition_lines(report, settings));

@@ -291,6 +291,17 @@ impl KontofuxWindow {
                 budgeted: Rc::new(database.budgets().iter().map(|budget| budget.category_id).collect()),
                 accounts: Rc::new(kontofux_app::report_text::account_names(database)),
                 settings: app.settings(),
+                everyday: {
+                    let ids = self.selected_account_ids(database);
+                    let types: Vec<kontofux_core::AccountType> = database
+                        .account_groups
+                        .iter()
+                        .flat_map(|group| &group.accounts)
+                        .filter(|account| ids.as_ref().is_none_or(|ids| ids.contains(&account.id)))
+                        .map(|account| account.account_type)
+                        .collect();
+                    kontofux_app::reports::everyday_figures(&types)
+                },
             }
         };
         imp.reports_dirty.set(false);

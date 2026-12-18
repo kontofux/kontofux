@@ -18,6 +18,17 @@ use kontofux_core::Database;
 
 use crate::i18n::gettext;
 
+/// Whether the Reports tab shows the figures about everyday money for a
+/// selection of `accounts`: the savings rate, "more spent than received",
+/// the pace, what needs attention, budgets and salary hints. Only with an
+/// everyday account (checking, credit card or cash, as the forecast and the
+/// Overview count them): for a savings group 7,60 € interest and no
+/// spending would be a savings rate of 100 %, and limits are for everyday
+/// spending.
+pub fn everyday_figures(accounts: &[kontofux_core::AccountType]) -> bool {
+    crate::overview::Selection::of(accounts, false).everyday
+}
+
 /// Sets `mode` as the report cycle of `scope`, its own.
 pub fn set_scope_mode(db: &mut Database, scope: ReportScope, mode: PeriodMode) -> Result<(), ReportDataError> {
     match scope.owner() {
@@ -131,6 +142,17 @@ pub fn report_error_message(error: ReportDataError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_selection_with_an_everyday_account_shows_the_everyday_figures() {
+        use kontofux_core::AccountType::{Cash, Checking, CreditCard, Depot, Investment, Loan, Savings};
+        for everyday in [Checking, CreditCard, Cash] {
+            assert!(everyday_figures(&[Savings, Depot, everyday]), "{everyday:?}");
+        }
+        assert!(!everyday_figures(&[Savings, Depot]), "a savings group");
+        assert!(!everyday_figures(&[Savings]));
+        assert!(!everyday_figures(&[Loan, Investment]));
+    }
 
     #[test]
     fn the_automatic_category_is_known_also_for_a_transaction_the_user_categorised() {
