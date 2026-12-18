@@ -346,12 +346,23 @@ pub fn salary_headline(report: &PeriodReport, settings: Settings) -> Option<Stri
             .replace("{spent}", &spent)
             .replace("{moved}", &magnitude_text(moved, settings))
     } else {
-        // Translators: {date} e.g. "28 October 2026", {spent} and {left}
-        // amounts.
-        gettext("Since your salary on {date} you spent {spent}; {left} are left.")
-            .replace("{date}", &date)
-            .replace("{spent}", &spent)
-            .replace("{left}", &money_text(settings, left_over))
+        let text = if report.invested.is_negative() {
+            // Translators: {date} e.g. "28 October 2026", {spent}, {left}
+            // and {sold} amounts; what is left includes {sold}.
+            gettext("Since your salary on {date} you spent {spent}; {left} are left, with {sold} from securities sold.")
+                .replace("{sold}", &magnitude_text(report.invested, settings))
+        } else if report.invested.is_zero() {
+            // Translators: {date} e.g. "28 October 2026", {spent} and {left}
+            // amounts.
+            gettext("Since your salary on {date} you spent {spent}; {left} are left.")
+        } else {
+            // Translators: {date} e.g. "28 October 2026", {spent}, {left}
+            // and {invested} amounts; {invested} is part of {left}, now in
+            // securities.
+            gettext("Since your salary on {date} you spent {spent}; {left} are left, {invested} of it invested.")
+                .replace("{invested}", &money_text(settings, report.invested))
+        };
+        text.replace("{date}", &date).replace("{spent}", &spent).replace("{left}", &money_text(settings, left_over))
     })
 }
 
@@ -398,7 +409,13 @@ pub fn usual_note(usual: Option<UsualAmount>, comparison: Option<Comparison>, se
 /// The note under what is left over: what it is, the savings rate (unless
 /// more was spent than earned) and what is usual.
 pub fn left_over_note(report: &PeriodReport, settings: Settings) -> String {
-    let mut parts = vec![gettext("Change of the balance")];
+    let mut parts = vec![if report.with_depots {
+        // Translators: what is left over of a selection with securities
+        // accounts: what was put into them counts too.
+        gettext("Change of the balance, with what was invested")
+    } else {
+        gettext("Change of the balance")
+    }];
     if let Some(rate) = report.savings_rate_permille.filter(|_| !report.saved.is_negative()) {
         // Translators: {rate} e.g. "14 %".
         parts.push(gettext("Savings rate {rate}").replace("{rate}", &percent_text(rate, settings.number_format())));
@@ -1216,6 +1233,8 @@ mod tests {
             moved_out: euros(0),
             left_over: euros(income - spending),
             refunds: euros(0),
+            invested: euros(0),
+            with_depots: false,
             saved: euros(income - spending),
             savings_rate_permille: None,
             usual: None,
@@ -1283,6 +1302,8 @@ mod tests {
             left_over_note(&PeriodReport { savings_rate_permille: Some(200), ..known }, settings),
             "Change of the balance · Savings rate 20% · Usually 1.000,00 € (last 12 periods)"
         );
+        assert!(left_over_note(&PeriodReport { with_depots: true, ..report(1, 1) }, settings)
+            .starts_with("Change of the balance, with what was invested"));
     }
 
     #[test]
@@ -1420,6 +1441,16 @@ mod tests {
             headline(&since(2_600, -100, 500)),
             "Since your salary on 28 October 2026 you spent 2.600,00 € and moved 500,00 € to savings or your other accounts.",
             "moving money isn't spending more than received"
+        );
+        let invested = PeriodReport { invested: euros(2_500), with_depots: true, ..since(0, 3_000, 0) };
+        assert_eq!(
+            headline(&invested),
+            "Since your salary on 28 October 2026 you spent 0,00 €; 3.000,00 € are left, 2.500,00 € of it invested."
+        );
+        let sold = PeriodReport { invested: euros(-1_000), with_depots: true, ..since(0, 3_000, 0) };
+        assert_eq!(
+            headline(&sold),
+            "Since your salary on 28 October 2026 you spent 0,00 €; 3.000,00 € are left, with 1.000,00 € from securities sold."
         );
         let card = PeriodReport { only_credit_cards: true, ..since(500, -500, 0) };
         assert_eq!(headline(&card), "Since your salary on 28 October 2026 you spent 500,00 €.");

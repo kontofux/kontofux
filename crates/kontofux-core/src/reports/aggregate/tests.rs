@@ -1564,3 +1564,19 @@ fn a_salary_taken_back_lowers_income_without_the_users_help() {
     let point = Analysis::build(&database, date(2026, 2, 20)).trend(ReportScope::All, 1).unwrap()[0];
     assert_eq!((point.income, point.spending), (eur(300_000), eur(4_500)));
 }
+
+#[test]
+fn what_went_into_the_selections_depots_is_named() {
+    let (mut database, group, savings, _) = retirement();
+    let fed =
+        Transaction { counterparty_iban: Some(GIRO_IBAN.into()), ..tx(savings, "Me", "", 300_000, date(2026, 2, 1)) };
+    push(&mut database, fed);
+    push(&mut database, tx(savings, "Broker", "Wertpapierkauf", -250_000, date(2026, 2, 3)));
+    push(&mut database, tx(savings, "Broker", "Wertpapierverkauf", 20_000, date(2026, 2, 9)));
+    let analysis = Analysis::build(&database, date(2026, 2, 20));
+
+    let r = report(&analysis, group, 0);
+    assert_eq!((r.left_over, r.invested, r.with_depots), (eur(300_000), eur(230_000), true));
+    let alone = report(&analysis, ReportScope::Account(savings), 0);
+    assert_eq!((alone.invested, alone.with_depots), (eur(0), false), "moved money there");
+}

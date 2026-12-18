@@ -124,6 +124,8 @@ mod tests {
             moved_out: eur(0),
             left_over: eur(left_over),
             refunds: eur(0),
+            invested: eur(0),
+            with_depots: false,
             saved: eur(left_over),
             savings_rate_permille: None,
             usual: None,

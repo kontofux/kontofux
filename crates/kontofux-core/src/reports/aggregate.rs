@@ -112,6 +112,13 @@ pub struct PeriodReport {
     pub left_over: Money,
     /// Money back in spending categories, which `spending` is net of.
     pub refunds: Money,
+    /// Of `left_over`: what was put into the scope's securities accounts
+    /// (purchases less sales paid from or to its accounts); it is no longer
+    /// on them.
+    pub invested: Money,
+    /// The scope holds a securities account, so `left_over` includes what
+    /// was put into it.
+    pub with_depots: bool,
     /// `income - spending`: negative when more was spent than earned.
     pub saved: Money,
     /// `saved` of `income` in thousandths, rounded; `None` unless income is
@@ -913,6 +920,9 @@ impl Analysis {
             moved_out: money(totals.moved_out, currency)?,
             left_over: money(totals.left_over(), currency)?,
             refunds: money(totals.refunds, currency)?,
+            invested: money(self.invested(filter, &period), currency)?,
+            with_depots: (self.account_info.iter().zip(&filter.mask))
+                .any(|(info, &included)| included && info.is_some_and(|i| i.account_type == AccountType::Depot)),
             saved: money(totals.saved(), currency)?,
             savings_rate_permille: savings_rate(totals.saved(), totals.income()),
             usual: self.usual_before(filter, index, &periods)?,
@@ -929,6 +939,24 @@ impl Analysis {
             only_credit_cards: types.peek().is_some()
                 && types.all(|account_type| account_type == Some(AccountType::CreditCard)),
         })
+    }
+
+    /// What was put into the scope's securities accounts in `period`:
+    /// payments of trades that stay in the scope.
+    fn invested(&self, filter: &Filter, period: &Period) -> i128 {
+        let into_depot = |row: &Row| match row.counterpart {
+            Counterpart::Account(other) => {
+                self.account_info[other as usize].is_some_and(|info| info.account_type == AccountType::Depot)
+            }
+            Counterpart::None => row.trade != NONE,
+            _ => false,
+        };
+        self.rows_between(period.start, period.end)
+            .iter()
+            .filter(|row| row.booked <= filter.end() && into_depot(row))
+            .filter(|row| self.classify(row, filter) == Some(Class::Ignored))
+            .map(|row| -i128::from(row.amount))
+            .sum()
     }
 
     /// What is usual from the complete `history` before period `index`.
