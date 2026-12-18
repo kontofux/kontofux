@@ -23,7 +23,7 @@
 //! ([`outcomes`]).
 //!
 //! Statements are fetched by hand, or with a sync where the user chose a
-//! schedule for an account ([`planned_with_sync`]): in the sync's own
+//! schedule for an account (planned by [`crate::sync::plan`]): in the sync's own
 //! request, after all account data, and without asking for a TAN. Either
 //! way the account's link keeps what became of it ([`record`]), which
 //! decides when the next one is due
