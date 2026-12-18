@@ -60,41 +60,70 @@ fn tx(counterparty: &str, purpose: &str, booking_text: Option<&str>, minor: i64)
 type Case = (&'static str, &'static str, Option<&'static str>, i64, Option<bool>);
 
 #[test]
-fn trades_are_recognised_by_strong_evidence_only() {
+fn trades_are_recognised_by_evidence_of_one_depot_only() {
     let database = database();
     let found = SecuritiesTrades::new(&database).unwrap();
     let cases: &[Case] = &[
-        // Trades.
+        // Trades: an identifier with a trade word, or the depot's number.
         ("Depotbank", "Wertpapierabrechnung Kauf LU0290358497", None, -50_000, Some(false)),
-        ("Depotbank", "Wertpapierabrechnung Kauf DWS Top Dividende LD", None, -50_000, Some(false)),
-        ("Depotbank", "Wertpapierabrechnung Verkauf DWS Top Dividende LD", None, 1_500_000, Some(true)),
+        (
+            "Depotbank",
+            "Wertpapierabrechnung Kauf iShares Core MSCI World IE00B4L5Y983 Provision 4,90",
+            None,
+            -50_490,
+            Some(false),
+        ),
+        (
+            "Depotbank",
+            "Verkauf DWS Top Dividende LD DE0009848119 Kapitalertragsteuer 120,00",
+            None,
+            1_500_000,
+            Some(true),
+        ),
+        ("Depotbank", "Kauf Bundesanleihe DE0001102580 Stückzinsen 12,30", None, -101_230, Some(false)),
         ("Depotbank", "WP-Verkauf SPDR S&P US Dividend Aristocrats IE00B6YX5D40", None, 90_000, Some(true)),
-        ("Comdirect", "Sparplanausführung iShares Core MSCI World", None, -10_000, Some(false)),
         ("Depotbank", "Kauf IE00B4L5Y983 iShares", None, -10_000, Some(false)),
         ("Depotbank", "WP Kauf WKN A0RPWH", None, -10_000, Some(false)),
+        ("Depotbank", "Sparplan IE00B4L5Y983 Ausführung", None, -10_000, Some(false)),
         ("Depotbank", "Depot 0001234567 Order 4711", Some("WERTPAPIERE"), -10_000, Some(false)),
-        ("Broker", "Purchase of securities", None, -10_000, Some(false)),
-        ("Broker", "Securities trade BUY Apple Inc.", None, -10_000, Some(false)),
-        ("Broker", "Savings plan execution", None, -10_000, Some(false)),
-        ("Broker", "Sale of securities", None, 20_000, Some(true)),
-        // Utilities, shops, people, books: visible spending.
+        ("Broker", "Buy 10 Apple Inc US0378331005", None, -150_000, Some(false)),
+        ("Broker", "Sell order executed DE0005140008", None, 20_000, Some(true)),
+        ("Broker", "Savings plan purchase IE00B4L5Y983", None, -10_000, Some(false)),
+        // No evidence of a depot: visible, suggested for linking.
+        ("Depotbank", "Wertpapierabrechnung Kauf DWS Top Dividende LD", None, -50_000, None),
+        ("Depotbank", "Wertpapierabrechnung Verkauf DWS Top Dividende LD", None, 1_500_000, None),
+        ("Depotbank", "WP-Kauf SPDR S&P US Dividend Aristocrats", None, -10_000, None),
+        ("Comdirect", "Sparplanausführung iShares Core MSCI World", None, -10_000, None),
+        ("Broker", "Purchase of securities", None, -10_000, None),
+        ("Broker", "Securities trade BUY Apple Inc.", None, -10_000, None),
+        ("Broker", "Savings plan execution", None, -10_000, None),
+        ("Depotbank", "Order IE00B4L5Y983", None, -10_000, None),
+        // Utilities, shops, people, books, software, reference numbers.
         ("Stadtwerke Musterstadt", "WP Abrechnung 2026 Strom", None, -12_000, None),
         ("Heizung Meier", "WP Kauf Anzahlung Wärmepumpe", None, -900_000, None),
         ("Lena Schmidt", "Sparplan Führerschein", None, -5_000, None),
         ("Thalia", "Wertpapieranalyse Fachbuch", None, -3_999, None),
         ("Effekten Spiel GmbH", "Effekten", None, -2_000, None),
-        ("Depotbank", "WP-Kauf SPDR S&P US Dividend Aristocrats", None, -10_000, None),
+        ("Max Mustermann", "Kauf Fahrrad", None, -45_000, None),
+        ("Malerbetrieb Huber", "Abrechnung Malerarbeiten", None, -180_000, None),
+        ("Hausverwaltung", "Abrechnung Wohnung 2025", None, -30_000, None),
+        ("NortonLifeLock", "Norton 360 Security Order", None, -4_999, None),
+        ("Kaspersky", "Kaspersky Total Security Kauf", None, -3_999, None),
+        ("Amazon", "Purchase security camera", None, -8_999, None),
+        ("Shop", "Kauf Order RE2026123451", None, -2_000, None),
+        ("Versand", "Kauf Bestellung DE2026123459", None, -2_000, None),
         // Fees, interest, taxes, loans, dividends: what they are.
         ("Depotbank", "Sollzinsen Wertpapierkredit", None, -4_000, None),
-        ("Depotbank", "Depotentgelt Wertpapierdepot", None, -1_500, None),
+        ("Depotbank", "Depotentgelt 0001234567", None, -1_500, None),
         ("Depotbank", "Wertpapiergebühren Kauf", None, -900, None),
-        ("Depotbank", "Vorabpauschale Wertpapiere Steuer", None, -1_200, None),
-        ("Depotbank", "Kapitalertragsteuer Wertpapierverkauf", None, -3_000, None),
-        ("Depotbank", "Wertpapiere Zinszahlung Bundesanleihe", None, 3_000, None),
+        ("Depotbank", "Vorabpauschale Wertpapiere Steuer IE00B4L5Y983", None, -1_200, None),
+        ("Depotbank", "Kapitalertragsteuer Wertpapierverkauf DE0005140008", None, -3_000, None),
+        ("Depotbank", "Wertpapiere Zinszahlung Bundesanleihe DE0001102580", None, 3_000, None),
         ("Depotbank", "Dividende DE0005140008", Some("WERTPAPIERABRECHNUNG"), 4_000, None),
         ("Depotbank", "Ertragsausschüttung IE00B4L5Y983", None, 2_000, None),
-        ("Broker", "Custody fee securities account", None, -500, None),
-        ("Broker", "Interest on securities loan", None, -500, None),
+        ("Broker", "Custody fee 0001234567", None, -500, None),
+        ("Broker", "Withholding tax US0378331005 sale", None, -500, None),
+        ("Broker", "Dividend payment US0378331005", None, 700, None),
     ];
     for &(counterparty, purpose, booking_text, minor, expected) in cases {
         let tx = tx(counterparty, purpose, booking_text, minor);
@@ -107,19 +136,20 @@ fn trades_are_recognised_by_strong_evidence_only() {
 }
 
 #[test]
-fn the_depots_bank_as_counterparty_identifies_a_short_text() {
+fn the_depots_bank_alone_proves_nothing() {
     let database = database();
     let found = SecuritiesTrades::new(&database).unwrap();
-    let plain = tx("Depotbank", "WP Kauf 4711", None, -10_000);
-    assert_eq!(found.trade(&plain), None);
-    let from_the_bank = Transaction { counterparty_bic: Some(BROKER_BIC.into()), ..plain };
-    assert_eq!(found.trade(&from_the_bank), Some(TradeText { depots: vec![DEPOT], sale: false }));
+    for purpose in ["WP Kauf 4711", "Kauf Fahrrad", "Abrechnung Malerarbeiten"] {
+        let from_the_bank =
+            Transaction { counterparty_bic: Some(BROKER_BIC.into()), ..tx("Sparkasse", purpose, None, -10_000) };
+        assert_eq!(found.trade(&from_the_bank), None, "{purpose}");
+    }
 }
 
 #[test]
 fn which_depot_a_trade_may_be_with_and_what_the_user_rejected() {
     let mut database = database();
-    let trade = tx("Depotbank", "Wertpapierkauf", None, -10_000);
+    let trade = tx("Depotbank", "Wertpapierkauf IE00B4L5Y983", None, -10_000);
     let found = SecuritiesTrades::new(&database).unwrap();
     assert_eq!(found.trade(&trade).unwrap().depots, [DEPOT]);
     // Paid from an account the depot isn't paid from: another depot's.

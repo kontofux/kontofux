@@ -153,7 +153,7 @@ struct DepotScope {
 
 /// How the bank of a depot shows as the counterparty of its payments.
 #[derive(Debug, Default)]
-pub(super) struct DepotBank {
+struct DepotBank {
     /// The first eight characters of its BICs (bank, country, location).
     bics: Vec<String>,
     /// Its German bank codes, as an IBAN of the bank holds them.
@@ -163,7 +163,7 @@ pub(super) struct DepotBank {
 impl DepotBank {
     /// The bank of the depot `depot`: from the account and from its bank
     /// connections.
-    pub(super) fn of(database: &Database, depot: &Account) -> Self {
+    fn of(database: &Database, depot: &Account) -> Self {
         let connections = database
             .account_links
             .iter()
@@ -183,7 +183,7 @@ impl DepotBank {
     }
 
     /// Whether `tx`'s counterparty is this bank.
-    pub(super) fn is_counterparty(&self, tx: &Transaction) -> bool {
+    fn is_counterparty(&self, tx: &Transaction) -> bool {
         let bic = tx.counterparty_bic.as_deref().and_then(bic_bank);
         let bank_code = tx.counterparty_iban.as_deref().and_then(iban_bank_code);
         bic.is_some_and(|bic| self.bics.contains(&bic))

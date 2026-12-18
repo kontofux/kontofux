@@ -24,31 +24,33 @@
 // is older) is money moved to or from a securities account, not spending
 // or income.
 //
-// A word alone is never enough: money to a utility ("WP Abrechnung", a heat
-// pump), a person ("Sparplan Führerschein") or a book must stay visible
-// spending, so these texts are only suggested for linking
-// (`Database::depot_payment_suggestions`). A trade needs
+// A false trade hides money, a missed one stays visible and the user links
+// it with one click, so only evidence that one of the user's securities
+// accounts is meant counts:
 //
-// - a word that names a securities trade ("Wertpapierkauf",
-//   "Wertpapierabrechnung", "Effektenverkauf", "Sparplanausführung",
-//   "savings plan execution"), or
-// - a word for securities ("Wertpapier", "Effekten", "securities") with one
-//   for a trade ("Kauf", "Verkauf", "Abrechnung", "Ausführung", "purchase",
-//   "sale", "buy", "sell", "trade", "order"), or
-// - a trade or securities word ("WP Kauf", "Sparplan", "Kauf") with what
-//   identifies the security or the depot: a valid ISIN, a WKN named as such,
-//   the depot's number, or the depot's bank as the counterparty.
+// - the account's number in the text, or
+// - a securities identifier (an ISIN with a country code ISINs use, or a WKN
+//   named as such) together with an explicit word for a purchase or sale
+//   ("Kauf", "Verkauf", "Wertpapierabrechnung", "Sparplan", "buy", "sell",
+//   "purchase", "sale").
 //
-// Never one about fees, interest, taxes or a loan ("Depotentgelt",
-// "Sollzinsen Wertpapierkredit", "Kapitalertragsteuer Wertpapierverkauf"),
-// nor money in that is a dividend or a distribution, unless it is a sale
-// ("Verkauf DWS Top Dividende"), nor one the user rejected for a depot.
+// A bank code, "Kauf", "Abrechnung", "Order" or "security" alone are never
+// enough; everything weaker is only suggested for linking
+// (`Database::depot_payment_suggestions`). Fees, interest and taxes in the
+// settlement of a trade don't matter, but a text that is about them first
+// ("Kapitalertragsteuer Wertpapierverkauf", "Depotentgelt") is no trade, nor
+// money in that is a dividend or a distribution unless it is a sale, nor one
+// the user rejected for a depot.
+//
+// Which securities account a trade is with: the one whose number it names;
+// else those that hold the security; else those paid from the booking's
+// account; else those of which no such account is known.
 
 use std::collections::HashSet;
 
 use aho_corasick::AhoCorasick;
 
-use super::cash::{is_dividend_word, payment_accounts, word_key, words, DepotBank};
+use super::cash::{is_dividend_word, payment_accounts, word_key, words};
 use crate::{AccountType, Database, Isin, Transaction};
 
 /// Finds transactions that speak of a securities trade without being
@@ -69,7 +71,8 @@ struct TradeDepot {
     accounts: Vec<u64>,
     /// Its account number as a purpose word.
     number: Option<String>,
-    bank: DepotBank,
+    /// The ISINs and WKNs of the securities it has had, as purpose words.
+    holds: HashSet<String>,
     /// Transactions the user said pay for nothing in it.
     rejected: HashSet<u64>,
 }
@@ -84,62 +87,36 @@ pub(crate) struct TradeText {
     pub sale: bool,
 }
 
-/// A part of every word a trade needs (a trade or a securities word).
-const PARTS: &[&str] = &[
-    "wertpapier",
-    "effekten",
-    "sparplan",
-    "kauf",
-    "abrechnung",
-    "ausf",
-    "wp",
-    "securities",
-    "purchase",
-    "sale",
-    "sell",
-    "buy",
-    "trade",
-    "order",
-    "savings",
-];
+/// A part of every word a trade needs: an ISIN's or a WKN's, or a depot
+/// number's digits.
+const PARTS: &[&str] =
+    &["kauf", "verkauf", "abrechnung", "sparplan", "buy", "sell", "purchase", "sale", "sold", "bought"];
 
-/// Words that name a securities trade on their own (prefixes).
+/// Explicit words for a purchase or sale (prefixes).
 const TRADE_WORDS: &[&str] = &[
+    "kauf",
+    "verkauf",
     "wertpapierkauf",
     "wertpapierverkauf",
     "wertpapierabrechnung",
-    "wertpapierorder",
-    "wertpapiergeschaeft",
-    "wertpapierausfuehrung",
-    "effektenkauf",
-    "effektenverkauf",
-    "effektenabrechnung",
-    "sparplanausfuehrung",
     "wpkauf",
     "wpverkauf",
-    "wpabrechnung",
-];
-/// Words for securities (prefixes); "wp" and "sparplan" only whole.
-const SECURITIES_WORDS: &[&str] = &["wertpapier", "effekten", "securities", "security"];
-/// Words for a trade.
-const TRADE: &[&str] = &[
-    "kauf",
-    "verkauf",
-    "abrechnung",
-    "ausfuehrung",
-    "order",
+    "effektenkauf",
+    "effektenverkauf",
+    "sparplan",
+    "fondssparplan",
+    "wertpapiersparplan",
+    "buy",
+    "bought",
+    "sell",
+    "sold",
     "purchase",
     "sale",
-    "buy",
-    "sell",
-    "trade",
-    "bought",
-    "sold",
-    "execution",
 ];
-/// Words for a sale.
+/// Words for a sale (prefixes).
 const SALE: &[&str] = &["verkauf", "wertpapierverkauf", "wpverkauf", "effektenverkauf", "sale", "sell", "sold"];
-/// Word parts of fees, interest, taxes and loans: such money is what it is.
+/// Word parts of fees, interest, taxes and loans: a text about them first is
+/// no trade.
 const NOT_TRADES: &[&str] = &[
     "entgelt",
     "gebuehr",
@@ -157,6 +134,12 @@ const NOT_TRADES: &[&str] = &[
     "loan",
     "custody",
 ];
+/// The country codes ISINs begin with in German and international banking;
+/// other letters in a reference number of twelve characters aren't one.
+const ISIN_COUNTRIES: &[&str] = &[
+    "de", "at", "ch", "lu", "ie", "fr", "nl", "be", "it", "es", "pt", "fi", "se", "dk", "no", "gb", "us", "ca", "jp",
+    "au", "hk", "cn", "kr", "tw", "sg", "ky", "bm", "je", "gg", "xs", "eu", "li",
+];
 
 impl SecuritiesTrades {
     /// `None` without a securities account.
@@ -168,7 +151,7 @@ impl SecuritiesTrades {
                 id: depot.id,
                 accounts: payment_accounts(database, depot.id),
                 number: depot.account_number.as_deref().map(word_key).filter(|number| number.len() >= 5),
-                bank: DepotBank::of(database, depot),
+                holds: held_securities(database, depot.id),
                 rejected: database
                     .depot_settings(depot.id)
                     .map(|settings| settings.rejected_payments.iter().copied().collect())
@@ -181,26 +164,47 @@ impl SecuritiesTrades {
 
     /// Whether `tx`, on a cash account, is a purchase or sale of securities
     /// by its text (see the module documentation), and which securities
-    /// accounts it may be with: those paid from its account, else those of
-    /// which no such account is known. None of them if it can only be
-    /// another one's, e.g. one that isn't in Kontofux.
+    /// accounts it may be with. None of them if it can only be another one's,
+    /// e.g. one that isn't in Kontofux.
     pub(crate) fn trade(&self, tx: &Transaction) -> Option<TradeText> {
         if self.depots.iter().any(|depot| depot.id == tx.account_id || depot.rejected.contains(&tx.id)) {
             return None;
         }
         let texts = [Some(tx.purpose.as_str()), tx.booking_text.as_deref()];
         let texts = || texts.into_iter().flatten();
-        if self.parts.as_ref().is_some_and(|parts| !texts().any(|text| parts.is_match(text))) {
+        let has_digits = texts().any(|text| text.bytes().filter(u8::is_ascii_digit).count() >= 5);
+        if !has_digits && self.parts.as_ref().is_some_and(|parts| !texts().any(|text| parts.is_match(text))) {
             return None;
         }
         let words: Vec<String> = texts().flat_map(words).collect();
-        let sale = words.iter().any(|word| SALE.contains(&word.as_str()));
-        let income = |word: &String| is_dividend_word(word) || word.starts_with("wertpapierertr");
-        if words.iter().any(|word| NOT_TRADES.iter().any(|part| word.contains(part)))
-            || (tx.amount.minor() > 0 && !sale && words.iter().any(income))
-            || !self.says_trade(&words, tx)
-        {
+        let is_trade = |word: &String| TRADE_WORDS.iter().any(|start| word.starts_with(start));
+        let first_trade = words.iter().position(is_trade);
+        let first_other = words.iter().position(|word| NOT_TRADES.iter().any(|part| word.contains(part)));
+        if first_other.is_some_and(|other| first_trade.is_none_or(|trade| other < trade)) {
             return None;
+        }
+        let sale = words.iter().any(|word| SALE.iter().any(|start| word.starts_with(start)));
+        let income = |word: &String| is_dividend_word(word) || word.starts_with("wertpapierertr");
+        if tx.amount.minor() > 0 && !sale && words.iter().any(income) {
+            return None;
+        }
+        let named: Vec<u64> = (self.depots.iter())
+            .filter(|depot| depot.number.as_ref().is_some_and(|number| words.contains(number)))
+            .map(|depot| depot.id)
+            .collect();
+        if !named.is_empty() {
+            return Some(TradeText { depots: named, sale });
+        }
+        let security = security_ids(&words);
+        if first_trade.is_none() || security.is_empty() {
+            return None;
+        }
+        let holding: Vec<u64> = (self.depots.iter())
+            .filter(|depot| depot.holds.iter().any(|held| security.contains(held)))
+            .map(|depot| depot.id)
+            .collect();
+        if !holding.is_empty() {
+            return Some(TradeText { depots: holding, sale });
         }
         let paid_here = |depot: &&TradeDepot| depot.accounts.contains(&tx.account_id);
         let known = self.depots.iter().any(|depot| paid_here(&depot));
@@ -212,37 +216,36 @@ impl SecuritiesTrades {
             .collect();
         Some(TradeText { depots, sale })
     }
+}
 
-    /// Whether `words` (of `tx`'s texts) show a trade.
-    fn says_trade(&self, words: &[String], tx: &Transaction) -> bool {
-        let is = |word: &str, list: &[&str]| list.contains(&word);
-        let starts = |word: &str, list: &[&str]| list.iter().any(|start| word.starts_with(start));
-        let pair = |first: &str, second: &str| words.windows(2).any(|pair| pair[0] == first && pair[1] == second);
-        if words.iter().any(|word| starts(word, TRADE_WORDS))
-            || (pair("savings", "plan") && words.contains(&"execution".into()))
-        {
-            return true;
-        }
-        let securities = words.iter().any(|word| starts(word, SECURITIES_WORDS));
-        let trade = words.iter().any(|word| is(word, TRADE));
-        if securities && trade {
-            return true;
-        }
-        let weak =
-            trade || words.iter().any(|word| is(word, &["wp", "sparplan", "savings"]) || word.starts_with("sparplan"));
-        weak && self.identified(words, tx)
-    }
+/// The securities identifiers among `words`, as they are written there: an
+/// ISIN with a country code ISINs use and a valid check digit, or a WKN
+/// after the word "WKN".
+fn security_ids(words: &[String]) -> Vec<String> {
+    let isins = words.iter().filter(|word| {
+        word.len() == 12 && ISIN_COUNTRIES.contains(&&word[..2]) && Isin::new(&word.to_ascii_uppercase()).is_ok()
+    });
+    let wkns = words
+        .windows(2)
+        .filter(|pair| pair[0] == "wkn" && pair[1].len() == 6 && pair[1].bytes().any(|b| b.is_ascii_digit()));
+    isins.cloned().chain(wkns.map(|pair| pair[1].clone())).collect()
+}
 
-    /// Whether `words` name a security (ISIN, WKN) or a depot's number, or
-    /// `tx`'s counterparty is a depot's bank.
-    fn identified(&self, words: &[String], tx: &Transaction) -> bool {
-        let isin = words.iter().any(|word| word.len() == 12 && Isin::new(&word.to_ascii_uppercase()).is_ok());
-        let wkn = words.windows(2).any(|pair| pair[0] == "wkn" && pair[1].len() == 6);
-        isin || wkn
-            || self.depots.iter().any(|depot| {
-                depot.bank.is_counterparty(tx) || depot.number.as_ref().is_some_and(|number| words.contains(number))
-            })
+/// The ISINs and WKNs of the securities the depot `depot_id` has entries
+/// or holdings of, as purpose words.
+fn held_securities(database: &Database, depot_id: u64) -> HashSet<String> {
+    let mut ids: HashSet<u64> = database.security_entries(depot_id).map(|entry| entry.security_id).collect();
+    for snapshot in database.depot_snapshots(depot_id) {
+        ids.extend(snapshot.positions.iter().map(|position| position.security_id));
     }
+    let securities = database.securities().iter().filter(|security| ids.contains(&security.id));
+    securities
+        .flat_map(|security| {
+            let isin = security.isin.as_ref().map(|isin| isin.as_str().to_ascii_lowercase());
+            let wkn = security.wkn.as_ref().map(|wkn| wkn.as_str().to_ascii_lowercase());
+            isin.into_iter().chain(wkn)
+        })
+        .collect()
 }
 
 #[cfg(test)]

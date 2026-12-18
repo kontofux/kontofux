@@ -93,7 +93,7 @@ fn february() -> Database {
     push(&mut database, tx(GIRO, "ACME GmbH", "Gehalt", 300_000, day(1)));
     push(&mut database, tx(GIRO, "REWE Markt", "", -10_000, day(3)));
     push(&mut database, tx(GIRO, "REWE Markt", "Erstattung", 2_000, day(4)));
-    push(&mut database, tx(GIRO, "Fondsbank", "Sparplan", -50_000, day(5)));
+    push(&mut database, tx(GIRO, "Fondsbank", "ETF-Sparplan", -50_000, day(5)));
     let out = Transaction { counterparty_iban: Some(SAVINGS_IBAN.to_string()), ..tx(GIRO, "Me", "", -20_000, day(6)) };
     push(&mut database, out);
     let back = Transaction { counterparty_iban: Some(GIRO_IBAN.to_string()), ..tx(SAVINGS, "Me", "", 20_000, day(6)) };
@@ -931,7 +931,7 @@ fn a_card_bill_is_moved_to_the_card_where_its_purchases_are_known() {
 fn the_users_category_wins_over_the_text_of_a_securities_trade() {
     let mut database = database();
     database.add_account("Bank", "Depot".to_string(), AccountType::Depot, eur(0));
-    let course = tx(GIRO, "Akademie", "Wertpapierkauf Seminar", -20_000, date(2026, 2, 5));
+    let course = tx(GIRO, "Akademie", "Wertpapierkauf IE00B4L5Y983 Seminar", -20_000, date(2026, 2, 5));
     let id = push(&mut database, course);
     let build = |database: &Database| Analysis::build(database, date(2026, 2, 20));
     let found = build(&database).assignment(id).unwrap();
@@ -1099,7 +1099,10 @@ fn realistic_year() -> Year {
     );
     push(&mut database, tx(GIRO, "Finanzamt", "Erstattung", 45_000, date(2026, 8, 12)));
     push(&mut database, tx(GIRO, "Booking.com", "Urlaub", -310_000, date(2026, 8, 13)));
-    let sale = push(&mut database, tx(GIRO, "Depotbank", "Wertpapierabrechnung Verkauf", 500_000, date(2026, 4, 14)));
+    let sale = push(
+        &mut database,
+        tx(GIRO, "Depotbank", "Wertpapierabrechnung Verkauf IE00B4L5Y983", 500_000, date(2026, 4, 14)),
+    );
     let linked = push(&mut database, to(&iban(8), tx(GIRO, "Broker", "Kauf", -120_000, date(2026, 9, 14))));
     database.account_mut(depot).unwrap().iban = Some(iban(8));
     let pending = |tx| Transaction { status: BookingStatus::Pending, ..tx };
@@ -1118,7 +1121,10 @@ fn realistic_year() -> Year {
     }
     push(&mut database, tx(provision, "Broker", "Dividende DE0005140008", 4_000, date(2026, 5, 20)));
     push(&mut database, tx(provision, "Bank", "Habenzinsen", 1_200, date(2026, 10, 20)));
-    let by_text = push(&mut database, tx(provision, "Broker", "Wertpapierabrechnung Verkauf", 7_000, date(2026, 6, 9)));
+    let by_text = push(
+        &mut database,
+        tx(provision, "Broker", "Wertpapierabrechnung Verkauf IE00B4L5Y983", 7_000, date(2026, 6, 9)),
+    );
     Year { database, card, household, depots: [(depot, vec![linked]), (fund, into_fund)], by_text: vec![sale, by_text] }
 }
 
@@ -1239,7 +1245,7 @@ fn a_group_buying_securities_from_its_own_account_neither_spends_nor_moves_money
 #[test]
 fn a_trade_that_may_be_with_a_depot_outside_the_group_is_moved_money() {
     let (mut database, group, savings, depot) = retirement();
-    push(&mut database, tx(savings, "Broker", "Wertpapierkauf", -90_000, date(2026, 2, 3)));
+    push(&mut database, tx(savings, "Broker", "Wertpapierkauf IE00B4L5Y983", -90_000, date(2026, 2, 3)));
     let moved_out =
         |database: &Database, scope| report(&Analysis::build(database, date(2026, 2, 20)), scope, 0).moved_out;
     assert_eq!(moved_out(&database, group), eur(0), "there is only this depot");
@@ -1571,12 +1577,21 @@ fn what_went_into_the_selections_depots_is_named() {
     let fed =
         Transaction { counterparty_iban: Some(GIRO_IBAN.into()), ..tx(savings, "Me", "", 300_000, date(2026, 2, 1)) };
     push(&mut database, fed);
-    push(&mut database, tx(savings, "Broker", "Wertpapierkauf", -250_000, date(2026, 2, 3)));
-    push(&mut database, tx(savings, "Broker", "Wertpapierverkauf", 20_000, date(2026, 2, 9)));
+    push(&mut database, tx(savings, "Broker", "Wertpapierkauf IE00B4L5Y983", -250_000, date(2026, 2, 3)));
+    push(&mut database, tx(savings, "Broker", "Wertpapierverkauf IE00B4L5Y983", 20_000, date(2026, 2, 9)));
     let analysis = Analysis::build(&database, date(2026, 2, 20));
 
     let r = report(&analysis, group, 0);
     assert_eq!((r.left_over, r.invested, r.with_depots), (eur(300_000), eur(230_000), true));
     let alone = report(&analysis, ReportScope::Account(savings), 0);
     assert_eq!((alone.invested, alone.with_depots), (eur(0), false), "moved money there");
+}
+
+#[test]
+fn a_savings_plan_for_a_person_is_spending() {
+    let mut database = database();
+    push(&mut database, tx(GIRO, "Lena Schmidt", "Sparplan Führerschein", -5_000, date(2026, 2, 3)));
+    push(&mut database, tx(GIRO, "Fondsbank", "Fondssparplan 4711", -10_000, date(2026, 2, 4)));
+    let r = report(&Analysis::build(&database, date(2026, 2, 20)), ReportScope::All, 0);
+    assert_eq!((r.spending, r.moved_out), (eur(5_000), eur(10_000)));
 }
