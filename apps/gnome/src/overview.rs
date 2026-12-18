@@ -163,15 +163,16 @@ fn link_button(text: &str) -> gtk::Button {
 /// A row of a list with an amount at its end (red where `negative`).
 fn amount_row(title: &str, subtitle: &str, amount: &str, development: Development) -> adw::ActionRow {
     let row = plain_text::action_row(title, subtitle);
-    let value = figure_label(amount);
+    let value = row_figure_label(amount);
     value.add_css_class("numeric");
     style::mark_development(&value, development);
     row.add_suffix(&in_whole_lines(&value));
     row
 }
 
-/// An amount at the end of a row or line, for [`in_whole_lines`]; a long
-/// one breaks rather than widen the row past a narrow window.
+/// An amount at the end of a card's line, for [`in_whole_lines`]; a long
+/// one (a total in several currencies) breaks rather than widen the card
+/// past a narrow window.
 fn figure_label(text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
@@ -179,8 +180,15 @@ fn figure_label(text: &str) -> gtk::Label {
         .justify(gtk::Justification::Right)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .max_width_chars(18)
         .build()
+}
+
+/// A [`figure_label`] at the end of a list's row: a gain ("+123.456,78 € ·
+/// +11,1 %") goes on in a second line rather than take the name's room.
+fn row_figure_label(text: &str) -> gtk::Label {
+    let label = figure_label(text);
+    label.set_max_width_chars(18);
+    label
 }
 
 /// "Worse" for a negative amount (red), else no colour: a level or flow.
@@ -884,11 +892,11 @@ fn query(analysis: &Analysis, scope: ReportScope, everyday: bool) -> Answer {
 fn holding_row(line: &texts::HoldingLine) -> adw::ActionRow {
     let row = plain_text::action_row(&line.name, "");
     let figures = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
-    let value = figure_label(&line.value);
+    let value = row_figure_label(&line.value);
     value.add_css_class("numeric");
     figures.append(&value);
     if !line.gain.is_empty() {
-        let gain = figure_label(&line.gain);
+        let gain = row_figure_label(&line.gain);
         gain.add_css_class("numeric");
         gain.add_css_class("caption");
         style::mark_development(&gain, line.development);
@@ -1018,10 +1026,11 @@ mod tests {
         [room_for_one_of_two_cards(scale), (960 - 2 * 24 - 16) / 2, 640 - 2 * 24, 960 - 2 * 24]
     }
 
-    /// Whether `amount` is narrow enough that `in_whole_lines` keeps it in
+    /// Whether `amount`, shown by `label` (`row_figure_label` or
+    /// `figure_label`), is narrow enough that `in_whole_lines` keeps it in
     /// one line whatever is beside it.
-    fn always_whole(amount: &str) -> bool {
-        let label = figure_label(amount);
+    fn always_whole(label: fn(&str) -> gtk::Label, amount: &str) -> bool {
+        let label = label(amount);
         label.add_css_class("numeric");
         crate::side_by_side::always_whole(&label)
     }
@@ -1052,7 +1061,7 @@ mod tests {
                     list.append(&amount_row(name, &day, amount, Development::Worse));
                     let least = list.measure(gtk::Orientation::Horizontal, -1).0;
                     assert!(least <= LEAST_ROOM, "{case}, {amount}: {least} of {LEAST_ROOM}");
-                    if !always_whole(amount) {
+                    if !always_whole(row_figure_label, amount) {
                         assert!(scale > 1.0, "{amount} is kept whole at the usual text size");
                         continue;
                     }
@@ -1081,7 +1090,8 @@ mod tests {
                 };
                 let list = crate::widgets::boxed_list();
                 list.append(&holding_row(&position));
-                if always_whole(&position.value) {
+                assert!(scale > 1.0 || always_whole(row_figure_label, &position.value), "{case}: the position");
+                if always_whole(row_figure_label, &position.value) {
                     for room in [LEAST_ROOM].into_iter().chain(list_rooms(scale)) {
                         assert_eq!(
                             crate::display_test::lines_of(&list, &position.value, room),
@@ -1091,33 +1101,49 @@ mod tests {
                     }
                 }
 
-                let amount = "-1.234,56 €";
+                // A total in several currencies, too, which isn't cut
+                // short at a width (as a row's figures are at 18
+                // characters): it takes one line wherever the card has
+                // room for it.
+                let total = "12.345,67 € / 1.234,56 $ / 789,00 CHF";
                 let split = vertical(4);
-                fill_split_lines(&split, [(shown("Retirement Provision Depot of the Family", german), amount.into())]);
-                let lines = vertical(6);
-                let line = PeriodLine {
-                    kind: LineKind::StillBooking,
-                    label: shown("Still Being Booked", german),
-                    amount: amount.into(),
-                    development: Development::Worse,
-                    reason: None,
-                };
-                fill_period_lines(&lines, &[line]);
-                for (part, container) in [("split", split), ("period", lines)] {
-                    let least = container.measure(gtk::Orientation::Horizontal, -1).0;
-                    assert!(least <= LEAST_ROOM - 2 * 20, "{case}, {part}: {least} of {}", LEAST_ROOM - 2 * 20);
-                    if !always_whole(amount) {
-                        assert!(scale > 1.0, "{amount} is kept whole at the usual text size");
-                        continue;
+                fill_split_lines(&split, [(shown("Accounts", german), total.into())]);
+                for room in [LEAST_ROOM, 640, 960].map(|room| room - 2 * 24 - 2 * 20) {
+                    let natural = split.measure(gtk::Orientation::Horizontal, -1).1;
+                    if natural <= room {
+                        let lines = crate::display_test::lines_of(&split, total, room);
+                        assert_eq!(lines, 1, "{case}, {total}, {room}");
+                    } else {
+                        assert!(scale > 1.0 || room < 400, "{case}: {total} has room in {room}");
                     }
-                    // In a card in the least window, and in one of two
-                    // side by side beside the widest sidebar.
-                    for room in [LEAST_ROOM, room_for_one_of_two_cards(scale)].map(|room| room - 2 * 20) {
-                        assert_eq!(
-                            crate::display_test::lines_of(&container, amount, room),
-                            1,
-                            "{case}, {part}, {room}"
-                        );
+                }
+                for amount in ["-1.234,56 €", "1.234,56 € / 789,00 $"] {
+                    let split = vertical(4);
+                    let name = shown("Retirement Provision Depot of the Family", german);
+                    fill_split_lines(&split, [(name, amount.into())]);
+                    let lines = vertical(6);
+                    let line = PeriodLine {
+                        kind: LineKind::StillBooking,
+                        label: shown("Still Being Booked", german),
+                        amount: amount.into(),
+                        development: Development::Worse,
+                        reason: None,
+                    };
+                    fill_period_lines(&lines, &[line]);
+                    for (part, container) in [("split", split), ("period", lines)] {
+                        let least = container.measure(gtk::Orientation::Horizontal, -1).0;
+                        let room = LEAST_ROOM - 2 * 20;
+                        assert!(least <= room, "{case}, {part}, {amount}: {least} of {room}");
+                        if !always_whole(figure_label, amount) {
+                            assert!(scale > 1.0, "{amount} is kept whole at the usual text size");
+                            continue;
+                        }
+                        // In a card in the least window, and in one of two
+                        // side by side beside the widest sidebar.
+                        for room in [LEAST_ROOM, room_for_one_of_two_cards(scale)].map(|room| room - 2 * 20) {
+                            let lines = crate::display_test::lines_of(&container, amount, room);
+                            assert_eq!(lines, 1, "{case}, {part}, {amount}, {room}");
+                        }
                     }
                 }
             }

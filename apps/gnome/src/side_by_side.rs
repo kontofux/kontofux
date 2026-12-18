@@ -245,10 +245,13 @@ glib::wrapper! {
 /// long title answers with nearly all of the row, and the figures would
 /// get no more than their least width. So they claim their natural width,
 /// up to [`WHOLE_FIGURES`], as the least they need.
+///
+/// Shown only while `figures` are, so a box's spacing isn't kept for them.
 pub(crate) fn in_whole_lines(figures: &impl IsA<gtk::Widget>) -> gtk::Box {
     let container = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     container.set_layout_manager(Some(glib::Object::new::<WholeLinesLayout>()));
     container.append(figures);
+    figures.bind_property("visible", &container, "visible").sync_create().build();
     container
 }
 
@@ -295,6 +298,18 @@ mod tests {
 
     /// A wrapping label in a row that is high enough for two lines: what
     /// [`gtk::Box`] would squeeze (see the module's comment).
+    #[test]
+    fn figures_in_whole_lines_are_shown_only_while_they_are() {
+        crate::display_test::with_gtk(|| {
+            let figures = gtk::Label::new(Some("-54,10 €"));
+            let container = in_whole_lines(&figures);
+            figures.set_visible(false);
+            assert!(!container.is_visible());
+            figures.set_visible(true);
+            assert!(container.is_visible());
+        });
+    }
+
     #[test]
     fn a_label_keeps_its_line_in_a_high_row() {
         crate::display_test::with_gtk(|| {
