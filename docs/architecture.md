@@ -1790,11 +1790,13 @@ window's adjustment by hand, since the overlay is its parent;
 the content is an id in a type of the program's own, which other programs
 can't read or offer, and the database checks the move again.
 
-Pages follow what the sidebar's selection holds (`depot_rows::Pages`,
-GTK-free and tested): one securities account has Overview and Holdings,
-a group of only securities accounts Overview and an empty Transactions page,
-anything with a cash account Overview, Transactions and Reports, and every
-selection Statements; a page that disappears falls back to the Overview. The
+Pages follow what the sidebar's selection holds (`depot_rows::ScopeContent`:
+its depots in the sidebar's order, whether it has a cash account;
+`depot_rows::Pages`, GTK-free and tested): securities accounts have Holdings,
+a cash account Transactions and Reports (an empty group too), so a mixed group
+or All Accounts with a depot has all five pages, Overview, Transactions,
+Holdings, Reports and Statements, in this order; a page that disappears falls
+back to the Overview. The
 view switcher is in the header where that has room for the names of all pages
 of the selection, else at the bottom: its breakpoint's width depends on their
 number (`switcher_condition`), apart from the one that collapses the sidebar.
@@ -1809,7 +1811,8 @@ the tab is visible. Their rows are `AdwActionRow`s, which can't take the
 keyboard focus outside a `GtkListBox` (but stop Tab and the arrow keys when
 asked to), so the list item around a row or a month's heading has the focus
 and the accessible label, and Enter, Space and a click activate it; only the
-closed positions' heading is a button with a focus of its own. Like the
+headings of the closed positions and of a depot have buttons with a focus of
+their own. Like the
 transaction list, the tab fits the narrowest window with large text: figures,
 the controls above the lists and the buttons in a position's detail go below
 each other, long button labels wrap, the security type chosen is shortened, a
@@ -1821,8 +1824,23 @@ deleted: the change replaced the list item libadwaita would give it to. A
 position's detail is an `AdwNavigationView` page inside the tab, built once
 and refilled, that lists the newest 100 entries itself and the rest on the
 Movements list (filtered to the security).
+The tab shows every depot of the selection (`depot_rows::DepotPage`, one per
+depot): one exactly as its own page; several with their sums in the header
+(`combined_summary`) and each depot's positions under a heading with its
+value, gain, old prices and its own "+" menu (`holdings_items_by_depot`), not
+merged by security: a security held in two depots is two rows, each opening
+the detail and entries of its depot (rows, details and entries are named by
+depot and security, the menus' actions carry the depot). Sorting works inside
+each depot; with a security type chosen, a depot without one is left out and
+a heading sums what is under it. The closed positions of all depots follow
+under one heading, the movements of all of them are one list, both naming the
+depot. A heading's "+" button has its keyboard focus and describes it for
+screen readers (`RowStack::set_focus_target`: a row off the screen isn't
+mapped and passes no focus on by itself).
 Unknown figures are "—", never partial sums presented as the whole: the
-header's gains leave out the positions whose gain isn't known and say so.
+header's gains leave out the positions whose gain isn't known and say so;
+sums of several depots are "—" where one of theirs is unknown or their
+currencies differ.
 What the user changes there (an entry opened or added, a mismatch
 action, Add Security, Update Prices, older movements, a security's type)
 goes to the window as a `holdings_view::HoldingsAction` and from there to

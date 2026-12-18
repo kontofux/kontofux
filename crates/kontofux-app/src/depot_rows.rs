@@ -34,6 +34,7 @@ use std::collections::BTreeMap;
 use crate::i18n::{gettext, ngettext};
 use kontofux_core::depot::calc::{self, CostSource, Gain, QuantityMatch};
 use kontofux_core::depot::{EntryKind, EntrySource, EntryState, SecurityEntry, SecurityKind, SnapshotSource};
+use kontofux_core::extras::keys;
 use kontofux_core::{
     AccountServices, AccountType, Availability, Currency, Database, Date, Decimal, Money, PriceUnit, Quantity,
     QuantityKind, SecurityPrice, Settings,
@@ -41,6 +42,7 @@ use kontofux_core::{
 
 use crate::dates;
 use crate::depot_bank_details;
+use crate::depot_edit::{self, HoldingsMenu};
 use crate::detail_row::DetailTexts;
 use crate::i18n;
 
@@ -61,27 +63,40 @@ pub const DETAIL_ENTRIES: usize = 100;
 // ---------------------------------------------------------------------------
 
 /// What the sidebar's selection holds, as far as the pages care.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ScopeContent {
-    /// One securities account.
-    OneDepot(u64),
-    /// Several accounts, all of them securities accounts.
-    OnlyDepots,
-    /// No account: an empty group.
-    NoAccounts,
-    /// Anything with a cash account.
-    #[default]
-    Mixed,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScopeContent {
+    /// Its securities accounts, in the sidebar's order.
+    pub depots: Vec<u64>,
+    /// Whether it has an account that isn't a securities account.
+    pub cash: bool,
+    /// Whether one account itself is selected, not a group or all of them.
+    pub single: bool,
 }
 
-/// What the selection holds: `accounts` are its accounts and their types,
-/// `single` whether one account itself is selected.
-pub fn scope_content(accounts: &[(u64, AccountType)], single: bool) -> ScopeContent {
-    match accounts {
-        [(id, AccountType::Depot)] if single => ScopeContent::OneDepot(*id),
-        [] => ScopeContent::NoAccounts,
-        _ if accounts.iter().all(|(_, account_type)| *account_type == AccountType::Depot) => ScopeContent::OnlyDepots,
-        _ => ScopeContent::Mixed,
+impl ScopeContent {
+    /// What the selection holds: `accounts` are its accounts (in the
+    /// sidebar's order) and their types, `single` whether one account itself
+    /// is selected.
+    pub fn of(accounts: &[(u64, AccountType)], single: bool) -> ScopeContent {
+        let depots: Vec<u64> = accounts
+            .iter()
+            .filter(|(_, account_type)| *account_type == AccountType::Depot)
+            .map(|(id, _)| *id)
+            .collect();
+        ScopeContent { cash: depots.len() < accounts.len(), depots, single }
+    }
+
+    /// No account at all: an empty group.
+    pub fn is_empty(&self) -> bool {
+        self.depots.is_empty() && !self.cash
+    }
+
+    /// The securities account that is itself the selection, if one is.
+    pub fn selected_depot(&self) -> Option<u64> {
+        match self.depots.as_slice() {
+            [depot] if self.single && !self.cash => Some(*depot),
+            _ => None,
+        }
     }
 }
 
@@ -93,7 +108,8 @@ pub const REPORTS_PAGE: &str = "reports";
 pub const STATEMENTS_PAGE: &str = "statements";
 
 /// Which pages a selection has besides the Overview and the Statements,
-/// which every one has.
+/// which every one has. Their order is the window's: Overview,
+/// Transactions, Holdings, Reports, Statements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pages {
     pub(crate) holdings: bool,
@@ -102,18 +118,14 @@ pub struct Pages {
 }
 
 impl Pages {
-    /// One securities account: its holdings. Only securities accounts: the
-    /// (empty) Transactions page, which says where purchases and sales
-    /// are. Anything else: transactions and reports (an empty group too, so
-    /// that the pages don't come and go with its first account).
-    pub fn of(content: ScopeContent) -> Pages {
-        match content {
-            ScopeContent::OneDepot(_) => Pages { holdings: true, transactions: false, reports: false },
-            ScopeContent::OnlyDepots => Pages { holdings: false, transactions: true, reports: false },
-            ScopeContent::NoAccounts | ScopeContent::Mixed => {
-                Pages { holdings: false, transactions: true, reports: true }
-            }
-        }
+    /// Securities accounts: their holdings. A cash account: transactions and
+    /// reports, which securities accounts alone don't have (their purchases
+    /// and sales are paid from other accounts). An empty group has
+    /// transactions and reports too, so that the pages don't come and go
+    /// with its first account.
+    pub fn of(content: &ScopeContent) -> Pages {
+        let ledger = content.cash || content.is_empty();
+        Pages { holdings: !content.depots.is_empty(), transactions: ledger, reports: ledger }
     }
 
     pub fn shows(&self, page: &str) -> bool {
@@ -353,6 +365,8 @@ pub(crate) enum YearGain {
 /// One security of a depot, as its row shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PositionRow {
+    /// The depot that holds it.
+    pub account_id: u64,
     pub security_id: u64,
     pub(crate) name: String,
     pub(crate) kind: SecurityKind,
@@ -378,9 +392,10 @@ pub struct PositionRow {
 }
 
 impl PositionRow {
-    fn bare(security_id: u64, database: &Database) -> Option<PositionRow> {
+    fn bare(account_id: u64, security_id: u64, database: &Database) -> Option<PositionRow> {
         let security = database.security(security_id)?;
         Some(PositionRow {
+            account_id,
             security_id,
             name: security.name.clone(),
             kind: security.kind,
@@ -412,7 +427,7 @@ pub fn position_rows(database: &Database, account_id: u64, year: i32) -> Vec<Pos
         .depot_position_ids(account_id)
         .into_iter()
         .filter_map(|security_id| {
-            let mut row = PositionRow::bare(security_id, database)?;
+            let mut row = PositionRow::bare(account_id, security_id, database)?;
             let Some(Ok(figures)) = database.depot_position(account_id, security_id) else {
                 row.uncomputable = true;
                 return Some(row);
@@ -511,13 +526,16 @@ pub(crate) fn sort_positions(rows: &mut [PositionRow], sort: PositionSort) {
 
 /// The security types the open positions in `rows` have, in [`KINDS`]
 /// order.
-pub fn kinds_present(rows: &[PositionRow]) -> Vec<SecurityKind> {
-    KINDS.into_iter().filter(|kind| rows.iter().any(|row| !row.closed && row.kind == *kind)).collect()
+pub fn kinds_present<'a>(rows: impl IntoIterator<Item = &'a PositionRow>) -> Vec<SecurityKind> {
+    let held: Vec<SecurityKind> = rows.into_iter().filter(|row| !row.closed).map(|row| row.kind).collect();
+    KINDS.into_iter().filter(|kind| held.contains(kind)).collect()
 }
 
 /// One row of the positions list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldingsItem {
+    /// A depot's heading, where the list has several.
+    Depot(Box<DepotHeading>),
     Position(Box<PositionRow>),
     /// The heading of the closed positions, which follow it if expanded.
     ClosedHeading {
@@ -535,18 +553,25 @@ pub fn holdings_items(
     kind: Option<SecurityKind>,
     closed_expanded: bool,
 ) -> Vec<HoldingsItem> {
-    let (mut closed, mut open): (Vec<PositionRow>, Vec<PositionRow>) = rows.drain(..).partition(|row| row.closed);
+    let (closed, mut open): (Vec<PositionRow>, Vec<PositionRow>) = rows.drain(..).partition(|row| row.closed);
     open.retain(|row| kind.is_none_or(|kind| row.kind == kind));
     sort_positions(&mut open, sort);
-    closed.sort_by(by_name);
     let mut items: Vec<HoldingsItem> = open.into_iter().map(|row| HoldingsItem::Position(Box::new(row))).collect();
-    if !closed.is_empty() {
-        items.push(HoldingsItem::ClosedHeading { count: closed.len(), expanded: closed_expanded });
-        if closed_expanded {
-            items.extend(closed.into_iter().map(|row| HoldingsItem::Position(Box::new(row))));
-        }
-    }
+    push_closed(&mut items, closed, closed_expanded);
     items
+}
+
+/// Adds the heading of the closed positions `closed` to `items` and, if
+/// `expanded`, them by name (keeping their order where names are alike).
+fn push_closed(items: &mut Vec<HoldingsItem>, mut closed: Vec<PositionRow>, expanded: bool) {
+    if closed.is_empty() {
+        return;
+    }
+    closed.sort_by(by_name);
+    items.push(HoldingsItem::ClosedHeading { count: closed.len(), expanded });
+    if expanded {
+        items.extend(closed.into_iter().map(|row| HoldingsItem::Position(Box::new(row))));
+    }
 }
 
 /// What a position's row says.
@@ -566,9 +591,16 @@ pub struct PositionTexts {
 }
 
 /// The texts of a position's row; `statement_date` is the day of the
-/// depot's newest snapshot.
-pub fn position_texts(row: &PositionRow, statement_date: Option<Date>, settings: Settings) -> PositionTexts {
-    let mut details: Vec<String> = row.identifier.iter().cloned().collect();
+/// depot's newest snapshot, `depot` the depot's name where the row has to
+/// say which one holds it (a closed position among several depots).
+pub fn position_texts(
+    row: &PositionRow,
+    statement_date: Option<Date>,
+    depot: Option<&str>,
+    settings: Settings,
+) -> PositionTexts {
+    let mut details: Vec<String> = depot.map(str::to_string).into_iter().collect();
+    details.extend(row.identifier.iter().cloned());
     if let Some(quantity) = row.quantity.filter(|_| !row.closed) {
         details.push(holding_text(&quantity, row.price.as_ref(), settings));
     }
@@ -607,6 +639,7 @@ pub fn position_texts(row: &PositionRow, statement_date: Option<Date>, settings:
     };
 
     let mut spoken = vec![row.name.clone()];
+    spoken.extend(depot.map(str::to_string));
     if !value.is_empty() {
         // Translators: read out by a screen reader, e.g. "value 18.204,11 €".
         spoken.push(gettext("value {amount}").replace("{amount}", &value));
@@ -637,10 +670,164 @@ pub fn closed_heading_text(count: usize) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Several depots
+// ---------------------------------------------------------------------------
+
+/// What the Holdings page shows of one depot, on its own or among several.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepotPage {
+    pub account_id: u64,
+    pub name: String,
+    pub currency: Currency,
+    pub rows: Vec<PositionRow>,
+    pub summary: DepotSummary,
+    /// The day of its newest snapshot, which its positions' price days are
+    /// compared with.
+    pub statement_date: Option<Date>,
+    /// What its "+" menu offers.
+    pub menu: HoldingsMenu,
+    /// Why its bank can't show something, if it can't (see [`bank_note`]).
+    pub note: Option<String>,
+    /// The day of its prices, if they are old.
+    pub(crate) old_prices: Option<Date>,
+}
+
+/// What the Holdings page shows of the depot `account_id`; `None` if there
+/// is no such account.
+pub fn depot_page(database: &Database, account_id: u64, today: Date) -> Option<DepotPage> {
+    let account = database.account(account_id)?;
+    let rows = position_rows(database, account_id, today.year());
+    let summary = depot_summary(database, account_id, &rows);
+    let link = database.account_link(account_id);
+    let services = link.and_then(|link| link.services);
+    let held = rows.iter().any(|row| !row.closed && !row.uncomputable);
+    let has_securities = !database.securities().is_empty();
+    let menu = depot_edit::holdings_menu(link.is_some(), services.as_ref(), has_securities, held);
+    let note = bank_note(link.is_some(), services.as_ref(), account.extras.has(keys::MOVEMENTS_NEED_TAN));
+    let old_prices = summary.prices.map(|(day, ..)| day).filter(|day| price_age(*day, today) != PriceAge::Current);
+    Some(DepotPage {
+        account_id,
+        name: account.name.clone(),
+        currency: account.currency(),
+        statement_date: database.depot_snapshots(account_id).last().map(|snapshot| snapshot.as_of),
+        rows,
+        summary,
+        menu,
+        note,
+        old_prices,
+    })
+}
+
+/// A depot's heading in the positions list of several depots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepotHeading {
+    pub account_id: u64,
+    pub(crate) name: String,
+    /// The value of the positions listed under it.
+    pub(crate) value: Option<Money>,
+    /// Their unrealised gain, of those whose gain is known.
+    pub(crate) gain: Option<Gain>,
+    /// The day of its prices, if they are old.
+    pub(crate) old_prices: Option<Date>,
+    pub menu: HoldingsMenu,
+}
+
+/// The positions list of several depots: for each of `pages`, in their
+/// order, its heading and its open positions of type `kind` (all types for
+/// `None`) ordered by `sort`. With a type chosen, a depot without a position
+/// of it is left out, and a heading shows the sum of the positions under
+/// it instead of the depot's figures. Then, as for one depot (see
+/// [`holdings_items`]), the heading of the closed positions of all depots
+/// (of any type) and, if `closed_expanded`, them.
+pub fn holdings_items_by_depot(
+    pages: &[DepotPage],
+    sort: PositionSort,
+    kind: Option<SecurityKind>,
+    closed_expanded: bool,
+) -> Vec<HoldingsItem> {
+    let mut items = Vec::new();
+    let mut closed = Vec::new();
+    for page in pages {
+        let (shut, mut open): (Vec<PositionRow>, Vec<PositionRow>) =
+            page.rows.iter().cloned().partition(|row| row.closed);
+        closed.extend(shut);
+        let (value, gain) = match kind {
+            None => (page.summary.value, page.summary.unrealised),
+            Some(kind) => {
+                open.retain(|row| row.kind == kind);
+                if open.is_empty() {
+                    continue;
+                }
+                let gains = open.iter().filter_map(|row| Some((row.value?, row.gain?)));
+                (sum_money(open.iter().map(|row| row.value)), sum_gains(gains))
+            }
+        };
+        sort_positions(&mut open, sort);
+        items.push(HoldingsItem::Depot(Box::new(DepotHeading {
+            account_id: page.account_id,
+            name: page.name.clone(),
+            value,
+            gain,
+            old_prices: page.old_prices,
+            menu: page.menu,
+        })));
+        items.extend(open.into_iter().map(|row| HoldingsItem::Position(Box::new(row))));
+    }
+    push_closed(&mut items, closed, closed_expanded);
+    items
+}
+
+/// What a depot's heading says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadingTexts {
+    pub title: String,
+    /// The day of its prices, if they are old.
+    pub subtitle: Option<String>,
+    pub value: String,
+    /// The gain, empty if it isn't known.
+    pub gain: String,
+    /// Whether `gain` is a loss (shown red).
+    pub loss: bool,
+    /// The heading for assistive technology.
+    pub accessible: String,
+}
+
+pub fn heading_texts(heading: &DepotHeading, settings: Settings) -> HeadingTexts {
+    let value = heading.value.map_or_else(|| UNKNOWN.to_string(), |value| money_text(value, settings));
+    let (gain, loss) = match &heading.gain {
+        Some(gain) => (gain_text(gain, settings), gain.amount.is_negative()),
+        None => (String::new(), false),
+    };
+    let subtitle = heading.old_prices.map(|day| {
+        // Translators: a securities account's prices are old, e.g. "prices from 2 Dec".
+        gettext("prices from {day}").replace("{day}", &dates::format_short_day(day))
+    });
+    let mut spoken = vec![heading.name.clone(), gettext("value {amount}").replace("{amount}", &value)];
+    spoken.extend(heading.gain.as_ref().map(|gain| gain_words(gain, settings)));
+    spoken.extend(subtitle.clone());
+    HeadingTexts { title: heading.name.clone(), subtitle, value, gain, loss, accessible: spoken.join(", ") }
+}
+
+/// The notes about the banks of several depots (see [`bank_note`]), each
+/// with its depot's name, one per line; `None` without any.
+pub fn depots_note(pages: &[DepotPage]) -> Option<String> {
+    let notes: Vec<String> = pages
+        .iter()
+        .filter_map(|page| {
+            // Translators: a note about one of several securities accounts,
+            // e.g. "Broker: Your bank asks for a TAN each time …".
+            let note = gettext("{account}: {note}").replace("{note}", page.note.as_deref()?);
+            Some(note.replace("{account}", &page.name))
+        })
+        .collect();
+    (!notes.is_empty()).then(|| notes.join("\n"))
+}
+
+// ---------------------------------------------------------------------------
 // The depot as a whole
 // ---------------------------------------------------------------------------
 
-/// A depot's header figures.
+/// A depot's header figures (or those of several depots together).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DepotSummary {
     pub value: Option<Money>,
@@ -656,37 +843,72 @@ pub struct DepotSummary {
     pub(crate) realised_this_year: Option<Money>,
     /// Positions with a sale this year whose gain isn't known.
     pub(crate) realised_left_out: usize,
+    /// The realised gains don't add up (other currencies, an overflow).
+    pub(crate) realised_unknown: bool,
 }
 
 /// The header figures of the depot `account_id` with the positions `rows`.
 pub fn depot_summary(database: &Database, account_id: u64, rows: &[PositionRow]) -> DepotSummary {
     let valuation = database.depot_valuation(account_id);
-    let open: Vec<&PositionRow> = rows.iter().filter(|row| !row.closed).collect();
-    let known: Vec<&Gain> = open.iter().filter_map(|row| row.gain.as_ref()).collect();
-    let unrealised = sum_gains(open.iter().filter_map(|row| Some((row.value?, row.gain?))));
+    DepotSummary {
+        value: valuation.and_then(|valuation| valuation.total),
+        prices: valuation.map(|valuation| (valuation.as_of, valuation.as_of_minutes, valuation.source)),
+        incomplete: valuation.is_some_and(|valuation| valuation.incomplete),
+        ..summary_of_rows(rows.iter())
+    }
+}
+
+/// The header figures of several depots together: each figure is the sum
+/// of theirs, or unknown if one of theirs is or their currencies differ.
+/// There is no one day of prices.
+pub fn combined_summary(pages: &[DepotPage]) -> DepotSummary {
+    DepotSummary {
+        value: sum_money(pages.iter().map(|page| page.summary.value)),
+        prices: None,
+        incomplete: pages.iter().any(|page| page.summary.incomplete),
+        ..summary_of_rows(pages.iter().flat_map(|page| &page.rows))
+    }
+}
+
+/// The gains of the positions `rows`, without a value or prices.
+fn summary_of_rows<'a>(rows: impl Iterator<Item = &'a PositionRow> + Clone) -> DepotSummary {
+    let open = rows.clone().filter(|row| !row.closed);
+    let unrealised = sum_gains(open.clone().filter_map(|row| Some((row.value?, row.gain?))));
+    let unrealised_left_out = open.filter(|row| row.gain.is_none()).count();
     let mut realised: Option<Money> = None;
+    let mut realised_unknown = false;
     let mut realised_left_out = 0;
     for row in rows {
         match row.realised_this_year {
             YearGain::NoSales => {}
             YearGain::Unknown => realised_left_out += 1,
-            YearGain::Known(gain) => {
-                realised = match realised {
-                    None => Some(gain),
-                    Some(sum) => sum.checked_add(gain).ok(),
+            YearGain::Known(_) if realised_unknown => {}
+            YearGain::Known(gain) => match realised.map_or(Ok(gain), |sum| sum.checked_add(gain)) {
+                Ok(sum) => realised = Some(sum),
+                Err(_) => {
+                    realised = None;
+                    realised_unknown = true;
                 }
-            }
+            },
         }
     }
     DepotSummary {
-        value: valuation.and_then(|valuation| valuation.total),
-        prices: valuation.map(|valuation| (valuation.as_of, valuation.as_of_minutes, valuation.source)),
-        incomplete: valuation.is_some_and(|valuation| valuation.incomplete),
+        value: None,
+        prices: None,
+        incomplete: false,
         unrealised,
-        unrealised_left_out: open.len() - known.len(),
+        unrealised_left_out,
         realised_this_year: realised,
         realised_left_out,
+        realised_unknown,
     }
+}
+
+/// The sum of `amounts`; `None` if one isn't known or they don't add up
+/// (other currencies, an overflow) or there are none.
+fn sum_money(mut amounts: impl Iterator<Item = Option<Money>>) -> Option<Money> {
+    let first = amounts.next()??;
+    amounts.try_fold(first, |sum, amount| sum.checked_add(amount?).ok())
 }
 
 /// The gain of positions worth `(value, gain)` together; `None` without
@@ -756,7 +978,7 @@ pub fn unrealised_text(summary: &DepotSummary, settings: Settings) -> (String, b
 pub fn realised_text(summary: &DepotSummary, currency: Currency, settings: Settings) -> (String, bool) {
     match summary.realised_this_year {
         Some(gain) => (signed_money_text(gain, settings), gain.is_negative()),
-        None if summary.realised_left_out > 0 => (UNKNOWN.to_string(), false),
+        None if summary.realised_unknown || summary.realised_left_out > 0 => (UNKNOWN.to_string(), false),
         None => (money_text(Money::zero(currency), settings), false),
     }
 }
@@ -907,8 +1129,32 @@ pub fn movement_rows(database: &Database, account_id: u64, security: Option<u64>
             security_name: database.security(entry.security_id).map(|s| s.name.clone()).unwrap_or_default(),
         })
         .collect();
-    rows.sort_by(|a, b| b.entry.date.cmp(&a.entry.date).then(b.entry.id.cmp(&a.entry.id)));
+    rows.sort_by(newest_first);
     rows
+}
+
+/// The entries of the depots `account_ids` together, newest first.
+pub fn depots_movement_rows(database: &Database, account_ids: &[u64]) -> Vec<MovementRow> {
+    let mut rows: Vec<MovementRow> =
+        account_ids.iter().flat_map(|account_id| movement_rows(database, *account_id, None)).collect();
+    rows.sort_by(newest_first);
+    rows
+}
+
+fn newest_first(a: &MovementRow, b: &MovementRow) -> std::cmp::Ordering {
+    b.entry.date.cmp(&a.entry.date).then(b.entry.id.cmp(&a.entry.id))
+}
+
+/// The Movements list's banner while it shows the entries of the security
+/// `security` only; `depot` names its depot where the page has several.
+pub fn only_security_text(security: &str, depot: Option<&str>) -> String {
+    match depot {
+        // Translators: the Movements list shows one security's only.
+        None => gettext("Only “{name}”").replace("{name}", security),
+        // Translators: the Movements list shows one security's of one of
+        // several securities accounts only, e.g. "Only “World ETF” in “Broker”".
+        Some(depot) => gettext("Only “{name}” in “{account}”").replace("{account}", depot).replace("{name}", security),
+    }
 }
 
 /// `rows` (newest first) under a heading per month.
@@ -970,20 +1216,25 @@ pub(crate) fn action_text(kind: &EntryKind, settings: Settings) -> String {
 }
 
 /// The texts of an entry's row; with the security's name in the title
-/// (the Movements list) or without it (a position's detail).
-pub fn entry_texts(row: &MovementRow, with_security: bool, settings: Settings) -> EntryTexts {
+/// (the Movements list) or without it (a position's detail), and with the
+/// name of its depot `depot` where the list has several.
+pub fn entry_texts(row: &MovementRow, with_security: bool, depot: Option<&str>, settings: Settings) -> EntryTexts {
     let entry = &row.entry;
     let action = action_text(&entry.kind, settings);
     let source = match entry.source {
         EntrySource::Bank { .. } => gettext("from your bank"),
         EntrySource::Manual => gettext("entered by you"),
     };
-    let day = dates::format_date(entry.date);
-    let (title, subtitle) = if with_security {
-        (row.security_name.clone(), [day, action, source].join(" · "))
+    let mut parts: Vec<String> = depot.map(str::to_string).into_iter().collect();
+    parts.push(dates::format_date(entry.date));
+    let title = if with_security {
+        parts.push(action);
+        row.security_name.clone()
     } else {
-        (action, [day, source].join(" · "))
+        action
     };
+    parts.push(source);
+    let subtitle = parts.join(" · ");
     let amount = match &entry.kind {
         EntryKind::Buy(trade) => trade.settlement.and_then(|paid| paid.checked_neg().ok()),
         EntryKind::Sell(trade) => trade.settlement,

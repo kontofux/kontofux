@@ -35,6 +35,8 @@ mod imp {
     #[derive(Default)]
     pub struct RowStack {
         pub(super) stack: gtk::Stack,
+        /// Rows that pass a grab of the focus on to a widget inside.
+        pub(super) focus_targets: std::cell::RefCell<Vec<(gtk::Widget, gtk::Widget)>>,
     }
 
     #[glib::object_subclass]
@@ -65,7 +67,13 @@ mod imp {
     impl WidgetImpl for RowStack {
         fn grab_focus(&self) -> bool {
             let Some(row) = self.stack.visible_child() else { return false };
-            row.grab_focus() || row.child_focus(gtk::DirectionType::TabForward)
+            // `child_focus` passes over what isn't mapped (a row off the
+            // screen): a row's focus target takes it then.
+            let target =
+                self.focus_targets.borrow().iter().find(|(of, _)| *of == row).map(|(_, target)| target.clone());
+            row.grab_focus()
+                || row.child_focus(gtk::DirectionType::TabForward)
+                || target.is_some_and(|target| target.grab_focus())
         }
 
         fn focus(&self, direction: gtk::DirectionType) -> bool {
@@ -92,6 +100,12 @@ impl RowStack {
             stack.imp().stack.add_child(*row);
         }
         stack
+    }
+
+    /// Has `row`, which can't take the keyboard focus itself, pass a grab of
+    /// it on to `target` inside it.
+    pub(crate) fn set_focus_target(&self, row: &impl IsA<gtk::Widget>, target: &impl IsA<gtk::Widget>) {
+        self.imp().focus_targets.borrow_mut().push((row.clone().upcast(), target.clone().upcast()));
     }
 
     /// Shows `row`, one of those given to [`Self::new`].

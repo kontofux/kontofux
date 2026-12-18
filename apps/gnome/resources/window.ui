@@ -775,21 +775,6 @@
                                   </object>
                                 </child>
 
-                                <!-- Holdings tab of a securities account (see holdings_view.rs) -->
-                                <child>
-                                  <object class="AdwViewStackPage">
-                                    <property name="name">holdings</property>
-                                    <property name="title" translatable="yes">Holdings</property>
-                                    <property name="icon-name">view-list-bullet-symbolic</property>
-                                    <property name="visible">False</property>
-                                    <property name="child">
-                                      <object class="GtkBox" id="holdings_box">
-                                        <property name="orientation">vertical</property>
-                                      </object>
-                                    </property>
-                                  </object>
-                                </child>
-
                                 <!-- Transactions tab -->
                                 <child>
                                   <object class="AdwViewStackPage">
@@ -798,6 +783,22 @@
                                     <property name="icon-name">document-open-recent-symbolic</property>
                                     <property name="child">
                                       <object class="GtkBox" id="transactions_box">
+                                        <property name="orientation">vertical</property>
+                                      </object>
+                                    </property>
+                                  </object>
+                                </child>
+
+                                <!-- Holdings tab of every selection with a securities account (see
+                                     holdings_view.rs) -->
+                                <child>
+                                  <object class="AdwViewStackPage">
+                                    <property name="name">holdings</property>
+                                    <property name="title" translatable="yes">Holdings</property>
+                                    <property name="icon-name">view-list-bullet-symbolic</property>
+                                    <property name="visible">False</property>
+                                    <property name="child">
+                                      <object class="GtkBox" id="holdings_box">
                                         <property name="orientation">vertical</property>
                                       </object>
                                     </property>

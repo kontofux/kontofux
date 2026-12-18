@@ -18,9 +18,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// The Holdings tab of a securities account: a header with the depot's
-// value, gains and the day of its prices, then its Positions or its
-// Movements (purchases, sales, transfers, splits), each one virtualized
+// The Holdings tab of every selection with a securities account: a header
+// with the depot's value, gains and the day of its prices, then its
+// Positions or its Movements (purchases, sales, transfers, splits), each one virtualized
 // `GtkListView` whose widgets are built per recycled list item and filled
 // in on bind. Positions can be sorted and filtered by security type; the
 // closed ones follow under a heading that expands them. Activating a
@@ -28,6 +28,12 @@
 // type, its figures with their source, a small value chart, the mismatch
 // with the bank and what may explain it, what it realised and paid out,
 // and its purchases and sales.
+//
+// A selection with several depots (a group, All Accounts) shows their sums
+// in the header and each depot's positions under a heading with its value,
+// gain and "+" menu; the closed positions of all of them follow at the end,
+// the movements of all of them are one list. A security held in two depots
+// is two rows: every row, detail and entry belongs to one depot.
 //
 // What the user can change (open an entry, add one, add a security, enter
 // prices, fetch older movements, choose a security's type) is handed to
@@ -45,8 +51,7 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
 use kontofux_core::depot::SecurityKind;
-use kontofux_core::extras::keys;
-use kontofux_core::{AccountServices, BalancePoint, Database, Date, Settings};
+use kontofux_core::{BalancePoint, Currency, Database, Date, Settings};
 
 use crate::chart_pan::ChartPan;
 use crate::detail_row::detail_row;
@@ -58,7 +63,7 @@ use crate::widgets::{self, with_item};
 use kontofux_app::dates;
 use kontofux_app::depot_edit::{self, EntryChoice, HoldingsMenu, MismatchAction, ENTRY_CHOICES};
 use kontofux_app::depot_rows::{
-    self, EntryTexts, HoldingsItem, MovementItem, MovementRow, PositionDetail, PositionRow, PositionSort,
+    self, DepotHeading, DepotPage, EntryTexts, HoldingsItem, MovementItem, MovementRow, PositionDetail, PositionSort,
 };
 use kontofux_app::detail_row::DetailTexts;
 
@@ -99,24 +104,41 @@ pub(crate) enum HoldingsAction {
 /// Carries out a [`HoldingsAction`] (the window).
 pub(crate) type ActionHandler = Box<dyn Fn(HoldingsAction)>;
 
-/// Makes the action of a menu item for the depot shown.
+/// Makes the action of a "+" menu item for the depot given.
 type MakeAction = fn(u64) -> HoldingsAction;
+
+/// A position: its depot and security.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PositionRef {
+    account: u64,
+    security: u64,
+}
+
+/// An entry: its depot and id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EntryRef {
+    account: u64,
+    id: u64,
+}
 
 /// What a list item asks the view to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Request {
-    OpenDetail(u64),
+    OpenDetail(PositionRef),
     ToggleClosed,
-    OpenEntry(u64),
+    OpenEntry(EntryRef),
 }
 
 /// What activating an item of the positions list asks for: a position
-/// opens its detail; the closed positions' heading is no list activation
-/// (its own button expands it). `None`: the item isn't activatable.
+/// opens its detail; a depot's heading and the closed positions' heading
+/// are no list activation (their own buttons act). `None`: the item isn't
+/// activatable.
 fn position_request(item: &HoldingsItem) -> Option<Request> {
     match item {
-        HoldingsItem::Position(row) => Some(Request::OpenDetail(row.security_id)),
-        HoldingsItem::ClosedHeading { .. } => None,
+        HoldingsItem::Position(row) => {
+            Some(Request::OpenDetail(PositionRef { account: row.account_id, security: row.security_id }))
+        }
+        HoldingsItem::Depot(_) | HoldingsItem::ClosedHeading { .. } => None,
     }
 }
 
@@ -124,7 +146,9 @@ fn position_request(item: &HoldingsItem) -> Option<Request> {
 /// opens; a month heading isn't activatable.
 fn movement_request(item: &MovementItem) -> Option<Request> {
     match item {
-        MovementItem::Entry(row) => Some(Request::OpenEntry(row.entry.id)),
+        MovementItem::Entry(row) => {
+            Some(Request::OpenEntry(EntryRef { account: row.entry.account_id, id: row.entry.id }))
+        }
         MovementItem::Month(..) => None,
     }
 }
@@ -146,11 +170,11 @@ fn request_at<T: 'static>(
 /// back when its dialog closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OpenedEntry {
-    entry: u64,
+    entry: EntryRef,
     /// Its neighbours in the list, which get the focus if it was deleted:
     /// the next entry, then the previous one.
-    next: Option<u64>,
-    previous: Option<u64>,
+    next: Option<EntryRef>,
+    previous: Option<EntryRef>,
     /// It was opened by a click, not from the keyboard.
     by_pointer: bool,
 }
@@ -184,22 +208,22 @@ impl OpenedEntry {
 /// Carries out a [`Request`].
 type RequestHandler = Box<dyn Fn(Request)>;
 
-/// What the view shows of one depot, kept between updates.
+/// What the view shows, kept between updates.
 struct State {
-    account: Cell<Option<u64>>,
-    rows: RefCell<Vec<PositionRow>>,
+    /// The depots shown, in the sidebar's order: one is shown as its own
+    /// page, several each under a heading.
+    pages: RefCell<Vec<DepotPage>>,
     sort: Cell<PositionSort>,
     /// The security type shown (`None`: all), and the types offered.
     kind: Cell<Option<SecurityKind>>,
     kinds: RefCell<Vec<SecurityKind>>,
     closed_expanded: Cell<bool>,
-    /// The Movements list shows only this security's entries.
-    movements_of: Cell<Option<u64>>,
+    /// The Movements list shows only this position's entries.
+    movements_of: Cell<Option<PositionRef>>,
     movements: RefCell<Vec<MovementRow>>,
     settings: Cell<Settings>,
-    statement_date: Cell<Option<Date>>,
-    /// The security whose detail is pushed.
-    detail_of: Cell<Option<u64>>,
+    /// The position whose detail is pushed.
+    detail_of: Cell<Option<PositionRef>>,
     /// Whether the pointer, not the keyboard, was used last in the movements
     /// list.
     by_pointer: Cell<bool>,
@@ -223,6 +247,7 @@ pub(crate) struct HoldingsView {
     left_out: gtk::Label,
     prices: gtk::Label,
     stale_icon: gtk::Image,
+    prices_line: gtk::Box,
     note: gtk::Label,
     mode: adw::ToggleGroup,
     kind_filter: gtk::DropDown,
@@ -251,7 +276,8 @@ struct MenuActions {
 
 impl std::fmt::Debug for HoldingsView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HoldingsView").field("account", &self.state.account.get()).finish_non_exhaustive()
+        let depots: Vec<u64> = self.state.pages.borrow().iter().map(|page| page.account_id).collect();
+        f.debug_struct("HoldingsView").field("depots", &depots).finish_non_exhaustive()
     }
 }
 
@@ -270,8 +296,7 @@ impl HoldingsView {
     pub(crate) fn new(detail_source: DetailSource, actions: ActionHandler) -> Rc<Self> {
         crate::style::ensure_loaded();
         let state = Rc::new(State {
-            account: Cell::new(None),
-            rows: RefCell::default(),
+            pages: RefCell::default(),
             sort: Cell::default(),
             kind: Cell::new(None),
             kinds: RefCell::default(),
@@ -279,7 +304,6 @@ impl HoldingsView {
             movements_of: Cell::new(None),
             movements: RefCell::default(),
             settings: Cell::default(),
-            statement_date: Cell::new(None),
             detail_of: Cell::new(None),
             by_pointer: Cell::new(false),
             updating: Cell::new(false),
@@ -403,11 +427,13 @@ impl HoldingsView {
             Some(glib::VariantTy::STRING),
             &PositionSort::default().name().to_variant(),
         );
+        // The "+" menus' actions name their depot.
+        let depot = Some(glib::VariantTy::UINT64);
         let menu_actions = MenuActions {
-            add_purchase: gio::SimpleAction::new("add-purchase", None),
-            add_security: gio::SimpleAction::new("add-security", None),
-            update_prices: gio::SimpleAction::new("update-prices", None),
-            older_movements: gio::SimpleAction::new("older-movements", None),
+            add_purchase: gio::SimpleAction::new("add-purchase", depot),
+            add_security: gio::SimpleAction::new("add-security", depot),
+            update_prices: gio::SimpleAction::new("update-prices", depot),
+            older_movements: gio::SimpleAction::new("older-movements", depot),
             add_entry: gio::SimpleAction::new("add-entry", Some(glib::VariantTy::STRING)),
         };
         let actions = gio::SimpleActionGroup::new();
@@ -435,6 +461,7 @@ impl HoldingsView {
             left_out,
             prices,
             stale_icon,
+            prices_line,
             note,
             mode,
             kind_filter,
@@ -504,9 +531,9 @@ impl HoldingsView {
         let weak = Rc::downgrade(self);
         self.detail.more.connect_clicked(move |_| {
             if let Some(view) = weak.upgrade() {
-                let security = view.state.detail_of.get();
+                let position = view.state.detail_of.get();
                 view.navigation.pop_to_tag("holdings");
-                view.show_movements_of(security);
+                view.show_movements_of(position);
             }
         });
         let weak = Rc::downgrade(self);
@@ -532,13 +559,15 @@ impl HoldingsView {
         self.state.requests.replace(Some(Box::new(move |request| {
             let Some(view) = weak.upgrade() else { return };
             match request {
-                Request::OpenDetail(security_id) => view.open_detail(security_id),
+                Request::OpenDetail(position) => view.open_detail(position),
                 Request::ToggleClosed => {
                     view.state.closed_expanded.set(!view.state.closed_expanded.get());
                     view.show_positions(false, false);
                     view.focus_closed_heading();
                 }
-                Request::OpenEntry(entry) => view.act(|account| HoldingsAction::OpenEntry { account, entry }),
+                Request::OpenEntry(EntryRef { account, id }) => {
+                    (view.state.actions)(HoldingsAction::OpenEntry { account, entry: id });
+                }
             }
         })));
         self.connect_menu_actions();
@@ -617,10 +646,11 @@ impl HoldingsView {
         }
     }
 
-    /// Hands the action `make` builds for the depot shown to the window.
-    fn act(&self, make: impl FnOnce(u64) -> HoldingsAction) {
-        if let Some(account) = self.state.account.get() {
-            (self.state.actions)(make(account));
+    /// Hands the action `make` builds for the position whose detail is
+    /// shown to the window.
+    fn act_on_detail(&self, make: impl FnOnce(PositionRef) -> HoldingsAction) {
+        if let Some(position) = self.state.detail_of.get() {
+            (self.state.actions)(make(position));
         }
     }
 
@@ -638,10 +668,11 @@ impl HoldingsView {
         ];
         for (action, make) in simple {
             let weak = Rc::downgrade(self);
-            action.connect_activate(move |_, _| {
-                if let Some(view) = weak.upgrade() {
-                    view.act(make);
-                }
+            action.connect_activate(move |_, parameter| {
+                let (Some(view), Some(account)) = (weak.upgrade(), parameter.and_then(u64::from_variant)) else {
+                    return;
+                };
+                (view.state.actions)(make(account));
             });
         }
         let weak = Rc::downgrade(self);
@@ -651,8 +682,11 @@ impl HoldingsView {
             else {
                 return;
             };
-            let security = view.state.detail_of.get();
-            view.act(|account| HoldingsAction::AddEntry { account, security, choice });
+            view.act_on_detail(|position| HoldingsAction::AddEntry {
+                account: position.account,
+                security: Some(position.security),
+                choice,
+            });
         });
     }
 
@@ -663,7 +697,7 @@ impl HoldingsView {
             if view.state.updating.get() {
                 return;
             }
-            if let Some(security) = view.state.detail_of.get() {
+            if let Some(PositionRef { security, .. }) = view.state.detail_of.get() {
                 let kind = depot_edit::kind_of_selection(row.selected());
                 // After the row's own handling: the change refills it.
                 let weak = Rc::downgrade(&view);
@@ -676,47 +710,55 @@ impl HoldingsView {
         });
         let weak = Rc::downgrade(self);
         self.detail.edit_security.connect_clicked(move |_| {
-            let Some(view) = weak.upgrade() else { return };
-            if let Some(security) = view.state.detail_of.get() {
-                view.act(|account| HoldingsAction::EditSecurity { account, security });
+            if let Some(view) = weak.upgrade() {
+                view.act_on_detail(|PositionRef { account, security }| HoldingsAction::EditSecurity {
+                    account,
+                    security,
+                });
             }
         });
         let weak = Rc::downgrade(self);
         self.detail.duplicate_button.connect_clicked(move |_| {
             let Some(view) = weak.upgrade() else { return };
             if let Some(entry) = view.detail.duplicate_entry.get() {
-                view.act(|account| HoldingsAction::OpenEntry { account, entry });
+                view.act_on_detail(|position| HoldingsAction::OpenEntry { account: position.account, entry });
             }
         });
         let weak = Rc::downgrade(self);
         self.detail.connect_mismatch(Box::new(move |action| {
-            let Some(view) = weak.upgrade() else { return };
-            if let Some(security) = view.state.detail_of.get() {
-                view.act(|account| HoldingsAction::Mismatch { account, security, action });
+            if let Some(view) = weak.upgrade() {
+                view.act_on_detail(|PositionRef { account, security }| HoldingsAction::Mismatch {
+                    account,
+                    security,
+                    action,
+                });
             }
         }));
         let weak = Rc::downgrade(self);
         self.detail.connect_entry(Box::new(move |entry| {
             if let Some(view) = weak.upgrade() {
-                view.act(|account| HoldingsAction::OpenEntry { account, entry });
+                view.act_on_detail(|position| HoldingsAction::OpenEntry { account: position.account, entry });
             }
         }));
     }
 
-    /// Shows the depot `account_id` of `database` (another one than before
-    /// starts at its positions, unfiltered). `linked` and `services`: its
-    /// bank link, if any, and what its bank offers.
-    pub(crate) fn update(
-        &self,
-        database: &Database,
-        account_id: u64,
-        linked: bool,
-        services: Option<&AccountServices>,
-        settings: Settings,
-        today: Date,
-    ) {
+    /// Shows the depots `depots` of `database`, in this order: one as its
+    /// own page, several each under a heading below their sums, `name` (the
+    /// selection's) above them. Other depots than before start at their
+    /// positions, unfiltered.
+    pub(crate) fn update(&self, database: &Database, depots: &[u64], name: &str, settings: Settings, today: Date) {
         let state = &self.state;
-        let another = state.account.replace(Some(account_id)) != Some(account_id);
+        let pages: Vec<DepotPage> =
+            depots.iter().filter_map(|account_id| depot_rows::depot_page(database, *account_id, today)).collect();
+        let ids = |pages: &[DepotPage]| pages.iter().map(|page| page.account_id).collect::<Vec<_>>();
+        // The rows show their depot's name and compare their prices' days
+        // with its newest statement's.
+        let marks =
+            |pages: &[DepotPage]| pages.iter().map(|page| (page.name.clone(), page.statement_date)).collect::<Vec<_>>();
+        let (another, marks_changed) = {
+            let shown = state.pages.borrow();
+            (ids(&shown) != ids(&pages), marks(&shown) != marks(&pages))
+        };
         if another {
             self.navigation.pop_to_tag("holdings");
             state.detail_of.set(None);
@@ -725,63 +767,87 @@ impl HoldingsView {
             state.movements_of.set(None);
             self.mode.set_active_name(Some(POSITIONS));
         }
-        let Some(account) = database.account(account_id) else {
-            return;
-        };
-        // The rows show amounts in the number format and positions their
-        // prices' age: other ones make every row show anew.
-        let statement_date = database.depot_snapshots(account_id).last().map(|snapshot| snapshot.as_of);
-        let rebind = another
-            | (state.settings.replace(settings) != settings)
-            | (state.statement_date.replace(statement_date) != statement_date);
-        let rows = depot_rows::position_rows(database, account_id, today.year());
-        let summary = depot_rows::depot_summary(database, account_id, &rows);
+        // Rows show amounts in the number format: another one makes every
+        // row show anew.
+        let rebind = another | (state.settings.replace(settings) != settings) | marks_changed;
+        self.show_header(&pages, name, settings, today);
 
-        self.name.set_label(&account.name);
-        let value = summary.value.map(|value| depot_rows::money_text(value, settings));
-        show_figure(&self.value, value.as_deref().unwrap_or(depot_rows::UNKNOWN), LEAST_ROOM);
-        style::mark_negative(&self.value, summary.value.is_some_and(|value| value.is_negative()));
-        let (unrealised, loss) = depot_rows::unrealised_text(&summary, settings);
-        self.unrealised.set_label(&breaking_between_parts(&unrealised));
-        style::mark_negative(&self.unrealised, loss);
-        self.realised_heading.set_label(&depot_rows::realised_heading(today.year()));
-        let (realised, loss) = depot_rows::realised_text(&summary, account.currency(), settings);
-        self.realised.set_label(&realised);
-        style::mark_negative(&self.realised, loss);
-        set_optional(&self.left_out, depot_rows::left_out_text(&summary));
-        let stale = depot_rows::stale_prices_text(&summary, today);
-        self.stale_icon.set_visible(stale.is_some());
-        let prices = depot_rows::prices_text(&summary);
-        self.prices.set_label(&match &stale {
-            Some(stale) => format!("{prices} · {stale}"),
-            None => prices,
-        });
-        set_optional(&self.note, depot_rows::bank_note(linked, services, account.extras.has(keys::MOVEMENTS_NEED_TAN)));
-        let held = rows.iter().any(|row| !row.closed && !row.uncomputable);
-        self.show_menu(depot_edit::holdings_menu(linked, services, !database.securities().is_empty(), held));
-
-        let kinds = depot_rows::kinds_present(&rows);
+        let kinds = depot_rows::kinds_present(pages.iter().flat_map(|page| &page.rows));
         if state.kind.get().is_some_and(|kind| !kinds.contains(&kind)) {
             state.kind.set(None);
         }
         self.fill_kind_filter(&kinds);
         state.kinds.replace(kinds);
-        state.rows.replace(rows);
+        let movements = match pages.as_slice() {
+            [page] => depot_rows::movement_rows(database, page.account_id, None),
+            _ => depot_rows::depots_movement_rows(database, &ids(&pages)),
+        };
+        state.pages.replace(pages);
         self.show_positions(another, rebind);
-        state.movements.replace(depot_rows::movement_rows(database, account_id, None));
+        state.movements.replace(movements);
         self.show_movements(another, rebind);
-        if let Some(security) = state.detail_of.get() {
-            self.fill_detail(security);
+        if let Some(position) = state.detail_of.get() {
+            self.fill_detail(position);
         }
+    }
+
+    /// The header: the one depot's figures, name and "+" menu, or the sums of
+    /// several (each has its own "+" menu on its heading).
+    fn show_header(&self, pages: &[DepotPage], name: &str, settings: Settings, today: Date) {
+        let one = match pages {
+            [page] => Some(page),
+            _ => None,
+        };
+        let combined;
+        let (name, summary, currency) = match one {
+            Some(page) => (page.name.as_str(), &page.summary, page.currency),
+            None => {
+                combined = depot_rows::combined_summary(pages);
+                (name, &combined, pages.first().map_or(Currency::EUR, |page| page.currency))
+            }
+        };
+        self.name.set_label(name);
+        let value = summary.value.map(|value| depot_rows::money_text(value, settings));
+        show_figure(&self.value, value.as_deref().unwrap_or(depot_rows::UNKNOWN), LEAST_ROOM);
+        style::mark_negative(&self.value, summary.value.is_some_and(|value| value.is_negative()));
+        let (unrealised, loss) = depot_rows::unrealised_text(summary, settings);
+        self.unrealised.set_label(&breaking_between_parts(&unrealised));
+        style::mark_negative(&self.unrealised, loss);
+        self.realised_heading.set_label(&depot_rows::realised_heading(today.year()));
+        let (realised, loss) = depot_rows::realised_text(summary, currency, settings);
+        self.realised.set_label(&realised);
+        style::mark_negative(&self.realised, loss);
+        set_optional(&self.left_out, depot_rows::left_out_text(summary));
+        // Several depots: each heading names its old prices.
+        self.prices_line.set_visible(one.is_some());
+        let stale = depot_rows::stale_prices_text(summary, today);
+        self.stale_icon.set_visible(stale.is_some());
+        let prices = depot_rows::prices_text(summary);
+        self.prices.set_label(&match &stale {
+            Some(stale) => format!("{prices} · {stale}"),
+            None => prices,
+        });
+        set_optional(&self.note, one.map_or_else(|| depot_rows::depots_note(pages), |page| page.note.clone()));
+        self.add_button.set_visible(one.is_some());
+        if let Some(page) = one {
+            self.add_button.set_menu_model(Some(&depot_menu(page.menu, page.account_id)));
+        }
+        // What a menu doesn't offer is disabled; several menus share the
+        // actions.
+        let offered = |offers: fn(&HoldingsMenu) -> bool| pages.iter().any(|page| offers(&page.menu));
+        let actions = &self.menu_actions;
+        actions.add_purchase.set_enabled(offered(|menu| menu.add_purchase));
+        actions.add_security.set_enabled(offered(|menu| menu.add_security));
+        actions.update_prices.set_enabled(offered(|menu| menu.update_prices));
+        actions.older_movements.set_enabled(offered(|menu| menu.older_movements));
     }
 
     /// Forgets everything shown (the database locked).
     pub(crate) fn clear(&self) {
         let state = &self.state;
         self.navigation.pop_to_tag("holdings");
-        state.account.set(None);
+        state.pages.replace(Vec::new());
         state.detail_of.set(None);
-        state.rows.replace(Vec::new());
         state.movements.replace(Vec::new());
         self.positions.remove_all();
         self.movements.remove_all();
@@ -791,35 +857,6 @@ impl HoldingsView {
         {
             label.set_label("");
         }
-    }
-
-    /// Fills the "+" menu with what the depot can use.
-    fn show_menu(&self, menu: HoldingsMenu) {
-        let model = gio::Menu::new();
-        let section = gio::Menu::new();
-        if menu.add_purchase {
-            section.append(Some(&gettext("Add _Purchase…")), Some("holdings.add-purchase"));
-        }
-        if menu.add_security {
-            section.append(Some(&gettext("Add _Security…")), Some("holdings.add-security"));
-        }
-        model.append_section(None, &section);
-        let section = gio::Menu::new();
-        if menu.update_prices {
-            section.append(Some(&gettext("_Update Prices…")), Some("holdings.update-prices"));
-        }
-        if menu.older_movements {
-            section.append(Some(&gettext("Get _Older Movements From Bank…")), Some("holdings.older-movements"));
-        }
-        if section.n_items() > 0 {
-            model.append_section(None, &section);
-        }
-        let actions = &self.menu_actions;
-        actions.add_purchase.set_enabled(menu.add_purchase);
-        actions.add_security.set_enabled(menu.add_security);
-        actions.update_prices.set_enabled(menu.update_prices);
-        actions.older_movements.set_enabled(menu.older_movements);
-        self.add_button.set_menu_model(Some(&model));
     }
 
     fn fill_kind_filter(&self, kinds: &[SecurityKind]) {
@@ -839,12 +876,11 @@ impl HoldingsView {
     /// only the rows that differ unless `rebind` (every row shows anew).
     fn show_positions(&self, to_top: bool, rebind: bool) {
         let state = &self.state;
-        let items = depot_rows::holdings_items(
-            state.rows.borrow().clone(),
-            state.sort.get(),
-            state.kind.get(),
-            state.closed_expanded.get(),
-        );
+        let (sort, kind, closed_expanded) = (state.sort.get(), state.kind.get(), state.closed_expanded.get());
+        let items = match state.pages.borrow().as_slice() {
+            [page] => depot_rows::holdings_items(page.rows.clone(), sort, kind, closed_expanded),
+            pages => depot_rows::holdings_items_by_depot(pages, sort, kind, closed_expanded),
+        };
         fill(&self.positions, items, rebind);
         if to_top && self.positions.n_items() > 0 {
             self.positions_view.scroll_to(0, gtk::ListScrollFlags::NONE, None);
@@ -865,39 +901,39 @@ impl HoldingsView {
         }
     }
 
-    /// Puts the movements (of the security chosen, if any) in the list,
+    /// Puts the movements (of the position chosen, if any) in the list,
     /// like [`Self::show_positions`].
     fn show_movements(&self, to_top: bool, rebind: bool) {
         let state = &self.state;
-        let held = |id: u64| state.movements.borrow().iter().any(|row| row.entry.security_id == id);
-        // A security without entries any more: all of them again.
-        let only = state.movements_of.get().filter(|id| held(*id));
+        let of = |row: &MovementRow, position: PositionRef| {
+            row.entry.account_id == position.account && row.entry.security_id == position.security
+        };
+        // A position without entries any more: all of them again.
+        let only =
+            state.movements_of.get().filter(|position| state.movements.borrow().iter().any(|row| of(row, *position)));
         state.movements_of.set(only);
         let rows: Vec<MovementRow> = state
             .movements
             .borrow()
             .iter()
-            .filter(|row| only.is_none_or(|id| row.entry.security_id == id))
+            .filter(|row| only.is_none_or(|position| of(row, position)))
             .cloned()
             .collect();
-        let name = only.and_then(|_| rows.first().map(|row| row.security_name.clone()));
+        let banner = only.and_then(|position| {
+            let name = rows.first()?.security_name.clone();
+            Some(depot_rows::only_security_text(&name, state.depot_name(position.account).as_deref()))
+        });
         fill(&self.movements, depot_rows::movement_items(rows), rebind);
-        match name {
-            Some(name) => {
-                // Translators: the Movements list shows one security's only.
-                self.movements_banner.set_title(&gettext("Only “{name}”").replace("{name}", &name));
-                self.movements_banner.set_revealed(true);
-            }
-            None => self.movements_banner.set_revealed(false),
-        }
+        self.movements_banner.set_title(banner.as_deref().unwrap_or_default());
+        self.movements_banner.set_revealed(banner.is_some());
         if to_top && self.movements.n_items() > 0 {
             self.movements_view.scroll_to(0, gtk::ListScrollFlags::NONE, None);
         }
         self.show_content();
     }
 
-    fn show_movements_of(&self, security: Option<u64>) {
-        self.state.movements_of.set(security);
+    fn show_movements_of(&self, position: Option<PositionRef>) {
+        self.state.movements_of.set(position);
         self.mode.set_active_name(Some(MOVEMENTS));
         self.show_movements(true, false);
     }
@@ -914,9 +950,15 @@ impl HoldingsView {
         }
         if movements {
             self.empty.set_title(&gettext("No Purchases or Sales"));
-            self.empty.set_plain_description(&gettext(
-                "Purchases, sales and transfers of this securities account show here. Their payments stay on the account that paid them.",
-            ));
+            self.empty.set_plain_description(&if self.state.pages.borrow().len() > 1 {
+                gettext(
+                    "Purchases, sales and transfers of these securities accounts show here. Their payments stay on the accounts that paid them.",
+                )
+            } else {
+                gettext(
+                    "Purchases, sales and transfers of this securities account show here. Their payments stay on the account that paid them.",
+                )
+            });
         } else {
             self.empty.set_title(&gettext("No Positions"));
             self.empty.set_plain_description(&gettext(
@@ -926,9 +968,9 @@ impl HoldingsView {
         self.content.set_visible_child_name("empty");
     }
 
-    fn open_detail(&self, security_id: u64) {
-        self.state.detail_of.set(Some(security_id));
-        if !self.fill_detail(security_id) {
+    fn open_detail(&self, position: PositionRef) {
+        self.state.detail_of.set(Some(position));
+        if !self.fill_detail(position) {
             self.state.detail_of.set(None);
             return;
         }
@@ -937,14 +979,14 @@ impl HoldingsView {
         }
     }
 
-    /// Shows the detail of `security_id`; `false` (and back to the list) if
-    /// it has none any more.
-    fn fill_detail(&self, security_id: u64) -> bool {
-        let data = self.state.account.get().and_then(|account| (self.state.detail_source)(account, security_id));
-        match data {
+    /// Shows the detail of `position`; `false` (and back to the list) if it
+    /// has none any more.
+    fn fill_detail(&self, position: PositionRef) -> bool {
+        match (self.state.detail_source)(position.account, position.security) {
             Some(data) => {
+                let depot = self.state.depot_name(position.account);
                 self.state.updating.set(true);
-                self.detail.fill(&data, self.state.settings.get());
+                self.detail.fill(&data, depot.as_deref(), self.state.settings.get());
                 self.state.updating.set(false);
                 true
             }
@@ -956,7 +998,51 @@ impl HoldingsView {
     }
 }
 
+/// The "+" menu of the depot `account`, with what it can use.
+fn depot_menu(menu: HoldingsMenu, account: u64) -> gio::Menu {
+    let item = |label: String, action: &str| {
+        let item = gio::MenuItem::new(Some(&label), None);
+        item.set_action_and_target_value(Some(action), Some(&account.to_variant()));
+        item
+    };
+    let model = gio::Menu::new();
+    let section = gio::Menu::new();
+    if menu.add_purchase {
+        section.append_item(&item(gettext("Add _Purchase…"), "holdings.add-purchase"));
+    }
+    if menu.add_security {
+        section.append_item(&item(gettext("Add _Security…"), "holdings.add-security"));
+    }
+    model.append_section(None, &section);
+    let section = gio::Menu::new();
+    if menu.update_prices {
+        section.append_item(&item(gettext("_Update Prices…"), "holdings.update-prices"));
+    }
+    if menu.older_movements {
+        section.append_item(&item(gettext("Get _Older Movements From Bank…"), "holdings.older-movements"));
+    }
+    if section.n_items() > 0 {
+        model.append_section(None, &section);
+    }
+    model
+}
+
 impl State {
+    /// The newest statement day of the depot `account`.
+    fn statement_date(&self, account: u64) -> Option<Date> {
+        self.pages.borrow().iter().find(|page| page.account_id == account).and_then(|page| page.statement_date)
+    }
+
+    /// The name of the depot `account` where several are shown, for what has
+    /// to say which one it belongs to.
+    fn depot_name(&self, account: u64) -> Option<String> {
+        let pages = self.pages.borrow();
+        if pages.len() < 2 {
+            return None;
+        }
+        pages.iter().find(|page| page.account_id == account).map(|page| page.name.clone())
+    }
+
     fn request(&self, request: Request) {
         if let Some(handle) = self.requests.borrow().as_ref() {
             handle(request);
@@ -1080,6 +1166,65 @@ struct PositionWidgets {
     heading: gtk::Button,
     heading_label: gtk::Label,
     chevron: gtk::Image,
+    depot: DepotHeadingWidgets,
+}
+
+/// A depot's heading among several: its name, the day of old prices, its
+/// value and gain and its "+" menu. Plain widgets, not a row: a
+/// `GtkListBoxRow` outside a list box gives its button no keyboard focus.
+struct DepotHeadingWidgets {
+    line: gtk::Box,
+    title: gtk::Label,
+    subtitle: gtk::Label,
+    value: gtk::Label,
+    gain: gtk::Label,
+    add: gtk::MenuButton,
+}
+
+impl DepotHeadingWidgets {
+    fn new() -> Self {
+        let title = wrapping_label(&["heading"]);
+        let subtitle = wrapping_label(&["caption", "dim-label"]);
+        let names = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .build();
+        names.append(&title);
+        names.append(&subtitle);
+        let value = figure_label(1.0, &["numeric"]);
+        let gain = figure_label(1.0, &["caption", "numeric"]);
+        let figures = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+        figures.append(&value);
+        figures.append(&gain);
+        let add = gtk::MenuButton::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text(gettext("Add"))
+            .valign(gtk::Align::Center)
+            .build();
+        add.add_css_class("flat");
+        add.update_property(&[gtk::accessible::Property::Label(&gettext("Add"))]);
+        let line =
+            gtk::Box::builder().spacing(12).margin_start(12).margin_end(6).margin_top(8).margin_bottom(8).build();
+        line.append(&names);
+        line.append(&figures);
+        line.append(&add);
+        DepotHeadingWidgets { line, title, subtitle, value, gain, add }
+    }
+
+    /// Shows `heading`. Its "+" button has the keyboard focus for it, and
+    /// says what the heading shows.
+    fn bind(&self, heading: &DepotHeading, settings: Settings) {
+        let texts = depot_rows::heading_texts(heading, settings);
+        self.title.set_label(&texts.title);
+        set_optional(&self.subtitle, texts.subtitle.clone());
+        self.value.set_label(&texts.value);
+        self.gain.set_label(&breaking_between_parts(&texts.gain));
+        self.gain.set_visible(!texts.gain.is_empty());
+        style::mark_negative(&self.gain, texts.loss);
+        self.add.set_menu_model(Some(&depot_menu(heading.menu, heading.account_id)));
+        self.add.update_property(&[gtk::accessible::Property::Description(&texts.accessible)]);
+    }
 }
 
 fn position_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
@@ -1096,6 +1241,8 @@ fn position_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         with_item(item, |bound: &HoldingsItem| {
             let activatable = position_request(bound).is_some();
             item.set_activatable(activatable);
+            // The headings' buttons take the focus: a focusable list item
+            // would keep Tab from its button.
             item.set_focusable(activatable);
             item.set_accessible_label(&widgets.bind(bound, &state));
         });
@@ -1133,16 +1280,26 @@ impl PositionWidgets {
             }
         });
 
-        let stack = RowStack::new(&[row.upcast_ref(), heading.upcast_ref()]);
-        PositionWidgets { stack, row, value, gain, warning, heading, heading_label, chevron }
+        let depot = DepotHeadingWidgets::new();
+        let stack = RowStack::new(&[row.upcast_ref(), heading.upcast_ref(), depot.line.upcast_ref()]);
+        stack.set_focus_target(&depot.line, &depot.add);
+        PositionWidgets { stack, row, value, gain, warning, heading, heading_label, chevron, depot }
     }
 
     /// Shows `item`; returns what a screen reader reads when its list item
-    /// has the focus (nothing for the heading, whose button has it).
+    /// has the focus (nothing for the headings, whose buttons have it).
     fn bind(&self, item: &HoldingsItem, state: &State) -> String {
         match item {
+            HoldingsItem::Depot(heading) => {
+                self.depot.bind(heading, state.settings.get());
+                self.stack.show(&self.depot.line);
+                String::new()
+            }
             HoldingsItem::Position(row) => {
-                let texts = depot_rows::position_texts(row, state.statement_date.get(), state.settings.get());
+                // Closed positions follow those of all depots: they say whose.
+                let depot = state.depot_name(row.account_id).filter(|_| row.closed);
+                let statement_date = state.statement_date(row.account_id);
+                let texts = depot_rows::position_texts(row, statement_date, depot.as_deref(), state.settings.get());
                 self.row.set_title(&texts.title);
                 self.row.set_subtitle(&texts.subtitle);
                 self.value.set_label(&texts.value);
@@ -1247,7 +1404,8 @@ fn movement_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
                 }
                 MovementItem::Entry(row) => {
                     let settings = state.settings.get();
-                    let texts = depot_rows::entry_texts(row, true, settings);
+                    let depot = state.depot_name(row.entry.account_id);
+                    let texts = depot_rows::entry_texts(row, true, depot.as_deref(), settings);
                     widgets.entry.show(&texts, settings);
                     widgets.stack.show(&widgets.entry.row);
                     texts.accessible
@@ -1568,10 +1726,16 @@ impl Detail {
         self.mismatch_buttons.set_visible(!actions.is_empty());
     }
 
-    fn fill(&self, data: &DetailData, settings: Settings) {
+    /// Shows `data`; `depot` names the position's depot where the tab shows
+    /// several.
+    fn fill(&self, data: &DetailData, depot: Option<&str>, settings: Settings) {
         let detail = &data.detail;
         self.page.set_title(&data.name);
-        self.identifiers.set_label(&detail.identifiers);
+        let identifiers = match depot {
+            Some(depot) => format!("{depot} · {}", detail.identifiers),
+            None => detail.identifiers.clone(),
+        };
+        self.identifiers.set_label(&identifiers);
         let kinds: Vec<&str> = data.kinds.iter().map(String::as_str).collect();
         self.kind.set_model(Some(&gtk::StringList::new(&kinds)));
         self.kind.set_selected(data.kind_selected);
@@ -1610,7 +1774,7 @@ impl Detail {
                     }
                 }
             });
-            widgets.show(&depot_rows::entry_texts(row, false, settings), settings);
+            widgets.show(&depot_rows::entry_texts(row, false, None, settings), settings);
             self.entries.append(&widgets.row);
         }
         self.entries.set_visible(!data.entries.is_empty());
@@ -1757,8 +1921,10 @@ mod tests {
         let expected: Vec<Option<Request>> = items
             .iter()
             .map(|item| match item {
-                HoldingsItem::Position(row) => Some(Request::OpenDetail(row.security_id)),
-                HoldingsItem::ClosedHeading { .. } => None,
+                HoldingsItem::Position(row) => {
+                    Some(Request::OpenDetail(PositionRef { account: DEPOT, security: row.security_id }))
+                }
+                HoldingsItem::Depot(_) | HoldingsItem::ClosedHeading { .. } => None,
             })
             .collect();
         assert_eq!(expected.iter().filter(|request| request.is_some()).count(), 2, "{items:?}");
@@ -1787,8 +1953,8 @@ mod tests {
             assert_eq!(request, movement_request(item), "{item:?}");
             match (item, request) {
                 (MovementItem::Entry(row), Some(Request::OpenEntry(entry))) => {
-                    assert_eq!(entry, row.entry.id);
-                    opened.push(entry);
+                    assert_eq!(entry, EntryRef { account: DEPOT, id: row.entry.id });
+                    opened.push(entry.id);
                 }
                 (MovementItem::Month(..), None) => {}
                 other => panic!("unexpected {other:?}"),
@@ -1803,7 +1969,7 @@ mod tests {
     struct Asked {
         actions: RefCell<Vec<HoldingsAction>>,
         /// The positions whose detail it looked up.
-        details: RefCell<Vec<u64>>,
+        details: RefCell<Vec<PositionRef>>,
     }
 
     /// A view of `database`'s depot with its closed positions shown, as the
@@ -1812,14 +1978,14 @@ mod tests {
     fn unshown_view(database: &Database) -> (Rc<HoldingsView>, adw::ApplicationWindow, Rc<Asked>) {
         let asked = Rc::new(Asked::default());
         let (details, actions) = (Rc::clone(&asked), Rc::clone(&asked));
-        let source = move |_, security| {
-            details.details.borrow_mut().push(security);
+        let source = move |account, security| {
+            details.details.borrow_mut().push(PositionRef { account, security });
             None
         };
         let view =
             HoldingsView::new(Box::new(source), Box::new(move |action| actions.actions.borrow_mut().push(action)));
         let today = Date::new(2026, 6, 1).unwrap();
-        view.update(database, DEPOT, false, None, Settings::default(), today);
+        view.update(database, &[DEPOT], "Investments", Settings::default(), today);
         view.state.request(Request::ToggleClosed);
         // A list view has rows only in a window.
         let window = adw::ApplicationWindow::builder().content(view.widget()).build();
@@ -1942,7 +2108,9 @@ mod tests {
                         let _ = press(list.upcast_ref(), key) || press(&focus, key);
                         let details = asked.details.take().into_iter().map(Request::OpenDetail);
                         let entries = asked.actions.take().into_iter().filter_map(|action| match action {
-                            HoldingsAction::OpenEntry { account: DEPOT, entry } => Some(Request::OpenEntry(entry)),
+                            HoldingsAction::OpenEntry { account, entry } => {
+                                Some(Request::OpenEntry(EntryRef { account, id: entry }))
+                            }
                             _ => None,
                         });
                         let opened: Vec<Request> = details.chain(entries).collect();
@@ -1986,7 +2154,7 @@ mod tests {
         for (index, entry) in opened.iter().enumerate() {
             for (change, gone) in CHANGES.iter().zip([false, false, true]) {
                 let mut database = database.clone();
-                change(&mut database, entry.entry);
+                change(&mut database, entry.entry.id);
                 let after = list_of(&database);
                 let position = entry.focus_position(&after).unwrap();
                 let neighbour = opened.get(index + 1).unwrap_or(&opened[opened.len() - 2]).entry;
@@ -2015,8 +2183,9 @@ mod tests {
                     let before = scrolled();
                     assert!(before > 0.0);
 
-                    change(&mut database, opened.entry);
-                    view.update(&database, DEPOT, false, None, Settings::default(), Date::new(2026, 6, 1).unwrap());
+                    change(&mut database, opened.entry.id);
+                    let today = Date::new(2026, 6, 1).unwrap();
+                    view.update(&database, &[DEPOT], "Investments", Settings::default(), today);
                     lay_out(&view);
                     gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
                     view.return_focus(opened);
@@ -2028,7 +2197,9 @@ mod tests {
                     let expected = opened.focus_position(&view.movements).unwrap();
                     let expected = request_at(&view.movements, expected, movement_request);
                     let entries = asked.actions.take().into_iter().filter_map(|action| match action {
-                        HoldingsAction::OpenEntry { entry, .. } => Some(Request::OpenEntry(entry)),
+                        HoldingsAction::OpenEntry { account, entry } => {
+                            Some(Request::OpenEntry(EntryRef { account, id: entry }))
+                        }
                         _ => None,
                     });
                     assert_eq!(entries.collect::<Vec<_>>(), Vec::from_iter(expected));
@@ -2052,6 +2223,190 @@ mod tests {
                 assert_eq!((items(list).len(), focused(list)), (rows, Some(1)));
             }
             window.destroy();
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Several depots
+    // -----------------------------------------------------------------------
+
+    const SECOND: u64 = 2;
+
+    fn security_named(database: &Database, name: &str) -> u64 {
+        database.securities().iter().find(|security| security.name == name).unwrap().id
+    }
+
+    /// [`depot`] and a second depot holding the same security ("Held"),
+    /// bought in March.
+    fn two_depots() -> Database {
+        let mut database = depot();
+        let zero = Money::zero(Currency::EUR);
+        assert_eq!(database.add_account("Investments", "Retirement".into(), AccountType::Depot, zero), SECOND);
+        let held = security_named(&database, "Held");
+        database.add_security_entry(SECOND, draft(held, 3, EntryKind::Buy(trade(2)))).unwrap();
+        database
+    }
+
+    fn today() -> Date {
+        Date::new(2026, 6, 1).unwrap()
+    }
+
+    fn items_of<T: Clone + 'static>(store: &gio::ListStore) -> Vec<T> {
+        (0..store.n_items())
+            .map(|position| store.item(position).and_downcast::<glib::BoxedAnyObject>().unwrap().borrow::<T>().clone())
+            .collect()
+    }
+
+    #[test]
+    fn one_depot_in_a_group_shows_exactly_its_own_page() {
+        crate::display_test::with_gtk(|| {
+            let database = depot();
+            let (view, window, _) = unshown_view(&database);
+
+            let rows = depot_rows::position_rows(&database, DEPOT, 2026);
+            let expected = depot_rows::holdings_items(rows, PositionSort::Value, None, true);
+            assert_eq!(items_of::<HoldingsItem>(&view.positions), expected);
+            assert_eq!(view.name.label(), "Broker", "the depot's name, not the group's");
+            assert!(view.add_button.get_visible(), "add");
+            assert!(view.prices_line.get_visible(), "prices");
+            let menu = view.add_button.menu_model().unwrap();
+            let section = menu.item_link(0, gio::MENU_LINK_SECTION).unwrap();
+            let target = section.item_attribute_value(0, gio::MENU_ATTRIBUTE_TARGET, None).unwrap();
+            assert_eq!(target.get::<u64>(), Some(DEPOT), "its menu acts on it");
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn several_depots_show_their_sums_and_each_its_positions_under_its_heading() {
+        crate::display_test::with_gtk(|| {
+            let database = two_depots();
+            let (view, window, asked) = unshown_view(&database);
+            view.update(&database, &[DEPOT, SECOND], "Investments", Settings::default(), today());
+
+            let pages: Vec<DepotPage> =
+                [DEPOT, SECOND].map(|id| depot_rows::depot_page(&database, id, today()).unwrap()).to_vec();
+            let items: Vec<HoldingsItem> = items_of(&view.positions);
+            // Other depots than before: the closed positions are collapsed again.
+            assert_eq!(items, depot_rows::holdings_items_by_depot(&pages, PositionSort::Value, None, false));
+            assert_eq!(view.name.label(), "Investments");
+            assert!(!view.add_button.get_visible(), "each heading has its own");
+            assert!(!view.prices_line.get_visible());
+
+            // The same security in both depots: each row opens its own.
+            let held = security_named(&database, "Held");
+            let opened: Vec<Option<Request>> = items.iter().map(position_request).collect();
+            for account in [DEPOT, SECOND] {
+                let position = PositionRef { account, security: held };
+                assert!(opened.contains(&Some(Request::OpenDetail(position))), "{opened:?}");
+                view.state.request(Request::OpenDetail(position));
+            }
+            let looked_up = asked.details.take();
+            assert_eq!(looked_up, [DEPOT, SECOND].map(|account| PositionRef { account, security: held }));
+
+            // Each heading's "+" menu acts on its depot.
+            view.navigation.activate_action("holdings.add-security", Some(&SECOND.to_variant())).unwrap();
+            assert_eq!(asked.actions.take(), [HoldingsAction::AddSecurity { account: SECOND }]);
+
+            // One list of all movements, each opening the entry of its depot.
+            let movements: Vec<MovementItem> = items_of(&view.movements);
+            let expected = depot_rows::movement_items(depot_rows::depots_movement_rows(&database, &[DEPOT, SECOND]));
+            assert_eq!(movements, expected);
+            let accounts: Vec<u64> = movements
+                .iter()
+                .filter_map(|item| match movement_request(item) {
+                    Some(Request::OpenEntry(entry)) => Some(entry.account),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(accounts, [DEPOT, DEPOT, DEPOT, SECOND], "newest first, from both depots");
+
+            // "Show all purchases and sales" of one position: of its depot only.
+            view.show_movements_of(Some(PositionRef { account: SECOND, security: held }));
+            let only: Vec<MovementItem> = items_of(&view.movements);
+            assert!(
+                matches!(only.as_slice(), [MovementItem::Month(..), MovementItem::Entry(row)] if row.entry.account_id == SECOND)
+            );
+            assert_eq!(view.movements_banner.title(), "Only “Held” in “Retirement”");
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn a_refresh_without_changes_keeps_every_row_of_several_depots() {
+        crate::display_test::with_gtk(|| {
+            let database = two_depots();
+            let (view, window, _) = unshown_view(&database);
+            view.update(&database, &[DEPOT, SECOND], "Investments", Settings::default(), today());
+            let changes = Rc::new(Cell::new(0));
+            for store in [&view.positions, &view.movements] {
+                let changes = Rc::clone(&changes);
+                store.connect_items_changed(move |_, _, _, _| changes.set(changes.get() + 1));
+            }
+
+            view.update(&database, &[DEPOT, SECOND], "Investments", Settings::default(), today());
+            assert_eq!(changes.get(), 0);
+
+            // Renamed: every row that names it shows anew.
+            let mut renamed = database.clone();
+            renamed.account_mut(SECOND).unwrap().name = "Pension".into();
+            view.update(&renamed, &[DEPOT, SECOND], "Investments", Settings::default(), today());
+            assert_eq!(changes.get(), 2);
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn the_keyboard_focus_reaches_every_row_and_heading_button_of_several_depots() {
+        crate::display_test::with_gtk(|| {
+            let database = two_depots();
+            let (view, window, _) = unshown_view(&database);
+            view.update(&database, &[DEPOT, SECOND], "Investments", Settings::default(), today());
+            view.state.request(Request::ToggleClosed);
+            let list = &view.positions_view;
+            lay_out(&view);
+            // Broker, Held; Retirement, Held; Closed Positions, Sold.
+            let rows = items(list);
+            assert_eq!(rows.len(), 6);
+            // Each heading by its button, which says what the heading shows.
+            let down: Vec<(Option<usize>, bool)> =
+                [(0, true), (1, false), (2, true), (3, false), (4, true), (5, false)]
+                    .map(|(row, button)| (Some(row), button))
+                    .to_vec();
+            let up: Vec<(Option<usize>, bool)> = down.iter().rev().copied().collect();
+            let on_button =
+                || gtk::prelude::GtkWindowExt::focus(&window).is_some_and(|focus| focus.is::<gtk::Button>());
+            for (direction, expected) in [
+                (gtk::DirectionType::TabForward, &down),
+                (gtk::DirectionType::Down, &down),
+                (gtk::DirectionType::TabBackward, &up),
+                (gtk::DirectionType::Up, &up),
+            ] {
+                let first = expected[0].0.unwrap();
+                assert!(rows[first].grab_focus(), "{direction:?}");
+                let mut passed = vec![(focused(list), on_button())];
+                while passed.len() < rows.len() && list.child_focus(direction) {
+                    passed.push((focused(list), on_button()));
+                }
+                assert_eq!(passed, *expected, "{direction:?}");
+            }
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn a_depot_s_heading_fits_the_least_window_with_large_text() {
+        crate::display_test::with_gtk(|| {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                let heading = DepotHeadingWidgets::new();
+                heading.title.set_label(&LONG_NAME.repeat(3));
+                heading.subtitle.set_label("prices from 30 Sep");
+                heading.value.set_label("1.234.567,89 €");
+                heading.gain.set_label(&breaking_between_parts("+123.456,78 € · +11,1 %"));
+                let least = heading.line.measure(gtk::Orientation::Horizontal, -1).0;
+                assert!(least <= LEAST_ROOM, "{scale}: {least}");
+            }
         });
     }
 
@@ -2171,7 +2526,7 @@ mod tests {
                 ] {
                     let case = format!("{case}, {actions:?}");
                     data.actions = actions;
-                    detail.fill(&data, Settings::default());
+                    detail.fill(&data, None, Settings::default());
                     assert_detail_fits(&detail, t, &case);
                 }
                 // A position without any figures or entries.
@@ -2191,7 +2546,7 @@ mod tests {
                     ..data.detail
                 };
                 data = DetailData { detail: nothing, entries: vec![], history: vec![], duplicate: None, ..data };
-                detail.fill(&data, Settings::default());
+                detail.fill(&data, None, Settings::default());
                 assert_detail_fits(&detail, t, &format!("{case}, without figures"));
             });
         });
@@ -2342,7 +2697,7 @@ mod tests {
                 let detail = Detail::new();
                 let mut data = full_detail(t);
                 data.actions = vec![AddPurchase, AddSplit, UseBankAverage];
-                detail.fill(&data, Settings::default());
+                detail.fill(&data, None, Settings::default());
                 let content = detail.page.child().and_downcast::<adw::ToolbarView>().unwrap().content();
                 let viewport = content.and_downcast::<gtk::ScrolledWindow>().unwrap().child().unwrap();
                 let body = viewport.first_child().unwrap();

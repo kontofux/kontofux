@@ -251,7 +251,7 @@ mod imp {
         pub(crate) reports_dirty: Cell<bool>,
         /// What the selection holds: decides the pages and the Overview's
         /// cards (see `kontofux_app::depot_rows::Pages`).
-        pub(crate) scope_content: Cell<ScopeContent>,
+        pub(crate) scope_content: RefCell<ScopeContent>,
         /// The Holdings tab's content (one securities account), built once.
         pub(crate) holdings_view: OnceCell<Rc<HoldingsView>>,
         /// Whether the Holdings tab must catch up before it is next shown.
@@ -1071,25 +1071,18 @@ impl KontofuxWindow {
         {
             return;
         }
-        let ScopeContent::OneDepot(account_id) = imp.scope_content.get() else {
+        let depots = imp.scope_content.borrow().depots.clone();
+        if depots.is_empty() {
             return;
-        };
+        }
         let app = self.app();
         let session_ref = app.session();
         let Some(session) = session_ref.as_ref() else {
             return;
         };
         let database = &session.database;
-        let link = database.account_link(account_id);
-        let services = link.and_then(|link| link.services);
-        self.holdings_view().update(
-            database,
-            account_id,
-            link.is_some(),
-            services.as_ref(),
-            app.settings(),
-            kontofux_app::dates::today(),
-        );
+        let name = kontofux_app::accounts::selection_name(database, imp.selected_filter.get());
+        self.holdings_view().update(database, &depots, &name, app.settings(), kontofux_app::dates::today());
         imp.holdings_dirty.set(false);
     }
 
@@ -1916,18 +1909,24 @@ mod tests {
             assert!(SESSION_ACTIONS.contains(&action), "{action}");
         }
     }
-    /// The switcher with every page a selection may have, in German and with
-    /// large text: in the header its names aren't shortened, and in a window
-    /// narrower than that it is at the bottom.
+    /// The switcher with the pages of each kind of selection (see
+    /// `depot_rows::Pages`: securities accounts, cash accounts, both), in
+    /// German and with large text: in the header its names aren't shortened,
+    /// and in a window narrower than that it is at the bottom.
     #[test]
     fn the_view_switcher_is_in_the_header_only_where_it_fits() {
         crate::display_test::with_gtk(|| {
-            let titles = ["Overview", "Transactions", "Holdings", "Reports", "Statements"];
+            let selections: [&[&str]; 3] = [
+                &["Overview", "Holdings", "Statements"],
+                &["Overview", "Transactions", "Reports", "Statements"],
+                &["Overview", "Transactions", "Holdings", "Reports", "Statements"],
+            ];
             for scale in [1.0, 1.5, 2.0] {
                 let _scaled = crate::display_test::text_scale(scale);
-                for pages in 3..=titles.len() {
+                for titles in selections {
+                    let pages = titles.len();
                     let stack = adw::ViewStack::new();
-                    for title in titles.iter().rev().take(pages) {
+                    for title in titles {
                         let title = crate::display_test::german(title).unwrap();
                         stack.add_titled_with_icon(&gtk::Box::default(), None, title, "reports-symbolic");
                     }

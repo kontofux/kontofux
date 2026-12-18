@@ -90,7 +90,7 @@ impl KontofuxWindow {
         let database = &session.database;
         let account_ids = self.selected_account_ids(database);
         let account_ids = account_ids.as_deref();
-        self.show_depot_cards(database, imp.scope_content.get(), settings);
+        self.show_depot_cards(database, &imp.scope_content.borrow(), settings);
 
         // Amounts in different currencies are never added together (see
         // `Database::overview_figures`); each currency present is rendered
@@ -140,12 +140,12 @@ impl KontofuxWindow {
             .filter(|account| !matches!(filter, AccountFilter::Account(id) if account.id != id))
             .map(|account| (account.id, account.account_type))
             .collect();
-        let content = depot_rows::scope_content(&accounts, matches!(filter, AccountFilter::Account(_)));
-        imp.scope_content.set(content);
+        let content = ScopeContent::of(&accounts, matches!(filter, AccountFilter::Account(_)));
         // Without any account, the window shows "No Accounts Yet" instead.
-        let page = if content == ScopeContent::NoAccounts { "empty-group" } else { "figures" };
+        let page = if content.is_empty() { "empty-group" } else { "figures" };
         imp.overview_stack.set_visible_child_name(page);
-        let pages = Pages::of(content);
+        let pages = Pages::of(&content);
+        imp.scope_content.replace(content);
         self.set_switcher_pages(pages.count());
         let stack = &imp.view_stack;
         if let Some(fallback) = stack.visible_child_name().and_then(|shown| pages.fallback(&shown)) {
@@ -158,7 +158,6 @@ impl KontofuxWindow {
         ] {
             stack.page(child).set_visible(pages.shows(name));
         }
-        self.transactions_view().set_only_depots(content == ScopeContent::OnlyDepots);
     }
 
     /// Shows the Overview's cards for what the selection holds: of one
@@ -167,19 +166,19 @@ impl KontofuxWindow {
     fn show_depot_cards(
         &self,
         database: &kontofux_core::Database,
-        content: ScopeContent,
+        content: &ScopeContent,
         settings: kontofux_core::Settings,
     ) {
         let imp = self.imp();
         let depot = self.depot_overview();
-        let one_depot = matches!(content, ScopeContent::OneDepot(_));
-        imp.summary_cards.set_visible(!one_depot);
-        imp.income_card.set_visible(content == ScopeContent::Mixed);
-        depot.set_shown(one_depot);
-        if let ScopeContent::OneDepot(account_id) = content {
+        let selected_depot = content.selected_depot();
+        imp.summary_cards.set_visible(selected_depot.is_none());
+        imp.income_card.set_visible(content.cash);
+        depot.set_shown(selected_depot.is_some());
+        if let Some(account_id) = selected_depot {
             depot.update(database, account_id, settings, kontofux_app::dates::today());
         }
-        let (title, empty) = if content == ScopeContent::Mixed {
+        let (title, empty) = if content.cash {
             (
                 gettext("Financial Development"),
                 gettext("Your balance’s development shows here once there are transactions in at least two periods."),

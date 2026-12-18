@@ -43,7 +43,8 @@ pub enum Change {
     /// Only what the account sidebar and the Statements tab show besides
     /// balances: stored statements, bank links, remembered deletions, the
     /// order of accounts and groups, groups without accounts, whether a
-    /// group shows its total.
+    /// group shows its total. The Holdings tab shows the order of its
+    /// depots.
     Sidebar,
     /// Nothing the main window shows: payment orders, connection settings,
     /// banking backend state, the address book's contacts (changed only
@@ -97,7 +98,7 @@ pub struct Views {
     /// The summary and the balance chart.
     pub overview: bool,
     pub transactions: bool,
-    /// The Holdings tab of a securities account.
+    /// The Holdings tab, which also shows its depots' names and order.
     pub holdings: bool,
     /// The Reports tab, which shows the analysis (the GNOME app's
     /// `analysis`): a
@@ -139,7 +140,7 @@ impl Change {
             Change::Categorisation => Views { transactions: true, reports: true, ..Views::default() },
             Change::ReportSettings => Views { reports: true, ..Views::default() },
             Change::TransactionMarks => Views { transactions: true, ..Views::default() },
-            Change::Sidebar => Views { sidebar: true, statements: true, ..Views::default() },
+            Change::Sidebar => Views { sidebar: true, holdings: true, statements: true, ..Views::default() },
             Change::Hidden => Views::default(),
         }
     }
@@ -156,8 +157,9 @@ mod tests {
             sidebar,
             overview,
             transactions,
-            // Depot data changes with the ledger only.
-            holdings: sidebar && overview && transactions && reports,
+            // Depot data changes with the ledger only, the depots' names and
+            // order with the sidebar.
+            holdings: sidebar,
             reports,
             // What the sidebar tells about accounts but their balances.
             statements: sidebar,

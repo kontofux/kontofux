@@ -771,8 +771,6 @@ pub(crate) struct TransactionsView {
     selection_banner: adw::Banner,
     actions: gio::SimpleActionGroup,
     add: Rc<AddButton>,
-    /// The selection holds only securities accounts.
-    only_depots: Cell<bool>,
     state: Rc<State>,
 }
 
@@ -864,7 +862,6 @@ impl TransactionsView {
             selection_banner,
             actions,
             add,
-            only_depots: Cell::new(false),
             state,
         });
         view.root.append(&view.selection_banner);
@@ -891,14 +888,6 @@ impl TransactionsView {
         });
         view.update_empty_state();
         view
-    }
-
-    /// Whether the tab shows only securities accounts (which have no
-    /// transactions): its empty page says where to look instead.
-    pub(crate) fn set_only_depots(&self, only_depots: bool) {
-        if self.only_depots.replace(only_depots) != only_depots {
-            self.update_empty_state();
-        }
     }
 
     /// Offers transfers from `sender` on the "+" button (see
@@ -1047,12 +1036,7 @@ impl TransactionsView {
             (list.is_empty(), list.has_no_rows())
         };
         if empty {
-            if no_rows && self.only_depots.get() {
-                self.empty.set_title(&gettext("No Transactions"));
-                self.empty.set_plain_description(&gettext(
-                    "Securities accounts have no transactions: purchases and sales appear on the paying account, and each securities account shows its own on its Holdings page.",
-                ));
-            } else if no_rows {
+            if no_rows {
                 self.empty.set_title(&gettext("No Transactions"));
                 self.empty.set_plain_description(&gettext(
                     "Add one with the + button, import a statement file or synchronize with your bank.",

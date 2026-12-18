@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use kontofux_core::{AccountGroup, Currency, Database, Money, MoneyError, Settings};
 
 use crate::depot_rows::money_text;
-use crate::i18n::ngettext;
+use crate::i18n::{gettext, ngettext};
 
 /// Shown instead of a figure that couldn't be computed (an overflow,
 /// which only absurd amounts can cause).
@@ -33,6 +33,16 @@ pub enum AccountFilter {
     All,
     Account(u64),
     Group(u64),
+}
+
+/// The name of the selection `filter`: "All Accounts", or its group's or
+/// account's; empty if that is gone.
+pub fn selection_name(database: &Database, filter: AccountFilter) -> String {
+    match filter {
+        AccountFilter::All => gettext("All Accounts"),
+        AccountFilter::Group(id) => database.group(id).map(|group| group.name.clone()).unwrap_or_default(),
+        AccountFilter::Account(id) => database.account(id).map(|account| account.name.clone()).unwrap_or_default(),
+    }
 }
 
 /// What the sidebar shows about accounts besides their balance, by
@@ -172,6 +182,18 @@ mod tests {
 
     fn eur(minor: i64) -> Money {
         Money::from_minor(minor, Currency::EUR)
+    }
+
+    #[test]
+    fn a_selection_is_named_by_its_group_or_account() {
+        let mut db = Database::default();
+        let giro = db.add_account("Everyday", "Giro".into(), AccountType::Checking, eur(0));
+        let group = db.group_of(giro).unwrap().id;
+
+        assert_eq!(selection_name(&db, AccountFilter::All), "All Accounts");
+        assert_eq!(selection_name(&db, AccountFilter::Group(group)), "Everyday");
+        assert_eq!(selection_name(&db, AccountFilter::Account(giro)), "Giro");
+        assert_eq!(selection_name(&db, AccountFilter::Group(group + 100)), "");
     }
 
     /// The total the sidebar shows of a group with these balances.
