@@ -665,7 +665,8 @@ count on today), then:
 - **Periods** (`reports/periods.rs`): from salary to salary (booking dates,
   pending counts; an estimated start at the pay day of a salary still
   missing 20 days later, kept once it arrives, and pay-day dates before the
-  first one; an earlier employer's
+  first one; a salary less than 20 days after the one before starts no period
+  while the regular one is due, unless in December; an earlier employer's
   salaries before the current one's first), else calendar months or a fixed
   start day; at most 600, the newest. Each report cycle in use has its own
   plan (`ScopePlan`): a query's `ReportScope` (`All`, `Group(id)`,
@@ -676,9 +677,11 @@ count on today), then:
 - **Aggregation** (`reports/aggregate.rs`): queries per scope (`ReportScope`)
   in the scope's most common currency (others listed, never converted):
   `period_report`, `trend`, `category_trend`, `drill_down`, `usual`. Income
-  is what was earned (net of income taken back), spending what was spent (net
-  of refunds, never below zero: in a period with more refunded than spent the
-  rest is income). Money moved is neither and has its own figures
+  is what was earned (net of income taken back: money out to a salary's
+  payer of its amount, or "Storno Gehalt", is filed under Salary), spending
+  what was spent (net of refunds per top-level category, never below zero:
+  what came back beyond what was spent in a category, a tax refund, is
+  income). Money moved is neither and has its own figures
   (`moved_in`, `moved_out`): transfers to or from an account outside the
   scope, saving categories, and excluded categories. `left_over` = income -
   spending + moved in - moved out is always the balance change of the scope's
@@ -688,13 +691,22 @@ count on today), then:
   between two accounts in the scope is ignored, so is a securities purchase
   or sale between a cash account and a securities account in it: by its
   linked entry, else by its text (`AssignmentSource::SecuritiesTrade`,
-  `depot::SecuritiesTrades`). Which securities account a text means may be
+  `depot/trade_text.rs`: only strong evidence, a word that names a trade, a
+  securities word with a trade word, or a trade word with an ISIN, WKN, the
+  depot's number or bank; never fees, interest, taxes or loans, nor a
+  dividend unless sold; built-in categories but savings win; a test table of
+  German and English bank texts). Which securities account a text means may be
   open: it stays in the scope only if all it may be with are in it (those
   paid from the booking's account, else those of which no such account is
   known), else it is moved to or from savings. Dividends and interest are
-  income. A card bill without its booking on the card is ignored where the
-  card's purchases are in the scope, moved to the card where they are outside
-  it, and spending for the time before the card's history. An entry dated
+  income. A transfer to an account in the scope from before Kontofux knows
+  its transactions is moved (spending for a credit card), one to an account
+  in another currency too. A card bill without its booking on the card is
+  ignored where the purchases of the cards it may be for (by the scheme its
+  text names) are in the scope, moved to the card where they are outside it,
+  and spending for a card not in Kontofux or from before the card's history.
+  A property test checks that every booked transaction of every scope is in
+  exactly one figure or internal with its other side present. An entry dated
   after the current period's end isn't counted yet (`Forecast::ahead`).
   `PeriodReport::overspent` (the "more spent than received" warning) needs
   the balance to have dropped too, and never applies to credit cards alone.
@@ -705,17 +717,21 @@ count on today), then:
   left over, the savings rate below the chart, the pace, budget suggestions
   and everyday spending in the forecast, meant to tell what the next periods
   bring: the median of up to 12 complete periods, or of those since a lasting
-  change (the latest three or more on another level than those before), so a
-  one-off never moves it and a pay rise or new rent counts from the third
-  period on. Payments that come every two months or less often are taken out
+  change (the latest three or more, all but one in four beyond the periods
+  before, at least 5 % away and about alike), so a one-off never moves it, a
+  pay rise or new rent counts from the third period on and a fall with an
+  extra payment in it from the fourth. Left over is usual income less usual
+  spending plus the money usually moved. Payments that come every two months or less often are taken out
   of the periods and count with their share of a month (not in the pace and
   the forecast, where they are due on their day). With fewer than three
   complete periods nothing is usual. The tests compare the method with
   others on typical histories. Single categories have their mean over the
   same periods instead: most have periods without any spending, where a
   median is 0. A period is complete if it is over, began after the scope's
-  first transaction and no checking account in regular use has a gap in its
-  history there (`ScopePlan::gaps`). A running period is compared only by
+  first transaction and no account of the scope has a gap in its history
+  there (`ScopePlan::gaps`): a checking account in regular use without any
+  transaction (and the periods at the gap's edges), or an account that
+  received transfers before its history starts. A running period is compared only by
   the same day (the pace), never with whole ones.
 - **Budgets** (`reports/budgets.rs`): `budgets(scope, index)` per report
   period, whatever the period mode (a period's limit is the last one starting
