@@ -30,7 +30,7 @@
 //! The challenge data names the order: only its size is ever logged.
 
 use kontofux_banking::hhd::FlickerCode;
-use kontofux_banking::{image, TanChallenge, TanPrompt};
+use kontofux_banking::{image, Interrupted, TanChallenge, TanPrompt};
 use kontofux_fints_banking::blocking::{Stepped, Store, Transport};
 use kontofux_fints_banking::ops::Operation as Call;
 use kontofux_fints_banking::{EmbeddedChallenge, MatrixCode, Request, Tan, TanPresentation};
@@ -58,7 +58,7 @@ pub(super) fn answer<T: Transport, S: Store, O: Request + Call>(
             let tan = Tan::new(secret.expose().to_owned());
             session.resume(challenge.answer(tan))
         }
-        Err(declined) => session.give_up(challenge.cancel(), declined),
+        Err(declined) => session.give_up(challenge.cancel(), declined == Interrupted::Cancelled),
     }
 }
 

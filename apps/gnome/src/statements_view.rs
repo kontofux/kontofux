@@ -646,7 +646,7 @@ mod tests {
                 let _scaled = crate::display_test::text_scale(scale);
                 let (view, _, window) = shown(&database(2));
                 view.fetch_button.set_visible(true);
-                let paused = "{schedule}, paused: your bank asked for a TAN. Use “Fetch New” once to go on.";
+                let paused = "{schedule}, paused: fetching failed on several days. Use “Fetch New” once to go on.";
                 view.show_automatic(Some(paused.replace("{schedule}", "Monthly on day 31 or the last one")));
                 for german in [false, true] {
                     if german {

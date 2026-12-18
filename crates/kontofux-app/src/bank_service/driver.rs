@@ -507,9 +507,22 @@ impl BankService {
         request: Request,
         steps: &StepNames,
         documents: Option<&dyn DocumentStore>,
-    ) -> Result<Response, BankFailure> {
-        run_with_pin(self, request, None, Hooks { documents, steps: Some(steps), ..Hooks::default() }).await.0
+    ) -> Fetched {
+        let pin_declined = Cell::new(false);
+        let hooks = Hooks { documents, steps: Some(steps), pin_declined: Some(&pin_declined), ..Hooks::default() };
+        let response = run_with_pin(self, request, None, hooks).await.0;
+        Fetched { response, pin_declined: pin_declined.get() }
     }
+}
+
+/// What [`BankService::fetch`] brought.
+#[derive(Debug)]
+pub struct Fetched {
+    pub response: Result<Response, BankFailure>,
+    /// The user declined a PIN prompt of the operation (cancelled it, or
+    /// let it go unanswered), which ended the operation. Not a Cancel of
+    /// another question, nor of the whole series.
+    pub pin_declined: bool,
 }
 
 fn setup_response(result: Result<Response, BankFailure>) -> Result<SetupResponse, BankFailure> {
@@ -603,6 +616,9 @@ async fn run_with_pin(
     let mut running = Running { service, active: Rc::clone(&active), hold: Some(app.hold_unlocked()), over: false };
     let result = drive(service, &active, request, hooks).await;
     active.close_dialogs();
+    if let Some(declined) = hooks.pin_declined {
+        declined.set(active.pin_declined.get());
+    }
     // The series' progress, which stays open, must not cover these notices.
     let series = active.display.as_ref().filter(|_| active.shares_progress());
     let pin = active.pin.take();
@@ -742,6 +758,8 @@ struct Active {
     /// What the operation is doing now, as the last step it reported is
     /// called: what its questions are for.
     step: RefCell<Option<String>>,
+    /// The user declined a PIN prompt (see [`Fetched::pin_declined`]).
+    pin_declined: Cell<bool>,
     /// Where its progress shows: its own dialog or its series' (see
     /// [`Active::shares_progress`]); `None` when the caller's own view
     /// shows it.
@@ -808,6 +826,7 @@ impl Active {
             bank_messages: RefCell::default(),
             steps: RefCell::default(),
             step: RefCell::default(),
+            pin_declined: Cell::new(false),
             display,
             scope,
             app: service.app.clone(),
@@ -1009,6 +1028,9 @@ impl Active {
                     }
                     active.apply_pin_changes();
                 }
+                if matches!(prompt, Prompt::Secret(_)) && matches!(reply.answer, Answer::Cancel) {
+                    active.pin_declined.set(true);
+                }
                 active.asking.borrow_mut().remove(&id);
                 // Answered: waiting on the bank again.
                 active.end_turn(id);
@@ -1139,6 +1161,8 @@ struct Hooks<'a> {
     outcome: Option<&'a dyn OutcomeRecorder>,
     /// What the steps the request reports are called.
     steps: Option<&'a StepNames>,
+    /// Set when the operation is over: whether the user declined its PIN.
+    pin_declined: Option<&'a Cell<bool>>,
 }
 
 /// Records what a request's outcome means in the database: in the same

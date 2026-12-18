@@ -219,6 +219,7 @@ fn every_account_s_turn_is_reported_the_statements_last() {
     app.sync(&request(), |_| {}).unwrap();
 
     let steps = [
+        Progress::LoggingIn,
         Progress::AccountData { account: 0 },
         Progress::AccountData { account: 1 },
         Progress::Statements { account: 0 },
@@ -238,7 +239,7 @@ fn a_tan_for_the_login_of_statements_alone_may_be_skipped() {
     let data = app.sync(&alone, |script| answers(script, &[fixtures::TAN])).unwrap();
     assert_eq!(outcomes(&data), [fetched(), fetched()]);
     assert!(app.tan_prompts()[0].skippable);
-    assert_eq!(app.steps()[0], Progress::Statements { account: 0 }, "named before the login");
+    assert_eq!(app.steps()[0], Progress::LoggingIn, "reported before the login");
 
     let data = app.sync(&alone, |script| script.answer(Answer::Skip)).unwrap();
     assert_eq!(outcomes(&data), [SyncStatements::Skipped, SyncStatements::Skipped]);
@@ -330,6 +331,33 @@ fn skipped_tans_leave_the_account_data_and_nothing_behind() {
         assert_account_data_arrived(&app.sync(&alone, |_| {}).unwrap());
         app.assert_only_the_pin_was_asked();
     }
+}
+
+/// An approval the bank allows no further check of, or a prompt nobody
+/// answered in time, is no Cancel: the statements are skipped as by the
+/// user, and the account data arrive.
+#[test]
+fn an_approval_without_checks_left_or_an_unanswered_tan_skips_the_statements() {
+    let method =
+        MockTanMethod::decoupled(fixtures::decoupled_method(), "pushTAN 2.0").approve_after_polls(5).max_polls(Some(1));
+    let mut app = asking_for_a_tan(&method, false);
+
+    let data = app
+        .sync(&request(), |script| {
+            for _ in 0..4 {
+                script.elapse();
+            }
+        })
+        .unwrap();
+
+    assert_account_data_arrived(&data);
+    assert_eq!(outcomes(&data), [SyncStatements::Skipped, SyncStatements::Skipped]);
+    assert!(app.stored().is_empty());
+
+    let mut app = asking_for_a_tan(&tan_methods()[0], false);
+    let data = app.sync(&request(), |script| script.fail(Interrupted::TimedOut)).unwrap();
+    assert_account_data_arrived(&data);
+    assert_eq!(outcomes(&data), [SyncStatements::Skipped, SyncStatements::NotTried], "the operation ended");
 }
 
 /// Cancel is not Skip: it ends the operation, and keeps the account data.

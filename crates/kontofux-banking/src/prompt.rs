@@ -233,6 +233,8 @@ pub enum Event {
 /// index in the request, so only the app words them, from its own data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Progress {
+    /// Logging in, before anything is fetched.
+    LoggingIn,
     /// The balances, transactions or securities of account `account` of
     /// [`crate::FetchRequest::accounts`].
     AccountData { account: u32 },

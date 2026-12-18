@@ -32,7 +32,7 @@ use kontofux_core::{Date, Pause, StatementOutcome, SyncError, Timestamp};
 
 use crate::accounts::new_statements_text;
 use crate::application::App;
-use crate::bank_progress::{securities_step, statements_step, transactions_step, StepNames};
+use crate::bank_progress::{bank_statements_step, securities_step, statements_step, transactions_step, StepNames};
 use crate::bank_service::{BankFailure, BankService, DocumentStore};
 use crate::change::Change;
 use crate::dates::{format_date, format_timestamp};
@@ -54,7 +54,7 @@ impl App {
     /// are due with them, through `service`: everything it brings is stored
     /// before this returns, account by account, and told in `report`. The
     /// sync started on the local day `today`; `series_cancelled` tells
-    /// whether the user cancelled it (rather than declined a question).
+    /// whether the user cancelled it (rather than declined the PIN).
     pub async fn synchronize_connection(
         &self,
         service: &Rc<BankService>,
@@ -65,9 +65,9 @@ impl App {
     ) {
         let receiver = Receiver::new(self, plan.statements.clone(), today);
         let documents = (!plan.statements.is_empty()).then_some(&receiver as &dyn DocumentStore);
-        let response = service.fetch(plan.request(), &self.sync_steps(plan), documents).await;
+        let fetched = service.fetch(plan.request(), &self.sync_steps(plan), documents).await;
         report.new_statements += receiver.stored();
-        let data = match response {
+        let data = match fetched.response {
             Ok(Response::AccountData(data)) => Ok(data),
             Ok(_) => Err(BankFailure::Interrupted("unexpected response to a fetch request".into())),
             Err(failure) => Err(failure),
@@ -87,8 +87,14 @@ impl App {
                 }
             }
             // Only statements were due, and the user declined the PIN: not
-            // asked again today, and the next connection's turn.
-            Err(failure) if plan.accounts.is_empty() && failure.is_cancelled() && !series_cancelled() => {
+            // asked again today, and the next connection's turn. Any other
+            // Cancel stops the synchronization, as everywhere.
+            Err(failure)
+                if plan.accounts.is_empty()
+                    && failure.is_cancelled()
+                    && fetched.pin_declined
+                    && !series_cancelled() =>
+            {
                 let declined = plan.statements.iter().map(|s| (s.account_id, Some(StatementOutcome::Declined)));
                 self.record_statement_attempts(today, declined);
                 report.statements_declined.push(self.connection_name(plan.connection_id));
@@ -105,7 +111,9 @@ impl App {
         }
     }
 
-    /// What the steps of `plan` are called, by its accounts' names.
+    /// What the steps of `plan` are called, by its accounts' names. A login
+    /// for statements alone is for those of all its accounts: it is named
+    /// by the bank connection.
     fn sync_steps(&self, plan: &ConnectionPlan) -> StepNames {
         let account_data = plan.accounts.iter().map(|planned| {
             let name = self.account_name(planned.account_id);
@@ -118,7 +126,9 @@ impl App {
             }
         });
         let statements = plan.statements.iter().map(|planned| statements_step(&self.account_name(planned.account_id)));
-        StepNames { account_data: account_data.collect(), statements: statements.collect() }
+        let logging_in =
+            plan.accounts.is_empty().then(|| bank_statements_step(&self.connection_name(plan.connection_id)));
+        StepNames { account_data: account_data.collect(), statements: statements.collect(), logging_in }
     }
 
     /// Keeps and reports what became of the statements of `plan`.
@@ -133,8 +143,7 @@ impl App {
             return;
         }
         let fetched = statements::fetched_with_sync(&plan.statements, results);
-        let attempts = fetched.iter().map(|f| (f.account_id, statements::outcome_with_sync(&f.outcome)));
-        self.record_statement_attempts(today, attempts);
+        self.record_statement_attempts(today, statements::attempts_with_sync(&fetched).into_iter());
         for FetchedWithSync { account_id, outcome } in fetched {
             let paused =
                 self.with_database(|db| db.account_link(account_id).and_then(|link| link.statement_fetch.pause()));

@@ -18,7 +18,8 @@
 //! user gives up or skips it, or a check could not be sent for want of the
 //! record (the library's store), the challenge is cancelled: the library
 //! then keeps an order as in doubt, since the approval may have been given
-//! all the same.
+//! all the same. Where the user may skip the call, anything but the user's
+//! Cancel skips it.
 //! The checks themselves write the record best effort, so they need no
 //! checkpoint and an approval may take as many as the bank allows.
 
@@ -51,7 +52,7 @@ pub(super) fn approve<T: Transport, S: Store, O: Request + Call>(
         if prompt.polls_left() == Some(0) {
             log::info!("the bank allows no further check of the approval");
             drop(approval);
-            return session.resume(challenge.cancel());
+            return session.give_up(challenge.cancel(), false);
         }
         let automatic = prompt.automatic_polling_allowed();
         let earliest = Instant::now() + super::bounded_wait(prompt.wait());
@@ -59,7 +60,7 @@ pub(super) fn approve<T: Transport, S: Store, O: Request + Call>(
             Some(open) => open,
             None => match op.await_approval(decoupled_prompt(prompt, retry, session.skippable())) {
                 Ok(opened) => approval.insert(opened),
-                Err(declined) => return session.give_up(challenge.cancel(), declined),
+                Err(declined) => return session.give_up(challenge.cancel(), declined == Interrupted::Cancelled),
             },
         };
         match wait(open, earliest, automatic) {
@@ -69,12 +70,13 @@ pub(super) fn approve<T: Transport, S: Store, O: Request + Call>(
                 approval = None;
                 retry = true;
                 let left = earliest.saturating_duration_since(Instant::now());
-                if !left.is_zero() && op.pause(left).is_err() {
-                    return session.resume(challenge.cancel());
+                let paused = if left.is_zero() { Ok(()) } else { op.pause(left) };
+                if let Err(stopped) = paused {
+                    return session.give_up(challenge.cancel(), stopped == Interrupted::Cancelled);
                 }
             }
             // The prompt is closed already.
-            Err(declined) => return session.give_up(challenge.cancel(), declined),
+            Err(declined) => return session.give_up(challenge.cancel(), declined == Interrupted::Cancelled),
         }
         match session.resume(challenge.poll())? {
             Ok(Step::Challenge(unsent)) if matches!(unsent.not_sent(), Some(CoreError::Store(_))) => {
@@ -82,7 +84,7 @@ pub(super) fn approve<T: Transport, S: Store, O: Request + Call>(
                 // again would fail the same way.
                 log::warn!("the approval could not be checked: the backend's record could not be stored");
                 drop(approval);
-                return session.resume(unsent.cancel());
+                return session.give_up(unsent.cancel(), false);
             }
             Ok(Step::Challenge(Challenge::Decoupled(pending))) => challenge = pending,
             // Approved (or refused, or another challenge): the prompt

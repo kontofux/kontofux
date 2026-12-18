@@ -40,7 +40,7 @@ mod tan;
 
 use std::time::Duration;
 
-use kontofux_banking::{BankError, Event, Interrupted, Operation};
+use kontofux_banking::{BankError, Event, Operation};
 use kontofux_fints_banking::blocking::{Bank, Stepped, Store, Transport};
 use kontofux_fints_banking::ops::Operation as Call;
 use kontofux_fints_banking::{Challenge, Credentials, Error, Reply, Request, Resume, Step};
@@ -169,18 +169,21 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
         self.asking == Asking::Skippable
     }
 
-    /// Gives up the challenge whose prompt the user `declined`: a skipped
-    /// one fails the call with [`Failure::Skipped`], any other goes on as
-    /// the library says (a cancelled call, an order in doubt).
+    /// Gives up the challenge `cancel` resumes; `user_cancelled` if the user
+    /// cancelled (the prompt or the whole operation). In a call the user may
+    /// skip, any other end skips it, like the user's Skip: a prompt
+    /// unanswered in time, an approval the bank allows no further check of.
+    /// The call then fails with [`Failure::Skipped`]; otherwise it goes on
+    /// as the library says (a cancelled call, an order in doubt).
     fn give_up<O: Request + Call>(
         &mut self,
         cancel: Resume<O>,
-        declined: Interrupted,
+        user_cancelled: bool,
     ) -> Result<Stepped<O::Value, O>, Failure> {
         let step = self.resume(cancel)?;
         match step {
-            Err(Error::Cancelled) if declined == Interrupted::Skipped => {
-                log::info!("the user skipped a TAN or approval; the operation goes on");
+            Err(Error::Cancelled) if self.skippable() && !user_cancelled => {
+                log::info!("a TAN or approval was skipped; the operation goes on");
                 Err(Failure::Skipped)
             }
             other => Ok(other),

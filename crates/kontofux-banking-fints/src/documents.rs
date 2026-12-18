@@ -77,6 +77,7 @@ pub fn fetch_statements<C: Connector>(
     request: &StatementsRequest,
 ) -> Result<Vec<AccountStatementsResult>, BankError> {
     let mut login = LoginOperation::open(connector, op, connection, Checkpoints::Available)?;
+    op.emit(Event::Progress(Progress::LoggingIn));
     let outcomes = login.per_account(
         &request.accounts,
         |account| account,
@@ -96,7 +97,7 @@ pub fn fetch_statements<C: Connector>(
 
 /// [`fetch_with_sync`] for a sync that fetches nothing else: it logs in
 /// first. A TAN or approval for the login the user may skip as well, which
-/// skips all of them.
+/// skips all of them (and ends the dialog the login was opening).
 ///
 /// # Errors
 ///
@@ -106,10 +107,8 @@ pub fn fetch_alone_with_sync<C: Connector>(
     wanted: &[AccountRef],
 ) -> Result<Vec<SyncStatementsResult>, BankError> {
     login.let_user_skip();
-    if !wanted.is_empty() {
-        // The login is for these statements.
-        login.op().emit(Event::Progress(Progress::Statements { account: 0 }));
-    }
+    // The login is for all of these statements.
+    login.op().emit(Event::Progress(Progress::LoggingIn));
     match login.log_in().and_then(|()| login.accounts()) {
         Ok(accounts) => Ok(fetch_with_sync(login, &accounts, wanted)),
         Err(Failure::Skipped) => Ok(wanted

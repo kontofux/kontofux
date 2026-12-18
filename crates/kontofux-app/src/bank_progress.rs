@@ -48,6 +48,9 @@ pub struct StepNames {
     pub account_data: Vec<String>,
     /// By the index of the request's accounts to fetch statements for.
     pub statements: Vec<String>,
+    /// While logging in, if the login is for something to name (it is for
+    /// everything that follows).
+    pub logging_in: Option<String>,
 }
 
 impl StepNames {
@@ -55,6 +58,7 @@ impl StepNames {
     /// have.
     pub fn of(&self, step: Progress) -> Option<&str> {
         let (names, account) = match step {
+            Progress::LoggingIn => return self.logging_in.as_deref(),
             Progress::AccountData { account } => (&self.account_data, account),
             Progress::Statements { account } => (&self.statements, account),
         };
@@ -79,6 +83,13 @@ pub fn securities_step(account: &str) -> String {
 pub fn statements_step(account: &str) -> String {
     // Translators: {account} is the name of an account.
     gettext("Fetching statements for {account}").replace("{account}", account)
+}
+
+/// The step of logging in to fetch only statements, those of every due
+/// account of the bank connection.
+pub fn bank_statements_step(connection: &str) -> String {
+    // Translators: {bank} is the name of a bank connection.
+    gettext("Fetching statements from {bank}").replace("{bank}", connection)
 }
 
 /// What the backend left out of a list of the bank's, as a sentence.
@@ -260,12 +271,16 @@ mod tests {
         let names = StepNames {
             account_data: vec![transactions_step("Giro"), securities_step("Depot")],
             statements: vec![statements_step("Giro")],
+            logging_in: None,
         };
         assert_eq!(names.of(Progress::AccountData { account: 0 }), Some("Fetching transactions for Giro"));
         assert_eq!(names.of(Progress::AccountData { account: 1 }), Some("Fetching securities for Depot"));
         assert_eq!(names.of(Progress::Statements { account: 0 }), Some("Fetching statements for Giro"));
         assert_eq!(names.of(Progress::Statements { account: 1 }), None, "not in the request");
         assert_eq!(names.of(Progress::AccountData { account: u32::MAX }), None);
+        assert_eq!(names.of(Progress::LoggingIn), None, "a login on its own is not named");
+        let alone = StepNames { logging_in: Some(bank_statements_step("Sparkasse")), ..names };
+        assert_eq!(alone.of(Progress::LoggingIn), Some("Fetching statements from Sparkasse"));
         assert_eq!(log_line(&Event::Progress(Progress::Statements { account: 0 })), None, "no log line");
     }
 

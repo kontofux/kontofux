@@ -222,7 +222,7 @@ impl App {
         let receiver = Receiver::new(self, plan.accounts.clone(), today);
         let names = plan.accounts.iter().map(|planned| statements_step(&self.account_name(planned.account_id)));
         let steps = StepNames { statements: names.collect(), ..StepNames::default() };
-        let response = service.fetch(plan.request(), &steps, Some(&receiver)).await;
+        let response = service.fetch(plan.request(), &steps, Some(&receiver)).await.response;
         fetched.stored += receiver.stored();
         let outcomes = match response? {
             Response::Statements(results) => statements::outcomes(&plan, results).map_err(BankFailure::Bank)?,

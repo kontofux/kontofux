@@ -265,6 +265,7 @@ impl BankBackend for TestBackend {
         fetch: &FetchRequest,
     ) -> Result<FetchedData, BankError> {
         lock(&self.bank).requests += 1;
+        op.emit(Event::Progress(Progress::LoggingIn));
         self.log_in(op)?;
         op.emit(Event::Log { severity: Severity::Info, text: "Umsätze werden abgerufen".into() });
         let approval = lock(&self.bank).approval;
@@ -1581,6 +1582,26 @@ fn a_pin_declined_for_statements_alone_skips_the_connection_for_the_day() {
     assert_eq!(report.statements_declined.len(), 1);
     assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::Declined), 0));
     assert!(!banking.statements_are_due(), "asked again tomorrow");
+}
+
+/// Cancel on the login's TAN, not the PIN: the synchronization stops, as
+/// everywhere, and the statements count as no attempt.
+#[test]
+fn a_tan_cancelled_for_statements_alone_cancels_the_synchronization() {
+    let banking = Banking::new("statements-alone-tan", full_sandbox());
+    let accounts = banking.fetch_statements_daily();
+    banking.shell.answers([Scripted::Types(PIN, false)]);
+
+    let report = sync_statements_alone(&banking, false);
+
+    assert_eq!(banking.shell.asked(), [("pin", true), ("tan", false)]);
+    let bank = banking.read(|db| db.bank_connection(banking.connection_id()).unwrap().name.clone());
+    let step = banking.shell.asked.borrow()[1].step.clone();
+    assert_eq!(step, Some(format!("Fetching statements from {bank}")), "for all of its accounts");
+    assert!(report.stopped && report.cancelled && report.statements_declined.is_empty(), "{report:?}");
+    assert!(!report.summary().contains("No PIN"));
+    assert_eq!(banking.statements_of(accounts[0]), (None, 0));
+    assert!(banking.statements_are_due());
 }
 
 #[test]

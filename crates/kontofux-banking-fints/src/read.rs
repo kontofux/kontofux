@@ -76,6 +76,7 @@ fn fetch_data_and_statements<C: Connector>(
         let statements = documents::fetch_alone_with_sync(login, &fetch.statements)?;
         return Ok(FetchedData { accounts: Vec::new(), statements });
     }
+    login.op().emit(Event::Progress(Progress::LoggingIn));
     let accounts = fetch_all(login, fetch)?;
     let mut statements = Vec::new();
     if !fetch.statements.is_empty() {
