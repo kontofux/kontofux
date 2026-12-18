@@ -42,12 +42,18 @@
 //   categories to spending, both directions (a refund lowers it); money in
 //   or out of a saving category is moved from or to savings; without a
 //   category, money in is income and money out spending;
+// - a transfer to or from an account in the scope from before Kontofux knows
+//   that account's transactions (its bank gave a shorter history) is moved,
+//   or spending for a credit card, whose purchases are missing then; one to
+//   an account in another currency is moved too;
 // - a card bill (the built-in "Credit Card Statement" category) without its
-//   booking on the card is ignored where the card's purchases are in the
+//   booking on the card is ignored where the purchases of the cards it may
+//   be for (by the scheme its text names: Visa, Mastercard, …) are in the
 //   scope, moved to the card where they are on an account outside it, and
-//   spending where Kontofux doesn't know them (from before the card's
-//   history); other excluded categories are neither income nor spending,
-//   so their money is listed with the money moved to other accounts;
+//   spending where Kontofux doesn't know them (a card not in Kontofux, or
+//   from before the card's history); other excluded categories are neither
+//   income nor spending, so their money is listed with the money moved to
+//   other accounts;
 // - an entry the bank dates after the current period's end isn't counted
 //   yet (the forecast lists it).
 //
@@ -68,7 +74,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::analysis::{Analysis, Counterpart, Row, ScopePlan, NONE};
-use super::model::{BuiltinCategory, CategoryRole, Direction};
+use super::model::{CategoryRole, Direction};
 use super::periods::Period;
 use super::recurring::SeriesStatus;
 use super::scope::ReportScope;
@@ -397,18 +403,11 @@ struct Sums {
     other_currencies: BTreeSet<Currency>,
 }
 
-/// Where the purchases that card bills pay for are.
+/// What card bills in a scope need to know.
 #[derive(Debug)]
 struct CardBills {
     /// The user has a credit card account.
     any_card: bool,
-    /// From this day on, a card in the scope has purchases: the start of
-    /// the period its first one is in (so no period holds a bill and the
-    /// purchases, or neither).
-    in_scope: Option<Date>,
-    /// The same for the cards outside the scope, and which it is if there
-    /// is only one.
-    outside: Option<(Date, Counterpart)>,
     /// The scope has a checking account: bills are paid within it.
     payer_in_scope: bool,
 }
@@ -424,6 +423,10 @@ pub(super) struct Filter<'a> {
     /// The periods of the scope's report cycle.
     pub(super) plan: &'a ScopePlan,
     cards: CardBills,
+    /// Per account index: from when Kontofux knows its transactions, the
+    /// start of the period its first one is in (so a period holds a transfer
+    /// to it and its side of it, or neither); `None` without any.
+    history_from: Vec<Option<Date>>,
 }
 
 impl Filter<'_> {
@@ -649,35 +652,30 @@ impl Analysis {
             .min()
             .unwrap_or(self.today);
         let plan = self.plan(scope);
-        let cards = self.card_bills(&mask, &plan.periods);
-        Filter { currency: self.report_currency(scope), mask, earliest, plan, cards }
+        let cards = self.card_bills(&mask);
+        let history_from = self
+            .account_earliest
+            .iter()
+            .map(|earliest| {
+                let earliest = (*earliest)?;
+                let holds = plan.periods.partition_point(|period| period.end < earliest);
+                Some(plan.periods.get(holds).map_or(earliest, |period| period.start.min(earliest)))
+            })
+            .collect();
+        Filter { currency: self.report_currency(scope), mask, earliest, plan, cards, history_from }
     }
 
-    fn card_bills(&self, mask: &[bool], periods: &[Period]) -> CardBills {
-        let mut cards = CardBills { any_card: false, in_scope: None, outside: None, payer_in_scope: false };
-        for (index, info) in self.account_info.iter().enumerate() {
-            let Some(info) = info else { continue };
-            let in_scope = mask[index];
-            match info.account_type {
-                AccountType::Checking => cards.payer_in_scope |= in_scope,
-                AccountType::CreditCard => {
-                    cards.any_card = true;
-                    let Some(earliest) = self.account_earliest[index] else { continue };
-                    let holds = periods.partition_point(|period| period.end < earliest);
-                    let from = periods.get(holds).map_or(earliest, |period| period.start.min(earliest));
-                    if in_scope {
-                        cards.in_scope = Some(cards.in_scope.map_or(from, |known| known.min(from)));
-                    } else {
-                        cards.outside = Some(match cards.outside {
-                            Some((known, _)) => (known.min(from), Counterpart::Unknown),
-                            None => (from, Counterpart::Account(index as u32)),
-                        });
-                    }
-                }
-                _ => {}
-            }
+    fn card_bills(&self, mask: &[bool]) -> CardBills {
+        let of = |account_type: AccountType| {
+            self.account_info
+                .iter()
+                .zip(mask)
+                .filter(move |(info, _)| info.is_some_and(|i| i.account_type == account_type))
+        };
+        CardBills {
+            any_card: of(AccountType::CreditCard).next().is_some(),
+            payer_in_scope: of(AccountType::Checking).any(|(_, &included)| included),
         }
-        cards
     }
 
     /// What `row` counts as; `None` outside the scope or currency.
@@ -702,29 +700,63 @@ impl Analysis {
             Counterpart::None if stays => Class::Ignored,
             Counterpart::None if row.category == NONE => Class::Category(NONE),
             Counterpart::None => match self.node(row.category).role {
-                CategoryRole::Excluded => self.classify_excluded(row, &filter.cards),
+                CategoryRole::Excluded => self.classify_excluded(row, filter),
                 _ => Class::Category(row.category),
             },
-            counterpart if in_scope(counterpart) => Class::Ignored,
+            Counterpart::Account(other) if in_scope(row.counterpart) => self.classify_internal(row, other, filter),
             counterpart => Class::Moved(counterpart),
         })
     }
 
+    /// What a transfer to or from `other`, an account in the scope, counts
+    /// as: nothing, unless Kontofux doesn't know the other side then (its
+    /// history starts later: spending for a card, whose purchases are
+    /// missing, else moved) or it is in another currency (moved). One
+    /// Kontofux knows no transactions of at all is kept by its balance.
+    fn classify_internal(&self, row: &Row, other: u32, filter: &Filter) -> Class {
+        let Some(info) = self.account_info[other as usize] else { return Class::Ignored };
+        if info.account_type == AccountType::Depot {
+            // Its figures are its entries, not transactions.
+            return Class::Ignored;
+        }
+        if info.balance.currency() != filter.currency {
+            return Class::Moved(row.counterpart);
+        }
+        // One without any transactions is kept by its balance alone.
+        if filter.history_from[other as usize].is_none_or(|from| from <= row.day) {
+            return Class::Ignored;
+        }
+        if info.account_type == AccountType::CreditCard && row.amount < 0 {
+            Class::Category(row.category)
+        } else {
+            Class::Moved(row.counterpart)
+        }
+    }
+
     /// What a row of an excluded category counts as (see the module
     /// documentation).
-    fn classify_excluded(&self, row: &Row, cards: &CardBills) -> Class {
-        if self.node(row.category).builtin != Some(BuiltinCategory::CreditCardStatement) || !cards.any_card {
-            return Class::Excluded(row.category);
-        }
+    fn classify_excluded(&self, row: &Row, filter: &Filter) -> Class {
+        let cards = &filter.cards;
+        let bill = self.bill_cards.get(row.bill as usize);
+        let Some(possible) = bill.filter(|_| cards.any_card) else { return Class::Excluded(row.category) };
         let on_card = self.account_info[row.account as usize]
             .is_some_and(|account| account.account_type == AccountType::CreditCard);
-        match (cards.in_scope, cards.outside) {
+        if on_card {
             // The payment as the card shows it.
-            _ if on_card && cards.payer_in_scope => Class::Ignored,
-            _ if on_card => Class::Excluded(row.category),
-            (Some(from), _) if from <= row.day => Class::Ignored,
-            (_, Some((from, card))) if from <= row.day => Class::Moved(card),
-            _ => Class::Category(row.category),
+            return if cards.payer_in_scope { Class::Ignored } else { Class::Excluded(row.category) };
+        }
+        // The cards whose purchases Kontofux knows by then.
+        let known: Vec<u32> = possible
+            .iter()
+            .copied()
+            .filter(|&card| filter.history_from[card as usize].is_some_and(|from| from <= row.day))
+            .collect();
+        match known.as_slice() {
+            // For a card not in Kontofux, or from before its history.
+            [] => Class::Category(row.category),
+            _ if known.iter().all(|&card| filter.mask[card as usize]) => Class::Ignored,
+            [card] => Class::Moved(Counterpart::Account(*card)),
+            _ => Class::Moved(Counterpart::Unknown),
         }
     }
 

@@ -42,13 +42,14 @@ use super::rules::{self, Assignment, AssignmentSource, Categoriser};
 use super::salary::{self, Payment, SalaryAnalysis, Signals};
 use super::scope::ReportScope;
 use super::stats::median;
+use super::text::normalize_text;
 use super::transfers::{
     group_suggestions, match_pairs, PairCandidate, PairContext, SuggestionMember, SuggestionSigns, Transfer,
     TransferCounterpart, TransferFound, TransferSuggestion,
 };
 use super::uncategorised::{Collected, Collector, Member};
 use crate::depot::{DepotPaymentSuggestion, SecuritiesTrades};
-use crate::{AccountType, Currency, Database, Date, Money};
+use crate::{AccountType, Currency, Database, Date, Money, Transaction};
 
 /// From this many transactions in a usual period on, a checking account is
 /// in regular use, so a period without any is a gap in its history.
@@ -114,6 +115,9 @@ pub(super) struct Row {
     /// For a securities trade found by its text, the index into
     /// `Analysis::trade_depots`; else [`NONE`].
     pub trade: u32,
+    /// For a card bill (the built-in category), the index into
+    /// `Analysis::bill_cards`; else [`NONE`].
+    pub bill: u32,
 }
 
 /// What reports need of a known account.
@@ -199,6 +203,9 @@ pub struct Analysis {
     /// The securities accounts (by index) trades found by their text may be
     /// with: the few different sets (see `Row::trade`).
     pub(super) trade_depots: Vec<Vec<u32>>,
+    /// The credit cards (by index) card bills may be for: the few
+    /// different sets (see `Row::bill`); empty for a card not in Kontofux.
+    pub(super) bill_cards: Vec<Vec<u32>>,
     /// By transaction id: the index of its series in `recurring`.
     pub(super) series_of: HashMap<u64, u32>,
 }
@@ -262,6 +269,8 @@ impl Analysis {
         let mut occurrences = Vec::new();
         let mut ahead = HashMap::new();
         let mut trade_depots: Vec<Vec<u32>> = Vec::new();
+        let mut bill_cards: Vec<Vec<u32>> = Vec::new();
+        let card_names = CardNames::new(database);
         let recurring_window =
             today.add_days(-recurring::LONG_LOOKBACK_DAYS)..=today.add_days(recurring::LOOKAHEAD_DAYS);
         let rule_specificity: HashMap<u64, u32> = database
@@ -319,6 +328,18 @@ impl Analysis {
                 }) as u32
             });
             let category = assignment.category_id.and_then(|id| category_index.get(&id).copied()).unwrap_or(NONE);
+            let is_bill =
+                category != NONE && categories[category as usize].builtin == Some(BuiltinCategory::CreditCardStatement);
+            let bill = if is_bill {
+                let cards: Vec<u32> = card_names.cards_of(tx).into_iter().map(&mut index_of).collect();
+                let known = bill_cards.iter().position(|known| *known == cards);
+                known.unwrap_or_else(|| {
+                    bill_cards.push(cards);
+                    bill_cards.len() - 1
+                }) as u32
+            } else {
+                NONE
+            };
             // Recurring payments: not of excluded categories (a card
             // statement), but transfers between own accounts (savings).
             let excluded = category != NONE && categories[category as usize].role == CategoryRole::Excluded;
@@ -338,6 +359,7 @@ impl Analysis {
                 series: NONE,
                 salary: false,
                 trade,
+                bill,
             });
         }
         rows.sort_unstable_by_key(|row| (row.day, row.transaction));
@@ -383,6 +405,7 @@ impl Analysis {
             recurring: Vec::new(),
             ahead,
             trade_depots,
+            bill_cards,
             series_of: HashMap::new(),
         };
 
@@ -424,18 +447,24 @@ impl Analysis {
         analysis
     }
 
-    /// Per period of `periods`: the checking accounts in regular use
-    /// without any transaction in it, between periods that have some. (One
-    /// used now and then, or not any more, has no gap.)
+    /// Per period of `periods`: the accounts (by index) whose history has a
+    /// gap there, so its figures aren't whole: a checking account in regular
+    /// use without any transaction between periods that have some (and the
+    /// periods at the edges of such a gap, which have only part), and an
+    /// account that received transfers before Kontofux knows its
+    /// transactions (and the period they start in). One used now and then, or
+    /// not any more, has no gap.
     fn history_gaps(&self, periods: &[Period]) -> Vec<Vec<u32>> {
         let mut gaps = vec![Vec::new(); periods.len()];
+        let (Some(start), Some(end)) = (periods.first(), periods.last()) else { return gaps };
+        let period_of = |day: Date| periods.partition_point(|period| period.end < day);
         let mut counts: HashMap<u32, Vec<u32>> = HashMap::new();
         for (index, info) in self.account_info.iter().enumerate() {
             if info.is_some_and(|info| info.account_type == AccountType::Checking) {
                 counts.insert(index as u32, vec![0; periods.len()]);
             }
         }
-        let (Some(start), Some(end)) = (periods.first(), periods.last()) else { return gaps };
+        let mut before_history: HashSet<(usize, u32)> = HashSet::new();
         let mut period = 0;
         for row in self.rows_between(start.start, end.end) {
             while periods[period].end < row.day {
@@ -444,6 +473,19 @@ impl Analysis {
             if let Some(counts) = counts.get_mut(&row.account) {
                 counts[period] += 1;
             }
+            let Counterpart::Account(other) = row.counterpart else { continue };
+            let known = self.account_earliest[other as usize];
+            let depot = self.account_info[other as usize].is_some_and(|info| info.account_type == AccountType::Depot);
+            let Some(first) = known.filter(|_| !depot) else { continue };
+            if period < period_of(first) {
+                before_history.insert((period, other));
+                if periods.get(period_of(first)).is_some_and(|holds| holds.start < first) {
+                    before_history.insert((period_of(first), other));
+                }
+            }
+        }
+        for (period, account) in before_history {
+            gaps[period].push(account);
         }
         for (account, counts) in counts {
             let mut used: Vec<i128> = counts.iter().filter(|&&count| count > 0).map(|&count| count.into()).collect();
@@ -453,7 +495,11 @@ impl Analysis {
             let first = counts.iter().position(|&count| count > 0).unwrap_or(0);
             let last = counts.iter().rposition(|&count| count > 0).unwrap_or(0);
             for period in (first..last).filter(|&period| counts[period] == 0) {
-                gaps[period].push(account);
+                for edge in [period - 1, period, period + 1] {
+                    if !gaps[edge].contains(&account) {
+                        gaps[edge].push(account);
+                    }
+                }
             }
         }
         gaps
@@ -676,6 +722,60 @@ impl Analysis {
         let from = self.rows.partition_point(|row| row.day < start);
         let to = self.rows.partition_point(|row| row.day <= end);
         &self.rows[from..to.max(from)]
+    }
+}
+
+/// The credit cards in Kontofux by the card schemes their names show, to
+/// tell which a bill is for.
+struct CardNames {
+    /// Each card's id and schemes (none if its name shows none).
+    cards: Vec<(u64, Vec<&'static str>)>,
+}
+
+/// Card schemes and how texts name them, normalised.
+const CARD_SCHEMES: &[(&str, &[&str])] = &[
+    ("amex", &["american express", "amex"]),
+    ("visa", &["visa"]),
+    ("mastercard", &["mastercard", "master card"]),
+    ("diners", &["diners"]),
+];
+
+/// The schemes `text` (normalised) names, as whole words.
+fn schemes(text: &str) -> Vec<&'static str> {
+    let padded = format!(" {text} ");
+    CARD_SCHEMES
+        .iter()
+        .filter(|(_, names)| names.iter().any(|name| padded.contains(&format!(" {name} "))))
+        .map(|(scheme, _)| *scheme)
+        .collect()
+}
+
+impl CardNames {
+    fn new(database: &Database) -> Self {
+        let cards = database
+            .accounts()
+            .filter(|account| account.account_type == AccountType::CreditCard)
+            .map(|account| (account.id, schemes(&normalize_text(&account.name))))
+            .collect();
+        CardNames { cards }
+    }
+
+    /// The cards a bill `tx` may be for: those of the scheme its text names
+    /// (or of an unknown one), else all; none if it names only schemes no
+    /// card in Kontofux has.
+    fn cards_of(&self, tx: &Transaction) -> Vec<u64> {
+        let text = [Some(tx.counterparty.as_str()), Some(tx.purpose.as_str()), tx.booking_text.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(normalize_text)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let named = schemes(&text);
+        self.cards
+            .iter()
+            .filter(|(_, own)| named.is_empty() || own.is_empty() || own.iter().any(|scheme| named.contains(scheme)))
+            .map(|(id, _)| *id)
+            .collect()
     }
 }
 

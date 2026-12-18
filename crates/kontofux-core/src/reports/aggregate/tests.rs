@@ -1050,9 +1050,9 @@ fn periods_missing_from_the_history_are_in_no_figure_but_the_trend() {
         .filter(|point| point.complete)
         .map(|point| analysis.periods(ReportScope::All)[point.period_index].start.month())
         .collect();
-    assert_eq!(complete, [2, 3, 9, 10, 11], "April to August are missing, January began before the history");
+    assert_eq!(complete, [2, 10, 11], "April to August are missing, March and September are at its edges");
     let usual = analysis.usual(ReportScope::All).unwrap().unwrap();
-    assert_eq!((usual.income.periods, usual.income.amount), (5, eur(360_000)));
+    assert_eq!((usual.income.periods, usual.income.amount), (3, eur(360_000)));
 }
 
 /// A year with everything that once was wrong: a card with a shorter
@@ -1281,5 +1281,240 @@ fn the_usual_figures_agree_with_each_other_after_a_fall_with_a_refund() {
         let (income, spending, left) =
             (usual.income.amount.minor(), usual.spending.amount.minor(), usual.left_over.amount.minor());
         assert_eq!(left, income - spending, "{index}: {usual:?}");
+    }
+}
+
+#[test]
+fn a_transfer_to_an_account_from_before_its_history_stays_visible() {
+    // The household account's bank gave data from October on.
+    let mut database = salaried(1, &[]);
+    let household = database.add_account("Bank", "Household".to_string(), AccountType::Checking, eur(0));
+    database.account_mut(household).unwrap().iban = Some(iban(7));
+    let to = |iban: &str, tx: Transaction| Transaction { counterparty_iban: Some(iban.to_string()), ..tx };
+    for day in salary_days(1, 11) {
+        push(&mut database, to(&iban(7), tx(GIRO, "Me", "", -120_000, day.add_days(1))));
+        if day >= date(2026, 9, 30) {
+            push(&mut database, to(GIRO_IBAN, tx(household, "Me", "", 120_000, day.add_days(1))));
+            for week in 1..=3 {
+                push(&mut database, tx(household, "REWE Markt", "", -38_000, day.add_days(2 + 7 * week)));
+            }
+        }
+    }
+    let analysis = Analysis::build(&database, MID_DECEMBER);
+    let april =
+        report(&analysis, ReportScope::All, analysis.period_containing(ReportScope::All, date(2026, 4, 10)).unwrap());
+    assert_eq!(april.moved_out, eur(120_000), "to the household account, before its history");
+    let trend = analysis.trend(ReportScope::All, usize::MAX).unwrap();
+    assert!(
+        trend
+            .iter()
+            .filter(|point| point.complete)
+            .all(|point| { analysis.periods(ReportScope::All)[point.period_index].start >= date(2026, 10, 30) }),
+        "a period without the household account's spending isn't whole"
+    );
+}
+
+#[test]
+fn a_card_paid_by_transfer_before_its_history_is_spending() {
+    let mut database = database();
+    let card = database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
+    database.account_mut(card).unwrap().iban = Some(iban(5));
+    let to = |tx: Transaction| Transaction { counterparty_iban: Some(iban(5)), ..tx };
+    for month in 1..=6 {
+        push(&mut database, to(tx(GIRO, "Bank", "Ausgleich", -80_000, date(2026, month, 1))));
+        if month >= 5 {
+            push(&mut database, tx(card, "Zalando SE", "", -80_000, date(2026, month, 10)));
+            push(
+                &mut database,
+                Transaction {
+                    counterparty_iban: Some(GIRO_IBAN.into()),
+                    ..tx(card, "Ausgleich", "", 80_000, date(2026, month, 1))
+                },
+            );
+        }
+    }
+    let analysis = Analysis::build(&database, date(2026, 6, 20));
+
+    let spending: Vec<Money> =
+        analysis.trend(ReportScope::All, usize::MAX).unwrap().iter().map(|point| point.spending).collect();
+
+    assert_eq!(spending, [eur(80_000); 6], "the transfer where the purchases are missing");
+}
+
+#[test]
+fn the_bill_of_a_card_that_isnt_in_the_selection_or_in_kontofux_stays_visible() {
+    let mut database = database();
+    let visa = database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
+    push(&mut database, tx(visa, "Zalando SE", "", -10_000, date(2026, 2, 2)));
+    push(&mut database, tx(GIRO, "American Express", "Abrechnung", -80_000, date(2026, 2, 25)));
+    let analysis = Analysis::build(&database, date(2026, 2, 27));
+
+    let all = report(&analysis, ReportScope::All, 0);
+    assert_eq!((all.spending, all.left_over), (eur(90_000), eur(-90_000)), "American Express isn't in Kontofux");
+
+    // A second card in another group: the bill may be for either.
+    let mut database = database_with_two_cards();
+    let analysis = Analysis::build(&database, date(2026, 2, 27));
+    let bank = ReportScope::Group(database.group_of_account(GIRO).unwrap());
+    let r = report(&analysis, bank, 0);
+    assert_eq!((r.spending, r.moved_out), (eur(0), eur(80_000)), "moved to one of them");
+    assert_eq!(report(&analysis, ReportScope::All, 0).spending, eur(30_000), "the purchases, once");
+    database.transactions.make_mut(2).purpose = "Visa Abrechnung".into();
+    let r = report(&Analysis::build(&database, date(2026, 2, 27)), bank, 0);
+    assert_eq!(r.moved_out_by_account[0].children[0].kind, LineKind::Account(TransferCounterpart::Account(3)));
+}
+
+/// A checking account, a Visa (3) in the group "Cards" and a Mastercard
+/// (4) in "Other Cards", each with purchases, and a bill without a name.
+fn database_with_two_cards() -> Database {
+    let mut database = database();
+    let visa = database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
+    let master = database.add_account("Other Cards", "Mastercard".to_string(), AccountType::CreditCard, eur(0));
+    push(&mut database, tx(visa, "Zalando SE", "", -10_000, date(2026, 2, 2)));
+    push(&mut database, tx(master, "Thalia", "", -20_000, date(2026, 2, 3)));
+    push(&mut database, tx(GIRO, "Bank", "Kreditkartenabrechnung", -80_000, date(2026, 2, 25)));
+    database
+}
+
+#[test]
+fn a_transfer_to_an_account_in_another_currency_is_moved_money() {
+    let mut database = database();
+    let usd = Currency::new("USD").unwrap();
+    let dollars = database.add_account("Bank", "Dollars".to_string(), AccountType::Checking, Money::zero(usd));
+    database.account_mut(dollars).unwrap().iban = Some(iban(6));
+    push(&mut database, tx(GIRO, "ACME GmbH", "Gehalt", 270_000, date(2026, 2, 1)));
+    push(
+        &mut database,
+        Transaction { counterparty_iban: Some(iban(6)), ..tx(GIRO, "Me", "", -100_000, date(2026, 2, 3)) },
+    );
+    let back = tx(dollars, "Me", "", 0, date(2026, 2, 3));
+    push(
+        &mut database,
+        Transaction { counterparty_iban: Some(GIRO_IBAN.into()), amount: Money::from_minor(108_000, usd), ..back },
+    );
+    let analysis = Analysis::build(&database, date(2026, 2, 20));
+
+    let all = report(&analysis, ReportScope::All, 0);
+
+    assert_eq!((all.moved_out, all.left_over), (eur(100_000), eur(170_000)), "the euro balance rose by 1,700");
+}
+
+#[test]
+fn the_periods_at_the_edges_of_a_gap_are_not_whole() {
+    let mut database = salaried(1, &[]);
+    // A file until 9 March, a sync from 20 August.
+    let kept: Vec<Transaction> = database
+        .transactions
+        .iter()
+        .filter(|tx| tx.booking_date <= date(2026, 3, 9) || tx.booking_date >= date(2026, 8, 20))
+        .cloned()
+        .collect();
+    database.transactions = kept.into_iter().collect();
+    database.set_period_mode(PeriodMode::CalendarMonth).unwrap();
+    let analysis = Analysis::build(&database, MID_DECEMBER);
+
+    let usual = analysis.usual(ReportScope::All).unwrap().unwrap();
+    assert_eq!((usual.income.amount, usual.spending.amount), (eur(360_000), eur(210_000)));
+    let complete: Vec<u32> = analysis
+        .trend(ReportScope::All, usize::MAX)
+        .unwrap()
+        .iter()
+        .filter(|point| point.complete)
+        .map(|point| analysis.periods(ReportScope::All)[point.period_index].start.month())
+        .collect();
+    assert!(!complete.contains(&3) && !complete.contains(&8), "{complete:?}");
+}
+
+#[test]
+fn no_money_vanishes_from_every_figure_in_any_selection() {
+    let Year { mut database, depots, .. } = realistic_year();
+    // An account whose bank gave a shorter history, a card bill for a card
+    // not in Kontofux, money to an account in another currency.
+    let late = database.add_account("Bank", "Late".to_string(), AccountType::Checking, eur(0));
+    database.account_mut(late).unwrap().iban = Some(iban(11));
+    let to = |iban: &str, tx: Transaction| Transaction { counterparty_iban: Some(iban.to_string()), ..tx };
+    for month in 2..=11 {
+        push(&mut database, to(&iban(11), tx(GIRO, "Me", "", -10_000, date(2026, month, 20))));
+        if month >= 9 {
+            push(&mut database, to(GIRO_IBAN, tx(late, "Me", "", 10_000, date(2026, month, 20))));
+            push(&mut database, tx(late, "Bäcker", "", -9_000, date(2026, month, 22)));
+        }
+    }
+    push(&mut database, tx(GIRO, "American Express", "Abrechnung", -55_000, date(2026, 6, 18)));
+    let usd = Currency::new("USD").unwrap();
+    let dollars = database.add_account("Bank", "Dollars".to_string(), AccountType::Checking, Money::zero(usd));
+    database.account_mut(dollars).unwrap().iban = Some(iban(12));
+    push(&mut database, to(&iban(12), tx(GIRO, "Me", "", -100_000, date(2026, 7, 3))));
+    let analysis = Analysis::build(&database, MID_DECEMBER);
+    let depot_ids: Vec<u64> = depots.iter().map(|(id, _)| *id).collect();
+    let accounts: Vec<u64> = database.accounts().map(|account| account.id).collect();
+    let groups = database.account_groups.iter().map(|group| ReportScope::Group(group.id));
+    let scopes: Vec<ReportScope> = [ReportScope::All]
+        .into_iter()
+        .chain(groups)
+        .chain(accounts.iter().map(|&id| ReportScope::Account(id)))
+        .collect();
+    let first_of = |account: u64| {
+        database.transactions.iter().filter(|tx| tx.account_id == account).map(|tx| tx.booking_date).min()
+    };
+    let card_statement = key(&database, BuiltinCategory::CreditCardStatement);
+
+    for scope in scopes {
+        let in_scope = |account: u64| match scope {
+            ReportScope::All => true,
+            ReportScope::Group(id) => database.group_of_account(account) == Some(id),
+            ReportScope::Account(id) => account == id,
+        };
+        for (index, period) in analysis.periods(scope).iter().enumerate() {
+            let counted: Vec<Vec<u64>> = [
+                Selection::Income,
+                Selection::Spending,
+                Selection::Savings(Direction::In),
+                Selection::Savings(Direction::Out),
+                Selection::OtherAccounts(Direction::In),
+                Selection::OtherAccounts(Direction::Out),
+            ]
+            .into_iter()
+            .map(|selection| analysis.drill_down(scope, index, selection))
+            .collect();
+            let r = report(&analysis, scope, index);
+            for tx in
+                database.transactions.iter().filter(|tx| in_scope(tx.account_id) && period.contains(tx.booking_date))
+            {
+                if tx.amount.is_zero() {
+                    continue;
+                }
+                let at = format!("{scope:?} {} {tx:?}", period.start);
+                if tx.amount.currency() != r.currency {
+                    assert!(r.excluded_currencies.contains(&tx.amount.currency()), "{at}");
+                    continue;
+                }
+                let times = counted.iter().filter(|ids| ids.contains(&tx.id)).count();
+                if times == 1 {
+                    continue;
+                }
+                assert_eq!(times, 0, "{at}: in more than one figure");
+                // Internal: its other side is in the selection, at that time.
+                let assignment = analysis.assignment(tx.id).unwrap();
+                let present =
+                    |account: u64| in_scope(account) && first_of(account).is_some_and(|first| first <= period.end);
+                let internal = match assignment.transfer.map(|transfer| transfer.counterpart) {
+                    Some(TransferCounterpart::Account(other)) => {
+                        present(other) || (in_scope(other) && depot_ids.contains(&other))
+                    }
+                    _ if assignment.source == crate::reports::AssignmentSource::SecuritiesTrade => {
+                        depot_ids.iter().all(|&depot| in_scope(depot))
+                    }
+                    _ if assignment.category_id == Some(card_statement) => {
+                        accounts.iter().any(|&account| {
+                            database.account(account).unwrap().account_type == AccountType::CreditCard
+                                && present(account)
+                        }) || tx.amount.minor() > 0
+                    }
+                    _ => false,
+                };
+                assert!(internal, "{at}: in no figure");
+            }
+        }
     }
 }
