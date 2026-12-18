@@ -183,7 +183,7 @@ impl Analysis {
     }
 
     /// Whether the account at `index` is a securities account.
-    fn is_depot(&self, index: u32) -> bool {
+    pub(super) fn is_depot(&self, index: u32) -> bool {
         self.account_info[index as usize].is_some_and(|info| info.account_type == AccountType::Depot)
     }
 }

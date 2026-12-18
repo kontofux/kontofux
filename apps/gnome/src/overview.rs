@@ -762,7 +762,7 @@ impl KontofuxWindow {
 
 /// Fills `grid` with the period's `lines`: name, amount (in its colour)
 /// and why it isn't known.
-fn fill_period_lines(grid: &gtk::Grid, lines: &[texts::PeriodLine]) {
+pub(crate) fn fill_period_lines(grid: &gtk::Grid, lines: &[texts::PeriodLine]) {
     while let Some(child) = grid.first_child() {
         grid.remove(&child);
     }

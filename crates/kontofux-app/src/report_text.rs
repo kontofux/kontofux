@@ -1319,7 +1319,12 @@ mod tests {
 
     fn usual(income: i64, spending: i64, left_over: i64) -> Usual {
         let amount = |major| UsualAmount { amount: euros(major), periods: 12, since_change: false };
-        Usual { income: amount(income), spending: amount(spending), left_over: amount(left_over) }
+        Usual {
+            income: amount(income),
+            spending: amount(spending),
+            left_over: amount(left_over),
+            moved: amount(left_over - income + spending),
+        }
     }
 
     #[test]

@@ -355,7 +355,7 @@ fn usual_amounts_need_three_complete_previous_periods() {
     let amount = |minor| UsualAmount { amount: eur(minor), periods: 3, since_change: false };
     assert_eq!(
         march.usual,
-        Some(Usual { income: amount(300_000), spending: amount(7_000), left_over: amount(293_000) }),
+        Some(Usual { income: amount(300_000), spending: amount(7_000), left_over: amount(293_000), moved: amount(0) }),
         "the middle of 12,000, 7,000 and 7,000"
     );
     assert_eq!(analysis.usual(ReportScope::All).unwrap(), march.usual);

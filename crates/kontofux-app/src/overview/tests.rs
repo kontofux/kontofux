@@ -280,3 +280,82 @@ fn the_reports_name_why_money_moved_may_be_missing() {
         "Money moved for securities may be missing. Broker: a purchase or sale isn’t linked to its payment."
     );
 }
+
+fn depot(
+    start: i64,
+    start_day: Option<Date>,
+    end: i64,
+    end_day: Date,
+    bought: i64,
+    sold: i64,
+) -> kontofux_core::depot::change::DepotChange {
+    use kontofux_core::depot::change::{DepotChange, Trades, Values};
+    DepotChange {
+        values: Ok(Values { start: eur(start), start_day, end: eur(end), end_day: Some(end_day) }),
+        trades: Ok(Trades { bought: eur(bought), sold: eur(sold), gain: eur(end - start - bought + sold) }),
+    }
+}
+
+#[test]
+fn the_securities_block_sums_the_depots_with_the_oldest_price_days() {
+    let change = PeriodChange {
+        depots: vec![
+            (3, depot(2_102_770, Some(day(11, 27)), 2_214_000, day(12, 16), 50_000, 0)),
+            (4, depot(100_000, Some(day(11, 26)), 101_000, day(12, 12), 0, 0)),
+        ],
+        ..example()
+    };
+
+    let lines = securities_lines(&change, &names, settings());
+
+    let shown: Vec<(&str, &str)> = lines.iter().map(|line| (line.label.as_str(), line.amount.as_str())).collect();
+    assert_eq!(
+        shown,
+        [
+            ("Value on 26 November", "22.027,70 €"),
+            ("Bought", "500,00 €"),
+            ("Sold", "0,00 €"),
+            ("Gain or Loss", "+622,30 €"),
+            ("Value on 12 December", "23.150,00 €"),
+        ]
+    );
+    assert_eq!(lines[3].development, Development::Better);
+    assert!(securities_lines(&PeriodChange { depots: Vec::new(), ..example() }, &names, settings()).is_empty());
+}
+
+#[test]
+fn the_securities_block_shows_a_dash_with_its_reason_never_a_partial_sum() {
+    use kontofux_core::depot::change::DepotChange;
+    let transferred =
+        DepotChange { trades: Err(Unknown::Transferred), ..depot(100, Some(day(11, 27)), 200, day(12, 1), 0, 0) };
+    let change = PeriodChange {
+        depots: vec![(3, transferred), (4, depot(100_000, Some(day(11, 26)), 101_000, day(12, 12), 0, 0))],
+        ..example()
+    };
+
+    let lines = securities_lines(&change, &names, settings());
+
+    let amounts: Vec<&str> = lines.iter().map(|line| line.amount.as_str()).collect();
+    assert_eq!(amounts, ["1.001,00 €", UNKNOWN, UNKNOWN, UNKNOWN, "1.012,00 €"]);
+    assert_eq!(lines[3].reason.as_deref(), Some("Broker: securities were transferred in or out."));
+
+    let no_prices = DepotChange { values: Err(Unknown::NoNewPrices(None)), trades: Err(Unknown::NoNewPrices(None)) };
+    let change = PeriodChange { depots: vec![(3, no_prices)], ..example() };
+    let lines = securities_lines(&change, &names, settings());
+    assert!(lines.iter().all(|line| line.amount == UNKNOWN), "{lines:?}");
+    assert_eq!(lines[0].label, "Value at the Start");
+}
+
+#[test]
+fn a_savings_groups_chart_says_what_usually_comes_in() {
+    use kontofux_core::reports::{Usual, UsualAmount};
+    let amount = |minor, periods| UsualAmount { amount: eur(minor), periods, since_change: false };
+    let usual = Usual {
+        income: amount(760, 6),
+        spending: amount(0, 6),
+        left_over: amount(50_760, 6),
+        moved: amount(50_000, 6),
+    };
+    assert_eq!(moved_trend_footer(Some(&usual), settings()), "Usually moved in: 500,00 € per period (last 6 periods)");
+    assert_eq!(moved_trend_footer(None, settings()), "What is usual shows after 3 complete periods.");
+}

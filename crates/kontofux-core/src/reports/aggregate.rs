@@ -194,6 +194,9 @@ pub struct Usual {
     /// `income - spending` and what is usually moved; from the most periods
     /// any of them is from.
     pub left_over: UsualAmount,
+    /// What is usually moved in less moved out (a savings group's
+    /// payments in).
+    pub moved: UsualAmount,
 }
 
 impl Usual {
@@ -290,6 +293,8 @@ pub struct TrendPoint {
     pub left_over: Money,
     pub saved: Money,
     pub savings_rate_permille: Option<i32>,
+    /// Moved in less moved out.
+    pub moved: Money,
 }
 
 /// Which transactions of a period a drill-down shows.
@@ -569,6 +574,7 @@ impl Analysis {
                     left_over: money(totals.left_over(), filter.currency)?,
                     saved: money(totals.saved(), filter.currency)?,
                     savings_rate_permille: savings_rate(totals.saved(), totals.income()),
+                    moved: money(totals.moved_in - totals.moved_out, filter.currency)?,
                 })
             })
             .collect()
@@ -1066,7 +1072,7 @@ impl Analysis {
             periods: income.periods.max(spending.periods).max(moved.periods),
             since_change: income.since_change || spending.since_change || moved.since_change,
         };
-        Ok(Some(Usual { income, spending, left_over }))
+        Ok(Some(Usual { income, spending, left_over, moved }))
     }
 
     /// The payments known before `day` that come every two months or less

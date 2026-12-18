@@ -217,6 +217,12 @@ pub enum LineKind {
     Spending,
     Securities,
     StillBooking,
+    /// The Reports' Securities block: the value at the start and at the
+    /// end, what was bought and sold (the gain is `Securities`).
+    ValueStart,
+    Bought,
+    Sold,
+    ValueEnd,
 }
 
 /// One line of the period card.
@@ -314,6 +320,134 @@ pub fn line_spoken(line: &PeriodLine) -> String {
     let mut parts = vec![line.label.clone(), amount];
     parts.extend(line.reason.clone());
     parts.join(", ")
+}
+
+/// The Reports tab's Securities block of a period: the securities
+/// accounts' value at its start, what was bought and sold, what they
+/// gained or lost and their value at its end, each with the day of its
+/// prices; summed over the depots, "—" with the reason where one isn't
+/// known (the same figures and gaps as the Overview's). Empty without a
+/// securities account.
+pub fn securities_lines(change: &PeriodChange, names: &dyn Fn(u64) -> String, settings: Settings) -> Vec<PeriodLine> {
+    if change.depots.is_empty() {
+        return Vec::new();
+    }
+    let unknown = |kind, label: String, gap: Gap| PeriodLine {
+        kind,
+        label,
+        amount: UNKNOWN.to_string(),
+        development: Development::Same,
+        reason: Some(gap_text(&gap, names)),
+    };
+    let known = |kind, label: String, amount: String, development| PeriodLine {
+        kind,
+        label,
+        amount,
+        development,
+        reason: None,
+    };
+    let gap = |account: u64, reason: kontofux_core::depot::change::Unknown| Gap {
+        account: Some(account),
+        reason: GapReason::Depot(reason),
+    };
+    let currencies = Gap { account: None, reason: GapReason::Currencies };
+    // The values, summed: of depots that held something, in one currency.
+    let values: Result<Vec<_>, Gap> = change
+        .depots
+        .iter()
+        .map(|(id, depot)| depot.values.map_err(|reason| gap(*id, reason)))
+        .collect::<Result<Vec<_>, Gap>>()
+        .map(|values| values.into_iter().filter(|v| v.start_day.is_some() || v.end_day.is_some()).collect());
+    let trades: Result<Vec<_>, Gap> =
+        change.depots.iter().map(|(id, depot)| depot.trades.map_err(|reason| gap(*id, reason))).collect();
+    let sum = |amounts: &mut dyn Iterator<Item = Money>| -> Result<Money, Gap> {
+        let mut total = Money::zero(change.currency);
+        for amount in amounts {
+            total = total.checked_add(amount).map_err(|_| currencies)?;
+        }
+        Ok(total)
+    };
+    let mut lines = Vec::new();
+    let day_label = |day: Option<Date>, without: String| {
+        // Translators: a securities account's value on a day, e.g. "Value
+        // on 27 November".
+        day.map_or(without, |day| gettext("Value on {day}").replace("{day}", &day_and_month(day)))
+    };
+    match &values {
+        Ok(values) => {
+            let start_day = values.iter().filter_map(|v| v.start_day).min();
+            let end_day = values.iter().filter_map(|v| v.end_day).min();
+            let start_label = day_label(start_day, gettext("Value at the Start"));
+            let end_label = day_label(end_day, gettext("Value at the End"));
+            match sum(&mut values.iter().map(|v| v.start)) {
+                Ok(amount) => lines.push(known(
+                    LineKind::ValueStart,
+                    start_label,
+                    money_text(settings, amount),
+                    Development::Same,
+                )),
+                Err(gap) => lines.push(unknown(LineKind::ValueStart, start_label, gap)),
+            }
+            push_trades(&mut lines, &trades, &sum, &unknown, &known, settings);
+            match sum(&mut values.iter().map(|v| v.end)) {
+                Ok(amount) => {
+                    lines.push(known(LineKind::ValueEnd, end_label, money_text(settings, amount), Development::Same))
+                }
+                Err(gap) => lines.push(unknown(LineKind::ValueEnd, end_label, gap)),
+            }
+        }
+        Err(gap) => {
+            lines.push(unknown(LineKind::ValueStart, gettext("Value at the Start"), *gap));
+            push_trades(&mut lines, &trades, &sum, &unknown, &known, settings);
+            lines.push(unknown(LineKind::ValueEnd, gettext("Value at the End"), *gap));
+        }
+    }
+    lines
+}
+
+/// One figure of a depot's trades.
+type TradesPart = fn(&kontofux_core::depot::change::Trades) -> Money;
+
+/// The lines bought, sold and gained of [`securities_lines`].
+fn push_trades(
+    lines: &mut Vec<PeriodLine>,
+    trades: &Result<Vec<kontofux_core::depot::change::Trades>, Gap>,
+    sum: &dyn Fn(&mut dyn Iterator<Item = Money>) -> Result<Money, Gap>,
+    unknown: &dyn Fn(LineKind, String, Gap) -> PeriodLine,
+    known: &dyn Fn(LineKind, String, String, Development) -> PeriodLine,
+    settings: Settings,
+) {
+    let parts: [(LineKind, String, TradesPart); 3] = [
+        (LineKind::Bought, gettext("Bought"), |t| t.bought),
+        (LineKind::Sold, gettext("Sold"), |t| t.sold),
+        (LineKind::Securities, gettext("Gain or Loss"), |t| t.gain),
+    ];
+    for (kind, label, part) in parts {
+        let amount = match trades {
+            Ok(trades) => sum(&mut trades.iter().map(part)),
+            Err(gap) => Err(*gap),
+        };
+        lines.push(match amount {
+            Ok(amount) if kind == LineKind::Securities => {
+                known(kind, label, signed_money(amount, settings), Development::gain(amount))
+            }
+            Ok(amount) => known(kind, label, money_text(settings, amount), Development::Same),
+            Err(gap) => unknown(kind, label, gap),
+        });
+    }
+}
+
+/// The line under the Reports' chart of a savings group: what usually comes
+/// in, e.g. "Usually moved in: 500,00 € per period (last 6 periods)".
+pub fn moved_trend_footer(usual: Option<&kontofux_core::reports::Usual>, settings: Settings) -> String {
+    match usual {
+        // Translators: {amount} e.g. "500,00 €", {n} a number from 3 on.
+        Some(usual) => gettext("Usually moved in: {amount} per period (last {n} periods)")
+            .replace("{amount}", &money_text(settings, usual.moved.amount))
+            .replace("{n}", &usual.moved.periods.to_string()),
+        None => gettext("What is usual shows after {least} complete periods.")
+            .replace("{least}", &kontofux_core::reports::MIN_USUAL_PERIODS.to_string()),
+    }
 }
 
 /// The note under the period's lines of a selection with securities: the

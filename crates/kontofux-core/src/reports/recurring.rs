@@ -999,9 +999,17 @@ impl Analysis {
         };
         let (mut monthly_out, mut monthly_in, mut monthly_saved) = (0i128, 0i128, 0i128);
         for detected in &self.recurring {
-            let series = &detected.series;
-            if !filter.mask[detected.account as usize] || detected.currency() != currency || series.own_transfer {
+            // Payments into a securities account (a savings plan with a
+            // linked purchase) are listed as savings, also where the scope
+            // holds both sides; other transfers between own accounts aren't.
+            let into_depot = matches!(detected.counterpart, Counterpart::Account(other) if self.is_depot(other));
+            let skipped = detected.series.own_transfer && !into_depot;
+            if !filter.mask[detected.account as usize] || detected.currency() != currency || skipped {
                 continue;
+            }
+            let mut series = std::borrow::Cow::Borrowed(&detected.series);
+            if into_depot {
+                series.to_mut().saving = true;
             }
             if series.status == SeriesStatus::Active {
                 let monthly = i128::from(series.monthly_amount()?.minor());
@@ -1012,7 +1020,7 @@ impl Analysis {
                     (Direction::In, false) => monthly_in += monthly,
                 }
             }
-            report.series.push(series.clone());
+            report.series.push(series.into_owned());
         }
         report.monthly_out = Money::from_minor_i128(monthly_out, currency)?;
         report.monthly_in = Money::from_minor_i128(monthly_in, currency)?;

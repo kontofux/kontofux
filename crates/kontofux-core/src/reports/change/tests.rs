@@ -706,3 +706,36 @@ fn in_random_histories_the_parts_add_up_to_the_change_and_nothing_is_left_over()
         assert!(before > 0, "the period starts inside the history");
     }
 }
+
+#[test]
+fn a_savings_group_has_its_payments_in_per_period_what_is_usual_and_its_savings_plan() {
+    let mut example = accounts();
+    let (giro, savings, depot, group) = (example.giro, example.savings, example.depot, example.group);
+    for month in 6..=12 {
+        example.transfer(giro, savings, 50_000, day(2026, month, 1));
+        let paid = example.push(savings, "Fund Company", -50_000, day(2026, month, 2));
+        example.buy(depot, day(2026, month, 2), "5", Some(50_000), PaymentLink::Chosen(paid));
+    }
+    // A one-off in October doesn't change what is usual.
+    example.transfer(giro, savings, 300_000, day(2026, 10, 5));
+    let analysis = Analysis::build(&example.database, today());
+
+    let trend = analysis.trend(group, usize::MAX).unwrap();
+    let complete: Vec<i64> = trend.iter().filter(|point| point.complete).map(|point| point.moved.minor()).collect();
+    assert!(complete.len() >= 3, "{complete:?}");
+    assert!(complete.iter().all(|&moved| moved == 50_000 || moved == 350_000), "{complete:?}");
+    let usual = analysis.usual(group).unwrap().unwrap();
+    assert_eq!(usual.moved.amount, eur(50_000), "R5's usual: the one-off doesn't count");
+
+    let recurring = analysis.recurring(group).unwrap();
+    let plan =
+        recurring.series.iter().find(|series| series.name == "Fund Company").expect("the savings plan is listed");
+    assert!(plan.saving, "as savings, not a fixed cost");
+    assert_eq!(plan.expected_amount, eur(50_000));
+    assert_eq!(recurring.monthly_saved, eur(50_000));
+    assert!(analysis.recurring(ReportScope::All).unwrap().series.iter().any(|series| series.name == "Fund Company"));
+    assert!(
+        !recurring.series.iter().any(|series| series.name == "Me"),
+        "transfers between the user's accounts stay out"
+    );
+}

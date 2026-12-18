@@ -53,7 +53,7 @@ use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use kontofux_core::reports::{
     needs_attention, AlertLevel, Analysis, Attention, BudgetStatus, CategoryColor, CategoryLine, CategoryRole,
-    CategoryTrendPoint, Direction, Forecast, LineKind, PausedBudget, Period, PeriodMode, PeriodReport,
+    CategoryTrendPoint, Direction, Forecast, LineKind, PausedBudget, Period, PeriodChange, PeriodMode, PeriodReport,
     RecurringDecision, RecurringReport, RecurringSeries, ReportScope, Selection, SeriesKey, SeriesStatus,
     TransferCounterpart, TrendPoint, Usual,
 };
@@ -202,6 +202,8 @@ struct Answer {
     /// For the current period.
     forecast: Option<Result<Option<Forecast>, MoneyError>>,
     recurring: SharedRecurring,
+    /// What the securities did, with a securities account in the scope.
+    change: Option<Result<PeriodChange, MoneyError>>,
 }
 
 /// The trends of one analysis in one scope, which every period shown
@@ -309,6 +311,16 @@ mod imp {
         pub income_list: TemplateChild<gtk::ListBox>,
         #[template_child]
         pub moved_section: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub summary_section: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub income_expander: TemplateChild<gtk::Expander>,
+        #[template_child]
+        pub securities_section: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub securities_grid: TemplateChild<gtk::Grid>,
+        #[template_child]
+        pub chart_title: TemplateChild<gtk::Label>,
         #[template_child]
         pub moved_list: TemplateChild<gtk::ListBox>,
         #[template_child]
@@ -689,6 +701,10 @@ impl KontofuxReportsView {
         glib::spawn_future_local(async move {
             let answer = gio::spawn_blocking(move || -> Answer {
                 let report = analysis.period_report(scope, index);
+                let change = match &report {
+                    Some(Ok(report)) if report.with_depots => analysis.period_change(scope, index),
+                    _ => None,
+                };
                 // Without a choice, the card shows the largest spending.
                 let category = wanted_category.or_else(|| match &report {
                     Some(Ok(report)) => report.spending_by_category.iter().find_map(|line| match line.kind {
@@ -711,6 +727,7 @@ impl KontofuxReportsView {
                     report,
                     category_trend,
                     forecast: (index == analysis.current_period(scope)).then(|| analysis.forecast(scope)),
+                    change,
                     recurring: cached_recurring.unwrap_or_else(|| Arc::new(analysis.recurring(scope))),
                 }
             })
@@ -929,6 +946,17 @@ impl KontofuxReportsView {
             &gettext("No income in this period."),
         );
         self.render_moved(report, &context);
+        self.render_securities(input, answer.change.as_ref());
+        // A savings group's money moved comes first: it is what it gets.
+        let content = imp.moved_section.parent().and_downcast::<gtk::Box>();
+        if let Some(content) = content {
+            let after = if input.everyday {
+                imp.income_expander.upcast_ref::<gtk::Widget>().clone()
+            } else {
+                imp.summary_section.upcast_ref::<gtk::Widget>().clone()
+            };
+            content.reorder_child_after(&*imp.moved_section, Some(&after));
+        }
         self.render_chart(input, report.period_index, report.with_depots, &answer.trend);
         let trend_category = imp.trend_category.get().or(answer.category_trend.as_ref().map(|(id, _)| *id));
         self.set_trend_choices(Rc::clone(&input.trend_choices), trend_category);
@@ -1352,6 +1380,26 @@ impl KontofuxReportsView {
         show_badge(&imp.forecast_badge_slot, None);
     }
 
+    /// Shows what the securities did in the period (hidden without a
+    /// securities account).
+    fn render_securities(&self, input: &ReportInput, change: Option<&Result<PeriodChange, MoneyError>>) {
+        let imp = self.imp();
+        let lines = match change {
+            Some(Ok(change)) => {
+                let names =
+                    |id: u64| input.accounts.get(&TransferCounterpart::Account(id)).cloned().unwrap_or_default();
+                kontofux_app::overview::securities_lines(change, &names, input.settings)
+            }
+            Some(Err(error)) => {
+                log::error!("Computing what the securities did failed: {error}");
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        imp.securities_section.set_visible(!lines.is_empty());
+        crate::overview::fill_period_lines(&imp.securities_grid, &lines);
+    }
+
     fn render_chart(&self, input: &ReportInput, selected: usize, with_depots: bool, trend: &SharedTrend) {
         let imp = self.imp();
         let Some(chart) = imp.chart.get() else { return };
@@ -1372,8 +1420,24 @@ impl KontofuxReportsView {
             return;
         }
         imp.chart_stack.set_visible_child_name("chart");
-        imp.chart_footer.set_label(&report_text::trend_footer(usual, with_depots, settings));
         imp.chart_footer.set_visible(true);
+        imp.chart_legend.set_visible(input.everyday);
+        if !input.everyday {
+            // A savings group: what came in per period, against what is usual.
+            imp.chart_title.set_label(&gettext("Moved In per Period"));
+            let footer = kontofux_app::overview::moved_trend_footer(usual, settings);
+            imp.chart_footer.set_label(&footer);
+            let bars = trend
+                .iter()
+                .filter_map(|point| Some(moved_bar(point, periods.get(point.period_index)?, today, settings)))
+                .collect();
+            let decor =
+                Decor { color: CategoryColor::Teal, average: usual.map(|usual| usual.moved.amount.to_major_f64()) };
+            chart.set(bars, selected, Some(&footer), settings.number_format(), decor);
+            return;
+        }
+        imp.chart_title.set_label(&gettext("Income and Spending"));
+        imp.chart_footer.set_label(&report_text::trend_footer(usual, with_depots, settings));
 
         let with_periods: Vec<(TrendPoint, Period)> =
             trend.iter().filter_map(|point| periods.get(point.period_index).map(|period| (*point, *period))).collect();
@@ -1442,6 +1506,21 @@ fn bar(point: &TrendPoint, period: &Period, today: Date, settings: Settings) -> 
             spending: point.spending.to_major_f64(),
             left_over: point.left_over.to_major_f64(),
         },
+        label: report_text::chart_label(period),
+        tooltip,
+    }
+}
+
+/// A period's bar of a savings group's chart: what came in (less what went
+/// out).
+fn moved_bar(point: &TrendPoint, period: &Period, today: Date, settings: Settings) -> Bar {
+    // Translators: a period's figure in the chart's tooltip.
+    let tooltip = gettext("{period}\nMoved in: {amount}")
+        .replace("{period}", &report_text::period_title(period, today))
+        .replace("{amount}", &money_text(settings, point.moved));
+    Bar {
+        period_index: point.period_index,
+        values: BarValues::Category { amount: point.moved.to_major_f64(), budget: None },
         label: report_text::chart_label(period),
         tooltip,
     }
