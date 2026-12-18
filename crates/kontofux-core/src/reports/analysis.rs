@@ -831,8 +831,9 @@ fn assign(
 /// Files money out under "Salary" that takes a salary back, so it lowers
 /// income instead of counting as spending beside the salary paid again: to
 /// the payer of a salary of the same amount at most 45 days apart, or with
-/// a word for a reversal and one for a salary ("Storno Gehalt"). The user's
-/// category, rule or mark wins.
+/// a word for a reversal and the word for a salary ("Storno Gehalt") and a
+/// salary's amount. Anything less sure stays spending ("Storno
+/// Rentenversicherung"). The user's category, rule or mark wins.
 fn assign_salaries_taken_back(database: &Database, assigned: &mut [Assignment]) {
     let Some(salary) = database.categories.iter().find(|c| c.builtin == Some(BuiltinCategory::Salary)) else {
         return;
@@ -858,16 +859,19 @@ fn assign_salaries_taken_back(database: &Database, assigned: &mut [Assignment]) 
         if tx.amount.minor() >= 0 || !automatic || assignment.transfer.is_some() || tx.transfer.is_some() {
             continue;
         }
-        let same = payer(tx).is_some_and(|key| {
+        // A salary of this amount, at most 45 days apart, by `by` if given.
+        let salary_like = |by: Option<&str>| {
             salaries.iter().any(|(payer, amount, date)| {
-                *payer == key && *amount == -tx.amount.minor() && date.days_until(tx.booking_date).abs() <= 45
+                by.is_none_or(|by| payer == by)
+                    && *amount == -tx.amount.minor()
+                    && date.days_until(tx.booking_date).abs() <= 45
             })
-        });
+        };
         let words = normalize_text(&tx.purpose);
         let words: Vec<&str> = words.split(' ').collect();
         let reversal = words.iter().any(|word| REVERSAL_WORDS.iter().any(|start| word.starts_with(start)));
-        let salary_word = words.iter().any(|word| salary::is_salary_word(word));
-        if same || (reversal && salary_word) {
+        let salary_word = words.iter().any(|word| SALARY_NAMES.contains(word));
+        if salary_like(payer(tx).as_deref()) || (reversal && salary_word && salary_like(None)) {
             *assignment = Assignment {
                 category_id: Some(salary.id),
                 source: AssignmentSource::Builtin("salary-taken-back"),
@@ -877,6 +881,8 @@ fn assign_salaries_taken_back(database: &Database, assigned: &mut [Assignment]) 
     }
 }
 
+/// The words for a salary in a reversal's text (whole words).
+const SALARY_NAMES: &[&str] = &["gehalt", "lohn", "bezuege", "besoldung", "salary", "payroll", "wages"];
 /// Word beginnings of a payment taken back ("Stornierung").
 const REVERSAL_WORDS: &[&str] = &["storno", "stornier", "rueckbuchung", "rueckruf", "reversal"];
 

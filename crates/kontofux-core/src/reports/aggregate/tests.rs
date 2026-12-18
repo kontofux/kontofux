@@ -1625,3 +1625,20 @@ fn a_card_bill_without_the_cards_own_booking_is_never_guessed_away() {
         "two cards may be meant"
     );
 }
+
+#[test]
+fn a_reversal_of_something_other_than_the_salary_stays_spending() {
+    let mut database = database();
+    let salary = Transaction {
+        counterparty_iban: Some(iban(900)),
+        ..tx(GIRO, "ACME GmbH", "Gehalt", 300_000, date(2026, 2, 2))
+    };
+    push(&mut database, salary);
+    push(
+        &mut database,
+        tx(GIRO, "Deutsche Rentenversicherung", "Storno Rentenversicherung", -30_000, date(2026, 2, 6)),
+    );
+    push(&mut database, tx(GIRO, "Kantine", "Storno Gehaltsvorschuss Kantine", -5_000, date(2026, 2, 7)));
+    let point = Analysis::build(&database, date(2026, 2, 20)).trend(ReportScope::All, 1).unwrap()[0];
+    assert_eq!((point.income, point.spending), (eur(300_000), eur(35_000)));
+}
