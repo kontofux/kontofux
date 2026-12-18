@@ -560,6 +560,9 @@ impl KontofuxReportsView {
     /// Forgets every figure (the database locked).
     pub(crate) fn clear(&self) {
         let imp = self.imp();
+        // No other selection's securities figures stay behind.
+        imp.securities_section.set_visible(false);
+        crate::overview::fill_period_lines(&imp.securities_grid, &[]);
         imp.request.set(imp.request.get() + 1);
         imp.trend_request.set(imp.trend_request.get() + 1);
         imp.query_wanted.set(false);
@@ -815,6 +818,9 @@ impl KontofuxReportsView {
 
     fn render_unavailable(&self) {
         let imp = self.imp();
+        // No other selection's securities figures stay behind.
+        imp.securities_section.set_visible(false);
+        crate::overview::fill_period_lines(&imp.securities_grid, &[]);
         // Nothing of the period shown before stays.
         let title = imp.input.borrow().as_ref().and_then(|input| {
             let analysis = &input.analysis;
