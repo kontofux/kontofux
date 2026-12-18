@@ -292,5 +292,59 @@ mod tests {
         assert!(offenders.is_empty(), "{class} set outside style::mark_development: {offenders:?}");
         let source = std::fs::read_to_string(&style).unwrap();
         assert_eq!(source.matches(&class).count(), 2, "the CSS rule and the constant");
+        // The constant: defined, and used in mark_development only.
+        let production = without_tests(&source);
+        assert_eq!(production.matches("BETTER").count(), 3, "the constant, adding and removing it");
+        let marking = &production[production.find("fn mark_development").unwrap()..];
+        let marking = &marking[..marking.find("\n}").unwrap()];
+        assert_eq!(marking.matches("BETTER").count(), 2, "both uses in mark_development");
+    }
+
+    /// `text` without its test module, if it has one inline.
+    fn without_tests(text: &str) -> &str {
+        text.split("#[cfg(test)]").next().unwrap_or(text)
+    }
+
+    #[test]
+    fn no_widget_takes_libadwaitas_success_colour_on_its_own() {
+        // Green says "better": only `mark_development` gives it, by the
+        // class whose CSS uses the success colour.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let class = ["\"", "suc", "cess", "\""].concat();
+        let ui_class = ["name=", &class].concat();
+        let offenders: Vec<PathBuf> = [root.join("src"), root.join("resources")]
+            .iter()
+            .flat_map(|dir| files(dir))
+            .filter(|path| {
+                std::fs::read_to_string(path).is_ok_and(|text| text.contains(&class) || text.contains(&ui_class))
+            })
+            .collect();
+        assert!(offenders.is_empty(), "the success style class outside mark_development: {offenders:?}");
+    }
+
+    #[test]
+    fn a_better_development_is_only_made_by_its_constructors() {
+        // `Development::Better` may be matched anywhere, but made only by
+        // `development.rs`, which knows which way is better for each thing.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let value = ["Development", "::", "Better"].concat();
+        let mut offenders = Vec::new();
+        for dir in [root.join("src"), root.join("../../crates/kontofux-app/src")] {
+            for path in files(&dir) {
+                let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+                if name == "tests.rs" || name == "development.rs" || path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for line in without_tests(&text).lines() {
+                    let Some(at) = line.find(&value) else { continue };
+                    // A pattern of a match arm is followed by `=>`.
+                    if !line[at..].contains("=>") {
+                        offenders.push(format!("{}: {}", path.display(), line.trim()));
+                    }
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "made outside development.rs: {offenders:#?}");
     }
 }
