@@ -60,10 +60,10 @@ pub fn prefill(
         None
     });
     let hint = suggestion.map_or_else(String::new, |suggestion| {
-        // Translators: {amount} e.g. "312,00 €"; the median of earlier
-        // periods.
-        gettext("You usually spent about {amount} per period here.")
+        // Translators: {amount} e.g. "312,00 €", {n} a number from 3 on.
+        gettext("You usually spent about {amount} per period here (last {n} periods).")
             .replace("{amount}", &money_text(settings, suggestion.typical))
+            .replace("{n}", &suggestion.periods.to_string())
     });
     let amount = budget.and_then(|budget| current_amount(budget, currency)).or(suggestion.map(|s| s.amount));
     (amount, budget.is_some_and(|budget| budget.rollover), hint)

@@ -169,15 +169,22 @@ glib::wrapper! {
 
 impl KontofuxAccountDialog {
     /// A blank "New Account" dialog offering `existing_groups` (in this
-    /// order) plus a "New Group…" option in the Group dropdown.
-    /// Balances are shown and read in `format`.
+    /// order) plus a "New Group…" option in the Group dropdown. With
+    /// `chosen_group`, the index of one of them, that one is selected,
+    /// whatever type the account gets. Balances are shown and read in `format`.
     pub(crate) fn new_for_create(
         existing_groups: &[String],
+        chosen_group: Option<usize>,
         references: &[ReferenceCandidate],
         format: NumberFormat,
     ) -> Self {
         let dialog: Self = glib::Object::builder().build();
         dialog.setup(existing_groups, None, AccountFacts::default(), references, format);
+        if let Some(index) = chosen_group.and_then(|index| u32::try_from(index).ok()) {
+            // The user's choice: the type doesn't change it any more.
+            dialog.imp().group_row.set_selected(index);
+            dialog.imp().group_chosen.set(true);
+        }
         dialog
     }
 

@@ -87,7 +87,8 @@ mod tests {
 
     #[test]
     fn a_group_without_accounts_keeps_its_row() {
-        let group = kontofux_core::AccountGroup { id: 4, name: "Empty".into(), accounts: Vec::new() };
+        let group =
+            kontofux_core::AccountGroup { id: 4, name: "Empty".into(), accounts: Vec::new(), show_total: false };
         assert_eq!(sidebar_layout(&[group]), [entry(AccountFilter::All, 0), entry(AccountFilter::Group(4), 0)]);
     }
 

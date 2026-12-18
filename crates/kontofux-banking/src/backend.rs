@@ -15,8 +15,8 @@ use crate::operation::Operation;
 use crate::orders::{OrderRequest, OrderResult, PreparedOrder};
 use crate::protocol::{Request, Response, SetupRequest, SetupResponse};
 use crate::types::{
-    AccountFetchResult, AccountRef, AccountStatementsResult, Capabilities, ConnectionRef, FetchRequest,
-    ImportFileRequest, ImportedFile, StatementsRequest,
+    AccountRef, AccountStatementsResult, Capabilities, ConnectionRef, FetchRequest, FetchedData, ImportFileRequest,
+    ImportedFile, StatementsRequest,
 };
 
 /// A banking backend: the bridge between Kontofux's neutral operations and
@@ -61,7 +61,7 @@ pub trait BankBackend {
         _op: &Operation,
         _connection: &ConnectionRef,
         _fetch: &FetchRequest,
-    ) -> Result<Vec<AccountFetchResult>, BankError> {
+    ) -> Result<FetchedData, BankError> {
         Err(BankError::unsupported("fetching balances and transactions"))
     }
 
@@ -152,16 +152,14 @@ pub(crate) fn dispatch<B: BankBackend + ?Sized>(
         Request::Capabilities => backend.capabilities().map(Response::Capabilities),
         Request::Setup(setup) => backend.setup(op, setup).map(Response::Setup),
         Request::FetchAccountData { connection, fetch } => {
-            let results = backend.fetch_account_data(op, connection, fetch)?;
-            if results.len() != fetch.accounts.len()
-                || results.iter().zip(&fetch.accounts).any(|(result, account)| !result.answers(account))
-            {
+            let data = backend.fetch_account_data(op, connection, fetch)?;
+            if !data.answers(fetch) {
                 return Err(BankError::new(
                     crate::BankErrorKind::Backend,
                     "the backend's account data doesn't match the accounts requested",
                 ));
             }
-            Ok(Response::AccountData(results))
+            Ok(Response::AccountData(data))
         }
         Request::FetchStatements { connection, request } => {
             let results = backend.fetch_statements(op, connection, request)?;
@@ -213,7 +211,7 @@ mod tests {
 
     use super::*;
     use crate::testing::ScriptedInteraction;
-    use crate::types::{AccountData, AccountFetch, DateRange, SupportedOperations};
+    use crate::types::{AccountData, AccountFetch, AccountFetchResult, DateRange, SupportedOperations};
 
     /// Answers every fetch with the results `answer` makes from it.
     struct Answering(fn(&FetchRequest) -> Vec<AccountFetchResult>);
@@ -240,8 +238,8 @@ mod tests {
             _op: &Operation,
             _connection: &ConnectionRef,
             fetch: &FetchRequest,
-        ) -> Result<Vec<AccountFetchResult>, BankError> {
-            Ok((self.0)(fetch))
+        ) -> Result<FetchedData, BankError> {
+            Ok((self.0)(fetch).into())
         }
     }
 
@@ -266,7 +264,11 @@ mod tests {
                 }),
                 backend_ref: Some("1".into()),
             },
-            fetch: FetchRequest { accounts: vec![account("a"), account("b")], movements_without_tan: false },
+            fetch: FetchRequest {
+                accounts: vec![account("a"), account("b")],
+                movements_without_tan: false,
+                statements: vec![],
+            },
         }
     }
 
@@ -289,7 +291,9 @@ mod tests {
     #[test]
     fn account_data_must_answer_each_requested_account_in_order() {
         let mut faithful = Answering(|fetch| fetch.accounts.iter().map(with_transactions).collect());
-        assert!(matches!(run(&mut faithful, &fetch_request(false)), Ok(Response::AccountData(r)) if r.len() == 2));
+        assert!(
+            matches!(run(&mut faithful, &fetch_request(false)), Ok(Response::AccountData(r)) if r.accounts.len() == 2)
+        );
 
         let mut reversed = Answering(|fetch| fetch.accounts.iter().rev().map(with_transactions).collect());
         let mut short = Answering(|fetch| fetch.accounts.iter().take(1).map(with_transactions).collect());

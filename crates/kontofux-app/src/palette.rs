@@ -354,6 +354,21 @@ mod tests {
     }
 
     #[test]
+    fn the_standard_green_of_a_better_development_reaches_4_5_to_1_where_developments_show() {
+        // Developments (`development.rs`) show on the window, views and
+        // cards, never on the sidebar, where light green is a little lighter.
+        for variant in VARIANTS {
+            let green = colors(ColorPalette::Standard, variant).success.text;
+            let backgrounds = backgrounds(variant.dark);
+            let shown_on = if variant.dark { &backgrounds[..] } else { &backgrounds[..2] };
+            for background in shown_on {
+                let ratio = contrast(green, *background);
+                assert!(ratio >= 4.5, "{variant:?}: {ratio:.2} on {background:?}");
+            }
+        }
+    }
+
+    #[test]
     fn badge_text_reaches_4_5_to_1_on_its_background() {
         for palette in PALETTES {
             for variant in VARIANTS {

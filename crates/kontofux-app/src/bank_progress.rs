@@ -8,7 +8,9 @@
 // What the progress of a running bank operation says, and when it is shown
 // (the GNOME app's `bank_progress` shows it in a dialog). What the backend
 // itself reports comes as typed events, worded here in the user's
-// language; the bank's own text is kept as it is.
+// language; the bank's own text is kept as it is. A fetch reports each
+// account's turn by its index in the request, which the app names from its
+// own data (`StepNames`): "Fetching statements for Giro".
 //
 // The progress never covers what the user has to deal with: a question of
 // the operation (PIN, TAN, approval, payee warning), a notice between the
@@ -20,7 +22,7 @@
 use std::collections::HashSet;
 
 use kontofux_banking::protocol::PromptId;
-use kontofux_banking::{Event, LeftOut, Severity};
+use kontofux_banking::{Event, LeftOut, Progress, Severity};
 
 use crate::i18n::{gettext, ngettext};
 
@@ -33,8 +35,61 @@ pub fn log_line(event: &Event) -> Option<(Severity, String)> {
         Event::AnswerNotDelivered => {
             Some((Severity::Warning, gettext("Your last answer did not reach the bank. Please answer again.")))
         }
-        Event::PinChecked { .. } | Event::BankMessage { .. } => None,
+        Event::PinChecked { .. } | Event::BankMessage { .. } | Event::Progress(_) => None,
     }
+}
+
+/// What the steps of a fetch are called ([`Event::Progress`]), by the
+/// indexes of the request the app built: worded from the app's own data,
+/// never from what the helper says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StepNames {
+    /// By the index of the request's accounts to fetch data for.
+    pub account_data: Vec<String>,
+    /// By the index of the request's accounts to fetch statements for.
+    pub statements: Vec<String>,
+    /// While logging in, if the login is for something to name (it is for
+    /// everything that follows).
+    pub logging_in: Option<String>,
+}
+
+impl StepNames {
+    /// What `step` is called; `None` for an account the request doesn't
+    /// have.
+    pub fn of(&self, step: Progress) -> Option<&str> {
+        let (names, account) = match step {
+            Progress::LoggingIn => return self.logging_in.as_deref(),
+            Progress::AccountData { account } => (&self.account_data, account),
+            Progress::Statements { account } => (&self.statements, account),
+        };
+        names.get(usize::try_from(account).ok()?).map(String::as_str)
+    }
+}
+
+/// The step of fetching an account's balance and transactions, e.g.
+/// "Fetching transactions for Giro".
+pub fn transactions_step(account: &str) -> String {
+    // Translators: {account} is the name of an account.
+    gettext("Fetching transactions for {account}").replace("{account}", account)
+}
+
+/// The step of fetching a securities account's holdings and movements.
+pub fn securities_step(account: &str) -> String {
+    // Translators: {account} is the name of a securities account.
+    gettext("Fetching securities for {account}").replace("{account}", account)
+}
+
+/// The step of fetching an account's electronic statements.
+pub fn statements_step(account: &str) -> String {
+    // Translators: {account} is the name of an account.
+    gettext("Fetching statements for {account}").replace("{account}", account)
+}
+
+/// The step of logging in to fetch only statements, those of every due
+/// account of the bank connection.
+pub fn bank_statements_step(connection: &str) -> String {
+    // Translators: {bank} is the name of a bank connection.
+    gettext("Fetching statements from {bank}").replace("{bank}", connection)
 }
 
 /// What the backend left out of a list of the bank's, as a sentence.
@@ -209,6 +264,24 @@ mod tests {
         assert_eq!(log_line(&Event::PinChecked { login: "1".into(), accepted: true }), None);
         let message = Event::BankMessage { subject: "s".into(), text: "t".into() };
         assert_eq!(log_line(&message), None, "shown after the operation");
+    }
+
+    #[test]
+    fn a_fetch_s_steps_are_named_by_the_app_s_own_accounts() {
+        let names = StepNames {
+            account_data: vec![transactions_step("Giro"), securities_step("Depot")],
+            statements: vec![statements_step("Giro")],
+            logging_in: None,
+        };
+        assert_eq!(names.of(Progress::AccountData { account: 0 }), Some("Fetching transactions for Giro"));
+        assert_eq!(names.of(Progress::AccountData { account: 1 }), Some("Fetching securities for Depot"));
+        assert_eq!(names.of(Progress::Statements { account: 0 }), Some("Fetching statements for Giro"));
+        assert_eq!(names.of(Progress::Statements { account: 1 }), None, "not in the request");
+        assert_eq!(names.of(Progress::AccountData { account: u32::MAX }), None);
+        assert_eq!(names.of(Progress::LoggingIn), None, "a login on its own is not named");
+        let alone = StepNames { logging_in: Some(bank_statements_step("Sparkasse")), ..names };
+        assert_eq!(alone.of(Progress::LoggingIn), Some("Fetching statements from Sparkasse"));
+        assert_eq!(log_line(&Event::Progress(Progress::Statements { account: 0 })), None, "no log line");
     }
 
     #[test]

@@ -252,6 +252,9 @@ impl KontofuxWindow {
         self.update_transactions_if_needed();
         imp.reports_dirty.set(true);
         self.update_reports_if_needed();
+        // Its change, income, spending and what is due are the analysis'.
+        imp.overview_dirty.set(true);
+        self.update_overview_if_needed();
         crate::categorise_dialog::analysis_changed(self);
         crate::transfers_dialog::analysis_changed(self);
     }
@@ -288,6 +291,17 @@ impl KontofuxWindow {
                 budgeted: Rc::new(database.budgets().iter().map(|budget| budget.category_id).collect()),
                 accounts: Rc::new(kontofux_app::report_text::account_names(database)),
                 settings: app.settings(),
+                everyday: {
+                    let ids = self.selected_account_ids(database);
+                    let types: Vec<kontofux_core::AccountType> = database
+                        .account_groups
+                        .iter()
+                        .flat_map(|group| &group.accounts)
+                        .filter(|account| ids.as_ref().is_none_or(|ids| ids.contains(&account.id)))
+                        .map(|account| account.account_type)
+                        .collect();
+                    kontofux_app::reports::everyday_figures(&types)
+                },
             }
         };
         imp.reports_dirty.set(false);
@@ -314,6 +328,16 @@ impl KontofuxWindow {
     /// `label`.
     pub(crate) fn show_transactions(&self, label: &str, ids: Vec<u64>) {
         self.show_drill_down(DrillDown { target: DrillTarget::Transactions(ids), label: label.to_string() });
+    }
+
+    /// Opens the Transactions tab at transaction `id`, in the whole list of
+    /// the selection (no drill-down), expanded and focused.
+    pub(crate) fn reveal_transaction(&self, id: u64) {
+        if self.imp().drill_down.take().is_some() {
+            self.apply_drill_down();
+        }
+        self.imp().view_stack.set_visible_child_name("transactions");
+        self.transactions_view().reveal(id);
     }
 
     /// Shows the transactions behind a figure on the Transactions tab.

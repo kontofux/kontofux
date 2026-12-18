@@ -75,6 +75,22 @@
   </branding>
 
   <releases>
+    <release version="0.0.7" date="2026-12-18" type="stable">
+      <description translate="no">
+        <p>A new Overview, truer income and spending, and statements in a tab of their own.</p>
+        <ul>
+          <li>The Overview shows how your balance changed since your salary arrived: money moved, income, spending and what your securities gained or lost, with the latest transactions and what is still due</li>
+          <li>Income and spending in Reports are what you really earned and spent: money moved between your own accounts is neither, refunds lower the spending of their category, and a one-time bonus no longer changes what is usual</li>
+          <li>Gains and better figures are green, losses and worse ones red</li>
+          <li>Move accounts and groups by dragging them or from their menus; a group can show its total</li>
+          <li>A Statements tab lists the statements of what is selected, and they can be fetched automatically with each synchronization; a TAN your bank asks for them can be skipped</li>
+          <li>The synchronization window says what it is doing, and a TAN dialog what the TAN is for</li>
+          <li>Importing a file can create the account it is about</li>
+          <li>Groups can hold securities accounts together with other accounts, with a Holdings tab and what the securities gained in Reports</li>
+          <li>The database is converted to a new format, which Kontofux 0.0.6 and older can’t open; the old file is kept next to it, for example as database.kfxdb.v3.bak</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.0.6" date="2026-12-17" type="stable">
       <description translate="no">
         <p>Automatic backups of your database, and more care for the database file.</p>

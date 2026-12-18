@@ -21,7 +21,9 @@
 // The main window: a template with the password and setup pages
 // (`crate::unlock_page`), the account sidebar (`crate::accounts`), the
 // Overview (`crate::overview`), the Transactions tab
-// (`crate::transactions`) and the Reports tab (`crate::reports`). This file
+// (`crate::transactions`), the Holdings tab (`crate::holdings_view`), the
+// Reports tab (`crate::reports`) and the Statements tab
+// (`crate::statements_view`). This file
 // wires them together: actions, the dialogs that change accounts, groups
 // and transactions, how a change is shown, and closing.
 //
@@ -42,7 +44,7 @@ use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use kontofux_banking_app::sync::SyncScope;
-use kontofux_core::{BackupReason, GroupNameError, MoneyError};
+use kontofux_core::{BackupReason, MoneyError};
 
 use crate::account_dialog::KontofuxAccountDialog;
 use crate::accounts;
@@ -52,10 +54,13 @@ use crate::edit_group_dialog::KontofuxEditGroupDialog;
 use crate::holdings_view::{DetailData, HoldingsView};
 use crate::plain_text;
 use crate::reports_view::{DrillDown, KontofuxReportsView};
+use crate::statements_view::StatementsView;
 use crate::transaction_dialog::KontofuxTransactionDialog;
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
 use crate::transfer_shortcut;
 use kontofux_app::account_dialog::{type_change_warning, AccountDraft, AccountFacts};
+use kontofux_app::account_groups::{group_name_error_text, GroupDraft};
+use kontofux_app::accounts::AccountFilter;
 use kontofux_app::bank_facts::bank_facts;
 use kontofux_app::change::{Change, Changed, Touched, Views};
 use kontofux_app::depot_edit;
@@ -63,6 +68,7 @@ use kontofux_app::depot_rows::{self, ScopeContent};
 use kontofux_app::lifecycle::{close_after_save, close_decision, CloseAction, CloseState, PendingClose};
 use kontofux_app::row_list::Pending;
 use kontofux_app::saver::{keep_my_version_question, SaveFailure, SaveRemedy};
+use kontofux_app::sidebar_moves::{drop_at, step_move, Direction, Moved, SidebarItem, SidebarMove};
 use kontofux_app::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use kontofux_app::transaction_rows::transfer_of;
 use kontofux_app::window::{
@@ -70,14 +76,26 @@ use kontofux_app::window::{
     apply_reference_account, apply_transaction_draft, money_error_message, reference_candidates,
 };
 
+/// The least width, in scaled pixels, of a window whose header has room for
+/// the view switcher with `pages` pages and their names in full (German ones
+/// are long).
+fn least_header_switcher_width(pages: usize) -> f64 {
+    200.0 + 172.0 * pages as f64
+}
+
+/// The condition of the breakpoint that moves the view switcher with `pages`
+/// pages from the header to the bottom.
+fn switcher_condition(pages: usize) -> adw::BreakpointCondition {
+    let width = least_header_switcher_width(pages);
+    adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, width, adw::LengthUnit::Sp)
+}
+
 /// Window actions that need the unlocked database.
 const SESSION_ACTIONS: &[&str] = &[
     "import-statements",
     "bank-connections",
     "add-bank-connection",
     "synchronize",
-    "statements",
-    "fetch-statements",
     "new-transfer",
     "payment-orders",
     "address-book",
@@ -86,6 +104,7 @@ const SESSION_ACTIONS: &[&str] = &[
     "lock",
     "find",
     "add-account",
+    "add-group",
     "report-period",
     "choose-salary",
     "confirm-salary",
@@ -137,6 +156,10 @@ mod imp {
         #[template_child]
         pub setup_error_label: TemplateChild<gtk::Label>,
         #[template_child]
+        pub switcher_breakpoint: TemplateChild<adw::Breakpoint>,
+        #[template_child]
+        pub cards_breakpoint: TemplateChild<adw::Breakpoint>,
+        #[template_child]
         pub view_switcher: TemplateChild<adw::ViewSwitcher>,
         #[template_child]
         pub switcher_bar: TemplateChild<adw::ViewSwitcherBar>,
@@ -153,29 +176,25 @@ mod imp {
         #[template_child]
         pub chart_stack: TemplateChild<gtk::Stack>,
         #[template_child]
-        pub add_account_button: TemplateChild<gtk::Button>,
-        #[template_child]
         pub account_list: TemplateChild<gtk::ListBox>,
+        #[template_child]
+        pub drop_line: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub overview_stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub overview_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub summary_cards: TemplateChild<gtk::Box>,
         #[template_child]
-        pub income_card: TemplateChild<gtk::Frame>,
+        pub overview_attention: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub overview_lists: TemplateChild<gtk::Box>,
         #[template_child]
         pub chart_title_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub chart_empty_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub holdings_box: TemplateChild<gtk::Box>,
-        #[template_child]
-        pub period_label: TemplateChild<gtk::Label>,
-        #[template_child]
-        pub income_label: TemplateChild<gtk::Label>,
-        #[template_child]
-        pub spending_label: TemplateChild<gtk::Label>,
-        #[template_child]
-        pub total_balance_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub balance_chart_axis: TemplateChild<gtk::DrawingArea>,
         #[template_child]
@@ -188,10 +207,12 @@ mod imp {
         pub transactions_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub reports_view: TemplateChild<KontofuxReportsView>,
+        #[template_child]
+        pub statements_box: TemplateChild<gtk::Box>,
 
         /// What the account sidebar is currently scoped to — drives both
         /// the Overview summary/chart and the Transactions tab.
-        pub(crate) selected_filter: Cell<kontofux_app::accounts::AccountFilter>,
+        pub(crate) selected_filter: Cell<AccountFilter>,
 
         /// The account sidebar's rows, updated in place where they can be.
         pub(crate) sidebar_rows: RefCell<accounts::SidebarRows>,
@@ -200,6 +221,10 @@ mod imp {
         /// the selections that removing and restoring rows emit don't each
         /// refresh the view.
         pub(crate) rebuilding_sidebar: Cell<bool>,
+
+        /// The toast of the last move in the account list, which the next
+        /// one's replaces.
+        pub(crate) move_toast: RefCell<glib::WeakRef<adw::Toast>>,
 
         /// Which granularity the balance chart is grouped at.
         pub(crate) selected_period: Cell<kontofux_core::BalancePeriod>,
@@ -222,13 +247,21 @@ mod imp {
         pub(crate) reports_dirty: Cell<bool>,
         /// What the selection holds: decides the pages and the Overview's
         /// cards (see `kontofux_app::depot_rows::Pages`).
-        pub(crate) scope_content: Cell<ScopeContent>,
+        pub(crate) scope_content: RefCell<ScopeContent>,
         /// The Holdings tab's content (one securities account), built once.
         pub(crate) holdings_view: OnceCell<Rc<HoldingsView>>,
         /// Whether the Holdings tab must catch up before it is next shown.
         pub(crate) holdings_dirty: Cell<bool>,
+        /// The Statements tab's content, built once.
+        pub(crate) statements_view: OnceCell<StatementsView>,
+        /// Whether the Statements tab must catch up before it is next shown.
+        pub(crate) statements_dirty: Cell<bool>,
         /// The Overview's cards of one securities account, built once.
         pub(crate) depot_overview: OnceCell<DepotOverview>,
+        pub(crate) overview_cards: OnceCell<crate::overview::OverviewCards>,
+        /// Which answer of the analysis the Overview may show.
+        pub(crate) overview_gate: RefCell<kontofux_app::overview::AnswerGate<crate::overview::AnswerKey>>,
+        pub(crate) overview_cache: RefCell<Option<crate::overview::OverviewCache>>,
         /// The Reports figure whose transactions the Transactions tab shows
         /// alone, if any.
         pub(crate) drill_down: RefCell<Option<DrillDown>>,
@@ -291,6 +324,7 @@ mod imp {
                     win.update_adaptive_chrome();
                 }
             });
+            obj.connect_current_breakpoint_notify(|win| win.update_adaptive_chrome());
             self.overview_dirty.set(true);
             let view = obj.build_transactions_view();
             self.transactions_box.append(view.widget());
@@ -299,10 +333,15 @@ mod imp {
             let holdings = obj.build_holdings_view();
             self.holdings_box.append(holdings.widget());
             let _ = self.holdings_view.set(holdings);
+            self.statements_dirty.set(true);
+            let statements = obj.build_statements_view();
+            self.statements_box.append(statements.widget());
+            let _ = self.statements_view.set(statements);
             let depot_overview = DepotOverview::new();
             self.overview_box.insert_child_after(&depot_overview.cards, Some(&*self.summary_cards));
             self.overview_box.append(&depot_overview.distribution);
             let _ = self.depot_overview.set(depot_overview);
+            let _ = self.overview_cards.set(obj.build_overview_cards());
 
             // Selecting a sidebar row — "All Accounts", a group, or a
             // single account — stores the choice and re-renders the
@@ -320,6 +359,33 @@ mod imp {
                 }
             });
 
+            let win = obj.downgrade();
+            accounts::connect_move_keys(&self.account_list, move |item, direction| {
+                win.upgrade().is_some_and(|win| win.step_sidebar_item(item, direction))
+            });
+            let (win, dropping) = (obj.downgrade(), obj.downgrade());
+            // The list's parent is the overlay with the drop line, not the
+            // viewport, which would give it its scrolling by itself (for
+            // keeping the focused row in view, and scrolling while dragging).
+            if let Some(scrolled) = self.account_list.ancestor(gtk::ScrolledWindow::static_type()) {
+                let scrolled = scrolled.downcast::<gtk::ScrolledWindow>().expect("its type");
+                self.account_list.set_adjustment(Some(&scrolled.vadjustment()));
+            }
+            crate::sidebar_drag::connect(
+                &self.account_list,
+                &*self.drop_line,
+                move |item, rows, y| {
+                    // Nothing while locked: there are no rows either.
+                    let app = win.upgrade()?.app();
+                    app.core().with_database(|db| drop_at(&db.account_groups, item, rows, y))?
+                },
+                move |change| {
+                    if let Some(win) = dropping.upgrade() {
+                        win.move_in_sidebar(change);
+                    }
+                },
+            );
+
             // A tab catches up once it is shown.
             let win = obj.downgrade();
             self.view_stack.connect_visible_child_name_notify(move |_| {
@@ -328,6 +394,7 @@ mod imp {
                     win.update_transactions_if_needed();
                     win.update_holdings_if_needed();
                     win.update_reports_if_needed();
+                    win.update_statements_if_needed();
                     win.update_period_actions();
                 }
             });
@@ -380,13 +447,6 @@ mod imp {
                         });
                     }
                     Some(SaveRemedy::TryAgain) | None => app.core().retry_save(),
-                }
-            });
-
-            let win = obj.downgrade();
-            self.add_account_button.connect_clicked(move |_| {
-                if let Some(w) = win.upgrade() {
-                    w.open_add_account_dialog();
                 }
             });
 
@@ -457,20 +517,6 @@ impl KontofuxWindow {
         let synchronize_action = gio::ActionEntry::builder("synchronize")
             .activate(move |win: &Self, _, _| win.synchronize(SyncScope::All))
             .build();
-        let statements_action = gio::ActionEntry::builder("statements")
-            .activate(move |win: &Self, _, _| crate::statements_view::present(win, win.imp().selected_filter.get()))
-            .build();
-        let fetch_statements_action = gio::ActionEntry::builder("fetch-statements")
-            .activate(move |win: &Self, _, _| {
-                let window = win.clone();
-                glib::spawn_future_local(async move {
-                    let scope = kontofux_banking_app::statements::StatementScope::All;
-                    if let Some(fetched) = crate::statements_view::fetch_new_statements(&window, scope).await {
-                        window.show_fetched_statements(&fetched);
-                    }
-                });
-            })
-            .build();
         let new_transfer_action = gio::ActionEntry::builder("new-transfer")
             .activate(move |win: &Self, _, _| crate::payment_dialog::present_transfer(win, None, None))
             .build();
@@ -510,6 +556,9 @@ impl KontofuxWindow {
         let add_account_action = gio::ActionEntry::builder("add-account")
             .activate(move |win: &Self, _, _| win.open_add_account_dialog())
             .build();
+        let add_group_action = gio::ActionEntry::builder("add-group")
+            .activate(move |win: &Self, _, _| win.open_add_group_dialog())
+            .build();
         let find_action = gio::ActionEntry::builder("find")
             .activate(move |win: &Self, _, _| {
                 // Not where there are no transactions (a securities account).
@@ -528,8 +577,6 @@ impl KontofuxWindow {
             bank_connections_action,
             add_bank_connection_action,
             synchronize_action,
-            statements_action,
-            fetch_statements_action,
             new_transfer_action,
             new_transfer_from_action,
             transfer_to_action,
@@ -540,19 +587,30 @@ impl KontofuxWindow {
             lock_action,
             find_action,
             add_account_action,
+            add_group_action,
         ]);
     }
 
-    /// Shows the view switcher in the header (wide) or at the bottom
-    /// (narrow) and the sidebar button (narrow), all only on the main view.
+    /// Shows the view switcher in the header or, where a breakpoint says
+    /// that it has no room there, at the bottom, only with the views; and
+    /// the sidebar button where the sidebar is collapsed, on the main page
+    /// whatever it shows (its groups stay when no account is left).
     pub(crate) fn update_adaptive_chrome(&self) {
         let imp = self.imp();
-        let main = imp.stack.visible_child_name().as_deref() == Some("main")
-            && imp.content_stack.visible_child_name().as_deref() == Some("views");
-        let narrow = imp.split_view.is_collapsed();
-        imp.view_switcher.set_visible(main && !narrow);
-        imp.switcher_bar.set_reveal(main && narrow);
-        imp.sidebar_button.set_visible(main && narrow);
+        let main = imp.stack.visible_child_name().as_deref() == Some("main");
+        let views = main && imp.content_stack.visible_child_name().as_deref() == Some("views");
+        // The switcher's own breakpoint, or the one of a narrow window.
+        let at_the_bottom =
+            self.current_breakpoint().is_some_and(|breakpoint| breakpoint != *self.imp().cards_breakpoint);
+        imp.view_switcher.set_visible(views && !at_the_bottom);
+        imp.switcher_bar.set_reveal(views && at_the_bottom);
+        imp.sidebar_button.set_visible(main && imp.split_view.is_collapsed());
+    }
+
+    /// Has the view switcher move to the bottom of the window where the
+    /// header has no room for its `pages` pages.
+    pub(crate) fn set_switcher_pages(&self, pages: usize) {
+        self.imp().switcher_breakpoint.set_condition(Some(&switcher_condition(pages)));
     }
 
     /// Enables the actions that need the unlocked database, or disables
@@ -766,6 +824,10 @@ impl KontofuxWindow {
             self.imp().reports_dirty.set(true);
             self.update_reports_if_needed();
         }
+        if views.statements {
+            self.imp().statements_dirty.set(true);
+            self.update_statements_if_needed();
+        }
     }
 
     /// The sidebar's selection changed: the overview and the transactions
@@ -782,6 +844,8 @@ impl KontofuxWindow {
         self.update_holdings_if_needed();
         imp.reports_dirty.set(true);
         self.update_reports_if_needed();
+        imp.statements_dirty.set(true);
+        self.update_statements_if_needed();
     }
 
     /// Updates the account sidebar. Returns whether the selection had to
@@ -815,7 +879,13 @@ impl KontofuxWindow {
         let has_accounts = database.account_groups.iter().any(|group| !group.accounts.is_empty());
         imp.content_stack.set_visible_child_name(if has_accounts { "views" } else { "no-accounts" });
         let previous = imp.selected_filter.get();
-        let data = accounts::SidebarData { groups: &database.account_groups, settings: app.settings(), marks: &marks };
+        let totals = kontofux_app::accounts::group_totals(database, app.settings());
+        let data = accounts::SidebarData {
+            groups: &database.account_groups,
+            totals: &totals,
+            settings: app.settings(),
+            marks: &marks,
+        };
         // Removing and restoring rows emits `row-selected`; ignored here.
         imp.rebuilding_sidebar.set(true);
         let resolved =
@@ -838,16 +908,24 @@ impl KontofuxWindow {
             })
         }
         let on_delete = on(self, |win, (id, name)| win.confirm_delete_account(id, name));
-        let on_edit_group = on(self, |win, (id, name)| win.open_edit_group_dialog(id, name));
+        let on_group_total = on(self, |win, (id, show)| win.app().core().set_group_show_total(id, show));
+        let on_step = on(self, |win, (item, direction)| {
+            win.step_sidebar_item(item, direction);
+        });
         let on_forget = on(self, |win, (id, name)| win.confirm_forget_dismissed(id, name));
         accounts::AccountsCallbacks {
             on_delete_requested: Box::new(move |id, name| on_delete((id, name))),
             on_edit_requested: on(self, |win, id| win.open_edit_account_dialog(id)),
-            on_edit_group_requested: Box::new(move |id, name| on_edit_group((id, name))),
-            on_sync_requested: on(self, |win, id| win.synchronize(SyncScope::Account(id))),
-            on_statements_requested: on(self, |win, id| {
-                crate::statements_view::present(win, kontofux_app::accounts::AccountFilter::Account(id));
+            on_edit_group_requested: on(self, |win, id| win.open_edit_group_dialog(id)),
+            on_group_total_toggled: Box::new(move |id, show| on_group_total((id, show))),
+            on_delete_group_requested: on(self, |win, id| win.delete_group(id)),
+            on_step_requested: Box::new(move |item, direction| on_step((item, direction))),
+            on_move_requested: on(self, |win, change| {
+                win.move_in_sidebar(change);
             }),
+            on_move_to_new_group_requested: on(self, |win, id| win.open_move_to_new_group_dialog(id)),
+            on_sync_requested: on(self, |win, id| win.synchronize(SyncScope::Account(id))),
+            on_statements_requested: on(self, |win, id| win.show_statements(AccountFilter::Account(id))),
             on_transfer_requested: on(self, |win, id| crate::payment_dialog::present_transfer(win, Some(id), None)),
             transfer_targets: self.transfer_targets(),
             on_standing_orders_requested: on(self, crate::standing_orders_view::present),
@@ -890,9 +968,9 @@ impl KontofuxWindow {
     /// or every account belonging to a selected group.
     pub(crate) fn selected_account_ids(&self, database: &kontofux_core::Database) -> Option<Vec<u64>> {
         match self.imp().selected_filter.get() {
-            kontofux_app::accounts::AccountFilter::All => None,
-            kontofux_app::accounts::AccountFilter::Account(id) => Some(vec![id]),
-            kontofux_app::accounts::AccountFilter::Group(id) => Some(
+            AccountFilter::All => None,
+            AccountFilter::Account(id) => Some(vec![id]),
+            AccountFilter::Group(id) => Some(
                 database
                     .account_groups
                     .iter()
@@ -908,9 +986,9 @@ impl KontofuxWindow {
     pub(crate) fn selected_report_scope(&self) -> kontofux_core::reports::ReportScope {
         use kontofux_core::reports::ReportScope;
         match self.imp().selected_filter.get() {
-            kontofux_app::accounts::AccountFilter::All => ReportScope::All,
-            kontofux_app::accounts::AccountFilter::Account(id) => ReportScope::Account(id),
-            kontofux_app::accounts::AccountFilter::Group(id) => ReportScope::Group(id),
+            AccountFilter::All => ReportScope::All,
+            AccountFilter::Account(id) => ReportScope::Account(id),
+            AccountFilter::Group(id) => ReportScope::Group(id),
         }
     }
 
@@ -995,38 +1073,59 @@ impl KontofuxWindow {
         {
             return;
         }
-        let ScopeContent::OneDepot(account_id) = imp.scope_content.get() else {
-            return;
-        };
         let app = self.app();
         let session_ref = app.session();
         let Some(session) = session_ref.as_ref() else {
             return;
         };
         let database = &session.database;
-        let link = database.account_link(account_id);
-        let services = link.and_then(|link| link.services);
-        self.holdings_view().update(
-            database,
-            account_id,
-            link.is_some(),
-            services.as_ref(),
-            app.settings(),
-            kontofux_app::dates::today(),
-        );
+        // From the database, not the pages' last state: a move in the
+        // sidebar (`Change::Sidebar`) reorders the depots without
+        // refreshing the Overview.
+        let depots = kontofux_app::depot_rows::ScopeContent::of_filter(database, imp.selected_filter.get()).depots;
+        if depots.is_empty() {
+            return;
+        }
+        let name = kontofux_app::accounts::selection_name(database, imp.selected_filter.get());
+        self.holdings_view().update(database, &depots, &name, app.settings(), kontofux_app::dates::today());
         imp.holdings_dirty.set(false);
+    }
+
+    fn statements_view(&self) -> &StatementsView {
+        self.imp().statements_view.get().expect("built in constructed")
+    }
+
+    /// Brings the Statements tab up to date with the session, if it is
+    /// stale and actually visible.
+    pub(crate) fn update_statements_if_needed(&self) {
+        let imp = self.imp();
+        if !imp.statements_dirty.get()
+            || imp.view_stack.visible_child_name().as_deref() != Some(depot_rows::STATEMENTS_PAGE)
+        {
+            return;
+        }
+        let filter = imp.selected_filter.get();
+        if self.app().with_database(|database| self.statements_view().update(database, filter)).is_some() {
+            imp.statements_dirty.set(false);
+        }
     }
 
     /// Forgets everything the window shows of the database and shows the
     /// password page (the database is locking). Open dialogs close.
     pub(crate) fn show_locked(&self) {
         let imp = self.imp();
+        // Before the search field (it may have the focus) is hidden and the
+        // rows go: GTK would move the focus later, on its own (the password
+        // page then takes it).
+        if let Some(main) = imp.stack.child_by_name("main") {
+            crate::widgets::release_focus_within(&main);
+        }
         self.close_dialogs();
         imp.toast_overlay.dismiss_all();
         imp.rebuilding_sidebar.set(true);
         imp.sidebar_rows.borrow_mut().clear(&imp.account_list);
         imp.rebuilding_sidebar.set(false);
-        imp.selected_filter.set(kontofux_app::accounts::AccountFilter::All);
+        imp.selected_filter.set(AccountFilter::All);
         self.transactions_view().clear();
         imp.transactions_pending.replace(Pending::reload());
         imp.overview_dirty.set(true);
@@ -1036,6 +1135,8 @@ impl KontofuxWindow {
         imp.drill_down.take();
         imp.reports_view.clear();
         imp.reports_dirty.set(true);
+        self.statements_view().clear();
+        imp.statements_dirty.set(true);
         self.update_period_actions();
         self.clear_overview();
         self.set_save_failure(None);
@@ -1059,7 +1160,7 @@ impl KontofuxWindow {
     }
 
     /// Opens the "New Account" dialog, offering the currently known group
-    /// names to pick from.
+    /// names to pick from; a group selected in the sidebar is preselected.
     fn open_add_account_dialog(&self) {
         let app = self.app();
         let session_ref = app.session();
@@ -1068,10 +1169,15 @@ impl KontofuxWindow {
         };
         let existing_groups: Vec<String> = session.database.account_groups.iter().map(|g| g.name.clone()).collect();
         let references = reference_candidates(&session.database);
+        let selected_group = match self.imp().selected_filter.get() {
+            AccountFilter::Group(id) => session.database.account_groups.iter().position(|group| group.id == id),
+            AccountFilter::All | AccountFilter::Account(_) => None,
+        };
         drop(session_ref);
 
+        let number_format = app.settings().number_format();
         let dialog =
-            KontofuxAccountDialog::new_for_create(&existing_groups, &references, app.settings().number_format());
+            KontofuxAccountDialog::new_for_create(&existing_groups, selected_group, &references, number_format);
         let weak_win = self.downgrade();
         dialog.connect_submit(move |draft| {
             if let Some(win) = weak_win.upgrade() {
@@ -1199,7 +1305,7 @@ impl KontofuxWindow {
         let accounts = account_options(database);
 
         let preselected_account_id = match self.imp().selected_filter.get() {
-            kontofux_app::accounts::AccountFilter::Account(id) => Some(id),
+            AccountFilter::Account(id) => Some(id),
             _ => None,
         };
         let categories = database.categories().to_vec();
@@ -1375,23 +1481,6 @@ impl KontofuxWindow {
         }
     }
 
-    /// Tells what fetching statements of all accounts brought, with a
-    /// button to show them if there are new ones.
-    fn show_fetched_statements(&self, fetched: &crate::statements_view::Fetched) {
-        if fetched.stored == 0 {
-            self.show_toast(&fetched.message);
-            return;
-        }
-        let toast = plain_text::toast_builder().title(fetched.message.as_str()).button_label(gettext("_Show")).build();
-        let weak = self.downgrade();
-        toast.connect_button_clicked(move |_| {
-            if let Some(win) = weak.upgrade() {
-                crate::statements_view::present(&win, kontofux_app::accounts::AccountFilter::All);
-            }
-        });
-        self.add_toast(toast);
-    }
-
     pub(crate) fn show_toast(&self, message: &str) {
         let toast = plain_text::toast(message);
         self.add_toast(toast);
@@ -1438,28 +1527,110 @@ impl KontofuxWindow {
         toast
     }
 
-    /// Opens the "Edit Group" (rename) dialog pre-filled with the group's
-    /// current name.
-    fn open_edit_group_dialog(&self, id: u64, current_name: String) {
-        let dialog = KontofuxEditGroupDialog::new(&current_name);
+    /// Opens the "New Account Group" dialog; the new group comes last and
+    /// gets the keyboard focus.
+    fn open_add_group_dialog(&self) {
+        self.open_new_group_dialog(|win, draft| {
+            let added = win.app().core().add_group(draft)?;
+            Some(added.map(AccountFilter::Group).map_err(group_name_error_text))
+        });
+    }
+
+    /// Opens the same dialog for a group the account `id` moves into.
+    fn open_move_to_new_group_dialog(&self, id: u64) {
+        self.open_new_group_dialog(move |win, draft| {
+            let moved = win.app().core().move_to_new_group(id, draft)?;
+            Some(moved.map_err(|message| message.body).map(|moved| {
+                let row = moved.item.filter();
+                win.show_moved(moved);
+                row
+            }))
+        });
+    }
+
+    /// Opens the dialog for a new group. `save` gives the row to focus once
+    /// the dialog closed, or why the group was refused; `None`: the session
+    /// is gone, and the dialog with it.
+    fn open_new_group_dialog(
+        &self,
+        save: impl Fn(&Self, &GroupDraft) -> Option<Result<AccountFilter, String>> + 'static,
+    ) {
+        let dialog = KontofuxEditGroupDialog::new_for_create();
+        let row = Rc::new(Cell::new(None));
         let weak_win = self.downgrade();
-        dialog.connect_save(move |new_name| match weak_win.upgrade() {
-            Some(win) => win.rename_group(id, &new_name),
-            None => Ok(()),
+        let to_focus = Rc::clone(&row);
+        dialog.connect_save(move |draft| {
+            let saved = weak_win.upgrade().and_then(|win| save(&win, draft));
+            to_focus.set(saved.transpose()?);
+            Ok(())
+        });
+        let weak_win = self.downgrade();
+        dialog.connect_closed(move |_| {
+            if let (Some(win), Some(filter)) = (weak_win.upgrade(), row.take()) {
+                accounts::focus_row_soon(&win.imp().account_list, filter);
+            }
         });
         dialog.present(Some(self));
     }
 
-    /// Renames the group; the error message for the dialog if the name is
-    /// refused.
-    fn rename_group(&self, id: u64, new_name: &str) -> Result<(), String> {
-        match self.app().core().try_mutate(Change::Ledger, |db| db.rename_group(id, new_name)) {
-            Some(Ok(())) => Ok(()),
-            Some(Err(GroupNameError::Taken)) => Err(gettext("A group with this name already exists.")),
-            Some(Err(GroupNameError::Empty)) => Err(gettext("Please enter a group name.")),
-            // The group or the session is gone: nothing left to rename.
-            Some(Err(GroupNameError::UnknownGroup)) | None => Ok(()),
+    /// Opens the "Edit Group" dialog filled in with the group's current
+    /// name and setting.
+    fn open_edit_group_dialog(&self, id: u64) {
+        let current = self.app().core().with_database(|db| {
+            db.group(id).map(|group| GroupDraft { name: group.name.clone(), show_total: group.show_total })
+        });
+        let Some(current) = current.flatten() else { return };
+        let dialog = KontofuxEditGroupDialog::new_for_edit(&current);
+        let weak_win = self.downgrade();
+        dialog.connect_save(move |draft| {
+            // The session is gone: nothing left to edit.
+            let edited = weak_win.upgrade().and_then(|win| win.app().core().edit_group(id, draft));
+            edited.unwrap_or(Ok(())).map_err(group_name_error_text)
+        });
+        dialog.present(Some(self));
+    }
+
+    /// Deletes a group without accounts right away; a toast offers to undo
+    /// it.
+    fn delete_group(&self, id: u64) {
+        match self.app().core().delete_empty_group(id) {
+            Some(Ok(deleted)) => self.show_undo_toast(&deleted.message, deleted.undo),
+            // Its menu offers this only while it is empty.
+            Some(Err(error)) => log::warn!("The group was not deleted: {error}"),
+            None => {}
         }
+    }
+
+    /// Moves `item` one step up or down in the account list; whether there
+    /// was a step to make.
+    fn step_sidebar_item(&self, item: SidebarItem, direction: Direction) -> bool {
+        let step = self.app().core().with_database(|db| step_move(&db.account_groups, item, direction));
+        step.flatten().is_some_and(|change| self.move_in_sidebar(change))
+    }
+
+    /// Moves an account or a group; whether that changed anything.
+    fn move_in_sidebar(&self, change: SidebarMove) -> bool {
+        match self.app().core().move_in_sidebar(change) {
+            Some(moved) => {
+                self.show_moved(moved);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Tells that an account or a group moved: a toast to undo it, in place
+    /// of the last move's, and its new place for screen readers. Its row
+    /// gets the keyboard focus, so that it can be moved on.
+    fn show_moved(&self, moved: Moved) {
+        let imp = self.imp();
+        let toast = self.undo_toast(&moved.done.message, moved.done.undo);
+        if let Some(earlier) = imp.move_toast.replace(toast.downgrade()).upgrade() {
+            earlier.dismiss();
+        }
+        self.add_toast(toast);
+        imp.account_list.announce(&moved.announcement, gtk::AccessibleAnnouncementPriority::Medium);
+        accounts::focus_row_soon(&imp.account_list, moved.item.filter());
     }
 
     /// Asks before deleting an account, naming everything that goes with
@@ -1481,16 +1652,31 @@ impl KontofuxWindow {
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
 
+        // Opened from the account's row (its menu): the focus would go back
+        // to that row, which goes away, so the row now at its place gets it.
+        let row = accounts::find_row(&self.imp().account_list, AccountFilter::Account(id));
+        let from_row = row.filter(|row| self.focus().is_some_and(|focus| focus.is_ancestor(row)));
+        let place = Rc::new(Cell::new(None));
         let weak_win = self.downgrade();
+        let deleted_from = Rc::clone(&place);
         dialog.connect_response(Some("delete"), move |_, _| {
             let Some(win) = weak_win.upgrade() else {
                 return;
             };
+            // Before the deletion takes the row out of the list.
+            let index = from_row.as_ref().map(gtk::ListBoxRow::index).filter(|index| *index >= 0);
             let deleted = win.app().core().with_backup(BackupReason::BeforeAccountDeletion, |core| {
                 core.mutate_with_undo(Change::Ledger, |db| if db.remove_account(id) { Ok(()) } else { Err(()) })
             });
             if let Some(Ok(((), token))) = deleted {
+                deleted_from.set(index);
                 win.show_undo_toast(&gettext("“{name}” deleted").replace("{name}", &name), token);
+            }
+        });
+        let weak_win = self.downgrade();
+        dialog.connect_closed(move |_| {
+            if let (Some(win), Some(index)) = (weak_win.upgrade(), place.take()) {
+                accounts::focus_row_at_soon(&win.imp().account_list, index);
             }
         });
         dialog.present(Some(self));
@@ -1708,5 +1894,87 @@ impl KontofuxWindow {
             }
         });
         dialog.present(Some(self));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The "+" menu above the account list: everything in it needs the
+    /// unlocked database, so locking disables it.
+    #[test]
+    fn everything_in_the_add_menu_is_disabled_while_locked() {
+        let ui = include_str!("../resources/window.ui");
+        let menu = ui.split_once("<menu id=\"add_menu\">").unwrap().1.split_once("</menu>").unwrap().0;
+        let actions: Vec<&str> =
+            menu.split("<attribute name=\"action\">win.").skip(1).map(|rest| rest.split_once('<').unwrap().0).collect();
+        assert_eq!(actions, ["add-account", "add-bank-connection", "add-group"]);
+        for action in actions {
+            assert!(SESSION_ACTIONS.contains(&action), "{action}");
+        }
+    }
+    /// The switcher with the pages of each kind of selection (see
+    /// `depot_rows::Pages`: securities accounts, cash accounts, both), in
+    /// German and with large text: in the header its names aren't shortened,
+    /// and in a window narrower than that it is at the bottom.
+    #[test]
+    fn the_view_switcher_is_in_the_header_only_where_it_fits() {
+        crate::display_test::with_gtk(|| {
+            let selections: [&[&str]; 3] = [
+                &["Overview", "Holdings", "Statements"],
+                &["Overview", "Transactions", "Reports", "Statements"],
+                &["Overview", "Transactions", "Holdings", "Reports", "Statements"],
+            ];
+            // The switcher's own, short "Statements" (window.ui).
+            let german = |title: &str| match title {
+                "Statements" => crate::display_test::german_in("view switcher", title),
+                _ => crate::display_test::german(title),
+            };
+            for scale in [1.0, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                for titles in selections {
+                    let pages = titles.len();
+                    let stack = adw::ViewStack::new();
+                    for title in titles {
+                        let title = german(title).unwrap();
+                        stack.add_titled_with_icon(&gtk::Box::default(), None, title, "reports-symbolic");
+                    }
+                    let switcher = adw::ViewSwitcher::builder().policy(adw::ViewSwitcherPolicy::Wide).stack(&stack);
+                    let header = adw::HeaderBar::builder().title_widget(&switcher.build()).build();
+                    header.pack_start(&gtk::Button::from_icon_name("view-refresh-symbolic"));
+                    header.pack_end(&gtk::Button::from_icon_name("open-menu-symbolic"));
+                    // The window's own buttons, at most three, which a header
+                    // outside a window doesn't have.
+                    let needed = header.measure(gtk::Orientation::Horizontal, -1).1 + 3 * 36;
+                    let least = least_header_switcher_width(pages) * scale;
+                    assert!(f64::from(needed) <= least, "{pages} pages, text {scale}: {needed} of {least}");
+                }
+            }
+        });
+    }
+
+    /// Guards that a breakpoint is applied anew when its condition changes,
+    /// with the selection's pages.
+    #[test]
+    fn a_window_s_breakpoint_follows_its_number_of_pages() {
+        crate::display_test::with_gtk(|| {
+            let bin = adw::BreakpointBin::builder().width_request(100).height_request(100).build();
+            bin.set_child(Some(&gtk::Box::default()));
+            let breakpoint = adw::Breakpoint::new(switcher_condition(4));
+            bin.add_breakpoint(breakpoint.clone());
+            let window = adw::ApplicationWindow::builder().content(&bin).build();
+            // Fits four pages, not five.
+            let width = (least_header_switcher_width(4) + 10.0) as i32;
+            let at_the_bottom = || {
+                bin.measure(gtk::Orientation::Horizontal, -1);
+                bin.allocate(width, 400, -1, None);
+                bin.current_breakpoint().is_some()
+            };
+            assert!(!at_the_bottom());
+            breakpoint.set_condition(Some(&switcher_condition(5)));
+            assert!(at_the_bottom());
+            window.destroy();
+        });
     }
 }

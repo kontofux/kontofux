@@ -88,6 +88,7 @@ impl FakeBank {
             min_len: 6,
             max_len: 6,
             numeric: true,
+            skippable: false,
         };
         let tan = op.ask_tan(prompt).map_err(BankError::from)?;
         Ok(tan.expose() == TAN)
@@ -207,6 +208,7 @@ impl BankBackend for FakeBank {
                 automatic: false,
                 retry: false,
                 payee_check: None,
+                skippable: false,
             };
             // Approved in the app or not: once the order is with the bank
             // for approval, stopping here leaves it open.

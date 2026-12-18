@@ -33,8 +33,8 @@ use crate::sepa::normalize_iban;
 use crate::MAX_BALANCE_POINTS;
 use crate::{
     Account, AccountGroup, AccountLink, AccountType, Attachment, BackendId, BackendState, BalancePeriod, BalancePoint,
-    BankConnection, BankExtras, Category, Currency, CurrencyFlow, Date, DismissedBooking, FinancialSummary, Money,
-    MoneyError, PaymentOrder, StatementRecord, Transaction, TransactionSource, Transactions,
+    BankConnection, BankExtras, Category, Currency, Date, DismissedBooking, Money, MoneyError, PaymentOrder,
+    StatementRecord, Transaction, TransactionSource, Transactions,
 };
 use kontofux_model::money::CurrencyTotals;
 
@@ -156,6 +156,31 @@ impl std::fmt::Display for GroupNameError {
 }
 
 impl std::error::Error for GroupNameError {}
+
+/// Why an account or a group couldn't be placed somewhere else, or a group
+/// not be removed. Nothing was changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrangeError {
+    UnknownAccount,
+    UnknownGroup,
+    /// The account or group to place it before isn't there (any more).
+    UnknownPlace,
+    /// Only a group without accounts can be removed.
+    GroupNotEmpty,
+}
+
+impl std::fmt::Display for ArrangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ArrangeError::UnknownAccount => "no such account",
+            ArrangeError::UnknownGroup => "no such group",
+            ArrangeError::UnknownPlace => "nothing there to place it before",
+            ArrangeError::GroupNotEmpty => "the group has accounts",
+        })
+    }
+}
+
+impl std::error::Error for ArrangeError {}
 
 /// Why a reference account was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,12 +329,12 @@ impl Database {
     /// Adds `account` to the group named `group_name`, creating it if
     /// needed.
     fn put_into_group(&mut self, group_name: &str, account: Account) {
-        match self.account_groups.iter_mut().find(|g| g.name == group_name) {
-            Some(group) => group.accounts.push(account),
-            None => {
-                let id = allocate_id(&mut self.next_ids.group, self.account_groups.iter().map(|g| g.id));
-                self.account_groups.push(AccountGroup { id, name: group_name.to_string(), accounts: vec![account] });
-            }
+        let id = match self.account_groups.iter().find(|group| group.name == group_name) {
+            Some(group) => group.id,
+            None => self.push_group(group_name.to_string()),
+        };
+        if let Some(group) = self.account_groups.iter_mut().find(|group| group.id == id) {
+            group.accounts.push(account);
         }
     }
 
@@ -361,64 +386,149 @@ impl Database {
         Ok(())
     }
 
+    /// Finds the group with the given id.
+    pub fn group(&self, id: u64) -> Option<&AccountGroup> {
+        self.account_groups.iter().find(|group| group.id == id)
+    }
+
+    /// The group the account `account_id` is in.
+    pub fn group_of(&self, account_id: u64) -> Option<&AccountGroup> {
+        self.account_groups.iter().find(|group| group.accounts.iter().any(|account| account.id == account_id))
+    }
+
+    /// Adds an empty group named `name` (trimmed) after the others and
+    /// returns its id. Names stay unique, as in [`Self::rename_group`].
+    /// Changes nothing on error.
+    pub fn add_group(&mut self, name: &str) -> Result<u64, GroupNameError> {
+        let name = self.check_group_name(name, None)?.to_string();
+        Ok(self.push_group(name))
+    }
+
+    /// Adds an empty group named `name` after the others; returns its id.
+    fn push_group(&mut self, name: String) -> u64 {
+        let id = allocate_id(&mut self.next_ids.group, self.account_groups.iter().map(|g| g.id));
+        self.account_groups.push(AccountGroup { id, name, accounts: Vec::new(), show_total: false });
+        id
+    }
+
+    /// `name` trimmed, if the group `id` (`None`: a new one) may have it.
+    fn check_group_name<'a>(&self, name: &'a str, id: Option<u64>) -> Result<&'a str, GroupNameError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(GroupNameError::Empty);
+        }
+        if self.account_groups.iter().any(|group| Some(group.id) != id && group.name == name) {
+            return Err(GroupNameError::Taken);
+        }
+        Ok(name)
+    }
+
     /// Renames the group with the given id to `new_name` (trimmed). Group
     /// names stay unique, because [`Self::add_account`] and
     /// [`Self::move_account_to_group`] choose the group by name: a name
     /// another group has is refused. Changes nothing on error.
     pub fn rename_group(&mut self, id: u64, new_name: &str) -> Result<(), GroupNameError> {
-        let name = new_name.trim();
-        if !self.account_groups.iter().any(|g| g.id == id) {
+        if self.group(id).is_none() {
             return Err(GroupNameError::UnknownGroup);
         }
-        if name.is_empty() {
-            return Err(GroupNameError::Empty);
-        }
-        if self.account_groups.iter().any(|g| g.id != id && g.name == name) {
-            return Err(GroupNameError::Taken);
-        }
+        let name = self.check_group_name(new_name, Some(id))?;
         if let Some(group) = self.account_groups.iter_mut().find(|g| g.id == id) {
             group.name = name.to_string();
         }
         Ok(())
     }
 
+    /// Sets whether the account list shows the total of the group's
+    /// accounts. Returns whether a group with that id was found.
+    pub fn set_group_show_total(&mut self, id: u64, show_total: bool) -> bool {
+        match self.account_groups.iter_mut().find(|group| group.id == id) {
+            Some(group) => {
+                group.show_total = show_total;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Removes the group with the given id, which must have no accounts;
+    /// its own report period goes with it. Changes nothing on error.
+    pub fn remove_empty_group(&mut self, id: u64) -> Result<(), ArrangeError> {
+        let group = self.group(id).ok_or(ArrangeError::UnknownGroup)?;
+        if !group.accounts.is_empty() {
+            return Err(ArrangeError::GroupNotEmpty);
+        }
+        self.account_groups.retain(|group| group.id != id);
+        self.prune_scope_periods();
+        Ok(())
+    }
+
+    /// Places the account `account_id` in the group `group_id`, before the
+    /// account `before` of that group or, with `None`, after its last one.
+    /// The group it leaves stays, even without accounts. Returns whether
+    /// that changed anything; changes nothing on error.
+    pub fn place_account(&mut self, account_id: u64, group_id: u64, before: Option<u64>) -> Result<bool, ArrangeError> {
+        let position = |account_groups: &[AccountGroup], group: usize, id: u64| {
+            account_groups[group].accounts.iter().position(|account| account.id == id)
+        };
+        let (from, old_index) = (0..self.account_groups.len())
+            .find_map(|group| Some((group, position(&self.account_groups, group, account_id)?)))
+            .ok_or(ArrangeError::UnknownAccount)?;
+        let to = self.account_groups.iter().position(|group| group.id == group_id).ok_or(ArrangeError::UnknownGroup)?;
+        if before.is_some_and(|before| position(&self.account_groups, to, before).is_none()) {
+            return Err(ArrangeError::UnknownPlace);
+        }
+        if before == Some(account_id) {
+            return Ok(false);
+        }
+        let account = self.account_groups[from].accounts.remove(old_index);
+        let index = before
+            .and_then(|before| position(&self.account_groups, to, before))
+            .unwrap_or(self.account_groups[to].accounts.len());
+        self.account_groups[to].accounts.insert(index, account);
+        Ok(from != to || index != old_index)
+    }
+
+    /// Places the group `group_id` with its accounts before the group
+    /// `before` or, with `None`, after the last one. Returns whether that
+    /// changed anything; changes nothing on error.
+    pub fn place_group(&mut self, group_id: u64, before: Option<u64>) -> Result<bool, ArrangeError> {
+        let position =
+            |account_groups: &[AccountGroup], id: u64| account_groups.iter().position(|group| group.id == id);
+        let old_index = position(&self.account_groups, group_id).ok_or(ArrangeError::UnknownGroup)?;
+        if before.is_some_and(|before| position(&self.account_groups, before).is_none()) {
+            return Err(ArrangeError::UnknownPlace);
+        }
+        if before == Some(group_id) {
+            return Ok(false);
+        }
+        let group = self.account_groups.remove(old_index);
+        let index =
+            before.and_then(|before| position(&self.account_groups, before)).unwrap_or(self.account_groups.len());
+        self.account_groups.insert(index, group);
+        Ok(index != old_index)
+    }
+
     /// Moves the account with `account_id` into the group named
-    /// `group_name`, creating that group if it doesn't already exist (as
-    /// [`Self::add_account`] does) and removing its old group if that
-    /// leaves it empty (as [`Self::remove_account`] does). A no-op, not an
-    /// error, if the account is already in that group.
+    /// `group_name`, after its last account, creating that group if it
+    /// doesn't already exist (as [`Self::add_account`] does). Its old group
+    /// stays, even without accounts. A no-op, not an error, if the account
+    /// is already in that group.
     ///
     /// Returns whether an account with that id was found.
     pub fn move_account_to_group(&mut self, account_id: u64, group_name: &str) -> bool {
-        let Some(old_group_idx) =
-            self.account_groups.iter().position(|group| group.accounts.iter().any(|a| a.id == account_id))
-        else {
+        if self.account(account_id).is_none() {
             return false;
+        }
+        let group_id = match self.account_groups.iter().find(|group| group.name == group_name) {
+            Some(group) if group.accounts.iter().any(|account| account.id == account_id) => return true,
+            Some(group) => group.id,
+            None => self.push_group(group_name.to_string()),
         };
-
-        if self.account_groups[old_group_idx].name == group_name {
-            return true;
-        }
-
-        let pos = self.account_groups[old_group_idx]
-            .accounts
-            .iter()
-            .position(|a| a.id == account_id)
-            .expect("old_group_idx was just located by this same condition");
-        let account = self.account_groups[old_group_idx].accounts.remove(pos);
-
-        if self.account_groups[old_group_idx].accounts.is_empty() {
-            self.account_groups.remove(old_group_idx);
-            self.prune_scope_periods();
-        }
-
-        self.put_into_group(group_name, account);
-        true
+        self.place_account(account_id, group_id, None).is_ok()
     }
 
-    /// Removes the account with the given id, wherever it is. If it was the
-    /// last account in its group, the (now-empty) group is removed too,
-    /// since an empty group carries no information beyond its name.
+    /// Removes the account with the given id, wherever it is. Its group
+    /// stays, even without accounts.
     ///
     /// Its bank account link, if any, goes with it, and so do rules that
     /// only apply to it, and a depot's securities data (see
@@ -426,22 +536,11 @@ impl Database {
     ///
     /// Returns whether an account with that id was found and removed.
     pub fn remove_account(&mut self, id: u64) -> bool {
-        let Some(group_idx) =
-            self.account_groups.iter().position(|group| group.accounts.iter().any(|account| account.id == id))
-        else {
+        if self.account(id).is_none() {
             return false;
-        };
-
-        let group = &mut self.account_groups[group_idx];
-        let pos = group
-            .accounts
-            .iter()
-            .position(|account| account.id == id)
-            .expect("group_idx was just located by this same condition");
-        group.accounts.remove(pos);
-
-        if group.accounts.is_empty() {
-            self.account_groups.remove(group_idx);
+        }
+        for group in &mut self.account_groups {
+            group.accounts.retain(|account| account.id != id);
         }
         self.account_links.retain(|link| link.account_id != id);
         let removed: HashSet<u64> = self.transactions.iter().filter(|tx| tx.account_id == id).map(|tx| tx.id).collect();
@@ -510,43 +609,20 @@ impl Database {
         before - self.dismissed_bookings.len()
     }
 
-    /// Income and spending totals for the most recent month present in the
-    /// transaction history, but not after `today`'s month (a scheduled or
-    /// mistyped future entry must not take the overview over), split by
-    /// currency (see [`FinancialSummary`]).
-    /// Within each currency, income is the sum of positive amounts, spending
-    /// the (positive) sum of negative amounts.
-    ///
-    /// `account_ids` restricts this to the given accounts (e.g. every
-    /// account in one group); `None` includes every account. The "most
-    /// recent month" is also computed within that same restriction, so
-    /// filtering to an account whose latest activity was two months ago
-    /// shows that month, not whatever the globally-latest one happens to be.
-    pub fn financial_summary(&self, account_ids: Option<&[u64]>, today: Date) -> Result<FinancialSummary, MoneyError> {
-        let mut flows = LatestMonthFlows::new(today);
-        for tx in self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)) {
-            flows.add(tx);
-        }
-        flows.summary()
-    }
-
-    /// What the Overview shows of the given accounts: the
-    /// [`Self::financial_summary`] up to `today`, the
+    /// What the Overview shows of the given accounts at once: the
     /// [`Self::total_balances`] and the [`Self::balance_history`] by
-    /// `period`, from one pass over the transactions instead of one per
-    /// figure. Each figure fails on its own, as the separate functions do.
-    pub fn overview_figures(&self, account_ids: Option<&[u64]>, period: BalancePeriod, today: Date) -> OverviewFigures {
+    /// `period`. Each figure fails on its own, as the separate functions
+    /// do. (Income, spending and the change of the balance come from the
+    /// report analysis, as in the Reports tab.)
+    pub fn overview_figures(&self, account_ids: Option<&[u64]>, period: BalancePeriod) -> OverviewFigures {
         let scope = BalanceScope::of(self, account_ids);
-        let mut flows = LatestMonthFlows::new(today);
         let mut sums = PeriodSums::new(period);
         for tx in self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)) {
-            flows.add(tx);
             if !scope.depots.contains(&tx.account_id) {
                 sums.add(tx);
             }
         }
         OverviewFigures {
-            summary: flows.summary(),
             totals: self.total_balances(account_ids),
             history: sums.finish().and_then(|sums| self.history_from(&scope, &sums, period)),
         }
@@ -573,8 +649,7 @@ impl Database {
     /// or before its end. Before a depot's first snapshot with a total it
     /// adds nothing; history is never invented for it.
     ///
-    /// `account_ids` restricts this to the given accounts, same as
-    /// [`Self::financial_summary`].
+    /// `account_ids` restricts this to the given accounts (`None`: all).
     pub fn balance_history(
         &self,
         account_ids: Option<&[u64]>,
@@ -926,8 +1001,6 @@ fn moves_balance(tx: &Transaction) -> bool {
 /// [`Database::overview_figures`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverviewFigures {
-    /// See [`Database::financial_summary`].
-    pub summary: Result<FinancialSummary, MoneyError>,
     /// See [`Database::total_balances`].
     pub totals: Result<Vec<Money>, MoneyError>,
     /// See [`Database::balance_history`].
@@ -951,61 +1024,6 @@ impl<'a> BalanceScope<'a> {
             .map(|account| account.id)
             .collect();
         BalanceScope { accounts, depots }
-    }
-}
-
-/// Income and spending per currency of the latest month with a
-/// transaction, not after today's month, collected in one pass in any
-/// order (see [`Database::financial_summary`]).
-struct LatestMonthFlows {
-    this_month: (i32, u32),
-    month: Option<(i32, u32)>,
-    /// (income, spending) per currency of `month`, both as positive sums;
-    /// `None` once one overflowed.
-    flows: Option<BTreeMap<Currency, (i128, i128)>>,
-}
-
-impl LatestMonthFlows {
-    fn new(today: Date) -> Self {
-        LatestMonthFlows { this_month: (today.year(), today.month()), month: None, flows: Some(BTreeMap::new()) }
-    }
-
-    fn add(&mut self, tx: &Transaction) {
-        let month = (tx.booking_date.year(), tx.booking_date.month());
-        if month > self.this_month || self.month.is_some_and(|latest| month < latest) {
-            return;
-        }
-        if self.month != Some(month) {
-            // A later month: what the earlier one had doesn't count.
-            self.month = Some(month);
-            self.flows = Some(BTreeMap::new());
-        }
-        let Some(flows) = &mut self.flows else { return };
-        let (income, spending) = flows.entry(tx.amount.currency()).or_insert((0, 0));
-        let minor = i128::from(tx.amount.minor());
-        let total = if minor < 0 { spending } else { income };
-        match total.checked_add(minor.abs()) {
-            Some(sum) => *total = sum,
-            None => self.flows = None,
-        }
-    }
-
-    fn summary(self) -> Result<FinancialSummary, MoneyError> {
-        let Some(period) = self.month else {
-            return Ok(FinancialSummary { period: None, by_currency: vec![] });
-        };
-        let by_currency = self
-            .flows
-            .ok_or(MoneyError::Overflow)?
-            .into_iter()
-            .map(|(currency, (income, spending))| {
-                Ok(CurrencyFlow {
-                    income: Money::from_minor_i128(income, currency)?,
-                    spending: Money::from_minor_i128(spending, currency)?,
-                })
-            })
-            .collect::<Result<_, MoneyError>>()?;
-        Ok(FinancialSummary { period: Some(period), by_currency })
     }
 }
 
@@ -1088,11 +1106,9 @@ fn is_valid_reference(account_id: u64, candidate: &Account) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reports::{PeriodMode, PeriodOwner};
     use crate::test_util::DEMO_DAY;
     use crate::{AttachmentKind, BlobId, Timestamp};
-
-    /// "Today" for the financial summary tests: after every test month.
-    const SUMMARY_DAY: Date = Date::new(2026, 12, 31).unwrap();
 
     fn eur(minor: i64) -> Money {
         Money::from_minor(minor, Currency::EUR)
@@ -1299,13 +1315,13 @@ mod tests {
     }
 
     #[test]
-    fn remove_account_drops_the_group_once_it_is_empty() {
+    fn remove_account_keeps_the_group_it_leaves_empty() {
         let mut database = Database::default();
         let id = database.add_account("Solo Group", "Only Account".to_string(), AccountType::Cash, eur(0));
 
-        database.remove_account(id);
+        assert!(database.remove_account(id));
 
-        assert!(database.account_groups.is_empty());
+        assert_eq!(order(&database), [("Solo Group", vec![])]);
     }
 
     #[test]
@@ -1397,8 +1413,194 @@ mod tests {
         // Its own name is fine, and so the groups stay distinguishable.
         assert_eq!(database.rename_group(savings_group, "Savings"), Ok(()));
         assert!(database.move_account_to_group(daily, "Savings"));
-        assert_eq!(database.account_groups.len(), 1);
-        assert!(database.account_groups[0].accounts.iter().any(|a| a.id == savings));
+        assert_eq!(order(&database), [("Daily", vec![]), ("Savings", vec!["Box", "Giro"])]);
+        assert_eq!(database.group_of(savings).map(|group| group.id), Some(savings_group));
+    }
+
+    /// The groups by name, each with its accounts' names, in order.
+    fn order(database: &Database) -> Vec<(&str, Vec<&str>)> {
+        database
+            .account_groups
+            .iter()
+            .map(|group| (group.name.as_str(), group.accounts.iter().map(|account| account.name.as_str()).collect()))
+            .collect()
+    }
+
+    /// Groups "A" (accounts a1, a2, a3), "B" (b1) and the empty "C"; the
+    /// ids of the groups and of the accounts.
+    fn arranged() -> (Database, [u64; 3], [u64; 4]) {
+        let mut database = Database::default();
+        let mut add = |group, name: &str| database.add_account(group, name.to_string(), AccountType::Cash, eur(0));
+        let accounts = [add("A", "a1"), add("A", "a2"), add("A", "a3"), add("B", "b1")];
+        let empty = database.add_group("C").unwrap();
+        let groups = [database.account_groups[0].id, database.account_groups[1].id, empty];
+        (database, groups, accounts)
+    }
+
+    #[test]
+    fn add_group_adds_an_empty_group_last() {
+        let (mut database, groups, _) = arranged();
+
+        let id = database.add_group("  New Group ").unwrap();
+
+        assert_eq!(order(&database).last(), Some(&("New Group", vec![])));
+        assert!(!groups.contains(&id));
+        assert!(!database.group(id).unwrap().show_total, "off until the user wants it");
+    }
+
+    #[test]
+    fn add_group_refuses_empty_and_taken_names() {
+        let (mut database, ..) = arranged();
+        let before = database.clone();
+
+        for name in ["", "  \t"] {
+            assert_eq!(database.add_group(name), Err(GroupNameError::Empty));
+        }
+        // Also an empty group's name.
+        for name in ["A", " C "] {
+            assert_eq!(database.add_group(name), Err(GroupNameError::Taken));
+        }
+        assert_eq!(database, before, "nothing changed");
+    }
+
+    #[test]
+    fn a_removed_group_s_id_is_not_used_again() {
+        let (mut database, [_, _, empty], _) = arranged();
+        assert_eq!(database.remove_empty_group(empty), Ok(()));
+        assert!(database.add_group("C").unwrap() > empty);
+    }
+
+    #[test]
+    fn only_an_empty_group_can_be_removed() {
+        let (mut database, [with_accounts, _, empty], _) = arranged();
+        database.set_scope_period_mode(PeriodOwner::Group(empty), Some(PeriodMode::CalendarMonth)).unwrap();
+        let before = database.clone();
+
+        assert_eq!(database.remove_empty_group(with_accounts), Err(ArrangeError::GroupNotEmpty));
+        assert_eq!(database.remove_empty_group(999), Err(ArrangeError::UnknownGroup));
+        assert_eq!(database, before, "nothing changed");
+
+        assert_eq!(database.remove_empty_group(empty), Ok(()));
+        assert!(database.group(empty).is_none());
+        assert!(database.report_settings.scope_periods.is_empty(), "its report period goes with it");
+    }
+
+    #[test]
+    fn an_account_can_be_placed_anywhere() {
+        let (database, [a, b, c], [a1, a2, a3, b1]) = arranged();
+        type Order = [(&'static str, Vec<&'static str>); 3];
+        let cases: [(u64, u64, Option<u64>, Order); 7] = [
+            (a3, a, Some(a1), [("A", vec!["a3", "a1", "a2"]), ("B", vec!["b1"]), ("C", vec![])]),
+            (a1, a, Some(a3), [("A", vec!["a2", "a1", "a3"]), ("B", vec!["b1"]), ("C", vec![])]),
+            (a1, a, None, [("A", vec!["a2", "a3", "a1"]), ("B", vec!["b1"]), ("C", vec![])]),
+            (a2, b, Some(b1), [("A", vec!["a1", "a3"]), ("B", vec!["a2", "b1"]), ("C", vec![])]),
+            (a2, b, None, [("A", vec!["a1", "a3"]), ("B", vec!["b1", "a2"]), ("C", vec![])]),
+            (a2, c, None, [("A", vec!["a1", "a3"]), ("B", vec!["b1"]), ("C", vec!["a2"])]),
+            (b1, a, Some(a2), [("A", vec!["a1", "b1", "a2", "a3"]), ("B", vec![]), ("C", vec![])]),
+        ];
+        for (account, group, before, expected) in cases {
+            let mut database = database.clone();
+            assert_eq!(database.place_account(account, group, before), Ok(true));
+            assert_eq!(order(&database), expected, "account {account} in group {group} before {before:?}");
+        }
+    }
+
+    #[test]
+    fn placing_an_account_where_it_is_changes_nothing() {
+        let (mut database, [a, b, _], [a1, a2, a3, b1]) = arranged();
+        let before = database.clone();
+        for (account, group, place) in [(a1, a, Some(a1)), (a1, a, Some(a2)), (a3, a, None), (b1, b, None)] {
+            assert_eq!(database.place_account(account, group, place), Ok(false));
+            assert_eq!(database, before);
+        }
+    }
+
+    #[test]
+    fn placing_an_account_at_a_place_that_is_gone_changes_nothing() {
+        let (mut database, [a, b, _], [a1, a2, _, b1]) = arranged();
+        let before = database.clone();
+        for (account, group, place, error) in [
+            (999, a, None, ArrangeError::UnknownAccount),
+            (a1, 999, None, ArrangeError::UnknownGroup),
+            (a1, a, Some(999), ArrangeError::UnknownPlace),
+            // In another group than the one named.
+            (a1, b, Some(a2), ArrangeError::UnknownPlace),
+            (a1, a, Some(b1), ArrangeError::UnknownPlace),
+            (a1, b, Some(a1), ArrangeError::UnknownPlace),
+        ] {
+            assert_eq!(database.place_account(account, group, place), Err(error));
+            assert_eq!(database, before);
+        }
+    }
+
+    #[test]
+    fn a_group_can_be_placed_anywhere_with_its_accounts() {
+        let (database, [a, b, c], _) = arranged();
+        for (group, before, expected) in [
+            (c, Some(a), ["C", "A", "B"]),
+            (a, Some(c), ["B", "A", "C"]),
+            (a, None, ["B", "C", "A"]),
+            (b, Some(a), ["B", "A", "C"]),
+        ] {
+            let mut database = database.clone();
+            assert_eq!(database.place_group(group, before), Ok(true));
+            assert_eq!(database.account_groups.iter().map(|group| group.name.as_str()).collect::<Vec<_>>(), expected);
+            assert_eq!(database.group(a).unwrap().accounts.len(), 3, "its accounts come along");
+        }
+    }
+
+    #[test]
+    fn placing_a_group_where_it_is_or_at_a_place_that_is_gone_changes_nothing() {
+        let (mut database, [a, b, c], [a1, ..]) = arranged();
+        let before = database.clone();
+        for (group, place, result) in [
+            (a, Some(a), Ok(false)),
+            (a, Some(b), Ok(false)),
+            (c, None, Ok(false)),
+            (999, None, Err(ArrangeError::UnknownGroup)),
+            (a, Some(999), Err(ArrangeError::UnknownPlace)),
+        ] {
+            assert_eq!(database.place_group(group, place), result);
+            assert_eq!(database, before);
+        }
+        assert!(database.account(a1).is_some());
+    }
+
+    /// Any sequence of moves keeps every account and group exactly once, and
+    /// everything that refers to them.
+    #[test]
+    fn random_moves_lose_nothing() {
+        let mut database = Database::seeded(DEMO_DAY);
+        database.add_group("Empty").unwrap();
+        let mut sorted: Vec<Account> = database.accounts().cloned().collect();
+        sorted.sort_by_key(|account| account.id);
+        let untouched = database.clone();
+        let groups: Vec<u64> = database.account_groups.iter().map(|group| group.id).collect();
+        let accounts: Vec<u64> = sorted.iter().map(|account| account.id).collect();
+        // A fixed sequence (a linear congruential generator).
+        let mut state = 7_u64;
+        let mut pick = |from: &[u64]| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            from[(state >> 33) as usize % from.len()]
+        };
+        for round in 0..2_000 {
+            let (group, other, account, place) = (pick(&groups), pick(&groups), pick(&accounts), pick(&accounts));
+            // Many of these places don't exist: refused, changing nothing.
+            let _ = match round % 3 {
+                0 => database.place_account(account, group, None),
+                1 => database.place_account(account, group, Some(place)),
+                _ => database.place_group(group, Some(other)),
+            };
+            let mut now: Vec<Account> = database.accounts().cloned().collect();
+            now.sort_by_key(|account| account.id);
+            assert_eq!(now, sorted, "round {round}");
+        }
+        assert_ne!(database.account_groups, untouched.account_groups, "they did move");
+        let mut now: Vec<u64> = database.account_groups.iter().map(|group| group.id).collect();
+        now.sort_unstable();
+        assert_eq!(now, groups);
+        database.account_groups = untouched.account_groups.clone();
+        assert_eq!(database, untouched, "nothing but the order and the groups changed");
     }
 
     #[test]
@@ -1411,6 +1613,7 @@ mod tests {
         let newest_tx = database.add_transaction(newest, tx(eur(2), (2026, 5, 2))).unwrap();
         database.remove_transaction(newest_tx).unwrap();
         database.remove_account(newest);
+        database.remove_empty_group(newest_group).unwrap();
 
         let account = database.add_account("C", "Third".to_string(), AccountType::Cash, eur(0));
         let transaction = database.add_transaction(account, tx(eur(3), (2026, 5, 3))).unwrap();
@@ -1503,24 +1706,15 @@ mod tests {
     }
 
     #[test]
-    fn move_account_to_group_relocates_the_account_and_drops_the_now_empty_old_group() {
+    fn move_account_to_group_relocates_the_account_and_keeps_the_old_group() {
         let mut database = Database::default();
         let id = database.add_account("Old Group", "Solo Account".to_string(), AccountType::Cash, eur(0));
 
         assert!(database.move_account_to_group(id, "New Group"));
 
-        assert!(database.account_groups.iter().all(|g| g.name != "Old Group"));
-        let new_group = database.account_groups.iter().find(|g| g.name == "New Group").unwrap();
-        assert!(new_group.accounts.iter().any(|a| a.id == id));
-    }
-
-    #[test]
-    fn move_account_to_group_keeps_the_old_group_if_other_accounts_remain() {
-        let mut database = Database::seeded(DEMO_DAY);
-
-        database.move_account_to_group(1, "Elsewhere");
-
-        assert!(database.account_groups.iter().any(|g| g.name == "Checking Accounts"));
+        assert_eq!(order(&database), [("Old Group", vec![]), ("New Group", vec!["Solo Account"])]);
+        assert!(database.move_account_to_group(id, "New Group"), "already there");
+        assert_eq!(order(&database).len(), 2);
     }
 
     #[test]
@@ -1551,98 +1745,38 @@ mod tests {
         for database in [Database::seeded(DEMO_DAY), generated, Database::default()] {
             for scope in [None, Some(&[1][..]), Some(&[2, 3][..])] {
                 for period in [BalancePeriod::Day, BalancePeriod::Month, BalancePeriod::Year] {
-                    for today in [DEMO_DAY, SUMMARY_DAY, Date::new(2025, 6, 15).unwrap()] {
-                        let figures = database.overview_figures(scope, period, today);
+                    let figures = database.overview_figures(scope, period);
 
-                        assert_eq!(figures.summary, database.financial_summary(scope, today));
-                        assert_eq!(figures.totals, database.total_balances(scope));
-                        assert_eq!(figures.history, database.balance_history(scope, period));
-                    }
+                    assert_eq!(figures.totals, database.total_balances(scope));
+                    assert_eq!(figures.history, database.balance_history(scope, period));
                 }
             }
         }
     }
 
     #[test]
-    fn an_overflow_in_an_earlier_month_doesnt_spoil_the_summary() {
-        let huge =
-            |date| Transaction { amount: Money::from_minor(i64::MAX, Currency::EUR), ..named_tx("big", eur(0), date) };
-        let database = Database {
-            transactions: vec![huge((2026, 3, 1)), huge((2026, 3, 2)), named_tx("late", eur(-500), (2026, 4, 1))]
-                .into(),
-            ..Database::default()
+    fn the_overviews_income_and_spending_leave_out_transfers_between_the_accounts_shown() {
+        let mut database = Database::empty();
+        let giro = database.add_account("Bank", "Giro".into(), AccountType::Checking, eur(0));
+        let savings = database.add_account("Bank", "Savings".into(), AccountType::Savings, eur(0));
+        database.account_mut(savings).unwrap().iban = Some("DE02120300000000202051".into());
+        let salary = named_tx("Employer", eur(300_000), (2026, 5, 1));
+        let sent = Transaction {
+            counterparty_iban: Some("DE02120300000000202051".into()),
+            ..named_tx("Me", eur(-100_000), (2026, 5, 2))
         };
-        let mut overflowing = database.clone();
-        overflowing.transactions.push(huge((2026, 4, 2)));
-        overflowing.transactions.push(huge((2026, 4, 3)));
+        let arrived = named_tx("Me", eur(100_000), (2026, 5, 2));
+        for (account, tx) in [(giro, salary), (giro, sent), (savings, arrived)] {
+            database.add_transaction(account, tx).unwrap();
+        }
 
-        let summary = database.financial_summary(None, SUMMARY_DAY).unwrap();
+        // The Overview's source, as the Reports tab's.
+        let analysis = crate::reports::Analysis::build(&database, Date::new(2026, 5, 20).unwrap());
+        let all = crate::reports::ReportScope::All;
+        let change = analysis.period_change(all, analysis.current_period(all)).unwrap().unwrap();
 
-        assert_eq!(summary.period, Some((2026, 4)));
-        assert_eq!(overflowing.financial_summary(None, SUMMARY_DAY), Err(MoneyError::Overflow));
-    }
-
-    #[test]
-    fn financial_summary_is_empty_when_there_are_no_transactions() {
-        let summary = Database::default().financial_summary(None, SUMMARY_DAY).unwrap();
-
-        assert!(summary.by_currency.is_empty());
-        assert_eq!(summary.period, None);
-    }
-
-    #[test]
-    fn financial_summary_only_counts_the_most_recent_month() {
-        let database = Database {
-            transactions: vec![
-                named_tx("Old Employer", eur(100_000), (2026, 4, 1)),
-                named_tx("Employer", eur(200_000), (2026, 5, 1)),
-                named_tx("Landlord", eur(-50_000), (2026, 5, 2)),
-            ]
-            .into(),
-            ..Database::default()
-        };
-
-        let summary = database.financial_summary(None, SUMMARY_DAY).unwrap();
-
-        assert_eq!(summary.period, Some((2026, 5)));
-        assert_eq!(summary.by_currency, vec![CurrencyFlow { income: eur(200_000), spending: eur(50_000) }]);
-    }
-
-    #[test]
-    fn financial_summary_restricted_to_an_account_uses_that_accounts_own_latest_month() {
-        let database = Database {
-            transactions: vec![
-                Transaction { account_id: 1, ..tx(eur(100_000), (2026, 5, 1)) },
-                Transaction { account_id: 2, ..tx(eur(200_000), (2026, 6, 1)) },
-            ]
-            .into(),
-            ..Database::default()
-        };
-
-        // Globally, June is the latest month (account 2's transaction) —
-        // but restricted to account 1, May is the latest *it* has.
-        let summary = database.financial_summary(Some(&[1]), SUMMARY_DAY).unwrap();
-
-        assert_eq!(summary.period, Some((2026, 5)));
-        assert_eq!(summary.by_currency, vec![CurrencyFlow { income: eur(100_000), spending: eur(0) }]);
-    }
-
-    #[test]
-    fn financial_summary_never_merges_different_currencies_in_the_same_month() {
-        let database = Database {
-            transactions: vec![tx(eur(100_000), (2026, 5, 1)), tx(usd(20_000), (2026, 5, 2))].into(),
-            ..Database::default()
-        };
-
-        let by_currency = database.financial_summary(None, SUMMARY_DAY).unwrap().by_currency;
-
-        assert_eq!(
-            by_currency,
-            vec![
-                CurrencyFlow { income: eur(100_000), spending: eur(0) },
-                CurrencyFlow { income: usd(20_000), spending: usd(0) },
-            ]
-        );
+        assert_eq!((change.income, change.spending), (eur(300_000), eur(0)));
+        assert_eq!(change.moved.map(|moved| (moved.moved_in, moved.moved_out)), Ok((eur(0), eur(0))));
     }
 
     #[test]
@@ -1799,23 +1933,6 @@ mod tests {
             database.transactions_newest_first(None).iter().map(|tx| tx.counterparty.as_str()).collect();
 
         assert_eq!(order, ["B", "C", "D", "A"]);
-    }
-
-    #[test]
-    fn financial_summary_ignores_months_after_today() {
-        let database = Database {
-            transactions: vec![
-                named_tx("Employer", eur(200_000), (2026, 5, 1)),
-                named_tx("Scheduled", eur(-50_000), (2027, 1, 2)),
-            ]
-            .into(),
-            ..Database::default()
-        };
-
-        let summary = database.financial_summary(None, Date::new(2026, 6, 10).unwrap()).unwrap();
-
-        assert_eq!(summary.period, Some((2026, 5)));
-        assert_eq!(summary.by_currency, vec![CurrencyFlow { income: eur(200_000), spending: eur(0) }]);
     }
 
     #[test]

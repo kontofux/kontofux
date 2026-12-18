@@ -251,7 +251,7 @@ fn database() -> (Database, u64, u64) {
 /// Stores what a checkpoint handed over as the app does, with a stand-in
 /// for the blob; returns how many were new.
 fn store(db: &mut Database, plan: &statements::StatementPlan, documents: Vec<(u32, Statement)>) -> usize {
-    let received = statements::receive(db, statements::pair(plan, documents).unwrap(), TODAY);
+    let received = statements::receive(db, statements::pair(&plan.accounts, documents).unwrap(), TODAY);
     let mut stored = 0;
     for new in received.new {
         let hash = kontofux_core::content_hash(&new.data);

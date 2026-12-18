@@ -33,6 +33,12 @@
 // "Check Now" asks at once, "Cancel" gives up (for an order, that leaves
 // its fate unknown, and the dialog says so).
 //
+// A TAN or approval says what the operation was doing when the bank asked
+// for it ("Fetching statements for Giro"), as the app names it. One for the
+// statements a synchronization fetches along offers "Skip" beside "Cancel":
+// the synchronization goes on without them, and they are fetched another
+// day. Escape still cancels.
+//
 // TAN dialogs bring Kontofux's own instructions for each kind of challenge
 // (text, manual chipTAN, flicker code, image) and show the bank's message
 // below them. chipTAN codes always come with their start code and details
@@ -61,14 +67,15 @@ use crate::plain_text;
 use crate::tan_image::TanImageView;
 use crate::widgets::boxed_list;
 use kontofux_app::bank_prompts::{
-    decoupled_texts, manual_entry_items, order_rows, payee_finding, payee_warning_texts, pin_texts, tan_instructions,
-    tan_medium_text, OrderContext, PinContext, RememberOffer,
+    decoupled_texts, manual_entry_items, order_rows, payee_finding, payee_warning_texts, pin_texts, skip_hint,
+    tan_instructions, tan_medium_text, OrderContext, PinContext, RememberOffer,
 };
 
 /// Response id of declining; also the close response of most dialogs.
 const CANCEL: &str = "cancel";
 const CONTINUE: &str = "continue";
 const CHECK_NOW: &str = "check-now";
+const SKIP: &str = "skip";
 const SEND_ANYWAY: &str = "send-anyway";
 
 /// A boxed list of read-only rows (title, value), values plain text.
@@ -111,7 +118,8 @@ fn amount_text(parent: &gtk::Widget, amount: Money) -> String {
 
 /// Asks `prompt` in a dialog on `parent` and waits for the answer.
 /// `order` is what the operation sends, if anything (see
-/// [`OrderContext`]), `pin` whose PIN it may ask for ([`PinContext`]).
+/// [`OrderContext`]), `pin` whose PIN it may ask for ([`PinContext`]),
+/// `step` what the operation was doing when it asked (what a TAN is for).
 /// `register` gets the dialog before it is shown, so the caller can close
 /// it when the question becomes moot (then the answer is `Cancel`).
 pub(crate) async fn ask(
@@ -119,13 +127,44 @@ pub(crate) async fn ask(
     prompt: &Prompt,
     order: Option<&OrderContext>,
     pin: Option<&PinContext>,
+    step: Option<&str>,
     register: impl FnOnce(&adw::Dialog),
 ) -> Answer {
     match prompt {
         Prompt::Secret(prompt) => ask_secret_with(parent, prompt, pin, None, register).await.0,
-        Prompt::Tan(prompt) => ask_tan(parent, prompt, order, register).await,
-        Prompt::Decoupled(prompt) => ask_decoupled(parent, prompt, order, register).await,
+        Prompt::Tan(prompt) => ask_tan(parent, prompt, order, step, register).await,
+        Prompt::Decoupled(prompt) => ask_decoupled(parent, prompt, order, step, register).await,
         Prompt::PayeeVerification(prompt) => ask_payee(parent, prompt, order, register).await,
+    }
+}
+
+/// What a TAN or approval is for (`step`), and what skipping it does where
+/// it may be skipped; `None` if there is nothing to say.
+fn step_section(step: Option<&str>, skippable: bool) -> Option<gtk::Box> {
+    if step.is_none() && !skippable {
+        return None;
+    }
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    if let Some(step) = step {
+        let label = text_label(step);
+        label.set_selectable(false);
+        label.add_css_class("heading");
+        section.append(&label);
+    }
+    if skippable {
+        let hint = text_label(&skip_hint());
+        hint.set_selectable(false);
+        hint.add_css_class("dim-label");
+        section.append(&hint);
+    }
+    Some(section)
+}
+
+/// "Skip", where the question may be skipped: between "Cancel" and the
+/// answering response, which the caller adds next.
+fn add_skip_response(dialog: &adw::AlertDialog, skippable: bool) {
+    if skippable {
+        dialog.add_response(SKIP, &gettext("_Skip"));
     }
 }
 
@@ -138,10 +177,12 @@ fn alert(heading: &str, text: &str) -> adw::AlertDialog {
     dialog
 }
 
-/// "Cancel" plus a suggested, default "Continue" that is enabled only while
-/// the input is valid.
-fn add_continue_responses(dialog: &adw::AlertDialog) {
+/// "Cancel" (and "Skip" where the question may be skipped) plus a
+/// suggested, default "Continue" that is enabled only while the input is
+/// valid.
+fn add_continue_responses(dialog: &adw::AlertDialog, skippable: bool) {
     dialog.add_response(CANCEL, &gettext("_Cancel"));
+    add_skip_response(dialog, skippable);
     dialog.add_response(CONTINUE, &gettext("_Continue"));
     dialog.set_response_appearance(CONTINUE, adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some(CONTINUE));
@@ -243,7 +284,7 @@ async fn ask_secret_with(
         content.append(&bank_message(&prompt.text, false));
     }
     dialog.set_extra_child(Some(&content));
-    add_continue_responses(&dialog);
+    add_continue_responses(&dialog, false);
     register(dialog.upcast_ref());
 
     let response = dialog.choose_future(parent).await;
@@ -300,11 +341,15 @@ async fn ask_tan(
     parent: &gtk::Widget,
     prompt: &TanPrompt,
     order: Option<&OrderContext>,
+    step: Option<&str>,
     register: impl FnOnce(&adw::Dialog),
 ) -> Answer {
     let (heading, instructions) = tan_instructions(&prompt.challenge);
     let dialog = alert(&heading, &instructions);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    if let Some(section) = step_section(step, prompt.skippable) {
+        content.append(&section);
+    }
     if let Some(order) = order {
         content.append(&authorising_section(parent, order));
     }
@@ -373,7 +418,7 @@ async fn ask_tan(
     focus_when_shown(&entry);
     content.append(&entry);
     dialog.set_extra_child(Some(&content));
-    add_continue_responses(&dialog);
+    add_continue_responses(&dialog, prompt.skippable);
     register(dialog.upcast_ref());
 
     let response = dialog.choose_future(parent).await;
@@ -381,10 +426,10 @@ async fn ask_tan(
     if let (Some(app), Some(view)) = (app, flicker) {
         app.core().set_flicker_settings(view.settings());
     }
-    if response == CONTINUE {
-        Answer::Secret(Secret::from(tan))
-    } else {
-        Answer::Cancel
+    match response.as_str() {
+        CONTINUE => Answer::Secret(Secret::from(tan)),
+        SKIP => Answer::Skip,
+        _ => Answer::Cancel,
     }
 }
 
@@ -409,11 +454,15 @@ async fn ask_decoupled(
     parent: &gtk::Widget,
     prompt: &DecoupledPrompt,
     order: Option<&OrderContext>,
+    step: Option<&str>,
     register: impl FnOnce(&adw::Dialog),
 ) -> Answer {
     let (heading, instructions, warning) = decoupled_texts(prompt, order.is_some());
     let dialog = alert(&heading, &instructions);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    if let Some(section) = step_section(step, prompt.skippable) {
+        content.append(&section);
+    }
     if prompt.automatic {
         let waiting = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         waiting.set_halign(gtk::Align::Center);
@@ -439,17 +488,18 @@ async fn ask_decoupled(
         dialog.set_extra_child(Some(&content));
     }
     dialog.add_response(CANCEL, &gettext("_Cancel"));
+    add_skip_response(&dialog, prompt.skippable);
     dialog.add_response(CHECK_NOW, &gettext("Check _Now"));
     dialog.set_response_appearance(CHECK_NOW, adw::ResponseAppearance::Suggested);
-    // No default: a stray Enter must neither check nor cancel.
+    // No default: a stray Enter must neither check, skip nor cancel.
     dialog.set_default_response(None);
     dialog.set_close_response(CANCEL);
     register(dialog.upcast_ref());
 
-    if dialog.choose_future(parent).await == CHECK_NOW {
-        Answer::CheckNow
-    } else {
-        Answer::Cancel
+    match dialog.choose_future(parent).await.as_str() {
+        CHECK_NOW => Answer::CheckNow,
+        SKIP => Answer::Skip,
+        _ => Answer::Cancel,
     }
 }
 

@@ -34,7 +34,9 @@
 //    payment, the others are extras (bonus, correction). Cycles below half
 //    the typical amount, and off-cycle ones (less than 20 days after the
 //    previous main and not within 0.7-1.5 of the typical amount), are
-//    extras too, so a separate bonus never starts a period.
+//    extras too, so a separate bonus never starts a period; so is one as
+//    large as a salary less than 20 days after one and before the next, if
+//    the payments say they are a salary.
 // 3. Regular: at least 3 mains (2 with a strong signal), 80 % of gaps
 //    20-45 days (or a short and a long gap making two months, as around an
 //    early December salary; breaks over 75 days, a leave, don't count),
@@ -573,7 +575,12 @@ fn history(
 ) -> Vec<SalaryPayment> {
     let all_mains = |group: &Group<'_>| -> Vec<&Payment> {
         let members: Vec<&Payment> = payments.iter().filter(|p| p.date <= today && group.contains(p)).collect();
-        mains(&members)
+        let mains = mains(&members);
+        if group.signals.strong || group.signals.keyword {
+            without_extras(mains)
+        } else {
+            mains
+        }
     };
     let mut chain = all_mains(anchor);
     for _ in 0..MAX_PREDECESSORS {
@@ -635,6 +642,9 @@ impl<'a> Group<'a> {
             negative: majority(|s| s.negative),
             benefit: majority(|s| s.benefit),
         };
+        if signals.strong || signals.keyword {
+            mains = without_extras(mains);
+        }
 
         let gaps: Vec<i64> = mains.windows(2).map(|pair| pair[0].date.days_until(pair[1].date)).collect();
         let median_gap = median(&mut gaps.iter().map(|&gap| i128::from(gap)).collect::<Vec<_>>()).unwrap_or(0);
@@ -828,6 +838,32 @@ fn mains<'a>(payments: &[&'a Payment]) -> Vec<&'a Payment> {
         }
     }
     mains
+}
+
+/// `mains` without extra payments as large as a salary (a 13th one in the
+/// middle of the month), for a payer whose payments say they are a salary:
+/// each less than [`MIN_CYCLE_DAYS`] after one salary
+/// and before the next, which are a month apart. One paid early has no
+/// such next one, and where that is more than one payment in five, it is
+/// the rhythm (every two weeks), not an extra.
+fn without_extras(mains: Vec<&Payment>) -> Vec<&Payment> {
+    let gap = |a: &Payment, b: &Payment| a.date.days_until(b.date);
+    let mut kept: Vec<&Payment> = Vec::with_capacity(mains.len());
+    for (index, &main) in mains.iter().enumerate() {
+        let extra = kept.last().zip(mains.get(index + 1)).is_some_and(|(previous, next)| {
+            gap(previous, main) < MIN_CYCLE_DAYS
+                && gap(main, next) < MIN_CYCLE_DAYS
+                && (27..=35).contains(&gap(previous, next))
+        });
+        if !extra {
+            kept.push(main);
+        }
+    }
+    if (mains.len() - kept.len()) * 5 <= mains.len() {
+        kept
+    } else {
+        mains
+    }
 }
 
 /// How far apart two positive amounts are, as their ratio (≥ 1) in

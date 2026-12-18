@@ -7,6 +7,146 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-12-18
+
+This version converts your database to a new format (version 4) the first
+time it opens it, and Kontofux 0.0.6 and older can't open the converted
+file. A copy of the file as it was is kept next to it as
+`database.kfxdb.v3.bak` (see "Changed").
+
+### Added
+
+- Move accounts and groups in the account list by dragging them, with
+  **Move Up**, **Move Down** and **Move to Group** in their menus, or with
+  Alt+Up and Alt+Down. Every move can be undone.
+- The **+** button above the account list is a menu: **New Account…**,
+  **New Bank Connection…** and **New Account Group…**, which adds an empty
+  group.
+- **Show Total** in a group's menu and in **Edit Group…** shows the sum of
+  its accounts in the account list (off until you switch it on).
+- A **Statements** tab next to Overview, Transactions and Reports lists the
+  statements of the account, group or all accounts selected, newest first
+  by year.
+- Electronic statements can be fetched automatically with each
+  synchronization: per account, daily, every few days, weekly on a weekday
+  or monthly on a day (**Automatic Fetching…** on the Statements tab; off
+  by default). They come with the same connection and PIN as your
+  transactions, after them, at most once when due. A TAN your bank asks for
+  them is asked in the synchronization window, for the account it names,
+  and can be skipped: then they are fetched on the next day you
+  synchronize. Where your bank asks for a TAN each time, **Automatic
+  Fetching…** says so. If fetching fails on three days in a row, automatic
+  fetching pauses until **Fetch New** succeeds once, and the tab says why.
+  If you cancel the PIN of a bank contacted only for statements, it is
+  skipped until the next day.
+- When importing a file, **Create New Account** creates the account the
+  file is about and imports into it in one step: it is already chosen when
+  the file names an account Kontofux doesn't have, and its name, type and
+  group are filled in from the file and your bank's name. A file without a
+  balance asks for the current one. **Undo** removes the account again.
+- Groups can hold securities accounts together with other accounts, e.g.
+  the savings account and the securities account of a retirement
+  provision. Such a group, a group of only securities accounts and All
+  Accounts have a **Holdings** tab that shows every securities account in
+  it, each under a heading with its value, gain and its own **+** menu. A
+  group of only securities accounts no longer has an empty Transactions
+  tab.
+- Reports of a group with securities accounts have a **Securities** block:
+  the value at the start and end of the period, what was bought and sold,
+  and the gain or loss.
+- Money moved between your own accounts has its own line in Reports
+  ("Moved: … in, … out") and its own list, **Moved Money**, together with
+  categories that count as neither income nor spending (such as a card bill).
+  A purchase for a securities account in the selection paid from an account
+  outside it counts as money moved in, a sale's proceeds paid out of it as
+  moved out; paid from inside, it is neither. Where a purchase or sale isn't
+  linked to its payment, the figure is "—" and says so.
+
+### Changed
+
+- The database format is now version 4, with group totals and the
+  schedules for fetching statements. Your database is converted the first
+  time Kontofux 0.0.7 opens it, without losing anything; **Kontofux 0.0.6
+  and older can't open the converted file**. The file as it was is kept
+  next to it as `database.kfxdb.v3.bak` (for a database of Kontofux 0.0.2
+  or older `database.kfxdb.v2.bak` or `database.kfxdb.v1.bak`), and older
+  versions of Kontofux can still open it; **Preferences → Backups** lists
+  it until you delete it. If a file of that name with other contents is
+  there already, the copy gets the next free name
+  (`database.kfxdb.v3-2.bak`, …), and the message after the conversion
+  names it.
+- The Overview is new: your balance and how it changed since your salary
+  arrived, split into money moved in and out, income, spending and what
+  your securities gained or lost (green or red); a row when something needs
+  attention; the latest transactions (choose one to see it in the list);
+  what is still due before your salary, or the largest positions of a
+  savings group; and a smaller chart. Its income and spending are the
+  Reports tab's, without transfers between your own accounts.
+- Developments are coloured: gains and better figures green (blue with the
+  colours for red-green colour blindness), losses and worse ones red. This
+  applies to the gains of securities, the change of your balance on the
+  Overview, income and spending of a complete period compared with what is
+  usual (more spending is red), and a fixed cost's new price ("+1,00 € ·
+  was 9,99 €"). Balances and totals keep the normal colour.
+- Income and spending in Reports are what you really earned and spent, also
+  for a single account: money moved between your accounts is neither,
+  refunds lower the spending of their category (a refund beyond it, such as
+  a tax refund, is income), and a salary taken back and paid again counts
+  once. Left Over is still exactly the change of the balance.
+- What is usual for income, spending and what is left over ("Usually
+  2.900,00 € (last 12 periods)") is the middle of up to 12 complete periods,
+  or of those since a lasting change, instead of the average of 6, and the
+  Reports tab says so: a one-time bonus, a tax refund or a holiday no longer
+  moves it, a pay rise counts from its third period. It, the forecast, budget
+  suggestions and the Reports' charts need three complete periods; periods
+  with a gap in an account's history don't count.
+- A period still running is no longer compared with whole periods ("90 %
+  less than usual" on its second day).
+- Bank transfers are taken for securities purchases and sales by their
+  text only when it proves it: the securities account's number, or an
+  ISIN or WKN with a word for a purchase or sale. Weaker texts stay
+  spending or income and are suggested for linking, however old.
+- Payments the bank already dates after the end of the current period are
+  listed under Still Due and count in the next period.
+- Savings plans are listed under **Regular Savings** instead of fixed costs.
+- Reports of a group without a checking account, credit card or cash
+  account show no savings rate, budgets, spending pace or salary hints;
+  its money moved in comes first, with a chart of it per period.
+- The hint about possible transfers between your accounts names their sum
+  and says that they count as income or spending until you answer.
+- A group stays when its last account leaves it, until you delete it with
+  **Delete Group**.
+- The synchronization window says what it is doing, e.g. "Fetching
+  transactions for Giro", and a TAN dialog says what the TAN is for.
+- The statements window, and **Statements**, **Fetch Electronic
+  Statements** and **Add Bank Connection…** in the main menu, are gone: the
+  Statements tab and the **+** menu have them. An account's
+  **Statements** and its badge of new statements open the tab.
+- In a window too narrow for the names of all tabs, the tab switcher moves
+  to the bottom.
+
+### Fixed
+
+- Average income and spending of an account no longer count money that
+  only passed through it, such as savings moved on to a broker (they could
+  be several times your salary).
+- The Overview no longer counts transfers between your own accounts as
+  income and spending, and uses the same period as Reports.
+- An account filled from another of yours, and a credit card, no longer
+  read as "more spent than received" while money is left; rent paid in
+  full no longer counts as spending too fast.
+- A credit card bill whose booking on the card is missing is no longer
+  left out of the account that paid it, and card bills from before the
+  card's history count as spending.
+- A 13th salary or a bonus as large as your salary no longer splits a
+  salary period.
+- Trend charts and their averages start with the selection's own history
+  instead of counting empty periods before it.
+- **Undo** in an older message no longer takes back a newer change: it
+  says that other changes were made since.
+- The warning "GtkText - did not receive a focus-out event" no longer
+  appears when unlocking, creating the database or changing the password.
+
 ## [0.0.6] - 2026-12-17
 
 Version 0.0.5 was not published: its changes, listed in
@@ -388,7 +528,8 @@ The first release.
   files.
 - English and German user interface.
 
-[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.6...HEAD
+[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.7...HEAD
+[0.0.7]: https://github.com/kontofux/kontofux/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/kontofux/kontofux/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/kontofux/kontofux/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/kontofux/kontofux/compare/v0.0.2...v0.0.4

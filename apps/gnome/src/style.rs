@@ -36,13 +36,22 @@ use gtk::{gdk, glib};
 use kontofux_core::reports::AlertLevel;
 use kontofux_core::ColorPalette;
 
+use kontofux_app::development::Development;
 use kontofux_app::palette::{self, Variant};
 use kontofux_app::report_text::Badge;
 
 /// - A month heading's own look (its padding is [`MONTH_HEADER_PADDING`]) and an expanded transaction's marker.
 /// - Negative amounts and spending: the theme's error colour, on a label
 ///   or on a row's subtitle (the sidebar's balances).
+/// - A development that is better (a gain, less spent than usual): the
+///   theme's success colour; one that is worse is negative's.
+///   (`kontofux_app::development`; light green misses 4.5:1 only on the
+///   sidebar, where no development is shown.)
 /// - A group's row in the sidebar: its name in bold.
+/// - Where a dragged account or group goes in the sidebar: a straight line
+///   in the gap between two rows (a widget of its own over the list), or
+///   the whole group row it goes into (not GTK's frame around the whole
+///   list); the picture of the row that is dragged gets a background.
 /// - An unreviewed transaction's dot: the accent colour.
 /// - A pending transaction: faint diagonal stripes (its "Pending" label
 ///   says it in words).
@@ -57,7 +66,14 @@ const CUSTOM_CSS: &str = "
 }
 .kontofux-expanded-transaction { background-color: alpha(currentColor, 0.08); }
 label.kontofux-negative, row.kontofux-negative .subtitle { color: var(--error-color); }
+label.kontofux-better { color: var(--success-color); }
 row.kontofux-sidebar-group .title { font-weight: bold; }
+list.navigation-sidebar:drop(active) { box-shadow: none; }
+.kontofux-drop-line { min-height: 3px; background-color: var(--accent-bg-color); }
+row.kontofux-drop-into {
+  background-color: alpha(var(--accent-bg-color), 0.18); box-shadow: inset 0 0 0 2px var(--accent-bg-color);
+}
+.kontofux-dragged-row { background-color: var(--popover-bg-color); color: var(--popover-fg-color); border-radius: 9px; }
 .kontofux-unreviewed-dot {
   min-width: 8px; min-height: 8px; border-radius: 9999px; background-color: var(--accent-bg-color);
 }
@@ -80,6 +96,8 @@ const HIGH_CONTRAST_CSS: &str = " .kontofux-badge { box-shadow: inset 0 0 0 1px 
 
 /// The style class of a negative amount; see [`mark_negative`].
 const NEGATIVE: &str = "kontofux-negative";
+/// The style class of a better development; see [`mark_development`].
+const BETTER: &str = "kontofux-better";
 
 /// The app's stylesheets and the palette shown, on the main thread.
 struct Styles {
@@ -190,6 +208,23 @@ pub(crate) fn mark_negative(widget: &impl IsA<gtk::Widget>, negative: bool) {
     }
 }
 
+/// Shows the development on `label` in its colour: better green (or the
+/// red-green-safe palette's blue), worse red, no change in the default
+/// colour. Its sign or words say it without colour.
+pub(crate) fn mark_development(label: &gtk::Label, development: Development) {
+    let (better, worse) = match development {
+        Development::Better => (true, false),
+        Development::Worse => (false, true),
+        Development::Same => (false, false),
+    };
+    if better {
+        label.add_css_class(BETTER);
+    } else {
+        label.remove_css_class(BETTER);
+    }
+    mark_negative(label, worse);
+}
+
 /// The icon of a warning at `level`: a triangle when approaching, a
 /// round sign when over, so the shapes differ too.
 pub(crate) fn alert_icon_name(level: AlertLevel) -> &'static str {
@@ -222,4 +257,94 @@ pub(crate) fn badge(badge: &Badge) -> gtk::Box {
     label.update_property(&[gtk::accessible::Property::Label(&badge.accessible)]);
     pill.append(&label);
     pill
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    /// The files under `dir` (recursively).
+    fn files(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("failed to read {}: {e}", dir.display())) {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(files(&path));
+            } else {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_better_development_is_marked_only_through_mark_development() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let style = root.join("src").join("style.rs");
+        // Built from parts, so this test's own source doesn't name it.
+        let class = format!("kontofux-{}", "better");
+        let offenders: Vec<PathBuf> = [root.join("src"), root.join("resources")]
+            .iter()
+            .flat_map(|dir| files(dir))
+            .filter(|path| *path != style)
+            .filter(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(&class)))
+            .collect();
+        assert!(offenders.is_empty(), "{class} set outside style::mark_development: {offenders:?}");
+        let source = std::fs::read_to_string(&style).unwrap();
+        assert_eq!(source.matches(&class).count(), 2, "the CSS rule and the constant");
+        // The constant: defined, and used in mark_development only.
+        let production = without_tests(&source);
+        assert_eq!(production.matches("BETTER").count(), 3, "the constant, adding and removing it");
+        let marking = &production[production.find("fn mark_development").unwrap()..];
+        let marking = &marking[..marking.find("\n}").unwrap()];
+        assert_eq!(marking.matches("BETTER").count(), 2, "both uses in mark_development");
+    }
+
+    /// `text` without its test module, if it has one inline.
+    fn without_tests(text: &str) -> &str {
+        text.split("#[cfg(test)]").next().unwrap_or(text)
+    }
+
+    #[test]
+    fn no_widget_takes_libadwaitas_success_colour_on_its_own() {
+        // Green says "better": only `mark_development` gives it, by the
+        // class whose CSS uses the success colour.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let class = ["\"", "suc", "cess", "\""].concat();
+        let ui_class = ["name=", &class].concat();
+        let offenders: Vec<PathBuf> = [root.join("src"), root.join("resources")]
+            .iter()
+            .flat_map(|dir| files(dir))
+            .filter(|path| {
+                std::fs::read_to_string(path).is_ok_and(|text| text.contains(&class) || text.contains(&ui_class))
+            })
+            .collect();
+        assert!(offenders.is_empty(), "the success style class outside mark_development: {offenders:?}");
+    }
+
+    #[test]
+    fn a_better_development_is_only_made_by_its_constructors() {
+        // `Development::Better` may be matched anywhere, but made only by
+        // `development.rs`, which knows which way is better for each thing.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let value = ["Development", "::", "Better"].concat();
+        let mut offenders = Vec::new();
+        for dir in [root.join("src"), root.join("../../crates/kontofux-app/src")] {
+            for path in files(&dir) {
+                let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+                if name == "tests.rs" || name == "development.rs" || path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for line in without_tests(&text).lines() {
+                    let Some(at) = line.find(&value) else { continue };
+                    // A pattern of a match arm is followed by `=>`.
+                    if !line[at..].contains("=>") {
+                        offenders.push(format!("{}: {}", path.display(), line.trim()));
+                    }
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "made outside development.rs: {offenders:#?}");
+    }
 }

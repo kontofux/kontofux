@@ -16,13 +16,17 @@
 // 3. Per account the file's statements name (several statements of one
 //    account, e.g. one per day, take one choice), the account they go to:
 //    preselected only when exactly one account matches (IBAN, else bank
-//    code + account number), or "New Account" on a first import; several
-//    or no matches are left to the user — never guessed. A preview counts
-//    new entries, duplicates and pending entries replaced, computed on a
-//    worker thread from a snapshot of the account.
+//    code + account number), else "Create New Account" where the file names
+//    an account; several matches, or none named, are left to the user —
+//    never guessed. A new account's name, type and group are prefilled and
+//    can be changed; the bank's name, looked up offline by its bank code,
+//    arrives later and fills in only what the user hasn't typed. A preview
+//    counts new entries, duplicates and pending entries replaced, computed
+//    on a worker thread from a snapshot of the account.
 // 4. Import: the same merge as a bank sync (`Database::import_transactions`),
-//    one new account per account named, then save and a summary toast that
-//    offers to undo it.
+//    the new accounts and their groups included, as one change with one
+//    backup (`App::import_statements`), then a summary toast that offers to
+//    undo it. Nothing is created before.
 //
 // The rules and texts of these steps are `kontofux_app::import_dialog`.
 
@@ -34,27 +38,33 @@ use gettextrs::gettext;
 use gtk::{gio, glib};
 use kontofux_banking::{BankErrorKind, FileFormat, RequestProblem, Response};
 use kontofux_banking_app::import as file_import;
-use kontofux_core::{Database, ImportSummary, ParsedStatement};
+use kontofux_core::{AccountType, Database, ImportAccountMatch, ImportSummary, ParsedStatement};
 
 use crate::application::KontofuxApplication;
 use crate::bank_setup::{action_button, page};
 use crate::plain_text::{self, PlainDescriptionExt};
+use crate::widgets::mark_invalid;
 use crate::KontofuxWindow;
-use kontofux_app::change::Change;
+use kontofux_app::account_dialog::ACCOUNT_TYPES;
+use kontofux_app::amount_entry::parse_amount_text;
 use kontofux_app::dates::{self};
 use kontofux_app::import_dialog::{
-    add_summary, apply_import, changed_nothing, create_account_from_statement, format_name, group_description,
-    group_statements, hint_text, initial_choice, preview_text, read_limited, result_text, statement_title, target_at,
-    target_position, Target,
+    add_summary, apply_import, choice_at, choice_position, draft_problem_text, format_name, group_description,
+    group_statements, hint, hint_text, import_accounts, initial_choice, offered_match, preview_text, read_limited,
+    result_text, statement_title, Choice, FileAccount, ImportPlan, NewAccountDraft, Target,
 };
 
 fn combo_items(accounts: &[(u64, String)]) -> gtk::StringList {
-    let items = gtk::StringList::new(&[&gettext("Do Not Import")]);
+    let items = gtk::StringList::new(&[&gettext("Do Not Import"), &gettext("Create New Account")]);
     for (_, label) in accounts {
         items.append(label);
     }
-    items.append(&gettext("New Account"));
     items
+}
+
+/// The types a new account may have: any that holds transactions.
+fn new_account_types() -> Vec<AccountType> {
+    ACCOUNT_TYPES.iter().map(|(account_type, _)| *account_type).filter(|t| *t != AccountType::Depot).collect()
 }
 
 /// Opens the import dialog.
@@ -73,11 +83,113 @@ pub(crate) fn present(window: &KontofuxWindow) {
 
 /// The controls of one account's statements on the mapping page.
 struct StatementRows {
+    /// Which existing accounts match.
+    found: ImportAccountMatch,
     combo: adw::ComboRow,
+    new_account: NewAccountRows,
     preview: adw::ActionRow,
     /// Increased on every selection change, so a late preview result for an
     /// earlier selection is dropped.
     generation: Rc<Cell<u64>>,
+}
+
+/// The fields of a new account, shown while "Create New Account" is chosen.
+struct NewAccountRows {
+    details: FileAccount,
+    name: adw::EntryRow,
+    account_type: adw::ComboRow,
+    /// The existing groups, then "New Group…".
+    group: adw::ComboRow,
+    new_group: adw::EntryRow,
+    taken_over: adw::ActionRow,
+    /// Why to give a balance, where the file has none.
+    no_balance: adw::ActionRow,
+    balance: adw::EntryRow,
+    /// The user typed a name, or a group's: the bank's name, arriving later,
+    /// doesn't overwrite it.
+    name_typed: Rc<Cell<bool>>,
+    group_chosen: Rc<Cell<bool>>,
+    /// The fields are being filled in by the dialog, not by the user.
+    filling: Rc<Cell<bool>>,
+    /// The bank was looked up (or is being).
+    looked_up: Cell<bool>,
+}
+
+impl NewAccountRows {
+    fn rows(&self) -> [gtk::Widget; 7] {
+        [
+            self.name.clone().upcast(),
+            self.account_type.clone().upcast(),
+            self.group.clone().upcast(),
+            self.new_group.clone().upcast(),
+            self.taken_over.clone().upcast(),
+            self.no_balance.clone().upcast(),
+            self.balance.clone().upcast(),
+        ]
+    }
+
+    fn show(&self, shown: bool) {
+        for row in self.rows() {
+            row.set_visible(shown);
+        }
+        if shown {
+            self.new_group.set_visible(self.group.selected() as usize == self.groups().len());
+            self.no_balance.set_visible(!self.details.has_balance);
+            self.balance.set_visible(!self.details.has_balance);
+        }
+    }
+
+    /// The names of the existing groups, as `group` lists them.
+    fn groups(&self) -> Vec<String> {
+        let model = self.group.model().and_downcast::<gtk::StringList>();
+        let count = model.as_ref().map_or(0, |model| model.n_items().saturating_sub(1));
+        (0..count).filter_map(|i| model.as_ref().and_then(|m| m.string(i)).map(String::from)).collect()
+    }
+
+    /// Fills the fields with `draft`, except what the user typed.
+    fn fill(&self, draft: &NewAccountDraft) {
+        self.filling.set(true);
+        if !self.name_typed.get() {
+            self.name.set_text(&draft.name);
+        }
+        if !self.group_chosen.get() {
+            let groups = self.groups();
+            match groups.iter().position(|group| *group == draft.group) {
+                Some(index) => self.group.set_selected(index as u32),
+                None => {
+                    self.group.set_selected(groups.len() as u32);
+                    self.new_group.set_text(&draft.group);
+                }
+            }
+        }
+        self.filling.set(false);
+        self.show(self.name.get_visible());
+    }
+
+    /// The new account as filled in; marks what is missing or wrong.
+    fn draft(&self, format: kontofux_core::NumberFormat) -> Option<NewAccountDraft> {
+        let groups = self.groups();
+        let selected = self.group.selected() as usize;
+        let group = groups.get(selected).cloned().unwrap_or_else(|| self.new_group.text().trim().to_owned());
+        let account_type = new_account_types().get(self.account_type.selected() as usize).copied();
+        let text = self.balance.text();
+        let balance = (!self.details.has_balance && !text.trim().is_empty())
+            .then(|| parse_amount_text(format, &text, self.details.currency()));
+        let draft = NewAccountDraft {
+            name: self.name.text().trim().to_owned(),
+            account_type: account_type.unwrap_or(AccountType::Checking),
+            group,
+            balance: balance.and_then(Result::ok),
+            details: self.details.clone(),
+        };
+        let problem = draft.problem();
+        mark_invalid(&self.name, problem == Some(kontofux_app::import_dialog::DraftProblem::NoName));
+        mark_invalid(&self.new_group, problem == Some(kontofux_app::import_dialog::DraftProblem::NoGroup));
+        let wrong_balance = balance.is_some_and(|balance| balance.is_err());
+        mark_invalid(&self.balance, wrong_balance);
+        self.name.set_tooltip_text(problem.map(draft_problem_text).as_deref());
+        (problem.is_none() && !wrong_balance).then_some(draft)
+    }
 }
 
 struct Import {
@@ -90,6 +202,10 @@ struct Import {
     error: gtk::Label,
     /// Accounts offered, `(id, "Name (Group)")`.
     accounts: Vec<(u64, String)>,
+    /// The groups a new account can go into.
+    account_groups: Vec<String>,
+    number_format: kontofux_core::NumberFormat,
+    import_button: RefCell<Option<gtk::Button>>,
     statements: RefCell<Vec<ParsedStatement>>,
     /// Indices into `statements`, one group per account (see
     /// [`group_statements`]); `rows` has one entry per group.
@@ -99,17 +215,8 @@ struct Import {
 
 impl Import {
     fn new(app: &KontofuxApplication, window: &KontofuxWindow) -> Self {
-        let accounts: Vec<(u64, String)> = app
-            .session()
-            .as_ref()
-            .map(|session| {
-                session
-                    .database
-                    .account_groups
-                    .iter()
-                    .flat_map(|group| group.accounts.iter().map(|a| (a.id, format!("{} ({})", a.name, group.name))))
-                    .collect()
-            })
+        let (accounts, account_groups) = app
+            .with_database(|db| (import_accounts(db), db.account_groups.iter().map(|g| g.name.clone()).collect()))
             .unwrap_or_default();
 
         let choose = gtk::Button::with_mnemonic(&gettext("_Choose File…"));
@@ -153,6 +260,9 @@ impl Import {
             spinner,
             error,
             accounts,
+            account_groups,
+            number_format: app.settings().number_format(),
+            import_button: RefCell::default(),
             statements: RefCell::default(),
             groups: RefCell::default(),
             rows: RefCell::default(),
@@ -309,12 +419,12 @@ impl Import {
         let import_button = action_button(&gettext("_Import"));
         let groups = group_statements(&statements);
         let mut rows = Vec::with_capacity(groups.len());
+        let mut names: Vec<String> = Vec::new();
         {
             let session = app.session();
             let Some(session) = session.as_ref() else {
                 return;
             };
-            let has_accounts = session.database.account_groups.iter().any(|group| !group.accounts.is_empty());
             for members in &groups {
                 let members: Vec<&ParsedStatement> = members.iter().map(|&i| &statements[i]).collect();
                 let first = members[0];
@@ -324,35 +434,38 @@ impl Import {
                 );
                 let combo = plain_text::combo_row(&gettext("Import Into"));
                 combo.set_model(Some(&combo_items(&self.accounts)));
-                let (target, hint) = initial_choice(&session.database.match_import_account(first), has_accounts);
-                combo.set_selected(target_position(target, &self.accounts));
-                if let Some(hint) = hint {
-                    combo.set_subtitle(&hint_text(hint));
-                }
+                let found = offered_match(session.database.match_import_account(first), &self.accounts);
+                let choice = initial_choice(&found);
+                combo.set_selected(choice_position(choice, &self.accounts));
+                let details = FileAccount::of(&members);
+                let draft = NewAccountDraft::suggested(&session.database, details.clone(), None, &names);
+                names.push(draft.name.clone());
+                let new_account = self.new_account_rows(details);
+                new_account.fill(&draft);
                 let preview = plain_text::action_row(&gettext("Preview"), "");
                 group.add(&combo);
+                for row in new_account.rows() {
+                    group.add(&row);
+                }
                 group.add(&preview);
                 content.add(&group);
-                rows.push(StatementRows { combo, preview, generation: Rc::new(Cell::new(0)) });
+                rows.push(StatementRows { found, combo, new_account, preview, generation: Rc::new(Cell::new(0)) });
             }
         }
         self.statements.replace(statements);
         self.groups.replace(groups);
         self.rows.replace(rows);
+        self.import_button.replace(Some(import_button.clone()));
         for index in 0..self.rows.borrow().len() {
-            self.update_preview(index);
+            self.choice_changed(index);
             let weak = Rc::downgrade(self);
-            let button = import_button.downgrade();
             self.rows.borrow()[index].combo.connect_selected_notify(move |_| {
                 if let Some(import) = weak.upgrade() {
-                    import.update_preview(index);
-                    if let Some(button) = button.upgrade() {
-                        button.set_sensitive(import.has_targets());
-                    }
+                    import.choice_changed(index);
                 }
             });
+            self.connect_new_account(index);
         }
-        import_button.set_sensitive(self.has_targets());
         let weak = Rc::downgrade(self);
         import_button.connect_clicked(move |_| {
             if let Some(import) = weak.upgrade() {
@@ -362,20 +475,175 @@ impl Import {
         self.navigation.push(&page(&gettext("Statements"), &content, Some(&import_button)));
     }
 
-    /// The target of each statement (each takes its group's choice).
-    fn targets(&self) -> Vec<Target> {
-        let mut targets = vec![Target::Skip; self.statements.borrow().len()];
-        for (members, row) in self.groups.borrow().iter().zip(self.rows.borrow().iter()) {
-            let target = target_at(row.combo.selected(), &self.accounts);
-            for &index in members {
-                targets[index] = target;
-            }
+    /// The (hidden) fields of a new account for the account `details`.
+    fn new_account_rows(&self, details: FileAccount) -> NewAccountRows {
+        let account_type = plain_text::combo_row(&gettext("Type"));
+        let types: Vec<String> = new_account_types()
+            .iter()
+            .filter_map(|t| ACCOUNT_TYPES.iter().find(|(known, _)| known == t))
+            .map(|(_, label)| gettext(*label))
+            .collect();
+        account_type.set_model(Some(&gtk::StringList::new(&types.iter().map(String::as_str).collect::<Vec<_>>())));
+        let group = plain_text::combo_row(&gettext("Group"));
+        let mut labels: Vec<&str> = self.account_groups.iter().map(String::as_str).collect();
+        let new_group_label = gettext("New Group…");
+        labels.push(&new_group_label);
+        group.set_model(Some(&gtk::StringList::new(&labels)));
+        let no_balance = plain_text::action_row(
+            &gettext("No Balance in the File"),
+            &gettext("Without the account’s current balance it starts at 0, and its balance and its history are off by the difference. You can also enter it later."),
+        );
+        let balance = plain_text::entry_row(&gettext("Current Balance (Optional)"));
+        balance.set_input_purpose(gtk::InputPurpose::Number);
+        NewAccountRows {
+            taken_over: plain_text::action_row(&gettext("Taken from the File"), &details.summary()),
+            details,
+            name: plain_text::entry_row(&gettext("Name")),
+            account_type,
+            group,
+            new_group: plain_text::entry_row(&gettext("New Group Name")),
+            no_balance,
+            balance,
+            name_typed: Rc::default(),
+            group_chosen: Rc::default(),
+            filling: Rc::default(),
+            looked_up: Cell::new(false),
         }
-        targets
     }
 
-    fn has_targets(&self) -> bool {
-        self.targets().iter().any(|target| *target != Target::Skip)
+    /// Notes what the user changes about the new account of group `index`.
+    fn connect_new_account(self: &Rc<Self>, index: usize) {
+        let rows = self.rows.borrow();
+        let fields = &rows[index].new_account;
+        let changed = {
+            let weak = Rc::downgrade(self);
+            move || {
+                if let Some(import) = weak.upgrade() {
+                    import.update_button();
+                }
+            }
+        };
+        let (typed, filling, on_change) = (Rc::clone(&fields.name_typed), Rc::clone(&fields.filling), changed.clone());
+        fields.name.connect_changed(move |_| {
+            typed.set(typed.get() || !filling.get());
+            on_change();
+        });
+        let (chosen, filling, on_change) =
+            (Rc::clone(&fields.group_chosen), Rc::clone(&fields.filling), changed.clone());
+        let new_group = fields.new_group.downgrade();
+        let group_count = self.account_groups.len() as u32;
+        fields.group.connect_selected_notify(move |group| {
+            chosen.set(chosen.get() || !filling.get());
+            if let Some(new_group) = new_group.upgrade() {
+                new_group.set_visible(group.selected() == group_count);
+            }
+            on_change();
+        });
+        let (chosen, filling, on_change) =
+            (Rc::clone(&fields.group_chosen), Rc::clone(&fields.filling), changed.clone());
+        fields.new_group.connect_changed(move |_| {
+            chosen.set(chosen.get() || !filling.get());
+            on_change();
+        });
+        let on_change = changed;
+        fields.balance.connect_changed(move |_| on_change());
+        crate::amount_entry::connect_amount_formatting(&fields.balance, self.number_format, {
+            let currency = fields.details.currency();
+            move || Some(currency)
+        });
+    }
+
+    /// Shows what goes with the choice of group `index`: its hint, the fields
+    /// of a new account, the preview, the Import button.
+    fn choice_changed(self: &Rc<Self>, index: usize) {
+        {
+            let rows = self.rows.borrow();
+            let row = &rows[index];
+            let choice = choice_at(row.combo.selected(), &self.accounts);
+            let hint = hint(&row.found, choice).map(|hint| hint_text(&hint, &self.accounts));
+            row.combo.set_subtitle(hint.as_deref().unwrap_or_default());
+            row.new_account.show(choice == Choice::NewAccount);
+            if choice == Choice::NewAccount && !row.new_account.looked_up.replace(true) {
+                if let Some(code) = row.new_account.details.bank_code() {
+                    let weak = Rc::downgrade(self);
+                    glib::spawn_future_local(async move {
+                        if let Some(import) = weak.upgrade() {
+                            import.look_up_bank(index, code).await;
+                        }
+                    });
+                }
+            }
+        }
+        self.update_preview(index);
+        self.update_button();
+    }
+
+    /// Looks the bank of group `index` up by its bank code (offline) and
+    /// names the new account and its group after it, where the user didn't.
+    /// A lookup that fails changes nothing, and is tried again when "Create
+    /// New Account" is chosen again (a synchronization refuses it as busy).
+    /// An answer for rows another file replaced meanwhile is dropped.
+    async fn look_up_bank(self: Rc<Self>, index: usize, bank_code: String) {
+        let Some(app) = self.app.upgrade() else { return };
+        let asked_for = self.rows.borrow().get(index).map(|row| row.new_account.name.clone());
+        let looked_up = app.bank_service().lookup_bank("de".into(), bank_code).await;
+        let rows = self.rows.borrow();
+        let Some(fields) = rows.get(index).map(|row| &row.new_account) else { return };
+        if asked_for.as_ref() != Some(&fields.name) {
+            return;
+        }
+        let bank = match looked_up {
+            Ok(entry) => entry.and_then(|entry| entry.name),
+            Err(failure) => {
+                log::debug!("The bank of an imported account could not be looked up: {failure}");
+                fields.looked_up.set(false);
+                None
+            }
+        };
+        let Some(bank) = bank else { return };
+        let taken: Vec<String> = (0..rows.len())
+            .filter(|&other| {
+                other != index && choice_at(rows[other].combo.selected(), &self.accounts) == Choice::NewAccount
+            })
+            .map(|other| rows[other].new_account.name.text().trim().to_owned())
+            .collect();
+        let draft = app.with_database(|db| NewAccountDraft::suggested(db, fields.details.clone(), Some(&bank), &taken));
+        if let Some(draft) = draft {
+            fields.fill(&draft);
+        }
+        drop(rows);
+        self.update_button();
+    }
+
+    /// The import as the page stands; `None` if something isn't filled in
+    /// right.
+    fn plan(&self) -> Option<ImportPlan> {
+        let rows = self.rows.borrow();
+        let mut complete = true;
+        let targets = rows
+            .iter()
+            .map(|row| match choice_at(row.combo.selected(), &self.accounts) {
+                Choice::Skip => Target::Skip,
+                Choice::Existing(id) => Target::Existing(id),
+                Choice::NewAccount => match row.new_account.draft(self.number_format) {
+                    Some(draft) => Target::New(draft),
+                    None => {
+                        complete = false;
+                        Target::Skip
+                    }
+                },
+            })
+            .collect();
+        let plan =
+            ImportPlan { statements: self.statements.borrow().clone(), groups: self.groups.borrow().clone(), targets };
+        (complete && plan.is_ready()).then_some(plan)
+    }
+
+    fn update_button(&self) {
+        let ready = self.plan().is_some();
+        if let Some(button) = self.import_button.borrow().as_ref() {
+            button.set_sensitive(ready);
+        }
     }
 
     /// Recomputes the preview of the statements of group `index` off the
@@ -391,39 +659,44 @@ impl Import {
         };
         // What the statements are imported into: a copy of the chosen
         // account, or a new account like the import would create.
-        let (mut snapshot, account_id) = match target_at(row.combo.selected(), &self.accounts) {
-            Target::Skip => {
+        let target = match choice_at(row.combo.selected(), &self.accounts) {
+            Choice::Skip => {
                 row.preview.set_subtitle(&gettext("Will not be imported"));
                 return;
             }
-            Target::NewAccount => {
-                let mut db = Database::default();
-                let id = create_account_from_statement(&mut db, &statements[0]);
-                (db, id)
-            }
-            Target::Existing(id) => {
-                let snapshot = self
-                    .app
-                    .upgrade()
-                    .and_then(|app| app.session().as_ref().and_then(|session| session.database.account_snapshot(id)));
+            Choice::NewAccount => None,
+            Choice::Existing(id) => {
+                let snapshot =
+                    self.app.upgrade().and_then(|app| app.with_database(|db| db.account_snapshot(id)).flatten());
                 let Some(snapshot) = snapshot else {
                     return;
                 };
-                (snapshot, id)
+                Some((snapshot, id))
             }
         };
+        let details = row.new_account.details.clone();
         row.preview.set_subtitle(&gettext("Checking for duplicates…"));
         let preview = row.preview.downgrade();
         let current = Rc::clone(&row.generation);
         glib::spawn_future_local(async move {
             let today = dates::today();
             let summary = gio::spawn_blocking(move || {
-                let mut total = ImportSummary::default();
-                for statement in &statements {
-                    let now = kontofux_core::Timestamp::now();
-                    add_summary(&mut total, &snapshot.import_transactions(statement, account_id, today, now));
+                let now = kontofux_core::Timestamp::now();
+                match target {
+                    Some((mut snapshot, account_id)) => {
+                        let mut total = ImportSummary::default();
+                        for statement in &statements {
+                            add_summary(&mut total, &snapshot.import_transactions(statement, account_id, today, now));
+                        }
+                        total
+                    }
+                    None => {
+                        let mut empty = Database::default();
+                        let draft = NewAccountDraft::suggested(&empty, details, None, &[]);
+                        let all = vec![(0..statements.len()).collect()];
+                        apply_import(&mut empty, &statements, &all, &[Target::New(draft)], today, now).summary
+                    }
                 }
-                total
             })
             .await;
             if let (Ok(summary), Some(preview)) = (summary, preview.upgrade()) {
@@ -435,34 +708,116 @@ impl Import {
     }
 
     fn apply(&self) {
-        let (Some(app), Some(window)) = (self.app.upgrade(), self.window.upgrade()) else {
+        let (Some(app), Some(window), Some(plan)) = (self.app.upgrade(), self.window.upgrade(), self.plan()) else {
             return;
         };
-        let targets = self.targets();
-        let statements = self.statements.borrow();
-        let today = dates::today();
-        let imported = app.core().with_backup(kontofux_core::BackupReason::BeforeImport, |core| {
-            core.mutate_with_undo(Change::Ledger, |db| {
-                Ok::<_, std::convert::Infallible>(apply_import(
-                    db,
-                    &statements,
-                    &targets,
-                    today,
-                    kontofux_core::Timestamp::now(),
-                ))
-            })
-        });
-        let Some(Ok((total, token))) = imported else {
+        let Some((result, undo)) = app.core().import_statements(&plan, dates::today()) else {
             return;
         };
-        if changed_nothing(&total) {
-            // Nothing worth undoing: don't keep the copy for it.
-            app.core().forget_undo(token);
-            window.show_toast(&result_text(&total));
-        } else {
-            window.show_undo_toast(&result_text(&total), token);
+        match undo {
+            Some(token) => window.show_undo_toast(&result_text(&result), token),
+            None => window.show_toast(&result_text(&result)),
         }
         self.dialog.close();
-        crate::payment_orders_view::warn_executed_despite(&window, total.payments_executed_despite);
+        crate::payment_orders_view::warn_executed_despite(&window, result.summary.payments_executed_despite);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kontofux_core::{Currency, Money, NumberFormat};
+
+    use super::*;
+
+    /// The fields of a new account offering the groups "Bank" and "Wallet",
+    /// as the dialog makes them, for an account the file names by IBAN.
+    fn fields(has_balance: bool) -> NewAccountRows {
+        let account_type = plain_text::combo_row("Type");
+        let types: Vec<&str> = new_account_types().iter().map(|_| "type").collect();
+        account_type.set_model(Some(&gtk::StringList::new(&types)));
+        let group = plain_text::combo_row("Group");
+        group.set_model(Some(&gtk::StringList::new(&["Bank", "Wallet", "New Group…"])));
+        let details = FileAccount {
+            iban: Some("DE89370400440532013000".into()),
+            currency: Some(Currency::EUR),
+            has_balance,
+            ..FileAccount::default()
+        };
+        NewAccountRows {
+            taken_over: plain_text::action_row("", ""),
+            details,
+            name: plain_text::entry_row("Name"),
+            account_type,
+            group,
+            new_group: plain_text::entry_row("New Group Name"),
+            no_balance: plain_text::action_row("", ""),
+            balance: plain_text::entry_row("Balance"),
+            name_typed: Rc::default(),
+            group_chosen: Rc::default(),
+            filling: Rc::default(),
+            looked_up: Cell::new(false),
+        }
+    }
+
+    fn draft(name: &str, group: &str) -> NewAccountDraft {
+        let details = FileAccount::default();
+        NewAccountDraft {
+            name: name.into(),
+            group: group.into(),
+            ..NewAccountDraft::suggested(&Database::default(), details, None, &[])
+        }
+    }
+
+    #[test]
+    fn securities_accounts_are_not_offered_for_transactions() {
+        assert!(!new_account_types().contains(&AccountType::Depot));
+        assert_eq!(new_account_types()[0], AccountType::Checking, "preselected");
+    }
+
+    #[test]
+    fn the_bank_s_name_arriving_later_fills_in_only_what_the_user_left() {
+        crate::display_test::with_gtk(|| {
+            let fields = fields(true);
+            fields.show(true);
+            fields.fill(&draft("DE89 3704 0044 0532 0130 00", "Imported Accounts"));
+            assert_eq!(fields.group.selected(), 2, "a new group");
+            assert!(fields.new_group.get_visible() && !fields.balance.get_visible());
+            // As connected by the dialog: the user types.
+            fields.name_typed.set(true);
+            fields.name.set_text("Giro");
+
+            fields.fill(&draft("Commerzbank", "Bank"));
+
+            assert_eq!(fields.name.text(), "Giro");
+            assert_eq!((fields.group.selected(), fields.new_group.get_visible()), (0, false), "an existing group");
+            let made = fields.draft(NumberFormat::default()).unwrap();
+            assert_eq!((made.name.as_str(), made.group.as_str(), made.balance), ("Giro", "Bank", None));
+        });
+    }
+
+    #[test]
+    fn what_is_missing_or_wrong_is_marked_and_keeps_the_account_from_being_made() {
+        crate::display_test::with_gtk(|| {
+            let fields = fields(false);
+            fields.fill(&draft("Giro", "New Bank"));
+            assert!(fields.balance.get_visible(), "the file has no balance");
+            let format = NumberFormat::default();
+            assert_eq!(fields.draft(format).unwrap().balance, None, "it is optional");
+
+            fields.balance.set_text("1.234,5x");
+            assert!(fields.draft(format).is_none());
+            assert!(crate::widgets::is_marked_invalid(&fields.balance));
+            fields.balance.set_text("-1.234,50");
+            assert_eq!(fields.draft(format).unwrap().balance, Some(Money::from_minor(-123_450, Currency::EUR)));
+            assert!(!crate::widgets::is_marked_invalid(&fields.balance));
+
+            fields.name.set_text("  ");
+            assert!(fields.draft(format).is_none());
+            assert!(crate::widgets::is_marked_invalid(&fields.name));
+            fields.name.set_text("Giro");
+            fields.new_group.set_text("");
+            assert!(fields.draft(format).is_none());
+            assert!(crate::widgets::is_marked_invalid(&fields.new_group));
+        });
     }
 }

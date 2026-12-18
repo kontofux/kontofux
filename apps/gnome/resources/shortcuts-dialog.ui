@@ -80,6 +80,12 @@
         </child>
         <child>
           <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Move Account or Group</property>
+            <property name="accelerator">&lt;Alt&gt;Up &lt;Alt&gt;Down</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
             <property name="title" translatable="yes" context="shortcut window">Lock</property>
             <property name="action-name">win.lock</property>
           </object>

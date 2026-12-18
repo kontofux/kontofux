@@ -25,7 +25,7 @@ use kontofux_fints_banking::{Account, Error, Remedy};
 use kontofux_model::{ConnectionKind, FinTsPinTan};
 
 use crate::access::{self, Connector};
-use crate::challenge::{Failure, PayeeNote, Session};
+use crate::challenge::{Asking, Failure, PayeeNote, Session};
 use crate::credentials::Pins;
 use crate::errors::bank_error;
 use crate::services;
@@ -45,6 +45,29 @@ pub struct LoginOperation<'op, C: Connector> {
     accounts: Option<Vec<Account>>,
     /// What the bank said about a payee, and the user's decision.
     payee: PayeeNote,
+    /// Whether the user may skip the TANs of the calls from now on.
+    asking: Asking,
+    /// Why no further account can be served, once a failure ended the
+    /// dialog.
+    ended: Option<BankError>,
+}
+
+/// What became of an account's turn in [`LoginOperation::each_account`].
+#[derive(Debug)]
+pub enum Turn<T> {
+    Taken(Result<T, BankError>),
+    /// The operation ended before, with this error.
+    NeverCame(BankError),
+}
+
+impl<T> Turn<T> {
+    /// The account's result: why the operation ended if its turn never came.
+    fn into_result(self) -> Result<T, BankError> {
+        match self {
+            Turn::Taken(result) => result,
+            Turn::NeverCame(error) => Err(error),
+        }
+    }
 }
 
 impl<'op, C: Connector> LoginOperation<'op, C> {
@@ -77,7 +100,17 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
         }
         tracked::settle(&mut bank, &op.settled_orders())?;
         let pins = Pins::new(op, &login);
-        Ok(Self { bank, pins, op, login, settings: settings.clone(), accounts: None, payee: PayeeNote::default() })
+        Ok(Self {
+            bank,
+            pins,
+            op,
+            login,
+            settings: settings.clone(),
+            accounts: None,
+            payee: PayeeNote::default(),
+            asking: Asking::Required,
+            ended: None,
+        })
     }
 
     /// The login's reference.
@@ -97,7 +130,15 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
 
     /// The access with what answering challenges needs.
     pub fn session(&mut self) -> Session<'_, 'op, C::Transport, OperationStore> {
-        Session::new(&mut self.bank, &mut self.pins, self.op, &mut self.payee)
+        let mut session = Session::new(&mut self.bank, &mut self.pins, self.op, &mut self.payee);
+        session.asking = self.asking;
+        session
+    }
+
+    /// From now on the user may skip a TAN or approval: the call fails
+    /// with [`Failure::Skipped`], and the dialog goes on.
+    pub fn let_user_skip(&mut self) {
+        self.asking = Asking::Skippable;
     }
 
     /// Opens the dialog. Where the bank wants the login synchronised first
@@ -147,12 +188,8 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
         Ok(accounts)
     }
 
-    /// Logs in and runs `each` for every item of `wanted` (with its index
-    /// and the account `account_of` it names), in order, in one dialog:
-    /// one result per item. The bank's refusal of one account doesn't stop
-    /// the others; a failure that ends the dialog (a refused PIN, a lost
-    /// connection, a cancelled challenge) is every later account's result
-    /// too.
+    /// Logs in and runs [`Self::each_account`]; a failure that ends the
+    /// dialog is every later account's result too.
     ///
     /// # Errors
     ///
@@ -161,29 +198,48 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
         &mut self,
         wanted: &[W],
         account_of: impl Fn(&W) -> &AccountRef,
-        mut each: impl FnMut(&mut Self, u32, &W, &Account) -> Result<T, Failure>,
+        each: impl FnMut(&mut Self, u32, &W, &Account) -> Result<T, Failure>,
     ) -> Result<Vec<Result<T, BankError>>, BankError> {
         self.log_in()?;
         let accounts = self.accounts()?;
-        let mut ended: Option<BankError> = None;
-        let mut results = Vec::new();
+        Ok(self.each_account(&accounts, wanted, account_of, each).into_iter().map(Turn::into_result).collect())
+    }
+
+    /// Runs `each` for every item of `wanted` (with its index and the one of
+    /// the login's `accounts` that `account_of` it names), in order, in the
+    /// open dialog. The bank's refusal of one account doesn't stop the
+    /// others; after a failure that ends the dialog (a refused PIN, a lost
+    /// connection, a cancelled challenge), here or in an earlier call, or
+    /// once the user cancelled, no further account has its turn.
+    pub fn each_account<W, T>(
+        &mut self,
+        accounts: &[Account],
+        wanted: &[W],
+        account_of: impl Fn(&W) -> &AccountRef,
+        mut each: impl FnMut(&mut Self, u32, &W, &Account) -> Result<T, Failure>,
+    ) -> Vec<Turn<T>> {
+        let mut turns = Vec::with_capacity(wanted.len());
         for (index, wanted) in (0_u32..).zip(wanted) {
-            let outcome = match &ended {
-                Some(error) => Err(error.clone()),
-                None => identity::resolve_account(&accounts, account_of(wanted)).and_then(|account| {
-                    each(self, index, wanted, account).map_err(|failure| {
-                        let ends = ends_dialog(&failure);
-                        let error = BankError::from(failure);
-                        if ends {
-                            ended = Some(error.clone());
-                        }
-                        error
-                    })
-                }),
-            };
-            results.push(outcome);
+            if self.ended.is_none() {
+                self.ended = self.op.check_cancelled().err().map(Into::into);
+            }
+            if let Some(error) = &self.ended {
+                turns.push(Turn::NeverCame(error.clone()));
+                continue;
+            }
+            let result = identity::resolve_account(accounts, account_of(wanted)).and_then(|account| {
+                each(self, index, wanted, account).map_err(|failure| {
+                    let ends = ends_dialog(&failure);
+                    let error = BankError::from(failure);
+                    if ends {
+                        self.ended = Some(error.clone());
+                    }
+                    error
+                })
+            });
+            turns.push(Turn::Taken(result));
         }
-        Ok(results)
+        turns
     }
 
     /// What the bank said about a payee during the operation, and what the
@@ -212,12 +268,13 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
 
 /// Whether `failure` ends the dialog, so that no other account can be
 /// served in it. The bank's refusal of one account, or of what it offers,
-/// doesn't.
+/// doesn't, nor does a TAN the user skipped (the library keeps the dialog).
 fn ends_dialog(failure: &Failure) -> bool {
     !matches!(
         failure,
-        Failure::Bank(
-            Error::Rejected(_) | Error::NotOffered(_) | Error::Statement(_) | Error::Limit(_) | Error::WrongTan(_)
-        )
+        Failure::Skipped
+            | Failure::Bank(
+                Error::Rejected(_) | Error::NotOffered(_) | Error::Statement(_) | Error::Limit(_) | Error::WrongTan(_)
+            )
     )
 }

@@ -29,18 +29,20 @@ use crate::i18n::{gettext, ngettext};
 use std::collections::HashMap;
 
 use kontofux_core::reports::{
-    AlertLevel, AmountKind, Attention, BudgetPace, BudgetStatus, Cadence, CategoryTrendPoint, Direction, DuePayment,
-    Forecast, LineKind, NextSalary, Pace, PayDay, Period, PeriodMode, PeriodReport, PeriodStart, PriceChange,
-    RecurringReport, RecurringSeries, SalaryAnalysis, SeriesStatus, Shift, Shortfall, SuggestionReason,
-    TransferCounterpart, TransferFound, TransferSuggestion, TrendPoint,
+    AheadPayment, AlertLevel, AmountKind, Attention, Average, BudgetPace, BudgetStatus, Cadence, CategoryLine,
+    CategoryTrendPoint, Direction, DuePayment, Forecast, LineKind, NextSalary, Pace, PayDay, Period, PeriodMode,
+    PeriodReport, PeriodStart, PriceChange, RecurringReport, RecurringSeries, SalaryAnalysis, SeriesStatus, Shift,
+    Shortfall, SuggestionReason, TransferCounterpart, TransferFound, TransferSuggestion, TrendPoint, Usual,
+    UsualAmount, MAX_USUAL_PERIODS, MIN_USUAL_PERIODS,
 };
 use kontofux_core::{Database, Date, Money, NumberFormat, Settings};
 
 use crate::dates;
+use crate::development::Development;
 use crate::i18n;
 use crate::iban_text::{IbanText, Piece};
 
-/// Changes within this many thousandths of the average read as "about as
+/// Changes within this many thousandths of what is usual read as "about as
 /// usual".
 const USUAL_PERMILLE: i128 = 50;
 
@@ -67,24 +69,78 @@ pub fn percent_text(permille: i32, format: NumberFormat) -> String {
     gettext("{percent}%").replace("{percent}", &value)
 }
 
-/// How `amount` compares with `average`, e.g. "18 % more than usual";
-/// `None` without a positive average.
-pub fn comparison_text(amount: Money, average: Money, format: NumberFormat) -> Option<String> {
-    let average_minor = i128::from(average.minor());
-    if average_minor <= 0 || average.currency() != amount.currency() {
-        return None;
+/// How an amount compares with what is usual or average.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comparison {
+    /// Within 5 % of it.
+    Alike,
+    /// Above it by this many thousandths.
+    More(i32),
+    /// Below it by this many thousandths.
+    Less(i32),
+}
+
+impl Comparison {
+    /// `None` without a `basis` above zero.
+    fn of(amount: Money, basis: Money) -> Option<Comparison> {
+        let basis_minor = i128::from(basis.minor());
+        if basis_minor <= 0 || basis.currency() != amount.currency() {
+            return None;
+        }
+        let difference = (i128::from(amount.minor()) - basis_minor) * 1000 / basis_minor;
+        let permille = i32::try_from(difference.abs()).unwrap_or(i32::MAX);
+        Some(if difference.abs() < USUAL_PERMILLE {
+            Comparison::Alike
+        } else if difference > 0 {
+            Comparison::More(permille)
+        } else {
+            Comparison::Less(permille)
+        })
     }
-    let difference = (i128::from(amount.minor()) - average_minor) * 1000 / average_minor;
-    if difference.abs() < USUAL_PERMILLE {
-        return Some(gettext("about as usual"));
+
+    /// Compared with what is usual, e.g. "18 % more than usual".
+    pub fn usual_text(self, format: NumberFormat) -> String {
+        match self {
+            Comparison::Alike => gettext("about as usual"),
+            Comparison::More(permille) => {
+                // Translators: {percent} e.g. "18 %".
+                gettext("{percent} more than usual").replace("{percent}", &percent_text(permille, format))
+            }
+            Comparison::Less(permille) => {
+                gettext("{percent} less than usual").replace("{percent}", &percent_text(permille, format))
+            }
+        }
     }
-    let percent = percent_text(i32::try_from(difference.abs()).unwrap_or(i32::MAX), format);
-    Some(if difference > 0 {
-        // Translators: {percent} e.g. "18 %".
-        gettext("{percent} more than usual").replace("{percent}", &percent)
-    } else {
-        gettext("{percent} less than usual").replace("{percent}", &percent)
-    })
+}
+
+/// How the income of `report`'s period compares with the usual; `None`
+/// while the period runs (like is only compared with like) or too little
+/// is known.
+pub fn income_comparison(report: &PeriodReport) -> Option<Comparison> {
+    let usual = report.usual.filter(|_| !report.is_current)?;
+    Comparison::of(report.income, usual.income.amount)
+}
+
+/// How the spending of `report`'s period compares with the usual, like
+/// [`income_comparison`].
+pub fn spending_comparison(report: &PeriodReport) -> Option<Comparison> {
+    let usual = report.usual.filter(|_| !report.is_current)?;
+    Comparison::of(report.spending, usual.spending.amount)
+}
+
+/// How a category's `amount` compares with its average, e.g. "18 % above
+/// the average of 12 periods".
+fn average_comparison_text(amount: Money, average: Average, format: NumberFormat) -> Option<String> {
+    let text =
+        match Comparison::of(amount, average.amount)? {
+            Comparison::Alike => gettext("about the average of {n} periods"),
+            // Translators: {percent} e.g. "18 %", {n} a number from 3 on.
+            Comparison::More(permille) => gettext("{percent} above the average of {n} periods")
+                .replace("{percent}", &percent_text(permille, format)),
+            Comparison::Less(permille) => gettext("{percent} below the average of {n} periods")
+                .replace("{percent}", &percent_text(permille, format)),
+        };
+    Some(text.replace("{n}", &average.periods.to_string()))
 }
 
 /// A day with its abbreviated month and, if `with_year`, the year, e.g.
@@ -268,18 +324,19 @@ pub fn salary_headline(report: &PeriodReport, settings: Settings) -> Option<Stri
         return None;
     }
     let date = dates::format_long_date(period.start);
-    // Purchases: money moved to own accounts isn't spent.
-    let purchases = report.spending.checked_sub(report.moved_out).unwrap_or(report.spending);
-    let spent = money_text(settings, purchases);
+    let spent = money_text(settings, report.spending);
     let left_over = report.left_over;
-    Some(if report.saved.is_negative() {
-        let over = magnitude_text(report.saved, settings);
+    Some(if let Some(over) = report.overspent() {
+        let over = money_text(settings, over);
         // Translators: {date} e.g. "28 October 2026", {spent} and {over}
         // amounts.
         gettext("Since your salary on {date} you spent {spent}, {over} more than you received.")
             .replace("{date}", &date)
             .replace("{spent}", &spent)
             .replace("{over}", &over)
+    } else if report.only_credit_cards {
+        // What is left depends on the account that pays the bill.
+        gettext("Since your salary on {date} you spent {spent}.").replace("{date}", &date).replace("{spent}", &spent)
     } else if left_over.is_negative() {
         // More moved to savings or other accounts than was left.
         let moved = report.moved_out.checked_sub(report.moved_in).unwrap_or(report.moved_out);
@@ -290,20 +347,102 @@ pub fn salary_headline(report: &PeriodReport, settings: Settings) -> Option<Stri
             .replace("{spent}", &spent)
             .replace("{moved}", &magnitude_text(moved, settings))
     } else {
-        // Translators: {date} e.g. "28 October 2026", {spent} and {left}
-        // amounts.
-        gettext("Since your salary on {date} you spent {spent}; {left} are left.")
-            .replace("{date}", &date)
-            .replace("{spent}", &spent)
-            .replace("{left}", &money_text(settings, left_over))
+        let text = if report.invested.is_negative() {
+            // Translators: {date} e.g. "28 October 2026", {spent}, {left}
+            // and {sold} amounts; what is left includes {sold}.
+            gettext("Since your salary on {date} you spent {spent}; {left} are left, with {sold} from securities sold.")
+                .replace("{sold}", &magnitude_text(report.invested, settings))
+        } else if report.invested.is_zero() {
+            // Translators: {date} e.g. "28 October 2026", {spent} and {left}
+            // amounts.
+            gettext("Since your salary on {date} you spent {spent}; {left} are left.")
+        } else {
+            // Translators: {date} e.g. "28 October 2026", {spent}, {left}
+            // and {invested} amounts; {invested} is part of {left}, now in
+            // securities.
+            gettext("Since your salary on {date} you spent {spent}; {left} are left, {invested} of it invested.")
+                .replace("{invested}", &money_text(settings, report.invested))
+        };
+        text.replace("{date}", &date).replace("{spent}", &spent).replace("{left}", &money_text(settings, left_over))
     })
 }
 
-/// "Average 2.900,00 €", or with a comparison, "Average 2.900,00 € · 18 %
-/// more than usual" is left to the caller.
-pub fn average_text(average: Money, settings: Settings) -> String {
-    // Translators: the average of earlier periods, e.g. "Average 2.900,00 €".
-    gettext("Average {amount}").replace("{amount}", &money_text(settings, average))
+/// A usual amount and the periods it is from, e.g. "Usually 2.900,00 €
+/// (last 12 periods)".
+pub fn usual_text(usual: UsualAmount, settings: Settings) -> String {
+    let text = if usual.since_change {
+        // Translators: {amount} e.g. "2.900,00 €", {n} a number from 3 on;
+        // it changed for good before these periods (a pay rise).
+        gettext("Usually {amount} ({n} periods since it changed)")
+    } else {
+        // Translators: {amount} e.g. "2.900,00 €", {n} a number from 3 on.
+        gettext("Usually {amount} (last {n} periods)")
+    };
+    text.replace("{amount}", &money_text(settings, usual.amount)).replace("{n}", &usual.periods.to_string())
+}
+
+/// What "usually" means, or why nothing is usual yet.
+pub fn usual_explanation(report: &PeriodReport) -> String {
+    if report.usual.is_some() {
+        // Translators: {n} is 12.
+        return gettext("“Usually” is the middle of up to {n} complete periods, or of those since a lasting change, so a one-off doesn’t change it. Payments that come every two months or less often count with their share of a month.")
+            .replace("{n}", &MAX_USUAL_PERIODS.to_string());
+    }
+    let known = report.complete_before;
+    ngettext(
+        "What is usual shows after {least} complete periods; there is {n} before this one.",
+        "What is usual shows after {least} complete periods; there are {n} before this one.",
+        count(known),
+    )
+    .replace("{least}", &MIN_USUAL_PERIODS.to_string())
+    .replace("{n}", &known.to_string())
+}
+
+/// The note under income or spending: the usual amount and how the period
+/// compares with it, e.g. "Usually 2.900,00 € (last 12 periods) · 18 %
+/// more than usual".
+pub fn usual_note(usual: Option<UsualAmount>, comparison: Option<Comparison>, settings: Settings) -> String {
+    let usual = usual.map(|usual| usual_text(usual, settings));
+    let comparison = comparison.map(|comparison| comparison.usual_text(settings.number_format()));
+    usual.into_iter().chain(comparison).collect::<Vec<_>>().join(" · ")
+}
+
+/// The note under what is left over: what it is, the savings rate (unless
+/// more was spent than earned) and what is usual.
+/// `everyday`: the selection has an everyday account (see
+/// [`crate::reports::everyday_figures`]); without one there is no savings
+/// rate.
+pub fn left_over_note(report: &PeriodReport, everyday: bool, settings: Settings) -> String {
+    let mut parts = vec![if report.with_depots {
+        // Translators: what is left over of a selection with securities
+        // accounts: what was put into them counts too.
+        gettext("Change of the balance, with what was invested")
+    } else {
+        gettext("Change of the balance")
+    }];
+    if let Some(rate) = report.savings_rate_permille.filter(|_| everyday && !report.saved.is_negative()) {
+        // Translators: {rate} e.g. "14 %".
+        parts.push(gettext("Savings rate {rate}").replace("{rate}", &percent_text(rate, settings.number_format())));
+    }
+    parts.extend(report.usual.map(|usual| usual_text(usual.left_over, settings)));
+    parts.join(" · ")
+}
+
+/// The line of the details saying why the money moved may be incomplete,
+/// e.g. "Money moved for securities may be missing. Broker: a purchase or
+/// sale isn’t linked to its payment."
+pub fn moved_gap_note(gap: &kontofux_core::reports::Gap, names: &dyn Fn(u64) -> String) -> String {
+    // Translators: {reason} e.g. "Broker: a purchase or sale isn’t linked to
+    // its payment."
+    gettext("Money moved for securities may be missing. {reason}")
+        .replace("{reason}", &crate::overview::gap_text(gap, names))
+}
+
+/// What the Reports' charts say before they show: they need as many
+/// complete periods as what is usual, so their line can be drawn.
+pub fn trends_empty_text() -> String {
+    // Translators: {least} a number, e.g. 3.
+    gettext("Trends appear after {least} complete periods.").replace("{least}", &MIN_USUAL_PERIODS.to_string())
 }
 
 /// The pace line of the current period.
@@ -314,28 +453,59 @@ pub fn pace_text(pace: Pace, settings: Settings) -> String {
         .replace("{usual}", &money_text(settings, pace.typical_by_this_day))
 }
 
-/// A category line's subtitle: its share and how it compares with earlier
-/// periods, e.g. "27 % · 18 % more than usual".
-pub fn category_subtitle(
-    amount: Money,
-    share_permille: Option<i32>,
-    average: Option<Money>,
-    count: usize,
-    format: NumberFormat,
-) -> String {
+/// A category line's subtitle: its share and, once the period is over
+/// (`is_current`: it isn't), how it compares with the category's average,
+/// e.g. "27 % · 18 % above the average of 12 periods".
+pub fn category_subtitle(line: &CategoryLine, is_current: bool, format: NumberFormat) -> String {
     let mut parts = Vec::new();
-    if let Some(share) = share_permille {
+    if let Some(share) = line.share_permille {
         parts.push(percent_text(share, format));
     }
-    if let Some(comparison) = average.and_then(|average| comparison_text(amount, average, format)) {
-        parts.push(comparison);
-    }
-    if parts.is_empty() || share_permille.is_none() {
+    let average = line.average.filter(|_| !is_current);
+    parts.extend(average.and_then(|average| average_comparison_text(line.amount, average, format)));
+    if parts.is_empty() || line.share_permille.is_none() {
         parts.push(
-            ngettext("{n} transaction", "{n} transactions", self::count(count)).replace("{n}", &count.to_string()),
+            ngettext("{n} transaction", "{n} transactions", count(line.count)).replace("{n}", &line.count.to_string()),
         );
     }
     parts.join(" · ")
+}
+
+/// Which list of the Reports tab a line is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportList {
+    Income,
+    Spending,
+    MovedIn,
+    MovedOut,
+}
+
+impl ReportList {
+    /// Which way its money goes.
+    pub fn direction(self) -> Direction {
+        match self {
+            ReportList::Income | ReportList::MovedIn => Direction::In,
+            ReportList::Spending | ReportList::MovedOut => Direction::Out,
+        }
+    }
+}
+
+/// A line's `amount` as `list` shows it, and whether it is marked as
+/// negative (red): spending without a sign, its refunds with a plus, money
+/// moved away with a minus.
+pub fn line_amount_text(amount: Money, list: ReportList, settings: Settings) -> (String, bool) {
+    match list {
+        ReportList::Spending if amount.is_negative() => {
+            // Translators: money that came back, e.g. "+70,00 €".
+            (gettext("+{amount}").replace("{amount}", &magnitude_text(amount, settings)), false)
+        }
+        ReportList::Spending => (money_text(settings, amount), !amount.is_zero()),
+        ReportList::MovedOut => (
+            amount.checked_neg().map_or_else(|_| "—".to_string(), |amount| money_text(settings, amount)),
+            !amount.is_zero(),
+        ),
+        ReportList::Income | ReportList::MovedIn => (money_text(settings, amount), amount.is_negative()),
+    }
 }
 
 /// The chart's period label: the month, with the year in January, e.g.
@@ -358,20 +528,18 @@ pub fn trend_summary(points: &[(TrendPoint, Period)], today: Date, settings: Set
     let (first, last) = (points.first()?, points.last()?);
     let highest = points.iter().max_by_key(|(point, _)| point.spending.minor())?;
     let lowest = points.iter().min_by_key(|(point, _)| point.spending.minor())?;
-    let total: i128 = points.iter().map(|(point, _)| i128::from(point.left_over.minor())).sum();
-    let average = i64::try_from(total / points.len() as i128).unwrap_or(0);
-    let average = Money::from_minor(average, last.0.left_over.currency());
     Some(
         // Translators: the income and spending chart for screen readers.
         // {n} is a number of periods, {start} and {end} days, {highest} and
-        // {lowest} amounts with their period, {average} an amount.
-        gettext("Income and spending of {n} periods from {start} to {end}. Most spent: {highest}. Least spent: {lowest}. Average left over: {average}.")
-            .replace("{n}", &points.len().to_string())
-            .replace("{start}", &dates::format_date(first.1.start))
-            .replace("{end}", &dates::format_date(last.1.end.min(today)))
-            .replace("{highest}", &amount_in_period(highest, today, settings))
-            .replace("{lowest}", &amount_in_period(lowest, today, settings))
-            .replace("{average}", &money_text(settings, average)),
+        // {lowest} amounts with their period.
+        gettext(
+            "Income and spending of {n} periods from {start} to {end}. Most spent: {highest}. Least spent: {lowest}.",
+        )
+        .replace("{n}", &points.len().to_string())
+        .replace("{start}", &dates::format_date(first.1.start))
+        .replace("{end}", &dates::format_date(last.1.end.min(today)))
+        .replace("{highest}", &amount_in_period(highest, today, settings))
+        .replace("{lowest}", &amount_in_period(lowest, today, settings)),
     )
 }
 
@@ -383,26 +551,31 @@ fn amount_in_period((point, period): &(TrendPoint, Period), today: Date, setting
         .replace("{period}", &period_title(period, today))
 }
 
-/// The line under the chart: the average left over and savings rate of
-/// the complete periods shown.
-pub fn trend_footer(points: &[TrendPoint], settings: Settings) -> Option<String> {
-    let (first, _) = points.split_first()?;
-    let currency = first.left_over.currency();
-    let income: i128 = points.iter().map(|point| i128::from(point.real_income.minor())).sum();
-    let saved: i128 = points.iter().map(|point| i128::from(point.saved.minor())).sum();
-    let left: i128 = points.iter().map(|point| i128::from(point.left_over.minor())).sum();
-    let average = Money::from_minor(i64::try_from(left / points.len() as i128).ok()?, currency);
-    let amount = money_text(settings, average);
-    if income > 0 {
-        let rate = i32::try_from(saved * 1000 / income).ok()?;
-        // Translators: {amount} e.g. "410,00 €", {rate} e.g. "14 %".
-        Some(
-            gettext("Left over on average {amount} per period, savings rate {rate}")
-                .replace("{amount}", &amount)
-                .replace("{rate}", &percent_text(rate, settings.number_format())),
-        )
+/// The line under the chart: what is usually left over and saved, by the
+/// same figures as the summary of the current period.
+///
+/// `with_depots`: the selection holds a securities account, so what is left
+/// over includes what was invested.
+pub fn trend_footer(usual: Option<&Usual>, with_depots: bool, settings: Settings) -> String {
+    let Some(usual) = usual else {
+        return gettext("What is usual shows after {least} complete periods.")
+            .replace("{least}", &MIN_USUAL_PERIODS.to_string());
+    };
+    let amount = money_text(settings, usual.left_over.amount);
+    let text = match usual.savings_rate_permille() {
+        // Translators: {amount} e.g. "410,00 €", {rate} e.g. "14 %", {n} a
+        // number from 3 on.
+        Some(rate) => gettext("Usually left over: {amount} per period (last {n} periods), savings rate {rate}")
+            .replace("{rate}", &percent_text(rate, settings.number_format())),
+        None => gettext("Usually left over: {amount} per period (last {n} periods)"),
+    };
+    let text = text.replace("{amount}", &amount).replace("{n}", &usual.left_over.periods.to_string());
+    if with_depots {
+        // Translators: {text} is the line under the chart; what is left
+        // over includes what was invested in securities.
+        gettext("{text}, with what was invested").replace("{text}", &text)
     } else {
-        Some(gettext("Left over on average {amount} per period").replace("{amount}", &amount))
+        text
     }
 }
 
@@ -668,10 +841,44 @@ pub fn series_membership(membership: SeriesMembership) -> String {
     format!("{} · {how}", cadence_text(membership.cadence))
 }
 
-/// A recent price change, e.g. "was 9,99 €".
-pub fn price_change_text(change: PriceChange, settings: Settings) -> String {
+/// A recent price change with its sign, e.g. "+2,00 € · was 9,99 €" (the
+/// amounts are magnitudes, so "+" is dearer for a cost and more for
+/// income), and the same for assistive technology: "2,00 € more, was
+/// 9,99 €".
+pub fn price_change_text(change: PriceChange, settings: Settings) -> (String, String) {
+    let difference = i128::from(change.to.minor()) - i128::from(change.from.minor());
+    let magnitude = Money::from_minor_i128(difference.abs(), change.to.currency()).unwrap_or(change.to);
     // Translators: the amount before a price change, e.g. "was 9,99 €".
-    gettext("was {amount}").replace("{amount}", &money_text(settings, change.from))
+    let was = gettext("was {amount}").replace("{amount}", &money_text(settings, change.from));
+    let sign = match difference.signum() {
+        1 => "+",
+        -1 => "-",
+        _ => "",
+    };
+    let shown = format!("{sign}{} · {was}", money_text(settings, magnitude));
+    let words = if difference < 0 {
+        // Translators: a price change read out by a screen reader, e.g.
+        // "2,00 € less, was 9,99 €".
+        gettext("{amount} less, {was}")
+    } else {
+        // Translators: e.g. "2,00 € more, was 9,99 €".
+        gettext("{amount} more, {was}")
+    };
+    (shown, words.replace("{amount}", &money_text(settings, magnitude)).replace("{was}", &was))
+}
+
+/// The colour of a recurring payment's price change: only for a fixed cost
+/// (an active payment out that isn't saved), where dearer is worse; other
+/// payments' changes stay neutral.
+pub fn price_change_development(series: &RecurringSeries) -> Development {
+    match series.price_change {
+        Some(change)
+            if series.status == SeriesStatus::Active && series.direction() == Direction::Out && !series.saving =>
+        {
+            Development::cost_change(change)
+        }
+        _ => Development::Same,
+    }
 }
 
 /// The line under the fixed costs heading, e.g. "About 1.234,00 € per
@@ -683,6 +890,13 @@ pub fn recurring_summary(report: &RecurringReport, settings: Settings) -> Option
         parts.push(
             gettext("About {amount} per month in fixed costs and subscriptions.")
                 .replace("{amount}", &money_text(settings, report.monthly_out)),
+        );
+    }
+    if !report.monthly_saved.is_zero() {
+        // Translators: {amount} e.g. "500,00 €" of savings plans.
+        parts.push(
+            gettext("Regular savings: about {amount} per month.")
+                .replace("{amount}", &money_text(settings, report.monthly_saved)),
         );
     }
     if !report.monthly_in.is_zero() {
@@ -728,7 +942,9 @@ pub fn forecast_text(forecast: &Forecast, salary_periods: bool, settings: Settin
     }
     let Some(projection) = &forecast.projection else {
         return ForecastText {
-            headline: gettext("A forecast needs at least two complete periods of history."),
+            // Translators: {least} a number, e.g. 3.
+            headline: gettext("A forecast needs at least {least} complete periods of history.")
+                .replace("{least}", &MIN_USUAL_PERIODS.to_string()),
             lines: Vec::new(),
             note: gettext("Until then, only payments that are still due are shown."),
         };
@@ -770,27 +986,48 @@ pub fn forecast_text(forecast: &Forecast, salary_periods: bool, settings: Settin
 /// The "Still due" row's subtitle, e.g. "820,00 € in 7 payments" or
 /// "Nothing more is due in this period".
 pub fn due_summary(forecast: &Forecast, settings: Settings) -> String {
+    let mut parts = Vec::new();
     if forecast.due.is_empty() {
-        return gettext("Nothing more is due in this period.");
-    }
-    let mut text = if forecast.due_out.is_zero() {
+        parts.push(gettext("Nothing more is due in this period."));
+    } else if forecast.due_out.is_zero() {
         let n = forecast.due.len();
-        ngettext("{n} payment", "{n} payments", count(n)).replace("{n}", &n.to_string())
+        parts.push(ngettext("{n} payment", "{n} payments", count(n)).replace("{n}", &n.to_string()));
     } else {
         // The amount out is spread over the payments out only.
         let n = forecast.due.iter().filter(|p| p.amount.is_negative()).count();
         // Translators: {amount} e.g. "820,00 €", {n} the number of
         // payments.
-        ngettext("{amount} in {n} payment", "{amount} in {n} payments", count(n))
-            .replace("{amount}", &money_text(settings, forecast.due_out))
-            .replace("{n}", &n.to_string())
-    };
-    if !forecast.due_in.is_zero() {
-        text.push_str(" · ");
-        // Translators: {amount} e.g. "250,00 €" of regular income.
-        text.push_str(&gettext("{amount} coming in").replace("{amount}", &money_text(settings, forecast.due_in)));
+        parts.push(
+            ngettext("{amount} in {n} payment", "{amount} in {n} payments", count(n))
+                .replace("{amount}", &money_text(settings, forecast.due_out))
+                .replace("{n}", &n.to_string()),
+        );
     }
-    text
+    if !forecast.due_in.is_zero() {
+        // Translators: {amount} e.g. "250,00 €" of regular income.
+        parts.push(gettext("{amount} coming in").replace("{amount}", &money_text(settings, forecast.due_in)));
+    }
+    if !forecast.ahead.is_empty() {
+        let n = forecast.ahead.len();
+        // Translators: payments the bank already shows with a later date.
+        parts.push(
+            ngettext("{n} dated after this period", "{n} dated after this period", count(n))
+                .replace("{n}", &n.to_string()),
+        );
+    }
+    parts.join(" · ")
+}
+
+/// An entry the bank already dates after the period's end, e.g. "1 Jan ·
+/// after this period, not counted yet".
+pub fn ahead_subtitle(payment: &AheadPayment, today: Date) -> String {
+    let state = if payment.booked {
+        // Translators: an entry the bank booked with a date after this period.
+        gettext("after this period, already in the balance")
+    } else {
+        gettext("after this period, not counted yet")
+    };
+    format!("{} · {state}", day_text(payment.date, today))
 }
 
 /// A payment still due: when and how often, e.g. "3 Dec · Monthly" or
@@ -837,20 +1074,21 @@ fn magnitude_text(amount: Money, settings: Settings) -> String {
     amount.checked_abs().map_or_else(|_| "—".to_string(), |amount| money_text(settings, amount))
 }
 
-/// The mean of the newest twelve complete periods of a category trend
-/// (the current period `current` left out), with at least two.
-pub fn category_trend_average(points: &[CategoryTrendPoint], current: usize) -> Option<Money> {
-    let complete: Vec<&CategoryTrendPoint> =
-        points.iter().filter(|point| point.period_index != current).rev().take(12).collect();
-    if complete.len() < 2 {
+/// The mean of the newest twelve complete periods of a category trend,
+/// with at least three: what the category's line compares with.
+pub fn category_trend_average(points: &[CategoryTrendPoint]) -> Option<Average> {
+    let complete: Vec<Money> =
+        points.iter().filter(|point| point.complete).rev().take(MAX_USUAL_PERIODS).map(|point| point.amount).collect();
+    if complete.len() < MIN_USUAL_PERIODS {
         return None;
     }
-    let currency = complete[0].amount.currency();
-    let total: i128 = complete.iter().map(|point| i128::from(point.amount.minor())).sum();
+    let currency = complete[0].currency();
+    let total: i128 = complete.iter().map(|amount| i128::from(amount.minor())).sum();
     let count = complete.len() as i128;
     // Half away from zero.
     let rounded = (2 * total + total.signum() * count) / (2 * count);
-    Some(Money::from_minor(i64::try_from(rounded).ok()?, currency))
+    let amount = Money::from_minor(i64::try_from(rounded).ok()?, currency);
+    Some(Average { amount, periods: complete.len() })
 }
 
 /// What the category trend chart shows, for screen readers: `points` are
@@ -858,7 +1096,7 @@ pub fn category_trend_average(points: &[CategoryTrendPoint], current: usize) -> 
 pub fn category_trend_summary(
     name: &str,
     points: &[(CategoryTrendPoint, Period)],
-    average: Option<Money>,
+    average: Option<Average>,
     today: Date,
     settings: Settings,
 ) -> Option<String> {
@@ -888,13 +1126,17 @@ pub fn category_trend_summary(
 }
 
 /// The line under the category trend: the average per period and the
-/// current budget, e.g. "Average 312,00 € per period · Budget 400,00 €".
-pub fn category_trend_footer(average: Option<Money>, budget: Option<Money>, settings: Settings) -> String {
-    let mut parts = Vec::new();
-    if let Some(average) = average {
-        // Translators: {amount} e.g. "312,00 €".
-        parts.push(gettext("Average {amount} per period").replace("{amount}", &money_text(settings, average)));
-    }
+/// current budget, e.g. "Average 312,00 € per period (last 12 periods) ·
+/// Budget 400,00 €".
+pub fn category_trend_footer(average: Option<Average>, budget: Option<Money>, settings: Settings) -> String {
+    let mut parts = vec![match average {
+        // Translators: {amount} e.g. "312,00 €", {n} a number from 3 on.
+        Some(average) => gettext("Average {amount} per period (last {n} periods)")
+            .replace("{amount}", &money_text(settings, average.amount))
+            .replace("{n}", &average.periods.to_string()),
+        None => gettext("An average shows after {least} complete periods.")
+            .replace("{least}", &MIN_USUAL_PERIODS.to_string()),
+    }];
     if let Some(budget) = budget {
         // Translators: {amount} e.g. "400,00 €".
         parts.push(gettext("Budget {amount}").replace("{amount}", &money_text(settings, budget)));
@@ -966,33 +1208,24 @@ pub fn line_name(
     })
 }
 
-/// What the summary's income and spending hold besides income and
-/// purchases, e.g. "Income includes 120,00 € refunded and 500,00 € from
-/// your other accounts."; empty lines are left out.
+/// What the summary leaves out of income and spending: money moved, and
+/// refunds; empty lines are left out.
 pub fn composition_lines(report: &PeriodReport, settings: Settings) -> Vec<String> {
     let mut lines = Vec::new();
-    let amount = |money: Money| money_text(settings, money);
-    match (report.refunds.is_zero(), report.moved_in.is_zero()) {
-        (true, true) => {}
-        // Translators: {refunds} and {moved} are amounts.
-        (false, false) => lines.push(
-            gettext("Income includes {refunds} refunded and {moved} from savings or your other accounts.")
-                .replace("{refunds}", &amount(report.refunds))
-                .replace("{moved}", &amount(report.moved_in)),
-        ),
-        (false, true) => {
-            lines.push(gettext("Income includes {refunds} refunded.").replace("{refunds}", &amount(report.refunds)))
-        }
-        (true, false) => lines.push(
-            gettext("Income includes {moved} from savings or your other accounts.")
-                .replace("{moved}", &amount(report.moved_in)),
-        ),
-    }
-    if !report.moved_out.is_zero() {
-        // Translators: {moved} is an amount.
+    if !report.moved_in.is_zero() || !report.moved_out.is_zero() {
+        // Translators: money moved between the user's accounts and savings,
+        // {in} and {out} are amounts.
         lines.push(
-            gettext("Spending includes {moved} moved to savings or your other accounts.")
-                .replace("{moved}", &amount(report.moved_out)),
+            gettext("Moved: {in} in, {out} out (savings, your other accounts and categories that count as neither income nor spending).")
+                .replace("{in}", &money_text(settings, report.moved_in))
+                .replace("{out}", &money_text(settings, report.moved_out)),
+        );
+    }
+    if !report.refunds.is_zero() {
+        // Translators: {refunds} is an amount.
+        lines.push(
+            gettext("{refunds} refunded is taken off the spending of its categories; what is more than was spent there is income.")
+                .replace("{refunds}", &money_text(settings, report.refunds)),
         );
     }
     lines
@@ -1060,13 +1293,112 @@ mod tests {
         assert_eq!(percent_text(12_345, PERIOD), "1,235%");
     }
 
+    /// A complete period with these figures and nothing else.
+    fn report(income: i64, spending: i64) -> PeriodReport {
+        PeriodReport {
+            period_index: 0,
+            period: period(date(2026, 11, 1), date(2026, 11, 30), PeriodStart::Calendar),
+            is_current: false,
+            currency: Currency::EUR,
+            income: euros(income),
+            spending: euros(spending),
+            moved_in: euros(0),
+            moved_out: euros(0),
+            moved_gap: None,
+            left_over: euros(income - spending),
+            refunds: euros(0),
+            invested: euros(0),
+            with_depots: false,
+            saved: euros(income - spending),
+            savings_rate_permille: None,
+            usual: None,
+            complete_before: 0,
+            spending_by_category: Vec::new(),
+            income_by_category: Vec::new(),
+            moved_in_by_account: Vec::new(),
+            moved_out_by_account: Vec::new(),
+            uncategorised_count: 0,
+            transaction_count: 0,
+            pending_count: 0,
+            pace: None,
+            excluded_currencies: Vec::new(),
+            only_credit_cards: false,
+        }
+    }
+
+    fn usual(income: i64, spending: i64, left_over: i64) -> Usual {
+        let amount = |major| UsualAmount { amount: euros(major), periods: 12, since_change: false };
+        Usual {
+            income: amount(income),
+            spending: amount(spending),
+            left_over: amount(left_over),
+            moved: amount(left_over - income + spending),
+        }
+    }
+
     #[test]
     fn comparisons_name_the_change_or_call_it_usual() {
-        assert_eq!(comparison_text(euros(118), euros(100), COMMA).unwrap(), "18% more than usual");
-        assert_eq!(comparison_text(euros(88), euros(100), COMMA).unwrap(), "12% less than usual");
-        assert_eq!(comparison_text(euros(104), euros(100), COMMA).unwrap(), "about as usual");
-        assert_eq!(comparison_text(euros(10), eur(0), COMMA), None, "no average to compare with");
-        assert_eq!(comparison_text(euros(10), euros(-5), COMMA), None);
+        let text = |amount, basis| Comparison::of(amount, basis).map(|comparison| comparison.usual_text(COMMA));
+        assert_eq!(text(euros(118), euros(100)).unwrap(), "18% more than usual");
+        assert_eq!(text(euros(88), euros(100)).unwrap(), "12% less than usual");
+        assert_eq!(text(euros(104), euros(100)).unwrap(), "about as usual");
+        assert_eq!(text(euros(10), eur(0)), None, "nothing to compare with");
+        assert_eq!(text(euros(10), euros(-5)), None);
+    }
+
+    #[test]
+    fn only_complete_periods_are_compared_with_the_usual() {
+        let over = PeriodReport { usual: Some(usual(3_000, 2_000, 1_000)), ..report(3_000, 2_400) };
+        assert_eq!(income_comparison(&over), Some(Comparison::Alike));
+        assert_eq!(spending_comparison(&over), Some(Comparison::More(200)));
+        // On day 3, everyone has spent less than in a whole period.
+        let running = PeriodReport { is_current: true, spending: euros(100), ..over };
+        assert_eq!((income_comparison(&running), spending_comparison(&running)), (None, None));
+        assert_eq!(spending_comparison(&report(3_000, 2_400)), None, "nothing usual yet");
+    }
+
+    #[test]
+    fn usual_amounts_say_how_many_periods_they_are_from_or_why_there_are_none() {
+        let settings = Settings::default();
+        let amount = UsualAmount { amount: euros(2_900), periods: 12, since_change: false };
+        assert_eq!(usual_text(amount, settings), "Usually 2.900,00 € (last 12 periods)");
+        assert_eq!(
+            usual_text(UsualAmount { periods: 4, since_change: true, ..amount }, settings),
+            "Usually 2.900,00 € (4 periods since it changed)"
+        );
+        assert_eq!(
+            usual_note(Some(amount), Some(Comparison::More(180)), settings),
+            "Usually 2.900,00 € (last 12 periods) · 18% more than usual"
+        );
+        assert_eq!(usual_note(None, None, settings), "");
+
+        let known = PeriodReport { usual: Some(usual(3_000, 2_000, 1_000)), ..report(3_000, 2_400) };
+        assert!(usual_explanation(&known).contains("up to 12 complete periods"));
+        let known_before = |complete_before| usual_explanation(&PeriodReport { complete_before, ..report(1, 1) });
+        assert_eq!(known_before(2), "What is usual shows after 3 complete periods; there are 2 before this one.");
+        assert_eq!(known_before(1), "What is usual shows after 3 complete periods; there is 1 before this one.");
+        assert_eq!(
+            left_over_note(&PeriodReport { savings_rate_permille: Some(200), ..known.clone() }, true, settings),
+            "Change of the balance · Savings rate 20% · Usually 1.000,00 € (last 12 periods)"
+        );
+        assert_eq!(
+            left_over_note(&PeriodReport { savings_rate_permille: Some(1_000), ..known }, false, settings),
+            "Change of the balance · Usually 1.000,00 € (last 12 periods)",
+            "interest and no spending is no savings rate of 100 %"
+        );
+        assert!(left_over_note(&PeriodReport { with_depots: true, ..report(1, 1) }, true, settings)
+            .starts_with("Change of the balance, with what was invested"));
+    }
+
+    #[test]
+    fn spending_shows_refunds_with_a_plus_and_money_moved_away_with_a_minus() {
+        let text = |major, list| line_amount_text(euros(major), list, Settings::default());
+        assert_eq!(text(70, ReportList::Spending), ("70,00 €".to_string(), true));
+        assert_eq!(text(-70, ReportList::Spending), ("+70,00 €".to_string(), false));
+        assert_eq!(text(0, ReportList::Spending), ("0,00 €".to_string(), false));
+        assert_eq!(text(70, ReportList::MovedOut), ("-70,00 €".to_string(), true));
+        assert_eq!(text(70, ReportList::MovedIn), ("70,00 €".to_string(), false));
+        assert_eq!(text(-70, ReportList::Income), ("-70,00 €".to_string(), true), "a salary taken back");
     }
 
     #[test]
@@ -1173,72 +1505,78 @@ mod tests {
         let settings = Settings::default();
         let current = period(date(2026, 10, 28), date(2026, 11, 27), SALARY);
 
-        let report = |period: Period, is_current, spending: i64, left_over: i64, moved_out: i64| PeriodReport {
-            period_index: 0,
-            period,
-            is_current,
-            currency: kontofux_core::Currency::EUR,
-            income: euros(spending + left_over),
-            spending: euros(spending),
-            left_over: euros(left_over),
-            refunds: euros(0),
-            moved_in: euros(0),
+        let since = |spending: i64, left_over: i64, moved_out: i64| PeriodReport {
+            period: current,
+            is_current: true,
             moved_out: euros(moved_out),
-            saved: euros(left_over + moved_out),
-            savings_rate_permille: None,
-            average: None,
-            spending_by_category: Vec::new(),
-            income_by_category: Vec::new(),
-            uncategorised_count: 0,
-            transaction_count: 0,
-            pending_count: 0,
-            pace: None,
-            excluded_currencies: Vec::new(),
+            left_over: euros(left_over),
+            ..report(spending + left_over + moved_out, spending)
         };
+        let headline = |report: &PeriodReport| salary_headline(report, settings).unwrap();
         assert_eq!(
-            salary_headline(&report(current, true, 1_234, 1_766, 0), settings).unwrap(),
+            headline(&since(1_234, 1_766, 0)),
             "Since your salary on 28 October 2026 you spent 1.234,00 €; 1.766,00 € are left."
         );
         assert_eq!(
-            salary_headline(&report(current, true, 3_100, -100, 0), settings).unwrap(),
+            headline(&since(3_100, -100, 0)),
             "Since your salary on 28 October 2026 you spent 3.100,00 €, 100,00 € more than you received."
         );
         assert_eq!(
-            salary_headline(&report(current, true, 3_100, -100, 500), settings).unwrap(),
+            headline(&since(2_600, -100, 500)),
             "Since your salary on 28 October 2026 you spent 2.600,00 € and moved 500,00 € to savings or your other accounts.",
             "moving money isn't spending more than received"
         );
-        assert_eq!(salary_headline(&report(current, false, 1, 1, 0), settings), None, "past periods");
-        let month = period(date(2026, 11, 1), date(2026, 11, 30), PeriodStart::Calendar);
-        assert_eq!(salary_headline(&report(month, true, 1, 1, 0), settings), None);
+        let invested = PeriodReport { invested: euros(2_500), with_depots: true, ..since(0, 3_000, 0) };
+        assert_eq!(
+            headline(&invested),
+            "Since your salary on 28 October 2026 you spent 0,00 €; 3.000,00 € are left, 2.500,00 € of it invested."
+        );
+        let sold = PeriodReport { invested: euros(-1_000), with_depots: true, ..since(0, 3_000, 0) };
+        assert_eq!(
+            headline(&sold),
+            "Since your salary on 28 October 2026 you spent 0,00 €; 3.000,00 € are left, with 1.000,00 € from securities sold."
+        );
+        let card = PeriodReport { only_credit_cards: true, ..since(500, -500, 0) };
+        assert_eq!(headline(&card), "Since your salary on 28 October 2026 you spent 500,00 €.");
+        let past = PeriodReport { is_current: false, ..since(1, 1, 0) };
+        assert_eq!(salary_headline(&past, settings), None, "past periods");
+        let month = PeriodReport { is_current: true, ..report(2, 1) };
+        assert_eq!(salary_headline(&month, settings), None);
     }
 
     #[test]
     fn category_subtitles_combine_share_and_comparison() {
-        assert_eq!(category_subtitle(euros(118), Some(270), Some(euros(100)), 3, COMMA), "27% · 18% more than usual");
-        assert_eq!(category_subtitle(euros(118), Some(270), None, 3, COMMA), "27%");
-        assert_eq!(category_subtitle(euros(-5), None, None, 1, COMMA), "1 transaction");
+        let line = CategoryLine {
+            kind: LineKind::Category(1),
+            amount: euros(118),
+            share_permille: Some(270),
+            average: Some(Average { amount: euros(100), periods: 12 }),
+            count: 3,
+            children: Vec::new(),
+        };
+        let without = CategoryLine { average: None, ..line.clone() };
+        assert_eq!(category_subtitle(&line, false, COMMA), "27% · 18% above the average of 12 periods");
+        assert_eq!(category_subtitle(&line, true, COMMA), "27%", "the period still runs");
+        assert_eq!(category_subtitle(&without, false, COMMA), "27%");
+        let alone = CategoryLine { share_permille: None, count: 1, ..without };
+        assert_eq!(category_subtitle(&alone, false, COMMA), "1 transaction");
     }
 
     #[test]
-    fn the_trend_footer_averages_left_over_and_savings_rate() {
-        let point = |income, spending| TrendPoint {
-            period_index: 0,
-            income: euros(income),
-            spending: euros(spending),
-            left_over: euros(income - spending),
-            real_income: euros(income),
-            saved: euros(income - spending),
-            savings_rate_permille: None,
-        };
+    fn the_trend_footer_says_what_is_usually_left_over_and_saved() {
         let settings = Settings::default();
-
         assert_eq!(
-            trend_footer(&[point(3_000, 2_600), point(3_000, 2_560)], settings).unwrap(),
-            "Left over on average 420,00 € per period, savings rate 14%"
+            trend_footer(Some(&usual(3_000, 2_580, 420)), false, settings),
+            "Usually left over: 420,00 € per period (last 12 periods), savings rate 14%"
         );
-        assert_eq!(trend_footer(&[point(0, 100)], settings).unwrap(), "Left over on average -100,00 € per period");
-        assert_eq!(trend_footer(&[], settings), None);
+        assert_eq!(
+            trend_footer(Some(&usual(0, 100, -100)), false, settings),
+            "Usually left over: -100,00 € per period (last 12 periods)"
+        );
+        assert_eq!(trend_footer(None, false, settings), "What is usual shows after 3 complete periods.");
+        // The charts appear with what is usual, never before it.
+        assert_eq!(trends_empty_text(), "Trends appear after 3 complete periods.");
+        assert!(trend_footer(Some(&usual(3_000, 2_580, 420)), true, settings).ends_with(", with what was invested"));
     }
 
     fn budget(spent: i64, available: i64, carried: i64, pace: BudgetPace) -> BudgetStatus {
@@ -1341,36 +1679,78 @@ mod tests {
 
     #[test]
     fn a_category_trend_averages_up_to_twelve_complete_periods() {
-        let point = |period_index, major| CategoryTrendPoint { period_index, amount: euros(major), budget: None };
-        let points: Vec<CategoryTrendPoint> = (0..15).map(|index| point(index, index as i64)).collect();
+        let point = |period_index, major| CategoryTrendPoint {
+            period_index,
+            complete: true,
+            amount: euros(major),
+            budget: None,
+        };
+        let mut points: Vec<CategoryTrendPoint> = (0..15).map(|index| point(index, index as i64)).collect();
+        points[14].complete = false;
+        let average = |points: &[CategoryTrendPoint]| category_trend_average(points).map(|a| (a.amount, a.periods));
 
-        assert_eq!(category_trend_average(&points, 14), Some(eur(750)), "periods 2 to 13: 7.50");
-        assert_eq!(category_trend_average(&points[..2], 1), None, "one complete period");
-        assert_eq!(category_trend_average(&[point(0, 1), point(1, 2)], 5), Some(eur(150)));
-        assert_eq!(category_trend_average(&[point(0, 0), point(1, 0), point(2, 0)], 9), Some(eur(0)));
-        let negative = [CategoryTrendPoint { amount: eur(-1), ..point(0, 0) }, point(1, 0)];
-        assert_eq!(category_trend_average(&negative, 9), Some(eur(-1)), "-0.5 rounds away from zero");
+        assert_eq!(average(&points), Some((eur(750), 12)), "periods 2 to 13: 7.50");
+        assert_eq!(average(&points[..2]), None, "two complete periods");
+        assert_eq!(average(&points[..3]), Some((euros(1), 3)));
+        points[1].complete = false;
+        assert_eq!(average(&points[..4]), Some((eur(167), 3)), "0, 2 and 3: a gap is left out");
+    }
+
+    #[test]
+    fn a_first_period_that_began_before_the_history_is_in_no_average() {
+        use kontofux_core::reports::{Analysis, BuiltinCategory, ReportScope};
+        use kontofux_core::{AccountType, Transaction};
+        let mut database = Database::empty();
+        let giro = database.add_account("Bank", "Giro".into(), AccountType::Checking, euros(0));
+        database.set_period_mode(PeriodMode::CalendarMonth).unwrap();
+        // The bank's history begins on 29 August; 400 € a month since.
+        for (month, day, major) in [(8, 29, -10), (9, 10, -400), (10, 10, -400), (11, 10, -400), (12, 10, -400)] {
+            let booked = date(2026, month, day);
+            let tx = Transaction {
+                counterparty: "REWE Markt".into(),
+                amount: euros(major),
+                booking_date: booked,
+                ..Transaction::default()
+            };
+            database.add_transaction(giro, tx).unwrap();
+        }
+        let analysis = Analysis::build(&database, date(2026, 12, 17));
+        let groceries =
+            database.categories().iter().find(|c| c.builtin == Some(BuiltinCategory::Groceries)).unwrap().id;
+        let current = analysis.current_period(ReportScope::All);
+        let report = analysis.period_report(ReportScope::All, current).unwrap().unwrap();
+        let trend = analysis.category_trend(ReportScope::All, groceries, usize::MAX).unwrap();
+
+        let average = Some(Average { amount: euros(400), periods: 3 });
+        assert_eq!(report.spending_by_category[0].average, average);
+        assert_eq!(category_trend_average(&trend), average);
     }
 
     #[test]
     fn the_category_trend_is_written_out() {
         let settings = Settings::default();
         let today = date(2026, 3, 20);
-        let point = |index, major| CategoryTrendPoint { period_index: index, amount: euros(major), budget: None };
+        let point = |index, major| CategoryTrendPoint {
+            period_index: index,
+            complete: true,
+            amount: euros(major),
+            budget: None,
+        };
+        let average = Some(Average { amount: euros(250), periods: 3 });
         let points = [
             (point(0, 300), period(date(2026, 1, 1), date(2026, 1, 31), PeriodStart::Calendar)),
             (point(1, 200), period(date(2026, 2, 1), date(2026, 2, 28), PeriodStart::Calendar)),
         ];
-        let text = category_trend_summary("Groceries", &points, Some(euros(250)), today, settings).unwrap();
+        let text = category_trend_summary("Groceries", &points, average, today, settings).unwrap();
         assert!(text.starts_with("Groceries in 2 periods from "), "{text}");
         assert!(text.contains("Highest: 300,00 €") && text.contains("Lowest: 200,00 €"), "{text}");
-        assert!(text.ends_with("Average 250,00 € per period"), "{text}");
+        assert!(text.ends_with("Average 250,00 € per period (last 3 periods)"), "{text}");
         assert_eq!(category_trend_summary("Groceries", &[], None, today, settings), None);
         assert_eq!(
-            category_trend_footer(Some(euros(312)), Some(euros(400)), settings),
-            "Average 312,00 € per period · Budget 400,00 €"
+            category_trend_footer(average, Some(euros(400)), settings),
+            "Average 250,00 € per period (last 3 periods) · Budget 400,00 €"
         );
-        assert_eq!(category_trend_footer(None, None, settings), "");
+        assert_eq!(category_trend_footer(None, None, settings), "An average shows after 3 complete periods.");
     }
 
     #[test]
@@ -1400,8 +1780,28 @@ mod tests {
             account: 1,
             own_transfer: false,
             salary: false,
+            saving: false,
             transactions: vec![1, 2, 3],
         }
+    }
+
+    #[test]
+    fn only_a_fixed_costs_price_change_is_coloured_dearer_worse_cheaper_better() {
+        use kontofux_core::reports::{Direction, PayeeKey, SeriesKey};
+        let change = |from, to| Some(PriceChange { from: eur(from), to: eur(to), since: date(2026, 9, 4) });
+        let cost = |price_change| RecurringSeries { price_change, ..series(SeriesStatus::Active, AmountKind::Fixed) };
+        assert_eq!(price_change_development(&cost(change(3_995, 4_495))), Development::Worse);
+        assert_eq!(price_change_development(&cost(change(4_495, 3_995))), Development::Better);
+        assert_eq!(price_change_development(&cost(None)), Development::Same);
+        let saving = RecurringSeries { saving: true, ..cost(change(3_995, 4_495)) };
+        assert_eq!(price_change_development(&saving), Development::Same, "savings aren't a cost");
+        let ended = RecurringSeries { status: SeriesStatus::PossiblyEnded, ..cost(change(3_995, 4_495)) };
+        assert_eq!(price_change_development(&ended), Development::Same);
+        let income = RecurringSeries {
+            key: SeriesKey { payee: PayeeKey::Name("employer".into()), direction: Direction::In, amount: eur(300_000) },
+            ..cost(change(290_000, 300_000))
+        };
+        assert_eq!(price_change_development(&income), Development::Same, "only fixed costs");
     }
 
     #[test]
@@ -1420,7 +1820,12 @@ mod tests {
         assert_eq!(series_subtitle(&ended, None, today), "Monthly · last 3 Nov");
         assert_eq!(cadence_text(Cadence::Quarterly), "Every 3 months");
         let change = PriceChange { from: eur(999), to: eur(1_199), since: date(2026, 9, 4) };
-        assert_eq!(price_change_text(change, Settings::default()), "was 9,99 €");
+        assert_eq!(
+            price_change_text(change, Settings::default()),
+            ("+2,00 € · was 9,99 €".to_string(), "2,00 € more, was 9,99 €".to_string())
+        );
+        let cheaper = PriceChange { from: eur(1_199), to: eur(999), since: date(2026, 9, 4) };
+        assert_eq!(price_change_text(cheaper, Settings::default()).0, "-2,00 € · was 11,99 €");
     }
 
     #[test]
@@ -1449,6 +1854,7 @@ mod tests {
             series: Vec::new(),
             monthly_out: eur(out),
             monthly_in: eur(income),
+            monthly_saved: eur(0),
         };
         assert_eq!(recurring_summary(&report(0, 0), Settings::default()), None);
         assert_eq!(
@@ -1457,6 +1863,11 @@ mod tests {
         );
         let both = recurring_summary(&report(100, 340_000), Settings::default()).unwrap();
         assert!(both.ends_with(" Regular income: about 3.400,00 € per month."), "{both}");
+        let saving = RecurringReport { monthly_saved: euros(500), ..report(0, 0) };
+        assert_eq!(
+            recurring_summary(&saving, Settings::default()).as_deref(),
+            Some("Regular savings: about 500,00 € per month.")
+        );
     }
 
     #[test]
@@ -1476,6 +1887,7 @@ mod tests {
             due: Vec::new(),
             due_in: eur(0),
             due_out: eur(0),
+            ahead: Vec::new(),
             salary_overdue: overdue,
             projection,
             actual: vec![kontofux_core::reports::ForecastDay { date: date(2026, 11, 17), balance: euros(1_000) }],
@@ -1517,7 +1929,7 @@ mod tests {
         assert!(late.headline.starts_with("Your salary is late"), "{}", late.headline);
         assert!(late.lines.is_empty());
         let new = forecast_text(&forecast(None, false), true, settings);
-        assert_eq!(new.headline, "A forecast needs at least two complete periods of history.");
+        assert_eq!(new.headline, "A forecast needs at least 3 complete periods of history.");
         assert_eq!(
             forecast_summary(&forecast(None, false), date(2026, 11, 17), settings).as_deref(),
             Some("Balance today 1.000,00 €.")
@@ -1546,6 +1958,18 @@ mod tests {
         due.due_out = eur(82_000);
         due.due_in = eur(25_000);
         assert_eq!(due_summary(&due, Settings::default()), "820,00 € in 2 payments · 250,00 € coming in");
+        let ahead = AheadPayment {
+            transaction: 9,
+            date: date(2026, 12, 1),
+            amount: euros(-950),
+            name: "Vermieter".into(),
+            booked: false,
+        };
+        assert_eq!(ahead_subtitle(&ahead, today), "1 Dec · after this period, not counted yet");
+        let booked = AheadPayment { booked: true, ..ahead.clone() };
+        assert_eq!(ahead_subtitle(&booked, today), "1 Dec · after this period, already in the balance");
+        due.ahead = vec![ahead];
+        assert!(due_summary(&due, Settings::default()).ends_with(" · 1 dated after this period"));
         assert_eq!(due_subtitle(&due.due[0], today), "expected 15 Nov, late · Monthly");
         assert_eq!(due_subtitle(&due.due[1], today), "20 Nov · Monthly");
     }
@@ -1585,6 +2009,7 @@ mod tests {
             transactions: vec![1, 2],
             latest: date(2026, 11, 3),
             total: euros(-200),
+            moved: euros(200),
         };
         let subtitle = suggestion_subtitle(&suggestion, Settings::default());
         // The date follows the locale.
@@ -1598,37 +2023,17 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_says_what_income_and_spending_include() {
-        let report = |refunds: i64, moved_in: i64, moved_out: i64| PeriodReport {
-            period_index: 0,
-            period: period(date(2026, 11, 1), date(2026, 11, 30), PeriodStart::Calendar),
-            is_current: true,
-            currency: kontofux_core::Currency::EUR,
-            income: euros(1_000),
-            spending: euros(500),
-            left_over: euros(500),
-            refunds: euros(refunds),
-            moved_in: euros(moved_in),
-            moved_out: euros(moved_out),
-            saved: euros(500),
-            savings_rate_permille: None,
-            average: None,
-            spending_by_category: Vec::new(),
-            income_by_category: Vec::new(),
-            uncategorised_count: 0,
-            transaction_count: 0,
-            pending_count: 0,
-            pace: None,
-            excluded_currencies: Vec::new(),
-        };
+    fn the_summary_names_money_moved_and_refunds() {
         let settings = Settings::default();
-        assert!(composition_lines(&report(0, 0, 0), settings).is_empty());
-        assert_eq!(composition_lines(&report(120, 0, 0), settings), ["Income includes 120,00 € refunded."]);
+        assert!(composition_lines(&report(1_000, 500), settings).is_empty());
+        let refunded = PeriodReport { refunds: euros(120), ..report(1_000, 500) };
+        assert_eq!(composition_lines(&refunded, settings), ["120,00 € refunded is taken off the spending of its categories; what is more than was spent there is income."]);
+        let moved = PeriodReport { moved_in: euros(300), moved_out: euros(50), ..refunded };
         assert_eq!(
-            composition_lines(&report(120, 300, 50), settings),
+            composition_lines(&moved, settings),
             [
-                "Income includes 120,00 € refunded and 300,00 € from savings or your other accounts.",
-                "Spending includes 50,00 € moved to savings or your other accounts."
+                "Moved: 300,00 € in, 50,00 € out (savings, your other accounts and categories that count as neither income nor spending).",
+                "120,00 € refunded is taken off the spending of its categories; what is more than was spent there is income."
             ]
         );
     }

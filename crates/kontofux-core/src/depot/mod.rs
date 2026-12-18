@@ -44,6 +44,7 @@
 
 pub mod calc;
 mod cash;
+pub mod change;
 mod kind;
 mod ledger;
 pub mod merge;
@@ -51,6 +52,7 @@ mod model;
 mod retention;
 #[cfg(test)]
 mod tests;
+mod trade_text;
 mod uncounted;
 mod views;
 
@@ -68,6 +70,7 @@ pub use model::{
     SecurityEntry, SecurityKind, SnapshotPosition, SnapshotSource, Trade,
 };
 pub use retention::{DAILY_DAYS, MAX_SNAPSHOTS_PER_ACCOUNT};
+pub(crate) use trade_text::SecuritiesTrades;
 
 use crate::database::allocate_id;
 use crate::reports::normalize_text;

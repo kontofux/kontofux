@@ -1042,7 +1042,7 @@ fn a_new_job_after_a_long_break_keeps_the_old_job_s_periods() {
 }
 
 #[test]
-fn entries_dated_after_the_current_period_count_in_it() {
+fn entries_dated_after_the_current_period_dont_count_in_it_yet() {
     let mut database = database();
     add_salaries(&mut database, &pay_days(LAST_BANKING_DAY, 2025, 10, 13), 300_000);
     // A card payment the bank dates after the period's expected end, and
@@ -1064,8 +1064,47 @@ fn entries_dated_after_the_current_period_count_in_it() {
     let current = analysis.current_period(ReportScope::All);
     assert!(analysis.periods(ReportScope::All)[current].end < date(2026, 12, 3));
     let report = analysis.period_report(ReportScope::All, current).unwrap().unwrap();
-    assert_eq!(report.spending, eur(140_000));
-    assert_eq!(report.pending_count, 2);
-    let spent = analysis.drill_down(ReportScope::All, current, crate::reports::Selection::Spending);
-    assert!(spent.contains(&hold) && spent.contains(&rent));
+    assert_eq!((report.spending, report.pending_count), (eur(0), 0));
+    let forecast = analysis.forecast(ReportScope::All).unwrap().unwrap();
+    assert_eq!(forecast.ahead.iter().map(|p| p.transaction).collect::<Vec<_>>(), [hold, rent], "named there");
+}
+
+#[test]
+fn a_thirteenth_salary_in_the_middle_of_the_month_starts_no_period() {
+    let mut database = database();
+    let days = pay_days(LAST_BANKING_DAY, 2026, 1, 11);
+    add_salaries(&mut database, &days, 300_000);
+    let extra = date(2026, 11, 14);
+    add(&mut database, payment("ACME Software GmbH", Some(iban(900)), "Weihnachtsgeld", 300_000, extra));
+
+    let analysis = Analysis::build(&database, date(2026, 12, 17));
+
+    assert_eq!(starts(&analysis).iter().map(|&(day, _)| day).collect::<Vec<_>>(), days);
+}
+
+#[test]
+fn a_13th_salary_starts_no_period_while_the_regular_one_is_still_due() {
+    let mut database = database();
+    let days = pay_days(LAST_BANKING_DAY, 2026, 1, 10);
+    add_salaries(&mut database, &days, 300_000);
+    add(&mut database, payment("ACME Software GmbH", Some(iban(900)), "Weihnachtsgeld", 300_000, date(2026, 11, 13)));
+
+    let analysis = Analysis::build(&database, date(2026, 11, 20));
+
+    assert_eq!(starts(&analysis).iter().map(|&(day, _)| day).collect::<Vec<_>>(), days);
+    let current = analysis.periods(ReportScope::All)[analysis.current_period(ReportScope::All)];
+    assert_eq!(current.start, *days.last().unwrap());
+}
+
+#[test]
+fn an_early_december_salary_starts_its_period_at_once() {
+    let mut database = database();
+    let mut days = pay_days(LAST_BANKING_DAY, 2025, 12, 11);
+    days.push(date(2026, 12, 15));
+    add_salaries(&mut database, &days, 300_000);
+
+    let analysis = Analysis::build(&database, date(2026, 12, 17));
+
+    let current = analysis.periods(ReportScope::All)[analysis.current_period(ReportScope::All)];
+    assert_eq!(current.start, date(2026, 12, 15));
 }

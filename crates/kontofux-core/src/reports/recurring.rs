@@ -172,8 +172,20 @@ impl Cadence {
         }
     }
 
+    /// Whether payments come once a month at most: a contract rather than
+    /// the weekly shopping.
+    pub(super) fn is_monthly_or_longer(self) -> bool {
+        self.months().is_some()
+    }
+
+    /// Whether payments come every two months or less often: then most
+    /// months have none.
+    pub(super) fn is_rare(self) -> bool {
+        self.months().is_some_and(|months| months >= 2)
+    }
+
     /// Payments per month as a fraction (numerator, denominator).
-    fn per_month(self) -> (i128, i128) {
+    pub(super) fn per_month(self) -> (i128, i128) {
         match self {
             Cadence::Weekly => (52, 12),
             Cadence::BiWeekly => (26, 12),
@@ -280,6 +292,9 @@ pub struct RecurringSeries {
     pub own_transfer: bool,
     /// The salary that starts report periods.
     pub salary: bool,
+    /// Money moved to or from savings by its category (a savings plan),
+    /// no fixed cost or income.
+    pub saving: bool,
     /// Its transactions, oldest first.
     pub transactions: Vec<u64>,
 }
@@ -310,10 +325,13 @@ pub struct RecurringReport {
     /// possibly ended, then ended ones; transfers between own accounts are
     /// left out.
     pub series: Vec<RecurringSeries>,
-    /// Active money out per month (fixed costs and subscriptions).
+    /// Active money out per month (fixed costs and subscriptions, without
+    /// savings plans).
     pub monthly_out: Money,
     /// Active money in per month (regular income).
     pub monthly_in: Money,
+    /// Active money out per month to savings and investments.
+    pub monthly_saved: Money,
 }
 
 /// One transaction as recurring detection sees it.
@@ -876,6 +894,7 @@ fn build(payments: &[&Occurrence], shape: Shape, today: Date, salary: &HashSet<u
         account: 0,
         own_transfer: latest.counterpart.is_transfer(),
         salary: payments.iter().any(|p| salary.contains(&p.transaction)),
+        saving: false,
         transactions: payments.iter().map(|p| p.transaction).collect(),
     };
     let recent_days = payments.iter().rev().take(MAX_TYPICAL_DAY_PAYMENTS).map(|p| p.date.day()).collect();
@@ -976,24 +995,36 @@ impl Analysis {
             series: Vec::new(),
             monthly_out: Money::zero(currency),
             monthly_in: Money::zero(currency),
+            monthly_saved: Money::zero(currency),
         };
-        let (mut monthly_out, mut monthly_in) = (0i128, 0i128);
+        let (mut monthly_out, mut monthly_in, mut monthly_saved) = (0i128, 0i128, 0i128);
         for detected in &self.recurring {
-            let series = &detected.series;
-            if !filter.mask[detected.account as usize] || detected.currency() != currency || series.own_transfer {
+            // Payments into a securities account (a savings plan with a
+            // linked purchase) are listed as savings, also where the scope
+            // holds both sides; other transfers between own accounts aren't.
+            let into_depot = matches!(detected.counterpart, Counterpart::Account(other) if self.is_depot(other));
+            let skipped = detected.series.own_transfer && !into_depot;
+            if !filter.mask[detected.account as usize] || detected.currency() != currency || skipped {
                 continue;
+            }
+            let mut series = std::borrow::Cow::Borrowed(&detected.series);
+            if into_depot {
+                series.to_mut().saving = true;
             }
             if series.status == SeriesStatus::Active {
                 let monthly = i128::from(series.monthly_amount()?.minor());
-                match series.key.direction {
-                    Direction::Out => monthly_out += monthly,
-                    Direction::In => monthly_in += monthly,
+                match (series.key.direction, series.saving) {
+                    (Direction::Out, true) => monthly_saved += monthly,
+                    (Direction::In, true) => {}
+                    (Direction::Out, false) => monthly_out += monthly,
+                    (Direction::In, false) => monthly_in += monthly,
                 }
             }
-            report.series.push(series.clone());
+            report.series.push(series.into_owned());
         }
         report.monthly_out = Money::from_minor_i128(monthly_out, currency)?;
         report.monthly_in = Money::from_minor_i128(monthly_in, currency)?;
+        report.monthly_saved = Money::from_minor_i128(monthly_saved, currency)?;
         Ok(report)
     }
 

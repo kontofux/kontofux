@@ -297,13 +297,14 @@ makes once (`BankService::new(&app, shell)`) next to the `App`; it holds the
 `App` and the shell's `BankShell`, and the shell keeps it in an `Rc` (it
 isn't owned by `App`, which needs nothing of it: bank activity keeps the
 database unlocked through the `UnlockHold` each operation holds while it
-runs). Its flows (`run`, `run_recording`, `run_storing`, `setup`,
+runs). Its flows (`run`, `run_recording`, `fetch`, `setup`,
 `setup_with_pin`, `capabilities`, `lookup_bank`) are `async` methods on
 `Rc<BankService>` with owned requests; a wrapper clones the `Rc` to get a
 `'static` future. Where they need the user they ask the shell through
 `BankShell` and await the reply (§9 "Components"): PINs and TANs come back
-only as `kontofux_banking::Secret`. `run_recording` and `run_storing` take
-the caller's `OutcomeRecorder` and `DocumentStore` borrowed for the call
+only as `kontofux_banking::Secret`. `run_recording` and `fetch` take the
+caller's `OutcomeRecorder` and `DocumentStore` (and `fetch` the names of its
+steps, `StepNames`) borrowed for the call
 (Rust callers; an FFI crate would hand in its own). Only `run_recording`
 sends an order: the others refuse one before any helper starts
 (`BankFailure::UnrecordedOrder`). A shell runs these futures to their end
@@ -352,7 +353,7 @@ the GNOME app makes once next to the `App` with its `BankShell`
 (`GtkBankShell`: the question, progress and notice dialogs; see §9
 "Components").
 
-## 2. Data model (schema 3)
+## 2. Data model (schema 4)
 
 The whole database is one in-memory value, `kontofux_core::Database`, loaded
 at unlock and saved as a whole. Types live in `crates/kontofux-core/src/model.rs`
@@ -362,7 +363,7 @@ book in `contacts.rs`).
 
 | Collection | Type | Notes |
 |------------|------|-------|
-| `account_groups` | `AccountGroup { id, name, accounts: Vec<Account> }` | User-defined grouping; empty groups are removed. |
+| `account_groups` | `AccountGroup { id, name, accounts: Vec<Account>, show_total }` | User-defined grouping: every account is in exactly one group, and the order of both lists is the order the user sees (`Database::place_account`, `place_group`). A group stays when its last account leaves it, until the user deletes it (`remove_empty_group`). `show_total`: the account list shows the total of its accounts. |
 | — | `Account` | `account_type` (`Checking`, `Savings`, `CreditCard`, `Cash`, `Loan`, `Investment`: an account with only a balance, `Depot`: a securities account, see "Securities accounts" below), `balance: Money` (its currency *is* the account currency), `available_balance: Option<Money>` (same currency), IBAN/BIC/local account number and bank code, `balance_date`, `reference: ReferenceChoice` (`Unset`, `Cleared` by the user, or `Account(id)`: the account its money moves to and from by default: a depot's clearing account, a savings account's account to transfer to; any other account that isn't a depot, set only through `Database::set_reference_account`, `Unset` again when that account is deleted; only an `Unset` one is ever preset), `extras`: what the bank says with the balance (below). |
 | `transactions` | `Transaction` | `amount: Money` (signed), dates, `status: BookingStatus` (`Booked`, or provisional: `Pending`, `Future`), SEPA/bank fields, user fields (category, transfer mark `TransferMark::{Transfer \| NotTransfer}`, comment, checkmark), `extras` (below), `provenance`. In memory a `Transactions` (`transactions.rs`): each transaction behind its own `Arc`, so copies of the database share them (see §7); stored exactly like a `Vec<Transaction>`. |
 | `categories` | `Category { id, parent_id, builtin, name, role, color }` | At most two levels. Default categories carry a `BuiltinCategory` key and `name: None` (the UI shows the translated label until the user renames them). `role` (Spending, Income, Saving, Excluded) is set on top-level categories; children copy it. Types in `reports/model.rs`. |
@@ -370,7 +371,7 @@ book in `contacts.rs`).
 | `budgets` | `Budget { id, category_id, limits, rollover }` | One per spending category: the amount per report period over time (`BudgetLimit { from, amount }`, sorted, a period's limit is the last starting by its end) and whether what is left carries over. |
 | `report_settings` | `ReportSettings` | Period mode of all accounts (salary, calendar month, fixed day) and those of groups and accounts with their own (`ScopePeriod { owner: PeriodOwner::{Group \| Account}, mode }`), salary choice, switched-off built-in rules, decisions about recurring payments (`RecurringOverride { key: SeriesKey { payee, direction, amount }, decision: NotRecurring \| Ended { last } }`), payments marked as recurring (`ManualRecurring { key, cadence, next, transaction }`), the user's accounts outside Kontofux (`OtherAccount { id, name, iban, kind: Savings \| Everyday }`, at most 100, unique IBANs no account in Kontofux has) and payees rejected as own accounts (`rejected_transfers: Vec<PayeeKey>`, IBAN or name keys, at most 1,000). |
 | `bank_connections` | `BankConnection` | One online-banking login: `kind: ConnectionKind`, `backend: BackendId`, `backend_ref`, `last_sync`, `pin: PinStorage` (`Off` by default, `Pending`, or `Stored(LoginSecret)` — the login PIN, only if the user turned on "Remember PIN"; see §9 "Remembered PINs"). Never holds a TAN. |
-| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements); `backfill_due`: its transactions were stored by a version that kept less of what the bank says (set by the migration to version 3), so the next sync reads the first sync's range again, until one is complete (§9). |
+| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements); `backfill_due`: its transactions were stored by a version that kept less of what the bank says (set by the migration to version 3), so the next sync reads the first sync's range again, until one is complete (§9); `statement_fetch`: when its statements are fetched automatically and the last attempt (`statement_schedule.rs`: `StatementFetch::is_due`, `next_due`, pure and by calendar day), kept when the connection's accounts are linked again. |
 | `payment_orders` | `PaymentOrder` | Outgoing transfers and standing orders (new or changed) with an explicit state machine (`Draft ⇄ Validated → Sending → Accepted/Rejected/NotSent/Unknown/Cancelled`, `Unknown → Accepted/Cancelled`, a booking proving `Rejected/NotSent/Cancelled → Accepted`) and its history (whose last entry is the state; fields private, made only by validation), the unique end-to-end reference, the backend's reserved job reference (`backend_ref`), the Verification-of-Payee result, whether the user sent despite the payee warning, and the booking it was matched with. See §9 "Payments". |
 | `attachments` | `Attachment` | Metadata of encrypted documents (e-statements: `StatementInfo` with year/number/period, `acknowledged`, `viewed`); size + BLAKE2s-256 `content_hash`; content in a separate encrypted blob (`BlobId`, see §5 "Attachment blobs"). |
 | `backend_states` | `Vec<BackendState>` | Persistent data of the banking backend, one per login (`(backend, login)`, `Database::set_backend_state`), kept only inside the encrypted database. `Debug` never prints the content. |
@@ -650,8 +651,9 @@ count on today), then:
   non-income category) grouped by payer (IBAN and name without legal form,
   merged transitively, so an employer changing banks stays one payer); per
   cycle of payments ≤ 10 days apart one main payment (closest to the typical
-  amount; small and off-cycle payments are extras, so bonuses never start a
-  period); regular (gaps 20–45 days, breaks over 75 days ignored, median
+  amount; small and off-cycle payments and a 13th salary between two others
+  are extras, so bonuses never start a period); regular (gaps 20–45 days,
+  breaks over 75 days ignored, median
   27–35, at about the same day of the month), stable (0.7–1.5 of the
   typical amount) and scored by signals (GVC 153/053, SALA/PENS, salary words,
   the user's own Salary choice) and share of regular income. The anchor is the
@@ -664,7 +666,8 @@ count on today), then:
 - **Periods** (`reports/periods.rs`): from salary to salary (booking dates,
   pending counts; an estimated start at the pay day of a salary still
   missing 20 days later, kept once it arrives, and pay-day dates before the
-  first one; an earlier employer's
+  first one; a salary less than 20 days after the one before starts no period
+  while the regular one is due, unless in December; an earlier employer's
   salaries before the current one's first), else calendar months or a fixed
   start day; at most 600, the newest. Each report cycle in use has its own
   plan (`ScopePlan`): a query's `ReportScope` (`All`, `Group(id)`,
@@ -674,23 +677,73 @@ count on today), then:
   global salary on whichever account it arrives.
 - **Aggregation** (`reports/aggregate.rs`): queries per scope (`ReportScope`)
   in the scope's most common currency (others listed, never converted):
-  `period_report`, `trend`, `category_trend`, `drill_down`. Income is all
-  money in and spending all money out (gross by direction, never negative),
-  so left over is the scope's balance change; a transfer between two
-  accounts in the scope is ignored, one to or from an account outside it is
-  money moved (`moved_in`, `moved_out`). Lines per direction
-  (`CategoryLine { kind: LineKind, … }`): purchases per category; money in of
-  spending categories as `Refunds` (children per category); saving
-  categories and transfers to savings or investment accounts (or
-  `OtherAccountKind::Savings`) as `Savings`; other moves as `OtherAccounts`
-  (children per account). `saved` (real income less real spending: refunds
-  lower spending, moves are neither) gives the savings rate over real
-  income and the "more spent than earned" warning; the pace compares
-  purchases. Averages over up to 6 previous complete periods (starting on or
-  after the scope's earliest transaction). Sums are `i128` and overflow is a
-  `MoneyError`. Reports binary-search the
+  `period_report`, `trend`, `category_trend`, `drill_down`, `usual`. Income
+  is what was earned (net of income taken back: money out to a salary's
+  payer of its amount, or "Storno Gehalt", is filed under Salary), spending
+  what was spent (net of refunds per top-level category, never below zero:
+  what came back beyond what was spent in a category, a tax refund, is
+  income). Money moved is neither and has its own figures
+  (`moved_in`, `moved_out`): transfers to or from an account outside the
+  scope, saving categories, and excluded categories. `left_over` = income -
+  spending + moved in - moved out is always the balance change of the scope's
+  accounts plus what was put into its securities accounts (price changes are
+  in no figure); a test checks this over a realistic year for every scope,
+  and that cards, category lines, trends and drill-downs agree. A transfer
+  between two accounts in the scope is ignored, so is a securities purchase
+  or sale between a cash account and a securities account in it: by its
+  linked entry, else by its text (`AssignmentSource::SecuritiesTrade`,
+  `depot/trade_text.rs`: only evidence of one depot, its number in the text,
+  or an ISIN (of a country ISINs use) or a WKN with an explicit word for a
+  purchase or sale (whole words); a bank code or a trade word alone never; a text about a
+  fee, interest or a tax first is none, costs after the trade word don't
+  matter; no dividend unless sold; built-in categories but savings win; a
+  test table of German and English bank texts. A false trade would hide
+  money, a missed one stays visible and is suggested for linking, however
+  old). Which securities account a text means may be
+  open: it stays in the scope only if all it may be with are in it (those
+  paid from the booking's account, else those of which no such account is
+  known), else it is moved to or from savings. Dividends and interest are
+  income. A transfer to an account in the scope from before Kontofux knows
+  its transactions is moved (spending for a credit card), one to an account
+  in another currency too; a credit card without any transactions is like
+  one before its history. A card bill whose booking on the card is missing
+  (it would pair them) is ignored where it may only be for cards that never
+  book a payment of their own (their bank gives only purchases) and these
+  are in the scope; else it may be for another card and is never ignored:
+  moved, to the card only where its scheme names exactly that one, and
+  spending where no card's purchases are known then. A salary is taken back
+  (filed under Salary) by money to its payer of its amount, or with "Storno"
+  and the word "Gehalt" and a salary's amount, never by a word part.
+  A property test checks that every booked transaction of every scope is in
+  exactly one figure or internal with its other side present. An entry dated
+  after the current period's end isn't counted yet (`Forecast::ahead`).
+  `PeriodReport::overspent` (the "more spent than received" warning) needs
+  the balance to have dropped too, and never applies to credit cards alone.
+  Sums are `i128` and overflow is a `MoneyError`. Reports binary-search the
   rows of a period: 100,000 transactions build in about 50 ms and query in
   about 1 ms in a release build.
+- **What is usual** (`reports/usual.rs`): one method for income, spending,
+  left over, the savings rate below the chart, the pace, budget suggestions
+  and everyday spending in the forecast, meant to tell what the next periods
+  bring: the median of up to 12 complete periods, or of those since a lasting
+  change (the latest three or more, all beyond the periods before but one in
+  four, which must lie beyond their far side, at least 5 % away and about
+  alike, and not a season: the same step a year before, from up to 21
+  periods), so a one-off never moves it, a
+  pay rise or new rent counts from the third period on and a fall with an
+  extra payment in it from the fourth. Left over is usual income less usual
+  spending plus the money usually moved. Payments that come every two months or less often are taken out
+  of the periods and count with their share of a month (not in the pace and
+  the forecast, where they are due on their day). With fewer than three
+  complete periods nothing is usual. The tests compare the method with
+  others on typical histories. Single categories have their mean over the
+  same periods instead: most have periods without any spending, where a
+  median is 0. A period is complete if it is over, began after the scope's
+  first transaction and no account of the scope has a gap in its history
+  there (`ScopePlan::gaps`): a checking account in regular use without any
+  transaction (and the periods at the gap's edges), or an account that
+  received transfers before its history starts. A running period is compared only by
+  the same day (the pace), never with whole ones.
 - **Budgets** (`reports/budgets.rs`): `budgets(scope, index)` per report
   period, whatever the period mode (a period's limit is the last one starting
   by its end, so changing modes keeps the current period's budget); spent is
@@ -699,8 +752,9 @@ count on today), then:
   to what is available (`credited`) and what is left (or overspent) carries
   from the first period with a limit on; the
   current period is "above pace" when the share used exceeds the share of
-  days passed by more than 10 points. `budget_suggestion` is the median of up
-  to 6 complete periods, rounded up to 10. A budget whose category no longer
+  days passed by more than 10 points, both without recurring payments (rent
+  paid in full is no warning). `budget_suggestion` is what is usual, rounded
+  up to 10. A budget whose category no longer
   counts as spending (its role changed) is paused: left out of `budgets` and
   `category_trend`, listed by `paused_budgets` for removal, and resumed
   unchanged if the role changes back.
@@ -734,22 +788,44 @@ count on today), then:
   within 15 % or two units of their amount and merge with the detected series
   of the same key (the user's cadence, amount and next date win; confidence
   100); `Analysis::recurring_proposal` prefills the dialog.
-  `recurring(scope)` lists them with monthly totals; `series_transactions`
+  `recurring(scope)` lists them with monthly totals (savings plans apart from
+  fixed costs); `series_transactions`
   resolves a series key for drill-downs.
 - **Forecast** (`reports/forecast.rs`): current period only, over the scope's
   checking, credit card and cash accounts: booked balances plus pending
-  entries, the payments of reliable series (active, confidence ≥ 60) still
+  entries (those dated after the period's end are only listed, `ahead`), the
+  payments of reliable series (active, confidence ≥ 60) still
   due by the period's end (a booked one moved its series' next date, so
   nothing counts twice; the salary of salary periods and transfers among
   these accounts left out), and everyday money out (net, without reliable
-  series and salaries) of up to 6 complete periods scaled to the days left:
-  median expected, quartiles as the range. `per_day` (checking accounts
+  series, salaries and money moved to or from savings) of the periods
+  `reports/usual.rs` picks, scaled to the days left: median expected,
+  quartiles as the range. `per_day` (checking accounts
   only) is the most that can be spent per day, today included, without the
   balance plus the payments due by then dropping below zero on any day
   (money coming in later isn't spendable before it arrives), never
-  negative. Fewer than two complete periods: payments due
+  negative. Fewer than three complete periods: payments due
   only; an overdue salary: no projection. Daily balances so far are traced
   back from now, like `balance_history`.
+- **What changed in a period** (`reports/change.rs`,
+  `Analysis::period_change(scope, index)`): the change of the selection's
+  total from the day before the period to its last day (today for the
+  current one), split exactly into money moved in and out, income,
+  spending, what the securities gained (`depot/change.rs`,
+  `securities_change`: per securities account the newest total on or
+  before the day before the period, at most 14 days earlier, and the newest
+  up to its last day, less what the trades between the two statements cost,
+  by the cut the statements show; splits applied) and the rest
+  (`still_booking`: pending entries, trades paid but not in the holdings
+  yet). Income, spending and the money moved are the period's report,
+  unchanged; the money moved includes what the selection's securities
+  accounts got from outside it (`Analysis::depot_flows`, also counted by
+  the report). Nothing is estimated and no partial sum is shown: a part that
+  can't be known is a `Gap { account, reason }` and then the rest isn't
+  known either; a rest an unlinked trade may explain (All Accounts) is
+  `unexplained`. Tests: a worked example to the cent, every gap, trades
+  around both statement days, random histories in which the parts add up
+  and the money moved equals the report's and the money the test moved.
 - **Uncategorised groups** (`reports/uncategorised.rs`): transactions without
   a category, collected while building and grouped by the key `suggest_rule`
   uses (creditor id + mandate, IBAN, normalised name), so one rule per group
@@ -830,6 +906,33 @@ count on today), then:
   from every new analysis). Nothing of this is stored outside the
   encrypted database.
 
+- **Overview tab** (`overview.rs`, words and blocks in `kontofux-app`'s
+  `overview.rs`): the balance and its history come from the database at
+  once; the current period's change and its parts (`period_change`), the
+  attention row (`reports::needs_attention`, only with an everyday
+  account) and Coming Up (`Forecast::due`) are queried on a worker and
+  cached per analysis and selection. `overview::AnswerGate` keeps only the
+  answer to the newest request, for the selection and analysis it was asked
+  for (every update asks, also on a cache hit), and is cleared on lock;
+  while the selection stays, the old figures stay until the new ones
+  replace them. Which blocks a selection gets (`overview::blocks`) depends
+  on its accounts: securities accounts add the Securities line and the
+  split of the total, an everyday account (checking, credit card, cash)
+  Coming Up and the attention row, else (with securities) Largest
+  Positions; a group of only
+  securities accounts has a row per depot, one securities account its own
+  cards (`depot_overview.rs`). The page is clamped to 960 px; below the
+  cards breakpoint (`window.ui`) cards and lists stand in one column. A
+  transaction row opens the Transactions tab at it
+  (`TransactionsView::reveal`).
+- **Selections without an everyday account** (`reports::everyday_figures`):
+  Reports leave out the savings rate, the overspent warning, the pace,
+  Needs Attention, budgets and salary hints; Moved Money follows the
+  summary and "Moved In per Period" (`TrendPoint::moved`, `Usual::moved`)
+  replaces the income and spending chart. A selection with a securities
+  account gets the Securities block (`overview::securities_lines`, the
+  Overview's figures and gaps).
+
 ### Backend neutrality
 
 The model knows *protocols*, not *implementations*:
@@ -901,8 +1004,8 @@ arithmetic.
   entry or adding a non-2 code rescales stored amounts (after the first release
   this needs a migration, §6).
 - Arithmetic is checked: `checked_add/sub/neg/abs` fail on currency mismatch or
-  `i64` overflow. Aggregates (`total_balances`, `financial_summary`,
-  `balance_history`) accumulate in `i128` per currency and range-check once;
+  `i64` overflow. Aggregates (`total_balances`, `balance_history`,
+  the reports) accumulate in `i128` per currency and range-check once;
   they return `Result<_, MoneyError>`. Currencies are never mixed.
 - Balance maintenance: only amounts in the account's currency move its balance
   (a foreign-currency transaction can't be converted without a rate and is
@@ -977,7 +1080,9 @@ Files next to `database.kfxdb` (`storage.rs`):
   wrote with schema version N (`.v1.bak`: 0.0.1, `.v2.bak`: 0.0.2), linked
   there as soon as the migrated database opened (where links are impossible,
   written before its first save; §6); a database converted twice keeps both.
-  Never overwritten.
+  Never overwritten: where `.v<N>.bak` holds another file (of an earlier
+  conversion), the original is kept as `.v<N>-2.bak`, `.v<N>-3.bak`, … and
+  the conversion's message names that file.
 - `backups/`: backups named `<UTC time>-<reason>.kfxdb` (`backups.rs`; a
   `-2` … `-9` after the reason for more in one second), each a complete
   database file that opens with the password it was made with. See
@@ -1234,7 +1339,7 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
 
 ## 6. Schema versioning and migration policy
 
-`schema/mod.rs` owns `CURRENT_VERSION` (3) and the encoding; `crypto.rs` owns
+`schema/mod.rs` owns `CURRENT_VERSION` (4) and the encoding; `crypto.rs` owns
 the envelope version (1).
 
 postcard is positional: **adding, removing, reordering or retyping any field of
@@ -1266,16 +1371,18 @@ beyond the fields"). The rules:
   stored by 0.0.1 and 0.0.2 could come in twice, none could get lost.)
 
 **Status.** Version 0.0.1, the first release, writes schema version 1, 0.0.2
-(securities accounts) version 2 and 0.0.4 (the address book, `BankExtras`)
-version 3, the current one; 0.0.3 was never released. The fixtures of released
-versions (`db-v1-sample.kfxdb`, `db-v2-sample.kfxdb`, and
-`db-v3-sample.kfxdb` from 0.0.4 on) are never changed.
+(securities accounts) version 2, 0.0.4 (the address book, `BankExtras`)
+version 3 and 0.0.7 (totals of groups, automatic statements) version 4, the
+current one; 0.0.3 was never released. The fixtures of released versions
+(`db-v1-sample.kfxdb`, `db-v2-sample.kfxdb`, `db-v3-sample.kfxdb`, and
+`db-v4-sample.kfxdb` from 0.0.7 on) are never changed.
 
 | Version | Written by | Frozen in | Migration |
 |---------|------------|-----------|-----------|
 | 1 | 0.0.1 | `schema/v1.rs` | `v1::migrate` → 2: `AccountType::Depot`, the depot fields of `AccountServices` (`holdings`, `depot_movements`: `BankDecides` until the bank's next report; `holdings_tan_required: false`) and `AccountLink.depot_synced_through` (`None`), `Account.reference` (`ReferenceChoice::Unset`), the counters `security` and `security_entry` (0) and the four depot collections (empty) are new; nothing else changes meaning. |
-| 2 | 0.0.2 | `schema/v2.rs` | `v2::migrate` → 3: the counter `contact` (0), `contacts`, the address book (empty), `statement_records` (empty), the `extras` of ten types (none, but `READ_EARLIER_THROUGH` on accounts with bookings from a bank or a file, §9) and `AccountLink.backfill_due` (true) are new; nothing else changes. `v1::migrate` produces these types (version 1 reaches 3 through 2); the value checks (dates, currencies, decimals, ISINs, …) are `v2`'s. |
-| 3 | 0.0.4 | — (current) | — |
+| 2 | 0.0.2 | `schema/v2.rs` | `v2::migrate` → 3: the counter `contact` (0), `contacts`, the address book (empty), `statement_records` (empty), the `extras` of ten types (none, but `READ_EARLIER_THROUGH` on accounts with bookings from a bank or a file, §9) and `AccountLink.backfill_due` (true) are new; nothing else changes. `v1::migrate` produces these types. |
+| 3 | 0.0.4 | `schema/v3.rs` | `v3::migrate` → 4: `AccountGroup.show_total` (false), `AccountLink.statement_fetch` (no schedule, no attempt) and `AccountServices.statements_tan_required` (false until the bank's next report) are new; nothing else changes. `v2::migrate` produces these types (versions 1 and 2 reach 4 through it); the value checks (dates, currencies, decimals, ISINs, …) are `v3`'s. `BankExtras` is decoded with the current type: its shapes may only change with a new version, which then freezes today's. |
+| 4 | 0.0.7 | — (current) | — |
 
 Every format change follows this procedure:
 
@@ -1290,9 +1397,8 @@ Every format change follows this procedure:
    dispatch on the header's version in `schema::decode`. An older version
    migrates through every newer one.
 4. Test the migration against the committed fixtures of every older version
-   (`schema::tests::sample_database_v1_migrated` and
-   `sample_database_v2_migrated` are what the version 1 and 2 fixtures
-   become), plus unit tests for edge cases; add the new version's sample
+   (`schema::tests::sample_database_v<N>_migrated` is what the version N
+   fixture becomes), plus unit tests for edge cases; add the new version's sample
    fixture. The frozen module of the version before is retargeted to
    produce the newly frozen types, so every older version passes through
    each newer migration.
@@ -1302,7 +1408,8 @@ Every format change follows this procedure:
    original to `<name>.v<N>.bak` (e.g. `database.kfxdb.v1.bak`) as soon as a
    migrated database opened (written before its first save where links are
    impossible). It is never overwritten (a later migration of the same file
-   keeps the first copy) and, like every backup, not deleted when the
+   keeps the first copy; one of other contents gets the next free
+   `<name>.v<N>-<k>.bak`) and, like every backup, not deleted when the
    password or the remembered PINs change (§4). The user sees it happen:
    unlocking reads the schema version from the header first and the
    password page says "Converting Database…" (`UnlockStage`); the session
@@ -1330,8 +1437,10 @@ Every format change follows this procedure:
   Reports tabs keep what they must catch up with (a dirty flag;
   `row_list::Pending` for the transaction list: reload, relabel, or the
   rows of some ids) and catch up when they become visible. The Overview's
-  figures come from one pass over the transactions
-  (`Database::overview_figures`: summary, totals, balance history).
+  totals and balance history come from one pass over the transactions
+  (`Database::overview_figures`); its income, spending and the change of
+  the balance come from the published report analysis
+  (`Analysis::period_change`, queried on a worker).
 - The session holds the database in an `Arc`; a change only counts a
   generation up, and a save reads the current version (an `Arc` clone) when it
   starts. A mutation copies the database (`Arc::make_mut`) while a save, a
@@ -1457,8 +1566,19 @@ literal uses a `\`-continued line, which xgettext would mangle), German in
 `po/de.po`; amounts formatted via `Settings::format_money`. Negative amounts
 and spending figures are red everywhere (`style::mark_negative`, the theme's
 error colour; in charts `ChartStyle::negative`), never colour alone: the minus
-sign or the figure's name says it too. The app's few own style classes are in
-`style.rs` (theme colour variables only).
+sign or the figure's name says it too. A development (how something changed
+compared to an earlier time or to what was paid for it: a gain or loss, total
+income or spending of a complete period against the usual, a fixed cost's new
+price, the Overview's change of the balance) is coloured by whether it is
+better or worse, not by its sign: better in the theme's success colour
+(`style::mark_development`, the only place setting `kontofux-better`), worse
+red, no change, about as usual or nothing to compare with in the default
+colour (`kontofux_app::development::Development`, whose constructors name the
+kind of thing: `gain`, `income_change`, `spending_change`, `cost_change`).
+Levels and flows (balances, bookings, income, sums, single categories, a
+running period) are never coloured green. A development always shows its sign
+or the words "more"/"less", and screen readers hear "gain" or "loss". The
+app's few own style classes are in `style.rs` (theme colour variables only).
 
 The transaction list (`transactions.rs`) is a `GtkListView` over
 `row_model::RowModel`, a `GListModel` that holds no items: it makes one
@@ -1569,8 +1689,14 @@ if it is wider than the row, and then without adding a hyphen, which in an IBAN
 or a reference reads like a part of it. A wrapping label must not simply be put
 at the end of an `AdwActionRow`: a `GtkBox` asks it for the width it needs *for
 the row's height*, which for a row as high as two lines is half a line, however
-much room there is. Tests check the least width of long values at every width
-class and at larger text, and with `display_test::needless_breaks` that nothing
+much room there is. Figures at the end of a row (the Overview's lists and
+the lines of its cards, the Holdings tab's positions and depot headings) are
+in `side_by_side::in_whole_lines`, which asks for whole lines whatever the
+height and claims their natural width, up to half the least window's row, as
+the least it needs: the box asks a long title, too, for its width for the
+row's height, and it would take nearly all of the row. So the title breaks
+first. Tests check the least width of long values at every width class and
+at larger text, and with `display_test::needless_breaks` that nothing
 is broken that has room, in the details, the Holdings tab, Payment Orders and
 the rows of the order review and the bank's questions. What can't fit (amounts in
 millions at twice the text size in the least window) makes the list scroll
@@ -1697,23 +1823,50 @@ industry, the kind it holds the security in and the place in its depot, what a
 statement says as a whole, and the positions and movements that don't count.
 Payment Orders show the bank's identification and reference of an order and
 its words about the payee check (not the exact state of an instant payment);
-the statements dialog the bank's notes on the closing of the account and on
-its terms, in an expandable row (not its advertisement, document id and file
-name).
+the Statements tab the bank's notes on the closing of the account and on its
+terms, behind a button (not its advertisement, document id and file name).
 
 The account sidebar is a `GtkListBox` of `AdwActionRow`s (a few dozen rows,
 no virtualization needed): "All Accounts" and the groups at depth 0, the
 accounts one fixed step deeper (`sidebar_layout.rs`, GTK-free and tested),
 so every row's menu button sits in the same column. `accounts::SidebarRows`
-keeps a key per row (place, name, menu entries); a refresh with the same
-keys only updates balances, tooltips and badges in place, anything else
-rebuilds the list.
+keeps a key per row (place, name, menu entries, the currencies of a group's
+total); a refresh with the same keys only updates balances, totals, tooltips
+and badges in place, anything else rebuilds the list and gives the keyboard
+focus back to the row that had it. A group's total
+(`accounts::group_total_lines`, if its `show_total` is on) is
+`Database::total_balances` of its accounts, as the Overview's total.
 
-Pages follow what the sidebar's selection holds (`depot_rows::Pages`,
-GTK-free and tested): one securities account has Overview and Holdings,
-a group of only securities accounts Overview and an empty Transactions page,
-anything with a cash account Overview, Transactions and Reports; a page that
-disappears falls back to the Overview. The Holdings tab
+Accounts and groups are moved with their menus, Alt+Up and Alt+Down, and by
+dragging. What a move does is decided by plain functions in
+`kontofux-app`'s `sidebar_moves.rs`: `step_move` (one step), `drop_at` (the
+drop at a height of the list, given the rows' places, and how it is marked:
+a line in the gap above the row the item lands before, chosen by the result,
+so that it stays put while the pointer crosses the gap, or the group row it
+goes into; `None` where it changes nothing), `line_height` (the middle of
+that gap), `scroll_speed` (near the list's edges).
+`App::move_in_sidebar` does it as an undoable change (`Change::Sidebar` for
+an order, `Change::Ledger` into another group) and gives the toast's text
+and the announcement for screen readers. `sidebar_drag.rs` connects `drop_at`
+with GTK: one drag source and one drop target on the list, none on its rows,
+so that a refresh during a drag (a sync) neither ends it nor leaves a mark;
+the line is a widget of its own in an overlay over the list (a row's border
+or shadow would follow its rounded corners), and the list gets the scrolled
+window's adjustment by hand, since the overlay is its parent;
+the content is an id in a type of the program's own, which other programs
+can't read or offer, and the database checks the move again.
+
+Pages follow what the sidebar's selection holds (`depot_rows::ScopeContent`:
+its depots in the sidebar's order, whether it has a cash account;
+`depot_rows::Pages`, GTK-free and tested): securities accounts have Holdings,
+a cash account Transactions and Reports (an empty group too), so a mixed group
+or All Accounts with a depot has all five pages, Overview, Transactions,
+Holdings, Reports and Statements, in this order; a page that disappears falls
+back to the Overview. The
+view switcher is in the header where that has room for the names of all pages
+of the selection, else at the bottom: its breakpoint's width depends on their
+number (`switcher_condition`), apart from the one that collapses the sidebar.
+The Holdings tab
 (`holdings_view.rs`) and the depot cards of the Overview
 (`depot_overview.rs`) only show what `depot_rows.rs` computes from the
 database (`Database::depot_position`, `depot_position_history`,
@@ -1724,7 +1877,8 @@ the tab is visible. Their rows are `AdwActionRow`s, which can't take the
 keyboard focus outside a `GtkListBox` (but stop Tab and the arrow keys when
 asked to), so the list item around a row or a month's heading has the focus
 and the accessible label, and Enter, Space and a click activate it; only the
-closed positions' heading is a button with a focus of its own. Like the
+headings of the closed positions and of a depot have buttons with a focus of
+their own. Like the
 transaction list, the tab fits the narrowest window with large text: figures,
 the controls above the lists and the buttons in a position's detail go below
 each other, long button labels wrap, the security type chosen is shortened, a
@@ -1736,8 +1890,23 @@ deleted: the change replaced the list item libadwaita would give it to. A
 position's detail is an `AdwNavigationView` page inside the tab, built once
 and refilled, that lists the newest 100 entries itself and the rest on the
 Movements list (filtered to the security).
+The tab shows every depot of the selection (`depot_rows::DepotPage`, one per
+depot): one exactly as its own page; several with their sums in the header
+(`combined_summary`) and each depot's positions under a heading with its
+value, gain, old prices and its own "+" menu (`holdings_items_by_depot`), not
+merged by security: a security held in two depots is two rows, each opening
+the detail and entries of its depot (rows, details and entries are named by
+depot and security, the menus' actions carry the depot). Sorting works inside
+each depot; with a security type chosen, a depot without one is left out and
+a heading sums what is under it. The closed positions of all depots follow
+under one heading, the movements of all of them are one list, both naming the
+depot. A heading's "+" button has its keyboard focus and describes it for
+screen readers (`RowStack::set_focus_target`: a row off the screen isn't
+mapped and passes no focus on by itself).
 Unknown figures are "—", never partial sums presented as the whole: the
-header's gains leave out the positions whose gain isn't known and say so.
+header's gains leave out the positions whose gain isn't known and say so;
+sums of several depots are "—" where one of theirs is unknown or their
+currencies differ.
 What the user changes there (an entry opened or added, a mismatch
 action, Add Security, Update Prices, older movements, a security's type)
 goes to the window as a `holdings_view::HoldingsAction` and from there to
@@ -1985,7 +2154,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (28). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (32). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -2058,7 +2227,8 @@ stored data has (§6).
   (`Request::may_prompt`), a payee check only while an order is sent
   (`Request::sends_order`), a PIN prompt or `PinChecked` naming only the
   request's own login, checkpoints only for requests that may checkpoint
-  (`Request::may_checkpoint`: submitting an order, fetching statements),
+  (`Request::may_checkpoint`: submitting an order, fetching statements, also
+  along with a sync),
   and a `LoginReport` at most once, just before the response, only for an
   existing login.
 - **Backend state and checkpoints**: see "Backend state per login".
@@ -2113,7 +2283,7 @@ database is the only place for bank data at rest; the helper keeps nothing.
   → not stored). If it wasn't stored, the write fails with `NotSaved` and
   the library sends nothing; the operation hands the *old* record back, so
   a response never carries a record whose write was refused. Reading
-  requests can't checkpoint: their required writes (settlements, discarded
+  requests that bring no documents can't checkpoint: their required writes (settlements, discarded
   challenges) go with the response, because the library reports them again
   after a crash and reading requests never carry an order's intent — a
   deliberate narrowing of the library's store contract. The status
@@ -2230,11 +2400,15 @@ kinds the backend presents.
   other secret, so a helper taken over can't ask for the database password
   in a dialog of Kontofux's (`docs/threat-model.md` §5). `Answer::Cancel` is
   valid for every prompt and cancels the operation; `Answer::CheckNow` is
-  for approvals, `Answer::Approved` for the payee prompt only.
+  for approvals, `Answer::Approved` for the payee prompt only; `Answer::Skip`
+  only for a TAN or approval marked `skippable` (statements fetched along
+  with a sync), and the operation goes on without what it was for.
 - **Events**: `Log` carries the bank's own text only; what the backend
   itself reports is typed and worded by the app (`kontofux_app::bank_progress`):
   `LeftOut(LeftOut::{Accounts, OrdersBeyondLimit, UnreadableOrders,
-  OrdersCutShort})` and `AnswerNotDelivered`.
+  OrdersCutShort})`, `AnswerNotDelivered`, and `Progress` (a fetch's step by
+  the index of an account in the request, named by the app's `StepNames`:
+  the progress dialog's status, and what a TAN is for).
 - **Secrets**: `Secret` (zeroizing, redacted `Debug`, no `Clone`/`Display`).
   The service keeps no secret; the helper persists nothing.
 
@@ -2353,6 +2527,10 @@ fetched. Summary toast, or a dialog listing failures with the bank's own
 words, plus notes (`sync::SyncNotes`): entries left out, an incomplete
 answer, a range the bank's retention shortened; the depots left out, or
 synced without their movements, for a TAN are a sentence of the summary.
+`App::synchronize_connection` (kontofux-app, tested headlessly) does one
+connection's part; the GNOME app runs the series and shows the report. The
+electronic statements due by the accounts' schedules come along in the same
+request (see "Electronic statements").
 
 The adapter (`read.rs`) lists the accounts with every login (one request
 more per sync: some banks need the BIC to address an account), reads the
@@ -2646,9 +2824,19 @@ One dialog (`apps/gnome/src/import_dialog.rs`):
 2. Account per statement (`Database::match_import_account`): equal IBAN, or
    — where one side has none — bank code + account number (zero padding
    ignored; a German IBAN counts as both). Different IBANs never match.
-   Exactly one match is preselected; several (`Ambiguous`), none or an
-   unidentified statement are left to the user ("Do Not Import" preselected
-   with a hint), never guessed. A preview per statement (new / already
+   Exactly one match is preselected; where the file names an account no
+   account matches, "Create New Account" (second in the list) is; several
+   (`Ambiguous`) or an unidentified statement are left to the user ("Do Not
+   Import" preselected with a hint), never guessed. A new account
+   (`kontofux_app::import_dialog::NewAccountDraft`) is prefilled from the
+   file (`FileAccount`: IBAN, BIC, bank code and number, holder, currency)
+   and named after its bank, which an offline lookup by bank code names
+   later (filling in only what the user hasn't typed), else the holder or
+   the IBAN; its group is that of an account at the same bank, else one
+   named after the bank. A file without a balance offers to enter today's.
+   Nothing is created before Import: `App::import_statements` creates the
+   accounts, their groups and the entries as one change, with one backup
+   and one undo (also for a file without entries). A preview per statement (new / already
    imported / completed with more details / provisional replaced) runs `import_transactions` on
    `Database::account_snapshot` (that account only) on a worker thread.
 3. Import (`Database::import_transactions`) applies the same merge as a
@@ -2761,8 +2949,69 @@ as delivered that the app hasn't stored:
   acknowledgement. The response says per account only how many documents
   were left at the bank (`AccountStatements { left_at_bank }`, the most of
   one fetch).
+- With a sync (`FetchRequest::statements`, answered by `FetchedData {
+  accounts, statements }`): the same, in the sync's dialog, after the data of
+  all accounts (`documents::fetch_with_sync`). The backend reports each
+  account's turn (`Event::Progress`: `AccountData { account }`, then
+  `Statements { account }`, by the index in the request; `LoggingIn` before
+  the login), which the app names
+  from its own data (`StepNames`, "Fetching statements for Giro") in the
+  progress dialog and in the question a TAN brings (`Question::step`). The
+  statements' session runs with `Asking::Skippable`: a TAN or approval
+  prompt is marked `skippable`, and the user may answer `Answer::Skip`
+  (`Operation::ask_tan` then fails with `Interrupted::Skipped`, which doesn't
+  stop the operation). A skip cancels the challenge; for an account's
+  statements that sends nothing, the library hands the dialog back
+  (`Error::Cancelled`, the dialog kept), the call fails with
+  `Failure::Skipped`, and the next account has its turn in the same dialog.
+  Whatever else ends such a challenge but the user's Cancel (an approval the
+  bank allows no further check of, a prompt unanswered in time) skips it the
+  same way (`Session::give_up`); an unanswered prompt still ends the
+  operation, so the accounts after it are `NotTried`. A bank may refuse the
+  next account while the skipped challenge is open: a failure after a skip in
+  the same request counts as skipped too (`statements::attempts_with_sync`),
+  so skipping one account can't pause another. Documents stored and acknowledged before stay so; stored ones
+  not acknowledged come again and are known by their content. Only a request
+  that fetches statements along with a sync may mark a prompt skippable
+  (`Request::may_skip`, checked by the client). Each account's result is
+  `Fetched`, `Skipped`, `Failed` or `NotTried` (the operation ended before
+  its turn); none of them changes the account data's results. Cancel ends
+  the operation as anywhere: the account data are kept, the statements count
+  as no attempt. Where the bank's parameters require a TAN for statements
+  (`AccountServices::statements_tan_required`, from `HKEKP`'s or else
+  `HKEKA`'s entry in `HIPINS`), the schedule dialog says so; an absent
+  requirement is no promise. A request with statements alone (e.g. of a
+  depot "Synchronize All" leaves out) is named by its bank while it logs in
+  ("Fetching statements from Sparkasse", `StepNames::logging_in`), and a TAN
+  for the login may be skipped too, which skips the statements of all its
+  accounts and ends the dialog being opened (its end message is sent). The one way statements can cost a sync its account data is a
+  helper that dies over them: the app then takes the statements as failed for
+  that day, so the next sync runs without them.
+- Schedule (`kontofux_core::statement_schedule`): `AccountLink::statement_fetch`
+  has the user's schedule (none by default), the last attempt, its day and
+  `Done`, `Failed`, `NeedsTan` or `Declined`, and `failed_days` (days on
+  which fetching failed since it last succeeded). `is_due` compares calendar
+  days only;
+  `sync::plan` adds the accounts in scope that are due on the day the sync
+  starts (none to a sync for older transactions). A fetch by hand counts as
+  an attempt, too. What never reached the bank, a failed login and an account
+  whose turn never came don't count (`statements::outcome_with_sync`,
+  `outcome_by_hand`); neither does a cancel: the next sync tries again.
+  `Failed` is tried again on the next day; failures on three days
+  (`StatementFetch::FAILED_DAYS_TO_PAUSE`) pause the schedule until a fetch
+  by hand succeeds (`StatementFetch::pause`, shown in the tab and the
+  schedule dialog). A skipped TAN is `NeedsTan`: asked again on the next
+  day, no failure (attempts stored as `NeedsTan` by development builds,
+  whose syncs declined such a TAN and paused, count the same). A PIN the
+  user declines for a connection contacted only for statements is
+  `Declined`: that connection is skipped (not the series), and asked again
+  on the next day. The app knows the PIN was declined from its own dialog
+  (`Fetched::pin_declined`); a Cancel of anything else, such as the login's
+  TAN, stops the synchronization. What went wrong with statements in a sync, and what was
+  skipped, is a sentence of its summary, not a dialog.
 - App (`kontofux_banking_app::statements::{pair, receive}`,
-  `BankService::run_storing` with a `DocumentStore`): at each checkpoint
+  `kontofux_app::statement_fetch`, `BankService::fetch` with a
+  `DocumentStore`): at each checkpoint
   the new documents are written as encrypted blobs, added with
   `Database::add_statement` and flushed; `stored: true` only if every new
   document is kept (one whose account was removed meanwhile is not). A
@@ -2771,16 +3020,21 @@ as delivered that the app hasn't stored:
   statement's year and number but other content is stored too, under a
   file name of its own (`statement-2026-004-2.pdf`). `Statement {
   media_type, data, year?, number?, period? }`.
-- UI (`statements_view.rs`): "Statements" dialog for the sidebar's
-  scope (main menu "Statements"; an account's context menu, for linked
-  accounts and accounts with stored statements; the account row's badge of
-  new statements, a button): one account, a group's or all accounts, one
-  list per account with statements, among all accounts with its group's name
-  below the account's (`Scope`, GTK-free and tested); new ones
-  badged, open/save as (see §5 "Attachment blobs"). "Fetch New" there
-  fetches the scope (`StatementScope::{All, Group, Account}`), "Fetch
-  Electronic Statements" in the main menu all accounts, its toast offering
-  "Show" when new ones arrived. Documents left at the bank are reported
+- UI (`statements_view.rs`): the Statements tab, which every selection of the
+  sidebar has. It lists the statements of the account, the group's or all
+  accounts (`kontofux_app::statements_view`: `Scope`, `statement_items`)
+  newest first with a heading per year; a row names its account where there
+  are several. One `GtkListView`, filled only while the tab is shown: there
+  can be thousands. New ones are marked; a row opens its document, buttons
+  save a copy (see §5 "Attachment blobs") and show what the bank has to tell
+  with it. An account's context menu (for linked accounts and accounts with
+  stored statements) and the badge of new statements on its row select the
+  account and open the tab. "Fetch New" fetches the selection
+  (`StatementScope::{All, Group, Account}`), but asks no bank that said it
+  has no statements for an account. "Automatic Fetching…"
+  (`statement_schedule_dialog.rs`, texts in
+  `kontofux_app::statement_schedule`) sets the schedules; a line below the
+  buttons says what is set. Documents left at the bank are reported
   ("waiting in your online banking"). "Import Transactions from File…"
   (camt/MT94x into transactions) is a different thing; its menu entry and
   dialog title don't speak of statements.
@@ -3093,7 +3347,8 @@ the order.
   transfers, standing orders and their changes as `Availability::{Offered,
   NotOffered, BankDecides}`, payee verification, lead days, standing order
   change rules and dated changes/deletions, retention days of the format
-  read, statements of holdings with their TAN need and depot movements)
+  read, statements of holdings with their TAN need and depot movements,
+  whether electronic statements always need a TAN)
   replaces any knowledge of library or bank versions.
 - A depot's holdings and movements (`mapping/securities.rs`): the
   library's decimals are the model's `Decimal` one to one (scale kept),

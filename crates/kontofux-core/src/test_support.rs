@@ -23,13 +23,40 @@
 // that ships.
 
 use crate::{
-    AccountType, BookingStatus, Currency, Database, Date, Money, Transaction, TransactionFingerprint,
-    TransactionProvenance, TransactionSource,
+    AccountServices, AccountType, Availability, BookingStatus, Currency, Database, Date, Money, Transaction,
+    TransactionFingerprint, TransactionProvenance, TransactionSource,
 };
 
 /// The database dev mode starts with, made on `today`.
 pub fn demo_database(today: Date) -> Database {
     Database::seeded(today)
+}
+
+/// The services of an account whose bank offers none: for tests that need
+/// only some of them.
+pub fn no_bank_services() -> AccountServices {
+    use Availability::NotOffered;
+    AccountServices {
+        balance: NotOffered,
+        transactions: NotOffered,
+        statements: NotOffered,
+        transfers: NotOffered,
+        instant_transfers: NotOffered,
+        scheduled_transfers: NotOffered,
+        standing_orders: NotOffered,
+        standing_order_changes: NotOffered,
+        standing_order_change_rules: None,
+        payee_verification: NotOffered,
+        scheduled_transfer_lead_days: None,
+        standing_order_lead_days: None,
+        standing_order_dated_changes: None,
+        standing_order_dated_deletions: None,
+        retention_days: None,
+        holdings: NotOffered,
+        holdings_tan_required: false,
+        depot_movements: NotOffered,
+        statements_tan_required: false,
+    }
 }
 
 /// The size of the big databases the default test suite uses: 10 accounts

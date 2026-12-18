@@ -113,6 +113,12 @@ impl ProgressDisplay {
         self.view.set_subtitle(text);
     }
 
+    /// Says what the running operation does now (see
+    /// [`ProgressView::set_status`]).
+    pub(crate) fn set_status(&self, text: Option<String>) {
+        self.view.set_status(text);
+    }
+
     /// Shows that cancellation was requested.
     pub(crate) fn set_cancelling(&self) {
         self.view.set_cancelling();

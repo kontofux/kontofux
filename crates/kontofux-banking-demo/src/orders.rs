@@ -182,6 +182,7 @@ fn enter_tan(op: &Operation, payee_check: Option<PayeeCheck>) -> Authorization {
         min_len: 6,
         max_len: 6,
         numeric: true,
+        skippable: false,
     };
     match op.ask_tan(prompt) {
         Ok(tan) if tan.expose() == REFUSED_TAN => {
@@ -201,6 +202,7 @@ fn approve(op: &Operation, payee_check: Option<PayeeCheck>) -> Authorization {
         automatic: true,
         retry: false,
         payee_check,
+        skippable: false,
     };
     let Ok(mut approval) = op.await_approval(prompt) else {
         return Authorization::Declined;

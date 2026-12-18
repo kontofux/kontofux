@@ -20,14 +20,25 @@
 //! the user it is waiting there. A refused checkpoint sends no
 //! acknowledgement at all, so nothing the app hasn't stored ever counts as
 //! delivered.
+//!
+//! Statements also come along with a sync ([`fetch_with_sync`]), in its
+//! dialog, after all account data, and whatever goes wrong with them is
+//! only their result. A TAN or approval the bank wants for them the user
+//! may skip: the challenge is cancelled, which sends nothing and keeps the
+//! dialog, and the next account has its turn. Documents handed over before
+//! are kept, and those acknowledged stay so; the others come again.
+//!
+//! Each account's turn is reported ([`Progress::Statements`]), so the app
+//! can say whose statements a TAN is for.
 
 use kontofux_banking::types::{
-    AccountStatements, AccountStatementsResult, ConnectionRef, Statement, StatementsRequest,
+    AccountRef, AccountStatements, AccountStatementsResult, ConnectionRef, Statement, StatementsRequest,
+    SyncStatements, SyncStatementsResult,
 };
 use kontofux_banking::validate::{
     MAX_DOCUMENT_LEN, MAX_SHORT_TEXT, MAX_STATEMENTS_PER_CHECKPOINT, MAX_STATEMENT_BYTES_PER_CHECKPOINT,
 };
-use kontofux_banking::{BankError, Operation};
+use kontofux_banking::{BankError, Event, Operation, Progress};
 use kontofux_fints_banking::ops::ElectronicStatement;
 use kontofux_fints_banking::{Account, Documents, Error};
 use kontofux_model::extras::keys;
@@ -35,7 +46,7 @@ use kontofux_model::BankExtras;
 
 use crate::access::Connector;
 use crate::challenge::Failure;
-use crate::login::LoginOperation;
+use crate::login::{LoginOperation, Turn};
 use crate::mapping::{self, transactions::bounded};
 use crate::services;
 use crate::store::Checkpoints;
@@ -66,10 +77,14 @@ pub fn fetch_statements<C: Connector>(
     request: &StatementsRequest,
 ) -> Result<Vec<AccountStatementsResult>, BankError> {
     let mut login = LoginOperation::open(connector, op, connection, Checkpoints::Available)?;
+    op.emit(Event::Progress(Progress::LoggingIn));
     let outcomes = login.per_account(
         &request.accounts,
         |account| account,
-        |login, index, _, account| fetch_account(login, index, account),
+        |login, index, _, account| {
+            login.op().emit(Event::Progress(Progress::Statements { account: index }));
+            fetch_account(login, index, account)
+        },
     );
     login.finish();
     Ok(request
@@ -78,6 +93,68 @@ pub fn fetch_statements<C: Connector>(
         .zip(outcomes?)
         .map(|(account, outcome)| AccountStatementsResult { account: account.clone(), outcome })
         .collect())
+}
+
+/// [`fetch_with_sync`] for a sync that fetches nothing else: it logs in
+/// first. A TAN or approval for the login the user may skip as well, which
+/// skips all of them (and ends the dialog the login was opening).
+///
+/// # Errors
+///
+/// Why else the login failed or its accounts can't be listed.
+pub fn fetch_alone_with_sync<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    wanted: &[AccountRef],
+) -> Result<Vec<SyncStatementsResult>, BankError> {
+    login.let_user_skip();
+    // The login is for all of these statements.
+    login.op().emit(Event::Progress(Progress::LoggingIn));
+    match login.log_in().and_then(|()| login.accounts()) {
+        Ok(accounts) => Ok(fetch_with_sync(login, &accounts, wanted)),
+        Err(Failure::Skipped) => Ok(wanted
+            .iter()
+            .map(|account| SyncStatementsResult { account: account.clone(), outcome: SyncStatements::Skipped })
+            .collect()),
+        Err(failure) => Err(failure.into()),
+    }
+}
+
+/// Fetches the new statements of those of the login's `accounts` that
+/// `wanted` names, in the open dialog of `login`; one result per account,
+/// in its order. The user may skip a TAN or approval the bank asks for one
+/// account: its statements are [`SyncStatements::Skipped`], and the next
+/// account has its turn in the same dialog.
+pub fn fetch_with_sync<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    accounts: &[Account],
+    wanted: &[AccountRef],
+) -> Vec<SyncStatementsResult> {
+    login.let_user_skip();
+    let turns = login.each_account(
+        accounts,
+        wanted,
+        |account| account,
+        |login, index, _, account| {
+            login.op().emit(Event::Progress(Progress::Statements { account: index }));
+            match fetch_account(login, index, account) {
+                Ok(statements) => Ok(SyncStatements::Fetched(statements)),
+                Err(Failure::Skipped) => Ok(SyncStatements::Skipped),
+                Err(failure) => Err(failure),
+            }
+        },
+    );
+    wanted
+        .iter()
+        .zip(turns)
+        .map(|(account, turn)| SyncStatementsResult {
+            account: account.clone(),
+            outcome: match turn {
+                Turn::Taken(Ok(outcome)) => outcome,
+                Turn::Taken(Err(error)) => SyncStatements::Failed(error),
+                Turn::NeverCame(_) => SyncStatements::NotTried,
+            },
+        })
+        .collect()
 }
 
 /// The new statements of `account`, the request's account number `index`,

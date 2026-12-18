@@ -113,7 +113,12 @@ impl Database {
         let attachments =
             self.attachments.iter().filter(|a| a.transaction_id.is_some_and(|id| ids.contains(&id))).cloned().collect();
         Some(Database {
-            account_groups: vec![AccountGroup { id: 1, name: String::new(), accounts: vec![account] }],
+            account_groups: vec![AccountGroup {
+                id: 1,
+                name: String::new(),
+                accounts: vec![account],
+                show_total: false,
+            }],
             transactions,
             attachments,
             dismissed_bookings: self

@@ -151,18 +151,27 @@ impl PasswordDialog {
         focus.grab_focus();
     }
 
+    /// Makes the fields wait while the password changes. The focus moves
+    /// from them to the button first, which stays sensitive, says that it
+    /// is busy and takes no second click (`submit`); see
+    /// `crate::widgets::move_focus_from`.
     fn set_busy(&self, busy: bool) {
-        self.change.set_sensitive(!busy);
+        let rows = [self.current.upcast_ref(), self.new.upcast_ref(), self.confirm.upcast_ref()];
+        if busy {
+            crate::widgets::move_focus_from(&rows, &self.change);
+        }
         self.dialog.set_can_close(!busy);
-        for row in [&self.current, &self.new, &self.confirm] {
+        for row in rows {
             row.set_sensitive(!busy);
         }
+        self.change.update_state(&[gtk::accessible::State::Busy(busy)]);
     }
 
     /// Changes the password; to a weak one only once the user
     /// `confirmed_weak` it.
     fn submit(self: &Rc<Self>, confirmed_weak: bool) {
-        if !self.change.is_sensitive() {
+        // Busy (see `set_busy`).
+        if !self.current.is_sensitive() {
             return;
         }
         self.error.set_visible(false);

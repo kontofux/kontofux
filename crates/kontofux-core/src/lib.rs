@@ -52,6 +52,7 @@ pub mod reports;
 mod robustness;
 mod schema;
 mod settings;
+mod statement_schedule;
 mod storage;
 mod sync;
 #[cfg(any(test, feature = "test-support"))]
@@ -84,7 +85,9 @@ pub use attachments::{
 pub use backups::{BackupClass, BackupEntry, BackupId, BackupKind, BackupReason, PasswordEra, KEEP_BEFORE_CHANGE};
 pub use bank_link::{LinkDecision, LinkError, LinkProposal};
 pub use crypto::{BlobKey, DatabaseKey};
-pub use database::{AccountDeletion, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError};
+pub use database::{
+    AccountDeletion, ArrangeError, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError,
+};
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
 pub use import::{ImportAccountMatch, ImportSummary, ParsedStatement, MAX_IMPORT_FILE_LEN};
@@ -109,6 +112,7 @@ pub use settings::{
     AutoLock, BackupInterval, BackupSettings, ColorPalette, DecimalSeparator, FlickerSettings, Language, Settings,
     SettingsError,
 };
+pub use statement_schedule::{Pause, StatementAttempt, StatementFetch, StatementOutcome, StatementSchedule, Weekday};
 pub use storage::{
     BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, Conversion, CopyError, DatabaseFile,
     OutsideVersion, ReplacedFile, Restored, SaveReport, UnlockedDatabase,
@@ -118,33 +122,6 @@ pub use sync::{
     MAX_DISMISSED_PER_ACCOUNT, MAX_STATEMENTS_PER_ACCOUNT,
 };
 pub use transactions::Transactions;
-
-/// Income and spending for the most recent month present in the transaction
-/// history, split by currency: amounts in different currencies are never
-/// added together (a sum of EUR and USD is not a meaningful number).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FinancialSummary {
-    /// Year and month the summary covers (the most recent one with any
-    /// transaction), or `None` if there's no transaction history yet.
-    ///
-    /// Deliberately not a pre-formatted label: turning this into display
-    /// text needs a localized month name, which is a UI concern this
-    /// crate has no gettext dependency to provide (see
-    /// `kontofux-gnome`'s `i18n` module).
-    pub period: Option<(i32, u32)>,
-    /// One entry per currency that had any transaction in `period`, sorted
-    /// by currency code; a currency with no activity that month is simply
-    /// absent rather than listed with zeroes.
-    pub by_currency: Vec<CurrencyFlow>,
-}
-
-/// One currency's income/spending for a [`FinancialSummary`]. Both amounts
-/// are non-negative and in the same currency.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CurrencyFlow {
-    pub income: Money,
-    pub spending: Money,
-}
 
 /// A granularity for [`Database::balance_history`]'s chart data.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

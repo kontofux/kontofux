@@ -366,7 +366,7 @@ pub(crate) fn list(database_path: &Path, reference_key_block: Option<&[u8]>) -> 
         let kind = match leftovers::file_kind(file_name, &name) {
             Some(Kind::Backup) => BackupKind::Previous,
             Some(Kind::MigrationOriginal) => {
-                let schema = name[file_name.len()..].trim_start_matches(".v").trim_end_matches(".bak").parse();
+                let schema = leftovers::migration_original_schema(&name[file_name.len()..]);
                 BackupKind::Original { schema: schema.unwrap_or(0) }
             }
             Some(Kind::Damaged) => BackupKind::Damaged,

@@ -325,14 +325,14 @@ fn sync_depot_safely(login: &DepotLogin, holdings: Vec<u8>, movements: Vec<u8>) 
         holdings: true,
         depot_movements: Some(november),
     };
-    let request = FetchRequest { accounts: vec![fetch], movements_without_tan: false };
+    let request = FetchRequest { accounts: vec![fetch], movements_without_tan: false, statements: vec![] };
     let results = app.run(
         |script| answers(script, &[fixtures::PIN, fixtures::TAN, fixtures::TAN]),
         |backend, op| backend.fetch_account_data(op, &connection(), &request),
     );
     let Ok(results) = results else { return 0 };
     let mut read = 0;
-    for result in &results {
+    for result in &results.accounts {
         assert_eq!(result.validate(), Ok(()), "within the protocol's bounds: {result:?}");
         if let Ok(data) = &result.outcome {
             read += data.holdings.as_ref().map_or(0, |holdings| holdings.positions.len());

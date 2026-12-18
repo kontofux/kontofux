@@ -26,13 +26,15 @@
 // `salary` which income starts report periods and `periods` lays them
 // out. `Analysis` (`analysis`) is the snapshot reports are computed from,
 // `aggregate`, `budgets`, `uncategorised`, `recurring` and `forecast` its
-// queries; `alerts` picks what of them needs attention.
+// queries; `usual` says what earlier periods let expect and `alerts` picks
+// what needs attention.
 
 mod aggregate;
 mod alerts;
 mod analysis;
 mod budgets;
 mod builtin;
+mod change;
 mod edit;
 mod forecast;
 mod model;
@@ -45,15 +47,19 @@ mod stats;
 mod text;
 mod transfers;
 mod uncategorised;
+mod usual;
 
-pub use aggregate::{Averages, CategoryLine, CategoryTrendPoint, LineKind, Pace, PeriodReport, Selection, TrendPoint};
+pub use aggregate::{
+    Average, CategoryLine, CategoryTrendPoint, LineKind, Pace, PeriodReport, Selection, TrendPoint, Usual, UsualAmount,
+};
 pub use alerts::{needs_attention, AlertLevel, Attention, MAX_ATTENTION_ITEMS};
 pub use analysis::Analysis;
 pub use budgets::{BudgetPace, BudgetStatus, BudgetSuggestion, PausedBudget, BUDGET_NEAR_PERMILLE};
 pub(crate) use builtin::default_categories;
 pub use builtin::{builtin_rules, BuiltinMatcher, BuiltinRule};
+pub use change::{Gap, GapReason, Moved, PeriodChange};
 pub use edit::{CategoryDeletion, CategoryPlacement, ConditionError, ReportDataError};
-pub use forecast::{DuePayment, Forecast, ForecastDay, ProjectedDay, Projection, Shortfall};
+pub use forecast::{AheadPayment, DuePayment, Forecast, ForecastDay, ProjectedDay, Projection, Shortfall};
 pub use model::{
     Budget, BudgetLimit, BuiltinCategory, Cadence, Category, CategoryColor, CategoryRole, CategoryRule, Direction,
     ManualRecurring, OtherAccount, OtherAccountKind, PayeeKey, PayerKey, PeriodMode, PeriodOwner, RecurringDecision,
@@ -77,6 +83,7 @@ pub use transfers::{
     PAIR_WINDOW_DAYS,
 };
 pub use uncategorised::{UncategorisedGroup, UncategorisedGroups};
+pub use usual::{MAX_USUAL_PERIODS, MIN_USUAL_PERIODS};
 
 /// Most categories a database may hold.
 pub const MAX_CATEGORIES: usize = 1_000;

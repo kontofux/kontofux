@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 pub mod account_dialog;
+pub mod account_groups;
 pub mod accounts;
 pub mod address_book;
 pub mod amount_entry;
@@ -49,6 +50,7 @@ pub mod depot_payments;
 pub mod depot_rows;
 pub mod detail_row;
 pub mod dev_mode;
+pub mod development;
 pub mod flicker;
 pub mod forecast_chart;
 pub mod host;
@@ -59,6 +61,7 @@ pub mod import_dialog;
 pub mod lifecycle;
 pub mod message;
 pub mod order_review;
+pub mod overview;
 pub mod palette;
 pub mod password_dialog;
 pub mod paths;
@@ -81,6 +84,9 @@ pub mod search_text;
 pub mod search_warmup;
 pub mod session;
 pub mod settings_dialog;
+pub mod sidebar_moves;
+pub mod statement_fetch;
+pub mod statement_schedule;
 pub mod statements_view;
 pub mod tan_image;
 pub mod transaction_details;

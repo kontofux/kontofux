@@ -42,6 +42,13 @@
                     <property name="title" translatable="yes">Group Name</property>
                   </object>
                 </child>
+                <child>
+                  <object class="AdwSwitchRow" id="show_total_row">
+                    <property name="use-markup">False</property>
+                    <property name="title" translatable="yes">Show Total</property>
+                    <property name="subtitle" translatable="yes">The sum of its accounts, in the account list</property>
+                  </object>
+                </child>
               </object>
             </child>
             <child>

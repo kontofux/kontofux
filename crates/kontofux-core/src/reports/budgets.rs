@@ -40,14 +40,18 @@
 // counting as spending (its role changed) is paused: left out of the
 // figures and trends, listed by `paused_budgets` so the user can remove it
 // (or change the role back, which resumes it as it was).
+//
+// How fast a budget is spent is judged without fixed costs: rent paid in
+// full on the first day is neither nearly used up nor too fast.
 
-use super::aggregate::{money, Class, Filter, MIN_HISTORY_PERIODS};
+use super::aggregate::{money, Class, Filter};
 use super::alerts::AlertLevel;
 use super::analysis::{Analysis, NONE};
 use super::model::{Budget, CategoryRole};
 use super::periods::Period;
+use super::recurring::MIN_FORECAST_CONFIDENCE;
 use super::scope::ReportScope;
-use super::stats::median;
+use super::usual::typical;
 use crate::{Currency, Money, MoneyError};
 
 /// Points above the elapsed share of the period at which spending counts
@@ -92,10 +96,11 @@ pub struct BudgetStatus {
 pub enum BudgetPace {
     OnTrack,
     /// In the current period: more of the budget used than of the period
-    /// passed (by more than 10 points), but less than 90 %.
+    /// passed (by more than 10 points), but less than 90 %; payments that
+    /// recur monthly or less often are left out on both sides.
     AbovePace,
     /// In the current period: at least 90 % of what is available used,
-    /// not more.
+    /// not more; without recurring payments, like `AbovePace`.
     Near,
     /// More spent than available.
     Over,
@@ -135,11 +140,11 @@ pub struct PausedBudget {
 /// What a budget for a category could be, from earlier periods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BudgetSuggestion {
-    /// The median spent per period.
+    /// What is usually spent per period (see `reports::usual`).
     pub typical: Money,
     /// `typical` rounded up to 10 major units.
     pub amount: Money,
-    /// How many complete periods it looked at (2 to 6).
+    /// How many complete periods it is from (3 to 12).
     pub periods: usize,
 }
 
@@ -150,6 +155,9 @@ struct Tracked<'a> {
     carried: i128,
     /// Money out less money in, this period.
     net: i128,
+    /// Of the money out, fixed costs: payments that recur monthly or less
+    /// often.
+    fixed: i128,
     count: usize,
     /// It had a limit in an earlier period (rollover starts there).
     started: bool,
@@ -183,7 +191,7 @@ impl Analysis {
             .filter_map(|budget| {
                 let category = self.budget_category(budget)?;
                 limit_for(budget, &period, filter.currency)?;
-                Some(Tracked { budget, category, carried: 0, net: 0, count: 0, started: false })
+                Some(Tracked { budget, category, carried: 0, net: 0, fixed: 0, count: 0, started: false })
             })
             .collect();
         if tracked.is_empty() {
@@ -217,6 +225,7 @@ impl Analysis {
         for (offset, current) in periods.iter().enumerate().take(index + 1).skip(first) {
             for t in &mut tracked {
                 t.net = 0;
+                t.fixed = 0;
                 t.count = 0;
             }
             self.add_spent(&filter, current, &targets, &mut tracked);
@@ -243,6 +252,7 @@ impl Analysis {
                     let spent = t.net.max(0);
                     let credited = if t.budget.rollover { (-t.net).max(0) } else { 0 };
                     let available = i128::from(limit.minor()) + carried + credited;
+                    let fixed = t.fixed.min(spent);
                     Ok(BudgetStatus {
                         budget_id: t.budget.id,
                         category: t.budget.category_id,
@@ -252,7 +262,7 @@ impl Analysis {
                         available: money(available, filter.currency)?,
                         spent: money(spent, filter.currency)?,
                         remaining: money(available - spent, filter.currency)?,
-                        pace: pace(spent, available, elapsed),
+                        pace: pace(spent - fixed, available - fixed, elapsed),
                         rollover: t.budget.rollover,
                         count: t.count,
                     })
@@ -262,36 +272,38 @@ impl Analysis {
     }
 
     /// What a budget for `category` (with its children) could be in
-    /// `scope`: the median spent (refunds lowering it, never below zero, as
-    /// budgets count) in the up to six complete periods before the current
-    /// one, rounded up. `None` with
-    /// fewer than two such periods or nothing spent, and for an unknown
-    /// category.
+    /// `scope`: what is usually spent (refunds lowering it, never below
+    /// zero, as budgets count) per complete period before the current one,
+    /// rounded up. `None` with fewer than three such periods or nothing
+    /// usually spent, and for an unknown category.
     pub fn budget_suggestion(&self, scope: ReportScope, category: u64) -> Result<Option<BudgetSuggestion>, MoneyError> {
         let Some(&wanted) = self.category_index.get(&category) else { return Ok(None) };
         let filter = self.filter(scope);
-        let history = self.history_periods(&filter, self.current_period(scope));
-        if history.len() < MIN_HISTORY_PERIODS {
-            return Ok(None);
-        }
-        let mut spent: Vec<i128> = history
+        let current = self.current_period(scope);
+        let rare = self.rare_payments(&filter, filter.periods()[current].start);
+        let spent: Vec<i128> = filter
+            .complete_before(current)
             .iter()
             .map(|period| {
                 self.rows_between(period.start, period.end)
                     .iter()
-                    .filter(|row| self.counts_towards(self.classify(row, &filter), wanted))
+                    .filter(|row| !rare.has(row) && self.counts_towards(self.classify(row, &filter), wanted))
                     .map(|row| -i128::from(row.amount))
                     .sum::<i128>()
                     .max(0)
             })
             .collect();
-        let Some(typical) = median(&mut spent).filter(|&typical| typical > 0) else { return Ok(None) };
+        let Some(usual) = typical(&spent) else { return Ok(None) };
+        let typical = usual.value - rare.sum_of(|class| self.counts_towards(Some(class), wanted));
+        if typical <= 0 {
+            return Ok(None);
+        }
         let step = SUGGESTION_STEP_MAJOR * 10i128.pow(filter.currency.exponent());
         let amount = (typical + step - 1) / step * step;
         Ok(Some(BudgetSuggestion {
             typical: money(typical, filter.currency)?,
             amount: money(amount, filter.currency)?,
-            periods: history.len(),
+            periods: usual.periods,
         }))
     }
 
@@ -326,8 +338,14 @@ impl Analysis {
             if c == NONE {
                 continue;
             }
+            let fixed = row.amount < 0
+                && self.recurring.get(row.series as usize).is_some_and(|detected| {
+                    let series = &detected.series;
+                    series.cadence.is_monthly_or_longer() && series.confidence >= MIN_FORECAST_CONFIDENCE
+                });
             for &slot in &targets[c as usize] {
                 tracked[slot].net -= i128::from(row.amount);
+                tracked[slot].fixed += if fixed { -i128::from(row.amount) } else { 0 };
                 tracked[slot].count += 1;
             }
         }

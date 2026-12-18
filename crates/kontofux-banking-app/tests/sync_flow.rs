@@ -99,6 +99,7 @@ impl FakeBackend {
             min_len: 6,
             max_len: 6,
             numeric: true,
+            skippable: false,
         };
         let tan = op.ask_tan(prompt).map_err(BankError::from)?;
         if tan.expose() != TAN {
@@ -218,7 +219,7 @@ impl BankBackend for FakeBackend {
         op: &Operation,
         _connection: &ConnectionRef,
         fetch: &FetchRequest,
-    ) -> Result<Vec<AccountFetchResult>, BankError> {
+    ) -> Result<kontofux_banking::FetchedData, BankError> {
         Self::pin(op)?;
         let oldest_without_tan = TODAY.add_days(-89);
         if fetch.accounts.iter().filter_map(|a| a.transactions).any(|range| range.from < oldest_without_tan) {
@@ -260,7 +261,7 @@ impl BankBackend for FakeBackend {
             };
             results.push(AccountFetchResult { account: account.account.clone(), outcome });
         }
-        Ok(results)
+        Ok(results.into())
     }
 }
 
@@ -367,7 +368,7 @@ fn the_plan(db: &Database, options: SyncOptions) -> ConnectionPlan {
 
 fn results(outcome: Result<Response, BankError>) -> Vec<AccountFetchResult> {
     match outcome {
-        Ok(Response::AccountData(results)) => results,
+        Ok(Response::AccountData(data)) => data.accounts,
         other => panic!("expected account data, got {other:?}"),
     }
 }

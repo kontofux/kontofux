@@ -15,15 +15,17 @@
 //! ([`Approval::wait`], [`Operation::pause`](kontofux_banking::Operation::pause)).
 //! A check the user asked for that finds no approval yet asks the user
 //! again. Once the bank allows no further check (`polls_left` is 0), the
-//! user gives up, or a check could not be sent for want of the record (the
-//! library's store), the challenge is cancelled: the library then keeps an
-//! order as in doubt, since the approval may have been given all the same.
+//! user gives up or skips it, or a check could not be sent for want of the
+//! record (the library's store), the challenge is cancelled: the library
+//! then keeps an order as in doubt, since the approval may have been given
+//! all the same. Where the user may skip the call, anything but the user's
+//! Cancel skips it.
 //! The checks themselves write the record best effort, so they need no
 //! checkpoint and an approval may take as many as the bank allows.
 
 use std::time::{Duration, Instant};
 
-use kontofux_banking::{Approval, DecoupledPrompt, WaitEnd};
+use kontofux_banking::{Approval, DecoupledPrompt, Interrupted, WaitEnd};
 use kontofux_fints_banking::blocking::{Stepped, Store, Transport};
 use kontofux_fints_banking::ops::Operation as Call;
 use kontofux_fints_banking::protocol::Error as CoreError;
@@ -50,15 +52,15 @@ pub(super) fn approve<T: Transport, S: Store, O: Request + Call>(
         if prompt.polls_left() == Some(0) {
             log::info!("the bank allows no further check of the approval");
             drop(approval);
-            return session.resume(challenge.cancel());
+            return session.give_up(challenge.cancel(), false);
         }
         let automatic = prompt.automatic_polling_allowed();
         let earliest = Instant::now() + super::bounded_wait(prompt.wait());
         let open = match approval.as_mut() {
             Some(open) => open,
-            None => match op.await_approval(decoupled_prompt(prompt, retry)) {
+            None => match op.await_approval(decoupled_prompt(prompt, retry, session.skippable())) {
                 Ok(opened) => approval.insert(opened),
-                Err(_) => return session.resume(challenge.cancel()),
+                Err(declined) => return session.give_up(challenge.cancel(), declined == Interrupted::Cancelled),
             },
         };
         match wait(open, earliest, automatic) {
@@ -68,12 +70,13 @@ pub(super) fn approve<T: Transport, S: Store, O: Request + Call>(
                 approval = None;
                 retry = true;
                 let left = earliest.saturating_duration_since(Instant::now());
-                if !left.is_zero() && op.pause(left).is_err() {
-                    return session.resume(challenge.cancel());
+                let paused = if left.is_zero() { Ok(()) } else { op.pause(left) };
+                if let Err(stopped) = paused {
+                    return session.give_up(challenge.cancel(), stopped == Interrupted::Cancelled);
                 }
             }
             // The prompt is closed already.
-            Err(()) => return session.resume(challenge.cancel()),
+            Err(declined) => return session.give_up(challenge.cancel(), declined == Interrupted::Cancelled),
         }
         match session.resume(challenge.poll())? {
             Ok(Step::Challenge(unsent)) if matches!(unsent.not_sent(), Some(CoreError::Store(_))) => {
@@ -81,7 +84,7 @@ pub(super) fn approve<T: Transport, S: Store, O: Request + Call>(
                 // again would fail the same way.
                 log::warn!("the approval could not be checked: the backend's record could not be stored");
                 drop(approval);
-                return session.resume(unsent.cancel());
+                return session.give_up(unsent.cancel(), false);
             }
             Ok(Step::Challenge(Challenge::Decoupled(pending))) => challenge = pending,
             // Approved (or refused, or another challenge): the prompt
@@ -92,26 +95,27 @@ pub(super) fn approve<T: Transport, S: Store, O: Request + Call>(
 }
 
 /// Waits on the open prompt until `earliest` if the adapter may check by
-/// itself, else until the user asks. `Err` if the user gave up or the
-/// operation stopped.
-fn wait(approval: &mut Approval<'_>, earliest: Instant, automatic: bool) -> Result<WaitEnd, ()> {
+/// itself, else until the user asks. `Err` if the user gave up or skipped
+/// it, or the operation stopped.
+fn wait(approval: &mut Approval<'_>, earliest: Instant, automatic: bool) -> Result<WaitEnd, Interrupted> {
     loop {
         let timeout = if automatic { earliest.saturating_duration_since(Instant::now()) } else { Duration::MAX };
         match approval.wait(timeout) {
             Ok(WaitEnd::Elapsed) if !automatic => {}
-            Ok(end) => return Ok(end),
-            Err(_) => return Err(()),
+            other => return other,
         }
     }
 }
 
-/// The app's prompt for the bank's approval request `prompt`.
-fn decoupled_prompt(prompt: &kontofux_fints_banking::DecoupledPrompt, retry: bool) -> DecoupledPrompt {
+/// The app's prompt for the bank's approval request `prompt`; `skippable`
+/// if the user may skip it.
+fn decoupled_prompt(prompt: &kontofux_fints_banking::DecoupledPrompt, retry: bool, skippable: bool) -> DecoupledPrompt {
     DecoupledPrompt {
         text: registration::scrub(prompt.text()).into_owned(),
         polls_left: prompt.polls_left(),
         automatic: prompt.automatic_polling_allowed(),
         retry,
         payee_check: prompt.payee().and_then(payee::shown_check),
+        skippable,
     }
 }

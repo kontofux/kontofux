@@ -6,6 +6,7 @@
  */
 
 use super::*;
+use crate::development::Development;
 use kontofux_core::depot::{EntryDraft, SecurityDraft, Trade};
 use kontofux_core::Isin;
 
@@ -97,42 +98,54 @@ fn row(rows: &[PositionRow], id: u64) -> &PositionRow {
 
 #[test]
 fn each_selection_has_the_pages_its_content_needs() {
-    use AccountType::{Checking, Depot};
-    let one = |types: &[(u64, AccountType)], single| Pages::of(scope_content(types, single));
-    type Case<'a> = (&'a [(u64, AccountType)], bool, ScopeContent, Pages);
-    let cases: [Case; 6] = [
-        (&[(7, Depot)], true, ScopeContent::OneDepot(7), Pages { holdings: true, transactions: false, reports: false }),
-        (&[(7, Depot)], false, ScopeContent::OnlyDepots, Pages { holdings: false, transactions: true, reports: false }),
-        (&[(7, Depot), (8, Depot)], false, ScopeContent::OnlyDepots, one(&[(1, Depot), (2, Depot)], false)),
-        (
-            &[(7, Depot), (1, Checking)],
-            false,
-            ScopeContent::Mixed,
-            Pages { holdings: false, transactions: true, reports: true },
-        ),
-        (&[(1, Checking)], true, ScopeContent::Mixed, Pages { holdings: false, transactions: true, reports: true }),
-        (&[], false, ScopeContent::Mixed, Pages { holdings: false, transactions: true, reports: true }),
+    use AccountType::{Checking, Depot, Savings};
+    let pages = |holdings, ledger| Pages { holdings, transactions: ledger, reports: ledger };
+    // Accounts in the sidebar's order, one account selected itself; the
+    // depots, a cash account, the depot selected itself; the pages.
+    type Case<'a> = (&'a [(u64, AccountType)], bool, &'a [u64], bool, Option<u64>, Pages);
+    let cases: [Case; 8] = [
+        (&[(7, Depot)], true, &[7], false, Some(7), pages(true, false)),
+        // A group with one depot: its Holdings, no empty Transactions page.
+        (&[(7, Depot)], false, &[7], false, None, pages(true, false)),
+        (&[(7, Depot), (8, Depot)], false, &[7, 8], false, None, pages(true, false)),
+        // A mixed group: everything.
+        (&[(1, Savings), (7, Depot)], false, &[7], true, None, pages(true, true)),
+        // All Accounts, depots in the sidebar's order.
+        (&[(8, Depot), (1, Checking), (7, Depot)], false, &[8, 7], true, None, pages(true, true)),
+        (&[(1, Checking)], true, &[], true, None, pages(false, true)),
+        (&[(1, Checking), (2, Savings)], false, &[], true, None, pages(false, true)),
+        // An empty group keeps the pages its first account will have.
+        (&[], false, &[], false, None, pages(false, true)),
     ];
-    for (accounts, single, content, pages) in cases {
-        assert_eq!(scope_content(accounts, single), content, "{accounts:?}");
-        assert_eq!(Pages::of(content), pages, "{accounts:?}");
+    for (accounts, single, depots, cash, selected, expected) in cases {
+        let content = ScopeContent::of(accounts, single);
+        assert_eq!(content, ScopeContent { depots: depots.to_vec(), cash, single }, "{accounts:?}");
+        assert_eq!(content.selected_depot(), selected, "{accounts:?}");
+        assert_eq!(content.is_empty(), accounts.is_empty(), "{accounts:?}");
+        let pages = Pages::of(&content);
+        assert_eq!(pages, expected, "{accounts:?}");
+        let shown = [OVERVIEW_PAGE, HOLDINGS_PAGE, TRANSACTIONS_PAGE, REPORTS_PAGE, STATEMENTS_PAGE];
+        assert_eq!(pages.count(), shown.iter().filter(|page| pages.shows(page)).count(), "{accounts:?}");
     }
 }
 
 #[test]
 fn a_page_that_disappears_falls_back_to_the_overview() {
-    let depot = Pages::of(ScopeContent::OneDepot(1));
-    let cash = Pages::of(ScopeContent::Mixed);
-    let only_depots = Pages::of(ScopeContent::OnlyDepots);
+    use AccountType::{Checking, Depot};
+    let depot = Pages::of(&ScopeContent::of(&[(1, Depot)], true));
+    let cash = Pages::of(&ScopeContent::of(&[(1, Checking)], true));
+    let mixed = Pages::of(&ScopeContent::of(&[(1, Checking), (2, Depot)], false));
     for (pages, shown, fallback) in [
         (depot, TRANSACTIONS_PAGE, Some(OVERVIEW_PAGE)),
         (depot, REPORTS_PAGE, Some(OVERVIEW_PAGE)),
         (depot, HOLDINGS_PAGE, None),
         (depot, OVERVIEW_PAGE, None),
+        (depot, STATEMENTS_PAGE, None),
         (cash, HOLDINGS_PAGE, Some(OVERVIEW_PAGE)),
         (cash, REPORTS_PAGE, None),
-        (only_depots, REPORTS_PAGE, Some(OVERVIEW_PAGE)),
-        (only_depots, TRANSACTIONS_PAGE, None),
+        (mixed, HOLDINGS_PAGE, None),
+        (mixed, TRANSACTIONS_PAGE, None),
+        (mixed, REPORTS_PAGE, None),
     ] {
         assert_eq!(pages.fallback(shown), fallback, "{pages:?} {shown}");
     }
@@ -204,24 +217,27 @@ fn a_rows_texts_say_value_gain_and_what_is_unknown_also_in_words() {
     let rows = position_rows(&database, DEPOT, 2026);
     let statement = Some(day(6, 1));
 
-    let texts = position_texts(row(&rows, etf), statement, settings());
+    let texts = position_texts(row(&rows, etf), statement, None, settings());
     assert_eq!(texts.subtitle, "IE00B4L5Y983 · 15 × 110,00 €");
-    assert_eq!((texts.value.as_str(), texts.gain.as_str(), texts.loss), ("1.650,00 €", "+50,00 € · +3,1 %", false));
+    assert_eq!(
+        (texts.value.as_str(), texts.gain.as_str(), texts.development),
+        ("1.650,00 €", "+50,00 € · +3,1 %", Development::Better)
+    );
     assert_eq!(texts.accessible, "World ETF, value 1.650,00 €, gain 50,00 € (3,1 %)");
 
-    let texts = position_texts(row(&rows, bond), statement, settings());
+    let texts = position_texts(row(&rows, bond), statement, None, settings());
     assert_eq!(texts.gain, "cost unknown");
     assert_eq!(texts.accessible, "Bund 2030, value 298,50 €, cost unknown");
 
-    let texts = position_texts(row(&rows, stock), statement, settings());
+    let texts = position_texts(row(&rows, stock), statement, None, settings());
     assert_eq!((texts.subtitle.as_str(), texts.value.as_str()), ("DE0005140008", ""));
     assert_eq!(texts.gain, "Realised +40,00 €");
-    assert_eq!(texts.accessible, "Example AG, Realised +40,00 €, closed");
+    assert_eq!(texts.accessible, "Example AG, realised gain 40,00 €, closed");
 }
 
 #[test]
 fn a_loss_is_marked_and_read_as_a_loss_and_an_older_price_is_named() {
-    let mut row = PositionRow::bare(1, &depot().0).unwrap();
+    let mut row = PositionRow::bare(DEPOT, 1, &depot().0).unwrap();
     row.quantity = Some(units("2"));
     row.price = Some(per_unit("10"));
     row.price_date = Some(day(12, 2));
@@ -230,10 +246,10 @@ fn a_loss_is_marked_and_read_as_a_loss_and_an_older_price_is_named() {
     row.cost_known = true;
     row.mismatch = true;
 
-    let texts = position_texts(&row, Some(day(12, 9)), settings());
+    let texts = position_texts(&row, Some(day(12, 9)), None, settings());
 
     assert_eq!(texts.subtitle, "IE00B4L5Y983 · 2 × 10,00 € · price from 2 Dec");
-    assert_eq!((texts.gain.as_str(), texts.loss), ("-5,00 € · -20,0 %", true));
+    assert_eq!((texts.gain.as_str(), texts.development), ("-5,00 € · -20,0 %", Development::Worse));
     assert!(texts.warning.is_some());
     assert!(texts.accessible.contains("loss 5,00 € (20,0 %)"), "{}", texts.accessible);
     assert!(texts.accessible.ends_with("quantity your bank reports."), "{}", texts.accessible);
@@ -241,7 +257,7 @@ fn a_loss_is_marked_and_read_as_a_loss_and_an_older_price_is_named() {
 
 #[test]
 fn positions_sort_by_value_name_or_gain_with_unknown_figures_last() {
-    let base = PositionRow::bare(1, &depot().0).unwrap();
+    let base = PositionRow::bare(DEPOT, 1, &depot().0).unwrap();
     let make = |id, name: &str, value: Option<i64>, gain: Option<i64>| PositionRow {
         security_id: id,
         name: name.into(),
@@ -274,7 +290,7 @@ fn closed_positions_follow_under_their_heading_and_a_type_filter_keeps_them() {
             .iter()
             .map(|item| match item {
                 HoldingsItem::Position(row) => Some(row.security_id),
-                HoldingsItem::ClosedHeading { .. } => None,
+                HoldingsItem::ClosedHeading { .. } | HoldingsItem::Depot(_) => None,
             })
             .collect()
     };
@@ -318,23 +334,31 @@ fn the_distribution_shares_the_known_values_by_type() {
 }
 
 #[test]
-fn each_header_gain_is_marked_as_a_loss_by_its_own_sign() {
+fn each_header_gain_is_coloured_by_its_own_sign_and_read_with_its_word() {
     let (database, ..) = depot();
     let rows = position_rows(&database, DEPOT, 2026);
     let summary = depot_summary(&database, DEPOT, &rows);
     let gain = |minor: i64| Gain { amount: eur(minor), ..summary.unrealised.unwrap() };
     let cases = [
-        // (unrealised, realised this year, unrealised a loss, realised a loss)
-        (Some(gain(5_000)), Some(eur(-4_000)), false, true),
-        (Some(gain(-5_000)), Some(eur(4_000)), true, false),
-        (Some(gain(-5_000)), Some(eur(-4_000)), true, true),
-        (None, None, false, false),
+        // (unrealised, realised this year, their developments)
+        (Some(gain(5_000)), Some(eur(-4_000)), Development::Better, Development::Worse),
+        (Some(gain(-5_000)), Some(eur(4_000)), Development::Worse, Development::Better),
+        (Some(gain(-5_000)), Some(eur(-4_000)), Development::Worse, Development::Worse),
+        (Some(gain(0)), Some(eur(0)), Development::Same, Development::Same),
+        (None, None, Development::Same, Development::Same),
     ];
-    for (unrealised, realised, unrealised_loss, realised_loss) in cases {
+    for (unrealised, realised, unrealised_development, realised_development) in cases {
         let summary = DepotSummary { unrealised, realised_this_year: realised, ..summary.clone() };
-        assert_eq!(unrealised_text(&summary, settings()).1, unrealised_loss, "{unrealised:?}");
-        assert_eq!(realised_text(&summary, Currency::EUR, settings()).1, realised_loss, "{realised:?}");
+        assert_eq!(unrealised_text(&summary, settings()).development, unrealised_development, "{unrealised:?}");
+        assert_eq!(
+            realised_text(&summary, Currency::EUR, settings()).development,
+            realised_development,
+            "{realised:?}"
+        );
     }
+    let summary = DepotSummary { unrealised: Some(gain(-5_000)), realised_this_year: Some(eur(4_000)), ..summary };
+    assert!(unrealised_text(&summary, settings()).spoken.starts_with("loss 50,00 €"));
+    assert_eq!(realised_text(&summary, Currency::EUR, settings()).spoken, "gain 40,00 €");
 }
 
 #[test]
@@ -349,17 +373,17 @@ fn the_header_adds_up_the_known_gains_and_says_what_it_leaves_out() {
     assert_eq!(summary.unrealised.map(|gain| gain.amount), Some(eur(5_000)));
     assert_eq!((summary.unrealised_left_out, summary.realised_left_out), (1, 0));
     assert_eq!(summary.realised_this_year, Some(eur(4_000)));
-    assert_eq!(unrealised_text(&summary, settings()), ("+50,00 € · +3,1 %".to_string(), false));
+    assert_eq!(unrealised_text(&summary, settings()).text, "+50,00 € · +3,1 %");
     assert_eq!(realised_heading(2026), "Realised in 2026");
-    assert_eq!(realised_text(&summary, Currency::EUR, settings()), ("+40,00 €".to_string(), false));
+    assert_eq!(realised_text(&summary, Currency::EUR, settings()).text, "+40,00 €");
     assert_eq!(left_out_text(&summary).as_deref(), Some("Without 1 position whose gain isn’t known."));
     assert_eq!(prices_text(&summary), "Prices as of 1 June 2026 · entered by you");
     assert_eq!(stale_prices_text(&summary, day(6, 6)), None);
     assert_eq!(stale_prices_text(&summary, day(6, 8)).as_deref(), Some("The prices are 7 days old."));
     let nothing = DepotSummary { realised_this_year: None, realised_left_out: 0, ..summary.clone() };
-    assert_eq!(realised_text(&nothing, Currency::EUR, settings()), ("0,00 €".to_string(), false));
+    assert_eq!(realised_text(&nothing, Currency::EUR, settings()).text, "0,00 €");
     let unknown = DepotSummary { realised_this_year: None, realised_left_out: 1, ..summary };
-    assert_eq!(realised_text(&unknown, Currency::EUR, settings()), (UNKNOWN.to_string(), false));
+    assert_eq!(realised_text(&unknown, Currency::EUR, settings()).text, UNKNOWN);
 }
 
 #[test]
@@ -389,13 +413,13 @@ fn an_entrys_row_says_what_happened_what_it_cost_and_where_it_came_from() {
         rows.iter().find(|r| r.entry.security_id == security && r.entry.date.month() == month).unwrap()
     };
 
-    let buy = entry_texts(find(etf, 2), true, settings());
+    let buy = entry_texts(find(etf, 2), true, None, settings());
     assert_eq!(buy.title, "World ETF");
     assert_eq!(buy.subtitle, "2026-02-04 · Buy 5 × 120,00 € · entered by you");
     assert_eq!(buy.amount, Some(eur(-60_000)));
     assert_eq!(buy.accessible, "World ETF, 2026-02-04 · Buy 5 × 120,00 € · entered by you, -600,00 €");
 
-    let transfer = entry_texts(find(bond, 1), false, settings());
+    let transfer = entry_texts(find(bond, 1), false, None, settings());
     assert_eq!(transfer.title, "Transfer In 3 · cost unknown");
     assert_eq!((transfer.subtitle.as_str(), transfer.amount), ("2026-01-10 · entered by you", None));
 
@@ -403,7 +427,7 @@ fn an_entrys_row_says_what_happened_what_it_cost_and_where_it_came_from() {
     excluded.entry.state = EntryState::Excluded;
     excluded.entry.payment = kontofux_core::depot::PaymentLink::Chosen(1);
     excluded.entry.kind = EntryKind::Split { new: 4, old: 1 };
-    let texts = entry_texts(&excluded, false, settings());
+    let texts = entry_texts(&excluded, false, None, settings());
     assert_eq!(texts.title, "Split 1:4");
     assert_eq!(texts.status.as_deref(), Some("Not counted"));
     assert!(texts.linked && texts.accessible.ends_with("Not counted, Linked to its payment"), "{}", texts.accessible);
@@ -467,6 +491,7 @@ fn a_linked_depot_says_when_its_bank_sends_nothing_or_needs_a_tan() {
         holdings,
         holdings_tan_required: tan,
         depot_movements: Availability::NotOffered,
+        statements_tan_required: false,
     };
     let nothing = services(Availability::NotOffered, false);
     assert!(bank_note(true, Some(&nothing), false).unwrap().contains("doesn’t provide statements"));
@@ -486,4 +511,342 @@ fn a_linked_depot_says_when_its_bank_sends_nothing_or_needs_a_tan() {
 fn a_long_list_of_entries_is_shown_in_full_on_the_movements_page() {
     assert_eq!(more_entries_text(DETAIL_ENTRIES), None);
     assert_eq!(more_entries_text(DETAIL_ENTRIES + 1).as_deref(), Some("Show All 101 Purchases and Sales"));
+}
+
+// ---------------------------------------------------------------------------
+// Several depots
+// ---------------------------------------------------------------------------
+
+const SECOND: u64 = 3;
+
+/// [`depot`] and a second depot (3) that holds the same ETF (2 units), a fund
+/// (1 unit, at a loss) and the same stock, bought and sold; prices on 1 June.
+/// Returns the database and the ETF, stock, bond and fund.
+fn two_depots() -> (Database, u64, u64, u64, u64) {
+    let (mut database, etf, stock, bond) = depot();
+    let second = database.add_account("Investments", "Retirement".into(), AccountType::Depot, eur(0));
+    assert_eq!(second, SECOND);
+    let fund = database
+        .add_security(SecurityDraft {
+            isin: None,
+            wkn: None,
+            name: "Global Fund".into(),
+            currency: Some(Currency::EUR),
+            quantity_kind: QuantityKind::Units,
+            kind: Some(SecurityKind::Fund),
+        })
+        .unwrap();
+    for draft in [
+        entry(etf, day(5, 5), EntryKind::Buy(trade("2", "100", 20_000))),
+        entry(fund, day(5, 6), EntryKind::Buy(trade("1", "50", 5_000))),
+        entry(stock, day(3, 3), EntryKind::Buy(trade("1", "50", 5_000))),
+        entry(stock, day(4, 3), EntryKind::Sell(trade("1", "55", 5_500))),
+    ] {
+        database.add_security_entry(SECOND, draft).unwrap();
+    }
+    database.record_manual_snapshot(SECOND, day(6, 1), &[(etf, per_unit("110")), (fund, per_unit("40"))]).unwrap();
+    (database, etf, stock, bond, fund)
+}
+
+fn pages_of(database: &Database, today: Date) -> Vec<DepotPage> {
+    [DEPOT, SECOND].into_iter().map(|id| depot_page(database, id, today).unwrap()).collect()
+}
+
+/// Each item as (depot, security): a depot's heading has no security, the
+/// closed positions' heading neither.
+fn keys(items: &[HoldingsItem]) -> Vec<(Option<u64>, Option<u64>)> {
+    items
+        .iter()
+        .map(|item| match item {
+            HoldingsItem::Depot(heading) => (Some(heading.account_id), None),
+            HoldingsItem::Position(row) => (Some(row.account_id), Some(row.security_id)),
+            HoldingsItem::ClosedHeading { .. } => (None, None),
+        })
+        .collect()
+}
+
+fn heading_of(items: &[HoldingsItem], account_id: u64) -> &DepotHeading {
+    items
+        .iter()
+        .find_map(|item| match item {
+            HoldingsItem::Depot(heading) if heading.account_id == account_id => Some(&**heading),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn one_depots_page_is_what_its_holdings_tab_always_showed() {
+    let (database, ..) = depot();
+    let today = day(6, 2);
+
+    let page = depot_page(&database, DEPOT, today).unwrap();
+
+    let rows = position_rows(&database, DEPOT, 2026);
+    assert_eq!(page.rows, rows);
+    assert_eq!(page.summary, depot_summary(&database, DEPOT, &rows));
+    assert_eq!((page.name.as_str(), page.currency), ("Broker", Currency::EUR));
+    assert_eq!(page.statement_date, Some(day(6, 1)));
+    assert_eq!(page.menu, depot_edit::holdings_menu(false, None, true, true));
+    assert_eq!(page.note, None);
+    assert_eq!(depot_page(&database, 99, today), None);
+}
+
+#[test]
+fn several_depots_list_their_positions_under_a_heading_each_also_the_same_security() {
+    let (database, etf, stock, bond, fund) = two_depots();
+    let pages = pages_of(&database, day(6, 2));
+
+    let items = holdings_items_by_depot(&pages, PositionSort::Value, None, true);
+
+    let (first, second) = (Some(DEPOT), Some(SECOND));
+    assert_eq!(
+        keys(&items),
+        [
+            (first, None),
+            (first, Some(etf)),
+            (first, Some(bond)),
+            (second, None),
+            (second, Some(etf)),
+            (second, Some(fund)),
+            (None, None),
+            // Closed ones by name; the same security in both depots order.
+            (first, Some(stock)),
+            (second, Some(stock)),
+        ]
+    );
+    assert_eq!(items[6], HoldingsItem::ClosedHeading { count: 2, expanded: true });
+    for page in &pages {
+        let heading = heading_of(&items, page.account_id);
+        assert_eq!((heading.value, heading.gain), (page.summary.value, page.summary.unrealised));
+        assert_eq!((heading.name.as_str(), heading.menu), (page.name.as_str(), page.menu));
+    }
+    assert_eq!(heading_of(&items, SECOND).value, Some(eur(26_000)));
+
+    let collapsed = holdings_items_by_depot(&pages, PositionSort::Value, None, false);
+    assert_eq!(collapsed.len(), 7, "{collapsed:?}");
+    let by_name = holdings_items_by_depot(&pages, PositionSort::Name, None, false);
+    let order = [(first, None), (first, Some(bond)), (first, Some(etf)), (second, None), (second, Some(fund))];
+    assert_eq!(keys(&by_name)[..5], order, "sorted inside each depot");
+}
+
+#[test]
+fn a_type_filter_leaves_out_depots_without_a_match_and_their_headings_sum_what_is_shown() {
+    let (mut database, etf, _, bond, fund) = two_depots();
+    let pages = pages_of(&database, day(6, 2));
+
+    let etfs = holdings_items_by_depot(&pages, PositionSort::Value, Some(SecurityKind::Etf), false);
+    let (first, second) = (Some(DEPOT), Some(SECOND));
+    assert_eq!(keys(&etfs), [(first, None), (first, Some(etf)), (second, None), (second, Some(etf)), (None, None)]);
+    let heading = heading_of(&etfs, DEPOT);
+    assert_eq!(heading.value, Some(eur(165_000)), "the ETF's value, not the depot's");
+    assert_eq!(heading.gain.map(|gain| gain.amount), Some(eur(5_000)));
+    assert_eq!(heading_of(&etfs, SECOND).gain.map(|gain| gain.amount), Some(eur(2_000)));
+
+    let bonds = holdings_items_by_depot(&pages, PositionSort::Value, Some(SecurityKind::Bond), false);
+    assert_eq!(keys(&bonds), [(first, None), (first, Some(bond)), (None, None)], "the second depot has none");
+    assert_eq!(heading_of(&bonds, DEPOT).gain, None, "the bond's cost isn't known");
+    let funds = holdings_items_by_depot(&pages, PositionSort::Value, Some(SecurityKind::Fund), false);
+    assert_eq!(keys(&funds), [(second, None), (second, Some(fund)), (None, None)]);
+    assert_eq!(kinds_present(&pages.iter().flat_map(|page| page.rows.clone()).collect::<Vec<_>>()).len(), 3);
+
+    // A position without a price: the heading's sum isn't known.
+    let unpriced = security(&mut database, "DE0007164600", "Unpriced AG", SecurityKind::Stock);
+    database.add_security_entry(SECOND, entry(unpriced, day(5, 7), EntryKind::Buy(trade("1", "10", 1_000)))).unwrap();
+    let mut pages = pages_of(&database, day(6, 2));
+    let fund_row = pages[1].rows.iter_mut().find(|row| row.security_id == fund).unwrap();
+    fund_row.kind = SecurityKind::Stock;
+    let stocks = holdings_items_by_depot(&pages, PositionSort::Value, Some(SecurityKind::Stock), false);
+    assert_eq!(keys(&stocks)[..3], [(second, None), (second, Some(fund)), (second, Some(unpriced))]);
+    assert_eq!(heading_of(&stocks, SECOND).value, None);
+    assert_eq!(heading_texts(heading_of(&stocks, SECOND), settings()).value, UNKNOWN);
+}
+
+#[test]
+fn several_depots_add_up_their_figures_only_where_all_are_known_in_one_currency() {
+    let (database, ..) = two_depots();
+    let pages = pages_of(&database, day(6, 2));
+
+    let summary = combined_summary(&pages);
+
+    assert_eq!(summary.value, Some(eur(194_850 + 26_000)));
+    assert_eq!(summary.prices, None);
+    assert_eq!(summary.unrealised.map(|gain| gain.amount), Some(eur(5_000 + 2_000 - 1_000)));
+    assert_eq!(summary.unrealised_left_out, 1, "the bond");
+    assert_eq!(realised_text(&summary, Currency::EUR, settings()).text, "+45,00 €");
+    assert_eq!(left_out_text(&summary).as_deref(), Some("Without 1 position whose gain isn’t known."));
+
+    let mut unknown = pages.clone();
+    unknown[1].summary.value = None;
+    assert_eq!(combined_summary(&unknown).value, None);
+    let mut dollars = pages.clone();
+    let usd = Money::from_minor(500, Currency::new("USD").unwrap());
+    dollars[1].summary.value = Some(Money::from_minor(26_000, Currency::new("USD").unwrap()));
+    for row in &mut dollars[1].rows {
+        if row.realised_this_year != YearGain::NoSales {
+            row.realised_this_year = YearGain::Known(usd);
+        }
+        // Its open positions in dollars too, value and gain.
+        row.value = row.value.map(|value| Money::from_minor(value.minor(), usd.currency()));
+        if let Some(gain) = &mut row.gain {
+            gain.amount = Money::from_minor(gain.amount.minor(), usd.currency());
+        }
+    }
+    let summary = combined_summary(&dollars);
+    assert_eq!(summary.value, None);
+    assert_eq!(summary.unrealised, None, "gains in euros and dollars aren't added");
+    assert_eq!(unrealised_text(&summary, settings()).text, UNKNOWN);
+    assert_eq!(realised_text(&summary, Currency::EUR, settings()).text, UNKNOWN);
+    assert_eq!(left_out_text(&summary), left_out_text(&combined_summary(&pages)), "no position left out");
+}
+
+#[test]
+fn realised_gains_that_overflow_are_unknown_not_a_partial_sum() {
+    let (database, ..) = depot();
+    let mut rows = position_rows(&database, DEPOT, 2026);
+    let huge = Money::from_minor(i64::MAX, Currency::EUR);
+    let mut more = rows.clone();
+    for row in rows.iter_mut().chain(&mut more) {
+        if row.realised_this_year != YearGain::NoSales {
+            row.realised_this_year = YearGain::Known(huge);
+        }
+    }
+    rows.extend(more.clone());
+    rows.extend(more);
+
+    let summary = depot_summary(&database, DEPOT, &rows);
+
+    assert_eq!(summary.realised_this_year, None);
+    assert_eq!(realised_text(&summary, Currency::EUR, settings()).text, UNKNOWN);
+}
+
+#[test]
+fn a_depots_heading_names_it_its_figures_and_old_prices_also_in_words() {
+    let (database, ..) = two_depots();
+    let items = holdings_items_by_depot(&pages_of(&database, day(6, 2)), PositionSort::Value, None, false);
+
+    let texts = heading_texts(heading_of(&items, SECOND), settings());
+
+    assert_eq!(texts.title, "Retirement");
+    assert_eq!((texts.value.as_str(), texts.subtitle), ("260,00 €", None));
+    assert_eq!((texts.gain.as_str(), texts.development), ("+10,00 € · +4,0 %", Development::Better));
+    assert_eq!(texts.accessible, "Retirement, value 260,00 €, gain 10,00 € (4,0 %)");
+
+    let items = holdings_items_by_depot(&pages_of(&database, day(6, 9)), PositionSort::Value, None, false);
+    let texts = heading_texts(heading_of(&items, SECOND), settings());
+    assert_eq!(texts.subtitle.as_deref(), Some("prices from 1 Jun"));
+    assert!(texts.accessible.ends_with(", prices from 1 Jun"), "{}", texts.accessible);
+}
+
+#[test]
+fn among_several_depots_closed_positions_and_movements_name_their_depot() {
+    let (database, _, stock, ..) = two_depots();
+    let pages = pages_of(&database, day(6, 2));
+    let closed = pages[1].rows.iter().find(|row| row.security_id == stock).unwrap();
+
+    let texts = position_texts(closed, pages[1].statement_date, Some("Retirement"), settings());
+    assert!(texts.subtitle.starts_with("Retirement · "), "{}", texts.subtitle);
+    assert!(texts.accessible.starts_with("Example AG, Retirement, "), "{}", texts.accessible);
+
+    let rows = depots_movement_rows(&database, &[DEPOT, SECOND]);
+    let order: Vec<(u64, u32, u32)> =
+        rows.iter().map(|row| (row.entry.account_id, row.entry.date.month(), row.entry.date.day())).collect();
+    assert_eq!(
+        order,
+        [(SECOND, 5, 6), (SECOND, 5, 5), (SECOND, 4, 3), (DEPOT, 4, 2), (SECOND, 3, 3), (DEPOT, 3, 2)]
+            .into_iter()
+            .chain([(DEPOT, 2, 4), (DEPOT, 1, 10), (DEPOT, 1, 4)])
+            .collect::<Vec<_>>()
+    );
+    let texts = entry_texts(&rows[0], true, Some("Retirement"), settings());
+    assert_eq!(texts.title, "Global Fund");
+    assert!(texts.subtitle.starts_with("Retirement · "), "{}", texts.subtitle);
+    assert_eq!(only_security_text("World ETF", None), "Only “World ETF”");
+    assert_eq!(only_security_text("World ETF", Some("Retirement")), "Only “World ETF” in “Retirement”");
+}
+
+#[test]
+fn several_depots_bank_notes_are_named_by_depot() {
+    let (database, ..) = two_depots();
+    let mut pages = pages_of(&database, day(6, 2));
+    assert_eq!(depots_note(&pages), None);
+
+    pages[1].note = Some(tan_note());
+
+    let note = depots_note(&pages).unwrap();
+    assert!(note.starts_with("Retirement: Your bank asks for a TAN"), "{note}");
+    assert!(!note.contains('\n'), "one line per note");
+}
+
+#[test]
+fn the_depots_of_a_selection_follow_the_sidebars_order_after_a_move() {
+    use crate::accounts::AccountFilter;
+    let mut database = Database::default();
+    let broker = database.add_account("Retirement", "Broker".into(), AccountType::Depot, eur(0));
+    let savings = database.add_account("Retirement", "Savings".into(), AccountType::Savings, eur(0));
+    let fund = database.add_account("Retirement", "Fund".into(), AccountType::Depot, eur(0));
+    let other = database.add_account("Other", "Other Depot".into(), AccountType::Depot, eur(0));
+    let group = database.group_of(fund).unwrap().id;
+    let content = |database: &Database, filter| ScopeContent::of_filter(database, filter);
+    assert_eq!(content(&database, AccountFilter::Group(group)).depots, [broker, fund]);
+    assert!(content(&database, AccountFilter::Group(group)).cash);
+
+    assert!(database.place_account(fund, group, Some(broker)).unwrap());
+
+    assert_eq!(content(&database, AccountFilter::Group(group)).depots, [fund, broker], "the group's new order");
+    assert_eq!(content(&database, AccountFilter::All).depots, [fund, broker, other]);
+    let other_group = database.group_of(other).unwrap().id;
+    assert!(database.place_group(other_group, Some(group)).unwrap());
+    assert_eq!(content(&database, AccountFilter::All).depots, [other, fund, broker], "groups in their order");
+    let single = content(&database, AccountFilter::Account(savings));
+    assert_eq!((single.depots.len(), single.cash, single.single), (0, true, true));
+    assert_eq!(content(&database, AccountFilter::Account(broker)).selected_depot(), Some(broker));
+}
+
+#[test]
+fn a_new_empty_depot_is_worth_nothing_and_keeps_the_sums_known() {
+    let (mut database, ..) = two_depots();
+    let new = database.add_account("Bank", "New Depot".into(), AccountType::Depot, eur(0));
+    let today = day(6, 2);
+    let mut pages = pages_of(&database, today);
+    let empty = depot_page(&database, new, today).unwrap();
+    assert_eq!(empty.summary.value, Some(eur(0)));
+    pages.push(empty);
+
+    assert_eq!(combined_summary(&pages).value, Some(eur(194_850 + 26_000)));
+    let items = holdings_items_by_depot(&pages, PositionSort::Value, None, true);
+    assert_eq!(heading_texts(heading_of(&items, new), settings()).value, "0,00 €");
+
+    // One with an entry but no prices yet is unknown, not nothing.
+    let security = database.securities()[0].id;
+    let entry = EntryDraft {
+        security_id: security,
+        date: day(6, 1),
+        settlement_date: None,
+        kind: EntryKind::TransferIn {
+            quantity: kontofux_core::Quantity { kind: kontofux_core::QuantityKind::Units, value: "1".parse().unwrap() },
+            cost: None,
+        },
+        payment: kontofux_core::depot::PaymentLink::Open,
+        note: None,
+    };
+    database.add_security_entry(new, entry).unwrap();
+    assert_eq!(depot_page(&database, new, today).unwrap().summary.value, None);
+}
+
+#[test]
+fn among_several_depots_an_open_row_names_its_depot_to_screen_readers_only() {
+    let (database, ..) = two_depots();
+    let pages = pages_of(&database, day(6, 2));
+    let open = pages[0].rows.iter().find(|row| !row.closed).unwrap();
+
+    let alone = position_texts(open, pages[0].statement_date, None, settings());
+    let among = position_texts_among(open, pages[0].statement_date, Some("Broker"), settings());
+
+    assert_eq!(among.subtitle, alone.subtitle, "the heading above says whose");
+    assert_eq!(among.accessible, alone.accessible.replacen(&open.name, &format!("{}, Broker", open.name), 1));
+    assert_eq!(position_texts_among(open, None, None, settings()), position_texts(open, None, None, settings()));
+    let closed = pages.iter().flat_map(|page| &page.rows).find(|row| row.closed).unwrap();
+    let texts = position_texts_among(closed, None, Some("Broker"), settings());
+    assert!(texts.subtitle.starts_with("Broker"), "{}", texts.subtitle);
 }

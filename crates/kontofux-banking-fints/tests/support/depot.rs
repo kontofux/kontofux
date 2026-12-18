@@ -145,12 +145,12 @@ pub fn depot_fetch(account: &AccountRef, holdings: bool, movements: Option<DateR
 /// Fetches `fetch`, answering the PIN and a TAN for each page a bank that
 /// wants one may send.
 pub fn fetch(app: &mut App, accounts: Vec<AccountFetch>) -> Vec<Result<AccountData, BankError>> {
-    fetch_all(app, FetchRequest { accounts, movements_without_tan: false })
+    fetch_all(app, FetchRequest { accounts, movements_without_tan: false, statements: vec![] })
 }
 
 /// [`fetch`] as a synchronization of all accounts asks.
 pub fn fetch_without_tan(app: &mut App, accounts: Vec<AccountFetch>) -> Vec<Result<AccountData, BankError>> {
-    fetch_all(app, FetchRequest { accounts, movements_without_tan: true })
+    fetch_all(app, FetchRequest { accounts, movements_without_tan: true, statements: vec![] })
 }
 
 fn fetch_all(app: &mut App, request: FetchRequest) -> Vec<Result<AccountData, BankError>> {
@@ -158,7 +158,7 @@ fn fetch_all(app: &mut App, request: FetchRequest) -> Vec<Result<AccountData, Ba
         |script| answers(script, &[fixtures::PIN, fixtures::TAN, fixtures::TAN, fixtures::TAN, fixtures::TAN]),
         |backend, op| backend.fetch_account_data(op, &connection(), &request),
     );
-    let results = results.unwrap();
+    let results = results.unwrap().accounts;
     for result in &results {
         assert!(result.validate().is_ok(), "what the backend sends is valid: {result:?}");
     }

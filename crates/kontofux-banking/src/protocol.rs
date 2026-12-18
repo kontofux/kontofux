@@ -27,17 +27,16 @@ use crate::orders::{OrderRequest, OrderResult, PreparedOrder, MAX_SETTLED_ORDERS
 use crate::prompt::{Answer, Event, Prompt};
 use crate::sandbox::SandboxReport;
 use crate::types::{
-    validate_new_fints_login, validate_tan_medium, AccountFetchResult, AccountRef, AccountStatementsResult,
-    BankDirectoryEntry, Capabilities, ClientInfo, ConnectionRef, FetchRequest, ImportFileRequest, ImportedFile,
-    LoginInfo, LoginReport, RemoteAccount, RemoteSecurityMovement, RemoteTransaction, Statement, StatementsRequest,
-    TanMediumInfo,
+    validate_new_fints_login, validate_tan_medium, AccountRef, AccountStatementsResult, BankDirectoryEntry,
+    Capabilities, ClientInfo, ConnectionRef, FetchRequest, FetchedData, ImportFileRequest, ImportedFile, LoginInfo,
+    LoginReport, RemoteAccount, RemoteSecurityMovement, RemoteTransaction, Statement, StatementsRequest, TanMediumInfo,
 };
 use crate::validate::{self, ensure, Validate};
 
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 28;
+pub const PROTOCOL_VERSION: u32 = 32;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -231,7 +230,9 @@ pub enum Request {
     /// What the backend can do. Needs no backend state.
     Capabilities,
     Setup(SetupRequest),
-    /// Fetches balances and transactions. May prompt for PIN and TAN.
+    /// Fetches balances and transactions, and then the new electronic
+    /// statements of some accounts if asked to. May prompt for PIN and TAN;
+    /// a TAN for the statements the user may skip ([`Request::may_skip`]).
     FetchAccountData {
         connection: ConnectionRef,
         fetch: FetchRequest,
@@ -303,7 +304,26 @@ impl Request {
     /// statement documents are acknowledged to the bank. Other requests
     /// never wait for the database.
     pub fn may_checkpoint(&self) -> bool {
-        self.sends_order() || matches!(self, Request::FetchStatements { .. })
+        self.sends_order() || self.statement_accounts() > 0
+    }
+
+    /// Whether the backend may offer to skip a TAN or approval
+    /// ([`Prompt::is_skippable`]): only for the statements fetched along
+    /// with a sync, which another day's sync fetches again. Whatever else a
+    /// request asks a TAN for is what the user started it for.
+    pub fn may_skip(&self) -> bool {
+        matches!(self, Request::FetchAccountData { fetch, .. } if !fetch.statements.is_empty())
+    }
+
+    /// For how many accounts the request fetches electronic statements: a
+    /// document names its account by its index among them. 0 for a request
+    /// that brings no documents.
+    pub fn statement_accounts(&self) -> usize {
+        match self {
+            Request::FetchStatements { request, .. } => request.accounts.len(),
+            Request::FetchAccountData { fetch, .. } => fetch.statements.len(),
+            _ => 0,
+        }
     }
 
     /// Whether this request can be stopped half-way without leaving
@@ -452,8 +472,7 @@ impl Request {
 pub enum Response {
     Capabilities(Capabilities),
     Setup(SetupResponse),
-    /// One result per requested account, in the request's order.
-    AccountData(Vec<AccountFetchResult>),
+    AccountData(FetchedData),
     /// One result per requested account, in the request's order.
     Statements(Vec<AccountStatementsResult>),
     /// What an imported file holds.
@@ -584,8 +603,8 @@ pub enum ServiceMessage {
     /// at the next [`ServiceMessage::Checkpoint`], which follows the
     /// documents it covers (the backend acknowledges them to the bank only
     /// after that). A frame of its own: documents may be large. Only for
-    /// [`Request::FetchStatements`]; `account` indexes the request's
-    /// accounts.
+    /// a request with [`Request::statement_accounts`], of which `account`
+    /// is the index.
     Statement {
         request: RequestId,
         account: u32,
@@ -754,10 +773,7 @@ impl Validate for Response {
         match self {
             Response::Capabilities(capabilities) => capabilities.validate(),
             Response::Setup(setup) => setup.validate(),
-            Response::AccountData(data) => {
-                validate::items("account_data", data, validate::MAX_CHOICES)?;
-                crate::types::validate_account_data_totals(data)
-            }
+            Response::AccountData(data) => data.validate(),
             Response::Statements(results) => results.as_slice().validate(),
             Response::Imported(file) => file.validate(),
             Response::Prepared(prepared) => prepared.validate(),
@@ -1022,8 +1038,15 @@ mod tests {
 
     #[test]
     fn only_orders_and_statements_may_checkpoint() {
-        let statements = crate::types::StatementsRequest { accounts: vec![] };
-        assert!(Request::FetchStatements { connection: connection_of(Some("1")), request: statements }.may_checkpoint());
+        let connection = || connection_of(Some("1"));
+        let statements = crate::types::StatementsRequest { accounts: vec![AccountRef::default()] };
+        assert!(Request::FetchStatements { connection: connection(), request: statements }.may_checkpoint());
+        let sync = |statements| Request::FetchAccountData {
+            connection: connection(),
+            fetch: FetchRequest { accounts: vec![], statements, movements_without_tan: true },
+        };
+        assert!(sync(vec![AccountRef::default()]).may_checkpoint());
+        assert!(!sync(vec![]).may_checkpoint(), "a sync that brings no documents never waits for the database");
         assert!(
             !Request::Setup(SetupRequest::RefreshAccounts { connection: connection_of(Some("1")) }).may_checkpoint()
         );
@@ -1074,7 +1097,11 @@ mod tests {
             Request::Setup(SetupRequest::RefreshAccounts { connection: connection() }),
             Request::FetchAccountData {
                 connection: connection(),
-                fetch: crate::types::FetchRequest { accounts: vec![], movements_without_tan: false },
+                fetch: crate::types::FetchRequest {
+                    accounts: vec![],
+                    movements_without_tan: false,
+                    statements: vec![],
+                },
             },
             Request::FetchStatements {
                 connection: connection(),

@@ -39,11 +39,12 @@ pub mod payee;
 
 use kontofux_banking::types::{
     AccountFetchResult, AccountRef, AccountStatements, AccountStatementsResult, Capabilities, ConnectionProtocol,
-    ConnectionRef, FetchRequest, StatementsRequest, SupportedOperations, SupportedTanKinds,
+    ConnectionRef, FetchRequest, FetchedData, StatementsRequest, SupportedOperations, SupportedTanKinds,
+    SyncStatements, SyncStatementsResult,
 };
 use kontofux_banking::{
     AccountData, BankBackend, BankError, BankErrorKind, Event, LoginInfo, LoginStatus, Operation, OrderRequest,
-    OrderResult, PreparedOrder, RemoteAccount, ScheduledTransfer, SecretPrompt, SetupRequest, SetupResponse,
+    OrderResult, PreparedOrder, Progress, RemoteAccount, ScheduledTransfer, SecretPrompt, SetupRequest, SetupResponse,
     StandingOrder, TanMethodInfo,
 };
 use kontofux_model::offline_demo::{self, DemoAccount};
@@ -250,21 +251,37 @@ impl BankBackend for DemoBackend {
         op: &Operation,
         connection: &ConnectionRef,
         fetch: &FetchRequest,
-    ) -> Result<Vec<AccountFetchResult>, BankError> {
+    ) -> Result<FetchedData, BankError> {
         serves(connection)?;
         log_in(op)?;
-        Ok(fetch
-            .accounts
-            .iter()
-            .map(|asked| AccountFetchResult {
-                account: asked.account.clone(),
-                outcome: demo_account(&asked.account).map(|_| AccountData {
-                    transactions: asked.transactions.map(|_| Vec::new()),
-                    read_range: asked.transactions,
-                    ..AccountData::default()
-                }),
+        let accounts = (0..)
+            .zip(&fetch.accounts)
+            .map(|(index, asked)| {
+                op.emit(Event::Progress(Progress::AccountData { account: index }));
+                AccountFetchResult {
+                    account: asked.account.clone(),
+                    outcome: demo_account(&asked.account).map(|_| AccountData {
+                        transactions: asked.transactions.map(|_| Vec::new()),
+                        read_range: asked.transactions,
+                        ..AccountData::default()
+                    }),
+                }
             })
-            .collect())
+            .collect();
+        let statements = (0..)
+            .zip(&fetch.statements)
+            .map(|(index, account)| {
+                op.emit(Event::Progress(Progress::Statements { account: index }));
+                SyncStatementsResult {
+                    account: account.clone(),
+                    outcome: match demo_account(account) {
+                        Ok(_) => SyncStatements::Fetched(AccountStatements::default()),
+                        Err(error) => SyncStatements::Failed(error),
+                    },
+                }
+            })
+            .collect();
+        Ok(FetchedData { accounts, statements })
     }
 
     fn fetch_statements(
@@ -275,12 +292,14 @@ impl BankBackend for DemoBackend {
     ) -> Result<Vec<AccountStatementsResult>, BankError> {
         serves(connection)?;
         log_in(op)?;
-        Ok(request
-            .accounts
-            .iter()
-            .map(|account| AccountStatementsResult {
-                account: account.clone(),
-                outcome: demo_account(account).map(|_| AccountStatements::default()),
+        Ok((0..)
+            .zip(&request.accounts)
+            .map(|(index, account)| {
+                op.emit(Event::Progress(Progress::Statements { account: index }));
+                AccountStatementsResult {
+                    account: account.clone(),
+                    outcome: demo_account(account).map(|_| AccountStatements::default()),
+                }
             })
             .collect())
     }
@@ -386,7 +405,7 @@ pub(crate) mod tests {
         for other in [other_login, real_bank] {
             assert_eq!(serves(&other).unwrap_err().kind, BankErrorKind::NotFound);
             let script = ScriptedInteraction::new();
-            let fetch = FetchRequest { accounts: vec![], movements_without_tan: false };
+            let fetch = FetchRequest { accounts: vec![], movements_without_tan: false, statements: vec![] };
             let error = backend.fetch_account_data(&operation(&script), &other, &fetch).unwrap_err();
             assert_eq!(error.kind, BankErrorKind::NotFound);
             assert!(script.prompts().is_empty(), "refused before anything is asked");
@@ -406,18 +425,27 @@ pub(crate) mod tests {
             depot_movements: None,
         };
         let stranger = AccountRef { iban: Some("DE53123456780000004300".into()), ..AccountRef::default() };
-        let fetch = FetchRequest { accounts: vec![asked(account(0)), asked(stranger)], movements_without_tan: false };
+        let fetch = FetchRequest {
+            accounts: vec![asked(account(0)), asked(stranger)],
+            movements_without_tan: false,
+            statements: vec![],
+        };
 
         let results = DemoBackend::on(today()).fetch_account_data(&operation(&script), &connection(), &fetch).unwrap();
 
-        assert!(results.iter().zip(&fetch.accounts).all(|(result, asked)| result.answers(asked)));
-        let data = results[0].outcome.as_ref().unwrap();
+        assert!(results.answers(&fetch));
+        let data = results.accounts[0].outcome.as_ref().unwrap();
         assert_eq!((data.transactions.as_deref(), data.read_range), (Some(&[][..]), Some(range)));
         assert_eq!(data.booked_balance, None);
-        assert_eq!(results[1].outcome.as_ref().unwrap_err().kind, BankErrorKind::NotFound);
+        assert_eq!(results.accounts[1].outcome.as_ref().unwrap_err().kind, BankErrorKind::NotFound);
         let prompts = script.prompts();
         assert!(matches!(&prompts[..], [Prompt::Secret(p)] if p.login.as_deref() == Some("demo")), "{prompts:?}");
-        assert_eq!(script.events(), [Event::PinChecked { login: "demo".into(), accepted: true }]);
+        let events = [
+            Event::PinChecked { login: "demo".into(), accepted: true },
+            Event::Progress(Progress::AccountData { account: 0 }),
+            Event::Progress(Progress::AccountData { account: 1 }),
+        ];
+        assert_eq!(script.events(), events);
     }
 
     #[test]

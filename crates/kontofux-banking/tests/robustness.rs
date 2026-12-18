@@ -36,7 +36,7 @@ use kontofux_banking::{
     FieldConversion, FileFormat, ImageFormat, ImportFileRequest, ImportedAccount, InstantStatus, OrderField,
     OrderRequest, OrderResult, OrderSummary, PayeeCheck, PayeeVerificationPrompt, PaymentKind, PaymentOutcome,
     PaymentRequest, PreparedOrder, Prompt, RemoteTransaction, Request, Response, Secret, SecretPrompt, SetupRequest,
-    SupportedOperations, SupportedTanKinds, TanChallenge, TanPrompt, PROTOCOL_VERSION,
+    SupportedOperations, SupportedTanKinds, SyncStatements, TanChallenge, TanPrompt, PROTOCOL_VERSION,
 };
 use kontofux_fuzz::{leb128, text, Campaign, TrackingAllocator};
 use kontofux_model::extras::{keys, ExactAmount, Key, Moment, Record, TimeOfDay, MAX_EXTRAS_RECORDS};
@@ -404,6 +404,7 @@ fn client_messages() -> Vec<ClientMessage> {
                         },
                     ],
                     movements_without_tan: false,
+                    statements: vec![account()],
                 },
             },
         ),
@@ -425,6 +426,7 @@ fn client_messages() -> Vec<ClientMessage> {
         ClientMessage::Answer { prompt: PromptId(2), answer: Answer::Approved },
         ClientMessage::Answer { prompt: PromptId(3), answer: Answer::Cancel },
         ClientMessage::Answer { prompt: PromptId(4), answer: Answer::CheckNow },
+        ClientMessage::Answer { prompt: PromptId(5), answer: Answer::Skip },
         ClientMessage::Cancel { request: RequestId(1) },
         ClientMessage::CheckpointDone { request: RequestId(3), id: CheckpointId(1), stored: true },
         ClientMessage::Shutdown,
@@ -442,6 +444,7 @@ fn service_messages() -> Vec<ServiceMessage> {
             min_len: 6,
             max_len: 6,
             numeric: true,
+            skippable: false,
         })
     };
     let response = |outcome| ServiceMessage::Response { request: RequestId(1), outcome };
@@ -479,6 +482,11 @@ fn service_messages() -> Vec<ServiceMessage> {
             request: RequestId(1),
             event: Event::BankMessage { subject: "Hinweis".into(), text: "Neue Bedingungen ab März".into() },
         },
+        ServiceMessage::Event {
+            request: RequestId(1),
+            event: Event::Progress(kontofux_banking::Progress::Statements { account: 1 }),
+        },
+        ServiceMessage::Event { request: RequestId(1), event: Event::Progress(kontofux_banking::Progress::LoggingIn) },
         prompt(
             1,
             Prompt::Secret(SecretPrompt {
@@ -500,6 +508,7 @@ fn service_messages() -> Vec<ServiceMessage> {
                 automatic: true,
                 retry: true,
                 payee_check: Some(PayeeCheck { result: Some(PayeeVerification::Match), detail: String::new() }),
+                skippable: false,
             }),
         ),
         prompt(
@@ -514,10 +523,20 @@ fn service_messages() -> Vec<ServiceMessage> {
         ),
         ServiceMessage::PromptClosed { request: RequestId(1), prompt: PromptId(1) },
         response(Ok(Response::Capabilities(capabilities()))),
-        response(Ok(Response::AccountData(vec![
-            kontofux_banking::AccountFetchResult { account: account(), outcome: Ok(account_data()) },
-            kontofux_banking::AccountFetchResult { account: account(), outcome: Ok(depot_data()) },
-        ]))),
+        response(Ok(Response::AccountData(kontofux_banking::FetchedData {
+            accounts: vec![
+                kontofux_banking::AccountFetchResult { account: account(), outcome: Ok(account_data()) },
+                kontofux_banking::AccountFetchResult { account: account(), outcome: Ok(depot_data()) },
+            ],
+            statements: [
+                SyncStatements::Fetched(kontofux_banking::AccountStatements { left_at_bank: 2 }),
+                SyncStatements::Skipped,
+                SyncStatements::Failed(BankError::cancelled()),
+                SyncStatements::NotTried,
+            ]
+            .map(|outcome| kontofux_banking::SyncStatementsResult { account: account(), outcome })
+            .into(),
+        }))),
         response(Ok(Response::Imported(kontofux_banking::ImportedFile {
             format: FileFormat::Camt,
             accounts: vec![ImportedAccount {
@@ -922,7 +941,7 @@ fn a_full_message_frame_decodes_into_bounded_memory() {
 fn decodes_within(budget: usize, data: AccountData) {
     let response = ServiceMessage::Response {
         request: RequestId(1),
-        outcome: Ok(Response::AccountData(vec![AccountFetchResult { account: account(), outcome: Ok(data) }])),
+        outcome: Ok(Response::AccountData(vec![AccountFetchResult { account: account(), outcome: Ok(data) }].into())),
     };
     let frame = framing::encode_message(&response).unwrap();
     let payload = &frame[HEADER_LEN..];

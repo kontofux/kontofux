@@ -42,6 +42,8 @@ pub const MAX_PERIODS: usize = 600;
 /// Days after its expected date until a late salary's period starts
 /// anyway (estimated).
 const OVERDUE_GRACE_DAYS: i64 = 20;
+/// A salary fewer days after the one before is early, or an extra.
+const EARLY_DAYS: i64 = 20;
 
 /// A calendar month.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -164,7 +166,16 @@ fn monthly_periods(day: u32, kind: PeriodStart, earliest: Date, today: Date) -> 
 /// Periods from salary to salary; `None` if the anchor has no salary up
 /// to `today`.
 fn salary_periods(anchor: &SalaryAnchor, pay_day: PayDay, earliest: Date, today: Date) -> Option<PeriodPlan> {
-    let salaries: Vec<_> = anchor.payments.iter().filter(|p| p.date <= today).collect();
+    let mut salaries: Vec<_> = anchor.payments.iter().filter(|p| p.date <= today).collect();
+    // A salary soon after the one before (a 13th one in November) starts no
+    // period while the regular one is still due: it may be an extra, judged
+    // once that arrives. One paid early in December starts its period.
+    if let [.., before, last] = salaries.as_slice() {
+        let early = before.date.days_until(last.date) < EARLY_DAYS && last.date.month() != 12;
+        if early && today < pay_day.next_after(before.date) {
+            salaries.pop();
+        }
+    }
     let first = salaries.first()?;
     let mut boundaries: Vec<(Date, PeriodStart)> = Vec::new();
 

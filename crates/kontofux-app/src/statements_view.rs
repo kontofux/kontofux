@@ -5,20 +5,23 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// What the "Statements" dialog covers and says (the GNOME app's
-// `statements_view` is the dialog): the accounts of the sidebar's
-// selection (`Scope`), how a statement is titled, what the bank has to
-// tell with it, and what became of a statement the database was asked to
-// record (one of a deleted account is not kept, so the bank offers it
-// again).
+// The Statements tab (the GNOME app's `statements_view` shows it): the
+// statements of the sidebar's selection (`Scope`), newest first with a
+// heading per year, how each is titled, what the bank has to tell with it,
+// and what the tab says without any.
 
-use kontofux_banking_app::statements::StatementScope;
+use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use kontofux_banking_app::statements::{may_have_statements, StatementScope};
 use kontofux_core::extras::keys;
-use kontofux_core::{AttachmentError, StatementInfo, Timestamp};
+use kontofux_core::{Attachment, AttachmentKind, Database, Date, StatementInfo, Timestamp};
+use kontofux_platform::time;
 
 use crate::accounts::AccountFilter;
 use crate::bank_details::plain_row;
-use crate::dates::{format_date, format_timestamp};
+use crate::dates::{format_date, format_long_date, format_timestamp};
 use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
 
@@ -65,24 +68,32 @@ pub fn notes(info: Option<&StatementInfo>) -> Vec<DetailTexts> {
     .collect()
 }
 
-/// One account a statements dialog covers.
+/// Whether an account's statements can be fetched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fetching {
+    /// The account isn't linked to a bank.
+    NotLinked,
+    /// The bank said that it offers none for the account.
+    NotOffered,
+    Possible,
+}
+
+/// One account of a [`Scope`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopeAccount {
     pub id: u64,
-    pub name: String,
-    /// The account's group in the sidebar, where the dialog covers all
-    /// groups: accounts of different banks often have the same name.
-    pub group: Option<String>,
-    /// Linked to a bank: its statements can be fetched.
-    pub linked: bool,
+    /// What its statements' rows name it, unless the scope is that account
+    /// alone: its name, among all accounts with its group, as accounts of
+    /// different banks often have the same name.
+    pub label: Option<Rc<str>>,
+    pub fetching: Fetching,
 }
 
-/// What a statements dialog shows: the statements of one account, of a
+/// What the Statements tab shows: the statements of one account, of a
 /// group's accounts or of all accounts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope {
     pub filter: AccountFilter,
-    pub title: String,
     /// The accounts covered, in the sidebar's order.
     pub accounts: Vec<ScopeAccount>,
 }
@@ -90,45 +101,36 @@ pub struct Scope {
 impl Scope {
     /// The scope of `filter` in `database`; `None` if its group or account
     /// is gone.
-    pub fn of(database: &kontofux_core::Database, filter: AccountFilter) -> Option<Self> {
-        let scoped = |account: &kontofux_core::Account, group: Option<&str>| ScopeAccount {
+    pub fn of(database: &Database, filter: AccountFilter) -> Option<Self> {
+        let scoped = |account: &kontofux_core::Account, label: Option<String>| ScopeAccount {
             id: account.id,
-            name: account.name.clone(),
-            group: group.map(str::to_owned),
-            linked: database.account_link(account.id).is_some(),
+            label: label.map(Into::into),
+            fetching: match database.account_link(account.id) {
+                None => Fetching::NotLinked,
+                Some(link) if may_have_statements(link) => Fetching::Possible,
+                Some(_) => Fetching::NotOffered,
+            },
         };
-        let groups = &database.account_groups;
-        let (name, accounts) = match filter {
+        let accounts = match filter {
             AccountFilter::All => {
-                let accounts = groups.iter().flat_map(|group| group.accounts.iter().map(move |a| (a, &group.name)));
-                (None, accounts.map(|(account, group)| scoped(account, Some(group))).collect())
+                let groups = database.account_groups.iter();
+                groups
+                    .flat_map(|group| group.accounts.iter().map(move |account| (account, &group.name)))
+                    .map(|(account, group)| scoped(account, Some(account_in_group(&account.name, group))))
+                    .collect()
             }
             AccountFilter::Group(id) => {
-                let group = groups.iter().find(|group| group.id == id)?;
-                (Some(group.name.as_str()), group.accounts.iter().map(|account| scoped(account, None)).collect())
+                let group = database.group(id)?;
+                group.accounts.iter().map(|account| scoped(account, Some(account.name.clone()))).collect()
             }
-            AccountFilter::Account(id) => {
-                let found = database.account(id)?;
-                (Some(found.name.as_str()), vec![scoped(found, None)])
-            }
+            AccountFilter::Account(id) => vec![scoped(database.account(id)?, None)],
         };
-        let title = match name {
-            // Translators: dialog title, e.g. "Statements – Girokonto" (an account's or a group's name).
-            Some(name) => gettext("Statements – {account}").replace("{account}", name),
-            None => gettext("Statements"),
-        };
-        Some(Scope { filter, title, accounts })
+        Some(Scope { filter, accounts })
     }
 
-    /// One account: its statements are listed without a heading, and an
-    /// empty list speaks of "this account".
-    fn is_single_account(&self) -> bool {
-        matches!(self.filter, AccountFilter::Account(_))
-    }
-
-    /// Whether "Fetch New" is offered: some account in scope is linked.
+    /// Whether "Fetch New" is offered: for some account in scope.
     pub fn offers_fetch(&self) -> bool {
-        self.accounts.iter().any(|account| account.linked)
+        self.accounts.iter().any(|account| account.fetching == Fetching::Possible)
     }
 
     /// What "Fetch New" fetches.
@@ -136,27 +138,139 @@ impl Scope {
         statement_scope(self.filter)
     }
 
-    /// What the dialog says while there are no statements.
+    /// Why the tab lists no statements, while there are none.
     pub fn empty_description(&self) -> String {
-        if self.offers_fetch() {
+        let single = matches!(self.filter, AccountFilter::Account(_));
+        if self.accounts.is_empty() {
+            gettext("This group has no accounts yet.")
+        } else if self.offers_fetch() {
             gettext("Electronic statements from your bank appear here once they have been fetched.")
-        } else if self.is_single_account() {
+        } else if self.accounts.iter().any(|account| account.fetching == Fetching::NotOffered) {
+            none_offered_text(self.statement_scope())
+        } else if single {
             gettext("Link this account to a bank connection to fetch its electronic statements.")
         } else {
             gettext("Link an account to a bank connection to fetch its electronic statements.")
         }
     }
+}
 
-    /// The heading of an account's statements, and the line below it: its
-    /// name and, among all accounts, its group; nothing if the dialog is
-    /// about that account alone.
-    pub fn heading<'a>(&self, account: &'a ScopeAccount) -> (&'a str, &'a str) {
-        if self.is_single_account() {
-            ("", "")
-        } else {
-            (&account.name, account.group.as_deref().unwrap_or_default())
+fn account_in_group(account: &str, group: &str) -> String {
+    // Translators: an account and, in brackets, its group, e.g.
+    // "Girokonto (Sparkasse)".
+    let pattern = gettext("{account} ({group})");
+    // The group first: an account's name may contain "{group}".
+    let (before, after) = pattern.split_once("{account}").unwrap_or(("", ""));
+    [&before.replace("{group}", group), account, &after.replace("{group}", group)].concat()
+}
+
+/// One line of the tab's list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatementItem {
+    /// The heading of a year's statements.
+    Year(i32),
+    Statement(StatementRow),
+}
+
+/// A statement as the list shows it. Its texts are made when its row comes
+/// into view ([`Self::texts`]): there can be thousands. It holds no key of
+/// the document; opening it takes the attachment from the database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatementRow {
+    /// The attachment.
+    pub id: u64,
+    /// See [`ScopeAccount::label`].
+    account: Option<Rc<str>>,
+    info: StatementInfo,
+    received: Timestamp,
+    /// The document's size in bytes.
+    pub size: u64,
+}
+
+/// What a statement's row says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatementTexts {
+    pub title: String,
+    pub subtitle: String,
+    /// Not opened yet: marked as "New".
+    pub new: bool,
+    /// All of it, for screen readers.
+    pub accessible: String,
+}
+
+impl StatementRow {
+    /// The texts of its row; `size` is its size as the desktop writes it,
+    /// e.g. "182 kB".
+    pub fn texts(&self, size: &str) -> StatementTexts {
+        let title = statement_title(Some(&self.info), self.received);
+        // Translators: "Received <date> · <file size>".
+        let received = gettext("Received {date} · {size}")
+            .replace("{date}", &format_long_date(received_on(self.received)))
+            .replace("{size}", size);
+        let subtitle = match &self.account {
+            Some(account) => format!("{account} · {received}"),
+            None => received,
+        };
+        let new = !self.info.viewed;
+        let mut accessible = format!("{title}, {subtitle}");
+        if new {
+            accessible = format!("{accessible}, {}", new_text());
         }
+        StatementTexts { title, subtitle, new, accessible }
     }
+
+    /// What the bank has to tell with it, see [`notes`].
+    pub fn notes(&self) -> Vec<DetailTexts> {
+        notes(Some(&self.info))
+    }
+
+    pub fn has_notes(&self) -> bool {
+        !self.notes().is_empty()
+    }
+}
+
+/// The mark of a statement that wasn't opened yet.
+pub fn new_text() -> String {
+    gettext("New")
+}
+
+/// The local day `timestamp` is on.
+fn received_on(timestamp: Timestamp) -> Date {
+    time::local_time(timestamp)
+        .map_or_else(|| Date::from_day_number(timestamp.0.div_euclid(24 * 60 * 60)), |time| time.date)
+}
+
+/// The statements of `scope`'s accounts together, newest first, with a
+/// heading before each year's: by the year the bank numbers it in, else of
+/// its period; within a year by the end of its period, or when it was made
+/// or arrived, and by its number.
+pub fn statement_items(database: &Database, scope: &Scope) -> Vec<StatementItem> {
+    let labels: HashMap<u64, &Option<Rc<str>>> =
+        scope.accounts.iter().map(|account| (account.id, &account.label)).collect();
+    let mut statements: Vec<(i32, Date, StatementRow)> = database
+        .attachments
+        .iter()
+        .filter(|attachment| attachment.kind == AttachmentKind::BankStatement)
+        .filter_map(|attachment| {
+            let account = labels.get(&attachment.account_id?)?;
+            let Attachment { id, size, created_at: received, .. } = *attachment;
+            let info = attachment.statement.clone().unwrap_or_default();
+            let about = info.period_end.or(info.period_start).or(info.extras.get(keys::CREATED_ON));
+            let day = about.unwrap_or_else(|| received_on(received));
+            let year = info.year.unwrap_or_else(|| day.year());
+            Some((year, day, StatementRow { id, account: (*account).clone(), info, received, size }))
+        })
+        .collect();
+    statements.sort_by_key(|(year, day, row)| Reverse((*year, *day, row.info.number, row.received, row.id)));
+    let mut items = Vec::with_capacity(statements.len() + 16);
+    let mut shown = None;
+    for (year, _, row) in statements {
+        if shown.replace(year) != Some(year) {
+            items.push(StatementItem::Year(year));
+        }
+        items.push(StatementItem::Statement(row));
+    }
+    items
 }
 
 /// Which accounts fetching statements for the sidebar's `filter` covers.
@@ -178,39 +292,9 @@ pub fn none_offered_text(scope: StatementScope) -> String {
     }
 }
 
-/// What became of a statement the database was asked to record.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Recorded {
-    Stored,
-    /// The same document is stored already.
-    AlreadyStored,
-    /// Its account was deleted meanwhile, or the database locked: not
-    /// kept, so the bank must offer it again.
-    NotKept,
-}
-
-pub fn recorded(added: Option<Result<u64, AttachmentError>>) -> Recorded {
-    match added {
-        Some(Ok(_)) => Recorded::Stored,
-        Some(Err(AttachmentError::Duplicate(_))) => Recorded::AlreadyStored,
-        Some(Err(AttachmentError::UnknownAccount(_))) | None => Recorded::NotKept,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Regression: a statement of an account deleted while the fetch ran
-    /// counted as neither stored nor failed, so the bank was told it had
-    /// arrived.
-    #[test]
-    fn a_statement_of_a_deleted_account_is_not_kept() {
-        assert_eq!(recorded(Some(Err(AttachmentError::UnknownAccount(3)))), Recorded::NotKept);
-        assert_eq!(recorded(None), Recorded::NotKept);
-        assert_eq!(recorded(Some(Err(AttachmentError::Duplicate(1)))), Recorded::AlreadyStored);
-        assert_eq!(recorded(Some(Ok(1))), Recorded::Stored);
-    }
 
     /// A database with a linked "Giro" and an unlinked "Savings" in "Bank",
     /// and "Cash" in "Wallet".
@@ -242,77 +326,161 @@ mod tests {
         scope.accounts.iter().map(|account| account.id).collect()
     }
 
+    /// Has the bank say whether it offers statements for `account`.
+    fn offer(db: &mut kontofux_core::Database, account: u64, statements: kontofux_core::Availability) {
+        let services = kontofux_core::AccountServices { statements, ..kontofux_core::test_support::no_bank_services() };
+        db.account_links.iter_mut().find(|link| link.account_id == account).unwrap().services = Some(services);
+    }
+
     #[test]
     fn a_scope_covers_the_accounts_of_the_sidebar_selection() {
         let (db, giro, savings, cash) = database();
         let (bank, wallet) = (db.account_groups[0].id, db.account_groups[1].id);
-
-        let all = Scope::of(&db, AccountFilter::All).unwrap();
-        assert_eq!((all.title.as_str(), ids(&all)), ("Statements", vec![giro, savings, cash]));
-        let group = Scope::of(&db, AccountFilter::Group(bank)).unwrap();
-        assert_eq!((group.title.as_str(), ids(&group)), ("Statements – Bank", vec![giro, savings]));
-        let account = Scope::of(&db, AccountFilter::Account(cash)).unwrap();
-        assert_eq!((account.title.as_str(), ids(&account)), ("Statements – Cash", vec![cash]));
-        assert_eq!(ids(&Scope::of(&db, AccountFilter::Group(wallet)).unwrap()), [cash]);
+        for (filter, accounts) in [
+            (AccountFilter::All, vec![giro, savings, cash]),
+            (AccountFilter::Group(bank), vec![giro, savings]),
+            (AccountFilter::Group(wallet), vec![cash]),
+            (AccountFilter::Account(cash), vec![cash]),
+        ] {
+            assert_eq!(ids(&Scope::of(&db, filter).unwrap()), accounts, "{filter:?}");
+        }
+        assert!(Scope::of(&db, AccountFilter::Account(999)).is_none(), "a deleted account");
+        assert!(Scope::of(&db, AccountFilter::Group(999)).is_none(), "a deleted group");
     }
 
     #[test]
-    fn a_scope_of_a_deleted_group_or_account_is_none() {
-        let (db, ..) = database();
-        assert!(Scope::of(&db, AccountFilter::Account(999)).is_none());
-        assert!(Scope::of(&db, AccountFilter::Group(999)).is_none());
-    }
-
-    #[test]
-    fn fetching_is_offered_where_an_account_in_scope_is_linked() {
-        let (db, giro, savings, _) = database();
+    fn fetching_is_offered_where_the_bank_may_have_statements_for_an_account_in_scope() {
+        use kontofux_core::Availability;
+        let (mut db, giro, savings, _) = database();
         let wallet = db.account_groups[1].id;
-        let offers = |filter| Scope::of(&db, filter).unwrap().offers_fetch();
-        assert!(offers(AccountFilter::All));
-        assert!(offers(AccountFilter::Account(giro)));
-        assert!(!offers(AccountFilter::Account(savings)));
-        assert!(!offers(AccountFilter::Group(wallet)));
+        let offers = |db: &kontofux_core::Database, filter| Scope::of(db, filter).unwrap().offers_fetch();
+        assert!(offers(&db, AccountFilter::All), "the bank didn't say: tried");
+        assert!(offers(&db, AccountFilter::Account(giro)));
+        assert!(!offers(&db, AccountFilter::Account(savings)), "not linked");
+        assert!(!offers(&db, AccountFilter::Group(wallet)));
+        offer(&mut db, giro, Availability::BankDecides);
+        assert!(offers(&db, AccountFilter::Account(giro)), "the bank decides when asked");
+        offer(&mut db, giro, Availability::NotOffered);
+        assert!(!offers(&db, AccountFilter::Account(giro)) && !offers(&db, AccountFilter::All));
     }
 
     #[test]
-    fn an_empty_dialog_tells_how_statements_get_there() {
-        let (db, giro, savings, _) = database();
+    fn the_empty_tab_tells_why_there_are_no_statements() {
+        let (mut db, giro, savings, _) = database();
         let wallet = db.account_groups[1].id;
-        let text = |filter| Scope::of(&db, filter).unwrap().empty_description();
+        let empty = db.add_group("Empty").unwrap();
+        let text = |db: &kontofux_core::Database, filter| Scope::of(db, filter).unwrap().empty_description();
         let fetched = "Electronic statements from your bank appear here once they have been fetched.";
-        assert_eq!(text(AccountFilter::Account(giro)), fetched);
-        assert_eq!(text(AccountFilter::All), fetched);
+        assert_eq!(text(&db, AccountFilter::Account(giro)), fetched);
+        assert_eq!(text(&db, AccountFilter::All), fetched);
         assert_eq!(
-            text(AccountFilter::Account(savings)),
+            text(&db, AccountFilter::Account(savings)),
             "Link this account to a bank connection to fetch its electronic statements."
         );
         assert_eq!(
-            text(AccountFilter::Group(wallet)),
+            text(&db, AccountFilter::Group(wallet)),
             "Link an account to a bank connection to fetch its electronic statements."
         );
+        assert_eq!(text(&db, AccountFilter::Group(empty)), "This group has no accounts yet.");
+        offer(&mut db, giro, kontofux_core::Availability::NotOffered);
+        assert_eq!(
+            text(&db, AccountFilter::Account(giro)),
+            "Your bank offers no electronic statements for this account."
+        );
+        assert_eq!(text(&db, AccountFilter::All), "No bank offers electronic statements for these accounts.");
+    }
+
+    /// Stores a statement of `account`, received at `received`.
+    fn store(db: &mut kontofux_core::Database, account: u64, info: StatementInfo, received: i64) -> u64 {
+        use kontofux_core::{BlobId, BlobKey, NewStatement, StoredBlob};
+        let n = db.attachments.len() as u8;
+        let blob =
+            StoredBlob { id: BlobId([n; 16]), key: BlobKey::from_bytes(&[n; 32]), size: 5, content_hash: [n; 32] };
+        let (file_name, media_type) = ("a.pdf".to_owned(), "application/pdf".to_owned());
+        let new = NewStatement { account_id: account, file_name, media_type, info };
+        db.add_statement(new, blob, Timestamp(received)).unwrap()
+    }
+
+    fn numbered(year: i32, number: u32) -> StatementInfo {
+        StatementInfo { year: Some(year), number: Some(number), ..StatementInfo::default() }
+    }
+
+    fn until(year: i32, month: u32, day: u32) -> StatementInfo {
+        StatementInfo { period_end: Date::new(year, month, day), ..StatementInfo::default() }
+    }
+
+    /// Noon UTC on 2 June 2026.
+    const JUNE: i64 = 1_780_401_600;
+
+    #[test]
+    fn the_statements_of_all_accounts_are_listed_by_year_newest_first() {
+        let (mut db, giro, savings, _) = database();
+        let march = store(&mut db, savings, until(2026, 3, 31), JUNE);
+        let april = store(&mut db, giro, until(2026, 4, 30), JUNE);
+        // Fetched together, so only their numbers tell them apart.
+        let second = store(&mut db, giro, numbered(2026, 2), JUNE);
+        let tenth = store(&mut db, giro, numbered(2026, 10), JUNE);
+        let december = store(&mut db, giro, until(2025, 12, 31), JUNE);
+        // Of last year, though it was received in this one.
+        let last_year = store(&mut db, savings, numbered(2025, 12), JUNE);
+        let undated = store(&mut db, savings, StatementInfo::default(), JUNE + 24 * 60 * 60);
+
+        let listed = |filter| -> Vec<Result<u64, i32>> {
+            statement_items(&db, &Scope::of(&db, filter).unwrap())
+                .into_iter()
+                .map(|item| match item {
+                    StatementItem::Year(year) => Err(year),
+                    StatementItem::Statement(row) => Ok(row.id),
+                })
+                .collect()
+        };
+
+        let this_year = [Err(2026), Ok(undated), Ok(tenth), Ok(second), Ok(april), Ok(march)];
+        assert_eq!(listed(AccountFilter::All), [&this_year[..], &[Err(2025), Ok(last_year), Ok(december)]].concat());
+        assert_eq!(
+            listed(AccountFilter::Account(savings)),
+            [Err(2026), Ok(undated), Ok(march), Err(2025), Ok(last_year)]
+        );
+        assert_eq!(listed(AccountFilter::Group(db.account_groups[1].id)), []);
     }
 
     #[test]
-    fn statements_are_headed_by_their_account_unless_the_dialog_is_about_one() {
-        let (db, giro, ..) = database();
-        let all = Scope::of(&db, AccountFilter::All).unwrap();
-        assert_eq!(all.heading(&all.accounts[0]), ("Giro", "Bank"));
-        let group = Scope::of(&db, AccountFilter::Group(db.account_groups[0].id)).unwrap();
-        assert_eq!(group.heading(&group.accounts[0]), ("Giro", ""), "the title names the group");
-        let single = Scope::of(&db, AccountFilter::Account(giro)).unwrap();
-        assert_eq!(single.heading(&single.accounts[0]), ("", ""));
+    fn other_documents_are_no_statements() {
+        let (mut db, giro, ..) = database();
+        store(&mut db, giro, numbered(2026, 1), JUNE);
+        db.attachments[0].kind = AttachmentKind::Receipt;
+        assert_eq!(statement_items(&db, &Scope::of(&db, AccountFilter::All).unwrap()), []);
+    }
+
+    /// The texts of the only statement in the scope of `filter`.
+    fn texts(db: &kontofux_core::Database, filter: AccountFilter) -> StatementTexts {
+        let items = statement_items(db, &Scope::of(db, filter).unwrap());
+        let [StatementItem::Year(_), StatementItem::Statement(row)] = &items[..] else { panic!("{items:?}") };
+        row.texts("182 kB")
     }
 
     #[test]
-    fn accounts_of_the_same_name_at_two_banks_are_told_apart() {
-        use kontofux_core::{AccountType, Currency, Money};
-        let (mut db, ..) = database();
-        db.add_account("Other Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+    fn a_row_names_its_account_only_among_several() {
+        let (mut db, giro, ..) = database();
+        let id = store(&mut db, giro, numbered(2026, 5), JUNE);
+        let bank = db.account_groups[0].id;
+        let received = "Received 2 June 2026 · 182 kB";
+        assert_eq!(texts(&db, AccountFilter::Account(giro)).subtitle, received);
+        assert_eq!(texts(&db, AccountFilter::Group(bank)).subtitle, format!("Giro · {received}"));
+        let all = texts(&db, AccountFilter::All);
+        assert_eq!(all.subtitle, format!("Giro (Bank) · {received}"), "two banks may have a Giro each");
+        assert_eq!((all.title.as_str(), all.new), ("Statement 5/2026", true));
+        assert_eq!(all.accessible, format!("Statement 5/2026, Giro (Bank) · {received}, New"));
 
-        let all = Scope::of(&db, AccountFilter::All).unwrap();
+        db.mark_statement_viewed(id);
 
-        let giros: Vec<_> = all.accounts.iter().map(|a| all.heading(a)).filter(|(name, _)| *name == "Giro").collect();
-        assert_eq!(giros, [("Giro", "Bank"), ("Giro", "Other Bank")]);
+        let opened = texts(&db, AccountFilter::All);
+        assert!(!opened.new && !opened.accessible.contains("New"));
+    }
+
+    #[test]
+    fn names_with_placeholders_are_shown_as_they_are() {
+        assert_eq!(account_in_group("{group}", "{account}"), "{group} ({account})");
     }
 
     #[test]

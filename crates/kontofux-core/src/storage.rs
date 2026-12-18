@@ -100,9 +100,10 @@ pub struct UnlockedDatabase {
 pub struct Conversion {
     /// The schema version it was written with.
     pub from_schema: u32,
-    /// Where the original file is kept (`<name>.v<N>.bak`; written before
-    /// the first save where it could not be linked when opening). Older
-    /// Kontofux versions can still open it.
+    /// Where the original file is kept (`<name>.v<N>.bak`, or
+    /// `<name>.v<N>-<k>.bak` if an earlier conversion kept another file
+    /// under that name; written before the first save where it could not be
+    /// linked when opening). Older Kontofux versions can still open it.
     pub original: PathBuf,
 }
 
@@ -252,10 +253,10 @@ pub enum BackupSource<'a> {
     Version { key: &'a DatabaseKey, database: &'a Database },
 }
 
-/// The original file of a migrated database, to be kept as
-/// `<name>.v<version>.bak`.
+/// The original file of a migrated database, to be kept as `target`
+/// (see [`keep_migration_original`]).
 struct MigrationOriginal {
-    from_version: u32,
+    target: PathBuf,
     bytes: Vec<u8>,
 }
 
@@ -601,9 +602,9 @@ impl DatabaseFile {
         state.first_save_done = true;
 
         if let Some(original) = &state.pending_original {
-            let target = migration_backup_path(&self.path, original.from_version);
-            match write_new_atomically(&target, &original.bytes) {
-                // An earlier session's copy of the same original.
+            match write_new_atomically(&original.target, &original.bytes) {
+                // The name was free when the database opened: only another
+                // program can have taken it since.
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(write_error(e)),
@@ -827,10 +828,14 @@ fn hash_stream(source: &mut impl Read, mut sink: impl FnMut(&[u8]) -> io::Result
     }
 }
 
-/// Where the original of a database migrated from schema `version` is
-/// kept: `<name>.v<version>.bak`.
-fn migration_backup_path(path: &Path, version: u32) -> PathBuf {
-    sibling(path, &format!(".v{version}.bak"))
+/// The `number`th name for the original of a database migrated from schema
+/// `version`: `<name>.v<version>.bak` first, then `<name>.v<version>-<number>.bak`
+/// (from 2 on).
+fn migration_backup_path(path: &Path, version: u32, number: u32) -> PathBuf {
+    match number {
+        0 | 1 => sibling(path, &format!(".v{version}.bak")),
+        number => sibling(path, &format!(".v{version}-{number}.bak")),
+    }
 }
 
 /// `path` with `suffix` appended to its file name.
@@ -921,24 +926,21 @@ pub(crate) fn open_with_minimum_kdf(
     let _ = fs_atomic::remove_stale_temp_files(path, None);
     let _ = fs_atomic::remove_stale_temp_files(&sibling(path, ".bak"), None);
     for version in 1..schema::CURRENT_VERSION {
-        let _ = fs_atomic::remove_stale_temp_files(&migration_backup_path(path, version), None);
+        let _ = fs_atomic::remove_stale_temp_files(&migration_backup_path(path, version, 1), None);
     }
     let _ = fs_atomic::remove_temp_files_in(&backups::dir_beside(path), backups::is_temp_file);
 
-    let pending_original = (opened.schema_version < schema::CURRENT_VERSION)
-        .then(|| keep_migration_original(path, opened.schema_version, &sealed))
-        .flatten();
-    let file = DatabaseFile::new(path, lock, &sealed, &database, pending_original);
+    let kept_original = (opened.schema_version < schema::CURRENT_VERSION)
+        .then(|| keep_migration_original(path, opened.schema_version, &sealed));
+    let (original, pending_original) = kept_original.unzip();
+    let file = DatabaseFile::new(path, lock, &sealed, &database, pending_original.flatten());
     if opened.kdf_upgraded {
         // Persist the stronger key block now rather than with the next
         // change, which may never come. If this fails, that next save
         // writes it.
         let _ = file.save_at(&opened.key, &database, SystemTime::now(), PasswordChange::NoBackup);
     }
-    let conversion = (opened.schema_version < schema::CURRENT_VERSION).then(|| Conversion {
-        from_schema: opened.schema_version,
-        original: migration_backup_path(path, opened.schema_version),
-    });
+    let conversion = original.map(|original| Conversion { from_schema: opened.schema_version, original });
     Ok(UnlockedDatabase { database, key: opened.key, file, conversion })
 }
 
@@ -968,20 +970,39 @@ pub(crate) fn peek_schema_version(path: &Path) -> io::Result<Option<u32>> {
 }
 
 /// Keeps the original of a database migrated from schema `from_version`
-/// (just read as `sealed`, decoded fine) as `<name>.v<from_version>.bak`
-/// by linking the file, unless such a file exists (an earlier migration of
-/// the same file kept it). Returns the original to write before the first
-/// save if it could not be linked (no hard links, a symlink, or the file
-/// changed since it was read).
-fn keep_migration_original(path: &Path, from_version: u32, sealed: &[u8]) -> Option<MigrationOriginal> {
-    let target = migration_backup_path(path, from_version);
+/// (just read as `sealed`, decoded fine) by linking the file, under the
+/// first of its names ([`migration_backup_path`]) that is free or holds
+/// these bytes already (an earlier, unfinished conversion of the same file
+/// kept it). A copy with other contents (of an earlier conversion) is never
+/// replaced, and never taken for this one. Returns where it is kept, and
+/// the original to write there before the first save if it could not be
+/// linked (no hard links, a symlink, or the file changed since it was
+/// read).
+fn keep_migration_original(path: &Path, from_version: u32, sealed: &[u8]) -> (PathBuf, Option<MigrationOriginal>) {
+    let hash: FileHash = Blake2s256::digest(sealed).into();
+    let mut number = 1;
+    // Ends: the directory holds finitely many files, and a name that can't
+    // be looked at ends it too.
+    let target = loop {
+        let target = migration_backup_path(path, from_version, number);
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) if metadata.is_file() && hash_file(&target).ok().flatten() == Some(hash) => {
+                return (target, None);
+            }
+            Ok(_) => number += 1,
+            Err(_) => break target,
+        }
+    };
+    // A crash while writing an earlier conversion's copy (only the first
+    // name is cleaned up when unlocking).
+    let _ = fs_atomic::remove_stale_temp_files(&target, None);
     // A hard link of a symlink would be another symlink (on Linux), not
     // the original's bytes.
     let regular = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file());
-    let unchanged = regular && hash_file(path).ok().flatten() == Some(Blake2s256::digest(sealed).into());
+    let unchanged = regular && hash_file(path).ok().flatten() == Some(hash);
     let linked = unchanged && fs::hard_link(path, &target).and_then(|()| fs_atomic::sync_dir(parent(path)?)).is_ok();
-    let exists = fs::symlink_metadata(&target).is_ok();
-    (!linked && !exists).then(|| MigrationOriginal { from_version, bytes: sealed.to_vec() })
+    let pending = (!linked).then(|| MigrationOriginal { target: target.clone(), bytes: sealed.to_vec() });
+    (target, pending)
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {
@@ -1243,7 +1264,8 @@ mod tests {
     use crate::*;
 
     use crate::schema::tests::{
-        fixture_path, sample_database_v1_migrated, sample_database_v2_migrated, v1_fixture_plaintext, FIXTURE_PASSWORD,
+        fixture_path, sample_database_v1_migrated, sample_database_v2_migrated, sample_database_v3_migrated,
+        v1_fixture_plaintext, FIXTURE_PASSWORD,
     };
 
     /// The format guard fixture: `schema::tests::sample_database()` written
@@ -2717,7 +2739,7 @@ mod tests {
         // As if linking had failed.
         fs::remove_file(v1_backup(&path)).unwrap();
         unlocked.file.state.lock().unwrap().pending_original =
-            Some(MigrationOriginal { from_version: 1, bytes: original.clone() });
+            Some(MigrationOriginal { target: v1_backup(&path), bytes: original.clone() });
 
         let new_key = change_password_test(&unlocked.key, "pw", "new").unwrap();
         unlocked.file.save(&new_key, &unlocked.database).unwrap();
@@ -2735,7 +2757,10 @@ mod tests {
         let original = write_v1_database(&path, "pw");
         fs::write(&path, b"something else").unwrap();
 
-        let pending = keep_migration_original(&path, 1, &original).expect("kept for the first save");
+        let (kept, pending) = keep_migration_original(&path, 1, &original);
+        let pending = pending.expect("kept for the first save");
+
+        assert_eq!((kept, &pending.target), (v1_backup(&path), &v1_backup(&path)));
 
         assert_eq!(pending.bytes, original);
         assert!(!v1_backup(&path).exists(), "nothing linked");
@@ -2752,7 +2777,10 @@ mod tests {
         let path = dir.join("db.kfxdb");
         std::os::unix::fs::symlink(&real, &path).unwrap();
 
-        let pending = keep_migration_original(&path, 1, &original).expect("kept for the first save");
+        let (kept, pending) = keep_migration_original(&path, 1, &original);
+        let pending = pending.expect("kept for the first save");
+
+        assert_eq!((kept, &pending.target), (v1_backup(&path), &v1_backup(&path)));
 
         assert_eq!(pending.bytes, original);
         assert!(fs::symlink_metadata(v1_backup(&path)).is_err(), "no symlink as backup");
@@ -2776,6 +2804,46 @@ mod tests {
         let unlocked = open_test(&path, "pw").unwrap();
         unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
         assert_eq!(fs::read(v1_backup(&path)).unwrap(), original);
+    }
+
+    /// A conversion finds the copy of an earlier one with other contents
+    /// (the user went back to the older version with it, and on): the file
+    /// it converts is kept under a name of its own, and named.
+    #[test]
+    fn a_second_conversion_of_other_contents_keeps_its_own_original() {
+        let dir = TempDir::new("storage-migration-backup-second");
+        let path = dir.join("db.kfxdb");
+        let earlier = write_v1_database(&path, "pw");
+        fs::rename(&path, v1_backup(&path)).unwrap();
+        fs::write(sibling(&path, ".v1-2.bak"), b"a third copy").unwrap();
+        let later = write_v1_database(&path, "pw");
+        assert_ne!(earlier, later);
+
+        let unlocked = open_test(&path, "pw").unwrap();
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+
+        let kept = sibling(&path, ".v1-3.bak");
+        assert_eq!(unlocked.conversion.as_ref().map(|conversion| &conversion.original), Some(&kept));
+        assert_eq!(fs::read(&kept).unwrap(), later);
+        assert_eq!(fs::read(v1_backup(&path)).unwrap(), earlier, "left as it was");
+        assert_eq!(fs::read(sibling(&path, ".v1-2.bak")).unwrap(), b"a third copy");
+    }
+
+    /// An unfinished conversion (no save yet) of the same file: its copy is
+    /// taken, and no second one made.
+    #[test]
+    fn a_conversion_again_of_the_same_file_takes_its_earlier_copy() {
+        let dir = TempDir::new("storage-migration-backup-same");
+        let path = dir.join("db.kfxdb");
+        let original = write_v1_database(&path, "pw");
+        fs::write(v1_backup(&path), b"another original").unwrap();
+        fs::write(sibling(&path, ".v1-2.bak"), &original).unwrap();
+
+        let (kept, pending) = keep_migration_original(&path, 1, &original);
+
+        assert_eq!(kept, sibling(&path, ".v1-2.bak"));
+        assert!(pending.is_none());
+        assert!(!sibling(&path, ".v1-3.bak").exists());
     }
 
     #[test]
@@ -2850,6 +2918,37 @@ mod tests {
         assert!(!v1_backup(&path).exists(), "only the version it was written with");
     }
 
+    /// A version 3 file (Kontofux 0.0.4 to 0.0.6) through the whole open and
+    /// save: its original is kept as `.v3.bak`.
+    #[test]
+    fn the_version_3_fixture_opens_and_its_first_save_keeps_it() {
+        let dir = TempDir::new("storage-v3-fixture");
+        let path = dir.join("db.kfxdb");
+        let fixture = fs::read(fixture_path(3)).unwrap();
+        fs::write(&path, &fixture).unwrap();
+        let unlocked = open_test(&path, FIXTURE_PASSWORD).unwrap();
+        assert_eq!(unlocked.database, as_opened(sample_database_v3_migrated()));
+        let original = sibling(&path, ".v3.bak");
+        assert_eq!(unlocked.conversion, Some(Conversion { from_schema: 3, original: original.clone() }));
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        assert_eq!(fs::read(&original).unwrap(), fixture);
+        assert_eq!(super::peek_schema_version(&path).unwrap(), Some(schema::CURRENT_VERSION));
+    }
+
+    /// Kontofux 0.0.4 to 0.0.6, which know versions up to 3, name the
+    /// version they can't read instead of calling the file damaged or the
+    /// password wrong.
+    #[test]
+    fn earlier_releases_refuse_the_current_format_by_its_version() {
+        let sealed = fs::read(current_format_fixture()).unwrap();
+        for password in [FIXTURE_PASSWORD, "wrong"] {
+            assert!(matches!(
+                crypto::open(password, &sealed, 3, TEST_KDF),
+                Err(DatabaseError::UnsupportedVersion(FormatVersion::Schema(4)))
+            ));
+        }
+    }
+
     /// A database converted from version 1 by 0.0.2 and then from version 2
     /// by this build keeps both originals.
     #[test]
@@ -2881,7 +2980,7 @@ mod tests {
     /// The format guard: fails as soon as the envelope or the encoding of
     /// `crate::model` changes. See `tests/fixtures/README.md` for what to
     /// do then: the fixtures of released versions, the current one
-    /// included, stand for users' files (0.0.1's, 0.0.2's, 0.0.4's), so
+    /// included, stand for users' files (0.0.1's, 0.0.2's, 0.0.4's, 0.0.7's), so
     /// bump the version and migrate instead of editing them.
     #[test]
     fn current_format_fixture_decodes_to_the_sample() {

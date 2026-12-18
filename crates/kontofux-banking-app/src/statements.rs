@@ -21,18 +21,28 @@
 //! and records it with [`kontofux_core::Database::add_statement`]. The
 //! response then says per account what failed and what stays at the bank
 //! ([`outcomes`]).
+//!
+//! Statements are fetched by hand, or with a sync where the user chose a
+//! schedule for an account (planned by [`crate::sync::plan`]): in the sync's own
+//! request, after all account data; a TAN the bank asks for them the user
+//! may skip. Either way the account's link keeps what became of it
+//! ([`record`]), which decides when the next one is due
+//! ([`kontofux_core::StatementFetch::is_due`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use kontofux_core::{content_hash, Database, Date, NewStatement, StatementInfo};
+use kontofux_core::{
+    content_hash, AccountLink, BankConnection, Database, Date, NewStatement, StatementAttempt, StatementInfo,
+    StatementOutcome,
+};
 
 use crate::sync::account_ref;
 use kontofux_banking::error::{BankError, BankErrorKind};
 use kontofux_banking::protocol::Request;
 use kontofux_banking::types::{
     AccountRef, AccountStatements, AccountStatementsResult, ConnectionRef, Statement, StatementsRequest,
-    SupportedOperations,
+    SupportedOperations, SyncStatements, SyncStatementsResult,
 };
 
 /// Which accounts to fetch statements for.
@@ -85,8 +95,9 @@ impl StatementPlan {
     }
 }
 
-/// One plan per connection with linked accounts in `scope`; empty if the
-/// backend can't fetch statements.
+/// One plan per connection with linked accounts in `scope` whose bank offers
+/// statements for them (or didn't say); empty if the backend can't fetch
+/// statements.
 pub fn plan(database: &Database, scope: StatementScope, operations: SupportedOperations) -> Vec<StatementPlan> {
     if !operations.statements {
         return Vec::new();
@@ -98,7 +109,7 @@ pub fn plan(database: &Database, scope: StatementScope, operations: SupportedOpe
             let accounts: Vec<PlannedStatements> = database
                 .account_links_of(connection.id)
                 .filter(|link| database.account(link.account_id).is_some())
-                .filter(|link| scope.covers(database, link.account_id))
+                .filter(|link| scope.covers(database, link.account_id) && may_have_statements(link))
                 .map(|link| PlannedStatements { account_id: link.account_id, account: account_ref(connection, link) })
                 .collect();
             (!accounts.is_empty()).then(|| StatementPlan {
@@ -111,6 +122,35 @@ pub fn plan(database: &Database, scope: StatementScope, operations: SupportedOpe
             })
         })
         .collect()
+}
+
+/// The accounts of `connection` whose statements a sync on `today` fetches
+/// along: those whose schedule has them due, unless the bank offers none.
+/// `in_scope` tells which accounts the sync is about.
+pub(crate) fn planned_with_sync(
+    database: &Database,
+    connection: &BankConnection,
+    today: Date,
+    in_scope: impl Fn(&AccountLink) -> bool,
+) -> Vec<PlannedStatements> {
+    database
+        .account_links_of(connection.id)
+        .filter(|link| database.account(link.account_id).is_some() && in_scope(link))
+        .filter(|link| may_have_statements(link) && link.statement_fetch.is_due(today))
+        .map(|link| PlannedStatements { account_id: link.account_id, account: account_ref(connection, link) })
+        .collect()
+}
+
+/// Whether the bank said that it asks for a TAN each time it sends the
+/// statements of the account of `link` (a sync asks the user for it).
+pub fn asks_for_tan_each_time(link: &AccountLink) -> bool {
+    link.services.is_some_and(|services| services.statements_tan_required)
+}
+
+/// Whether to ask the bank for statements of the account of `link`: unless
+/// it said that it offers none.
+pub fn may_have_statements(link: &AccountLink) -> bool {
+    link.services.is_none_or(|services| services.statements.is_usable())
 }
 
 /// A statement the database doesn't have yet, ready to be stored.
@@ -142,14 +182,14 @@ impl fmt::Debug for PairedStatements {
     }
 }
 
-/// Gives each document of a checkpoint the account of `plan` its index
-/// names (a protocol error if it names none) and hashes it. Needs no
+/// Gives each document of a checkpoint the one of the request's `accounts`
+/// its index names (a protocol error if it names none) and hashes it. Needs no
 /// database; see [`PairedStatements`].
-pub fn pair(plan: &StatementPlan, documents: Vec<(u32, Statement)>) -> Result<PairedStatements, BankError> {
+pub fn pair(accounts: &[PlannedStatements], documents: Vec<(u32, Statement)>) -> Result<PairedStatements, BankError> {
     let documents = documents
         .into_iter()
         .map(|(index, statement)| {
-            let planned = plan.accounts.get(index as usize).ok_or_else(|| {
+            let planned = accounts.get(index as usize).ok_or_else(|| {
                 BankError::new(BankErrorKind::Protocol, "a statement for an account that wasn't requested")
             })?;
             Ok((planned.account_id, content_hash(&statement.data), statement))
@@ -252,6 +292,102 @@ pub fn outcomes(
         .zip(&plan.accounts)
         .map(|(result, planned)| AccountStatementsOutcome { account_id: planned.account_id, result: result.outcome })
         .collect())
+}
+
+/// What became of the statements a sync fetched along for one account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedWithSync {
+    pub account_id: u64,
+    pub outcome: SyncStatements,
+}
+
+/// The backend's results for the statements of a sync, paired with the
+/// `planned` accounts. Results that don't answer them one by one count as
+/// failed (a protocol error): the sync's account data is none of their
+/// business.
+pub fn fetched_with_sync(planned: &[PlannedStatements], results: Vec<SyncStatementsResult>) -> Vec<FetchedWithSync> {
+    let answered = results.len() == planned.len()
+        && results.iter().zip(planned).all(|(result, planned)| result.account == planned.account);
+    let outcomes: Vec<SyncStatements> = if answered {
+        results.into_iter().map(|result| result.outcome).collect()
+    } else {
+        let error = BankError::new(BankErrorKind::Protocol, "the statements don't match the accounts requested");
+        vec![SyncStatements::Failed(error); planned.len()]
+    };
+    let planned = planned.iter().map(|planned| planned.account_id);
+    planned.zip(outcomes).map(|(account_id, outcome)| FetchedWithSync { account_id, outcome }).collect()
+}
+
+/// How a fetch counts for the schedule; `None` if it doesn't, so the next
+/// sync tries again: the bank wasn't reached, the login failed, the user
+/// cancelled, or the account's turn never came. A TAN the user skipped is
+/// asked again on the next day. Every other failure is the bank's answer
+/// (or the app's: a document it couldn't keep) and is tried again on
+/// another day.
+pub fn outcome_with_sync(outcome: &SyncStatements) -> Option<StatementOutcome> {
+    match outcome {
+        SyncStatements::Fetched(_) => Some(StatementOutcome::Done),
+        SyncStatements::Skipped => Some(StatementOutcome::NeedsTan),
+        SyncStatements::Failed(error) if error.kind == BankErrorKind::Cancelled => None,
+        SyncStatements::Failed(error) => outcome_of_failure(error),
+        SyncStatements::NotTried => None,
+    }
+}
+
+/// How the statements a sync fetched along count for their schedules, by
+/// account ([`outcome_with_sync`]), in the plan's order. A failure after a
+/// skipped TAN of the same request (one bank dialog) counts as skipped as
+/// well: a bank may refuse the next account while the skipped challenge is
+/// open, and skipping one account must not pause another.
+pub fn attempts_with_sync(fetched: &[FetchedWithSync]) -> Vec<(u64, Option<StatementOutcome>)> {
+    let mut skipped = false;
+    fetched
+        .iter()
+        .map(|FetchedWithSync { account_id, outcome }| {
+            let attempt = match outcome_with_sync(outcome) {
+                Some(StatementOutcome::Failed) if skipped => Some(StatementOutcome::NeedsTan),
+                attempt => attempt,
+            };
+            skipped |= *outcome == SyncStatements::Skipped;
+            (*account_id, attempt)
+        })
+        .collect()
+}
+
+/// [`outcome_with_sync`] for a fetch by hand. Its results don't tell an
+/// account it was cancelled at from those after it: neither counts.
+pub fn outcome_by_hand(result: &Result<AccountStatements, BankError>) -> Option<StatementOutcome> {
+    match result {
+        Ok(_) => Some(StatementOutcome::Done),
+        Err(error) if error.kind == BankErrorKind::Cancelled => None,
+        Err(error) => outcome_of_failure(error),
+    }
+}
+
+fn outcome_of_failure(error: &BankError) -> Option<StatementOutcome> {
+    match error.kind {
+        BankErrorKind::Network
+        | BankErrorKind::Security
+        | BankErrorKind::BadCredentials
+        | BankErrorKind::AccessBlocked
+        | BankErrorKind::ProductNotRegistered
+        | BankErrorKind::TanMethodRequired
+        | BankErrorKind::LoginDataChanged => None,
+        _ => Some(StatementOutcome::Failed),
+    }
+}
+
+/// Keeps how the fetches that started on `today` went, by account.
+pub fn record(
+    database: &mut Database,
+    today: Date,
+    outcomes: impl IntoIterator<Item = (u64, Option<StatementOutcome>)>,
+) {
+    for (account_id, outcome) in outcomes {
+        if let Some(outcome) = outcome {
+            database.record_statement_attempt(account_id, StatementAttempt { day: today, outcome });
+        }
+    }
 }
 
 /// A file name for a statement: by number and year if known, else by the
@@ -370,7 +506,7 @@ mod tests {
             (1, document(b"savings", Some(2026), Some(4))),
         ];
 
-        let received = receive(&db, pair(&plan, documents).unwrap(), TODAY);
+        let received = receive(&db, pair(&plan.accounts, documents).unwrap(), TODAY);
 
         assert_eq!((received.new.len(), received.known), (2, 2));
         let may = &received.new[0];
@@ -402,7 +538,7 @@ mod tests {
         let documents =
             vec![(0, document(b"corrected", Some(2026), Some(4))), (0, document(b"another", Some(2026), Some(4)))];
 
-        let received = receive(&db, pair(&plan, documents).unwrap(), TODAY);
+        let received = receive(&db, pair(&plan.accounts, documents).unwrap(), TODAY);
 
         assert_eq!(received.known, 0);
         let names: Vec<&str> = received.new.iter().map(|new| new.statement.file_name.as_str()).collect();
@@ -413,7 +549,10 @@ mod tests {
     fn documents_belong_to_a_planned_account() {
         let (db, ..) = setup();
         let plan = plan(&db, StatementScope::All, statements_on()).remove(0);
-        assert_eq!(pair(&plan, vec![(2, document(b"x", None, None))]).unwrap_err().kind, BankErrorKind::Protocol);
+        assert_eq!(
+            pair(&plan.accounts, vec![(2, document(b"x", None, None))]).unwrap_err().kind,
+            BankErrorKind::Protocol
+        );
     }
 
     #[test]
@@ -438,6 +577,77 @@ mod tests {
         assert_eq!(outcomes(&plan, reversed).unwrap_err().kind, BankErrorKind::Protocol);
         let short = vec![result(plan.accounts[0].account.clone(), 0)];
         assert!(outcomes(&plan, short).is_err());
+    }
+
+    fn failed(kind: BankErrorKind) -> SyncStatements {
+        SyncStatements::Failed(BankError::new(kind, "x"))
+    }
+
+    /// A bank may refuse the next account in the dialog of a skipped TAN:
+    /// that failure is no failed day, so skipping one account daily can't
+    /// pause another. Before the skip, and with no skip, a failure counts.
+    #[test]
+    fn a_failure_after_a_skipped_tan_counts_as_skipped() {
+        let of = |outcomes: Vec<SyncStatements>| {
+            let fetched: Vec<FetchedWithSync> =
+                (1..).zip(outcomes).map(|(account_id, outcome)| FetchedWithSync { account_id, outcome }).collect();
+            attempts_with_sync(&fetched).into_iter().map(|(_, attempt)| attempt).collect::<Vec<_>>()
+        };
+        let (rejected, skipped) = (|| failed(BankErrorKind::Rejected), || SyncStatements::Skipped);
+        let (failed_day, skip) = (Some(StatementOutcome::Failed), Some(StatementOutcome::NeedsTan));
+        assert_eq!(of(vec![rejected(), skipped(), rejected(), rejected()]), [failed_day, skip, skip, skip]);
+        assert_eq!(of(vec![rejected(), rejected()]), [failed_day, failed_day]);
+        let cancelled = failed(BankErrorKind::Cancelled);
+        assert_eq!(
+            of(vec![skipped(), cancelled, SyncStatements::NotTried]),
+            [skip, None, None],
+            "no attempt stays one"
+        );
+    }
+
+    #[test]
+    fn results_that_do_not_answer_the_plan_count_as_failed() {
+        let (db, giro, savings) = setup();
+        let planned = plan(&db, StatementScope::All, statements_on()).remove(0).accounts;
+        let result = |planned: &PlannedStatements| SyncStatementsResult {
+            account: planned.account.clone(),
+            outcome: SyncStatements::Skipped,
+        };
+        let of = |results| -> Vec<(u64, Option<StatementOutcome>)> {
+            let fetched = fetched_with_sync(&planned, results);
+            fetched.into_iter().map(|fetched| (fetched.account_id, outcome_with_sync(&fetched.outcome))).collect()
+        };
+        let skipped = Some(StatementOutcome::NeedsTan);
+        assert_eq!(of(planned.iter().map(result).collect()), [(giro, skipped), (savings, skipped)]);
+        let failed = Some(StatementOutcome::Failed);
+        assert_eq!(of(planned.iter().rev().map(result).collect()), [(giro, failed), (savings, failed)], "mixed up");
+        assert_eq!(of(vec![]), [(giro, failed), (savings, failed)]);
+    }
+
+    /// What isn't an attempt is tried again by the next sync, on the same
+    /// day, too.
+    #[test]
+    fn only_what_the_bank_answered_counts_as_an_attempt() {
+        let fetched = SyncStatements::Fetched(AccountStatements { left_at_bank: 1 });
+        for (outcome, counts) in [
+            (fetched, Some(StatementOutcome::Done)),
+            (SyncStatements::Skipped, Some(StatementOutcome::NeedsTan)),
+            (SyncStatements::NotTried, None),
+            (failed(BankErrorKind::Rejected), Some(StatementOutcome::Failed)),
+            (failed(BankErrorKind::NotSaved), Some(StatementOutcome::Failed)),
+            (failed(BankErrorKind::Network), None),
+            (failed(BankErrorKind::Security), None),
+            (failed(BankErrorKind::BadCredentials), None),
+            (failed(BankErrorKind::AccessBlocked), None),
+            (failed(BankErrorKind::Cancelled), None),
+        ] {
+            assert_eq!(outcome_with_sync(&outcome), counts, "{outcome:?}");
+        }
+        let by_hand = |kind| outcome_by_hand(&Err(BankError::new(kind, "x")));
+        assert_eq!(outcome_by_hand(&Ok(AccountStatements::default())), Some(StatementOutcome::Done));
+        assert_eq!(by_hand(BankErrorKind::Rejected), Some(StatementOutcome::Failed));
+        assert_eq!(by_hand(BankErrorKind::Network), None);
+        assert_eq!(by_hand(BankErrorKind::Cancelled), None, "perhaps before the account's turn");
     }
 
     #[test]

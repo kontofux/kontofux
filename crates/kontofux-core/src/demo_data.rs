@@ -61,6 +61,7 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 },
                 account(2, "Joint Account", AccountType::Checking, eur(123_000), Some(eur(123_000)), JOINT_IBAN),
             ],
+            show_total: true,
         },
         AccountGroup {
             id: 2,
@@ -72,6 +73,7 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 account(3, "Emergency Fund", AccountType::Savings, eur(800_000), None, EMERGENCY_FUND_IBAN),
                 account(4, "Holiday Savings", AccountType::Savings, eur(120_000), None, HOLIDAY_SAVINGS_IBAN),
             ],
+            show_total: false,
         },
         AccountGroup {
             id: 3,
@@ -96,6 +98,7 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 reference: ReferenceChoice::Unset,
                 extras: BankExtras::default(),
             }],
+            show_total: false,
         },
         AccountGroup {
             id: 4,
@@ -118,6 +121,7 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 reference: ReferenceChoice::Account(MAIN_ACCOUNT),
                 extras: BankExtras::default(),
             }],
+            show_total: false,
         },
     ]
 }

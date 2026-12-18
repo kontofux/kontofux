@@ -26,6 +26,11 @@
 //! ([`ConnectionPlan::movements_without_tan`]). A linked account without
 //! transactions for which the bank offers holdings is synced as a depot,
 //! and becomes one once the bank reports a position or movement for it.
+//!
+//! The electronic statements an account's schedule has due come along in
+//! the same request ([`ConnectionPlan::statements`], see
+//! [`crate::statements`]): one login, one PIN. They never ask for a TAN, and
+//! whatever becomes of them, the account data count as they are.
 
 use kontofux_core::depot::merge::{
     MovementDirection, MovementIndicator, SyncHoldings, SyncMovement, SyncPosition, SyncSecurity, SyncedMovements,
@@ -44,6 +49,7 @@ use kontofux_banking::types::{
 };
 
 use crate::reference;
+use crate::statements::{planned_with_sync, PlannedStatements};
 
 /// How many days before the end of the last successful sync the next one
 /// starts: banks book with a delay and sometimes backdate bookings, so the
@@ -91,6 +97,8 @@ pub struct ConnectionPlan {
     pub connection_id: u64,
     pub connection: ConnectionRef,
     pub accounts: Vec<PlannedAccount>,
+    /// The accounts whose electronic statements are fetched along.
+    pub statements: Vec<PlannedStatements>,
     /// Leave out the movements of securities accounts whose bank asks for a
     /// TAN for them.
     pub movements_without_tan: bool,
@@ -103,6 +111,7 @@ impl ConnectionPlan {
             connection: self.connection.clone(),
             fetch: FetchRequest {
                 accounts: self.accounts.iter().map(|a| a.fetch.clone()).collect(),
+                statements: self.statements.iter().map(|planned| planned.account.clone()).collect(),
                 movements_without_tan: self.movements_without_tan,
             },
         }
@@ -112,16 +121,20 @@ impl ConnectionPlan {
 /// What to fetch for `scope`: one plan per connection that has linked
 /// accounts in scope, with the data `operations` allows and the bank
 /// offers the account (as its link's services say; everything is tried
-/// while they are unknown). Empty if there is nothing to fetch.
+/// while they are unknown), and the statements due by the accounts'
+/// schedules, also where nothing else is to be fetched. A sync for older
+/// transactions ([`SyncOptions::history_from`]) brings no statements. Empty
+/// if there is nothing to fetch.
 pub fn plan(
     database: &Database,
     scope: SyncScope,
     options: SyncOptions,
     operations: SupportedOperations,
 ) -> Vec<ConnectionPlan> {
-    if !operations.balances && !operations.transactions && !operations.holdings && !operations.depot_movements {
-        return Vec::new();
-    }
+    let in_scope = |link: &AccountLink| match scope {
+        SyncScope::Account(id) => link.account_id == id,
+        SyncScope::All | SyncScope::Connection(_) => true,
+    };
     database
         .bank_connections
         .iter()
@@ -132,22 +145,25 @@ pub fn plan(
         .filter_map(|connection| {
             let accounts: Vec<PlannedAccount> = database
                 .account_links_of(connection.id)
-                .filter(|link| match scope {
-                    SyncScope::Account(id) => link.account_id == id,
-                    SyncScope::All | SyncScope::Connection(_) => true,
-                })
+                .filter(|link| in_scope(link))
                 .filter_map(|link| {
                     let fetch = account_fetch(database, connection, link, scope, options, operations)?;
                     Some(PlannedAccount { account_id: link.account_id, fetch })
                 })
                 .collect();
-            (!accounts.is_empty()).then(|| ConnectionPlan {
+            let statements = if operations.statements && options.history_from.is_none() {
+                planned_with_sync(database, connection, options.today, in_scope)
+            } else {
+                Vec::new()
+            };
+            (!accounts.is_empty() || !statements.is_empty()).then(|| ConnectionPlan {
                 connection_id: connection.id,
                 connection: ConnectionRef {
                     kind: connection.kind.clone(),
                     backend_ref: connection.backend_ref.clone(),
                 },
                 accounts,
+                statements,
                 movements_without_tan: scope == SyncScope::All,
             })
         })

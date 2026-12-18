@@ -291,7 +291,7 @@ fn a_fetch_for_an_unknown_login_fails_closed_and_a_malformed_fetch_is_never_sent
     let _ready: ServiceMessage = read_message(&mut stdout).unwrap();
     let fetch = |accounts| Request::FetchAccountData {
         connection: connection(),
-        fetch: FetchRequest { accounts, movements_without_tan: false },
+        fetch: FetchRequest { accounts, movements_without_tan: false, statements: vec![] },
     };
     let account = AccountFetch {
         account: AccountRef { backend_ref: Some("3".into()), ..AccountRef::default() },

@@ -81,6 +81,10 @@ pub struct AccountServices {
     /// The movements (purchases, sales, transfers) of a securities
     /// account.
     pub depot_movements: Availability,
+    /// Whether the bank asks for a TAN every time statements are fetched,
+    /// also when a sync fetches them by their schedule. `false` is no
+    /// promise; a bank may still ask.
+    pub statements_tan_required: bool,
 }
 
 #[cfg(test)]

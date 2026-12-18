@@ -28,7 +28,7 @@ between that sees your data.
 
 ## Status
 
-Kontofux is in early development; **0.0.6** is its current release. Everything below
+Kontofux is in early development; **0.0.7** is its current release. Everything below
 works against the library's mock bank and a local demo bank, but **online
 banking has never talked to a real bank**: the first runs against real banks
 are still ahead, and bank-specific behaviour, TAN devices and error handling
@@ -41,10 +41,12 @@ how your bank behaves are welcome (see
 **Your data**
 - Encrypted database (XChaCha20-Poly1305, key derived from your password
   with Argon2id); the password can be changed.
-- Accounts in groups, transactions with categories and comments, exact
-  money amounts.
-- Overview with total balance, income and spending, and a chart of your
-  balance by day, week, month, quarter or year.
+- Accounts in groups you arrange by dragging (with totals per group if you
+  like), transactions with categories and comments, exact money amounts.
+- Overview with your balance and how it changed since your salary (money
+  moved, income, spending, what your securities gained), the latest
+  transactions, what is still due, and a chart of your balance by day,
+  week, month, quarter or year.
 - Automatic categorisation with built-in and your own rules; reports from
   salary to salary (or by calendar month) with spending by category,
   trends, budgets, recurring payments and a forecast to the end of the
@@ -61,7 +63,9 @@ how your bank behaves are welcome (see
 - TAN procedures: TAN by text message or app, pushTAN/decoupled approval in
   the banking app, photoTAN and QR-TAN, chipTAN flicker codes (adjustable
   size and speed) and manual chipTAN.
-- Electronic statements (PDF): download, store encrypted, view and save.
+- Electronic statements (PDF): download by hand or with each
+  synchronization on a schedule you choose per account (never asking for
+  a TAN), store encrypted, view and save.
 - SEPA transfers, instant transfers where the bank offers them, transfers on
   a chosen date, and standing orders (create, change, suspend, delete), with
   Verification of Payee and a review of exactly what is sent (including

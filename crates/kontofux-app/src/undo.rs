@@ -28,7 +28,9 @@
 // or the toast going away, whichever comes first; it is dropped then. A
 // point whose snapshot a later change dropped is kept (token and
 // generation, no data), so that its toast's "Undo" still explains why it
-// can't (`UndoOutcome::Outdated`).
+// can't (`UndoOutcome::Outdated`). So does the toast of a point a newer
+// one replaced: it may still be the one on screen, with the newer toast
+// waiting behind it.
 
 /// Names one undoable change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +42,7 @@ pub enum UndoOutcome {
     Restored,
     /// Something else changed since; undoing would lose that.
     Outdated,
-    /// Nothing to undo any more (superseded, expired or locked).
+    /// Nothing to undo any more (undone already, expired or locked).
     Gone,
 }
 
@@ -89,8 +91,12 @@ impl<S> UndoState<S> {
 
     /// The snapshot to restore for undoing the change `token` while the
     /// data is at `generation`; why not, if it can't be undone. Either way
-    /// the point is used up, unless `token` isn't the newest one.
+    /// the point is used up, unless `token` isn't the newest one: a newer
+    /// undoable change came after it (`Outdated`, the newer point stays).
     pub fn undo(&mut self, token: UndoToken, generation: u64) -> Result<S, UndoOutcome> {
+        if token.0 < self.last_token {
+            return Err(UndoOutcome::Outdated);
+        }
         match self.point.take() {
             None => Err(UndoOutcome::Gone),
             Some(point) if point.token != token.0 => {
@@ -193,9 +199,20 @@ mod tests {
 
         assert!(!held(&first));
         assert_ne!(old, new);
-        assert_eq!(state.undo(old, 2), Err(UndoOutcome::Gone));
+        assert_eq!(state.undo(old, 2), Err(UndoOutcome::Outdated), "its toast may still show");
         assert!(held(&second), "an old token leaves the newer point alone");
         assert!(Rc::ptr_eq(&state.undo(new, 2).unwrap(), &second));
+    }
+
+    #[test]
+    fn a_replaced_point_stays_outdated_after_the_newer_one_went_away() {
+        let mut state = UndoState::default();
+        let old = state.record(1, snapshot());
+        let new = state.record(2, snapshot());
+
+        state.forget(new);
+
+        assert_eq!(state.undo(old, 2), Err(UndoOutcome::Outdated));
     }
 
     #[test]

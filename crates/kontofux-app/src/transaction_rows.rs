@@ -109,7 +109,7 @@ pub(crate) fn month_of(date: Date) -> MonthKey {
 pub enum CategorySource {
     /// The user chose it.
     Manual,
-    /// A built-in rule.
+    /// A built-in rule, or the text of a securities trade.
     Automatic,
     /// One of the user's rules.
     Rule,
@@ -140,7 +140,7 @@ pub(crate) fn effective_category(
     }
     let assignment = analysis?.assignment(tx.id)?;
     let source = match assignment.source {
-        AssignmentSource::Builtin(_) => CategorySource::Automatic,
+        AssignmentSource::Builtin(_) | AssignmentSource::SecuritiesTrade => CategorySource::Automatic,
         AssignmentSource::Rule(_) => CategorySource::Rule,
         AssignmentSource::OwnTransfer => CategorySource::OwnTransfer,
         AssignmentSource::Manual { .. } | AssignmentSource::Uncategorised => return None,

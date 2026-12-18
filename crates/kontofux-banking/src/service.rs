@@ -465,10 +465,7 @@ fn run_request<B: BankBackend, W: Write + 'static>(
     session.request.set(id);
     session.may_prompt.set(request.may_prompt());
     session.may_checkpoint.set(request.may_checkpoint());
-    session.statement_accounts.set(match request {
-        Request::FetchStatements { request, .. } => request.accounts.len(),
-        _ => 0,
-    });
+    session.statement_accounts.set(request.statement_accounts());
     session.statement_bytes.set(0);
     session.last_checkpoint.set(0);
     session.state_guard.replace(StateGuard::for_request(request));
@@ -548,7 +545,8 @@ struct Ahead {
 fn take_ahead(outcome: &mut Result<Response, BankError>) -> Ahead {
     // By the index of the result (imported account) they belong to.
     let data: Vec<(usize, &mut AccountData)> = match outcome {
-        Ok(Response::AccountData(results)) => results
+        Ok(Response::AccountData(data)) => data
+            .accounts
             .iter_mut()
             .enumerate()
             .filter_map(|(index, result)| result.outcome.as_mut().ok().map(|data| (index, data)))

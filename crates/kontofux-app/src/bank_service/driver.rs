@@ -110,7 +110,7 @@ use super::{
 };
 use crate::application::{App, OrderHold, UnlockHold};
 use crate::asked_once::AskedOnce;
-use crate::bank_progress::{step_subtitle, CancelWarning, UserTurn};
+use crate::bank_progress::{step_subtitle, CancelWarning, StepNames, UserTurn};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::change::Change;
 use crate::host::{Host, KeepAlive};
@@ -499,15 +499,42 @@ impl BankService {
         run_with_pin(self, request, None, Hooks { outcome: Some(recorder), ..Hooks::default() }).await.0
     }
 
-    /// [`Self::run`] for a request whose documents go to `documents` at its
-    /// checkpoints.
-    pub async fn run_storing(
+    /// [`Self::run`] for a fetch: its progress names its steps as `steps`
+    /// say, and the documents it hands over at its checkpoints go to
+    /// `documents` (a request that brings documents needs it).
+    pub async fn fetch(
         self: &Rc<Self>,
         request: Request,
-        documents: &dyn DocumentStore,
-    ) -> Result<Response, BankFailure> {
-        run_with_pin(self, request, None, Hooks { documents: Some(documents), ..Hooks::default() }).await.0
+        steps: &StepNames,
+        documents: Option<&dyn DocumentStore>,
+    ) -> Fetched {
+        let user = Cell::new(UserEnded::default());
+        let hooks = Hooks { documents, steps: Some(steps), user: Some(&user), ..Hooks::default() };
+        let response = run_with_pin(self, request, None, hooks).await.0;
+        let UserEnded { pin_declined, cancelled } = user.get();
+        Fetched { response, pin_declined, cancelled }
     }
+}
+
+/// What [`BankService::fetch`] brought.
+#[derive(Debug)]
+pub struct Fetched {
+    pub response: Result<Response, BankFailure>,
+    /// The user declined a PIN prompt of the operation (cancelled it, or
+    /// let it go unanswered), which ended the operation. Not a Cancel of
+    /// another question, nor of the whole series.
+    pub pin_declined: bool,
+    /// The user cancelled, by the app's own record: a question other than
+    /// the PIN, or the operation from its progress dialog. Whatever the
+    /// helper reports, nothing more of a series should run.
+    pub cancelled: bool,
+}
+
+/// How the user ended an operation, as the app saw it.
+#[derive(Debug, Clone, Copy, Default)]
+struct UserEnded {
+    pin_declined: bool,
+    cancelled: bool,
 }
 
 fn setup_response(result: Result<Response, BankFailure>) -> Result<SetupResponse, BankFailure> {
@@ -601,6 +628,10 @@ async fn run_with_pin(
     let mut running = Running { service, active: Rc::clone(&active), hold: Some(app.hold_unlocked()), over: false };
     let result = drive(service, &active, request, hooks).await;
     active.close_dialogs();
+    if let Some(user) = hooks.user {
+        let cancelled = active.user_cancelled.get() || (active.cancel_requested.get() && !active.timed_out.get());
+        user.set(UserEnded { pin_declined: active.pin_declined.get(), cancelled });
+    }
     // The series' progress, which stays open, must not cover these notices.
     let series = active.display.as_ref().filter(|_| active.shares_progress());
     let pin = active.pin.take();
@@ -735,6 +766,15 @@ struct Active {
     pin: RefCell<Option<PinTarget>>,
     /// The bank's messages to the user, shown when the operation is over.
     bank_messages: RefCell<Vec<BankMessage>>,
+    /// What the steps the operation reports are called.
+    steps: RefCell<StepNames>,
+    /// What the operation is doing now, as the last step it reported is
+    /// called: what its questions are for.
+    step: RefCell<Option<String>>,
+    /// The user declined a PIN prompt (see [`Fetched::pin_declined`]).
+    pin_declined: Cell<bool>,
+    /// The user cancelled a question other than the PIN.
+    user_cancelled: Cell<bool>,
     /// Where its progress shows: its own dialog or its series' (see
     /// [`Active::shares_progress`]); `None` when the caller's own view
     /// shows it.
@@ -799,6 +839,10 @@ impl Active {
             asking: RefCell::default(),
             pin: RefCell::default(),
             bank_messages: RefCell::default(),
+            steps: RefCell::default(),
+            step: RefCell::default(),
+            pin_declined: Cell::new(false),
+            user_cancelled: Cell::new(false),
             display,
             scope,
             app: service.app.clone(),
@@ -901,6 +945,15 @@ impl Active {
             keep_bank_message(&mut self.bank_messages.borrow_mut(), message);
             return;
         }
+        if let Event::Progress(step) = event {
+            // A step the request doesn't have leaves the last one shown.
+            let Some(name) = self.steps.borrow().of(*step).map(str::to_owned) else { return };
+            if let Some(display) = &self.display {
+                display.set_status(Some(name.clone()));
+            }
+            self.step.replace(Some(name));
+            return;
+        }
         if let Some(pin) = self.pin.borrow_mut().as_mut() {
             pin.keeper.on_event(event);
         }
@@ -963,6 +1016,7 @@ impl Active {
         let weak = Rc::downgrade(self);
         let order = self.order.clone();
         let pin_context = self.pin_context.clone();
+        let step = self.step.borrow().clone();
         let shell = Rc::clone(&self.shell);
         self.app.host().spawn(Box::pin(async move {
             // The operation may have ended (or the prompt expired) before
@@ -981,7 +1035,7 @@ impl Active {
             drop(active);
             // "Remember PIN" goes with a PIN prompt only.
             let remember = offer.filter(|_| matches!(prompt, Prompt::Secret(_)));
-            let question = Question { prompt: prompt.clone(), order, pin: pin_context, remember };
+            let question = Question { prompt: prompt.clone(), order, pin: pin_context, remember, step };
             let reply = shell.ask(id, question).await;
             if let Some(active) = weak.upgrade() {
                 if remember.is_some() {
@@ -990,7 +1044,14 @@ impl Active {
                     }
                     active.apply_pin_changes();
                 }
-                active.asking.borrow_mut().remove(&id);
+                let declined = matches!(reply.answer, Answer::Cancel);
+                // Not withdrawn first: the user's own answer.
+                let asked = active.asking.borrow_mut().remove(&id);
+                match prompt {
+                    Prompt::Secret(_) if declined => active.pin_declined.set(true),
+                    _ if declined && asked => active.user_cancelled.set(true),
+                    _ => {}
+                }
                 // Answered: waiting on the bank again.
                 active.end_turn(id);
                 active.answer(id, reply.answer);
@@ -1088,6 +1149,9 @@ async fn drive(
         )));
     }
     admit(app, active, &backend, &request)?;
+    if let Some(steps) = hooks.steps {
+        active.steps.replace(steps.clone());
+    }
     let (state, settled) = login_data(app, &backend, &request)?;
     let context = RequestContext::of(backend, &request);
     if active.pin.borrow().is_none() {
@@ -1107,13 +1171,18 @@ async fn drive(
 }
 
 /// What a caller adds to a request: where the documents it hands over go,
-/// and what its outcome changes in the database. That change is made with
+/// what its steps are called, and what its outcome changes in the database.
+/// That change is made with
 /// the backend's state and report, in one change of the database, so one
 /// save holds them all (docs/architecture.md, "Payments").
 #[derive(Clone, Copy, Default)]
 struct Hooks<'a> {
     documents: Option<&'a dyn DocumentStore>,
     outcome: Option<&'a dyn OutcomeRecorder>,
+    /// What the steps the request reports are called.
+    steps: Option<&'a StepNames>,
+    /// Set when the operation is over: how the user ended it, if they did.
+    user: Option<&'a Cell<UserEnded>>,
 }
 
 /// Records what a request's outcome means in the database: in the same

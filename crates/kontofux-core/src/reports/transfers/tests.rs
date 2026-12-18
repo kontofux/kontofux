@@ -221,12 +221,12 @@ fn money_to_accounts_outside_kontofux_is_moved_not_spent() {
     assert_eq!(report.saved, eur(250_000), "salary less purchases");
     assert_eq!(report.savings_rate_permille, Some(833));
     let line =
-        |kind| report.spending_by_category.iter().find(|l| l.kind == kind).map(|l| (l.amount, l.children[0].kind));
+        |kind| report.moved_out_by_account.iter().find(|l| l.kind == kind).map(|l| (l.amount, l.children[0].kind));
     let depot_line = LineKind::Account(TransferCounterpart::OtherAccount(depot));
     assert_eq!(line(LineKind::Savings), Some((eur(100_000), depot_line)));
     let joint_line = LineKind::Account(TransferCounterpart::OtherAccount(joint));
     assert_eq!(line(LineKind::OtherAccounts), Some((eur(30_000), joint_line)));
-    let from = report.income_by_category.iter().find(|l| l.kind == LineKind::OtherAccounts).unwrap();
+    let from = report.moved_in_by_account.iter().find(|l| l.kind == LineKind::OtherAccounts).unwrap();
     assert_eq!(from.amount, eur(20_000));
     assert_eq!(analysis.drill_down(ReportScope::All, 0, Selection::Savings(Direction::Out)), [saved]);
 }
@@ -260,9 +260,9 @@ fn the_users_mark_wins_over_detection_both_ways() {
     let report = analysis.period_report(ReportScope::All, 0).unwrap().unwrap();
     // The one that isn't a transfer is spending; the cash moved elsewhere.
     assert_eq!(report.moved_out, eur(7_000));
-    let other = report.spending_by_category.iter().find(|l| l.kind == LineKind::OtherAccounts).unwrap();
+    let other = report.moved_out_by_account.iter().find(|l| l.kind == LineKind::OtherAccounts).unwrap();
     assert_eq!(other.children[0].kind, LineKind::Account(TransferCounterpart::Unknown));
-    assert_eq!(report.spending, eur(10_000 + 7_000 + 3_000));
+    assert_eq!(report.spending, eur(10_000 + 3_000));
     assert_eq!(report.income, eur(3_000));
 
     // Taking the marks back leaves it to detection again.
@@ -301,8 +301,8 @@ fn suggestions_are_named_payees_and_remember_the_users_decision() {
     assert_eq!(suggestions.len(), 2, "{suggestions:?}");
     assert_eq!(suggestions[0].transactions, [elsewhere, elsewhere_back], "the newest group first");
     assert_eq!(
-        (suggestions[0].reason, suggestions[0].iban.as_deref(), suggestions[0].total),
-        (SuggestionReason::OwnName, Some(SHOP_IBAN), eur(-20_000))
+        (suggestions[0].reason, suggestions[0].iban.as_deref(), suggestions[0].total, suggestions[0].moved),
+        (SuggestionReason::OwnName, Some(SHOP_IBAN), eur(-20_000), eur(30_000))
     );
     assert_eq!(suggestions[0].name, "Herr Max Mustermann");
     assert_eq!(

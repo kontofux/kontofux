@@ -18,10 +18,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// A minimal "Edit Group" dialog. An `AccountGroup` has exactly one editable
-// property — its name — so unlike the account dialog there's no larger
-// field set to grow into; this stays a single-field rename dialog on
-// purpose rather than anticipating group metadata that doesn't exist yet.
+// The small dialog of an account group, for a new one and for an existing
+// one: its name and whether the account list shows its total. What it gives
+// and why a name is refused are `kontofux_app::account_groups`.
 
 use std::cell::RefCell;
 
@@ -29,10 +28,11 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
+use kontofux_app::account_groups::GroupDraft;
 
-/// Callback run when the user submits a new name: `Err` with a message to
-/// show keeps the dialog open (e.g. the name is taken).
-type OnSave = Box<dyn Fn(String) -> Result<(), String>>;
+/// Callback run when the user submits the form: `Err` with a message to
+/// show keeps the dialog open (e.g. the name is empty or taken).
+type OnSave = Box<dyn Fn(&GroupDraft) -> Result<(), String>>;
 
 mod imp {
     use super::*;
@@ -42,6 +42,8 @@ mod imp {
     pub struct KontofuxEditGroupDialog {
         #[template_child]
         pub name_row: TemplateChild<adw::EntryRow>,
+        #[template_child]
+        pub show_total_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub error_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -79,24 +81,34 @@ glib::wrapper! {
 }
 
 impl KontofuxEditGroupDialog {
-    /// A rename dialog pre-filled with `current_name`.
-    pub(crate) fn new(current_name: &str) -> Self {
+    /// The dialog for a new group.
+    pub(crate) fn new_for_create() -> Self {
         let dialog: Self = glib::Object::builder().build();
-        dialog.setup(current_name);
+        dialog.set_title(&gettext("New Account Group"));
+        dialog.imp().save_button.set_label(&gettext("Add"));
+        dialog.setup();
         dialog
     }
 
-    /// Registers `f` to run with the new (already trimmed, non-empty) name
-    /// when the user submits the form. The dialog closes itself if `f`
-    /// accepts it, and shows `f`'s message otherwise.
-    pub(crate) fn connect_save(&self, f: impl Fn(String) -> Result<(), String> + 'static) {
+    /// The dialog for an existing group, filled in with `current`.
+    pub(crate) fn new_for_edit(current: &GroupDraft) -> Self {
+        let dialog: Self = glib::Object::builder().build();
+        dialog.imp().name_row.set_text(&current.name);
+        dialog.imp().show_total_row.set_active(current.show_total);
+        dialog.setup();
+        dialog
+    }
+
+    /// Registers `f` to run when the user submits the form. The dialog
+    /// closes itself if `f` accepts it, and shows `f`'s message otherwise.
+    pub(crate) fn connect_save(&self, f: impl Fn(&GroupDraft) -> Result<(), String> + 'static) {
         self.imp().on_save.replace(Some(Box::new(f)));
     }
 
-    fn setup(&self, current_name: &str) {
+    fn setup(&self) {
         let imp = self.imp();
-        imp.name_row.set_text(current_name);
         self.set_default_widget(Some(&*imp.save_button));
+        self.set_focus(Some(&*imp.name_row));
 
         let dialog = self.downgrade();
         imp.cancel_button.connect_clicked(move |_| {
@@ -122,14 +134,9 @@ impl KontofuxEditGroupDialog {
 
     fn try_submit(&self) {
         let imp = self.imp();
-        let name = imp.name_row.text().trim().to_string();
-        if name.is_empty() {
-            self.show_error(&gettext("Please enter a group name."));
-            return;
-        }
-
+        let draft = GroupDraft { name: imp.name_row.text().to_string(), show_total: imp.show_total_row.is_active() };
         let result = match imp.on_save.borrow().as_ref() {
-            Some(callback) => callback(name),
+            Some(callback) => callback(&draft),
             None => Ok(()),
         };
         match result {
@@ -146,5 +153,30 @@ impl KontofuxEditGroupDialog {
         imp.error_label.set_label(message);
         imp.error_label.set_visible(true);
         imp.name_row.grab_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A part missing from the template would end the app when the dialog
+    /// opens. (Tests have no resources: the template is built as a plain
+    /// dialog.)
+    #[test]
+    fn the_template_has_every_part_the_dialog_uses() {
+        crate::display_test::with_gtk(|| {
+            let ui = include_str!("../resources/edit-group-dialog.ui")
+                .replace(
+                    "<template class=\"KontofuxEditGroupDialog\" parent=\"AdwDialog\">",
+                    "<object class=\"AdwDialog\">",
+                )
+                .replace("</template>", "</object>");
+            let builder = gtk::Builder::from_string(&ui);
+            assert!(builder.object::<adw::EntryRow>("name_row").is_some());
+            assert!(builder.object::<adw::SwitchRow>("show_total_row").is_some());
+            assert!(builder.object::<gtk::Label>("error_label").is_some());
+            for button in ["cancel_button", "save_button"] {
+                assert!(builder.object::<gtk::Button>(button).is_some(), "{button}");
+            }
+        });
     }
 }

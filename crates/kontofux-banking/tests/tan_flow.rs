@@ -79,6 +79,7 @@ impl FakeBackend {
                     min_len: 6,
                     max_len: 6,
                     numeric: true,
+                    skippable: false,
                 };
                 let tan = op.ask_tan(prompt)?;
                 self.bank.lock().unwrap().tans.push(tan.expose().to_owned());
@@ -101,6 +102,7 @@ impl FakeBackend {
                         automatic: true,
                         retry,
                         payee_check: None,
+                        skippable: false,
                     };
                     let mut approval = op.await_approval(prompt)?;
                     loop {
