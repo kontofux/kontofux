@@ -817,15 +817,18 @@ fetch doesn't run again on the same day. The line under the buttons and
 from 21 December 2026". The synchronization's message counts the new
 statements ("…, 1 new statement") and offers **Show**.
 
-**Never a TAN without you.** A scheduled fetch never asks for a TAN. Where
-your bank always wants one for statements, automatic fetching isn't offered
-for the account and says why. If your bank asks for a TAN anyway, Kontofux
-declines without showing a dialog, your balances and transactions are
-fetched as usual, and automatic fetching of that account pauses; a message
-says so. Fetch the statements once with **Fetch New** (entering the TAN),
-and automatic fetching goes on. With approval in a banking app (pushTAN),
-your bank may still send one request to your phone before Kontofux declines
-it: ignore it. Since fetching pauses then, this happens at most once.
+**When your bank asks for a TAN.** A synchronization fetches the
+transactions of all accounts of a bank first, then the statements that are
+due, with one login and one PIN. The synchronization window says what it is
+doing, e.g. "Fetching transactions for Giro" or "Fetching statements for
+Giro". If your bank asks for a TAN (or an approval in your banking app) for
+statements, Kontofux asks for it in that window like for any other TAN,
+naming the account it is for, and offers **Skip**. Your transactions are
+fetched either way. **Skip** synchronizes without those statements: they are
+asked for again on the next day you synchronize, and skipping doesn't count
+as a failure. **Cancel** stops the synchronization, as everywhere. Where your
+bank asks for a TAN each time, **Automatic Fetching…** says so ("Your bank
+asks for a TAN each time."); you can still switch it on.
 
 **When fetching fails.** A failure is a sentence in the synchronization's
 summary, and the next synchronization tries again on the next day. After

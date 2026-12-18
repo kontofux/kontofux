@@ -24,10 +24,11 @@ A release's section is also its release notes on GitHub.
   synchronization: per account, daily, every few days, weekly on a weekday
   or monthly on a day (**Automatic Fetching…** on the Statements tab; off
   by default). They come with the same connection and PIN as your
-  transactions, at most once when due. A scheduled fetch never asks for a
-  TAN: if your bank wants one, or fetching fails on three days in a row,
-  automatic fetching pauses until **Fetch New** succeeds once, and the tab
-  says why.
+  transactions, after them, at most once when due. A TAN your bank asks for
+  them is asked in the synchronization window, for the account it names,
+  and can be skipped: then they are fetched on the next day you
+  synchronize. If fetching fails on three days in a row, automatic fetching
+  pauses until **Fetch New** succeeds once, and the tab says why.
 - When importing a file, **Create New Account** creates the account the
   file is about and imports into it in one step: it is already chosen when
   the file names an account Kontofux doesn't have, and its name, type and
@@ -88,6 +89,8 @@ A release's section is also its release notes on GitHub.
   and says that they count as income or spending until you answer.
 - A group stays when its last account leaves it, until you delete it with
   **Delete Group**.
+- The synchronization window says what it is doing, e.g. "Fetching
+  transactions for Giro", and a TAN dialog says what the TAN is for.
 - The statements window, and **Statements**, **Fetch Electronic
   Statements** and **Add Bank Connection…** in the main menu, are gone: the
   Statements tab and the **+** menu have them. An account's

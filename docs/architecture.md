@@ -297,13 +297,14 @@ makes once (`BankService::new(&app, shell)`) next to the `App`; it holds the
 `App` and the shell's `BankShell`, and the shell keeps it in an `Rc` (it
 isn't owned by `App`, which needs nothing of it: bank activity keeps the
 database unlocked through the `UnlockHold` each operation holds while it
-runs). Its flows (`run`, `run_recording`, `run_storing`, `setup`,
+runs). Its flows (`run`, `run_recording`, `fetch`, `setup`,
 `setup_with_pin`, `capabilities`, `lookup_bank`) are `async` methods on
 `Rc<BankService>` with owned requests; a wrapper clones the `Rc` to get a
 `'static` future. Where they need the user they ask the shell through
 `BankShell` and await the reply (§9 "Components"): PINs and TANs come back
-only as `kontofux_banking::Secret`. `run_recording` and `run_storing` take
-the caller's `OutcomeRecorder` and `DocumentStore` borrowed for the call
+only as `kontofux_banking::Secret`. `run_recording` and `fetch` take the
+caller's `OutcomeRecorder` and `DocumentStore` (and `fetch` the names of its
+steps, `StepNames`) borrowed for the call
 (Rust callers; an FFI crate would hand in its own). Only `run_recording`
 sends an order: the others refuse one before any helper starts
 (`BankFailure::UnrecordedOrder`). A shell runs these futures to their end
@@ -2147,7 +2148,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (30). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (31). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -2393,11 +2394,15 @@ kinds the backend presents.
   other secret, so a helper taken over can't ask for the database password
   in a dialog of Kontofux's (`docs/threat-model.md` §5). `Answer::Cancel` is
   valid for every prompt and cancels the operation; `Answer::CheckNow` is
-  for approvals, `Answer::Approved` for the payee prompt only.
+  for approvals, `Answer::Approved` for the payee prompt only; `Answer::Skip`
+  only for a TAN or approval marked `skippable` (statements fetched along
+  with a sync), and the operation goes on without what it was for.
 - **Events**: `Log` carries the bank's own text only; what the backend
   itself reports is typed and worded by the app (`kontofux_app::bank_progress`):
   `LeftOut(LeftOut::{Accounts, OrdersBeyondLimit, UnreadableOrders,
-  OrdersCutShort})` and `AnswerNotDelivered`.
+  OrdersCutShort})`, `AnswerNotDelivered`, and `Progress` (a fetch's step by
+  the index of an account in the request, named by the app's `StepNames`:
+  the progress dialog's status, and what a TAN is for).
 - **Secrets**: `Secret` (zeroizing, redacted `Debug`, no `Clone`/`Display`).
   The service keeps no secret; the helper persists nothing.
 
@@ -2940,19 +2945,33 @@ as delivered that the app hasn't stored:
   one fetch).
 - With a sync (`FetchRequest::statements`, answered by `FetchedData {
   accounts, statements }`): the same, in the sync's dialog, after the data of
-  all accounts (`documents::fetch_unattended`), and without the user: the
-  session runs with `Attendance::Unattended`, so a challenge is cancelled at
-  once and nobody sees a prompt. Each account's result is `Fetched`,
-  `NeedsTan` (also for those after it: cancelling ends the dialog), `Failed`
-  or `NotTried` (the operation ended before its turn); none of them changes
-  the account data's results. Where the bank's parameters require a TAN for
-  statements (`AccountServices::statements_tan_required`, from `HKEKP`'s or
-  else `HKEKA`'s entry in `HIPINS`) it isn't asked at all; an absent
-  requirement is no promise. A request with statements alone (e.g. of a depot
-  "Synchronize All" leaves out) doesn't ask for a TAN to log in either. The
-  one way statements can cost a sync its account data is a helper that dies
-  over them: the app then takes the statements as failed for that day, so the
-  next sync runs without them.
+  all accounts (`documents::fetch_with_sync`). The backend reports each
+  account's turn (`Event::Progress`: `AccountData { account }`, then
+  `Statements { account }`, by the index in the request), which the app names
+  from its own data (`StepNames`, "Fetching statements for Giro") in the
+  progress dialog and in the question a TAN brings (`Question::step`). The
+  statements' session runs with `Asking::Skippable`: a TAN or approval
+  prompt is marked `skippable`, and the user may answer `Answer::Skip`
+  (`Operation::ask_tan` then fails with `Interrupted::Skipped`, which doesn't
+  stop the operation). A skip cancels the challenge, which sends nothing; the
+  library hands the dialog back (`Error::Cancelled`, the dialog kept), the
+  call fails with `Failure::Skipped`, and the next account has its turn in the
+  same dialog. Documents stored and acknowledged before stay so; stored ones
+  not acknowledged come again and are known by their content. Only a request
+  that fetches statements along with a sync may mark a prompt skippable
+  (`Request::may_skip`, checked by the client). Each account's result is
+  `Fetched`, `Skipped`, `Failed` or `NotTried` (the operation ended before
+  its turn); none of them changes the account data's results. Cancel ends
+  the operation as anywhere: the account data are kept, the statements count
+  as no attempt. Where the bank's parameters require a TAN for statements
+  (`AccountServices::statements_tan_required`, from `HKEKP`'s or else
+  `HKEKA`'s entry in `HIPINS`), the schedule dialog says so; an absent
+  requirement is no promise. A request with statements alone (e.g. of a
+  depot "Synchronize All" leaves out) names the first account's statements
+  before it logs in, and a TAN for the login may be skipped too, which skips
+  them all. The one way statements can cost a sync its account data is a
+  helper that dies over them: the app then takes the statements as failed for
+  that day, so the next sync runs without them.
 - Schedule (`kontofux_core::statement_schedule`): `AccountLink::statement_fetch`
   has the user's schedule (none by default), the last attempt, its day and
   `Done`, `Failed`, `NeedsTan` or `Declined`, and `failed_days` (days on
@@ -2962,17 +2981,19 @@ as delivered that the app hasn't stored:
   starts (none to a sync for older transactions). A fetch by hand counts as
   an attempt, too. What never reached the bank, a failed login and an account
   whose turn never came don't count (`statements::outcome_with_sync`,
-  `outcome_by_hand`): the next sync tries again. `Failed` is tried again on
-  the next day; `NeedsTan`, and failures on three days
-  (`StatementFetch::FAILED_DAYS_TO_PAUSE`), pause the schedule until a fetch
+  `outcome_by_hand`); neither does a cancel: the next sync tries again.
+  `Failed` is tried again on the next day; failures on three days
+  (`StatementFetch::FAILED_DAYS_TO_PAUSE`) pause the schedule until a fetch
   by hand succeeds (`StatementFetch::pause`, shown in the tab and the
-  schedule dialog). A PIN the user declines for a connection contacted only
-  for statements is `Declined`: that connection is skipped (not the series),
-  and asked again on the next day. What went wrong with statements in a
-  sync is a sentence of its summary, not a dialog; only a bank's wish for a
-  TAN is a notice.
+  schedule dialog). A skipped TAN is `NeedsTan`: asked again on the next
+  day, no failure (attempts stored as `NeedsTan` by development builds,
+  whose syncs declined such a TAN and paused, count the same). A PIN the
+  user declines for a connection contacted only for statements is
+  `Declined`: that connection is skipped (not the series), and asked again
+  on the next day. What went wrong with statements in a sync, and what was
+  skipped, is a sentence of its summary, not a dialog.
 - App (`kontofux_banking_app::statements::{pair, receive}`,
-  `kontofux_app::statement_fetch`, `BankService::run_storing` with a
+  `kontofux_app::statement_fetch`, `BankService::fetch` with a
   `DocumentStore`): at each checkpoint
   the new documents are written as encrypted blobs, added with
   `Database::add_statement` and flushed; `stored: true` only if every new
