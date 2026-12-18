@@ -46,6 +46,8 @@ fn example() -> PeriodChange {
         moved: Ok(Moved { moved_in: eur(50_000), moved_out: eur(0) }),
         securities: Some(Ok(eur(61_230))),
         still_booking: None,
+        unexplained: None,
+        excluded_currencies: Vec::new(),
         depots: Vec::new(),
     }
 }
@@ -408,4 +410,28 @@ fn the_securities_line_names_an_earlier_statements_day() {
     assert_eq!(label(&with(day(11, 24))), "Securities since 24 November");
     assert_eq!(label(&with(day(11, 25))), "Securities", "3 days before is the start");
     assert_eq!(label(&with(day(11, 27))), "Securities");
+}
+
+#[test]
+fn what_an_unlinked_trade_leaves_over_is_named_with_its_reason() {
+    let gap = Gap { account: Some(3), reason: GapReason::Unlinked };
+    let change = PeriodChange { unexplained: Some((eur(50_000), gap)), ..example() };
+
+    let lines = period_lines(&change, true, &names, settings());
+
+    let last = lines.last().unwrap();
+    assert_eq!(
+        (last.kind, last.label.as_str(), last.amount.as_str()),
+        (LineKind::NotLinked, "Trades Not Linked", "+500,00 €")
+    );
+    assert_eq!(last.reason.as_deref(), Some("Broker: a purchase or sale isn’t linked to its payment."));
+    assert!(!lines.iter().any(|line| line.kind == LineKind::StillBooking));
+}
+
+#[test]
+fn the_period_note_names_the_currencies_left_out() {
+    let usd = Currency::new("USD").unwrap();
+    let change = PeriodChange { excluded_currencies: vec![usd], ..example() };
+    assert_eq!(period_note(&change).as_deref(), Some("Transactions in USD are left out: the parts show EUR only."));
+    assert_eq!(period_note(&example()), None);
 }

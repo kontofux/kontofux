@@ -154,8 +154,15 @@ pub struct PeriodChange {
     /// What the securities gained (below zero: lost); `None` without a
     /// securities account.
     pub securities: Option<Result<Money, Gap>>,
-    /// The rest, only if every part is known and it isn't zero.
+    /// The rest, only if every part is known and it isn't zero, and no
+    /// trade without a linked payment may explain it.
     pub still_booking: Option<Money>,
+    /// The rest where a trade without a linked payment may explain it (all
+    /// accounts: it was taken as paid inside), with why.
+    pub unexplained: Option<(Money, Gap)>,
+    /// The report's: currencies of transactions left out of income,
+    /// spending and the money moved.
+    pub excluded_currencies: Vec<Currency>,
     /// Each securities account of the selection, in the order of
     /// `Analysis::accounts`.
     pub depots: Vec<(u64, DepotChange)>,
@@ -225,7 +232,7 @@ impl<'a> Parts<'a> {
         // from outside (`Analysis::depot_flows`).
         let moved = single(report.moved_gap).map(|()| Moved { moved_in: report.moved_in, moved_out: report.moved_out });
         let securities = (!self.depots.is_empty()).then(|| single(None).and_then(|()| self.securities(currency)));
-        let still_booking = match (&change, &moved, &securities) {
+        let rest = match (&change, &moved, &securities) {
             (Ok(change), Ok(moved), securities) if currencies.len() <= 1 => {
                 let securities = match securities {
                     Some(Ok(gain)) => Some(gain.minor()),
@@ -244,6 +251,13 @@ impl<'a> Parts<'a> {
             }
             _ => None,
         };
+        // A trade taken as paid inside may be what doesn't add up.
+        let unlinked =
+            rest.and_then(|_| self.analysis.depot_flows(self.filter, self.period.start, self.period.end).unlinked);
+        let (still_booking, unexplained) = match (rest, unlinked) {
+            (Some(rest), Some(gap)) => (None, Some((rest, gap))),
+            (rest, _) => (rest, None),
+        };
         PeriodChange {
             period: self.period,
             through: self.through,
@@ -254,6 +268,8 @@ impl<'a> Parts<'a> {
             moved,
             securities,
             still_booking,
+            unexplained,
+            excluded_currencies: report.excluded_currencies.clone(),
             depots: self.depots.iter().map(|(depot, change)| (depot.id, *change)).collect(),
         }
     }
@@ -348,6 +364,10 @@ pub(super) struct DepotFlow {
 pub(super) struct DepotFlows {
     pub(super) flows: Vec<DepotFlow>,
     pub(super) gap: Option<Gap>,
+    /// With all accounts: a trade without a linked payment, taken as paid
+    /// inside. What doesn't add up is then named after it, not as still
+    /// being booked.
+    pub(super) unlinked: Option<Gap>,
 }
 
 impl Analysis {
@@ -357,10 +377,10 @@ impl Analysis {
     /// - a trade whose linked payment is outside the scope: the payment's
     ///   other side, on its day; one inside is internal;
     /// - a trade without a linked payment, on its trade day: paid inside if
-    ///   the scope holds every account (all accounts), or its depot's
-    ///   reference account; from outside if that account is outside, or the
-    ///   scope has only securities accounts; else it isn't known (a gap);
-    ///   without its amount it isn't known either;
+    ///   the scope holds every account (all accounts); from outside if the
+    ///   scope has only securities accounts (from their reference account if
+    ///   known); else it isn't known (a gap), as it may have been paid from
+    ///   inside or outside: where money went is never guessed;
     /// - a booking outside the scope taken for a trade with one of the
     ///   scope's depots by its text alone: not known (it may be one of the
     ///   trades above). One inside the scope is internal and moves nothing.
@@ -374,6 +394,7 @@ impl Analysis {
         let mut gap = |gap: Gap| {
             result.gap.get_or_insert(gap);
         };
+        let mut unlinked = None;
         let has_cash = (0..mask.len()).any(|index| mask[index] && !self.is_depot(index as u32));
         let everything = self.account_info.iter().zip(mask.iter()).all(|(info, &included)| info.is_none() || included);
         let mut flows = Vec::new();
@@ -401,20 +422,26 @@ impl Analysis {
                 if entry.date < start || entry.date > end {
                     continue;
                 }
+                if everything {
+                    // Paid inside Kontofux, whatever by: it moves nothing,
+                    // with or without its amount.
+                    unlinked.get_or_insert(Gap::of(depot.id, GapReason::Unlinked));
+                    continue;
+                }
+                if has_cash {
+                    // Paid by an account inside or outside: never guessed.
+                    gap(Gap::of(depot.id, GapReason::Unlinked));
+                    continue;
+                }
+                // Only securities accounts: the money came from outside.
                 let Some(settlement) = trade.settlement else {
                     gap(Gap::of(depot.id, GapReason::AmountMissing));
                     continue;
                 };
-                let counterpart = match depot.reference {
-                    _ if everything => continue,
-                    Some(reference) if mask[reference as usize] => continue,
-                    Some(reference) => Counterpart::Account(reference),
-                    None if has_cash => {
-                        gap(Gap::of(depot.id, GapReason::Unlinked));
-                        continue;
-                    }
-                    None => Counterpart::Unknown,
-                };
+                let counterpart = depot
+                    .reference
+                    .filter(|&reference| !mask[reference as usize])
+                    .map_or(Counterpart::Unknown, Counterpart::Account);
                 if settlement.currency() != filter.currency {
                     gap(Gap::of(depot.id, GapReason::Currencies));
                     continue;
@@ -437,6 +464,7 @@ impl Analysis {
         }
         flows.sort_by_key(|flow| flow.day);
         result.flows = flows;
+        result.unlinked = unlinked;
         result
     }
 }

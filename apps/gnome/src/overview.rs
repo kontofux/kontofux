@@ -551,7 +551,7 @@ impl KontofuxWindow {
                 cards.change_reason.set_label(reason.as_deref().unwrap_or_default());
                 cards.period_heading.set_label(&texts::period_heading(&change.period));
                 self.show_period_lines(&texts::period_lines(change, content.cash, &names, settings));
-                let note = texts::prices_note(change);
+                let note = texts::period_note(change);
                 cards.period_note.set_visible(note.is_some());
                 cards.period_note.set_label(note.as_deref().unwrap_or_default());
             }

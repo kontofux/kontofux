@@ -272,6 +272,9 @@ pub enum LineKind {
     Spending,
     Securities,
     StillBooking,
+    /// What doesn't add up where a trade without a linked payment was taken
+    /// as paid inside (all accounts).
+    NotLinked,
     /// The Reports' Securities block: the value at the start and at the
     /// end, what was bought and sold (the gain is `Securities`).
     ValueStart,
@@ -359,6 +362,15 @@ pub fn period_lines(
         }),
         Some(Err(gap)) => lines.push(unknown(LineKind::Securities, securities, gap)),
         None => {}
+    }
+    if let Some((rest, gap)) = &change.unexplained {
+        lines.push(PeriodLine {
+            kind: LineKind::NotLinked,
+            label: gettext("Trades Not Linked"),
+            amount: signed_money(*rest, settings),
+            development: if rest.is_negative() { Development::Worse } else { Development::Same },
+            reason: Some(gap_text(gap, names)),
+        });
     }
     if let Some(rest) = change.still_booking {
         lines.push(PeriodLine {
@@ -525,6 +537,22 @@ pub fn prices_note(change: &PeriodChange) -> Option<String> {
     // Translators: the day of the securities' prices the Overview uses, e.g.
     // "Prices of 16 December".
     Some(gettext("Prices of {day}").replace("{day}", &day_and_month(day)))
+}
+
+/// The note under the period's lines: the day of the securities' prices,
+/// and the currencies left out of the parts, as Reports name them.
+pub fn period_note(change: &PeriodChange) -> Option<String> {
+    let mut parts: Vec<String> = prices_note(change).into_iter().collect();
+    if !change.excluded_currencies.is_empty() {
+        let codes: Vec<&str> = change.excluded_currencies.iter().map(|c| c.as_str()).collect();
+        // Translators: {currencies} e.g. "USD, CHF"; {currency} e.g. "EUR".
+        parts.push(
+            gettext("Transactions in {currencies} are left out: the parts show {currency} only.")
+                .replace("{currencies}", &codes.join(", "))
+                .replace("{currency}", change.currency.as_str()),
+        );
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
 /// Why a part isn't known, e.g. "Broker: securities were transferred in."

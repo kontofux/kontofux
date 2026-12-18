@@ -408,9 +408,16 @@ fn a_trade_without_amount_or_payment_leaves_money_moved_and_securities_unknown()
     let change = example.change(example.group);
 
     assert!(change.change.is_ok());
-    assert_eq!(change.moved, Err(gap(depot, GapReason::AmountMissing)));
+    assert_eq!(change.moved, Err(gap(depot, GapReason::Unlinked)), "a group with cash accounts: its payer");
     assert_eq!(change.securities, Some(Err(gap(depot, GapReason::Depot(Unknown::AmountMissing)))));
     assert_eq!(change.still_booking, None);
+    // With all accounts it was paid inside: it moves nothing, amount or not.
+    assert!(example.change(ReportScope::All).moved.is_ok());
+    // A group of only depots needs the amount that came in.
+    let savings = example.savings;
+    let other = example.database.add_group("Other").unwrap();
+    example.database.place_account(savings, other, None).unwrap();
+    assert_eq!(example.change(example.group).moved, Err(gap(depot, GapReason::AmountMissing)));
 }
 
 #[test]
@@ -438,21 +445,23 @@ fn an_unlinked_purchase_paid_maybe_inside_leaves_money_moved_unknown() {
 }
 
 #[test]
-fn an_unlinked_purchase_with_its_reference_account_outside_is_money_moved_in() {
-    let mut example = accounts();
-    let (giro, savings, depot) = (example.giro, example.savings, example.depot);
-    example.database.account_mut(depot).unwrap().reference = ReferenceChoice::Account(giro);
-    example.push(savings, "Bank", 760, day(2026, 11, 30));
-    example.push(giro, "Fund Company", -50_000, dec(2));
-    example.buy(depot, dec(1), "5", Some(50_000), PaymentLink::Removed);
-    example.statement(depot, dec(16), 2_214_000, "205");
+fn an_unlinked_purchase_in_a_group_with_cash_accounts_is_never_taken_for_its_reference_accounts() {
+    for reference in ["outside", "inside"] {
+        let mut example = accounts();
+        let (giro, savings, depot) = (example.giro, example.savings, example.depot);
+        let payer = if reference == "outside" { giro } else { savings };
+        example.database.account_mut(depot).unwrap().reference = ReferenceChoice::Account(payer);
+        // Paid from the savings account, recognised by its text: internal.
+        text_trade(&mut example, savings);
+        example.buy(depot, dec(1), "5", Some(50_000), PaymentLink::Removed);
+        example.statement(depot, dec(16), 2_214_000, "205");
 
-    let change = example.change(example.group);
+        let change = example.change(example.group);
 
-    assert_eq!(change.moved, moved(50_000, 0));
-    assert_eq!(change.securities, Some(Ok(eur(61_230))));
-    assert_eq!(change.still_booking, None);
-    assert_adds_up(&change);
+        assert_eq!(change.moved, Err(gap(depot, GapReason::Unlinked)), "reference {reference}: link it");
+        assert_eq!((change.still_booking, change.unexplained), (None, None));
+        assert_eq!(change.securities, Some(Ok(eur(61_230))));
+    }
 }
 
 #[test]
@@ -488,22 +497,34 @@ fn text_trade(example: &mut Example, account: u64) {
 
 #[test]
 fn a_trade_found_by_its_text_inside_the_selection_moves_nothing() {
+    // The bank gives holdings only: no entry for the purchase.
     let mut example = accounts();
     let (savings, depot) = (example.savings, example.depot);
     text_trade(&mut example, savings);
-    example.buy(depot, dec(1), "5", Some(50_000), PaymentLink::Removed);
-    example.database.account_mut(depot).unwrap().reference = ReferenceChoice::Account(savings);
     example.statement(depot, dec(16), 2_214_000, "205");
 
     let change = example.change(example.group);
 
     assert_eq!(change.moved, moved(0, 0), "internal: from the savings account into the fund");
-    assert_eq!(change.securities, Some(Ok(eur(61_230))));
-    assert_eq!(change.still_booking, None);
-    assert_adds_up(&change);
+    assert_eq!(change.securities, Some(Err(gap(depot, GapReason::Depot(Unknown::Unexplained)))));
     let all = example.change(ReportScope::All);
     assert_eq!(all.moved, moved(0, 0));
-    assert_eq!(all.still_booking, None);
+}
+
+#[test]
+fn with_all_accounts_an_unlinked_trade_paid_by_its_text_adds_up() {
+    let mut example = accounts();
+    let (savings, depot) = (example.savings, example.depot);
+    text_trade(&mut example, savings);
+    example.buy(depot, dec(1), "5", Some(50_000), PaymentLink::Removed);
+    example.statement(depot, dec(16), 2_214_000, "205");
+
+    let all = example.change(ReportScope::All);
+
+    assert_eq!(all.moved, moved(0, 0));
+    assert_eq!(all.securities, Some(Ok(eur(61_230))));
+    assert_eq!((all.still_booking, all.unexplained), (None, None));
+    assert_adds_up(&all);
 }
 
 #[test]
@@ -523,21 +544,19 @@ fn a_trade_found_by_its_text_outside_the_selection_leaves_money_moved_unknown() 
 }
 
 #[test]
-fn an_unlinked_purchase_is_paid_inside_where_its_payer_must_be() {
-    // Paid by the savings account without a link: all accounts hold its
-    // payer, and so does a group holding the depot's reference account.
-    let mut example = example(Paid::Unlinked);
-    let (savings, depot) = (example.savings, example.depot);
+fn what_an_unlinked_trade_leaves_over_is_named_after_it_not_as_still_being_booked() {
+    // Paid by the savings account without a link, and not recognised as a
+    // trade: the reports count the payment as spending.
+    let example = example(Paid::Unlinked);
 
     let all = example.change(ReportScope::All);
+
     assert!(all.moved.is_ok(), "all accounts: paid inside Kontofux");
-    example.database.account_mut(depot).unwrap().reference = ReferenceChoice::Account(savings);
+    assert_eq!(all.still_booking, None);
+    assert_eq!(all.unexplained, Some((eur(50_000), gap(example.depot, GapReason::Unlinked))));
     let group = example.change(example.group);
-    assert_eq!(group.moved, moved(50_000, 0), "only what came in from the checking account");
-    // The purchase is spending in the reports (not linked, not by its
-    // text), so what was paid is left over as still being booked.
-    assert_eq!(group.still_booking, Some(eur(50_000)));
-    assert_adds_up(&group);
+    assert_eq!(group.moved, Err(gap(example.depot, GapReason::Unlinked)));
+    assert_eq!((group.still_booking, group.unexplained), (None, None));
 }
 
 #[test]
