@@ -60,10 +60,39 @@ fn the_helper_links_no_storage_or_cryptography() {
         "kontofux-bank-helper",
         "kontofux-banking-fints",
         "kontofux-banking-demo",
+        "kontofux-import-readers",
+        "kontofux-import",
         "kontofux-banking",
         "kontofux-model",
     ] {
         assert_not_linked(package, |name| storage.contains(&name));
+    }
+}
+
+/// The parsers of untrusted import files: CSV, ZIP (and its inflate
+/// code), text encodings, spreadsheets, and the crate that holds them.
+/// (The app reads its own settings file with quick-xml: that is no
+/// imported file.)
+const FILE_PARSERS: [&str; 8] =
+    ["kontofux-import-readers", "csv", "csv-core", "zip", "flate2", "zlib-rs", "encoding_rs", "calamine"];
+
+/// Imported files are parsed in the helper only (docs/architecture.md,
+/// "File import"): the app and the neutral crates link no parser of a file
+/// format (the profiles built into the app are trusted data, so TOML is
+/// allowed).
+#[test]
+fn the_app_links_no_parser_of_imported_files() {
+    for package in [
+        "kontofux-gnome",
+        "kontofux-app",
+        "kontofux-platform",
+        "kontofux-core",
+        "kontofux-banking-app",
+        "kontofux-banking",
+        "kontofux-import",
+        "kontofux-model",
+    ] {
+        assert_not_linked(package, |name| FILE_PARSERS.contains(&name));
     }
 }
 
@@ -122,4 +151,7 @@ fn the_dependency_check_finds_transitive_crates() {
     assert!(helper.contains("kontofux-fints-types") && is_banking_library("kontofux-fints-types"));
     assert!(!is_banking_library("kontofux-banking-fints"), "the adapter is listed by its own name");
     assert!(helper.contains("png") && helper.contains("zune-jpeg"), "the helper decodes TAN images");
+    for parser in ["kontofux-import-readers", "csv-core", "zip", "encoding_rs"] {
+        assert!(helper.contains(parser), "the helper reads imported files with {parser}");
+    }
 }

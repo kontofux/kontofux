@@ -11,7 +11,8 @@
 //! it over its standard input and output with the protocol of
 //! `kontofux-banking`. It is the composition root of online banking: the
 //! only place that picks the concrete banking backend. Replacing the
-//! backend means replacing the adapter constructed in [`main`]. Dev mode's
+//! backend means replacing the adapter constructed in [`main`]. The readers
+//! of imported files (`kontofux-import-readers`) wrap it. Dev mode's
 //! offline demo backend (`--demo-offline`) runs instead of it only with no
 //! network at all.
 //!
@@ -39,6 +40,7 @@ use kontofux_banking::BankBackend;
 use kontofux_banking_demo::DemoBackend;
 use kontofux_banking_fints::demo::MAX_CA_LEN;
 use kontofux_banking_fints::{DemoBank, FintsBackend, HttpsConnector};
+use kontofux_import_readers::WithFileReaders;
 
 use crate::args::{Args, Backend, USAGE};
 
@@ -86,12 +88,10 @@ fn main() -> ExitCode {
     }
 
     match &args.backend {
-        Backend::Banks => run(FintsBackend::new(HttpsConnector::Banks), &args, channels.input, channels.output),
+        Backend::Banks => run(banks(HttpsConnector::Banks), &args, channels.input, channels.output),
         // Before the sandbox, which hides where the certificate may be.
         Backend::DemoBank(path) => match demo_bank(path) {
-            Ok(demo_bank) => {
-                run(FintsBackend::new(HttpsConnector::Demo(demo_bank)), &args, channels.input, channels.output)
-            }
+            Ok(demo_bank) => run(banks(HttpsConnector::Demo(demo_bank)), &args, channels.input, channels.output),
             Err(e) => {
                 log::error!("can't use the demo bank's certificate: {e}");
                 ExitCode::from(EXIT_SETUP)
@@ -103,6 +103,12 @@ fn main() -> ExitCode {
             run(DemoBackend::on(clock::local_today()), &args, channels.input, channels.output)
         }
     }
+}
+
+/// The backend for banks: the kontofux-fints backend, with the readers of
+/// imported files around it (its own statement formats stay its own).
+fn banks(connector: HttpsConnector) -> WithFileReaders<FintsBackend> {
+    WithFileReaders::new(FintsBackend::new(connector))
 }
 
 /// Sandboxes the helper as `args` allow and serves `backend` on the

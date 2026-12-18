@@ -38,8 +38,9 @@ user's TAN device.
    to get past TLS (e.g. a mis-issued certificate): sends crafted FinTS
    responses, e-statements, TAN challenges (flicker codes, images) and
    texts.
-2. **A crafted statement file** (CAMT, MT940/MT942) the user imports, e.g.
-   from a phishing mail.
+2. **A crafted file** the user imports (a statement in CAMT, MT940/MT942,
+   OFX or QIF, a ZIP archive of statements, a CSV table, an import
+   profile), e.g. from a phishing mail.
 3. **A local attacker with file access but not running as the user**
    (stolen laptop, backup, cloud sync of the home directory): sees the
    database file, attachment blobs and `settings.xml`.
@@ -78,10 +79,14 @@ reaches the helper and what is decided about its messages doesn't depend
 on the toolkit.
 
 - **B1 – files the user opens**: statement files (CAMT 052/053/054,
-  MT940/MT942). The app reads the file and sends its bytes to a helper
-  started offline (no network at all, no backend state, no prompts), which
-  parses it with the library's formats crate; the app never parses a
-  statement file itself.
+  MT940/MT942, OFX, QIF, ZIP archives of statements), table files (CSV)
+  and import profiles. The app reads the file and sends its bytes to a
+  helper started offline (no network at all, no backend state, no
+  prompts), which parses it (camt and MT94x with the library's formats
+  crate, the rest with `kontofux-import-readers`, bounded in size, nesting,
+  unpacked bytes and table cells) and returns checked values: statements,
+  plain text cells or a profile. The app never parses an imported file's
+  bytes itself; it maps a table's validated cells.
 - **B2 – app ↔ helper**: each side treats the other as untrusted. The
   helper is the more exposed one (it parses bank data and files and runs
   TLS), so the app must survive a compromised helper with at most a failed

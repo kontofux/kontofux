@@ -38,13 +38,20 @@ use kontofux_banking::{
     PaymentRequest, PreparedOrder, Prompt, RemoteTransaction, Request, Response, Secret, SecretPrompt, SetupRequest,
     SupportedOperations, SupportedTanKinds, SyncStatements, TanChallenge, TanPrompt, PROTOCOL_VERSION,
 };
+use kontofux_banking::{
+    DateOrder, Dialect, DialectCandidate, EncodingSource, FileContent, ReadHints, TableRead, TableRow,
+};
 use kontofux_fuzz::{leb128, text, Campaign, TrackingAllocator};
 use kontofux_model::extras::{keys, ExactAmount, Key, Moment, Record, TimeOfDay, MAX_EXTRAS_RECORDS};
-use kontofux_model::BookingStatus;
+use kontofux_model::import_profile::{
+    ColumnRole, DateFormat, DateSeparator, Delimiter, NumberFormat, PreambleField, PreambleValue, SignRule,
+    StatusMeaning, StatusValue, TextEncoding,
+};
 use kontofux_model::{
     BackendId, BackendState, BankExtras, ConnectionKind, Currency, Date, Decimal, FinTsPinTan, Isin, Money,
     PayeeVerification, PriceUnit, Quantity, QuantityKind, SecurityPrice, Timestamp, Wkn,
 };
+use kontofux_model::{BookingStatus, ImportProfile};
 
 #[global_allocator]
 static ALLOCATOR: TrackingAllocator = TrackingAllocator;
@@ -150,6 +157,34 @@ fn statement() -> RemoteStatement {
         .put(keys::PERIOD_START, moment)
         .records(keys::INFORMATION_ENTRIES, vec![entry.build().unwrap()]);
     RemoteStatement { day: Some(DAY), extras: extras.build() }
+}
+
+fn table_read() -> TableRead {
+    let dialect = Dialect { delimiter: Delimiter::Semicolon, quoted: true };
+    TableRead {
+        encoding: TextEncoding::Windows1252,
+        encoding_source: EncodingSource::Guessed,
+        dialect,
+        delimiter_requested: false,
+        candidates: vec![DialectCandidate { dialect, score: 900, columns: 2, run_start: 3, run_len: 20 }],
+        rows: vec![],
+    }
+}
+
+fn import_profile() -> ImportProfile {
+    ImportProfile {
+        name: "Musterbank".into(),
+        header: vec!["Buchungstag".into(), "Betrag".into()],
+        preamble_labels: vec!["Kontonummer:".into()],
+        encoding: Some(TextEncoding::Iso8859_15),
+        delimiter: Some(Delimiter::Semicolon),
+        date_format: DateFormat::DayMonthShortYear(DateSeparator::Dot),
+        number_format: NumberFormat::DecimalComma,
+        sign: SignRule::Direction { outgoing: vec!["S".into()], incoming: vec!["H".into()] },
+        columns: vec![ColumnRole::BookingDate, ColumnRole::Amount],
+        status_values: vec![StatusValue { text: "Vorgemerkt".into(), meaning: StatusMeaning::Pending }],
+        metadata: vec![PreambleValue { label: "Kontonummer:".into(), field: PreambleField::Iban }],
+    }
 }
 
 fn account_data() -> AccountData {
@@ -420,8 +455,22 @@ fn client_messages() -> Vec<ClientMessage> {
         request(
             5,
             None,
-            Request::ImportFile(ImportFileRequest { format: Some(FileFormat::Mt940), data: b":20:STARTUMS".to_vec() }),
+            Request::ImportFile(ImportFileRequest::statement(Some(FileFormat::Mt940), b":20:STARTUMS".to_vec())),
         ),
+        request(
+            9,
+            None,
+            Request::ImportFile(ImportFileRequest {
+                hints: ReadHints {
+                    encoding: Some(TextEncoding::Utf16Le),
+                    delimiter: Some(Delimiter::Tab),
+                    date_order: Some(DateOrder::MonthDay),
+                    currency: Some(Currency::EUR),
+                },
+                ..ImportFileRequest::statement(None, b"a\tb".to_vec())
+            }),
+        ),
+        request(10, None, Request::ImportFile(ImportFileRequest::profile(b"name = \"x\"".to_vec()))),
         ClientMessage::Answer { prompt: PromptId(1), answer: Answer::Secret(Secret::new("12345".into())) },
         ClientMessage::Answer { prompt: PromptId(2), answer: Answer::Approved },
         ClientMessage::Answer { prompt: PromptId(3), answer: Answer::Cancel },
@@ -537,7 +586,7 @@ fn service_messages() -> Vec<ServiceMessage> {
             .map(|outcome| kontofux_banking::SyncStatementsResult { account: account(), outcome })
             .into(),
         }))),
-        response(Ok(Response::Imported(kontofux_banking::ImportedFile {
+        response(Ok(Response::Imported(FileContent::Statements(kontofux_banking::ImportedFile {
             format: FileFormat::Camt,
             accounts: vec![ImportedAccount {
                 account: AccountRef { backend_ref: None, ..account() },
@@ -546,7 +595,14 @@ fn service_messages() -> Vec<ServiceMessage> {
                 owner: Some("Max Mustermann".into()),
                 data: AccountData { balance_details: BankExtras::default(), ..account_data() },
             }],
-        }))),
+        })))),
+        response(Ok(Response::Imported(FileContent::Table(table_read())))),
+        response(Ok(Response::Imported(FileContent::Profile(import_profile())))),
+        ServiceMessage::TableRows {
+            request: RequestId(1),
+            rows: vec![TableRow::from_cells(["Buchungstag", "Betrag"]), TableRow::from_cells(["01.12.26", "-1,00"])],
+        },
+        response(Err(BankError::invalid_request(kontofux_banking::RequestProblem::AmbiguousDateOrder, "dates"))),
         response(Err(BankError::invalid_request(kontofux_banking::RequestProblem::UnknownFormat, "unknown format"))),
         response(Ok(Response::Prepared(prepared()))),
         response(Ok(Response::StandingOrders(vec![kontofux_banking::StandingOrder {
@@ -694,7 +750,7 @@ fn running_session(request: Request) -> ClientSession {
 /// client refuses state in the response to a request that sent none.
 #[test]
 fn stateless_requests_cannot_return_a_backend_state() {
-    let import = Request::ImportFile(ImportFileRequest { format: Some(FileFormat::Mt940), data: b":20:X".to_vec() });
+    let import = Request::ImportFile(ImportFileRequest::statement(Some(FileFormat::Mt940), b":20:X".to_vec()));
     for request in [Request::Capabilities, import] {
         let mut session = running_session(request);
         let state = ServiceMessage::State { request: RequestId(1), state: state() };

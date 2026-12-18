@@ -17,6 +17,32 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Most columns of a profile, as of a table file read for import.
+pub const MAX_COLUMNS: usize = 64;
+/// Longest text of a profile (its name, a header cell, a label, a status or
+/// direction text), in bytes.
+pub const MAX_TEXT_LEN: usize = 256;
+/// Most labels of preamble rows.
+pub const MAX_PREAMBLE_LABELS: usize = 32;
+/// Most status texts.
+pub const MAX_STATUS_VALUES: usize = 32;
+/// Most preamble rows that hold something about the account.
+pub const MAX_METADATA: usize = 16;
+/// Most texts of each direction of [`SignRule::Direction`].
+pub const MAX_DIRECTION_TEXTS: usize = 16;
+
+/// Why a profile breaks the limits of [`ImportProfile::check`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProfileError(pub &'static str);
+
+impl std::fmt::Display for ProfileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for ProfileError {}
+
 /// How to read one format of table file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportProfile {
@@ -42,6 +68,63 @@ pub struct ImportProfile {
     pub status_values: Vec<StatusValue>,
     /// Which preamble rows hold what about the account.
     pub metadata: Vec<PreambleValue>,
+}
+
+impl ImportProfile {
+    /// Checks the limits every profile keeps, wherever it comes from (a
+    /// profile file, the helper protocol, the database): a name, at most
+    /// [`MAX_COLUMNS`] columns with one role each, bounded lists, and texts
+    /// of at most [`MAX_TEXT_LEN`] bytes without control characters.
+    /// Whether the roles make sense together is the import's to judge.
+    pub fn check(&self) -> Result<(), ProfileError> {
+        let text = |value: &str, what: &'static str| {
+            if value.len() > MAX_TEXT_LEN || value.chars().any(char::is_control) {
+                Err(ProfileError(what))
+            } else {
+                Ok(())
+            }
+        };
+        let count =
+            |len: usize, max: usize, what: &'static str| if len > max { Err(ProfileError(what)) } else { Ok(()) };
+        if self.name.trim().is_empty() {
+            return Err(ProfileError("the profile has no name"));
+        }
+        text(&self.name, "invalid profile name")?;
+        count(self.header.len(), MAX_COLUMNS, "too many columns")?;
+        if self.header.is_empty() || self.columns.len() != self.header.len() {
+            return Err(ProfileError("the columns don't match the header"));
+        }
+        self.header.iter().try_for_each(|cell| text(cell, "invalid header cell"))?;
+        count(self.preamble_labels.len(), MAX_PREAMBLE_LABELS, "too many preamble labels")?;
+        self.preamble_labels.iter().try_for_each(|label| text(label, "invalid preamble label"))?;
+        count(self.status_values.len(), MAX_STATUS_VALUES, "too many status texts")?;
+        self.status_values.iter().try_for_each(|status| text(&status.text, "invalid status text"))?;
+        count(self.metadata.len(), MAX_METADATA, "too many preamble values")?;
+        self.metadata.iter().try_for_each(|value| text(&value.label, "invalid preamble label"))?;
+        if let SignRule::Direction { outgoing, incoming } = &self.sign {
+            for texts in [outgoing, incoming] {
+                count(texts.len(), MAX_DIRECTION_TEXTS, "too many direction texts")?;
+                texts.iter().try_for_each(|value| text(value, "invalid direction text"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every text of the profile: its name, header cells, labels and the
+    /// texts of status and direction values.
+    pub fn texts(&self) -> impl Iterator<Item = &str> + '_ {
+        let directions: Vec<&String> = match &self.sign {
+            SignRule::Direction { outgoing, incoming } => outgoing.iter().chain(incoming).collect(),
+            _ => Vec::new(),
+        };
+        std::iter::once(&self.name)
+            .chain(&self.header)
+            .chain(&self.preamble_labels)
+            .chain(self.status_values.iter().map(|status| &status.text))
+            .chain(self.metadata.iter().map(|value| &value.label))
+            .chain(directions)
+            .map(String::as_str)
+    }
 }
 
 /// A text encoding of import files. New ones are added at the end.
@@ -184,4 +267,92 @@ pub enum PreambleField {
     /// The period the file covers.
     Period,
     Balance,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile() -> ImportProfile {
+        ImportProfile {
+            name: "Musterbank".into(),
+            header: ["Buchungstag", "Verwendungszweck", "Betrag"].map(String::from).to_vec(),
+            preamble_labels: vec!["Kontonummer:".into()],
+            encoding: None,
+            delimiter: Some(Delimiter::Semicolon),
+            date_format: DateFormat::DayMonthYear(DateSeparator::Dot),
+            number_format: NumberFormat::DecimalComma,
+            sign: SignRule::Direction { outgoing: vec!["S".into()], incoming: vec!["H".into()] },
+            columns: vec![ColumnRole::BookingDate, ColumnRole::Purpose, ColumnRole::Amount],
+            status_values: vec![StatusValue { text: "Gebucht".into(), meaning: StatusMeaning::Booked }],
+            metadata: vec![PreambleValue { label: "Kontonummer:".into(), field: PreambleField::Iban }],
+        }
+    }
+
+    #[test]
+    fn a_profile_within_its_limits_passes() {
+        assert_eq!(profile().check(), Ok(()));
+        let widest = ImportProfile {
+            header: vec!["x".repeat(MAX_TEXT_LEN); MAX_COLUMNS],
+            columns: vec![ColumnRole::Ignore; MAX_COLUMNS],
+            ..profile()
+        };
+        assert_eq!(widest.check(), Ok(()));
+    }
+
+    #[test]
+    fn columns_must_match_the_header() {
+        let mut short = profile();
+        short.columns.pop();
+        assert!(short.check().is_err());
+        let empty = ImportProfile { header: vec![], columns: vec![], ..profile() };
+        assert!(empty.check().is_err());
+        let wide = ImportProfile {
+            header: vec![String::new(); MAX_COLUMNS + 1],
+            columns: vec![ColumnRole::Ignore; MAX_COLUMNS + 1],
+            ..profile()
+        };
+        assert!(wide.check().is_err());
+    }
+
+    #[test]
+    fn every_text_is_bounded_and_plain() {
+        let long = "x".repeat(MAX_TEXT_LEN + 1);
+        let breaks: [fn(&mut ImportProfile, String); 6] = [
+            |p, t| p.name = t,
+            |p, t| p.header[1] = t,
+            |p, t| p.preamble_labels[0] = t,
+            |p, t| p.status_values[0].text = t,
+            |p, t| p.metadata[0].label = t,
+            |p, t| p.sign = SignRule::Direction { outgoing: vec![t], incoming: vec![] },
+        ];
+        for (index, set) in breaks.iter().enumerate() {
+            for bad in [long.clone(), "line\nbreak".to_owned()] {
+                let mut broken = profile();
+                set(&mut broken, bad);
+                assert!(broken.check().is_err(), "text {index}");
+            }
+        }
+        assert!(ImportProfile { name: "  ".into(), ..profile() }.check().is_err());
+    }
+
+    #[test]
+    fn lists_are_bounded() {
+        let mut labels = profile();
+        labels.preamble_labels = vec!["a".into(); MAX_PREAMBLE_LABELS + 1];
+        let mut statuses = profile();
+        statuses.status_values =
+            vec![StatusValue { text: "a".into(), meaning: StatusMeaning::Skip }; MAX_STATUS_VALUES + 1];
+        let mut metadata = profile();
+        metadata.metadata = vec![PreambleValue { label: "a".into(), field: PreambleField::Period }; MAX_METADATA + 1];
+        let directions = ImportProfile {
+            sign: SignRule::Direction { outgoing: vec![], incoming: vec!["a".into(); 17] },
+            ..profile()
+        };
+        for (what, broken) in
+            [("labels", labels), ("statuses", statuses), ("metadata", metadata), ("directions", directions)]
+        {
+            assert!(broken.check().is_err(), "{what}");
+        }
+    }
 }

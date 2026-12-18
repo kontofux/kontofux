@@ -17,7 +17,7 @@ use kontofux_model::extras::{keys, ExactAmount, Key, Moment, Record, TimeOfDay};
 use kontofux_model::{BankExtras, Currency, Date, Decimal, Money};
 
 fn read(document: &[u8]) -> AccountData {
-    let file = read_file(&ImportFileRequest { format: None, data: document.to_vec() }).unwrap();
+    let file = read_file(&ImportFileRequest::statement(None, document.to_vec())).unwrap();
     assert_eq!(file.validate(), Ok(()));
     let [account] = <[_; 1]>::try_from(file.accounts).unwrap();
     account.data

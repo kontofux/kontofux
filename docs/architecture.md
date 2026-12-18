@@ -60,6 +60,8 @@ kontofux-gnome                              composition root: serve(adapter)
 | `kontofux-banking-app` | The app's side of online banking, on the database: planning and applying sync, payments and their orders, the backend's tracked orders, electronic statements, imported statement files, login states, account services, remembered PINs. App only. |
 | `kontofux-banking-fints` | Implements `BankBackend` with the kontofux-fints library: the library's state per login as `BackendState`, challenges as prompts, prepared and submitted orders, the order record, statement mapping (sync and file import), the HTTPS connector (dev mode: the demo bank only). |
 | `kontofux-banking-demo` | Dev mode's offline demo backend: implements `BankBackend` without any bank (PIN, Verification of Payee from a built-in table, TAN or approval, accepted orders that go nowhere), for the demo database's connection only. No banking library, no network. |
+| `kontofux-import` | The import of table files, pure and portable: for now the profile file format (`profile`, TOML), which the helper parses for profile files the user imports. The helper links it, so it never depends on `kontofux-core`. |
+| `kontofux-import-readers` | The readers of imported files, linked only by the bank helper (§9 "File import"): `WithFileReaders`, which wraps the helper's backend and answers `ImportFile` itself (passing camt and MT94x on to it), the text encodings (`text`), tables (`table`: CSV dialects, rows as plain text cells), QIF, OFX and ZIP bundles of statement files (`bundle`). Bounded on every axis; no file access, no network. |
 | `kontofux-bank-helper` | The bank helper executable (installed to libexecdir): parses its arguments, takes over its standard descriptors, sandboxes itself, runs the service loop with the kontofux-fints adapter (with `--demo-offline`: the offline demo backend). The only place that picks a backend. |
 | `kontofux-sandbox` | Linux process hardening shared by both programs: no core dumps (app and helper); for the helper also non-dumpable, no new privileges, resource limits, closing inherited descriptors, Landlock and a seccomp deny list (raw system calls through `libc`). |
 | `kontofux-fuzz` | Test-only: deterministic mutation harness (seeded mutator, XML value generator, allocation-tracking global allocator) for the `robustness` tests of every untrusted-input parser. No dependencies. |
@@ -2193,7 +2195,10 @@ stored data has (§6).
   it as `Transactions { account, transactions }` batches (≤ 10 000 and about
   4 MiB each), which `ClientSession` appends in order (≤ 200 000 per
   response, ≤ 100 000 per account), so a first sync of a busy account never
-  has to fit one 8 MiB frame. A depot's movements travel the same way
+  has to fit one 8 MiB frame. A table read from an imported file travels
+  the same way (`TableRows`, ≤ 10 000 rows per frame, counted against the
+  table's bounds as they arrive, accepted only during an `ImportFile`).
+  A depot's movements travel the same way
   (`DepotMovements`, ≤ 5 000 per frame, ≤ 20 000 per response); its
   holdings stay in the response (≤ 5 000 positions per depot, ≤ 10 000 per
   response: with names ≤ 256 and type codes ≤ 35 bytes and at most four
@@ -2808,13 +2813,48 @@ vanished meanwhile):
   completely: entries taken over or reversed are restored, and everything
   the bank sent counts as skipped.
 
-### File import (CAMT, MT940, MT942)
+### File import (CAMT, MT940, MT942, OFX, QIF, ZIP, tables)
 
 One reader and one mapping for synced statements and files: the library's
 formats crate reads camt.052/053/054 (versions 08 and 02), MT940 and MT942
 in the helper, and the adapter's `mapping/` turns them into the neutral
 types for both, so a file and a sync of the same bookings give the same
-transactions and fingerprints. Kontofux has no statement parser of its own.
+transactions and fingerprints.
+
+Every other format is read in the helper too, by `kontofux-import-readers`
+(`WithFileReaders` around the backend, composed in the helper's `main.rs`;
+the library isn't changed). `ImportFileRequest { format, kind, hints, data }`
+names the kind (`Statement` or `Profile`) and `ReadHints` (encoding,
+delimiter, QIF date order and currency) for a second reading after the user
+corrected a guess. The answer is a `FileContent`:
+
+- `Statements(ImportedFile)`: camt and MT94x by the backend; a ZIP archive
+  of them (≤ 1 000 entries checked before it is opened, no ZIP64, ≤ 64 MiB
+  unpacked, ≤ 100:1 per entry, no archive inside, entries recognised by
+  content only, names never used as paths, non-statements left out, at most
+  1 024 statements per file); OFX 1.x and 2.x (one tolerant tag reader,
+  nesting ≤ 32, a `FITID` reused within a statement or a placeholder is no
+  reference, foreign-currency bookings and corrections left out and
+  counted); QIF (bank, cash and card lists; the date order from a day above
+  12, dots, or else `RequestProblem::AmbiguousDateOrder`; no currency, so
+  `ImportedAccount::currency` is `None`).
+- `Table(TableRead)`: any other text (not binary): the encoding (byte order
+  mark, strict UTF-8, else Windows-1252 or ISO 8859-15 told apart by the
+  bytes they read differently), the dialect (every delimiter with and
+  without quoting scored on the first 200 rows, by the widest run of rows
+  with the same cell count, which also marks where a header may be), and
+  every non-blank row as one string with its cells' end offsets. Cells are
+  plain single lines (≤ 4 KiB, cut with "…"); a table has ≤ 200 000 rows,
+  ≤ 64 cells per row (padding beyond is dropped), ≤ 4 M cells and ≤ 32 MiB
+  of text. The app detects the header and maps the columns (`kontofux-import`).
+- `Profile(ImportProfile)`: a profile file (≤ 64 KiB, `kontofux_import::profile`'s
+  strict TOML schema, `ImportProfile::check`).
+
+Spreadsheets (XLSX, ODS, XLS) and PDF files are recognised and refused as
+`Unsupported`. Whatever the readers return passes the protocol's validation
+in the helper before it is sent, and again in the app. A test
+(`kontofux-bank-helper/tests/dependencies.rs`) checks that the app links
+none of these parsers (`csv`, `zip`, inflate, `encoding_rs`, `calamine`).
 
 One dialog (`apps/gnome/src/import_dialog.rs`):
 

@@ -109,6 +109,9 @@ pub enum RequestProblem {
     /// A statement file whose format isn't recognised from its content:
     /// the user says which it is ([`crate::ImportFileRequest::format`]).
     UnknownFormat,
+    /// A file's dates could be read day first or month first, and none of
+    /// them tells which: the user says ([`crate::ReadHints::date_order`]).
+    AmbiguousDateOrder,
 }
 
 /// A failed bank operation.

@@ -26,6 +26,7 @@ use kontofux_model::{
 use serde::{Deserialize, Serialize};
 
 use crate::error::BankError;
+use crate::import::{ImportFileKind, ReadHints};
 use crate::validate::{self, ensure, Validate};
 
 /// A connection protocol, i.e. a [`ConnectionKind`] without its settings.
@@ -627,21 +628,47 @@ pub enum FileFormat {
     Mt940,
     /// SWIFT MT942 interim report: pending entries.
     Mt942,
+    /// Open Financial Exchange 1.x (SGML) or 2.x (XML), also QFX: bank and
+    /// credit card statements.
+    Ofx,
+    /// Quicken Interchange Format: bank, cash and credit card lists.
+    Qif,
 }
 
-/// A statement file for the backend to read. The content is untrusted.
+/// A file for the backend to read. The content is untrusted.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportFileRequest {
     /// The file's format, if the user said; `None`: the backend recognises
-    /// it from the content, or fails with
-    /// [`crate::RequestProblem::UnknownFormat`].
+    /// it from the content (a table file if it is text of no other
+    /// format), or fails with [`crate::RequestProblem::UnknownFormat`].
+    /// Always `None` for a profile file.
     pub format: Option<FileFormat>,
+    pub kind: ImportFileKind,
+    /// How to read what the content leaves open.
+    pub hints: ReadHints,
     pub data: Vec<u8>,
+}
+
+impl ImportFileRequest {
+    /// A file of bookings, as `format` or as recognised, read with no hints.
+    pub fn statement(format: Option<FileFormat>, data: Vec<u8>) -> Self {
+        Self { format, kind: ImportFileKind::Statement, hints: ReadHints::default(), data }
+    }
+
+    /// A profile file.
+    pub fn profile(data: Vec<u8>) -> Self {
+        Self { format: None, kind: ImportFileKind::Profile, hints: ReadHints::default(), data }
+    }
 }
 
 impl fmt::Debug for ImportFileRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ImportFileRequest").field("format", &self.format).field("len", &self.data.len()).finish()
+        f.debug_struct("ImportFileRequest")
+            .field("format", &self.format)
+            .field("kind", &self.kind)
+            .field("hints", &self.hints)
+            .field("len", &self.data.len())
+            .finish()
     }
 }
 
@@ -1167,13 +1194,22 @@ impl Validate for [AccountStatementsResult] {
 
 impl Validate for ImportFileRequest {
     fn validate(&self) -> validate::Result {
-        ensure(self.data.len() <= validate::MAX_IMPORT_FILE_LEN, "import.data", "file too large")
+        ensure(self.data.len() <= validate::MAX_IMPORT_FILE_LEN, "import.data", "file too large")?;
+        self.hints.validate()?;
+        match self.kind {
+            ImportFileKind::Statement => Ok(()),
+            ImportFileKind::Profile => {
+                ensure(self.data.len() <= validate::MAX_PROFILE_FILE_LEN, "import.data", "profile file too large")?;
+                ensure(self.format.is_none(), "import.format", "a profile file has no statement format")?;
+                ensure(self.hints == ReadHints::default(), "import.hints", "a profile file is read without hints")
+            }
+        }
     }
 }
 
 impl Validate for ImportedFile {
     fn validate(&self) -> validate::Result {
-        validate::items("imported", &self.accounts, validate::MAX_CHOICES)?;
+        validate::items("imported", &self.accounts, validate::MAX_IMPORTED_STATEMENTS)?;
         validate_extras_totals(self.accounts.iter().map(|account| &account.data))
     }
 }

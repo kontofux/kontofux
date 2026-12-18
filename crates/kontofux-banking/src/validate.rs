@@ -48,6 +48,28 @@ pub const MAX_STATEMENT_BYTES_PER_REQUEST: usize = 1 << 30;
 pub const MAX_STATEMENTS_PER_CHECKPOINT: usize = 4096;
 /// Largest statement file sent for parsing ([`crate::ImportFileRequest`]).
 pub const MAX_IMPORT_FILE_LEN: usize = kontofux_model::MAX_IMPORT_FILE_LEN;
+/// Largest import profile file ([`crate::ImportFileKind::Profile`]).
+pub const MAX_PROFILE_FILE_LEN: usize = 64 << 10;
+/// Most account statements one imported file may hold
+/// ([`crate::ImportedFile::accounts`]): a ZIP archive of a few years of
+/// daily statements. At least [`MAX_CHOICES`], so the index of any result a
+/// [`crate::protocol::ServiceMessage::Transactions`] frame names is below
+/// it.
+pub const MAX_IMPORTED_STATEMENTS: usize = 1024;
+/// Most rows of a table file ([`crate::TableRead`]).
+pub const MAX_TABLE_ROWS: usize = 200_000;
+/// Most cells of one row of a table.
+pub const MAX_TABLE_COLUMNS: usize = kontofux_model::import_profile::MAX_COLUMNS;
+/// Longest cell of a table, in bytes.
+pub const MAX_TABLE_CELL_LEN: usize = 4 << 10;
+/// Most cells of a table, over all its rows.
+pub const MAX_TABLE_CELLS: usize = 4 << 20;
+/// Most text of a table, over all its cells, in bytes: with the cells'
+/// offsets and the rows' own size a table takes about twice a file of
+/// [`MAX_IMPORT_FILE_LEN`] at most.
+pub const MAX_TABLE_TEXT: usize = 32 << 20;
+/// Most rows in one frame ([`crate::protocol::ServiceMessage::TableRows`]).
+pub const MAX_TABLE_ROWS_PER_FRAME: usize = 10_000;
 /// Longest title, label or short identifier, in bytes.
 pub const MAX_SHORT_TEXT: usize = 1024;
 /// Longest message text (prompt text, purpose, bank messages), in bytes.
@@ -103,6 +125,7 @@ pub const MAX_EXTRAS_TOTAL: usize = 64 << 20;
 /// Most entries of a short list (the accounts of a request, TAN media,
 /// conversions).
 pub const MAX_CHOICES: usize = 256;
+const _: () = assert!(MAX_IMPORTED_STATEMENTS >= MAX_CHOICES);
 /// Most orders a bank may list as held for one account (standing orders,
 /// transfers on a later date).
 pub const MAX_HELD_ORDERS: usize = 1_000;

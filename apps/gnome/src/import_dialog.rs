@@ -36,7 +36,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
-use kontofux_banking::{BankErrorKind, FileFormat, RequestProblem, Response};
+use kontofux_banking::{BankErrorKind, FileContent, FileFormat, RequestProblem, Response};
 use kontofux_banking_app::import as file_import;
 use kontofux_core::{AccountType, Database, ImportAccountMatch, ImportSummary, ParsedStatement};
 
@@ -375,13 +375,18 @@ impl Import {
         // The data is kept in case the user has to name the format.
         let read = app.bank_service().run(file_import::request(format, data.clone())).await;
         match read {
-            Ok(Response::Imported(file)) if file.accounts.is_empty() => {
+            Ok(Response::Imported(FileContent::Statements(file))) if file.accounts.is_empty() => {
                 self.show_error(&gettext("The file contains no statements."));
             }
-            Ok(Response::Imported(file)) => {
+            Ok(Response::Imported(FileContent::Statements(file))) => {
                 let format = file.format;
                 self.set_busy(false);
                 self.show_statements(&app, format, file_import::to_parsed_statements(file));
+            }
+            // Mapping a table's columns comes with the import dialog's
+            // columns page.
+            Ok(Response::Imported(FileContent::Table(_))) => {
+                self.show_error(&gettext("Kontofux can't import this kind of statement file."));
             }
             Ok(_) => self.show_error(&gettext("The bank helper did not respond correctly.")),
             Err(kontofux_app::bank_service::BankFailure::Bank(error))

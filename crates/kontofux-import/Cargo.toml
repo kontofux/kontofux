@@ -1,0 +1,24 @@
+[package]
+name = "kontofux-import"
+description = "Kontofux's import of table files: the profile file format, detection and mapping of columns"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Portable and pure (docs/architecture.md, "File import"). The bank helper
+# links it to parse profile files the user imports, which are untrusted: it
+# must never depend on kontofux-core or anything else that opens the
+# database (the helper's tests/dependencies.rs checks it), nor read a file
+# itself.
+[dependencies]
+kontofux-model = { path = "../kontofux-model" }
+serde = { workspace = true, features = ["derive"] }
+# Profile files. Parsing only: no writer, no `unbounded` (its parser keeps
+# its recursion limit).
+toml = { version = "1.1.2", default-features = false, features = ["std", "serde", "parse"] }
+
+[dev-dependencies]
+# Mutation tests of the profile file parser (tests/robustness.rs).
+kontofux-fuzz = { path = "../kontofux-fuzz" }

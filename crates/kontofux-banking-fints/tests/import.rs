@@ -199,7 +199,7 @@ const MT940: &str = ":20:STARTUMSE\r\n:25:37040044/0532013000\r\n:28C:1/1\r\n:60
 :62F:C260102EUR87,50\r\n:64:C260102EUR80,00\r\n-";
 
 fn read(format: Option<FileFormat>, document: &[u8]) -> ImportedFile {
-    read_file(&ImportFileRequest { format, data: document.to_vec() }).expect("the file is read")
+    read_file(&ImportFileRequest::statement(format, document.to_vec())).expect("the file is read")
 }
 
 fn camt(xml: &str) -> Vec<ImportedAccount> {
@@ -243,14 +243,14 @@ fn rent(account: &ImportedAccount) -> &RemoteTransaction {
 fn the_format_is_recognised_from_the_content_or_left_to_the_user() {
     assert_eq!(read(None, SINGLE_ACCOUNT_CAMT.as_bytes()).format, FileFormat::Camt);
     assert_eq!(read(None, MT940.as_bytes()).format, FileFormat::Mt940);
-    let unknown = read_file(&ImportFileRequest { format: None, data: b"Datum;Betrag\n".to_vec() }).unwrap_err();
+    let unknown = read_file(&ImportFileRequest::statement(None, b"Datum;Betrag\n".to_vec())).unwrap_err();
     assert_eq!((unknown.kind, unknown.problem), (BankErrorKind::InvalidRequest, Some(RequestProblem::UnknownFormat)));
 }
 
 #[test]
 fn a_document_of_another_kind_is_refused() {
     let other = "<Document xmlns=\"urn:whatever\"><SomethingElse/></Document>";
-    let error = read_file(&ImportFileRequest { format: Some(FileFormat::Camt), data: other.into() }).unwrap_err();
+    let error = read_file(&ImportFileRequest::statement(Some(FileFormat::Camt), other.into())).unwrap_err();
     assert_eq!(error.kind, BankErrorKind::InvalidRequest);
 }
 

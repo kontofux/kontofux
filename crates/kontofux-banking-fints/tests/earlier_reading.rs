@@ -95,7 +95,7 @@ fn old_camt() -> Vec<Transaction> {
 
 /// What this version reads of `document`.
 fn read(document: &[u8]) -> ParsedStatement {
-    let file = read_file(&ImportFileRequest { format: None, data: document.to_vec() }).unwrap();
+    let file = read_file(&ImportFileRequest::statement(None, document.to_vec())).unwrap();
     to_parsed_statements(file).remove(0)
 }
 

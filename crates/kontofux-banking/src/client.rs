@@ -36,6 +36,7 @@ use std::fmt;
 use kontofux_model::{BackendId, BackendState};
 
 use crate::error::BankError;
+use crate::import::{FileContent, TableRow, TableSize};
 use crate::prompt::{Answer, DecoupledPrompt, Event, Prompt, TanPrompt};
 use crate::protocol::{
     CheckpointId, ClientMessage, ExpectedResponse, Handshake, HandshakeReply, PromptId, Request, RequestId, Response,
@@ -146,6 +147,9 @@ struct Running {
     /// Whether it carries an existing login's state, the only requests
     /// with a login report ([`ServiceMessage::LoginReport`]).
     may_report: bool,
+    /// Whether it reads a file, the only request whose response may be a
+    /// table ([`ServiceMessage::TableRows`]).
+    reads_file: bool,
 }
 
 /// The request a service message belongs to (`None` for `Ready`).
@@ -158,6 +162,7 @@ fn request_of(message: &ServiceMessage) -> Option<RequestId> {
         | ServiceMessage::Statement { request, .. }
         | ServiceMessage::Transactions { request, .. }
         | ServiceMessage::DepotMovements { request, .. }
+        | ServiceMessage::TableRows { request, .. }
         | ServiceMessage::State { request, .. }
         | ServiceMessage::LoginReport { request, .. }
         | ServiceMessage::Checkpoint { request, .. }
@@ -248,6 +253,9 @@ struct Ahead {
     movements: Batches<RemoteSecurityMovement>,
     /// The size of the extras of all of them.
     extras: usize,
+    /// A table's rows ([`ServiceMessage::TableRows`]), with their size.
+    rows: Vec<TableRow>,
+    table: TableSize,
 }
 
 impl Ahead {
@@ -259,6 +267,15 @@ impl Ahead {
     fn add_movements(&mut self, account: u32, batch: Vec<RemoteSecurityMovement>) -> Result<(), ClientError> {
         self.add_extras(batch.iter().map(RemoteSecurityMovement::extras_size).sum())?;
         self.movements.add(account, batch, validate::MAX_DEPOT_MOVEMENTS, "too many depot movements")
+    }
+
+    /// Bounded as they arrive, like the extras.
+    fn add_rows(&mut self, rows: Vec<TableRow>) -> Result<(), ClientError> {
+        for row in &rows {
+            self.table.add(row).map_err(ClientError::Protocol)?;
+        }
+        self.rows.extend(rows);
+        Ok(())
     }
 
     /// Checked as they arrive, not only with the response: a helper taken
@@ -275,12 +292,18 @@ impl Ahead {
     /// response drops them: the service sends one in place of a response
     /// it couldn't send.
     fn merge_into(self, outcome: &mut Result<Response, BankError>) -> Result<(), ClientError> {
-        if self.transactions.received.is_empty() && self.movements.received.is_empty() {
+        if self.transactions.received.is_empty() && self.movements.received.is_empty() && self.rows.is_empty() {
             return Ok(());
         }
         let Ok(response) = outcome else {
             return Ok(());
         };
+        if !self.rows.is_empty() {
+            let Response::Imported(FileContent::Table(table)) = &mut *response else {
+                return Err(ClientError::Protocol("table rows without a table"));
+            };
+            table.rows.extend(self.rows);
+        }
         for (account, batch) in self.transactions.received {
             let list = match &mut *response {
                 Response::AccountData(data) => data
@@ -288,7 +311,7 @@ impl Ahead {
                     .get_mut(account as usize)
                     .and_then(|result| result.outcome.as_mut().ok())
                     .and_then(|data| data.transactions.as_mut()),
-                Response::Imported(file) => {
+                Response::Imported(FileContent::Statements(file)) => {
                     file.accounts.get_mut(account as usize).and_then(|account| account.data.transactions.as_mut())
                 }
                 _ => return Err(ClientError::Protocol("transactions without an account data or import response")),
@@ -506,6 +529,12 @@ impl ClientSession {
             ServiceMessage::DepotMovements { account, movements, .. } => {
                 self.ahead.add_movements(account, movements).map(|()| ClientEvent::Received)
             }
+            ServiceMessage::TableRows { rows, .. } if running.reads_file => {
+                self.ahead.add_rows(rows).map(|()| ClientEvent::Received)
+            }
+            ServiceMessage::TableRows { .. } => {
+                Err(ClientError::Protocol("table rows for a request that reads no file"))
+            }
             ServiceMessage::State { state, .. } => self.state(state),
             ServiceMessage::LoginReport { report, .. } => self.login_report(running, report),
             ServiceMessage::Checkpoint { id, .. } => self.checkpoint(running, id),
@@ -637,6 +666,7 @@ impl ClientSession {
             may_checkpoint: request.may_checkpoint(),
             may_skip: request.may_skip(),
             may_report: matches!(request.state_login(), StateLogin::Existing(_)),
+            reads_file: matches!(request, Request::ImportFile(_)),
         });
         self.end_request();
         self.state_guard = StateGuard::for_request(&request);
@@ -985,10 +1015,10 @@ mod tests {
     /// other offline request) could ask for a PIN or TAN.
     #[test]
     fn offline_requests_get_no_prompts() {
-        let import = Request::ImportFile(crate::types::ImportFileRequest {
-            format: Some(crate::types::FileFormat::Mt940),
-            data: b":20:x".to_vec(),
-        });
+        let import = Request::ImportFile(crate::types::ImportFileRequest::statement(
+            Some(crate::types::FileFormat::Mt940),
+            b":20:x".to_vec(),
+        ));
         let read = Request::Setup(SetupRequest::ReadLogin { connection: connection() });
         for request in [import, Request::Capabilities, read] {
             let (mut session, id) = running_request(request);
@@ -1675,5 +1705,110 @@ mod tests {
         let (session, id) = running();
         assert_eq!(session.cancel(), Some(ClientMessage::Cancel { request: id }));
         assert_eq!(ready().cancel(), None);
+    }
+
+    fn table(rows: Vec<crate::TableRow>) -> crate::TableRead {
+        let dialect = crate::Dialect { delimiter: kontofux_model::import_profile::Delimiter::Comma, quoted: true };
+        crate::TableRead {
+            encoding: kontofux_model::import_profile::TextEncoding::Utf8,
+            encoding_source: crate::EncodingSource::ValidUtf8,
+            dialect,
+            delimiter_requested: false,
+            candidates: vec![],
+            rows,
+        }
+    }
+
+    fn reading_a_file() -> (ClientSession, RequestId) {
+        running_request(Request::ImportFile(crate::ImportFileRequest::statement(None, b"a,b".to_vec())))
+    }
+
+    fn rows(cells: &[&str]) -> Vec<crate::TableRow> {
+        cells.iter().map(|cell| crate::TableRow::from_cells([*cell, "x"])).collect()
+    }
+
+    #[test]
+    fn table_rows_are_put_back_into_the_table_in_order() {
+        let (mut session, id) = reading_a_file();
+        for batch in [rows(&["1", "2"]), rows(&["3"])] {
+            assert_eq!(
+                session.receive(ServiceMessage::TableRows { request: id, rows: batch }),
+                Ok(ClientEvent::Received)
+            );
+        }
+        let response = Ok(Response::Imported(crate::FileContent::Table(table(vec![]))));
+        let Ok(ClientEvent::Finished { outcome: Ok(Response::Imported(crate::FileContent::Table(table))), .. }) =
+            session.receive(ServiceMessage::Response { request: id, outcome: response })
+        else {
+            panic!("not finished")
+        };
+        let first: Vec<_> = table.rows.iter().map(|row| row.cell(0).unwrap()).collect();
+        assert_eq!(first, ["1", "2", "3"]);
+    }
+
+    #[test]
+    fn table_rows_come_only_with_a_file_read_into_a_table() {
+        // Not with another request.
+        let (mut session, id) = running();
+        let refused = session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1"]) });
+        assert_eq!(refused, Err(ClientError::Protocol("table rows for a request that reads no file")));
+
+        // Not with statements.
+        let (mut session, id) = reading_a_file();
+        session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1"]) }).unwrap();
+        let statements = crate::types::ImportedFile { format: crate::FileFormat::Camt, accounts: vec![] };
+        let response = Ok(Response::Imported(crate::FileContent::Statements(statements)));
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: response });
+        assert_eq!(finished, Err(ClientError::Protocol("table rows without a table")));
+
+        // An error in place of the response drops them.
+        let (mut session, id) = reading_a_file();
+        session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1"]) }).unwrap();
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: Err(BankError::cancelled()) });
+        assert!(matches!(finished, Ok(ClientEvent::Finished { outcome: Err(_), .. })));
+    }
+
+    /// Counted as they arrive: a helper can't fill the memory with rows
+    /// before its response is checked.
+    #[test]
+    fn table_rows_are_bounded_as_they_arrive() {
+        let mut ahead = Ahead::default();
+        ahead.table.rows = validate::MAX_TABLE_ROWS - 1;
+        assert!(ahead.add_rows(rows(&["1"])).is_ok());
+        assert!(ahead.add_rows(rows(&["2"])).is_err());
+
+        let (mut session, id) = reading_a_file();
+        session.ahead.table.text = validate::MAX_TABLE_TEXT;
+        let refused = session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1"]) });
+        assert_eq!(refused, Err(ClientError::Protocol("the table holds too much text")));
+    }
+
+    #[test]
+    fn a_profile_file_gets_a_profile_and_a_statement_file_anything_else() {
+        let profile = kontofux_model::ImportProfile {
+            name: "Musterbank".into(),
+            header: vec!["Datum".into()],
+            preamble_labels: vec![],
+            encoding: None,
+            delimiter: None,
+            date_format: kontofux_model::import_profile::DateFormat::IsoTimestamp,
+            number_format: kontofux_model::import_profile::NumberFormat::DecimalPoint,
+            sign: kontofux_model::import_profile::SignRule::Signed,
+            columns: vec![kontofux_model::import_profile::ColumnRole::BookingDate],
+            status_values: vec![],
+            metadata: vec![],
+        };
+        let profile = Response::Imported(crate::FileContent::Profile(profile));
+        let table = Response::Imported(crate::FileContent::Table(table(vec![])));
+        let statements = Response::Imported(crate::FileContent::Statements(crate::types::ImportedFile {
+            format: crate::FileFormat::Qif,
+            accounts: vec![],
+        }));
+        let profile_file = Request::ImportFile(crate::ImportFileRequest::profile(b"name = 'x'".to_vec()));
+        let statement_file = Request::ImportFile(crate::ImportFileRequest::statement(None, b"x".to_vec()));
+        assert!(profile_file.accepts(&profile));
+        assert!(!profile_file.accepts(&table) && !profile_file.accepts(&statements));
+        assert!(statement_file.accepts(&table) && statement_file.accepts(&statements));
+        assert!(!statement_file.accepts(&profile));
     }
 }

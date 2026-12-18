@@ -37,6 +37,7 @@ use kontofux_model::BackendState;
 use crate::backend::{dispatch, BankBackend};
 use crate::error::{BankError, BankErrorKind};
 use crate::framing::{self, FrameError};
+use crate::import::{FileContent, TableRow};
 use crate::operation::{Interaction, Interrupted, Operation};
 use crate::prompt::{Answer, Event, Prompt};
 use crate::protocol::{
@@ -535,6 +536,8 @@ const TRANSACTION_BATCH_LEN: usize = framing::MAX_MESSAGE_LEN / 2;
 struct Ahead {
     transactions: Vec<(u32, Vec<RemoteTransaction>)>,
     movements: Vec<(u32, Vec<RemoteSecurityMovement>)>,
+    /// A table's rows ([`ServiceMessage::TableRows`]).
+    rows: Vec<Vec<TableRow>>,
 }
 
 /// Takes the transactions and depot movements out of a successful account
@@ -551,7 +554,13 @@ fn take_ahead(outcome: &mut Result<Response, BankError>) -> Ahead {
             .enumerate()
             .filter_map(|(index, result)| result.outcome.as_mut().ok().map(|data| (index, data)))
             .collect(),
-        Ok(Response::Imported(file)) => file.accounts.iter_mut().map(|account| &mut account.data).enumerate().collect(),
+        Ok(Response::Imported(FileContent::Statements(file))) => {
+            file.accounts.iter_mut().map(|account| &mut account.data).enumerate().collect()
+        }
+        Ok(Response::Imported(FileContent::Table(table))) => {
+            let rows = batch(std::mem::take(&mut table.rows), validate::MAX_TABLE_ROWS_PER_FRAME);
+            return Ahead { rows, ..Ahead::default() };
+        }
         _ => return Ahead::default(),
     };
     let mut ahead = Ahead::default();
@@ -600,7 +609,7 @@ fn batch<T: serde::Serialize>(items: Vec<T>, max_items: usize) -> Vec<Vec<T>> {
 /// registrations. Such a response is replaced by an error response.
 fn respond<W: Write>(session: &Session<W>, id: RequestId, mut outcome: Result<Response, BankError>, finish: Finish) {
     let Finish { state, report } = finish;
-    let Ahead { transactions, movements } = take_ahead(&mut outcome);
+    let Ahead { transactions, movements, rows } = take_ahead(&mut outcome);
     let mut out = lock(&session.outbox);
     out.busy = None;
     // Each item was validated with the response, so it fits a frame;
@@ -615,7 +624,8 @@ fn respond<W: Write>(session: &Session<W>, id: RequestId, mut outcome: Result<Re
         account,
         movements,
     });
-    let parts = transactions.chain(movements);
+    let rows = rows.into_iter().map(|rows| ServiceMessage::TableRows { request: id, rows });
+    let parts = transactions.chain(movements).chain(rows);
     for part in parts {
         if let Err(e) = out.send(&part) {
             drop(out);

@@ -178,7 +178,7 @@ const CAMT_VALUES: &[&str] = &[
 /// Reads `data` as a statement file; whatever it gives must be what the
 /// protocol carries.
 fn read_safely(data: &[u8], format: Option<FileFormat>) {
-    let Ok(file) = read_file(&ImportFileRequest { format, data: data.to_vec() }) else { return };
+    let Ok(file) = read_file(&ImportFileRequest::statement(format, data.to_vec())) else { return };
     assert_eq!(file.validate(), Ok(()), "within the protocol's bounds");
     if let Some(format) = format {
         assert_eq!(file.format, format);

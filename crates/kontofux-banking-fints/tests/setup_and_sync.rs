@@ -518,7 +518,7 @@ fn a_file_and_a_sync_of_the_same_bookings_give_the_same_transactions() {
         let synced = results[0].as_ref().unwrap();
         assert_eq!(synced.validate(), Ok(()));
 
-        let file = kontofux_banking::ImportFileRequest { format: None, data: document };
+        let file = kontofux_banking::ImportFileRequest::statement(None, document);
         let imported = kontofux_banking_fints::import::read_file(&file).unwrap().accounts.remove(0);
 
         assert!(!synced.transactions.as_ref().unwrap().is_empty());

@@ -9,6 +9,8 @@ members = [
     "crates/kontofux-banking-app",
     "crates/kontofux-banking-fints",
     "crates/kontofux-banking-demo",
+    "crates/kontofux-import",
+    "crates/kontofux-import-readers",
     "crates/kontofux-bank-helper",
     "crates/kontofux-fuzz",
     "crates/kontofux-sandbox",
@@ -28,6 +30,8 @@ default-members = [
     "crates/kontofux-banking",
     "crates/kontofux-banking-app",
     "crates/kontofux-banking-demo",
+    "crates/kontofux-import",
+    "crates/kontofux-import-readers",
     "crates/kontofux-fuzz",
 ]
 # Dependency versions are chosen to suit `rust-version`, like the library's.

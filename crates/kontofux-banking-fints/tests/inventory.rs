@@ -93,7 +93,7 @@ impl Said {
     }
 
     fn file(&mut self, document: &[u8]) {
-        let file = read_file(&ImportFileRequest { format: None, data: document.to_vec() }).unwrap();
+        let file = read_file(&ImportFileRequest::statement(None, document.to_vec())).unwrap();
         file.accounts.iter().for_each(|account| self.data(&account.data));
     }
 }

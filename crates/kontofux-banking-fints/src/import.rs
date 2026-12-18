@@ -25,7 +25,8 @@ use kontofux_fints_formats::{camt, detect, mt940, Format, Limits, ReadError};
 use crate::mapping::accounts::imported_account;
 use crate::mapping::Budget;
 
-/// Reads `file`.
+/// Reads `file`, a statement file (the kind and the hints don't matter:
+/// these formats leave nothing open).
 ///
 /// # Errors
 ///
@@ -44,6 +45,8 @@ pub fn read_file(file: &ImportFileRequest) -> Result<ImportedFile, BankError> {
     let read = match format {
         FileFormat::Camt => camt::read(&file.data, &limits),
         FileFormat::Mt940 | FileFormat::Mt942 => mt940::read(&file.data, &limits),
+        // Read by the bank helper's file readers, not by this backend.
+        FileFormat::Ofx | FileFormat::Qif => return Err(BankError::unsupported("reading OFX and QIF files")),
     }
     .map_err(|error| unreadable(format, &error))?;
     if read.value.len() > MAX_CHOICES {
@@ -74,6 +77,8 @@ fn unreadable(format: FileFormat, error: &ReadError) -> BankError {
         FileFormat::Camt => "camt",
         FileFormat::Mt940 => "MT940",
         FileFormat::Mt942 => "MT942",
+        FileFormat::Ofx => "OFX",
+        FileFormat::Qif => "QIF",
     };
     BankError::new(BankErrorKind::InvalidRequest, format!("the file can't be read as {name}: {error}"))
 }
@@ -106,7 +111,7 @@ mod tests {
 
     #[test]
     fn a_file_that_isnt_what_the_user_said_is_refused() {
-        let file = ImportFileRequest { format: Some(FileFormat::Camt), data: b":20:STARTUMS\r\n".to_vec() };
+        let file = ImportFileRequest::statement(Some(FileFormat::Camt), b":20:STARTUMS\r\n".to_vec());
         let error = read_file(&file).unwrap_err();
         assert_eq!(error.kind, BankErrorKind::InvalidRequest);
         assert!(error.detail.contains("camt"), "{}", error.detail);

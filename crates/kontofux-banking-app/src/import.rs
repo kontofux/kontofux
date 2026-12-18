@@ -23,7 +23,7 @@ use kontofux_banking::types::{FileFormat, ImportFileRequest, ImportedAccount, Im
 /// The request to read `data`, as `format` or in the format the backend
 /// recognises (`None`).
 pub fn request(format: Option<FileFormat>, data: Vec<u8>) -> Request {
-    Request::ImportFile(ImportFileRequest { format, data })
+    Request::ImportFile(ImportFileRequest::statement(format, data))
 }
 
 /// What the backend read from a file, as statements to import. MT942
@@ -33,6 +33,8 @@ pub fn to_parsed_statements(file: ImportedFile) -> Vec<ParsedStatement> {
     let format = match file.format {
         FileFormat::Camt => ImportFormat::Camt,
         FileFormat::Mt940 | FileFormat::Mt942 => ImportFormat::Mt940,
+        FileFormat::Ofx => ImportFormat::Ofx,
+        FileFormat::Qif => ImportFormat::Qif,
     };
     file.accounts.into_iter().map(|account| to_parsed_statement(account, format)).collect()
 }

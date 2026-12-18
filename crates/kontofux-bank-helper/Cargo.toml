@@ -18,6 +18,9 @@ path = "src/main.rs"
 [dependencies]
 kontofux-banking = { path = "../kontofux-banking" }
 kontofux-banking-fints = { path = "../kontofux-banking-fints" }
+# The readers of imported files (CSV, QIF, OFX, ZIP bundles, profile
+# files), around the backend (src/main.rs).
+kontofux-import-readers = { path = "../kontofux-import-readers" }
 # Dev mode's offline demo backend (`--demo-offline`).
 kontofux-banking-demo = { path = "../kontofux-banking-demo" }
 # The local date the offline demo backend starts with.
@@ -30,6 +33,8 @@ log.workspace = true
 kontofux-sandbox = { path = "../kontofux-sandbox" }
 
 [dev-dependencies]
+# Building ZIP archives of statement files (stored entries only).
+zip = { version = "9.10", default-features = false }
 # Random names for the tests' temporary directories (already in the
 # lockfile through kontofux-core).
 getrandom.workspace = true

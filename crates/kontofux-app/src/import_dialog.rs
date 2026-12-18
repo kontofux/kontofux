@@ -573,6 +573,8 @@ pub fn format_name(format: FileFormat) -> &'static str {
         FileFormat::Camt => "camt",
         FileFormat::Mt940 => "MT940",
         FileFormat::Mt942 => "MT942",
+        FileFormat::Ofx => "OFX",
+        FileFormat::Qif => "QIF",
     }
 }
 

@@ -23,20 +23,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::BankError;
 use crate::held::{ScheduledTransfer, StandingOrder};
+use crate::import::{FileContent, ImportFileKind, TableRow};
 use crate::orders::{OrderRequest, OrderResult, PreparedOrder, MAX_SETTLED_ORDERS};
 use crate::prompt::{Answer, Event, Prompt};
 use crate::sandbox::SandboxReport;
 use crate::types::{
     validate_new_fints_login, validate_tan_medium, AccountRef, AccountStatementsResult, BankDirectoryEntry,
-    Capabilities, ClientInfo, ConnectionRef, FetchRequest, FetchedData, ImportFileRequest, ImportedFile, LoginInfo,
-    LoginReport, RemoteAccount, RemoteSecurityMovement, RemoteTransaction, Statement, StatementsRequest, TanMediumInfo,
+    Capabilities, ClientInfo, ConnectionRef, FetchRequest, FetchedData, ImportFileRequest, LoginInfo, LoginReport,
+    RemoteAccount, RemoteSecurityMovement, RemoteTransaction, Statement, StatementsRequest, TanMediumInfo,
 };
 use crate::validate::{self, ensure, Validate};
 
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 33;
+pub const PROTOCOL_VERSION: u32 = 34;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -242,10 +243,11 @@ pub enum Request {
         connection: ConnectionRef,
         request: StatementsRequest,
     },
-    /// Reads a statement file (see [`crate::FileFormat`]), in the format it
-    /// names or recognised from its content. Offline, needs no backend
-    /// state: the untrusted file is read in the helper process, never in
-    /// the app.
+    /// Reads a file the user imports: a statement file (see
+    /// [`crate::FileFormat`]) in the format it names or recognised from its
+    /// content, a table file's cells, or a profile file
+    /// ([`crate::ImportFileKind`]). Offline, needs no backend state: the
+    /// untrusted file is read in the helper process, never in the app.
     ImportFile(ImportFileRequest),
     /// Checks an order against the backend's and the bank's rules for the
     /// account and writes it as it would be sent, for the user to review
@@ -432,7 +434,10 @@ impl Request {
             },
             Request::FetchAccountData { .. } => K::AccountData,
             Request::FetchStatements { .. } => K::Statements,
-            Request::ImportFile(_) => K::Imported,
+            Request::ImportFile(file) => match file.kind {
+                ImportFileKind::Statement => K::Imported,
+                ImportFileKind::Profile => K::ImportedProfile,
+            },
             Request::PrepareOrder { .. } => K::Prepared,
             Request::SubmitOrder { order, .. } => {
                 return ExpectedResponse { kind: K::Order, order_ref: Some(order.order_ref()) }
@@ -479,7 +484,7 @@ pub enum Response {
     /// One result per requested account, in the request's order.
     Statements(Vec<AccountStatementsResult>),
     /// What an imported file holds.
-    Imported(ImportedFile),
+    Imported(FileContent),
     /// The order as it would be sent, for review.
     Prepared(PreparedOrder),
     /// What became of a submitted order.
@@ -507,7 +512,9 @@ enum ResponseKind {
     SetupAccounts,
     AccountData,
     Statements,
+    /// Statements or a table.
     Imported,
+    ImportedProfile,
     Prepared,
     Order,
     StandingOrders,
@@ -527,7 +534,8 @@ impl ExpectedResponse {
             | (K::SetupAccounts, Response::Setup(SetupResponse::Accounts(_)))
             | (K::AccountData, Response::AccountData(_))
             | (K::Statements, Response::Statements(_))
-            | (K::Imported, Response::Imported(_))
+            | (K::Imported, Response::Imported(FileContent::Statements(_) | FileContent::Table(_)))
+            | (K::ImportedProfile, Response::Imported(FileContent::Profile(_)))
             | (K::Prepared, Response::Prepared(_))
             | (K::StandingOrders, Response::StandingOrders(_))
             | (K::ScheduledTransfers, Response::ScheduledTransfers(_)) => true,
@@ -670,6 +678,16 @@ pub enum ServiceMessage {
     LoginReport {
         request: RequestId,
         report: LoginReport,
+    },
+    /// Rows of the running request's table ([`FileContent::Table`]), sent
+    /// ahead of the response in batches (at most
+    /// [`validate::MAX_TABLE_ROWS_PER_FRAME`] each) like
+    /// [`ServiceMessage::Transactions`]: the table's rows arrive empty in
+    /// it, and the client appends each batch, in order. Only for
+    /// [`Request::ImportFile`] with a successful response.
+    TableRows {
+        request: RequestId,
+        rows: Vec<TableRow>,
     },
 }
 
@@ -845,7 +863,8 @@ impl Validate for ServiceMessage {
             },
             ServiceMessage::State { state, .. } => validate::state("state", state),
             ServiceMessage::Transactions { account, transactions, .. } => {
-                ensure((*account as usize) < validate::MAX_CHOICES, "transactions.account", "out of range")?;
+                let accounts = validate::MAX_IMPORTED_STATEMENTS;
+                ensure((*account as usize) < accounts, "transactions.account", "out of range")?;
                 ensure(!transactions.is_empty(), "transactions", "empty")?;
                 validate::items("transactions", transactions, validate::MAX_TRANSACTIONS_PER_FRAME)
             }
@@ -856,6 +875,10 @@ impl Validate for ServiceMessage {
             }
             ServiceMessage::Checkpoint { id, .. } => checkpoint_id("checkpoint.id", *id),
             ServiceMessage::LoginReport { report, .. } => report.validate(),
+            ServiceMessage::TableRows { rows, .. } => {
+                ensure(!rows.is_empty(), "table_rows", "empty")?;
+                validate::items("table_rows", rows, validate::MAX_TABLE_ROWS_PER_FRAME)
+            }
         }
     }
 }
@@ -892,13 +915,12 @@ mod tests {
     #[test]
     fn files_are_parsed_without_backend_state_and_within_limits() {
         use crate::types::FileFormat;
-        let file =
-            |len| Request::ImportFile(ImportFileRequest { format: Some(FileFormat::Mt940), data: vec![b':'; len] });
+        let file = |len| Request::ImportFile(ImportFileRequest::statement(Some(FileFormat::Mt940), vec![b':'; len]));
         assert!(!file(1).uses_backend_state());
         assert!(file(1).is_interruptible_without_asking());
         assert!(file(validate::MAX_IMPORT_FILE_LEN).validate().is_ok());
         assert!(file(validate::MAX_IMPORT_FILE_LEN + 1).validate().is_err());
-        let unnamed = Request::ImportFile(ImportFileRequest { format: None, data: vec![b'<'] });
+        let unnamed = Request::ImportFile(ImportFileRequest::statement(None, vec![b'<']));
         assert!(unnamed.validate().is_ok(), "the backend recognises the format");
     }
 
@@ -1103,7 +1125,7 @@ mod tests {
         };
         let offline = [
             Request::Capabilities,
-            Request::ImportFile(ImportFileRequest { format: Some(crate::FileFormat::Mt940), data: vec![b'x'] }),
+            Request::ImportFile(ImportFileRequest::statement(Some(crate::FileFormat::Mt940), vec![b'x'])),
             Request::Setup(SetupRequest::LookupBank { country: "de".into(), bank_code: "12030000".into() }),
             Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind }),
             Request::Setup(SetupRequest::ReadLogin { connection: connection() }),

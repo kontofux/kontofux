@@ -249,6 +249,9 @@ pub fn request_problem_text(problem: RequestProblem) -> String {
         RequestProblem::UnknownFormat => {
             gettext("The file's format isn't recognised. It must be a camt, MT940 or MT942 statement.")
         }
+        RequestProblem::AmbiguousDateOrder => {
+            gettext("The file's dates can be read with the day or with the month first. Choose which one is right.")
+        }
     }
 }
 

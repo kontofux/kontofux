@@ -1266,3 +1266,55 @@ fn only_statement_requests_hand_over_documents() {
     assert!(admit_statements(&vec![(0, wordy.clone()); fits], accounts).is_ok());
     assert!(admit_statements(&vec![(0, wordy); fits + 1], accounts).is_err());
 }
+
+/// A table of the widest rows (every cell as long as allowed) needs many
+/// frames: its rows travel ahead of the response in batches that each fit,
+/// and the client puts them back in order.
+#[test]
+fn a_table_larger_than_one_frame_arrives_complete() {
+    use crate::client::{ClientEvent, ClientSession};
+    use crate::import::{Dialect, EncodingSource, FileContent, TableRead, TableRow};
+    use kontofux_model::import_profile::{Delimiter, TextEncoding};
+
+    let cell = "€".repeat(validate::MAX_TABLE_CELL_LEN / 3);
+    let row = |n: usize| {
+        let mut cells = vec![format!("{n:08}")];
+        cells.extend(std::iter::repeat_n(cell.clone(), validate::MAX_TABLE_COLUMNS - 1));
+        TableRow::from_cells(cells)
+    };
+    // As much text as a table may hold.
+    let count = validate::MAX_TABLE_TEXT / row(0).text_len();
+    let dialect = Dialect { delimiter: Delimiter::Semicolon, quoted: true };
+    let table = TableRead {
+        encoding: TextEncoding::Utf8,
+        encoding_source: EncodingSource::ValidUtf8,
+        dialect,
+        delimiter_requested: false,
+        candidates: vec![],
+        rows: (0..count).map(row).collect(),
+    };
+    let original = Ok(Response::Imported(FileContent::Table(table)));
+    assert_eq!(original.as_ref().unwrap().validate(), Ok(()));
+
+    let mut session = ClientSession::new();
+    let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
+    session.receive_handshake(&reply).unwrap();
+    session.receive(ServiceMessage::Ready { backend: fake_id(), sandbox: SandboxReport::TurnedOff }).unwrap();
+    let request = Request::ImportFile(crate::ImportFileRequest::statement(None, b"a;b".to_vec()));
+    let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap() else {
+        panic!("not a request")
+    };
+
+    let mut outcome = original.clone();
+    let batches = take_ahead(&mut outcome).rows;
+    assert!(batches.len() > 4, "{} batches", batches.len());
+    for rows in batches {
+        let frame = framing::encode_message(&ServiceMessage::TableRows { request: id, rows }).expect("a batch fits");
+        let message = framing::decode_message(&frame[framing::HEADER_LEN..]).unwrap();
+        assert_eq!(session.receive(message), Ok(ClientEvent::Received));
+    }
+    let frame = framing::encode_message(&ServiceMessage::Response { request: id, outcome }).unwrap();
+    let message = framing::decode_message(&frame[framing::HEADER_LEN..]).unwrap();
+    let Ok(ClientEvent::Finished { outcome, .. }) = session.receive(message) else { panic!("not finished") };
+    assert_eq!(outcome, original);
+}

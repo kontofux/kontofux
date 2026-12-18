@@ -21,10 +21,11 @@ use kontofux_banking::protocol::{
 };
 use kontofux_banking::sandbox::{Protection, SandboxReport};
 use kontofux_banking::{
-    AccountFetch, AccountRef, Answer, BankErrorKind, ClientInfo, ConnectionRef, DateRange, FetchRequest, FileFormat,
-    ImportFileRequest, OrderRequest, PaymentKind, PaymentOutcome, PaymentRequest, Prompt, Request, RequestProblem,
-    Response, Secret, SetupRequest, SetupResponse,
+    AccountFetch, AccountRef, Answer, BankErrorKind, ClientInfo, ConnectionRef, DateRange, FetchRequest, FileContent,
+    FileFormat, ImportFileRequest, OrderRequest, PaymentKind, PaymentOutcome, PaymentRequest, Prompt, Request,
+    RequestProblem, Response, Secret, SetupRequest, SetupResponse,
 };
+use kontofux_model::import_profile::Delimiter;
 use kontofux_model::{offline_demo, BackendId, ConnectionKind, Currency, Date, FinTsPinTan, Money, Timestamp};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_kontofux-bank-helper");
@@ -207,12 +208,13 @@ fn statement_files_are_read_in_the_helper() {
 
     let mt940 = b":20:STARTUMSE\r\n:25:37040044/0532013000\r\n:28C:1/1\r\n:60F:C260101EUR100,00\r\n\
 :61:2601020102D12,50NDDTNONREF//BANKREF-9\r\n:86:105?20Rechnung 9?32Stadtwerke\r\n:62F:C260102EUR87,50\r\n-";
-    let file = |data: &[u8]| Request::ImportFile(ImportFileRequest { format: None, data: data.to_vec() });
+    let file = |data: &[u8]| Request::ImportFile(ImportFileRequest::statement(None, data.to_vec()));
     let first = request(&mut stdin, &mut stdout, 1, file(mt940));
     let ServiceMessage::Transactions { transactions, .. } = first else { panic!("{first:?}") };
     assert_eq!(transactions.len(), 1);
     let response: ServiceMessage = read_message(&mut stdout).unwrap();
-    let ServiceMessage::Response { outcome: Ok(Response::Imported(imported)), .. } = response else {
+    let ServiceMessage::Response { outcome: Ok(Response::Imported(FileContent::Statements(imported))), .. } = response
+    else {
         panic!("{response:?}")
     };
     assert_eq!(imported.format, FileFormat::Mt940);
@@ -221,6 +223,102 @@ fn statement_files_are_read_in_the_helper() {
     let response = request(&mut stdin, &mut stdout, 2, file(b"Datum;Betrag\n"));
     let ServiceMessage::Response { outcome: Err(error), .. } = response else { panic!("{response:?}") };
     assert_eq!(error.problem, Some(RequestProblem::UnknownFormat));
+
+    write_message(&mut stdin, &ClientMessage::Shutdown).unwrap();
+    child.stdin = Some(stdin);
+    assert_eq!(finish(child).0, 0);
+}
+
+/// Reads messages until the response, counting the table rows that come
+/// ahead of it.
+fn response_after_rows(stdout: &mut ChildStdout) -> (usize, usize, ServiceMessage) {
+    let (mut frames, mut rows) = (0, 0);
+    loop {
+        match read_message(stdout).unwrap() {
+            ServiceMessage::TableRows { rows: batch, .. } => {
+                frames += 1;
+                rows += batch.len();
+            }
+            response @ ServiceMessage::Response { .. } => return (frames, rows, response),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn send_file(stdin: &mut ChildStdin, id: u64, file: ImportFileRequest) {
+    let request = Request::ImportFile(file);
+    let message = ClientMessage::Request {
+        id: RequestId(id),
+        state: None,
+        settled: vec![],
+        client: ClientInfo::default(),
+        request,
+    };
+    write_message(stdin, &message).unwrap();
+}
+
+/// The other kinds of imported files are read in the helper too, inside
+/// its sandbox: a table's rows arrive in batches ahead of the response, a
+/// profile file comes back as a profile, a QIF file whose dates leave the
+/// order open is left to the user, and a ZIP archive's statements are read
+/// by the backend's own readers.
+#[test]
+fn tables_profiles_qif_and_bundles_are_read_in_the_helper() {
+    let mut child = spawn_offline();
+    let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let report = ready(&mut stdin, &mut stdout);
+    if kontofux_sandbox::tests_require_sandbox() {
+        assert_eq!(report.protection(), Protection::Full, "{report}");
+    }
+
+    let mut csv = String::from("Buchungstag;Empfänger;Betrag\n");
+    for n in 0..12_000 {
+        csv.push_str(&format!("01.12.2026;Muster {n};-{n},00\n"));
+    }
+    send_file(&mut stdin, 1, ImportFileRequest::statement(None, csv.into_bytes()));
+    let (frames, rows, response) = response_after_rows(&mut stdout);
+    assert!(frames >= 2, "{frames} frames");
+    assert_eq!(rows, 12_001);
+    let ServiceMessage::Response { outcome: Ok(Response::Imported(FileContent::Table(table))), .. } = response else {
+        panic!("{response:?}")
+    };
+    assert!(table.rows.is_empty(), "the rows came ahead");
+    assert_eq!(table.dialect.delimiter, Delimiter::Semicolon);
+
+    let profile = "format = \"kontofux-import-profile\"\nformat_version = 1\nname = \"Musterbank\"\n\
+date_format = \"dd.mm.yyyy\"\nnumber_format = \"decimal-comma\"\nsign = \"signed\"\ncolumns = [\"amount\"]\n\
+[match]\nheader = [\"Betrag\"]\n";
+    let file = ImportFileRequest::profile(profile.into());
+    let response = request(&mut stdin, &mut stdout, 2, Request::ImportFile(file));
+    let ServiceMessage::Response { outcome: Ok(Response::Imported(FileContent::Profile(profile))), .. } = response
+    else {
+        panic!("{response:?}")
+    };
+    assert_eq!(profile.name, "Musterbank");
+
+    let qif = b"!Type:Bank\nD03/04/2026\nT-1.00\n^\n".to_vec();
+    let response = request(&mut stdin, &mut stdout, 3, Request::ImportFile(ImportFileRequest::statement(None, qif)));
+    let ServiceMessage::Response { outcome: Err(error), .. } = response else { panic!("{response:?}") };
+    assert_eq!(error.problem, Some(RequestProblem::AmbiguousDateOrder));
+
+    let mt940 = b":20:STARTUMSE\r\n:25:37040044/0532013000\r\n:28C:1/1\r\n:60F:C260101EUR100,00\r\n\
+:61:2601020102D12,50NDDTNONREF//BANKREF-9\r\n:86:105?20Rechnung 9?32Stadtwerke\r\n:62F:C260102EUR87,50\r\n-";
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, content) in [("2026-01-02.sta", &mt940[..]), ("statement.pdf", b"%PDF-1.7")] {
+        archive.start_file(name, stored).unwrap();
+        archive.write_all(content).unwrap();
+    }
+    send_file(&mut stdin, 4, ImportFileRequest::statement(None, archive.finish().unwrap().into_inner()));
+    let first = read_message(&mut stdout).unwrap();
+    let ServiceMessage::Transactions { account: 0, transactions, .. } = first else { panic!("{first:?}") };
+    assert_eq!(transactions.len(), 1);
+    let response: ServiceMessage = read_message(&mut stdout).unwrap();
+    let ServiceMessage::Response { outcome: Ok(Response::Imported(FileContent::Statements(file))), .. } = response
+    else {
+        panic!("{response:?}")
+    };
+    assert_eq!((file.format, file.accounts.len()), (FileFormat::Mt940, 1));
 
     write_message(&mut stdin, &ClientMessage::Shutdown).unwrap();
     child.stdin = Some(stdin);
