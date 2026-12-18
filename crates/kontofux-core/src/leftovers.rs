@@ -185,6 +185,15 @@ pub(crate) fn is_copy_beside(file_name: &str, name: &str) -> bool {
     file_kind(file_name, name).is_some_and(|kind| kind != Kind::Unfinished)
 }
 
+/// The schema version a migration's original was written with, from the
+/// end of its name after the database's (`.v<N>.bak` or `.v<N>-<k>.bak`).
+pub(crate) fn migration_original_schema(suffix: &str) -> Option<u32> {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let rest = suffix.strip_prefix(".v")?.strip_suffix(".bak")?;
+    let (schema, number) = rest.split_once('-').unwrap_or((rest, "1"));
+    (is_number(schema) && is_number(number)).then(|| schema.parse().ok()).flatten()
+}
+
 /// The kind of the regular file `name` next to the database `file_name`.
 pub(crate) fn file_kind(file_name: &str, name: &str) -> Option<Kind> {
     // Temp files of the database, `.bak` and `.v<N>.bak` (`fs_atomic`).
@@ -197,7 +206,7 @@ pub(crate) fn file_kind(file_name: &str, name: &str) -> Option<Kind> {
     let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     if suffix == ".bak" {
         Some(Kind::Backup)
-    } else if suffix.strip_prefix(".v").and_then(|rest| rest.strip_suffix(".bak")).is_some_and(is_number) {
+    } else if migration_original_schema(suffix).is_some() {
         Some(Kind::MigrationOriginal)
     } else if suffix == ".damaged" || suffix.strip_prefix(".damaged-").is_some_and(is_number) {
         Some(Kind::Damaged)
@@ -296,6 +305,22 @@ mod tests {
             Leftovers { unfinished: 1, ..Leftovers::default() },
         ] {
             assert!(one.block_creating(), "{one:?}");
+        }
+    }
+
+    #[test]
+    fn originals_of_conversions_are_known_with_and_without_a_number() {
+        let kind = |name| file_kind("db.kfxdb", name);
+        for (name, schema) in
+            [("db.kfxdb.v3.bak", Some(3)), ("db.kfxdb.v3-2.bak", Some(3)), ("db.kfxdb.v12-10.bak", Some(12))]
+        {
+            assert_eq!(kind(name), Some(Kind::MigrationOriginal), "{name}");
+            assert_eq!(migration_original_schema(&name["db.kfxdb".len()..]), schema, "{name}");
+        }
+        for name in
+            ["db.kfxdb.v3-.bak", "db.kfxdb.v-2.bak", "db.kfxdb.v3-2-2.bak", "db.kfxdb.v3-x.bak", "db.kfxdb.v.bak"]
+        {
+            assert_eq!(kind(name), None, "{name}");
         }
     }
 

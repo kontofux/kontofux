@@ -977,7 +977,9 @@ Files next to `database.kfxdb` (`storage.rs`):
   wrote with schema version N (`.v1.bak`: 0.0.1, `.v2.bak`: 0.0.2), linked
   there as soon as the migrated database opened (where links are impossible,
   written before its first save; §6); a database converted twice keeps both.
-  Never overwritten.
+  Never overwritten: where `.v<N>.bak` holds another file (of an earlier
+  conversion), the original is kept as `.v<N>-2.bak`, `.v<N>-3.bak`, … and
+  the conversion's message names that file.
 - `backups/`: backups named `<UTC time>-<reason>.kfxdb` (`backups.rs`; a
   `-2` … `-9` after the reason for more in one second), each a complete
   database file that opens with the password it was made with. See
@@ -1303,7 +1305,8 @@ Every format change follows this procedure:
    original to `<name>.v<N>.bak` (e.g. `database.kfxdb.v1.bak`) as soon as a
    migrated database opened (written before its first save where links are
    impossible). It is never overwritten (a later migration of the same file
-   keeps the first copy) and, like every backup, not deleted when the
+   keeps the first copy; one of other contents gets the next free
+   `<name>.v<N>-<k>.bak`) and, like every backup, not deleted when the
    password or the remembered PINs change (§4). The user sees it happen:
    unlocking reads the schema version from the header first and the
    password page says "Converting Database…" (`UnlockStage`); the session
