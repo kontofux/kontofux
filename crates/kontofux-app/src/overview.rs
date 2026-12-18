@@ -49,6 +49,10 @@ use crate::development::Development;
 use crate::i18n::{gettext, ngettext};
 use crate::report_text::money_text;
 
+/// A securities account's earlier statement at most this many days before
+/// the period counts as of its start; an older one is named.
+const SAME_START_DAYS: i64 = 3;
+
 /// How many of the newest transactions the Overview lists.
 pub const LATEST_TRANSACTIONS: usize = 5;
 /// How many payments still due it lists.
@@ -332,15 +336,28 @@ pub fn period_lines(
     if !change.spending.is_zero() {
         lines.push(line(LineKind::Spending, gettext("Spending"), change.spending, Development::Worse));
     }
+    // A statement some days before the period: the gain is since its day.
+    let since = change
+        .depots
+        .iter()
+        .filter_map(|(_, depot)| depot.values.ok()?.start_day)
+        .min()
+        .filter(|day| *day < change.period.start.add_days(-SAME_START_DAYS));
+    let securities = match since {
+        // Translators: what the securities gained since a statement's day,
+        // e.g. "Securities since 20 November".
+        Some(day) => gettext("Securities since {day}").replace("{day}", &day_and_month(day)),
+        None => gettext("Securities"),
+    };
     match &change.securities {
         Some(Ok(gain)) => lines.push(PeriodLine {
             kind: LineKind::Securities,
-            label: gettext("Securities"),
+            label: securities,
             amount: signed_money(*gain, settings),
             development: Development::gain(*gain),
             reason: None,
         }),
-        Some(Err(gap)) => lines.push(unknown(LineKind::Securities, gettext("Securities"), gap)),
+        Some(Err(gap)) => lines.push(unknown(LineKind::Securities, securities, gap)),
         None => {}
     }
     if let Some(rest) = change.still_booking {

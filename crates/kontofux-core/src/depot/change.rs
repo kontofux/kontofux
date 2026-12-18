@@ -43,7 +43,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::calc::StatementCut;
+use super::calc::{self, StatementCut};
 use super::{ledger, DepotSnapshot, EntryKind, EntryState, SecurityEntry};
 use crate::{Currency, Date, Decimal, Money, MoneyError};
 
@@ -108,6 +108,17 @@ pub struct Values {
     /// The day of `end`'s statement; `None` for a depot that never held
     /// anything.
     pub end_day: Option<Date>,
+    /// What the trades between `start`'s statement and the period's first
+    /// day cost (purchases less sales): they are no part of the period.
+    pub before: Money,
+}
+
+impl Values {
+    /// The depot's part of the period's change: `end - start - before`.
+    pub fn change(&self) -> Result<Money, Unknown> {
+        let minor = i128::from(self.end.minor()) - i128::from(self.start.minor()) - i128::from(self.before.minor());
+        Money::from_minor_i128(minor, self.end.currency()).map_err(|_| Unknown::Overflow)
+    }
 }
 
 /// What the securities did between the two statements.
@@ -149,7 +160,7 @@ pub fn securities_change(
     if statements.is_empty() && counted.is_empty() {
         // A depot that never held anything.
         let zero = Money::zero(Currency::EUR);
-        let values = Values { start: zero, start_day: None, end: zero, end_day: None };
+        let values = Values { start: zero, start_day: None, end: zero, end_day: None, before: zero };
         return DepotChange { values: Ok(values), trades: Ok(Trades { bought: zero, sold: zero, gain: zero }) };
     }
     let valued = |statement: &&Statement| statement.total.is_some();
@@ -174,16 +185,39 @@ pub fn securities_change(
     if start_value.currency() != end_value.currency() {
         return DepotChange::unknown(Unknown::Currencies);
     }
-    let values = Values {
+    let mut values = Values {
         start: start_value,
         start_day: first.map(|first| first.as_of),
         end: end_value,
         end_day: Some(last.as_of),
+        before: Money::zero(end_value.currency()),
     };
     let empty = BTreeMap::new();
     let from = first.map_or(&empty, |first| &first.quantities);
-    let trades = between(from, first.map(|first| first.as_of), last, &counted)
-        .and_then(|window| trades(&window, values, payment));
+    let window = between(from, first.map(|first| first.as_of), last, &counted);
+    // Trades that may have taken effect after the earlier statement and
+    // before the period: their cost is no part of its change.
+    let early = first.is_some_and(|first| {
+        counted.iter().any(|entry| {
+            let (traded, settled) = (entry.date, calc::effective_date(entry));
+            traded.max(settled) > first.as_of && traded.min(settled) < start
+        })
+    });
+    if early {
+        let net = window.as_ref().map_err(|reason| *reason).and_then(|window| {
+            let early_trades: Vec<&SecurityEntry> =
+                window.iter().filter(|(entry, cut)| cut.counts(entry, before)).map(|(entry, _)| *entry).collect();
+            net_cost(&early_trades, end_value.currency(), payment)
+        });
+        match net {
+            Ok(net) => values.before = net,
+            Err(reason) => return DepotChange::unknown(reason),
+        }
+    }
+    let trades = window.and_then(|window| {
+        let entries: Vec<&SecurityEntry> = window.iter().map(|(entry, _)| *entry).collect();
+        trades(&entries, values, payment)
+    });
     DepotChange { values: Ok(values), trades }
 }
 
@@ -213,7 +247,7 @@ fn between<'a>(
     from_day: Option<Date>,
     to: &Statement,
     counted: &[&'a SecurityEntry],
-) -> Result<Vec<&'a SecurityEntry>, Unknown> {
+) -> Result<Vec<(&'a SecurityEntry, StatementCut)>, Unknown> {
     let securities: BTreeSet<u64> =
         from.keys().chain(to.quantities.keys()).copied().chain(counted.iter().map(|entry| entry.security_id)).collect();
     let mut window = Vec::new();
@@ -231,7 +265,8 @@ fn between<'a>(
             for entry in &moved {
                 ledger::apply(&mut holdings, entry).ok()?;
             }
-            (holdings.get(&security).copied().unwrap_or(Decimal::ZERO) == wanted).then_some(moved)
+            (holdings.get(&security).copied().unwrap_or(Decimal::ZERO) == wanted)
+                .then(|| moved.into_iter().map(|entry| (entry, cut)).collect::<Vec<_>>())
         });
         window.extend(explained.ok_or(Unknown::Unexplained)?);
     }
@@ -246,8 +281,21 @@ fn trades(
     payment: &dyn Fn(u64) -> Option<Money>,
 ) -> Result<Trades, Unknown> {
     let currency = values.end.currency();
+    let (bought, sold) = sums(window, currency, payment)?;
+    let gain = i128::from(values.end.minor()) - i128::from(values.start.minor()) - (bought - sold);
+    let money = |minor: i128| Money::from_minor_i128(minor, currency).map_err(|_: MoneyError| Unknown::Overflow);
+    Ok(Trades { bought: money(bought)?, sold: money(sold)?, gain: money(gain)? })
+}
+
+/// What the purchases in `entries` cost and the sales brought, in minor
+/// units of `currency`.
+fn sums(
+    entries: &[&SecurityEntry],
+    currency: Currency,
+    payment: &dyn Fn(u64) -> Option<Money>,
+) -> Result<(i128, i128), Unknown> {
     let (mut bought, mut sold) = (0i128, 0i128);
-    for entry in window {
+    for entry in entries {
         let (trade, total) = match &entry.kind {
             EntryKind::Buy(trade) => (trade, &mut bought),
             EntryKind::Sell(trade) => (trade, &mut sold),
@@ -261,9 +309,17 @@ fn trades(
         }
         *total += i128::from(amount.minor());
     }
-    let gain = i128::from(values.end.minor()) - i128::from(values.start.minor()) - (bought - sold);
-    let money = |minor: i128| Money::from_minor_i128(minor, currency).map_err(|_: MoneyError| Unknown::Overflow);
-    Ok(Trades { bought: money(bought)?, sold: money(sold)?, gain: money(gain)? })
+    Ok((bought, sold))
+}
+
+/// Purchases less sales of `entries`.
+fn net_cost(
+    entries: &[&SecurityEntry],
+    currency: Currency,
+    payment: &dyn Fn(u64) -> Option<Money>,
+) -> Result<Money, Unknown> {
+    let (bought, sold) = sums(entries, currency, payment)?;
+    Money::from_minor_i128(bought - sold, currency).map_err(|_| Unknown::Overflow)
 }
 
 #[cfg(test)]

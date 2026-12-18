@@ -267,8 +267,10 @@ impl<'a> Parts<'a> {
         for (depot, change) in &self.depots {
             let values = change.values.map_err(|reason| Gap::of(depot.id, GapReason::Depot(reason)))?;
             if values.start_day.is_some() || values.end_day.is_some() {
-                *sums.entry(values.end.currency()).or_default() +=
-                    i128::from(values.end.minor()) - i128::from(values.start.minor());
+                // Without what trades between its earlier statement and the
+                // period's start cost: they are no part of the period.
+                let part = values.change().map_err(|reason| Gap::of(depot.id, GapReason::Depot(reason)))?;
+                *sums.entry(values.end.currency()).or_default() += i128::from(part.minor());
             }
         }
         sums.entry(currency).or_default();

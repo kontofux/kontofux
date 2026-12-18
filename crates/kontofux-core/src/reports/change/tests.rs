@@ -739,3 +739,22 @@ fn a_savings_group_has_its_payments_in_per_period_what_is_usual_and_its_savings_
         "transfers between the user's accounts stay out"
     );
 }
+
+#[test]
+fn a_purchase_between_the_earlier_statement_and_the_period_is_no_part_of_the_period() {
+    let mut example = accounts();
+    let (savings, depot) = (example.savings, example.depot);
+    example.database.depot_snapshots.clear();
+    example.statement(depot, day(2026, 11, 24), 2_000_000, "200");
+    let paid = example.push(savings, "Fund Company", -50_000, day(2026, 11, 25));
+    example.buy(depot, day(2026, 11, 25), "5", Some(50_000), PaymentLink::Chosen(paid));
+    example.statement(depot, dec(16), 2_214_000, "205");
+
+    let change = example.change(example.group);
+
+    assert_eq!(change.change, Ok(vec![eur(2_214_000 - 2_000_000 - 50_000)]));
+    assert_eq!(change.securities, Some(Ok(eur(2_214_000 - 2_000_000 - 50_000))), "since 24 November");
+    assert_eq!(change.moved, moved(0, 0));
+    assert_eq!(change.still_booking, None, "nothing is being booked");
+    assert_eq!(change.depots[0].1.values.map(|values| values.start_day), Ok(Some(day(2026, 11, 24))));
+}

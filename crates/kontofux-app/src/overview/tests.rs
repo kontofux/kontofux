@@ -291,7 +291,7 @@ fn depot(
 ) -> kontofux_core::depot::change::DepotChange {
     use kontofux_core::depot::change::{DepotChange, Trades, Values};
     DepotChange {
-        values: Ok(Values { start: eur(start), start_day, end: eur(end), end_day: Some(end_day) }),
+        values: Ok(Values { start: eur(start), start_day, end: eur(end), end_day: Some(end_day), before: eur(0) }),
         trades: Ok(Trades { bought: eur(bought), sold: eur(sold), gain: eur(end - start - bought + sold) }),
     }
 }
@@ -390,4 +390,22 @@ fn only_the_newest_requests_answer_for_the_selection_shown_counts() {
     gate.clear();
     assert!(!gate.accepts(pending, &retirement));
     assert_eq!(gate.showing(), None);
+}
+
+#[test]
+fn the_securities_line_names_an_earlier_statements_day() {
+    let with = |start_day| PeriodChange {
+        depots: vec![(3, depot(2_000_000, Some(start_day), 2_214_000, day(12, 16), 50_000, 0))],
+        ..example()
+    };
+    let label = |change: &PeriodChange| {
+        period_lines(change, true, &names, settings())
+            .into_iter()
+            .find(|line| line.kind == LineKind::Securities)
+            .unwrap()
+            .label
+    };
+    assert_eq!(label(&with(day(11, 24))), "Securities since 24 November");
+    assert_eq!(label(&with(day(11, 25))), "Securities", "3 days before is the start");
+    assert_eq!(label(&with(day(11, 27))), "Securities");
 }

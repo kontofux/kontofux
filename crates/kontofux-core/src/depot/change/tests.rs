@@ -99,8 +99,13 @@ fn the_example_gains_612_30_euros_to_the_cent() {
 
     let change = change(&statements, &entries);
 
-    let values =
-        Values { start: eur(2_102_770), start_day: Some(day(11, 27)), end: eur(2_214_000), end_day: Some(day(12, 16)) };
+    let values = Values {
+        start: eur(2_102_770),
+        start_day: Some(day(11, 27)),
+        end: eur(2_214_000),
+        end_day: Some(day(12, 16)),
+        before: eur(0),
+    };
     assert_eq!(change.values, Ok(values));
     assert_eq!(change.trades, Ok(Trades { bought: eur(50_000), sold: eur(0), gain: eur(61_230) }));
 }
@@ -140,7 +145,8 @@ fn a_new_depot_whose_entries_explain_all_it_holds_started_from_nothing() {
 
     let change = change(&statements, &entries);
 
-    let values = Values { start: eur(0), start_day: None, end: eur(51_000), end_day: Some(day(12, 16)) };
+    let values =
+        Values { start: eur(0), start_day: None, end: eur(51_000), end_day: Some(day(12, 16)), before: eur(0) };
     assert_eq!(change.values, Ok(values));
     assert_eq!(change.trades.map(|trades| trades.gain), Ok(eur(1_000)));
 }
@@ -311,4 +317,37 @@ fn values_in_different_currencies_are_not_compared() {
     statements[2].total = Some(Money::from_minor(2_214_000, Currency::new("USD").unwrap()));
 
     assert_eq!(change(&statements, &entries), DepotChange::unknown(Unknown::Currencies));
+}
+
+#[test]
+fn trades_between_the_earlier_statement_and_the_periods_start_are_not_part_of_its_change() {
+    // The statement of 24 November; 5 units bought on 25 November, before
+    // the period of 28 November; 1 more in it.
+    let statements = vec![
+        statement(day(11, 24), Some(2_000_000), &[(FUND, "200")]),
+        statement(day(12, 16), Some(2_224_000), &[(FUND, "206")]),
+    ];
+    let entries = [buy(1, FUND, day(11, 25), "5", Some(50_000)), buy(2, FUND, day(12, 3), "1", Some(10_000))];
+
+    let change = change(&statements, &entries);
+
+    let values = change.values.unwrap();
+    assert_eq!(values.start_day, Some(day(11, 24)));
+    assert_eq!(values.before, eur(50_000), "bought before the period");
+    assert_eq!(change.trades.unwrap().gain, eur(2_224_000 - 2_000_000 - 60_000), "since 24 November");
+    assert_eq!(values.change(), Ok(eur(2_224_000 - 2_000_000 - 50_000)), "the period's part");
+}
+
+#[test]
+fn unknown_trades_before_the_period_leave_its_change_unknown() {
+    let statements = vec![
+        statement(day(11, 24), Some(2_000_000), &[(FUND, "200")]),
+        statement(day(12, 16), Some(2_224_000), &[(FUND, "205")]),
+    ];
+    let without_amount = [buy(1, FUND, day(11, 25), "5", None)];
+    assert_eq!(change(&statements, &without_amount).values, Err(Unknown::AmountMissing));
+
+    // Nothing between the statement and the period: nothing to know.
+    let later = [buy(1, FUND, day(12, 1), "5", None)];
+    assert_eq!(change(&statements, &later).values.map(|values| values.before), Ok(eur(0)));
 }
