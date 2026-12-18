@@ -171,6 +171,10 @@ pub struct Analysis {
     pub(super) currency_counts: Vec<BTreeMap<Currency, usize>>,
     /// Per account index: the day of its earliest transaction, if any.
     pub(super) account_earliest: Vec<Option<Date>>,
+    /// Per account index: it has money in from the user's other accounts or
+    /// of an excluded category (a card's payment as it books it). A card
+    /// whose bank gives only purchases has none.
+    pub(super) books_payments: Vec<bool>,
     /// Per account index: its type and balance, if it is a known account.
     pub(super) account_info: Vec<Option<AccountInfo>>,
     /// Per account index: its group, if it is a known account.
@@ -378,10 +382,13 @@ impl Analysis {
         let (uncategorised, uncategorised_ungrouped) = uncategorised.finish();
         let mut currency_counts = vec![BTreeMap::new(); accounts.len()];
         let mut account_earliest: Vec<Option<Date>> = vec![None; accounts.len()];
+        let mut books_payments = vec![false; accounts.len()];
         for row in &rows {
             *currency_counts[row.account as usize].entry(row.currency).or_insert(0) += 1;
             // Rows are by day: the first one of an account is its earliest.
             account_earliest[row.account as usize].get_or_insert(row.day);
+            let excluded = row.category != NONE && categories[row.category as usize].role == CategoryRole::Excluded;
+            books_payments[row.account as usize] |= row.amount > 0 && (row.counterpart.is_transfer() || excluded);
         }
 
         let mut analysis = Analysis {
@@ -394,6 +401,7 @@ impl Analysis {
             accounts,
             currency_counts,
             account_earliest,
+            books_payments,
             account_info,
             account_groups,
             salary: SalaryAnalysis::default(),

@@ -46,12 +46,14 @@
 //   that account's transactions (its bank gave a shorter history) is moved,
 //   or spending for a credit card, whose purchases are missing then; one to
 //   an account in another currency is moved too;
-// - a card bill (the built-in "Credit Card Statement" category) whose
-//   booking on the card isn't there (it would pair them) may be for another
-//   card, so it is never ignored: moved to the card it names (by the scheme:
-//   Visa, Mastercard, …, if that leaves one) or to an unknown account, and
-//   spending where Kontofux knows no card's purchases then (a card not in
-//   Kontofux, or from before its history); other excluded categories are
+// - a card bill (the built-in "Credit Card Statement" category) without its
+//   booking on the card: for a card whose bank gives only purchases (it
+//   books no payments at all) it is ignored where that card is in the scope
+//   and moved to it elsewhere; else it may be for another card, so it is
+//   never ignored: moved to the card it names (by the scheme: Visa,
+//   Mastercard, …, if that leaves one) or to an unknown account. Spending
+//   where Kontofux knows no card's purchases then (a card not in Kontofux,
+//   or from before its history); other excluded categories are
 //   neither income nor spending, so their money is listed with the money
 //   moved to other accounts;
 // - an entry the bank dates after the current period's end isn't counted
@@ -753,14 +755,28 @@ impl Analysis {
             // The payment as the card shows it, without its other side.
             return Class::Excluded(row.category);
         }
-        // The cards whose purchases Kontofux knows by then. Without the
-        // card's own booking of the payment, which pairs it, the bill may
-        // be for another card: never ignored, at most moved to the card.
+        // The cards whose purchases Kontofux knows by then.
         let known: Vec<u32> = possible
             .iter()
             .copied()
             .filter(|&card| filter.history_from[card as usize].is_some_and(|from| from <= row.day))
             .collect();
+        // A card whose bank gives only purchases never books a payment to
+        // pair the bill with: if all the bill may be for are such cards with
+        // purchases then, it is for one of them.
+        let silent = !known.is_empty()
+            && known.len() == possible.len()
+            && known.iter().all(|&card| !self.books_payments[card as usize]);
+        if silent {
+            return match known.as_slice() {
+                _ if known.iter().all(|&card| filter.mask[card as usize]) => Class::Ignored,
+                [card] => Class::Moved(Counterpart::Account(*card)),
+                _ => Class::Moved(Counterpart::Unknown),
+            };
+        }
+        // Cards that book their payments would have paired it: without its
+        // other side, the bill may be for another card, so it is never
+        // ignored, at most moved to the card.
         match known.as_slice() {
             // For a card not in Kontofux, or from before its history.
             [] => Class::Category(row.category),

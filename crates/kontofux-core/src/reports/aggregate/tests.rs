@@ -913,7 +913,7 @@ fn a_trend_starts_with_the_accounts_own_history() {
 }
 
 #[test]
-fn a_card_bill_is_moved_to_the_card_where_its_purchases_are_known() {
+fn a_card_bill_is_for_a_card_that_never_books_its_payments() {
     let mut database = database();
     let card = database.add_account("Cards", "Visa".to_string(), AccountType::CreditCard, eur(0));
     push(&mut database, tx(card, "Zalando SE", "", -80_000, date(2026, 2, 2)));
@@ -924,7 +924,11 @@ fn a_card_bill_is_moved_to_the_card_where_its_purchases_are_known() {
     assert_eq!((giro.spending, giro.moved_out, giro.left_over), (eur(0), eur(80_000), eur(-80_000)));
     assert_eq!(giro.moved_out_by_account[0].children[0].kind, LineKind::Account(TransferCounterpart::Account(card)));
     let all = report(&analysis, ReportScope::All, 0);
-    assert_eq!((all.spending, all.moved_out), (eur(80_000), eur(80_000)), "the purchases, once; the bill visible");
+    assert_eq!(
+        (all.spending, all.moved_out, all.left_over),
+        (eur(80_000), eur(0), eur(-80_000)),
+        "the purchases, once"
+    );
 }
 
 #[test]
@@ -1067,6 +1071,8 @@ struct Year {
     depots: [(u64, Vec<u64>); 2],
     /// Proceeds of sales in one of the depots, by their text only.
     by_text: Vec<u64>,
+    /// A card that books no payments of its own, and its bills.
+    silent: (u64, Vec<u64>),
 }
 
 fn realistic_year() -> Year {
@@ -1080,7 +1086,7 @@ fn realistic_year() -> Year {
         push(&mut database, to(&iban(7), tx(GIRO, "Me", "", -70_000, day.add_days(1))));
         push(&mut database, to(GIRO_IBAN, tx(household, "Me", "", 70_000, day.add_days(1))));
         push(&mut database, tx(household, "Stadtwerke", "Strom", -65_000, day.add_days(8)));
-        push(&mut database, tx(GIRO, "Bank", "Kreditkartenabrechnung", -40_000, day.add_days(10)));
+        push(&mut database, tx(GIRO, "Bank", "Visa Kreditkartenabrechnung", -40_000, day.add_days(10)));
         // The card's bank gave its history from June on.
         if day >= date(2026, 6, 1) {
             push(&mut database, tx(card, "Zalando SE", "Bestellung", -50_000, day.add_days(6)));
@@ -1125,12 +1131,27 @@ fn realistic_year() -> Year {
         &mut database,
         tx(provision, "Broker", "Wertpapierabrechnung Verkauf IE00B4L5Y983", 7_000, date(2026, 6, 9)),
     );
-    Year { database, card, household, depots: [(depot, vec![linked]), (fund, into_fund)], by_text: vec![sale, by_text] }
+    // A second card whose bank gives only its purchases, 800 a month, and
+    // its bill of 800 from the checking account.
+    let silent = database.add_account("Cards", "Mastercard".to_string(), AccountType::CreditCard, eur(0));
+    let mut silent_bills = Vec::new();
+    for day in salary_days(1, 11) {
+        push(&mut database, tx(silent, "Lufthansa", "Flug", -80_000, day.add_days(3)));
+        silent_bills.push(push(&mut database, tx(GIRO, "Bank", "Mastercard Abrechnung", -80_000, day.add_days(12))));
+    }
+    Year {
+        database,
+        card,
+        household,
+        depots: [(depot, vec![linked]), (fund, into_fund)],
+        by_text: vec![sale, by_text],
+        silent: (silent, silent_bills),
+    }
 }
 
 #[test]
 fn over_a_year_every_figure_agrees_with_the_balance_and_with_each_other() {
-    let Year { mut database, card, household, depots, by_text } = realistic_year();
+    let Year { mut database, card, household, depots, by_text, silent } = realistic_year();
     let usd = Currency::new("USD").unwrap();
     push(
         &mut database,
@@ -1139,7 +1160,7 @@ fn over_a_year_every_figure_agrees_with_the_balance_and_with_each_other() {
     let analysis = Analysis::build(&database, MID_DECEMBER);
     let groups = database.account_groups.iter().map(|group| ReportScope::Group(group.id));
     let retirement = database.account_groups.iter().find(|group| group.name == "Retirement").unwrap().clone();
-    let accounts = [GIRO, SAVINGS, card, household, retirement.accounts[0].id].map(ReportScope::Account);
+    let accounts = [GIRO, SAVINGS, card, silent.0, household, retirement.accounts[0].id].map(ReportScope::Account);
     let in_scope = |scope, account: u64| match scope {
         ReportScope::All => true,
         ReportScope::Group(id) => database.group_of_account(account) == Some(id),
@@ -1162,6 +1183,9 @@ fn over_a_year_every_figure_agrees_with_the_balance_and_with_each_other() {
                 .filter(|tx| !depots.iter().any(|(depot, paid)| in_scope(scope, *depot) && paid.contains(&tx.id)))
                 // Which depot a text means may be open: both could be it.
                 .filter(|tx| !by_text.contains(&tx.id) || !depots.iter().all(|(depot, _)| in_scope(scope, *depot)))
+                // A card that books no payments: its balance rises by the
+                // bill, which is in no transaction of its own.
+                .filter(|tx| !(in_scope(scope, silent.0) && silent.1.contains(&tx.id)))
                 .map(|tx| tx.amount.minor())
                 .sum();
             assert_eq!(r.left_over, eur(balance), "{at}: the balance change");
@@ -1200,7 +1224,7 @@ fn over_a_year_every_figure_agrees_with_the_balance_and_with_each_other() {
     // And they are what this household would say.
     let usual = analysis.usual(ReportScope::All).unwrap().unwrap();
     assert_eq!(usual.income.amount, eur(360_000));
-    assert_eq!(usual.spending.amount, eur(120_000 + 90_000 + 65_000 + 40_000));
+    assert_eq!(usual.spending.amount, eur(120_000 + 90_000 + 65_000 + 40_000 + 80_000), "the second card's once");
     let home = analysis.usual(ReportScope::Account(household)).unwrap().unwrap();
     assert_eq!((home.income.amount, home.spending.amount, home.left_over.amount), (eur(0), eur(65_000), eur(5_000)));
     let provision = analysis.usual(ReportScope::Group(retirement.id)).unwrap().unwrap();
@@ -1432,7 +1456,7 @@ fn the_periods_at_the_edges_of_a_gap_are_not_whole() {
 
 #[test]
 fn no_money_vanishes_from_every_figure_in_any_selection() {
-    let Year { mut database, depots, .. } = realistic_year();
+    let Year { mut database, depots, silent, .. } = realistic_year();
     // An account whose bank gave a shorter history, a card bill for a card
     // not in Kontofux, money to an account in another currency.
     let late = database.add_account("Bank", "Late".to_string(), AccountType::Checking, eur(0));
@@ -1509,6 +1533,8 @@ fn no_money_vanishes_from_every_figure_in_any_selection() {
                     _ if assignment.source == crate::reports::AssignmentSource::SecuritiesTrade => {
                         depot_ids.iter().all(|&depot| in_scope(depot))
                     }
+                    // The bill of a card that books no payments, with it.
+                    _ if silent.1.contains(&tx.id) => present(silent.0),
                     _ => false,
                 };
                 assert!(internal, "{at}: in no figure");
@@ -1613,11 +1639,18 @@ fn a_card_bill_without_the_cards_own_booking_is_never_guessed_away() {
     let plain = database.add_account("Cards", "Kreditkarte".to_string(), AccountType::CreditCard, eur(0));
     push(&mut database, tx(visa, "Zalando SE", "", -10_000, date(2026, 2, 2)));
     push(&mut database, tx(plain, "Thalia", "", -20_000, date(2026, 2, 3)));
+    // Both cards book their payments: a bill without one is another card's.
+    for card in [visa, plain] {
+        let paid = tx(card, "Zahlung erhalten", "Kreditkartenabrechnung", 30_000, date(2026, 1, 28));
+        let paid = push(&mut database, paid);
+        database
+            .set_transfer_marks(&std::collections::HashSet::from([paid]), Some(crate::reports::TransferMark::Transfer));
+    }
     // Maybe for a second Visa card that isn't in Kontofux.
     push(&mut database, tx(GIRO, "Barclays Visa", "Kreditkartenabrechnung", -80_000, date(2026, 2, 25)));
     let analysis = Analysis::build(&database, date(2026, 2, 27));
 
-    let all = report(&analysis, ReportScope::All, 0);
+    let all = report(&analysis, ReportScope::All, analysis.current_period(ReportScope::All));
     assert_eq!((all.spending, all.moved_out), (eur(30_000), eur(80_000)), "visible, never in no figure");
     assert_eq!(
         all.moved_out_by_account[0].children[0].kind,
