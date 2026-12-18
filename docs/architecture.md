@@ -1689,8 +1689,14 @@ if it is wider than the row, and then without adding a hyphen, which in an IBAN
 or a reference reads like a part of it. A wrapping label must not simply be put
 at the end of an `AdwActionRow`: a `GtkBox` asks it for the width it needs *for
 the row's height*, which for a row as high as two lines is half a line, however
-much room there is. Tests check the least width of long values at every width
-class and at larger text, and with `display_test::needless_breaks` that nothing
+much room there is. Figures at the end of a row (the Overview's lists and
+the lines of its cards, the Holdings tab's positions and depot headings) are
+in `side_by_side::in_whole_lines`, which asks for whole lines whatever the
+height and claims their natural width, up to half the least window's row, as
+the least it needs: the box asks a long title, too, for its width for the
+row's height, and it would take nearly all of the row. So the title breaks
+first. Tests check the least width of long values at every width class and
+at larger text, and with `display_test::needless_breaks` that nothing
 is broken that has room, in the details, the Holdings tab, Payment Orders and
 the rows of the order review and the bank's questions. What can't fit (amounts in
 millions at twice the text size in the least window) makes the list scroll

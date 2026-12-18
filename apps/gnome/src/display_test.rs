@@ -390,6 +390,18 @@ fn shows_added_hyphens(layout: &gtk::pango::Layout, text: &str) -> bool {
     }
 }
 
+/// The lines the label showing `text` in `widget` takes once `widget` is
+/// laid out `room` wide (or as narrow as it can be, if that is wider).
+pub(crate) fn lines_of(widget: &impl IsA<gtk::Widget>, text: &str, room: i32) -> i32 {
+    let widget = widget.as_ref();
+    let least = widget.measure(gtk::Orientation::Horizontal, -1).0;
+    let width = room.max(least);
+    widget.allocate(width, widget.measure(gtk::Orientation::Vertical, width).0, -1, None);
+    let labels = labels(widget);
+    let label = labels.iter().find(|label| label.text() == text).unwrap_or_else(|| panic!("“{text}” is shown"));
+    label.layout().line_count()
+}
+
 /// The labels in `widget` that are shown and have a text.
 pub(crate) fn labels(widget: &gtk::Widget) -> Vec<gtk::Label> {
     if !widget.is_visible() {

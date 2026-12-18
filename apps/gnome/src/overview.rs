@@ -51,6 +51,7 @@ use kontofux_core::{Database, Date, MoneyError, Settings};
 use crate::chart;
 use crate::chart_pan::ChartPan;
 use crate::plain_text;
+use crate::side_by_side::in_whole_lines;
 use crate::style;
 use crate::window::KontofuxWindow;
 use kontofux_app::accounts::{self, total_lines, AccountFilter, AmountLine, UNAVAILABLE};
@@ -165,12 +166,12 @@ fn amount_row(title: &str, subtitle: &str, amount: &str, development: Developmen
     let value = figure_label(amount);
     value.add_css_class("numeric");
     style::mark_development(&value, development);
-    row.add_suffix(&value);
+    row.add_suffix(&in_whole_lines(&value));
     row
 }
 
-/// An amount at the end of a row; long ones break rather than widen the
-/// row past a narrow window.
+/// An amount at the end of a row or line, for [`in_whole_lines`]; a long
+/// one breaks rather than widen the row past a narrow window.
 fn figure_label(text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
@@ -781,18 +782,21 @@ impl KontofuxWindow {
 /// than that, and GTK warns ("Trying to measure GtkFrame for height of …,
 /// but it needs at least …"). A box's least height is that of its lines
 /// unbroken, which every width gives at least.
+///
+/// The amount is [`in_whole_lines`]: the name breaks first.
 fn line_row(name: &gtk::Label, amount: &gtk::Label) -> gtk::Box {
     name.set_hexpand(true);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row.append(name);
-    row.append(amount);
+    row.append(&in_whole_lines(amount));
     row
 }
 
 /// The amounts of the `line_row`s in `lines`.
 fn line_amounts(lines: &gtk::Box) -> impl Iterator<Item = gtk::Label> {
     let rows = std::iter::successors(lines.first_child(), gtk::Widget::next_sibling);
-    rows.filter(|row| row.is::<gtk::Box>()).filter_map(|row| row.last_child().and_downcast::<gtk::Label>())
+    let ends = rows.filter(|row| row.is::<gtk::Box>()).filter_map(|row| row.last_child());
+    ends.filter_map(|end| end.first_child().and_downcast::<gtk::Label>())
 }
 
 /// Fills `lines` with the parts of a mixed selection's total: each name
@@ -801,9 +805,8 @@ fn fill_split_lines(lines: &gtk::Box, parts: impl IntoIterator<Item = (String, S
     for (name, amount) in parts {
         let name_label = label(&["dim-label"]);
         name_label.set_label(&name);
-        let amount_label = label(&["numeric"]);
-        amount_label.set_label(&amount);
-        amount_label.set_xalign(1.0);
+        let amount_label = figure_label(&amount);
+        amount_label.add_css_class("numeric");
         lines.append(&line_row(&name_label, &amount_label));
     }
 }
@@ -813,19 +816,16 @@ fn fill_split_lines(lines: &gtk::Box, parts: impl IntoIterator<Item = (String, S
 pub(crate) fn fill_period_lines(container: &gtk::Box, lines: &[texts::PeriodLine]) {
     crate::widgets::remove_children(container);
     for line in lines {
+        // In a narrow window it breaks, inside a word if need be, before
+        // the amount does (`in_whole_lines`).
         let name = gtk::Label::builder()
             .label(&line.label)
             .xalign(0.0)
             .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .accessible_role(gtk::AccessibleRole::Presentation)
             .build();
-        // Long amounts break rather than widen the card past a narrow window.
-        let amount = gtk::Label::builder()
-            .label(&line.amount)
-            .xalign(1.0)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .build();
+        let amount = figure_label(&line.amount);
         amount.add_css_class("numeric");
         style::mark_development(&amount, line.development);
         amount.update_property(&[gtk::accessible::Property::Label(&texts::line_spoken(line))]);
@@ -894,7 +894,7 @@ fn holding_row(line: &texts::HoldingLine) -> adw::ActionRow {
         style::mark_development(&gain, line.development);
         figures.append(&gain);
     }
-    row.add_suffix(&figures);
+    row.add_suffix(&in_whole_lines(&figures));
     row.update_property(&[gtk::accessible::Property::Label(&line.spoken)]);
     row
 }
@@ -1006,6 +1006,119 @@ mod tests {
                     list.append(&row);
                     let least = list.measure(gtk::Orientation::Horizontal, -1).0;
                     assert!(least <= LEAST_ROOM, "row, text {scale}, German {german}: {least} of {LEAST_ROOM}");
+                }
+            }
+        });
+    }
+
+    /// The lists beside each other (as the cards: just beside the widest
+    /// sidebar, and in the widest page), below each other, and as wide as
+    /// the page gets.
+    fn list_rooms(scale: f64) -> [i32; 4] {
+        [room_for_one_of_two_cards(scale), (960 - 2 * 24 - 16) / 2, 640 - 2 * 24, 960 - 2 * 24]
+    }
+
+    /// Whether `amount` is narrow enough that `in_whole_lines` keeps it in
+    /// one line whatever is beside it.
+    fn always_whole(amount: &str) -> bool {
+        let label = figure_label(amount);
+        label.add_css_class("numeric");
+        crate::side_by_side::always_whole(&label)
+    }
+
+    /// A row's or a card line's amount stays in one line, whatever its
+    /// name: the name and the day give way. A wrapping label at the end of
+    /// an `AdwActionRow` was asked how wide it wants to be for the row's
+    /// height, two lines with a subtitle, and broke "-54,10 €" into "-54,"
+    /// and "10 €" beside a name with room to spare.
+    #[test]
+    fn amounts_of_rows_and_lines_break_only_without_room() {
+        use kontofux_app::overview::{LineKind, PeriodLine};
+        crate::display_test::with_gtk(|| {
+            for (scale, german) in [1.0, 1.5, 2.0].into_iter().flat_map(|scale| [(scale, false), (scale, true)]) {
+                let _scaled = crate::display_test::text_scale(scale);
+                let case = format!("text {scale}, German {german}");
+                let rows = [
+                    ("REWE Markt GmbH", shown("Yesterday", german), "-54,10 €"),
+                    ("Telekom Deutschland GmbH", shown("late, 28 Nov · Pending", german), "-1.234,56 €"),
+                    (
+                        "Stadtwerke Musterstadt GmbH Abschlag Strom und Gas Vertragskonto 1234567890",
+                        shown("28 Nov · Pending", german),
+                        "-1.234.567,89 €",
+                    ),
+                ];
+                for (name, day, amount) in rows {
+                    let list = crate::widgets::boxed_list();
+                    list.append(&amount_row(name, &day, amount, Development::Worse));
+                    let least = list.measure(gtk::Orientation::Horizontal, -1).0;
+                    assert!(least <= LEAST_ROOM, "{case}, {amount}: {least} of {LEAST_ROOM}");
+                    if !always_whole(amount) {
+                        assert!(scale > 1.0, "{amount} is kept whole at the usual text size");
+                        continue;
+                    }
+                    for room in [LEAST_ROOM].into_iter().chain(list_rooms(scale)) {
+                        assert_eq!(
+                            crate::display_test::lines_of(&list, amount, room),
+                            1,
+                            "{case}, {name}, {amount}, {room}"
+                        );
+                    }
+                    // In the least window with large text, a long name's
+                    // words break rather than the amount.
+                    let least_room = if scale == 1.0 { &[LEAST_ROOM][..] } else { &[] };
+                    for &room in least_room.iter().chain(&list_rooms(scale)) {
+                        let needless = crate::display_test::needless_breaks(&list, room);
+                        assert!(needless.is_empty(), "{case}, {amount}, {room}: {needless:#?}");
+                    }
+                }
+
+                let position = texts::HoldingLine {
+                    name: "iShares Core MSCI World UCITS ETF USD (Acc) Thesaurierend".into(),
+                    value: "12.345,67 €".into(),
+                    gain: String::new(),
+                    development: Development::Same,
+                    spoken: String::new(),
+                };
+                let list = crate::widgets::boxed_list();
+                list.append(&holding_row(&position));
+                if always_whole(&position.value) {
+                    for room in [LEAST_ROOM].into_iter().chain(list_rooms(scale)) {
+                        assert_eq!(
+                            crate::display_test::lines_of(&list, &position.value, room),
+                            1,
+                            "{case}, position, {room}"
+                        );
+                    }
+                }
+
+                let amount = "-1.234,56 €";
+                let split = vertical(4);
+                fill_split_lines(&split, [(shown("Retirement Provision Depot of the Family", german), amount.into())]);
+                let lines = vertical(6);
+                let line = PeriodLine {
+                    kind: LineKind::StillBooking,
+                    label: shown("Still Being Booked", german),
+                    amount: amount.into(),
+                    development: Development::Worse,
+                    reason: None,
+                };
+                fill_period_lines(&lines, &[line]);
+                for (part, container) in [("split", split), ("period", lines)] {
+                    let least = container.measure(gtk::Orientation::Horizontal, -1).0;
+                    assert!(least <= LEAST_ROOM - 2 * 20, "{case}, {part}: {least} of {}", LEAST_ROOM - 2 * 20);
+                    if !always_whole(amount) {
+                        assert!(scale > 1.0, "{amount} is kept whole at the usual text size");
+                        continue;
+                    }
+                    // In a card in the least window, and in one of two
+                    // side by side beside the widest sidebar.
+                    for room in [LEAST_ROOM, room_for_one_of_two_cards(scale)].map(|room| room - 2 * 20) {
+                        assert_eq!(
+                            crate::display_test::lines_of(&container, amount, room),
+                            1,
+                            "{case}, {part}, {room}"
+                        );
+                    }
                 }
             }
         });

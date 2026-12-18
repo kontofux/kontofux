@@ -6,8 +6,9 @@
  */
 
 // Widgets beside each other where all of them fit in whole lines, else below
-// each other: a text and the buttons that go with it, or the figures at the
-// end of a row.
+// each other: a text and the buttons that go with it. And the figures at the
+// end of a row, in whole lines where it has room for them
+// (`in_whole_lines`).
 //
 // Why not a `GtkBox`: it asks a child how wide it wants to be for the height
 // it has, and a label that may wrap answers with the least width at which
@@ -177,6 +178,85 @@ pub(crate) fn side_by_side(children: &[&gtk::Widget]) -> gtk::Box {
         container.append(*child);
     }
     container
+}
+
+/// Figures up to this wide never break in [`in_whole_lines`]: half the row
+/// of GNOME's least window (360 px, less a page's margins), the texts beside
+/// keeping the other half.
+const WHOLE_FIGURES: i32 = (360 - 2 * 12) / 2;
+
+mod whole {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct WholeLinesLayout;
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for WholeLinesLayout {
+        const NAME: &'static str = "KontofuxWholeLinesLayout";
+        type Type = super::WholeLinesLayout;
+        type ParentType = gtk::LayoutManager;
+    }
+
+    impl ObjectImpl for WholeLinesLayout {}
+
+    impl LayoutManagerImpl for WholeLinesLayout {
+        fn request_mode(&self, _: &gtk::Widget) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, widget: &gtk::Widget, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let Some(child) = widget.first_child().filter(gtk::Widget::should_layout) else {
+                return (0, 0, -1, -1);
+            };
+            let (least, natural, ..) = child.measure(gtk::Orientation::Horizontal, -1);
+            if orientation == gtk::Orientation::Horizontal {
+                // Whatever the height (`for_size`): see `in_whole_lines`.
+                return (least.max(natural.min(WHOLE_FIGURES)), natural, -1, -1);
+            }
+            let width = if for_size < 0 { natural } else { for_size.max(least) };
+            let (least_height, natural_height, ..) = child.measure(gtk::Orientation::Vertical, width);
+            (least_height, natural_height, -1, -1)
+        }
+
+        fn allocate(&self, widget: &gtk::Widget, width: i32, height: i32, _: i32) {
+            if let Some(child) = widget.first_child().filter(gtk::Widget::should_layout) {
+                child.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    /// Lays out the child of [`in_whole_lines`].
+    pub struct WholeLinesLayout(ObjectSubclass<whole::WholeLinesLayout>) @extends gtk::LayoutManager;
+}
+
+/// `figures`, an amount or a box of them, for the end of a row, beside a
+/// title (in an `AdwActionRow`'s suffixes) or a name (in a horizontal box):
+/// in one line wherever the row has room for them, so the texts beside give
+/// way first. They break only where they are wider than [`WHOLE_FIGURES`]
+/// and the row has no room for them: with large text in a narrow window.
+///
+/// A wrapping label put there itself breaks as the row's height allows (see
+/// the module's comment): beside a title and a subtitle, "-54,10 €" as
+/// "-54," and "10 €". Asking for whole lines alone isn't enough: the box
+/// asks the texts beside how wide they want to be for its height too, a
+/// long title answers with nearly all of the row, and the figures would
+/// get no more than their least width. So they claim their natural width,
+/// up to [`WHOLE_FIGURES`], as the least they need.
+pub(crate) fn in_whole_lines(figures: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let container = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    container.set_layout_manager(Some(glib::Object::new::<WholeLinesLayout>()));
+    container.append(figures);
+    container
+}
+
+/// Whether [`in_whole_lines`] keeps `figures` in whole lines whatever is
+/// beside them: whether they are at most [`WHOLE_FIGURES`] wide.
+#[cfg(test)]
+pub(crate) fn always_whole(figures: &impl IsA<gtk::Widget>) -> bool {
+    figures.measure(gtk::Orientation::Horizontal, -1).1 <= WHOLE_FIGURES
 }
 
 #[cfg(test)]

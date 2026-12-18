@@ -59,6 +59,7 @@ use crate::detail_row::detail_row;
 use crate::item_list::{factory, fill, leave_to_list_item, list_view};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::row_stack::RowStack;
+use crate::side_by_side::in_whole_lines;
 use crate::style;
 use crate::widgets::{self, with_item};
 use kontofux_app::dates;
@@ -1215,7 +1216,7 @@ impl DepotHeadingWidgets {
         let line =
             gtk::Box::builder().spacing(12).margin_start(12).margin_end(6).margin_top(8).margin_bottom(8).build();
         line.append(&names);
-        line.append(&figures);
+        line.append(&in_whole_lines(&figures));
         line.append(&add);
         DepotHeadingWidgets { line, title, subtitle, value, gain, add }
     }
@@ -1269,7 +1270,7 @@ impl PositionWidgets {
         figures.append(&value);
         figures.append(&gain);
         row.add_suffix(&warning);
-        row.add_suffix(&figures);
+        row.add_suffix(&in_whole_lines(&figures));
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
 
         let heading_label = wrapping_label(&["heading"]);
@@ -2701,6 +2702,50 @@ mod tests {
                     position.heading_label.set_label(&t("Closed Positions ({n})").replace("{n}", "12"));
                     for widget in [position.row.upcast_ref(), position.heading.upcast_ref::<gtk::Widget>()] {
                         assert_breaks_only_where_needed(widget, &format!("{case}, {value}"));
+                    }
+                }
+            });
+        });
+    }
+
+    /// A long name beside a position's or a depot's figures gives way: they
+    /// stay in their lines wherever the row has room for them.
+    #[test]
+    fn a_long_name_leaves_the_figures_their_lines() {
+        crate::display_test::with_gtk(|| {
+            for_each_size_and_language(|case, _| {
+                let (value, gain) = ("12.345,67 €", breaking_between_parts("+123,45 € · +11,1 %"));
+                let position = PositionWidgets::new(&Weak::new());
+                position.row.set_title(&LONG_NAME.repeat(2));
+                position.row.set_subtitle("12,5 × 119,501234 €");
+                let depot = DepotHeadingWidgets::new();
+                depot.title.set_label(&LONG_NAME.repeat(2));
+                depot.subtitle.set_label("28 Nov");
+                let rows = [
+                    (&position.value, &position.gain, position.row.upcast_ref::<gtk::Widget>()),
+                    (&depot.value, &depot.gain, depot.line.upcast_ref()),
+                ];
+                for (value_label, gain_label, row) in rows {
+                    for gain in ["", gain.as_str()] {
+                        value_label.set_label(value);
+                        gain_label.set_label(gain);
+                        gain_label.set_visible(!gain.is_empty());
+                        let figures = value_label.parent().expect("in the figures");
+                        if !crate::side_by_side::always_whole(&figures) {
+                            assert!(!case.ends_with(" 1"), "{case}: the figures are kept whole at the usual size");
+                            continue;
+                        }
+                        for room in [LEAST_ROOM, 420, 600, 900] {
+                            let lines = crate::display_test::lines_of(row, value, room);
+                            assert_eq!(lines, 1, "{case}, {gain:?}, {room}: the value");
+                            if !gain.is_empty() {
+                                assert_eq!(
+                                    crate::display_test::lines_of(row, gain, room),
+                                    1,
+                                    "{case}, {room}: the gain"
+                                );
+                            }
+                        }
                     }
                 }
             });
