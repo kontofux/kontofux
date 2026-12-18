@@ -89,6 +89,22 @@ fn a_deleted_group_comes_back_with_undo() {
     assert_eq!(app.with_database(|db| db.group(empty).unwrap().show_total), Some(true));
 }
 
+/// A move while the deletion's toast still shows: its "Undo" explains why
+/// it can't, instead of doing nothing.
+#[test]
+fn undoing_a_deletion_after_a_move_says_it_is_outdated_and_keeps_the_move_undoable() {
+    let fixture = Fixture::unlocked("group-delete-then-move");
+    let app = &fixture.app;
+    let ([bank, wallet], _) = arranged(&fixture);
+    let empty = app.add_group(&draft("Empty", false)).unwrap().unwrap();
+    let deleted = app.delete_empty_group(empty).unwrap().unwrap();
+    let moved = app.move_in_sidebar(SidebarMove::Group { id: wallet, before: Some(bank) }).unwrap();
+
+    assert_eq!(app.undo(deleted.undo), UndoOutcome::Outdated);
+    assert_eq!(app.undo(moved.done.undo), UndoOutcome::Restored);
+    assert!(order(app).iter().all(|(name, _)| name != "Empty"), "still deleted");
+}
+
 #[test]
 fn groups_cannot_be_changed_while_locked() {
     let fixture = Fixture::new("group-locked");
