@@ -61,8 +61,9 @@
 // balance change of the scope's accounts and, if it has securities
 // accounts, what was put into them (but for other currencies); their price
 // changes are in no figure. Spending
-// is never below zero: where more came back than was spent in a period, the
-// rest is income ("refunds").
+// is never below zero: refunds are netted per top-level category, and where
+// more came back than was spent in one (a tax refund), the rest is income
+// ("refunds").
 //
 // What is usual is described in `reports::usual`, single categories are
 // compared with their plain average (most have periods without any, so a
@@ -96,8 +97,10 @@ pub struct PeriodReport {
     /// Money earned: without money moved between the user's accounts.
     /// Below zero only if more was taken back than came in.
     pub income: Money,
-    /// Money spent, as a positive amount: net of refunds and without money
-    /// moved between the user's accounts. Never below zero.
+    /// Money spent, as a positive amount: net of refunds per top-level
+    /// category and without money moved between the user's accounts. Never
+    /// below zero: what came back beyond what was spent in a category is
+    /// income.
     pub spending: Money,
     /// Moved from savings and the user's accounts outside the scope.
     pub moved_in: Money,
@@ -121,8 +124,7 @@ pub struct PeriodReport {
     /// [`MAX_USUAL_PERIODS`] are counted).
     pub complete_before: usize,
     /// Spending by line, the largest first: per top-level category
-    /// (children inside), without a category, and the categories with more
-    /// refunded than spent as one line below zero. They add up to
+    /// (children inside) and without a category. They add up to
     /// `spending`.
     pub spending_by_category: Vec<CategoryLine>,
     /// Income by line, like `spending_by_category`. They add up to
@@ -211,9 +213,8 @@ pub enum LineKind {
     Category(u64),
     /// Without a category.
     Uncategorised,
-    /// The spending categories with more refunded than spent in the period,
-    /// with a child line per category: below zero in the spending list. In
-    /// the income list if more was refunded than spent altogether.
+    /// In the income list: what came back in spending categories beyond
+    /// what was spent there in the period, with a child line per category.
     Refunds,
     /// Moved to (money out) or from (money in) savings and investments:
     /// saving categories and savings accounts outside the scope, with a
@@ -357,12 +358,13 @@ struct LineSum {
 type Lines = HashMap<Line, LineSum>;
 
 /// Totals over some rows of one scope and currency, in minor units.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct Totals {
     /// Net money in of income.
     earned: i128,
-    /// Net money out of spending: below zero if more was refunded.
-    spent: i128,
+    /// Net money out of spending, per top-level category ([`NONE`] for money
+    /// out without a category): below zero for one with more refunded.
+    spent: HashMap<u32, i128>,
     /// Money in of spending categories, which `spent` is net of.
     refunds: i128,
     moved_in: i128,
@@ -372,17 +374,18 @@ struct Totals {
 }
 
 impl Totals {
-    /// What was refunded beyond what was spent counts as income.
+    /// What came back in a category beyond what was spent there counts as
+    /// income (a tax refund).
     fn income(&self) -> i128 {
-        self.earned + (-self.spent).max(0)
+        self.earned + self.spent.values().map(|&net| (-net).max(0)).sum::<i128>()
     }
 
     fn spending(&self) -> i128 {
-        self.spent.max(0)
+        self.spent.values().map(|&net| net.max(0)).sum()
     }
 
     fn saved(&self) -> i128 {
-        self.earned - self.spent
+        self.income() - self.spending()
     }
 
     fn left_over(&self) -> i128 {
@@ -817,7 +820,11 @@ impl Analysis {
         match flow {
             Flow::Income => totals.earned += amount,
             Flow::Spending => {
-                totals.spent -= amount;
+                let category = match class {
+                    Class::Category(c) if c != NONE => self.node(c).parent.unwrap_or(c),
+                    _ => NONE,
+                };
+                *totals.spent.entry(category).or_default() -= amount;
                 totals.refunds += amount.max(0);
             }
             Flow::Moved => {
@@ -876,7 +883,7 @@ impl Analysis {
     fn build_report(&self, filter: &Filter, index: usize, period: Period) -> Result<PeriodReport, MoneyError> {
         let currency = filter.currency;
         let sums = self.sums(filter, period.start, period.end);
-        let totals = sums.totals;
+        let totals = &sums.totals;
         let periods = filter.complete_before(index);
         let history: Vec<Sums> =
             periods.iter().map(|previous| self.sums(filter, previous.start, previous.end)).collect();
@@ -1035,37 +1042,25 @@ impl Analysis {
         currency: Currency,
     ) -> Result<(Vec<CategoryLine>, Option<CategoryLine>), MoneyError> {
         let mut lines = self.lines(&sums.spending, history, |sums| &sums.spending, currency)?;
+        // A category with more refunded than spent: its surplus is income.
         let mut refunded: Vec<CategoryLine> = lines.extract_if(.., |line| line.amount.is_negative()).collect();
-        let spent: i128 = lines.iter().map(|line| i128::from(line.amount.minor())).sum();
-        let back: i128 = -refunded.iter().map(|line| i128::from(line.amount.minor())).sum::<i128>();
-        let count = refunded.iter().map(|line| line.count).sum();
-        let refunds = |amount: i128, children: Vec<CategoryLine>| -> Result<Option<CategoryLine>, MoneyError> {
-            (amount != 0)
-                .then(|| {
-                    let amount = money(amount, currency)?;
-                    let kind = LineKind::Refunds;
-                    Ok(CategoryLine { kind, amount, share_permille: None, average: None, count, children })
-                })
-                .transpose()
-        };
+        let mut back = 0i128;
         for line in &mut refunded {
+            line.amount = line.amount.checked_neg()?;
+            back += i128::from(line.amount.minor());
             line.children.clear();
             line.average = None;
         }
-        // Split between both lists, the categories can't be told apart.
-        let (deducted, income) = if back <= spent {
-            (refunds(-back, refunded)?, None)
-        } else if spent == 0 {
-            for line in &mut refunded {
-                line.amount = line.amount.checked_neg()?;
-            }
-            (None, refunds(back, refunded)?)
-        } else {
-            (refunds(-spent, Vec::new())?, refunds(back - spent, Vec::new())?)
-        };
-        lines.extend(deducted);
+        let count = refunded.iter().map(|line| line.count).sum();
+        let refunds = (!refunded.is_empty())
+            .then(|| -> Result<CategoryLine, MoneyError> {
+                let amount = money(back, currency)?;
+                let (kind, share_permille, average) = (LineKind::Refunds, None, None);
+                Ok(CategoryLine { kind, amount, share_permille, average, count, children: refunded })
+            })
+            .transpose()?;
         finish_lines(&mut lines);
-        Ok((lines, income))
+        Ok((lines, refunds))
     }
 
     /// One line per category in `lines`, with averages over `history`'s

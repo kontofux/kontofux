@@ -173,16 +173,15 @@ fn a_refund_larger_than_the_spending_is_income_and_spending_stays_positive() {
     let both = Selection::Category { id: shopping, direction: None };
     assert_eq!(analysis.drill_down(ReportScope::All, index, both).len(), 2);
 
-    // With other spending, what came back lowers that.
+    // Spending in another category stays: refunds are netted per category.
     push(&mut database, tx(GIRO, "REWE Markt", "", -100_000, day(6)));
     let analysis = Analysis::build(&database, date(2026, 2, 20));
     let report = report(&analysis, ReportScope::Account(GIRO), index);
-    assert_eq!((report.income, report.spending), (eur(300_000), eur(30_000)), "1,000 + 200 - 900");
+    assert_eq!((report.income, report.spending), (eur(370_000), eur(100_000)));
     let amounts: Vec<(LineKind, i64)> =
         report.spending_by_category.iter().map(|line| (line.kind, line.amount.minor())).collect();
     let groceries = LineKind::Category(key(&database, BuiltinCategory::Groceries));
-    assert_eq!(amounts, [(groceries, 100_000), (LineKind::Refunds, -70_000)]);
-    assert_eq!(report.spending_by_category[1].share_permille, None);
+    assert_eq!(amounts, [(groceries, 100_000)]);
 }
 
 #[test]
@@ -513,8 +512,8 @@ fn category_lines_add_up_to_the_totals() {
         }
     }
     let february = report(&analysis, ReportScope::All, 2);
-    let refunds = february.spending_by_category.iter().find(|l| l.kind == LineKind::Refunds).unwrap();
-    assert_eq!(refunds.amount, eur(-10_000), "Zalando's, less what was bought there");
+    let refunds = february.income_by_category.iter().find(|l| l.kind == LineKind::Refunds).unwrap();
+    assert_eq!(refunds.amount, eur(10_000), "Zalando's, less what was bought there");
     assert_eq!(february.refunds, eur(14_000), "Zalando's and REWE's");
     assert_eq!(report(&analysis, ReportScope::All, 3).pending_count, 1);
 }
@@ -1517,4 +1516,23 @@ fn no_money_vanishes_from_every_figure_in_any_selection() {
             }
         }
     }
+}
+
+#[test]
+fn a_tax_refund_is_income_and_leaves_the_spending_of_the_period_alone() {
+    let mut database = database();
+    let day = |d| date(2026, 2, d);
+    push(&mut database, tx(GIRO, "ACME GmbH", "Gehalt", 300_000, day(1)));
+    push(&mut database, tx(GIRO, "Hausverwaltung", "Miete", -120_000, day(2)));
+    push(&mut database, tx(GIRO, "REWE Markt", "", -60_000, day(3)));
+    push(&mut database, tx(GIRO, "Finanzamt", "Steuererstattung 2025", 200_000, day(10)));
+    let analysis = Analysis::build(&database, day(20));
+
+    let r = report(&analysis, ReportScope::All, 0);
+
+    assert_eq!((r.spending, r.income), (eur(180_000), eur(500_000)));
+    let refunds = r.income_by_category.iter().find(|line| line.kind == LineKind::Refunds).unwrap();
+    let taxes = LineKind::Category(key(&database, BuiltinCategory::TaxesFees));
+    assert_eq!((refunds.amount, refunds.children[0].kind), (eur(200_000), taxes));
+    assert!(r.spending_by_category.iter().all(|line| !line.amount.is_negative()));
 }

@@ -1134,7 +1134,7 @@ pub fn composition_lines(report: &PeriodReport, settings: Settings) -> Vec<Strin
     if !report.refunds.is_zero() {
         // Translators: {refunds} is an amount.
         lines.push(
-            gettext("Spending is after {refunds} refunded.")
+            gettext("{refunds} refunded is taken off the spending of its categories; what is more than was spent there is income.")
                 .replace("{refunds}", &money_text(settings, report.refunds)),
         );
     }
@@ -1878,13 +1878,13 @@ mod tests {
         let settings = Settings::default();
         assert!(composition_lines(&report(1_000, 500), settings).is_empty());
         let refunded = PeriodReport { refunds: euros(120), ..report(1_000, 500) };
-        assert_eq!(composition_lines(&refunded, settings), ["Spending is after 120,00 € refunded."]);
+        assert_eq!(composition_lines(&refunded, settings), ["120,00 € refunded is taken off the spending of its categories; what is more than was spent there is income."]);
         let moved = PeriodReport { moved_in: euros(300), moved_out: euros(50), ..refunded };
         assert_eq!(
             composition_lines(&moved, settings),
             [
                 "Moved: 300,00 € in, 50,00 € out (savings and your other accounts).",
-                "Spending is after 120,00 € refunded."
+                "120,00 € refunded is taken off the spending of its categories; what is more than was spent there is income."
             ]
         );
     }
