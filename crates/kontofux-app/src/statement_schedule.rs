@@ -11,7 +11,7 @@
 // possible). When a fetch is due is `kontofux_core::statement_schedule`.
 
 use kontofux_banking_app::statements::{may_be_fetched_automatically, may_have_statements};
-use kontofux_core::{AccountLink, Database, Date, StatementOutcome, StatementSchedule, Weekday};
+use kontofux_core::{AccountLink, Database, Date, Pause, StatementOutcome, StatementSchedule, Weekday};
 
 use crate::dates::format_long_date;
 use crate::i18n::{gettext, ngettext};
@@ -141,9 +141,15 @@ fn status_text(link: &AccountLink, today: Date) -> String {
     };
     let schedule = schedule_text(schedule);
     let Some(next) = fetch.next_due(today) else {
-        // Translators: {schedule} is e.g. "Every Monday".
-        return gettext("{schedule}, paused: your bank asked for a TAN. Use “Fetch New” once to go on.")
-            .replace("{schedule}", &schedule);
+        let paused = match fetch.pause() {
+            Some(Pause::KeepsFailing) => {
+                // Translators: {schedule} is e.g. "Every Monday".
+                gettext("{schedule}, paused: fetching failed on several days. Use “Fetch New” once to go on.")
+            }
+            // Translators: {schedule} is e.g. "Every Monday".
+            _ => gettext("{schedule}, paused: your bank asked for a TAN. Use “Fetch New” once to go on."),
+        };
+        return paused.replace("{schedule}", &schedule);
     };
     let failed = fetch.last.is_some_and(|last| last.outcome == StatementOutcome::Failed);
     let pattern = match (failed, next <= today) {
@@ -217,23 +223,32 @@ pub fn summary(database: &Database, scope: &Scope, today: Date) -> Option<String
     )
     .replace("{n}", &on.to_string())
     .replace("{total}", &total.to_string());
-    let paused: Vec<&str> = rows
-        .iter()
-        .filter(|row| {
-            row.schedule.is_some()
-                && database
-                    .account_link(row.account_id)
-                    .is_some_and(|link| link.statement_fetch.next_due(today).is_none())
-        })
-        .map(|row| row.title.as_str())
-        .collect();
-    if !paused.is_empty() {
-        text.push(' ');
+    let paused = |reason: Pause| -> Vec<&str> {
+        rows.iter()
+            .filter(|row| {
+                row.schedule.is_some()
+                    && database.account_link(row.account_id).is_some_and(|link| {
+                        link.statement_fetch.next_due(today).is_none() && link.statement_fetch.pause() == Some(reason)
+                    })
+            })
+            .map(|row| row.title.as_str())
+            .collect()
+    };
+    let sentences = [
         // Translators: {accounts} are the names of one or more accounts.
-        text.push_str(
-            &gettext("Paused because a bank asked for a TAN: {accounts}. Use “Fetch New” once to go on.")
-                .replace("{accounts}", &paused.join(", ")),
-        );
+        (Pause::NeedsTan, gettext("Paused because a bank asked for a TAN: {accounts}. Use “Fetch New” once to go on.")),
+        (
+            Pause::KeepsFailing,
+            // Translators: {accounts} are the names of one or more accounts.
+            gettext("Paused because fetching failed on several days: {accounts}. Use “Fetch New” once to go on."),
+        ),
+    ];
+    for (reason, sentence) in sentences {
+        let accounts = paused(reason);
+        if !accounts.is_empty() {
+            text.push(' ');
+            text.push_str(&sentence.replace("{accounts}", &accounts.join(", ")));
+        }
     }
     Some(text)
 }
@@ -343,6 +358,14 @@ mod tests {
         assert_eq!(status(&db, giro), "Every Monday, next from 21 December 2026");
         last(&mut db, giro, TODAY, StatementOutcome::Failed);
         assert_eq!(status(&db, giro), "Every Monday, the last time failed, tried again from 18 December 2026");
+        for day in [TODAY.add_days(1), TODAY.add_days(2)] {
+            last(&mut db, giro, day, StatementOutcome::Failed);
+        }
+        assert_eq!(
+            status(&db, giro),
+            "Every Monday, paused: fetching failed on several days. Use “Fetch New” once to go on."
+        );
+        last(&mut db, giro, TODAY, StatementOutcome::Done);
         last(&mut db, giro, TODAY, StatementOutcome::NeedsTan);
         assert_eq!(
             status(&db, giro),
@@ -396,5 +419,11 @@ mod tests {
         db.set_statement_schedule(savings, Some(MONDAYS));
         let paused = "New statements of 2 of 2 accounts are fetched automatically. Paused because a bank asked for a TAN: Giro (Bank). Use “Fetch New” once to go on.";
         assert_eq!(text(&db, AccountFilter::All).as_deref(), Some(paused));
+
+        for day in 0..3 {
+            last(&mut db, savings, TODAY.add_days(day), StatementOutcome::Failed);
+        }
+        let failing = " Paused because fetching failed on several days: Savings (Bank). Use “Fetch New” once to go on.";
+        assert_eq!(text(&db, AccountFilter::All), Some(format!("{paused}{failing}")));
     }
 }

@@ -2821,15 +2821,23 @@ as delivered that the app hasn't stored:
   over them: the app then takes the statements as failed for that day, so the
   next sync runs without them.
 - Schedule (`kontofux_core::statement_schedule`): `AccountLink::statement_fetch`
-  has the user's schedule (none by default) and the last attempt, its day and
-  `Done`, `Failed` or `NeedsTan`. `is_due` compares calendar days only;
+  has the user's schedule (none by default), the last attempt, its day and
+  `Done`, `Failed`, `NeedsTan` or `Declined`, and `failed_days` (days on
+  which fetching failed since it last succeeded). `is_due` compares calendar
+  days only;
   `sync::plan` adds the accounts in scope that are due on the day the sync
   starts (none to a sync for older transactions). A fetch by hand counts as
   an attempt, too. What never reached the bank, a failed login and an account
   whose turn never came don't count (`statements::outcome_with_sync`,
   `outcome_by_hand`): the next sync tries again. `Failed` is tried again on
-  the next day; `NeedsTan` pauses the schedule until a fetch by hand
-  succeeds.
+  the next day; `NeedsTan`, and failures on three days
+  (`StatementFetch::FAILED_DAYS_TO_PAUSE`), pause the schedule until a fetch
+  by hand succeeds (`StatementFetch::pause`, shown in the tab and the
+  schedule dialog). A PIN the user declines for a connection contacted only
+  for statements is `Declined`: that connection is skipped (not the series),
+  and asked again on the next day. What went wrong with statements in a
+  sync is a sentence of its summary, not a dialog; only a bank's wish for a
+  TAN is a notice.
 - App (`kontofux_banking_app::statements::{pair, receive}`,
   `kontofux_app::statement_fetch`, `BankService::run_storing` with a
   `DocumentStore`): at each checkpoint

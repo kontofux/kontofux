@@ -813,6 +813,7 @@ mod tests {
         let weekly = StatementFetch {
             schedule: Some(StatementSchedule::Weekly(Weekday::Monday)),
             last: Some(StatementAttempt { day: Date::new(2026, 12, 14).unwrap(), outcome: StatementOutcome::Done }),
+            failed_days: 0,
         };
         link.statement_fetch = weekly;
 

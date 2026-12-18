@@ -882,7 +882,7 @@ impl Banking {
         let slot = Rc::clone(&result);
         self.fixture.host.spawn(Box::pin(async move {
             let mut report = SyncReport::default();
-            app.synchronize_connection(&service, &plan, today, &mut report).await;
+            app.synchronize_connection(&service, &plan, today, || false, &mut report).await;
             slot.replace(Some(report));
         }));
         result
@@ -1394,7 +1394,7 @@ fn a_statement_that_cannot_be_stored_costs_the_sync_nothing_else() {
     let report = banking.synchronize();
 
     assert!(report.updated_accounts > 0 && report.failures.is_empty(), "{report:?}");
-    assert_eq!((report.new_statements, report.notices.len()), (0, 2));
+    assert_eq!((report.new_statements, report.notices.len(), report.statements_failed.len()), (0, 0, 2));
     assert!(banking.bank().acknowledged.is_empty(), "the bank offers them again");
     assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::Failed), 0));
     assert!(!banking.statements_are_due(), "tried again tomorrow");
@@ -1454,6 +1454,47 @@ fn a_helper_lost_at_the_statements_does_not_keep_the_next_sync_from_the_account_
     assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::Failed), 0));
     assert!(!banking.statements_are_due());
     assert!(banking.synchronize().updated_accounts > 0);
+}
+
+/// A connection contacted only for statements, whose PIN the user
+/// declines (`series_cancelled` false), or whose series the user cancels.
+fn sync_statements_alone(banking: &Banking, series_cancelled: bool) -> SyncReport {
+    let mut plan = banking.sync_plan();
+    plan.accounts.clear();
+    let (app, service, today) = (banking.fixture.app.clone(), Rc::clone(&banking.service), banking.today);
+    let report = async move {
+        let mut report = SyncReport::default();
+        app.synchronize_connection(&service, &plan, today, || series_cancelled, &mut report).await;
+        report
+    };
+    banking.fixture.host.wait(report)
+}
+
+/// Not asked again that day, and the series goes on.
+#[test]
+fn a_pin_declined_for_statements_alone_skips_the_connection_for_the_day() {
+    let banking = Banking::new("statements-declined", full_sandbox());
+    let accounts = banking.fetch_statements_daily();
+
+    let report = sync_statements_alone(&banking, false);
+
+    assert_eq!(banking.shell.asked(), [("pin", true)]);
+    assert!(!report.stopped && !report.cancelled && report.failures.is_empty(), "{report:?}");
+    assert_eq!(report.statements_declined.len(), 1);
+    assert_eq!(banking.statements_of(accounts[0]), (Some(StatementOutcome::Declined), 0));
+    assert!(!banking.statements_are_due(), "asked again tomorrow");
+}
+
+#[test]
+fn a_cancelled_synchronization_records_no_declined_pin() {
+    let banking = Banking::new("statements-cancelled", full_sandbox());
+    let accounts = banking.fetch_statements_daily();
+
+    let report = sync_statements_alone(&banking, true);
+
+    assert!(report.stopped && report.cancelled && report.statements_declined.is_empty(), "{report:?}");
+    assert_eq!(banking.statements_of(accounts[0]), (None, 0));
+    assert!(banking.statements_are_due());
 }
 
 #[test]

@@ -263,6 +263,7 @@ pub(crate) mod tests {
             statement_fetch: StatementFetch {
                 schedule,
                 last: outcome.map(|outcome| StatementAttempt { day: date(29), outcome }),
+                failed_days: if outcome == Some(StatementOutcome::Failed) { 2 } else { 0 },
             },
         };
 
@@ -522,6 +523,7 @@ pub(crate) mod tests {
                 statement_fetch: StatementFetch {
                     schedule: Some(StatementSchedule::EveryDays(3)),
                     last: Some(StatementAttempt { day: date(30), outcome: StatementOutcome::Done }),
+                    failed_days: 0,
                 },
                 account_id: 1,
                 connection_id: 1,
@@ -569,7 +571,7 @@ pub(crate) mod tests {
             .chain([
                 link(2, Some(StatementSchedule::Weekly(Weekday::Sunday)), Some(StatementOutcome::Failed)),
                 link(3, Some(StatementSchedule::Monthly(31)), Some(StatementOutcome::NeedsTan)),
-                link(4, None, None),
+                link(4, Some(StatementSchedule::EveryDays(1)), Some(StatementOutcome::Declined)),
             ])
             .collect(),
             payment_orders: vec![

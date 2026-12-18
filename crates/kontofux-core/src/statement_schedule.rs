@@ -103,6 +103,9 @@ pub enum StatementOutcome {
     Failed,
     /// The bank asked for a TAN, which a scheduled fetch doesn't enter.
     NeedsTan,
+    /// The user declined to enter the PIN for a sync that only came for
+    /// the statements: asked again on the next day, and no failure.
+    Declined,
 }
 
 /// The last attempt to fetch an account's statements, by a sync or by hand.
@@ -119,41 +122,82 @@ pub struct StatementFetch {
     /// `None`: only fetched by hand (the default).
     pub schedule: Option<StatementSchedule>,
     pub last: Option<StatementAttempt>,
+    /// On how many days fetching failed since it last succeeded (by a sync
+    /// or by hand); from [`StatementFetch::FAILED_DAYS_TO_PAUSE`] on, syncs
+    /// stop trying.
+    pub failed_days: u8,
+}
+
+/// Why a sync doesn't fetch an account's statements although it has a
+/// schedule, until a fetch by hand succeeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pause {
+    /// The bank asked for a TAN.
+    NeedsTan,
+    /// Fetching failed on [`StatementFetch::FAILED_DAYS_TO_PAUSE`] days in a
+    /// row (e.g. the bank refuses them every time).
+    KeepsFailing,
 }
 
 impl StatementFetch {
+    /// After this many days on which fetching failed, a sync no longer
+    /// tries: a bank that keeps refusing would otherwise be asked, and
+    /// reported, every day.
+    pub const FAILED_DAYS_TO_PAUSE: u8 = 3;
+
+    /// Why the schedule is paused, if it is.
+    pub fn pause(&self) -> Option<Pause> {
+        match self.last?.outcome {
+            StatementOutcome::NeedsTan => Some(Pause::NeedsTan),
+            _ if self.failed_days >= Self::FAILED_DAYS_TO_PAUSE => Some(Pause::KeepsFailing),
+            _ => None,
+        }
+    }
+
     /// Whether a sync on the local day `today` fetches the statements.
     pub fn is_due(&self, today: Date) -> bool {
         self.next_due(today).is_some_and(|day| day <= today)
     }
 
     /// The first day from `today` on at which a sync fetches the
-    /// statements; `None` without a schedule, or while it is paused because
-    /// the bank asked for a TAN (until a fetch by hand succeeds).
+    /// statements; `None` without a schedule, or while it is paused (see
+    /// [`Self::pause`]; until a fetch by hand succeeds).
     pub fn next_due(&self, today: Date) -> Option<Date> {
         let schedule = self.schedule?;
         let Some(last) = self.last else {
             return Some(today);
         };
+        if self.pause().is_some() {
+            return None;
+        }
         let next = match last.outcome {
-            StatementOutcome::NeedsTan => return None,
             // The clock was wrong: without this, nothing would be fetched
             // until that day. One day is a journey to another time zone.
             _ if last.day > today.add_days(1) => today,
-            StatementOutcome::Failed => last.day.add_days(1),
+            StatementOutcome::Failed | StatementOutcome::Declined | StatementOutcome::NeedsTan => last.day.add_days(1),
             StatementOutcome::Done => schedule.next_after(last.day),
         };
         Some(next.max(today))
     }
 
-    /// Takes note of `attempt`. A fetch paused because the bank asked for a
-    /// TAN stays so until one by hand succeeds: that another one failed
-    /// doesn't resume it.
+    /// Takes note of `attempt`. A paused fetch stays so until one succeeds
+    /// (by hand): that another one failed, or a PIN was declined, doesn't
+    /// resume it. A failure counts once per day.
     fn record(&mut self, attempt: StatementAttempt) {
-        let paused = self.last.is_some_and(|last| last.outcome == StatementOutcome::NeedsTan);
-        if !(paused && attempt.outcome == StatementOutcome::Failed) {
-            self.last = Some(attempt);
+        let paused = self.pause().is_some();
+        match attempt.outcome {
+            StatementOutcome::Failed | StatementOutcome::Declined if paused => return,
+            StatementOutcome::Failed => {
+                let failed_today =
+                    self.last.is_some_and(|last| last.outcome == StatementOutcome::Failed && last.day == attempt.day);
+                if !failed_today {
+                    self.failed_days = self.failed_days.saturating_add(1);
+                }
+            }
+            StatementOutcome::Done => self.failed_days = 0,
+            StatementOutcome::NeedsTan | StatementOutcome::Declined => {}
         }
+        self.last = Some(attempt);
     }
 }
 
@@ -186,7 +230,7 @@ mod tests {
     }
 
     fn fetched(schedule: StatementSchedule, last: Date, outcome: StatementOutcome) -> StatementFetch {
-        StatementFetch { schedule: Some(schedule), last: Some(StatementAttempt { day: last, outcome }) }
+        StatementFetch { schedule: Some(schedule), last: Some(StatementAttempt { day: last, outcome }), failed_days: 0 }
     }
 
     fn done(schedule: StatementSchedule, last: Date) -> StatementFetch {
@@ -210,6 +254,7 @@ mod tests {
         let by_hand = StatementFetch {
             schedule: None,
             last: Some(StatementAttempt { day: day(2020, 1, 1), outcome: StatementOutcome::Done }),
+            failed_days: 0,
         };
         for fetch in [StatementFetch::default(), by_hand] {
             assert!(!fetch.is_due(today));
@@ -220,7 +265,7 @@ mod tests {
     #[test]
     fn the_first_sync_after_switching_it_on_fetches() {
         for schedule in [DAILY, MONDAYS, StatementSchedule::Monthly(1)] {
-            let fetch = StatementFetch { schedule: Some(schedule), last: None };
+            let fetch = StatementFetch { schedule: Some(schedule), last: None, failed_days: 0 };
             assert!(fetch.is_due(day(2026, 12, 17)), "{schedule:?}");
         }
     }
@@ -299,6 +344,57 @@ mod tests {
         assert!(done(MONDAYS, Date::MAX).is_due(Date::MAX), "nothing to add to the last date");
     }
 
+    /// A bank that keeps refusing isn't asked (and reported) every day.
+    #[test]
+    fn failures_on_three_days_pause_the_schedule_until_one_succeeds() {
+        let first = day(2026, 12, 15);
+        let mut fetch = StatementFetch { schedule: Some(DAILY), ..StatementFetch::default() };
+        let attempt = |day, outcome| StatementAttempt { day, outcome };
+
+        fetch.record(attempt(first, StatementOutcome::Failed));
+        fetch.record(attempt(first, StatementOutcome::Failed));
+        fetch.record(attempt(first.add_days(1), StatementOutcome::Failed));
+        assert_eq!((fetch.failed_days, fetch.pause()), (2, None), "a day counts once");
+        assert!(fetch.is_due(first.add_days(2)));
+
+        fetch.record(attempt(first.add_days(2), StatementOutcome::Failed));
+        assert_eq!(fetch.pause(), Some(Pause::KeepsFailing));
+        assert_eq!(fetch.next_due(first.add_days(30)), None);
+        fetch.record(attempt(first.add_days(3), StatementOutcome::Declined));
+        assert_eq!(fetch.pause(), Some(Pause::KeepsFailing), "a declined PIN resumes nothing");
+
+        fetch.record(attempt(first.add_days(4), StatementOutcome::Done));
+        assert_eq!((fetch.failed_days, fetch.pause()), (0, None));
+        assert_eq!(fetch.next_due(first.add_days(4)), Some(first.add_days(5)));
+    }
+
+    /// A success in between starts the count anew.
+    #[test]
+    fn only_failed_days_without_a_success_between_them_count() {
+        let first = day(2026, 12, 15);
+        let mut fetch = StatementFetch { schedule: Some(DAILY), ..StatementFetch::default() };
+        for (offset, outcome) in [
+            (0, StatementOutcome::Failed),
+            (1, StatementOutcome::Failed),
+            (2, StatementOutcome::Done),
+            (3, StatementOutcome::Failed),
+        ] {
+            fetch.record(StatementAttempt { day: first.add_days(offset), outcome });
+        }
+        assert_eq!((fetch.failed_days, fetch.pause()), (1, None));
+    }
+
+    /// The user declined the PIN of a sync that came only for the
+    /// statements: not again that day, but on the next.
+    #[test]
+    fn a_declined_pin_is_asked_again_on_the_next_day_only() {
+        let today = day(2026, 12, 17);
+        let fetch = fetched(StatementSchedule::Monthly(1), today, StatementOutcome::Declined);
+        assert!(!fetch.is_due(today));
+        assert_eq!(fetch.next_due(today), Some(today.add_days(1)));
+        assert_eq!((fetch.failed_days, fetch.pause()), (0, None));
+    }
+
     #[test]
     fn a_failed_fetch_by_hand_does_not_resume_a_paused_schedule() {
         let today = day(2026, 12, 17);
@@ -336,7 +432,11 @@ mod tests {
         assert!(db.set_statement_schedule(account, Some(MONDAYS)));
 
         let fetch = db.account_link(account).unwrap().statement_fetch;
-        assert_eq!(fetch, StatementFetch { schedule: Some(MONDAYS), last: Some(attempt) }, "the last attempt stays");
+        assert_eq!(
+            fetch,
+            StatementFetch { schedule: Some(MONDAYS), last: Some(attempt), failed_days: 0 },
+            "the last attempt stays"
+        );
         db.record_statement_attempt(account + 1, attempt);
     }
 
@@ -354,7 +454,7 @@ mod tests {
             // The first sync is on the 1st.
             (StatementSchedule::Monthly(1), 12),
         ] {
-            let mut fetch = StatementFetch { schedule: Some(schedule), last: None };
+            let mut fetch = StatementFetch { schedule: Some(schedule), last: None, failed_days: 0 };
             let mut fetches = 0;
             for today in (0..days).flat_map(|offset| [first.add_days(offset); 2]) {
                 if fetch.is_due(today) {

@@ -92,7 +92,8 @@ pub(crate) async fn synchronize(window: &KontofuxWindow, scope: SyncScope, histo
     let total = u32::try_from(plans.len()).unwrap_or(u32::MAX);
     for (number, plan) in (1..).zip(plans) {
         progress.set_step(&app.core().connection_name(plan.connection_id), number, total);
-        app.core().synchronize_connection(app.bank_service(), &plan, options.today, &mut report).await;
+        let cancelled = || progress.is_cancelled();
+        app.core().synchronize_connection(app.bank_service(), &plan, options.today, cancelled, &mut report).await;
         if progress.is_cancelled() {
             // Also when the dialog's Cancel came between two banks.
             report.note_cancelled();

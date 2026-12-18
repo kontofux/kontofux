@@ -112,7 +112,7 @@ pub use settings::{
     AutoLock, BackupInterval, BackupSettings, ColorPalette, DecimalSeparator, FlickerSettings, Language, Settings,
     SettingsError,
 };
-pub use statement_schedule::{StatementAttempt, StatementFetch, StatementOutcome, StatementSchedule, Weekday};
+pub use statement_schedule::{Pause, StatementAttempt, StatementFetch, StatementOutcome, StatementSchedule, Weekday};
 pub use storage::{
     BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, Conversion, CopyError, DatabaseFile,
     OutsideVersion, ReplacedFile, Restored, SaveReport, UnlockedDatabase,
