@@ -426,6 +426,11 @@ fn what_an_unlinked_trade_leaves_over_is_named_with_its_reason() {
     );
     assert_eq!(last.reason.as_deref(), Some("Broker: a purchase or sale isn’t linked to its payment."));
     assert!(!lines.iter().any(|line| line.kind == LineKind::StillBooking));
+    assert_eq!(
+        line_spoken(last),
+        "Trades Not Linked, +500,00 €, Broker: a purchase or sale isn’t linked to its payment.",
+        "its amount, not \"unknown\""
+    );
 }
 
 #[test]

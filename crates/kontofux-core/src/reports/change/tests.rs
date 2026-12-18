@@ -875,3 +875,18 @@ fn a_purchase_between_the_earlier_statement_and_the_period_is_no_part_of_the_per
     assert_eq!(change.still_booking, None, "nothing is being booked");
     assert_eq!(change.depots[0].1.values.map(|values| values.start_day), Ok(Some(day(2026, 11, 24))));
 }
+
+#[test]
+fn a_booking_after_the_period_is_still_being_booked_also_beside_an_unlinked_trade() {
+    // Scenario C: all accounts, an unlinked purchase whose payment counts as
+    // spending, and a booking the bank dates after the period.
+    let mut example = example(Paid::Unlinked);
+    let savings = example.savings;
+    example.push(savings, "Shop", -4_210, day(2027, 1, 4));
+
+    let all = example.change(ReportScope::All);
+
+    assert_eq!(all.still_booking, Some(eur(-4_210)), "dated after the period");
+    assert_eq!(all.unexplained, Some((eur(50_000), gap(example.depot, GapReason::Unlinked))), "only the trade");
+    assert!(all.moved.is_ok());
+}

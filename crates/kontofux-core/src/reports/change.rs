@@ -34,9 +34,11 @@
 //   reference account is outside the selection or the selection has only
 //   securities accounts;
 // - securities is what the securities gained or lost (`depot::change`);
-// - still booking is the rest: pending entries, trades paid but not in the
-//   holdings yet or the reverse, a transfer whose other side is booked in
-//   another period.
+// - still booking is the rest: entries the bank dates after the period,
+//   trades paid but not in the holdings yet or the reverse, a transfer whose
+//   other side is booked in another period. With all accounts, what a trade
+//   without a linked payment may explain is named after it instead (but for
+//   the entries dated after the period).
 //
 // Nothing is estimated and no partial sum is shown: a part that can't be
 // known is a `Gap` with its reason, and then the rest isn't known either.
@@ -154,11 +156,13 @@ pub struct PeriodChange {
     /// What the securities gained (below zero: lost); `None` without a
     /// securities account.
     pub securities: Option<Result<Money, Gap>>,
-    /// The rest, only if every part is known and it isn't zero, and no
-    /// trade without a linked payment may explain it.
+    /// The rest, only if every part is known and it isn't zero; beside a
+    /// trade without a linked payment only the bookings the bank dates
+    /// after the period.
     pub still_booking: Option<Money>,
-    /// The rest where a trade without a linked payment may explain it (all
-    /// accounts: it was taken as paid inside), with why.
+    /// The rest a trade without a linked payment may explain (all
+    /// accounts: it was taken as paid inside), without the bookings dated
+    /// after the period, with why.
     pub unexplained: Option<(Money, Gap)>,
     /// The report's: currencies of transactions left out of income,
     /// spending and the money moved.
@@ -255,7 +259,14 @@ impl<'a> Parts<'a> {
         let unlinked =
             rest.and_then(|_| self.analysis.depot_flows(self.filter, self.period.start, self.period.end).unlinked);
         let (still_booking, unexplained) = match (rest, unlinked) {
-            (Some(rest), Some(gap)) => (None, Some((rest, gap))),
+            (Some(rest), Some(gap)) => {
+                // What the bank dates after the period is still being booked;
+                // only what remains may be the trade's.
+                let ahead = self.booked_after_end(currency);
+                let not_linked = i128::from(rest.minor()) - ahead;
+                let money = |minor: i128| Money::from_minor_i128(minor, currency).ok().filter(|m| !m.is_zero());
+                (money(ahead), money(not_linked).map(|amount| (amount, gap)))
+            }
             (rest, _) => (rest, None),
         };
         PeriodChange {
@@ -326,6 +337,15 @@ impl<'a> Parts<'a> {
             .rows_between(self.period.start, last)
             .iter()
             .filter(|row| self.filter.mask[row.account as usize] && !analysis.is_depot(row.account))
+    }
+
+    /// The sum of the selection's bookings in `currency` the bank dates
+    /// after the period's end (counted in the change, not in the report).
+    fn booked_after_end(&self, currency: Currency) -> i128 {
+        self.cash_rows()
+            .filter(|row| row.booked > self.period.end && row.currency == currency)
+            .map(|row| i128::from(row.amount))
+            .sum()
     }
 
     /// What the securities gained, summed over the securities accounts.

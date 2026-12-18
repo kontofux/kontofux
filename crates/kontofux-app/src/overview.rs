@@ -388,7 +388,7 @@ pub fn period_lines(
 /// "Moved, unknown: …".
 pub fn line_spoken(line: &PeriodLine) -> String {
     let amount = match (line.kind, line.development) {
-        (_, _) if line.reason.is_some() => gettext("unknown"),
+        _ if line.amount == UNKNOWN => gettext("unknown"),
         (LineKind::Securities, Development::Better) => {
             gettext("gain {amount}").replace("{amount}", line.amount.trim_start_matches('+'))
         }

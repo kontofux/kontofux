@@ -165,9 +165,9 @@ rate stay there.
   **Income** and **Spending** (the same figures as on the Reports tab), and
   for securities accounts **Securities**, what the securities gained or lost
   (green or red), with the day of their prices ("Prices of 16 December").
-  **Still Being Booked** names what is left: pending entries, a purchase
-  paid but not in the holdings yet, a transfer whose other side is booked in
-  another period. Lines that are 0 are left out. A part Kontofux can't know
+  **Still Being Booked** names what is left: entries the bank dates after
+  the period, a purchase paid but not in the holdings yet, a transfer whose
+  other side is booked in another period. Lines that are 0 are left out. A part Kontofux can't know
   is "—" with the reason below it, never an estimate (see
   [Groups with accounts and securities accounts](#groups-with-accounts-and-securities-accounts)).
   Transactions in another currency than most of the selection's are left
@@ -634,7 +634,8 @@ nothing else is named as left over. The reasons, and what helps:
   accounts, Kontofux can't tell whether it was paid from inside the group or
   from outside. Link its payment (**Payment** → **Change…** in the entry),
   and the figure appears. With **All Accounts** every payment is inside;
-  what such a purchase may explain there is shown as **Trades Not Linked**;
+  what such a purchase may explain there is shown as **Trades Not Linked**
+  (entries dated after the period stay under **Still Being Booked**);
 - "a payment of securities isn't linked to its purchase or sale": a payment
   taken for a purchase or sale by its text; link it to its entry;
 - "the amounts are in several currencies".
