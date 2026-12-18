@@ -1116,6 +1116,12 @@ impl KontofuxWindow {
     /// password page (the database is locking). Open dialogs close.
     pub(crate) fn show_locked(&self) {
         let imp = self.imp();
+        // Before the search field (it may have the focus) is hidden and the
+        // rows go: GTK would move the focus later, on its own (the password
+        // page then takes it).
+        if let Some(main) = imp.stack.child_by_name("main") {
+            crate::widgets::release_focus_within(&main);
+        }
         self.close_dialogs();
         imp.toast_overlay.dismiss_all();
         imp.rebuilding_sidebar.set(true);

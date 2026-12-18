@@ -71,6 +71,29 @@ pub(crate) fn alert(parent: &impl IsA<gtk::Widget>, heading: &str, body: &str) {
     close_alert(heading, body).present(Some(parent));
 }
 
+/// Moves the keyboard focus to `to` if one of `fields` (or a part of one)
+/// has it; whether it did. Call it before the fields are made insensitive:
+/// GTK takes the focus from an insensitive widget without its focus
+/// handlers running, so a text field's cursor goes on blinking without
+/// the focus ("GtkText - did not receive a focus-out event"), and keyboard
+/// and screen reader users are left nowhere. `to` should say what happens
+/// meanwhile (the busy button) and stay sensitive.
+pub(crate) fn move_focus_from(fields: &[&gtk::Widget], to: &impl IsA<gtk::Widget>) -> bool {
+    let Some(focus) = to.as_ref().root().and_then(|root| root.focus()) else { return false };
+    let inside = fields.iter().any(|field| &focus == *field || focus.is_ancestor(*field));
+    inside && to.as_ref().grab_focus()
+}
+
+/// Gives the keyboard focus to `field` if `holder` (or nothing) has it: the
+/// way back from [`move_focus_from`] once the field takes input again, as
+/// long as the user didn't put the focus elsewhere meanwhile.
+pub(crate) fn return_focus(holder: &impl IsA<gtk::Widget>, field: &impl IsA<gtk::Widget>) {
+    let Some(root) = field.as_ref().root() else { return };
+    if root.focus().is_none_or(|focus| &focus == holder.as_ref()) {
+        field.as_ref().grab_focus();
+    }
+}
+
 /// Takes the keyboard focus away from `widget` or the descendant holding
 /// it, before `widget` is removed from its window.
 ///
@@ -179,5 +202,61 @@ pub(crate) fn with_item<T: 'static>(item: &gtk::ListItem, f: impl FnOnce(&T)) {
         if let Ok(bound) = boxed.try_borrow::<T>() {
             f(&bound);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A password field and its button in a window that is never shown.
+    fn form() -> (gtk::PasswordEntry, gtk::Button, gtk::Window) {
+        let (field, button) = (gtk::PasswordEntry::new(), gtk::Button::with_label("Unlock"));
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&field);
+        content.append(&button);
+        let window = gtk::Window::builder().child(&content).build();
+        (field, button, window)
+    }
+
+    fn focus(window: &gtk::Window) -> Option<gtk::Widget> {
+        gtk::prelude::GtkWindowExt::focus(window)
+    }
+
+    /// Made insensitive with the focus, a field would lose it without its
+    /// focus handlers running; moved first, the button keeps it, and the
+    /// field gets it back.
+    #[test]
+    fn a_waiting_field_hands_its_focus_to_the_button_and_gets_it_back() {
+        crate::display_test::with_gtk(|| {
+            let (field, button, window) = form();
+            assert!(field.grab_focus());
+
+            assert!(move_focus_from(&[field.upcast_ref()], &button));
+            field.set_sensitive(false);
+            assert_eq!(focus(&window), Some(button.clone().upcast()));
+
+            field.set_sensitive(true);
+            return_focus(&button, &field);
+            assert!(focus(&window).is_some_and(|focus| focus.is_ancestor(&field)), "its text has it");
+            window.destroy();
+        });
+    }
+
+    /// The focus elsewhere stays where the user put it.
+    #[test]
+    fn focus_outside_the_fields_stays_where_it_is() {
+        crate::display_test::with_gtk(|| {
+            let (field, button, window) = form();
+            let other = gtk::Button::with_label("Other");
+            window.child().and_downcast::<gtk::Box>().unwrap().append(&other);
+            assert!(other.grab_focus());
+
+            assert!(!move_focus_from(&[field.upcast_ref()], &button));
+            return_focus(&button, &field);
+
+            assert_eq!(focus(&window), Some(other.upcast()));
+            window.destroy();
+        });
     }
 }

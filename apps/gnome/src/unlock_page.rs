@@ -196,6 +196,11 @@ impl KontofuxWindow {
     /// Unlocks the database with the typed password on a worker thread.
     fn perform_login(&self) {
         let imp = self.imp();
+        // The form waits (see `set_login_busy`); its button keeps the focus
+        // and takes no second click.
+        if !imp.password_entry.is_sensitive() {
+            return;
+        }
         let password = crate::secure_text::read_text(&*imp.password_entry);
         imp.password_entry.set_text("");
         imp.login_error_label.set_visible(false);
@@ -283,8 +288,7 @@ impl KontofuxWindow {
             imp.show_database_button.set_visible(false);
             imp.stack.set_visible_child_name("login");
         }
-        imp.password_entry.set_sensitive(!restoring);
-        imp.login_button.set_sensitive(!restoring);
+        self.hold_login_form(restoring);
         imp.login_button.set_label(&if restoring {
             kontofux_app::backups::restoring_label()
         } else {
@@ -292,10 +296,31 @@ impl KontofuxWindow {
         });
     }
 
+    /// Makes the password field wait (`waiting`), or take input again. The
+    /// focus moves from the field to the button first, which stays
+    /// sensitive, says what happens and ignores clicks meanwhile
+    /// (`perform_login`); it comes back once the field takes input again,
+    /// if the password page shows (after an error).
+    fn hold_login_form(&self, waiting: bool) {
+        let imp = self.imp();
+        if waiting {
+            crate::widgets::move_focus_from(&[imp.password_entry.upcast_ref()], &*imp.login_button);
+        }
+        imp.password_entry.set_sensitive(!waiting);
+        imp.login_button.update_state(&[gtk::accessible::State::Busy(waiting)]);
+        if !waiting && imp.stack.visible_child_name().as_deref() == Some("login") {
+            crate::widgets::return_focus(&*imp.login_button, &*imp.password_entry);
+        }
+    }
+
     /// Creates the database with the chosen password; a weak one only
-    /// once the user `confirmed_weak` it.
+    /// once the user `confirmed_weak` it. Nothing while the form waits (see
+    /// `set_setup_busy`).
     fn perform_setup(&self, confirmed_weak: bool) {
         let imp = self.imp();
+        if !imp.setup_password_entry.is_sensitive() {
+            return;
+        }
         let password = crate::secure_text::read_text(&*imp.setup_password_entry);
         let confirm = crate::secure_text::read_text(&*imp.setup_confirm_entry);
         imp.setup_error_label.set_visible(false);
@@ -387,11 +412,10 @@ impl KontofuxWindow {
     /// Enables/disables the login form and shows progress on its button
     /// while a database unlock is running on the worker thread.
     ///
-    /// `perform_login` calls this synchronously from within
-    /// `password_entry`'s own "activate" handling when triggered by Enter,
-    /// so disabling that same still-focused entry inline would be exactly
-    /// the reentrancy that trips GTK's "did not receive a focus-out event"
-    /// warning. Deferring to the next main-loop iteration sidesteps that.
+    /// Deferred to the next main-loop iteration, after the "activate"
+    /// handling of the entry Enter was pressed in (`perform_login` runs
+    /// within it); every stage alike, so that they keep their order. See
+    /// `hold_login_form` for the focus.
     ///
     /// A database that is converted shows a spinner next to the label: it
     /// takes longer. The stages arrive in order, each deferred alike.
@@ -402,8 +426,7 @@ impl KontofuxWindow {
                 return;
             };
             let imp = win.imp();
-            imp.password_entry.set_sensitive(busy.is_none());
-            imp.login_button.set_sensitive(busy.is_none());
+            win.hold_login_form(busy.is_some());
             match busy {
                 None => imp.login_button.set_label(&gettext("Unlock")),
                 Some(UnlockStage::Unlocking) => imp.login_button.set_label(&UnlockStage::Unlocking.label()),
@@ -428,8 +451,8 @@ impl KontofuxWindow {
     /// Enables/disables the setup form and shows progress on its button
     /// while a database creation is running on the worker thread.
     ///
-    /// See the matching comment on `set_login_busy` for why this is
-    /// deferred rather than run inline.
+    /// Deferred like `set_login_busy`; the focus moves like in
+    /// `hold_login_form`.
     fn set_setup_busy(&self, busy: bool) {
         let win = self.downgrade();
         glib::idle_add_local_once(move || {
@@ -437,10 +460,19 @@ impl KontofuxWindow {
                 return;
             };
             let imp = win.imp();
-            imp.setup_password_entry.set_sensitive(!busy);
-            imp.setup_confirm_entry.set_sensitive(!busy);
-            imp.setup_button.set_sensitive(!busy);
+            // As `hold_login_form`.
+            let fields = [imp.setup_password_entry.upcast_ref(), imp.setup_confirm_entry.upcast_ref()];
+            if busy {
+                crate::widgets::move_focus_from(&fields, &*imp.setup_button);
+            }
+            for field in fields {
+                field.set_sensitive(!busy);
+            }
+            imp.setup_button.update_state(&[gtk::accessible::State::Busy(busy)]);
             imp.setup_button.set_label(&if busy { gettext("Creating…") } else { gettext("Create Database") });
+            if !busy && imp.stack.visible_child_name().as_deref() == Some("setup") {
+                crate::widgets::return_focus(&*imp.setup_button, &*imp.setup_password_entry);
+            }
         });
     }
 
