@@ -44,6 +44,7 @@ use crate::dates;
 use crate::depot_bank_details;
 use crate::depot_edit::{self, HoldingsMenu};
 use crate::detail_row::DetailTexts;
+use crate::development::Development;
 use crate::i18n;
 
 /// Shown for a figure that isn't known.
@@ -582,8 +583,8 @@ pub struct PositionTexts {
     pub value: String,
     /// The gain (or what is known instead), empty if nothing.
     pub gain: String,
-    /// Whether `gain` is a loss (shown red).
-    pub loss: bool,
+    /// Whether `gain` is a gain or a loss (its colour).
+    pub development: Development,
     /// Why the row has a warning icon.
     pub warning: Option<String>,
     /// The row for assistive technology.
@@ -614,20 +615,20 @@ pub fn position_texts(
     } else {
         row.value.map_or_else(|| UNKNOWN.to_string(), |value| money_text(value, settings))
     };
-    let (gain, loss) = if row.closed {
+    let (gain, development) = if row.closed {
         match row.realised {
             // Translators: what a sold position earned, e.g. "Realised +305,50 €".
             Some(gain) => (
                 gettext("Realised {amount}").replace("{amount}", &signed_money_text(gain, settings)),
-                gain.is_negative(),
+                Development::gain(gain),
             ),
-            None => (String::new(), false),
+            None => (String::new(), Development::Same),
         }
     } else {
         match &row.gain {
-            Some(gain) => (gain_text(gain, settings), gain.amount.is_negative()),
-            None if !row.cost_known && !row.uncomputable => (gettext("cost unknown"), false),
-            None => (String::new(), false),
+            Some(gain) => (gain_text(gain, settings), Development::gain(gain.amount)),
+            None if !row.cost_known && !row.uncomputable => (gettext("cost unknown"), Development::Same),
+            None => (String::new(), Development::Same),
         }
     };
     let warning = if row.uncomputable {
@@ -646,6 +647,11 @@ pub fn position_texts(
     }
     match (&row.gain, row.closed) {
         (Some(gain), false) => spoken.push(gain_words(gain, settings)),
+        // Translators: a sold position's result read out by a screen reader,
+        // e.g. "realised gain 305,50 €".
+        (_, true) if row.realised.is_some() => spoken.extend(
+            row.realised.map(|gain| gettext("realised {gain}").replace("{gain}", &realised_words(gain, settings))),
+        ),
         _ if !gain.is_empty() => spoken.push(gain.clone()),
         _ => {}
     }
@@ -658,7 +664,7 @@ pub fn position_texts(
         subtitle: details.join(" · "),
         value,
         gain,
-        loss,
+        development,
         warning,
         accessible: spoken.join(", "),
     }
@@ -786,17 +792,17 @@ pub struct HeadingTexts {
     pub value: String,
     /// The gain, empty if it isn't known.
     pub gain: String,
-    /// Whether `gain` is a loss (shown red).
-    pub loss: bool,
+    /// Whether `gain` is a gain or a loss (its colour).
+    pub development: Development,
     /// The heading for assistive technology.
     pub accessible: String,
 }
 
 pub fn heading_texts(heading: &DepotHeading, settings: Settings) -> HeadingTexts {
     let value = heading.value.map_or_else(|| UNKNOWN.to_string(), |value| money_text(value, settings));
-    let (gain, loss) = match &heading.gain {
-        Some(gain) => (gain_text(gain, settings), gain.amount.is_negative()),
-        None => (String::new(), false),
+    let (gain, development) = match &heading.gain {
+        Some(gain) => (gain_text(gain, settings), Development::gain(gain.amount)),
+        None => (String::new(), Development::Same),
     };
     let subtitle = heading.old_prices.map(|day| {
         // Translators: a securities account's prices are old, e.g. "prices from 2 Dec".
@@ -805,7 +811,7 @@ pub fn heading_texts(heading: &DepotHeading, settings: Settings) -> HeadingTexts
     let mut spoken = vec![heading.name.clone(), gettext("value {amount}").replace("{amount}", &value)];
     spoken.extend(heading.gain.as_ref().map(|gain| gain_words(gain, settings)));
     spoken.extend(subtitle.clone());
-    HeadingTexts { title: heading.name.clone(), subtitle, value, gain, loss, accessible: spoken.join(", ") }
+    HeadingTexts { title: heading.name.clone(), subtitle, value, gain, development, accessible: spoken.join(", ") }
 }
 
 /// The notes about the banks of several depots (see [`bank_note`]), each
@@ -965,21 +971,54 @@ pub fn stale_prices_text(summary: &DepotSummary, today: Date) -> Option<String> 
     Some(ngettext("The prices are {n} day old.", "The prices are {n} days old.", n).replace("{n}", &days.to_string()))
 }
 
-/// "+2.310,12 € (+10,4 %)" or "—", and whether it is a loss.
-pub fn unrealised_text(summary: &DepotSummary, settings: Settings) -> (String, bool) {
+/// "+2.310,12 € (+10,4 %)" or "—", whether it is a gain or a loss, and
+/// the words for assistive technology ("gain 2.310,12 € (10,4 %)").
+pub fn unrealised_text(summary: &DepotSummary, settings: Settings) -> GainTexts {
     match &summary.unrealised {
-        Some(gain) => (gain_text(gain, settings), gain.amount.is_negative()),
-        None => (UNKNOWN.to_string(), false),
+        Some(gain) => GainTexts {
+            text: gain_text(gain, settings),
+            development: Development::gain(gain.amount),
+            spoken: gain_words(gain, settings),
+        },
+        None => GainTexts::unknown(),
     }
 }
 
-/// "+305,50 €" or "—" (no sales this year count as nothing realised), and
-/// whether it is a loss.
-pub fn realised_text(summary: &DepotSummary, currency: Currency, settings: Settings) -> (String, bool) {
+/// A gain as shown and as read out, and its colour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GainTexts {
+    pub text: String,
+    pub development: Development,
+    /// With the word "gain" or "loss" instead of the sign.
+    pub spoken: String,
+}
+
+impl GainTexts {
+    fn unknown() -> Self {
+        GainTexts { text: UNKNOWN.to_string(), development: Development::Same, spoken: gettext("unknown") }
+    }
+}
+
+/// A realised gain for assistive technology: "gain 305,50 €", "loss
+/// 20,00 €".
+pub(crate) fn realised_words(gain: Money, settings: Settings) -> String {
+    gain_words(&Gain { amount: gain, percent: None }, settings)
+}
+
+/// "+305,50 €" or "—" (no sales this year count as nothing realised),
+/// like [`unrealised_text`].
+pub fn realised_text(summary: &DepotSummary, currency: Currency, settings: Settings) -> GainTexts {
     match summary.realised_this_year {
-        Some(gain) => (signed_money_text(gain, settings), gain.is_negative()),
-        None if summary.realised_unknown || summary.realised_left_out > 0 => (UNKNOWN.to_string(), false),
-        None => (money_text(Money::zero(currency), settings), false),
+        Some(gain) => GainTexts {
+            text: signed_money_text(gain, settings),
+            development: Development::gain(gain),
+            spoken: realised_words(gain, settings),
+        },
+        None if summary.realised_unknown || summary.realised_left_out > 0 => GainTexts::unknown(),
+        None => {
+            let nothing = money_text(Money::zero(currency), settings);
+            GainTexts { text: nothing.clone(), development: Development::Same, spoken: nothing }
+        }
     }
 }
 
@@ -1275,7 +1314,7 @@ pub struct PositionDetail {
     /// "Price as of 9 December 2026".
     pub price_as_of: Option<String>,
     pub gain: String,
-    pub loss: bool,
+    pub development: Development,
     /// "Cost 16.301,71 € · average 107,0094 €".
     pub cost: String,
     /// "Cost basis from your entries", or why it is unknown.
@@ -1286,7 +1325,7 @@ pub struct PositionDetail {
     pub bank_unused: Option<String>,
     /// "Realised +305,50 € (2026: +305,50 €) · Taxes withheld 50,00 €".
     pub realised: Option<String>,
-    pub realised_loss: bool,
+    pub realised_development: Development,
     /// Some sales count after taxes withheld.
     pub after_taxes: Option<String>,
     pub dividends: Option<String>,
@@ -1328,9 +1367,9 @@ pub fn position_detail(
         // Translators: {day} is a date, e.g. "9 December 2026".
         gettext("Price as of {day}").replace("{day}", &dates::format_long_date(day))
     });
-    let (gain, loss) = match &row.gain {
-        Some(gain) => (gain_text(gain, settings), gain.amount.is_negative()),
-        None => (UNKNOWN.to_string(), false),
+    let (gain, development) = match &row.gain {
+        Some(gain) => (gain_text(gain, settings), Development::gain(gain.amount)),
+        None => (UNKNOWN.to_string(), Development::Same),
     };
     let Some(figures) = figures else {
         return Some(PositionDetail {
@@ -1339,13 +1378,13 @@ pub fn position_detail(
             holding,
             price_as_of,
             gain,
-            loss,
+            development,
             cost: String::new(),
             cost_source: gettext("The figures of this position can’t be computed."),
             mismatch: None,
             bank_unused: None,
             realised: None,
-            realised_loss: false,
+            realised_development: Development::Same,
             after_taxes: None,
             dividends: None,
             bank,
@@ -1393,8 +1432,8 @@ pub fn position_detail(
     });
 
     let sales = figures.ledger.disposals.iter().filter(|disposal| disposal.sale).count();
-    let (realised, realised_loss) = if sales == 0 {
-        (None, false)
+    let (realised, realised_development) = if sales == 0 {
+        (None, Development::Same)
     } else {
         let total = figures.ledger.realised_gain().ok().flatten();
         let total_text = total.map_or_else(|| UNKNOWN.to_string(), |gain| signed_money_text(gain, settings));
@@ -1419,7 +1458,7 @@ pub fn position_detail(
                 );
             }
         }
-        (Some(text), total.is_some_and(|gain| gain.is_negative()))
+        (Some(text), Development::gain_of(total))
     };
     let after_taxes = figures
         .ledger
@@ -1439,13 +1478,13 @@ pub fn position_detail(
         holding,
         price_as_of,
         gain,
-        loss,
+        development,
         cost,
         cost_source,
         mismatch,
         bank_unused,
         realised,
-        realised_loss,
+        realised_development,
         after_taxes,
         dividends,
         bank,

@@ -50,6 +50,7 @@ pub mod depot_payments;
 pub mod depot_rows;
 pub mod detail_row;
 pub mod dev_mode;
+pub mod development;
 pub mod flicker;
 pub mod forecast_chart;
 pub mod host;

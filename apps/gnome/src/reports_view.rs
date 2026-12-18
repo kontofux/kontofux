@@ -64,8 +64,9 @@ use crate::forecast_chart::ForecastChart;
 use crate::plain_text;
 use crate::report_charts::PeriodChart;
 use crate::style;
+use kontofux_app::development::Development;
 use kontofux_app::report_charts::{Bar, BarValues, Decor};
-use kontofux_app::report_text::{self, money_text, Badge, ReportList};
+use kontofux_app::report_text::{self, money_text, Badge, Comparison, ReportList};
 
 /// How many periods the chart's description and footer look at.
 const RECENT_PERIODS: usize = 12;
@@ -273,6 +274,10 @@ mod imp {
         pub spending_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub spending_note: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub income_comparison: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub spending_comparison: TemplateChild<gtk::Label>,
         #[template_child]
         pub left_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -567,6 +572,9 @@ impl KontofuxReportsView {
         ] {
             label.set_label("");
         }
+        for label in [&*imp.income_comparison, &*imp.spending_comparison] {
+            show_comparison(label, None, Development::Same, Settings::default());
+        }
         imp.budget_list.remove_all();
         imp.budget_rows.take();
         imp.spending_list.remove_all();
@@ -802,6 +810,9 @@ impl KontofuxReportsView {
         }
         for label in [&*imp.income_note, &*imp.spending_note, &*imp.left_note, &*imp.details_label] {
             label.set_label("");
+        }
+        for label in [&*imp.income_comparison, &*imp.spending_comparison] {
+            show_comparison(label, None, Development::Same, Settings::default());
         }
         imp.budget_list.remove_all();
         imp.budget_rows.take();
@@ -1203,16 +1214,15 @@ impl KontofuxReportsView {
         );
 
         let usual = report.usual;
-        imp.income_note.set_label(&report_text::usual_note(
-            usual.map(|usual| usual.income),
-            report_text::income_comparison(report),
-            settings,
-        ));
-        imp.spending_note.set_label(&report_text::usual_note(
-            usual.map(|usual| usual.spending),
-            report_text::spending_comparison(report),
-            settings,
-        ));
+        imp.income_note.set_label(&report_text::usual_note(usual.map(|usual| usual.income), None, settings));
+        imp.spending_note.set_label(&report_text::usual_note(usual.map(|usual| usual.spending), None, settings));
+        // Only the totals of complete periods are coloured (single
+        // categories stay neutral): more income is better, more spending
+        // worse.
+        let income = report_text::income_comparison(report);
+        show_comparison(&imp.income_comparison, income, Development::income_change(income), settings);
+        let spending = report_text::spending_comparison(report);
+        show_comparison(&imp.spending_comparison, spending, Development::spending_change(spending), settings);
         imp.left_note.set_label(&report_text::left_over_note(report, settings));
 
         let mut details = Vec::new();
@@ -1358,6 +1368,14 @@ fn salary_periods(input: &ReportInput) -> bool {
 }
 
 /// Shows `badge` in `slot` (hidden without one).
+/// Shows `comparison` ("18 % more than usual") on `label` in the colour of
+/// its `development`; hides the label without one.
+fn show_comparison(label: &gtk::Label, comparison: Option<Comparison>, development: Development, settings: Settings) {
+    label.set_visible(comparison.is_some());
+    label.set_label(&comparison.map(|c| c.usual_text(settings.number_format())).unwrap_or_default());
+    style::mark_development(label, development);
+}
+
 fn show_badge(slot: &gtk::Box, badge: Option<&Badge>) {
     crate::widgets::remove_children(slot);
     slot.set_visible(badge.is_some());
@@ -1902,9 +1920,15 @@ fn series_row(series: &RecurringSeries, context: &RowContext<'_>) -> adw::Action
     style::mark_negative(&amount, series.direction() == Direction::Out);
     suffix.append(&amount);
     if let Some(change) = series.price_change {
-        let was = gtk::Label::builder().label(report_text::price_change_text(change, settings)).xalign(1.0).build();
+        let (text, spoken) = report_text::price_change_text(change, settings);
+        let was = gtk::Label::builder().label(text).xalign(1.0).build();
         was.add_css_class("caption");
-        was.add_css_class("dim-label");
+        was.update_property(&[gtk::accessible::Property::Label(&spoken)]);
+        let development = report_text::price_change_development(series);
+        if development == Development::Same {
+            was.add_css_class("dim-label");
+        }
+        style::mark_development(&was, development);
         suffix.append(&was);
     }
     row.add_suffix(&suffix);

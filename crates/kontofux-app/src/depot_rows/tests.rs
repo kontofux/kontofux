@@ -6,6 +6,7 @@
  */
 
 use super::*;
+use crate::development::Development;
 use kontofux_core::depot::{EntryDraft, SecurityDraft, Trade};
 use kontofux_core::Isin;
 
@@ -218,7 +219,10 @@ fn a_rows_texts_say_value_gain_and_what_is_unknown_also_in_words() {
 
     let texts = position_texts(row(&rows, etf), statement, None, settings());
     assert_eq!(texts.subtitle, "IE00B4L5Y983 · 15 × 110,00 €");
-    assert_eq!((texts.value.as_str(), texts.gain.as_str(), texts.loss), ("1.650,00 €", "+50,00 € · +3,1 %", false));
+    assert_eq!(
+        (texts.value.as_str(), texts.gain.as_str(), texts.development),
+        ("1.650,00 €", "+50,00 € · +3,1 %", Development::Better)
+    );
     assert_eq!(texts.accessible, "World ETF, value 1.650,00 €, gain 50,00 € (3,1 %)");
 
     let texts = position_texts(row(&rows, bond), statement, None, settings());
@@ -228,7 +232,7 @@ fn a_rows_texts_say_value_gain_and_what_is_unknown_also_in_words() {
     let texts = position_texts(row(&rows, stock), statement, None, settings());
     assert_eq!((texts.subtitle.as_str(), texts.value.as_str()), ("DE0005140008", ""));
     assert_eq!(texts.gain, "Realised +40,00 €");
-    assert_eq!(texts.accessible, "Example AG, Realised +40,00 €, closed");
+    assert_eq!(texts.accessible, "Example AG, realised gain 40,00 €, closed");
 }
 
 #[test]
@@ -245,7 +249,7 @@ fn a_loss_is_marked_and_read_as_a_loss_and_an_older_price_is_named() {
     let texts = position_texts(&row, Some(day(12, 9)), None, settings());
 
     assert_eq!(texts.subtitle, "IE00B4L5Y983 · 2 × 10,00 € · price from 2 Dec");
-    assert_eq!((texts.gain.as_str(), texts.loss), ("-5,00 € · -20,0 %", true));
+    assert_eq!((texts.gain.as_str(), texts.development), ("-5,00 € · -20,0 %", Development::Worse));
     assert!(texts.warning.is_some());
     assert!(texts.accessible.contains("loss 5,00 € (20,0 %)"), "{}", texts.accessible);
     assert!(texts.accessible.ends_with("quantity your bank reports."), "{}", texts.accessible);
@@ -330,23 +334,31 @@ fn the_distribution_shares_the_known_values_by_type() {
 }
 
 #[test]
-fn each_header_gain_is_marked_as_a_loss_by_its_own_sign() {
+fn each_header_gain_is_coloured_by_its_own_sign_and_read_with_its_word() {
     let (database, ..) = depot();
     let rows = position_rows(&database, DEPOT, 2026);
     let summary = depot_summary(&database, DEPOT, &rows);
     let gain = |minor: i64| Gain { amount: eur(minor), ..summary.unrealised.unwrap() };
     let cases = [
-        // (unrealised, realised this year, unrealised a loss, realised a loss)
-        (Some(gain(5_000)), Some(eur(-4_000)), false, true),
-        (Some(gain(-5_000)), Some(eur(4_000)), true, false),
-        (Some(gain(-5_000)), Some(eur(-4_000)), true, true),
-        (None, None, false, false),
+        // (unrealised, realised this year, their developments)
+        (Some(gain(5_000)), Some(eur(-4_000)), Development::Better, Development::Worse),
+        (Some(gain(-5_000)), Some(eur(4_000)), Development::Worse, Development::Better),
+        (Some(gain(-5_000)), Some(eur(-4_000)), Development::Worse, Development::Worse),
+        (Some(gain(0)), Some(eur(0)), Development::Same, Development::Same),
+        (None, None, Development::Same, Development::Same),
     ];
-    for (unrealised, realised, unrealised_loss, realised_loss) in cases {
+    for (unrealised, realised, unrealised_development, realised_development) in cases {
         let summary = DepotSummary { unrealised, realised_this_year: realised, ..summary.clone() };
-        assert_eq!(unrealised_text(&summary, settings()).1, unrealised_loss, "{unrealised:?}");
-        assert_eq!(realised_text(&summary, Currency::EUR, settings()).1, realised_loss, "{realised:?}");
+        assert_eq!(unrealised_text(&summary, settings()).development, unrealised_development, "{unrealised:?}");
+        assert_eq!(
+            realised_text(&summary, Currency::EUR, settings()).development,
+            realised_development,
+            "{realised:?}"
+        );
     }
+    let summary = DepotSummary { unrealised: Some(gain(-5_000)), realised_this_year: Some(eur(4_000)), ..summary };
+    assert!(unrealised_text(&summary, settings()).spoken.starts_with("loss 50,00 €"));
+    assert_eq!(realised_text(&summary, Currency::EUR, settings()).spoken, "gain 40,00 €");
 }
 
 #[test]
@@ -361,17 +373,17 @@ fn the_header_adds_up_the_known_gains_and_says_what_it_leaves_out() {
     assert_eq!(summary.unrealised.map(|gain| gain.amount), Some(eur(5_000)));
     assert_eq!((summary.unrealised_left_out, summary.realised_left_out), (1, 0));
     assert_eq!(summary.realised_this_year, Some(eur(4_000)));
-    assert_eq!(unrealised_text(&summary, settings()), ("+50,00 € · +3,1 %".to_string(), false));
+    assert_eq!(unrealised_text(&summary, settings()).text, "+50,00 € · +3,1 %");
     assert_eq!(realised_heading(2026), "Realised in 2026");
-    assert_eq!(realised_text(&summary, Currency::EUR, settings()), ("+40,00 €".to_string(), false));
+    assert_eq!(realised_text(&summary, Currency::EUR, settings()).text, "+40,00 €");
     assert_eq!(left_out_text(&summary).as_deref(), Some("Without 1 position whose gain isn’t known."));
     assert_eq!(prices_text(&summary), "Prices as of 1 June 2026 · entered by you");
     assert_eq!(stale_prices_text(&summary, day(6, 6)), None);
     assert_eq!(stale_prices_text(&summary, day(6, 8)).as_deref(), Some("The prices are 7 days old."));
     let nothing = DepotSummary { realised_this_year: None, realised_left_out: 0, ..summary.clone() };
-    assert_eq!(realised_text(&nothing, Currency::EUR, settings()), ("0,00 €".to_string(), false));
+    assert_eq!(realised_text(&nothing, Currency::EUR, settings()).text, "0,00 €");
     let unknown = DepotSummary { realised_this_year: None, realised_left_out: 1, ..summary };
-    assert_eq!(realised_text(&unknown, Currency::EUR, settings()), (UNKNOWN.to_string(), false));
+    assert_eq!(realised_text(&unknown, Currency::EUR, settings()).text, UNKNOWN);
 }
 
 #[test]
@@ -661,7 +673,7 @@ fn several_depots_add_up_their_figures_only_where_all_are_known_in_one_currency(
     assert_eq!(summary.prices, None);
     assert_eq!(summary.unrealised.map(|gain| gain.amount), Some(eur(5_000 + 2_000 - 1_000)));
     assert_eq!(summary.unrealised_left_out, 1, "the bond");
-    assert_eq!(realised_text(&summary, Currency::EUR, settings()), ("+45,00 €".to_string(), false));
+    assert_eq!(realised_text(&summary, Currency::EUR, settings()).text, "+45,00 €");
     assert_eq!(left_out_text(&summary).as_deref(), Some("Without 1 position whose gain isn’t known."));
 
     let mut unknown = pages.clone();
@@ -677,7 +689,7 @@ fn several_depots_add_up_their_figures_only_where_all_are_known_in_one_currency(
     }
     let summary = combined_summary(&dollars);
     assert_eq!(summary.value, None);
-    assert_eq!(realised_text(&summary, Currency::EUR, settings()), (UNKNOWN.to_string(), false));
+    assert_eq!(realised_text(&summary, Currency::EUR, settings()).text, UNKNOWN);
     assert_eq!(left_out_text(&summary), left_out_text(&combined_summary(&pages)), "no position left out");
 }
 
@@ -698,7 +710,7 @@ fn realised_gains_that_overflow_are_unknown_not_a_partial_sum() {
     let summary = depot_summary(&database, DEPOT, &rows);
 
     assert_eq!(summary.realised_this_year, None);
-    assert_eq!(realised_text(&summary, Currency::EUR, settings()), (UNKNOWN.to_string(), false));
+    assert_eq!(realised_text(&summary, Currency::EUR, settings()).text, UNKNOWN);
 }
 
 #[test]
@@ -710,7 +722,7 @@ fn a_depots_heading_names_it_its_figures_and_old_prices_also_in_words() {
 
     assert_eq!(texts.title, "Retirement");
     assert_eq!((texts.value.as_str(), texts.subtitle), ("260,00 €", None));
-    assert_eq!((texts.gain.as_str(), texts.loss), ("+10,00 € · +4,0 %", false));
+    assert_eq!((texts.gain.as_str(), texts.development), ("+10,00 € · +4,0 %", Development::Better));
     assert_eq!(texts.accessible, "Retirement, value 260,00 €, gain 10,00 € (4,0 %)");
 
     let items = holdings_items_by_depot(&pages_of(&database, day(6, 9)), PositionSort::Value, None, false);

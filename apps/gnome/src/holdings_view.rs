@@ -319,7 +319,7 @@ impl HoldingsView {
         let title_line = wrapping_line(12);
         title_line.append(&name);
         title_line.append(&value);
-        // Each gain is red on its own when it is a loss.
+        // Each gain has its own colour: green a gain, red a loss.
         let unrealised = figure_label(0.0, &["numeric"]);
         let unrealised_heading = heading_label("dim-label");
         unrealised_heading.set_label(&gettext("Unrealised"));
@@ -810,13 +810,15 @@ impl HoldingsView {
         let value = summary.value.map(|value| depot_rows::money_text(value, settings));
         show_figure(&self.value, value.as_deref().unwrap_or(depot_rows::UNKNOWN), LEAST_ROOM);
         style::mark_negative(&self.value, summary.value.is_some_and(|value| value.is_negative()));
-        let (unrealised, loss) = depot_rows::unrealised_text(summary, settings);
-        self.unrealised.set_label(&breaking_between_parts(&unrealised));
-        style::mark_negative(&self.unrealised, loss);
+        let unrealised = depot_rows::unrealised_text(summary, settings);
+        self.unrealised.set_label(&breaking_between_parts(&unrealised.text));
+        style::mark_development(&self.unrealised, unrealised.development);
+        self.unrealised.update_property(&[gtk::accessible::Property::Label(&unrealised.spoken)]);
         self.realised_heading.set_label(&depot_rows::realised_heading(today.year()));
-        let (realised, loss) = depot_rows::realised_text(summary, currency, settings);
-        self.realised.set_label(&realised);
-        style::mark_negative(&self.realised, loss);
+        let realised = depot_rows::realised_text(summary, currency, settings);
+        self.realised.set_label(&realised.text);
+        style::mark_development(&self.realised, realised.development);
+        self.realised.update_property(&[gtk::accessible::Property::Label(&realised.spoken)]);
         set_optional(&self.left_out, depot_rows::left_out_text(summary));
         // Several depots: each heading names its old prices.
         self.prices_line.set_visible(one.is_some());
@@ -1221,7 +1223,7 @@ impl DepotHeadingWidgets {
         self.value.set_label(&texts.value);
         self.gain.set_label(&breaking_between_parts(&texts.gain));
         self.gain.set_visible(!texts.gain.is_empty());
-        style::mark_negative(&self.gain, texts.loss);
+        style::mark_development(&self.gain, texts.development);
         self.add.set_menu_model(Some(&depot_menu(heading.menu, heading.account_id)));
         self.add.update_property(&[gtk::accessible::Property::Description(&texts.accessible)]);
     }
@@ -1305,7 +1307,7 @@ impl PositionWidgets {
                 self.value.set_label(&texts.value);
                 self.gain.set_label(&breaking_between_parts(&texts.gain));
                 self.gain.set_visible(!texts.gain.is_empty());
-                style::mark_negative(&self.gain, texts.loss);
+                style::mark_development(&self.gain, texts.development);
                 self.warning.set_visible(texts.warning.is_some());
                 self.warning.set_tooltip_text(texts.warning.as_deref());
                 self.stack.show(&self.row);
@@ -1743,7 +1745,7 @@ impl Detail {
         self.holding.set_label(&detail.holding);
         set_optional(&self.price_as_of, detail.price_as_of.clone());
         show_figure(&self.gain, &detail.gain, LEAST_CARD_ROOM);
-        style::mark_negative(&self.gain, detail.loss);
+        style::mark_development(&self.gain, detail.development);
         self.cost.set_label(&detail.cost);
         self.cost_source.set_label(&detail.cost_source);
         self.mismatch.set_visible(detail.mismatch.is_some());
@@ -1754,7 +1756,7 @@ impl Detail {
         self.duplicate_entry.set(data.duplicate.as_ref().map(|(_, entry)| *entry));
         set_optional(&self.bank_unused, detail.bank_unused.clone());
         set_optional(&self.realised, detail.realised.clone());
-        style::mark_negative(&self.realised, detail.realised_loss);
+        style::mark_development(&self.realised, detail.realised_development);
         set_optional(&self.after_taxes, detail.after_taxes.clone());
         set_optional(&self.dividends, detail.dividends.clone());
         self.show_bank_rows(&detail.bank);
@@ -2446,7 +2448,7 @@ mod tests {
             holding: "12.345.678,123456 × 119,501234 €".into(),
             price_as_of: Some(figure("Price as of {day}", &[("{day}", "30. September 2026")])),
             gain: "+123.456,78 € · +11,1 %".into(),
-            loss: false,
+            development: kontofux_app::development::Development::Better,
             cost: figure(
                 "Cost {cost} · average {average}",
                 &[("{cost}", "1.111.111,11 €"), ("{average}", "107,009412 €")],
@@ -2472,7 +2474,7 @@ mod tests {
                 ),
                 figure("Taxes withheld {amount}", &[("{amount}", "123.456,78 €")]),
             )),
-            realised_loss: true,
+            realised_development: kontofux_app::development::Development::Worse,
             after_taxes: Some(t("Sales without known taxes count with what was paid out after taxes.")),
             dividends: Some(figure("Dividends received {amount}", &[("{amount}", "123.456,78 €")])),
             bank: kontofux_app::depot_bank_details::samples::everything(t),

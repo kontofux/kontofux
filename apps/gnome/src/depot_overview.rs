@@ -159,13 +159,15 @@ impl DepotOverview {
         self.stale.set_visible(stale.is_some());
         self.stale_label.set_label(stale.as_deref().unwrap_or_default());
 
-        let (unrealised, loss) = depot_rows::unrealised_text(&summary, settings);
-        self.unrealised.set_label(&unrealised);
-        style::mark_negative(&self.unrealised, loss);
+        let unrealised = depot_rows::unrealised_text(&summary, settings);
+        self.unrealised.set_label(&unrealised.text);
+        style::mark_development(&self.unrealised, unrealised.development);
+        self.unrealised.update_property(&[gtk::accessible::Property::Label(&unrealised.spoken)]);
         self.realised_heading.set_label(&depot_rows::realised_heading(today.year()));
-        let (realised, loss) = depot_rows::realised_text(&summary, account.currency(), settings);
-        self.realised.set_label(&realised);
-        style::mark_negative(&self.realised, loss);
+        let realised = depot_rows::realised_text(&summary, account.currency(), settings);
+        self.realised.set_label(&realised.text);
+        style::mark_development(&self.realised, realised.development);
+        self.realised.update_property(&[gtk::accessible::Property::Label(&realised.spoken)]);
         let left_out = depot_rows::left_out_text(&summary);
         self.left_out.set_visible(left_out.is_some());
         self.left_out.set_label(left_out.as_deref().unwrap_or_default());

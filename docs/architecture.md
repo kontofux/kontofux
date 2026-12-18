@@ -1517,8 +1517,19 @@ literal uses a `\`-continued line, which xgettext would mangle), German in
 `po/de.po`; amounts formatted via `Settings::format_money`. Negative amounts
 and spending figures are red everywhere (`style::mark_negative`, the theme's
 error colour; in charts `ChartStyle::negative`), never colour alone: the minus
-sign or the figure's name says it too. The app's few own style classes are in
-`style.rs` (theme colour variables only).
+sign or the figure's name says it too. A development (how something changed
+compared to an earlier time or to what was paid for it: a gain or loss, total
+income or spending of a complete period against the usual, a fixed cost's new
+price, the Overview's change of the balance) is coloured by whether it is
+better or worse, not by its sign: better in the theme's success colour
+(`style::mark_development`, the only place setting `kontofux-better`), worse
+red, no change, about as usual or nothing to compare with in the default
+colour (`kontofux_app::development::Development`, whose constructors name the
+kind of thing: `gain`, `income_change`, `spending_change`, `cost_change`).
+Levels and flows (balances, bookings, income, sums, single categories, a
+running period) are never coloured green. A development always shows its sign
+or the words "more"/"less", and screen readers hear "gain" or "loss". The
+app's few own style classes are in `style.rs` (theme colour variables only).
 
 The transaction list (`transactions.rs`) is a `GtkListView` over
 `row_model::RowModel`, a `GListModel` that holds no items: it makes one

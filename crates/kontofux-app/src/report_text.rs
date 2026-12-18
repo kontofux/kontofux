@@ -38,6 +38,7 @@ use kontofux_core::reports::{
 use kontofux_core::{Database, Date, Money, NumberFormat, Settings};
 
 use crate::dates;
+use crate::development::Development;
 use crate::i18n;
 use crate::iban_text::{IbanText, Piece};
 
@@ -820,10 +821,44 @@ pub fn series_membership(membership: SeriesMembership) -> String {
     format!("{} · {how}", cadence_text(membership.cadence))
 }
 
-/// A recent price change, e.g. "was 9,99 €".
-pub fn price_change_text(change: PriceChange, settings: Settings) -> String {
+/// A recent price change with its sign, e.g. "+2,00 € · was 9,99 €" (the
+/// amounts are magnitudes, so "+" is dearer for a cost and more for
+/// income), and the same for assistive technology: "2,00 € more, was
+/// 9,99 €".
+pub fn price_change_text(change: PriceChange, settings: Settings) -> (String, String) {
+    let difference = i128::from(change.to.minor()) - i128::from(change.from.minor());
+    let magnitude = Money::from_minor_i128(difference.abs(), change.to.currency()).unwrap_or(change.to);
     // Translators: the amount before a price change, e.g. "was 9,99 €".
-    gettext("was {amount}").replace("{amount}", &money_text(settings, change.from))
+    let was = gettext("was {amount}").replace("{amount}", &money_text(settings, change.from));
+    let sign = match difference.signum() {
+        1 => "+",
+        -1 => "-",
+        _ => "",
+    };
+    let shown = format!("{sign}{} · {was}", money_text(settings, magnitude));
+    let words = if difference < 0 {
+        // Translators: a price change read out by a screen reader, e.g.
+        // "2,00 € less, was 9,99 €".
+        gettext("{amount} less, {was}")
+    } else {
+        // Translators: e.g. "2,00 € more, was 9,99 €".
+        gettext("{amount} more, {was}")
+    };
+    (shown, words.replace("{amount}", &money_text(settings, magnitude)).replace("{was}", &was))
+}
+
+/// The colour of a recurring payment's price change: only for a fixed cost
+/// (an active payment out that isn't saved), where dearer is worse; other
+/// payments' changes stay neutral.
+pub fn price_change_development(series: &RecurringSeries) -> Development {
+    match series.price_change {
+        Some(change)
+            if series.status == SeriesStatus::Active && series.direction() == Direction::Out && !series.saving =>
+        {
+            Development::cost_change(change)
+        }
+        _ => Development::Same,
+    }
 }
 
 /// The line under the fixed costs heading, e.g. "About 1.234,00 € per
@@ -1716,6 +1751,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_fixed_costs_price_change_is_coloured_dearer_worse_cheaper_better() {
+        use kontofux_core::reports::{Direction, PayeeKey, SeriesKey};
+        let change = |from, to| Some(PriceChange { from: eur(from), to: eur(to), since: date(2026, 9, 4) });
+        let cost = |price_change| RecurringSeries { price_change, ..series(SeriesStatus::Active, AmountKind::Fixed) };
+        assert_eq!(price_change_development(&cost(change(3_995, 4_495))), Development::Worse);
+        assert_eq!(price_change_development(&cost(change(4_495, 3_995))), Development::Better);
+        assert_eq!(price_change_development(&cost(None)), Development::Same);
+        let saving = RecurringSeries { saving: true, ..cost(change(3_995, 4_495)) };
+        assert_eq!(price_change_development(&saving), Development::Same, "savings aren't a cost");
+        let ended = RecurringSeries { status: SeriesStatus::PossiblyEnded, ..cost(change(3_995, 4_495)) };
+        assert_eq!(price_change_development(&ended), Development::Same);
+        let income = RecurringSeries {
+            key: SeriesKey { payee: PayeeKey::Name("employer".into()), direction: Direction::In, amount: eur(300_000) },
+            ..cost(change(290_000, 300_000))
+        };
+        assert_eq!(price_change_development(&income), Development::Same, "only fixed costs");
+    }
+
+    #[test]
     fn recurring_payments_say_how_often_and_when() {
         let today = date(2026, 11, 17);
         let active = series(SeriesStatus::Active, AmountKind::Fixed);
@@ -1731,7 +1785,12 @@ mod tests {
         assert_eq!(series_subtitle(&ended, None, today), "Monthly · last 3 Nov");
         assert_eq!(cadence_text(Cadence::Quarterly), "Every 3 months");
         let change = PriceChange { from: eur(999), to: eur(1_199), since: date(2026, 9, 4) };
-        assert_eq!(price_change_text(change, Settings::default()), "was 9,99 €");
+        assert_eq!(
+            price_change_text(change, Settings::default()),
+            ("+2,00 € · was 9,99 €".to_string(), "2,00 € more, was 9,99 €".to_string())
+        );
+        let cheaper = PriceChange { from: eur(1_199), to: eur(999), since: date(2026, 9, 4) };
+        assert_eq!(price_change_text(cheaper, Settings::default()).0, "-2,00 € · was 11,99 €");
     }
 
     #[test]

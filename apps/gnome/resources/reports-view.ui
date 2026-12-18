@@ -294,6 +294,18 @@
                                         </style>
                                       </object>
                                     </child>
+                                    <child>
+                                      <!-- "18 % more than usual": a development, in its colour
+                                           (see style::mark_development). -->
+                                      <object class="GtkLabel" id="income_comparison">
+                                        <property name="xalign">0</property>
+                                        <property name="wrap">True</property>
+                                        <property name="visible">False</property>
+                                        <style>
+                                          <class name="caption"/>
+                                        </style>
+                                      </object>
+                                    </child>
                                   </object>
                                 </child>
                                 <child>
@@ -325,6 +337,18 @@
                                         <style>
                                           <class name="caption"/>
                                           <class name="dim-label"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <!-- "18 % more than usual": a development, in its colour
+                                           (see style::mark_development). -->
+                                      <object class="GtkLabel" id="spending_comparison">
+                                        <property name="xalign">0</property>
+                                        <property name="wrap">True</property>
+                                        <property name="visible">False</property>
+                                        <style>
+                                          <class name="caption"/>
                                         </style>
                                       </object>
                                     </child>

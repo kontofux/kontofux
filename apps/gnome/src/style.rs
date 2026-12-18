@@ -36,12 +36,17 @@ use gtk::{gdk, glib};
 use kontofux_core::reports::AlertLevel;
 use kontofux_core::ColorPalette;
 
+use kontofux_app::development::Development;
 use kontofux_app::palette::{self, Variant};
 use kontofux_app::report_text::Badge;
 
 /// - A month heading's own look (its padding is [`MONTH_HEADER_PADDING`]) and an expanded transaction's marker.
 /// - Negative amounts and spending: the theme's error colour, on a label
 ///   or on a row's subtitle (the sidebar's balances).
+/// - A development that is better (a gain, less spent than usual): the
+///   theme's success colour; one that is worse is negative's.
+///   (`kontofux_app::development`; light green misses 4.5:1 only on the
+///   sidebar, where no development is shown.)
 /// - A group's row in the sidebar: its name in bold.
 /// - Where a dragged account or group goes in the sidebar: a straight line
 ///   in the gap between two rows (a widget of its own over the list), or
@@ -61,6 +66,7 @@ const CUSTOM_CSS: &str = "
 }
 .kontofux-expanded-transaction { background-color: alpha(currentColor, 0.08); }
 label.kontofux-negative, row.kontofux-negative .subtitle { color: var(--error-color); }
+label.kontofux-better { color: var(--success-color); }
 row.kontofux-sidebar-group .title { font-weight: bold; }
 list.navigation-sidebar:drop(active) { box-shadow: none; }
 .kontofux-drop-line { min-height: 3px; background-color: var(--accent-bg-color); }
@@ -90,6 +96,8 @@ const HIGH_CONTRAST_CSS: &str = " .kontofux-badge { box-shadow: inset 0 0 0 1px 
 
 /// The style class of a negative amount; see [`mark_negative`].
 const NEGATIVE: &str = "kontofux-negative";
+/// The style class of a better development; see [`mark_development`].
+const BETTER: &str = "kontofux-better";
 
 /// The app's stylesheets and the palette shown, on the main thread.
 struct Styles {
@@ -200,6 +208,23 @@ pub(crate) fn mark_negative(widget: &impl IsA<gtk::Widget>, negative: bool) {
     }
 }
 
+/// Shows the development on `label` in its colour: better green (or the
+/// red-green-safe palette's blue), worse red, no change in the default
+/// colour. Its sign or words say it without colour.
+pub(crate) fn mark_development(label: &gtk::Label, development: Development) {
+    let (better, worse) = match development {
+        Development::Better => (true, false),
+        Development::Worse => (false, true),
+        Development::Same => (false, false),
+    };
+    if better {
+        label.add_css_class(BETTER);
+    } else {
+        label.remove_css_class(BETTER);
+    }
+    mark_negative(label, worse);
+}
+
 /// The icon of a warning at `level`: a triangle when approaching, a
 /// round sign when over, so the shapes differ too.
 pub(crate) fn alert_icon_name(level: AlertLevel) -> &'static str {
@@ -232,4 +257,40 @@ pub(crate) fn badge(badge: &Badge) -> gtk::Box {
     label.update_property(&[gtk::accessible::Property::Label(&badge.accessible)]);
     pill.append(&label);
     pill
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    /// The files under `dir` (recursively).
+    fn files(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("failed to read {}: {e}", dir.display())) {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(files(&path));
+            } else {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_better_development_is_marked_only_through_mark_development() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let style = root.join("src").join("style.rs");
+        // Built from parts, so this test's own source doesn't name it.
+        let class = format!("kontofux-{}", "better");
+        let offenders: Vec<PathBuf> = [root.join("src"), root.join("resources")]
+            .iter()
+            .flat_map(|dir| files(dir))
+            .filter(|path| *path != style)
+            .filter(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(&class)))
+            .collect();
+        assert!(offenders.is_empty(), "{class} set outside style::mark_development: {offenders:?}");
+        let source = std::fs::read_to_string(&style).unwrap();
+        assert_eq!(source.matches(&class).count(), 2, "the CSS rule and the constant");
+    }
 }
