@@ -152,6 +152,11 @@ impl PayerKey {
     }
 }
 
+/// Whether a normalised word names a salary or pension ("Gehalt").
+pub(crate) fn is_salary_word(word: &str) -> bool {
+    SALARY_WORDS.iter().any(|start| word.starts_with(start))
+}
+
 /// A payer's name the way payers are compared: normalised (see
 /// `reports::text`), at most [`MAX_PAYER_NAME_LEN`] bytes, without legal
 /// forms ("ACME Software GmbH & Co. KG" -> "acme software"); the whole

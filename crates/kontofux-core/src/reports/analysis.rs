@@ -49,6 +49,7 @@ use super::transfers::{
 };
 use super::uncategorised::{Collected, Collector, Member};
 use crate::depot::{DepotPaymentSuggestion, SecuritiesTrades};
+use crate::sepa::validate_any_iban;
 use crate::{AccountType, Currency, Database, Date, Money, Transaction};
 
 /// From this many transactions in a usual period on, a checking account is
@@ -818,9 +819,62 @@ fn assign(
             assigned[own] = categoriser.as_transfer(assigned[own], Transfer { counterpart, found });
         }
     }
+    assign_salaries_taken_back(database, &mut assigned);
     let trades = assign_securities_trades(database, &mut assigned);
     (assigned, trades)
 }
+
+/// Files money out under "Salary" that takes a salary back, so it lowers
+/// income instead of counting as spending beside the salary paid again: to
+/// the payer of a salary of the same amount at most 45 days apart, or with
+/// a word for a reversal and one for a salary ("Storno Gehalt"). The user's
+/// category, rule or mark wins.
+fn assign_salaries_taken_back(database: &Database, assigned: &mut [Assignment]) {
+    let Some(salary) = database.categories.iter().find(|c| c.builtin == Some(BuiltinCategory::Salary)) else {
+        return;
+    };
+    let payer = |tx: &Transaction| -> Option<String> {
+        match tx.counterparty_iban.as_deref().and_then(|iban| validate_any_iban(iban).ok()) {
+            Some(iban) => Some(iban),
+            None => Some(salary::name_key(&tx.counterparty)).filter(|name| !name.is_empty()),
+        }
+    };
+    let salaries: Vec<(String, i64, Date)> = database
+        .transactions
+        .iter()
+        .zip(assigned.iter())
+        .filter(|(tx, assignment)| tx.amount.minor() > 0 && assignment.category_id == Some(salary.id))
+        .filter_map(|(tx, _)| Some((payer(tx)?, tx.amount.minor(), tx.booking_date)))
+        .collect();
+    if salaries.is_empty() {
+        return;
+    }
+    for (tx, assignment) in database.transactions.iter().zip(assigned.iter_mut()) {
+        let automatic = matches!(assignment.source, AssignmentSource::Builtin(_) | AssignmentSource::Uncategorised);
+        if tx.amount.minor() >= 0 || !automatic || assignment.transfer.is_some() || tx.transfer.is_some() {
+            continue;
+        }
+        let same = payer(tx).is_some_and(|key| {
+            salaries.iter().any(|(payer, amount, date)| {
+                *payer == key && *amount == -tx.amount.minor() && date.days_until(tx.booking_date).abs() <= 45
+            })
+        });
+        let words = normalize_text(&tx.purpose);
+        let words: Vec<&str> = words.split(' ').collect();
+        let reversal = words.iter().any(|word| REVERSAL_WORDS.iter().any(|start| word.starts_with(start)));
+        let salary_word = words.iter().any(|word| salary::is_salary_word(word));
+        if same || (reversal && salary_word) {
+            *assignment = Assignment {
+                category_id: Some(salary.id),
+                source: AssignmentSource::Builtin("salary-taken-back"),
+                transfer: None,
+            };
+        }
+    }
+}
+
+/// Word beginnings of a payment taken back ("Stornierung").
+const REVERSAL_WORDS: &[&str] = &["storno", "stornier", "rueckbuchung", "rueckruf", "reversal"];
 
 /// Files transactions whose text shows a securities trade (see
 /// `depot::SecuritiesTrades`) under "Savings & Investments" while there is a

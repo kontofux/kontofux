@@ -1536,3 +1536,31 @@ fn a_tax_refund_is_income_and_leaves_the_spending_of_the_period_alone() {
     assert_eq!((refunds.amount, refunds.children[0].kind), (eur(200_000), taxes));
     assert!(r.spending_by_category.iter().all(|line| !line.amount.is_negative()));
 }
+
+#[test]
+fn a_salary_taken_back_lowers_income_without_the_users_help() {
+    let by_payer = |purpose: &str, minor: i64, d: u32| Transaction {
+        counterparty_iban: Some(iban(900)),
+        ..tx(GIRO, "ACME GmbH", purpose, minor, date(2026, 2, d))
+    };
+    for reversal in
+        [by_payer("Rückbuchung", -300_000, 3), tx(GIRO, "Bank", "Storno Gehalt Februar", -300_000, date(2026, 2, 3))]
+    {
+        let mut database = database();
+        push(&mut database, by_payer("Gehalt", 300_000, 2));
+        let id = push(&mut database, reversal);
+        push(&mut database, by_payer("Gehalt", 300_000, 4));
+        push(&mut database, tx(GIRO, "REWE Markt", "", -150_000, date(2026, 2, 5)));
+        let analysis = Analysis::build(&database, date(2026, 2, 20));
+
+        let point = analysis.trend(ReportScope::All, 1).unwrap()[0];
+
+        assert_eq!((point.income, point.spending), (eur(300_000), eur(150_000)), "{:?}", analysis.assignment(id));
+    }
+    // A payment to the employer that isn't a salary stays spending.
+    let mut database = database();
+    push(&mut database, by_payer("Gehalt", 300_000, 2));
+    push(&mut database, by_payer("Kantine", -4_500, 10));
+    let point = Analysis::build(&database, date(2026, 2, 20)).trend(ReportScope::All, 1).unwrap()[0];
+    assert_eq!((point.income, point.spending), (eur(300_000), eur(4_500)));
+}
