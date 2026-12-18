@@ -1163,7 +1163,7 @@ fn over_a_year_every_figure_agrees_with_the_balance_and_with_each_other() {
     let accounts = [GIRO, SAVINGS, card, silent.0, household, retirement.accounts[0].id].map(ReportScope::Account);
     let in_scope = |scope, account: u64| match scope {
         ReportScope::All => true,
-        ReportScope::Group(id) => database.group_of_account(account) == Some(id),
+        ReportScope::Group(id) => database.group_of(account).map(|group| group.id) == Some(id),
         ReportScope::Account(id) => account == id,
     };
 
@@ -1238,7 +1238,7 @@ fn retirement() -> (Database, ReportScope, u64, u64) {
     let savings = database.add_account("Retirement", "Provision".to_string(), AccountType::Savings, eur(0));
     let depot = database.add_account("Retirement", "Fund".to_string(), AccountType::Depot, eur(0));
     database.account_mut(savings).unwrap().iban = Some(iban(9));
-    let group = ReportScope::Group(database.group_of_account(depot).unwrap());
+    let group = ReportScope::Group(database.group_of(depot).unwrap().id);
     (database, group, savings, depot)
 }
 
@@ -1384,7 +1384,7 @@ fn the_bill_of_a_card_that_isnt_in_the_selection_or_in_kontofux_stays_visible() 
     // A second card in another group: the bill may be for either.
     let mut database = database_with_two_cards();
     let analysis = Analysis::build(&database, date(2026, 2, 27));
-    let bank = ReportScope::Group(database.group_of_account(GIRO).unwrap());
+    let bank = ReportScope::Group(database.group_of(GIRO).unwrap().id);
     let r = report(&analysis, bank, 0);
     assert_eq!((r.spending, r.moved_out), (eur(0), eur(80_000)), "moved to one of them");
     assert_eq!(report(&analysis, ReportScope::All, 0).spending, eur(30_000), "the purchases, once");
@@ -1490,7 +1490,7 @@ fn no_money_vanishes_from_every_figure_in_any_selection() {
     for scope in scopes {
         let in_scope = |account: u64| match scope {
             ReportScope::All => true,
-            ReportScope::Group(id) => database.group_of_account(account) == Some(id),
+            ReportScope::Group(id) => database.group_of(account).map(|group| group.id) == Some(id),
             ReportScope::Account(id) => account == id,
         };
         for (index, period) in analysis.periods(scope).iter().enumerate() {
