@@ -543,8 +543,9 @@ const BUILTIN_RULES: &[BuiltinRule] = {
         with(text("fees-jahresgebuehr", BankFees, "Jahresgebühr"), Out),
         with(text("fees-auslandseinsatz", BankFees, "Auslandseinsatzentgelt"), Out),
         // Savings and investments.
-        // A bare "Sparplan" may be a gift to a person ("Sparplan
-        // Führerschein").
+        // Also "Sparplan Führerschein" for a grandchild, which no rule can
+        // tell apart: the user files that one.
+        text("savings-sparplan", SavingsInvestments, "Sparplan"),
         text("savings-wertpapiersparplan", SavingsInvestments, "Wertpapiersparplan"),
         text("savings-fondssparplan", SavingsInvestments, "Fondssparplan"),
         text("savings-etf-sparplan", SavingsInvestments, "ETF-Sparplan"),

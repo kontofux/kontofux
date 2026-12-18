@@ -1607,12 +1607,14 @@ fn what_went_into_the_selections_depots_is_named() {
 }
 
 #[test]
-fn a_savings_plan_for_a_person_is_spending() {
+fn a_savings_plan_is_savings_even_without_an_identifier() {
     let mut database = database();
+    push(&mut database, tx(GIRO, "Fondsbank", "Sparplan 4711", -10_000, date(2026, 2, 4)));
+    push(&mut database, tx(GIRO, "Fondsbank", "Fondssparplan 4711", -10_000, date(2026, 2, 5)));
+    // A rule can't tell this one from a fund's; the user files it once.
     push(&mut database, tx(GIRO, "Lena Schmidt", "Sparplan Führerschein", -5_000, date(2026, 2, 3)));
-    push(&mut database, tx(GIRO, "Fondsbank", "Fondssparplan 4711", -10_000, date(2026, 2, 4)));
     let r = report(&Analysis::build(&database, date(2026, 2, 20)), ReportScope::All, 0);
-    assert_eq!((r.spending, r.moved_out), (eur(5_000), eur(10_000)));
+    assert_eq!((r.spending, r.moved_out), (eur(0), eur(25_000)));
 }
 
 #[test]
