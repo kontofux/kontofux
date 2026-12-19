@@ -82,9 +82,16 @@
 //   recognised by isn't filled.
 // - Kontofux up to 0.0.2 read some texts differently; `earlier` recognises
 //   the bookings those versions stored.
+// - An account another source kept up to date until the link's
+//   `source_start` (one source per account, `crate::bank_link::switch`):
+//   the new link's syncs leave out what is dated before the days the two
+//   overlap, and match the booked entries of those days that the rules
+//   above don't recognise against the account's bookings from other
+//   sources, one to one by amount and date (`overlap`).
 
 mod complete;
 mod earlier;
+mod overlap;
 mod recognise;
 mod statements;
 
@@ -95,6 +102,8 @@ use std::sync::Arc;
 use complete::{completed, inherit};
 pub(crate) use earlier::mark as mark_read_earlier;
 use earlier::EarlierReading;
+pub(crate) use overlap::Overlap;
+use overlap::Verdict;
 use recognise::{cross_key_texts, recognise, Bookings, Entry, Recognised};
 pub use statements::{BankStatement, MAX_STATEMENTS_PER_ACCOUNT};
 
@@ -222,6 +231,14 @@ pub struct SyncSummary {
     /// Of those, orders that were recorded as not executed: the booking
     /// shows they were (see [`crate::PaymentOrder::executed_despite`]).
     pub payments_executed_despite: usize,
+    /// Entries dated before the days this connection keeps the account's
+    /// bookings from, left out: an earlier source kept it up to date then
+    /// ([`crate::AccountLink::keeps_bookings_from`]).
+    pub left_out_before_source: usize,
+    /// Of the new entries, those of the days just before this connection
+    /// took the account over that may be bookings the account has from its
+    /// earlier source: stored and marked (`keys::POSSIBLE_DUPLICATE`).
+    pub possible_duplicates: usize,
     /// A depot's movements not seen before, stored as entries.
     pub new_security_entries: usize,
     /// Of the depot's movements, those that took the place of an entry the
@@ -271,6 +288,9 @@ pub(crate) enum Merge<'a, 'b> {
     /// turns out to be stands for the bank's booking from now on
     /// ([`crate::ImportedIn::reported_by_bank`]).
     Sync,
+    /// A bank sync that reaches into the days before its connection took
+    /// the account over from another source (`overlap`), like [`Self::Sync`].
+    SourceOverlap(Overlap),
     /// A statement file: entries that may be bookings of another source are
     /// paired with them and imported as the user decided
     /// (`crate::import::duplicates`).
@@ -286,6 +306,8 @@ pub(crate) struct MergeOutcome {
     pub(crate) completed: usize,
     pub(crate) removed_pending: usize,
     pub(crate) kept_pending: usize,
+    /// Inserted entries of a source overlap marked as possible duplicates.
+    pub(crate) flagged: usize,
 }
 
 impl Database {
@@ -331,9 +353,19 @@ impl Database {
             movements_need_tan,
         } = batch;
         let currency = self.account(account_id).ok_or(SyncError::UnknownAccount(account_id))?.currency();
-        if !self.account_links.iter().any(|l| l.account_id == account_id && l.connection_id == connection_id) {
+        let Some(link) =
+            self.account_links.iter().find(|l| l.account_id == account_id && l.connection_id == connection_id)
+        else {
             return Err(SyncError::NotLinked { account_id, connection_id });
-        }
+        };
+        // An earlier source's days (see `overlap`), as the link stood
+        // before this batch.
+        let keeps_from = link.keeps_bookings_from();
+        let overlap = link.source_start.filter(|_| link.in_source_overlap()).map(|start| Overlap {
+            from: start.add_days(-crate::SOURCE_OVERLAP_DAYS),
+            until: start,
+            source: TransactionSource::BankSync { connection_id },
+        });
         if transactions.as_ref().is_some_and(|t| t.to < t.from)
             || security_movements.as_ref().is_some_and(|m| m.to < m.from)
         {
@@ -381,6 +413,15 @@ impl Database {
             if !complete {
                 entries.retain(|entry| entry.status.is_booked());
             }
+            // Pending entries before the days the batch is taken for stay
+            // as they are, like those before its range.
+            let mut pending_from = from;
+            if let Some(first) = keeps_from {
+                let reported = entries.len();
+                entries.retain(|entry| entry.booking_date >= first);
+                summary.left_out_before_source = reported - entries.len();
+                pending_from = pending_from.max(first);
+            }
             for entry in &mut entries {
                 entry.provenance.source = TransactionSource::BankSync { connection_id };
                 entry.provenance.import_batch = None;
@@ -389,8 +430,10 @@ impl Database {
                 entry.comment = None;
                 entry.checkmark = false;
             }
-            let outcome = self.merge_transactions(account_id, entries, complete.then_some(from), Merge::Sync);
+            let merge = overlap.map_or(Merge::Sync, Merge::SourceOverlap);
+            let outcome = self.merge_transactions(account_id, entries, complete.then_some(pending_from), merge);
             summary.new_transactions = outcome.inserted - outcome.successors;
+            summary.possible_duplicates = outcome.flagged;
             summary.updated_pending = outcome.successors;
             summary.duplicates = outcome.duplicates;
             summary.completed = outcome.completed;
@@ -509,15 +552,20 @@ impl Database {
         let earlier = account.as_ref().and_then(EarlierReading::of);
         let bookings = self.bookings_of(account_id);
         let Recognised { entries, stored: recognised } = recognise(&bookings, &incoming, earlier.as_ref());
-        let mut check = match merge {
-            Merge::Import(check) => Some(check),
-            Merge::Sync => None,
+        let (mut check, overlap) = match merge {
+            Merge::Import(check) => (Some(check), None),
+            Merge::Sync => (None, None),
+            Merge::SourceOverlap(overlap) => (None, Some(overlap)),
         };
         let possible = match &mut check {
             Some(check) => {
                 let file = (check.file_entries, check.part);
                 possible_duplicates(&bookings, &incoming, &entries, &recognised, check.taken, file)
             }
+            None => vec![None; incoming.len()],
+        };
+        let verdicts = match &overlap {
+            Some(overlap) => overlap::judge(&bookings, &incoming, &entries, &recognised, overlap),
             None => vec![None; incoming.len()],
         };
         drop(bookings);
@@ -534,7 +582,12 @@ impl Database {
         let own_iban = account.as_ref().and_then(|account| account.iban.as_deref());
         let first_inserted = self.transactions.len();
         let mut skipped = Vec::new();
-        for (position, ((mut tx, entry), possible)) in incoming.into_iter().zip(entries).zip(possible).enumerate() {
+        // The overlap's possible duplicates, by id (see `overlap`).
+        let mut flagged = HashSet::new();
+        let judged = possible.into_iter().zip(verdicts);
+        for (position, ((mut tx, entry), (possible, verdict))) in
+            incoming.into_iter().zip(entries).zip(judged).enumerate()
+        {
             if let (Some(check), Some((index, existing, confidence))) = (&mut check, possible) {
                 check.taken.insert(existing);
                 let candidate = PossibleDuplicate {
@@ -559,6 +612,19 @@ impl Database {
                         tx.extras = extras.build();
                     }
                 }
+            }
+            match verdict {
+                Some(Verdict::Matched) => {
+                    outcome.duplicates += 1;
+                    continue;
+                }
+                Some(Verdict::Unmatched) => {
+                    let mut extras = tx.extras.edit();
+                    extras.mark(keys::POSSIBLE_DUPLICATE, true);
+                    tx.extras = extras.build();
+                    flagged.insert(next_id);
+                }
+                None => {}
             }
             if entry != Entry::New {
                 outcome.duplicates += 1;
@@ -609,6 +675,7 @@ impl Database {
         for (old, successor) in remaining_pending.iter().zip(succeeded) {
             if let Some(index) = successor {
                 self.hand_over(old, first_inserted + index);
+                self.not_a_duplicate(first_inserted + index, &mut flagged);
                 replaced_ids.insert(old.id);
                 outcome.successors += 1;
             }
@@ -617,6 +684,7 @@ impl Database {
             match successor {
                 Some(index) => {
                     self.hand_over(&old, first_inserted + index);
+                    self.not_a_duplicate(first_inserted + index, &mut flagged);
                     outcome.successors += 1;
                 }
                 None if self.has_user_data(&old) => {
@@ -629,7 +697,20 @@ impl Database {
         if !replaced_ids.is_empty() {
             self.transactions.retain(|tx| !replaced_ids.contains(&tx.id));
         }
+        outcome.flagged = flagged.len();
         outcome
+    }
+
+    /// Takes the overlap's mark of a possible duplicate (one of `flagged`)
+    /// off the transaction at `index`, which succeeds a pending entry: the
+    /// source of that hadn't booked it.
+    fn not_a_duplicate(&mut self, index: usize, flagged: &mut HashSet<u64>) {
+        if flagged.remove(&self.transactions[index].id) {
+            let tx = self.transactions.make_mut(index);
+            let mut extras = tx.extras.edit();
+            extras.remove(keys::POSSIBLE_DUPLICATE.number());
+            tx.extras = extras.build();
+        }
     }
 
     /// The bookings `merge_transactions` recognises entries for

@@ -92,6 +92,7 @@ pub mod session;
 pub mod settings_dialog;
 pub mod sidebar_moves;
 pub mod sign_in_window;
+pub mod source_switch;
 pub mod statement_fetch;
 pub mod statement_schedule;
 pub mod statements_view;

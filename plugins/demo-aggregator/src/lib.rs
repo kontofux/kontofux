@@ -171,7 +171,10 @@ impl Plugin for DemoAggregator {
     fn refresh_accounts(_login: &Login) -> Result<Vec<Account>, PluginError> {
         check_consent()?;
         Ok(vec![
-            account(CHECKING, "DE25000000000000000004", "Demo Current Account", AccountType::Checking),
+            // The dev-mode demo database's checking account, which the
+            // offline demo bank keeps up to date: setting this plugin up
+            // shows the question of which source keeps it up to date.
+            account(CHECKING, "DE79123456780012340001", "Demo Current Account", AccountType::Checking),
             account(SAVINGS, "DE95000000000000000005", "Demo Savings", AccountType::Savings),
         ])
     }

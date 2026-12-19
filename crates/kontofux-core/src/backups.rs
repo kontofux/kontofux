@@ -46,6 +46,9 @@ pub enum BackupReason {
     BeforeImport,
     BeforeAccountDeletion,
     BeforeCategoryDeletion,
+    /// Before an account switched to another bank connection (one source
+    /// per account).
+    BeforeSourceSwitch,
     /// The file before a save that changed its key block (a new password):
     /// opens with the password from before.
     BeforePasswordChange,
@@ -62,12 +65,13 @@ pub enum BackupReason {
 
 impl BackupReason {
     /// Every reason, for parsing.
-    const ALL: [BackupReason; 9] = [
+    const ALL: [BackupReason; 10] = [
         BackupReason::Daily,
         BackupReason::Manual,
         BackupReason::BeforeImport,
         BackupReason::BeforeAccountDeletion,
         BackupReason::BeforeCategoryDeletion,
+        BackupReason::BeforeSourceSwitch,
         BackupReason::BeforePasswordChange,
         BackupReason::BeforeRestore,
         BackupReason::SetAside,
@@ -81,6 +85,7 @@ impl BackupReason {
             BackupReason::BeforeImport => "before-import",
             BackupReason::BeforeAccountDeletion => "before-account-deletion",
             BackupReason::BeforeCategoryDeletion => "before-category-deletion",
+            BackupReason::BeforeSourceSwitch => "before-source-switch",
             BackupReason::BeforePasswordChange => "before-password-change",
             BackupReason::BeforeRestore => "before-restore",
             BackupReason::SetAside => "set-aside",
@@ -99,6 +104,7 @@ impl BackupReason {
             BackupReason::BeforeImport
             | BackupReason::BeforeAccountDeletion
             | BackupReason::BeforeCategoryDeletion
+            | BackupReason::BeforeSourceSwitch
             | BackupReason::BeforePasswordChange
             | BackupReason::BeforeRestore => BackupClass::BeforeChange,
             BackupReason::Manual | BackupReason::SetAside | BackupReason::Replaced => BackupClass::Kept,
@@ -698,8 +704,15 @@ mod tests {
         let classes: Vec<BackupClass> = BackupReason::ALL.into_iter().map(BackupReason::class).collect();
         assert_eq!(classes.iter().filter(|&&class| class == BackupClass::Automatic).count(), 1);
         assert_eq!(Daily.class(), BackupClass::Automatic);
-        for reason in [BeforeImport, BeforeAccountDeletion, BeforeCategoryDeletion, BeforePasswordChange, BeforeRestore]
-        {
+        let before_changes = [
+            BeforeImport,
+            BeforeAccountDeletion,
+            BeforeCategoryDeletion,
+            BeforeSourceSwitch,
+            BeforePasswordChange,
+            BeforeRestore,
+        ];
+        for reason in before_changes {
             assert_eq!(reason.class(), BackupClass::BeforeChange, "{reason:?}");
         }
         for reason in [Manual, SetAside, Replaced] {

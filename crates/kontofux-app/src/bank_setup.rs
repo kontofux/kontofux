@@ -11,15 +11,16 @@
 // methods are named and which method and medium are preselected, what to
 // do with each account the bank reported (never two links to one
 // Kontofux account, a securities account only to a securities account or
-// to one without transactions), which steps may remember the PIN, and
-// how a failed step is named.
+// to one without transactions; one another connection keeps up to date is
+// kept there, switched or kept twice, see `crate::source_switch`), which
+// steps may remember the PIN, and how a failed step is named.
 
 use kontofux_banking::{
     BankErrorKind, ConnectionRef, LoginInfo, SetupRequest, SetupResponse, TanMediumInfo, TanMethodInfo,
 };
 use kontofux_core::fints::{self, FinTsInputError};
 use kontofux_core::sepa::{self, IbanError};
-use kontofux_core::{AccountType, BankAccount, LinkDecision, LinkProposal, PinStorage};
+use kontofux_core::{AccountType, BankAccount, LinkDecision, LinkProposal, LinkedAt, PinStorage, SwitchStart};
 
 use crate::bank_service::BankFailure;
 use crate::i18n::gettext;
@@ -163,27 +164,72 @@ pub enum Choice {
     New,
     Skip,
     Existing(u64),
+    /// Keep the connection that keeps the account up to date now: the bank
+    /// account stays unlinked (like [`Self::Skip`]).
+    Keep(LinkedAt),
+    /// Switch the account to this connection.
+    Switch(LinkedAt),
+    /// "Keep as a Separate Account": a new account, a copy of this one.
+    Separate(u64),
+    /// "This Is Another Card": not the account it may be, a new one.
+    AnotherCard,
 }
 
 /// The options for a bank account with `proposal`, given the Kontofux
-/// accounts it could be linked to (`candidates`, unlinked), and the one to
-/// preselect.
-pub fn row_choices(proposal: &LinkProposal, candidates: &[u64]) -> (Vec<Choice>, usize) {
+/// accounts it could be linked to (`candidates`, unlinked) and those of
+/// the accounts another connection keeps up to date that may switch to
+/// this one (`switchable`, see `Database::switch_refusal`), and the one to
+/// preselect: for an account kept elsewhere its source (with several, or
+/// for a hint, nothing).
+pub fn row_choices(proposal: &LinkProposal, candidates: &[u64], switchable: &[u64]) -> (Vec<Choice>, usize) {
     let mut choices = Vec::new();
-    if matches!(proposal, LinkProposal::Ambiguous(_)) {
-        choices.push(Choice::Undecided);
-    }
-    choices.extend([Choice::New, Choice::Skip]);
-    choices.extend(candidates.iter().map(|id| Choice::Existing(*id)));
-    if let LinkProposal::Linked(id) = proposal {
-        if !candidates.contains(id) {
-            choices.push(Choice::Existing(*id));
+    let elsewhere = |choices: &mut Vec<Choice>, linked: &[LinkedAt]| {
+        match linked {
+            [one] => choices.push(Choice::Keep(*one)),
+            _ => choices.push(Choice::Skip),
         }
-    }
+        let switches = linked.iter().filter(|at| switchable.contains(&at.account));
+        choices.extend(switches.copied().map(Choice::Switch));
+    };
     let wanted = match proposal {
-        LinkProposal::Linked(id) | LinkProposal::Match(id) => Choice::Existing(*id),
-        LinkProposal::Ambiguous(_) => Choice::Undecided,
-        LinkProposal::New => Choice::New,
+        LinkProposal::LinkedElsewhere { linked, unlinked } => {
+            let clear = linked.len() == 1 && unlinked.is_empty();
+            if !clear {
+                choices.push(Choice::Undecided);
+            }
+            elsewhere(&mut choices, linked);
+            choices.extend(unlinked.iter().copied().map(Choice::Existing));
+            choices.extend(linked.first().map(|at| Choice::Separate(at.account)));
+            match (clear, linked.first()) {
+                (true, Some(one)) => Choice::Keep(*one),
+                _ => Choice::Undecided,
+            }
+        }
+        LinkProposal::MaybeLinkedElsewhere(linked) => {
+            choices.extend([Choice::Undecided, Choice::AnotherCard]);
+            elsewhere(&mut choices, linked);
+            choices.extend(linked.first().map(|at| Choice::Separate(at.account)));
+            choices.extend(candidates.iter().copied().map(Choice::Existing));
+            Choice::Undecided
+        }
+        LinkProposal::Linked(id) | LinkProposal::Match(id) => {
+            choices.extend([Choice::New, Choice::Skip]);
+            choices.extend(candidates.iter().copied().map(Choice::Existing));
+            if matches!(proposal, LinkProposal::Linked(_)) && !candidates.contains(id) {
+                choices.push(Choice::Existing(*id));
+            }
+            Choice::Existing(*id)
+        }
+        LinkProposal::Ambiguous(_) => {
+            choices.extend([Choice::Undecided, Choice::New, Choice::Skip]);
+            choices.extend(candidates.iter().copied().map(Choice::Existing));
+            Choice::Undecided
+        }
+        LinkProposal::New => {
+            choices.extend([Choice::New, Choice::Skip]);
+            choices.extend(candidates.iter().copied().map(Choice::Existing));
+            Choice::New
+        }
     };
     let selected = choices.iter().position(|choice| *choice == wanted).unwrap_or(0);
     (choices, selected)
@@ -237,26 +283,46 @@ pub fn link_candidates(account: &BankAccount, unlinked: &[(u64, AccountType, boo
 }
 
 /// What the user chose for every bank account, as link decisions; `None`
-/// while one is undecided or two would link the same Kontofux account.
-pub fn decisions(accounts: &[BankAccount], chosen: &[Choice], group: &str) -> Option<Vec<(BankAccount, LinkDecision)>> {
+/// while one is undecided or two would link (or switch) the same Kontofux
+/// account. A switch starts as `switch_start` says for the account (see
+/// `Database::default_switch_start`).
+pub fn decisions(
+    accounts: &[BankAccount],
+    chosen: &[Choice],
+    group: &str,
+    switch_start: impl Fn(u64) -> SwitchStart,
+) -> Option<Vec<(BankAccount, LinkDecision)>> {
     let mut targets = Vec::new();
+    let mut take = |id: u64| match targets.contains(&id) {
+        true => None,
+        false => {
+            targets.push(id);
+            Some(())
+        }
+    };
     accounts
         .iter()
         .zip(chosen)
         .map(|(account, choice)| {
+            let create =
+                || LinkDecision::Create { group: new_account_group(account, group), name: account_title(account) };
             let decision = match choice {
                 Choice::Undecided => return None,
-                Choice::New => {
-                    LinkDecision::Create { group: new_account_group(account, group), name: account_title(account) }
-                }
-                Choice::Skip => LinkDecision::Skip,
+                Choice::New | Choice::AnotherCard => create(),
+                Choice::Skip | Choice::Keep(_) => LinkDecision::Skip,
                 Choice::Existing(id) => {
-                    if targets.contains(id) {
-                        return None;
-                    }
-                    targets.push(*id);
+                    take(*id)?;
                     LinkDecision::Link(*id)
                 }
+                Choice::Switch(at) => {
+                    take(at.account)?;
+                    LinkDecision::Switch { account: at.account, start: switch_start(at.account) }
+                }
+                Choice::Separate(original) => LinkDecision::Separate {
+                    group: new_account_group(account, group),
+                    name: account_title(account),
+                    original: *original,
+                },
             };
             Some((account.clone(), decision))
         })
@@ -457,20 +523,102 @@ mod tests {
 
     #[test]
     fn choices_follow_the_proposal() {
-        let (choices, selected) = row_choices(&LinkProposal::Match(7), &[3, 7]);
+        let (choices, selected) = row_choices(&LinkProposal::Match(7), &[3, 7], &[]);
         assert_eq!(choices, [Choice::New, Choice::Skip, Choice::Existing(3), Choice::Existing(7)]);
         assert_eq!(choices[selected], Choice::Existing(7));
 
-        let (choices, selected) = row_choices(&LinkProposal::New, &[3]);
+        let (choices, selected) = row_choices(&LinkProposal::New, &[3], &[]);
         assert_eq!(choices[selected], Choice::New);
 
-        let (choices, selected) = row_choices(&LinkProposal::Ambiguous(vec![3, 7]), &[3, 7]);
+        let (choices, selected) = row_choices(&LinkProposal::Ambiguous(vec![3, 7]), &[3, 7], &[]);
         assert_eq!(choices[selected], Choice::Undecided);
 
         // An already linked account isn't among the unlinked candidates.
-        let (choices, selected) = row_choices(&LinkProposal::Linked(9), &[3]);
+        let (choices, selected) = row_choices(&LinkProposal::Linked(9), &[3], &[]);
         assert_eq!(choices.last(), Some(&Choice::Existing(9)));
         assert_eq!(choices[selected], Choice::Existing(9));
+    }
+
+    const GIRO: LinkedAt = LinkedAt { account: 4, connection: 1 };
+    const COPY: LinkedAt = LinkedAt { account: 6, connection: 2 };
+
+    #[test]
+    fn an_account_kept_elsewhere_keeps_its_source_unless_switched() {
+        let elsewhere = LinkProposal::LinkedElsewhere { linked: vec![GIRO], unlinked: Vec::new() };
+
+        let (choices, selected) = row_choices(&elsewhere, &[3], &[4]);
+
+        assert_eq!(choices, [Choice::Keep(GIRO), Choice::Switch(GIRO), Choice::Separate(4)]);
+        assert_eq!(choices[selected], Choice::Keep(GIRO), "never a separate account by default");
+        // Neither a new account nor any unlinked one: that would keep it twice.
+        assert!(!choices.contains(&Choice::New) && !choices.contains(&Choice::Existing(3)));
+        // A refused switch isn't offered.
+        let (choices, _) = row_choices(&elsewhere, &[3], &[]);
+        assert_eq!(choices, [Choice::Keep(GIRO), Choice::Separate(4)]);
+    }
+
+    #[test]
+    fn an_account_kept_twice_or_matching_unlinked_ones_too_is_left_to_the_user() {
+        let twice = LinkProposal::LinkedElsewhere { linked: vec![GIRO, COPY], unlinked: Vec::new() };
+        let (choices, selected) = row_choices(&twice, &[], &[4, 6]);
+        assert_eq!(
+            choices,
+            [Choice::Undecided, Choice::Skip, Choice::Switch(GIRO), Choice::Switch(COPY), Choice::Separate(4)]
+        );
+        assert_eq!(choices[selected], Choice::Undecided);
+
+        let with_unlinked = LinkProposal::LinkedElsewhere { linked: vec![GIRO], unlinked: vec![7] };
+        let (choices, selected) = row_choices(&with_unlinked, &[3, 7], &[4]);
+        assert_eq!(
+            choices,
+            [Choice::Undecided, Choice::Keep(GIRO), Choice::Switch(GIRO), Choice::Existing(7), Choice::Separate(4)]
+        );
+        assert_eq!(choices[selected], Choice::Undecided);
+    }
+
+    #[test]
+    fn a_card_that_may_be_one_kept_elsewhere_is_a_question() {
+        let maybe = LinkProposal::MaybeLinkedElsewhere(vec![GIRO]);
+        let (choices, selected) = row_choices(&maybe, &[3], &[4]);
+        assert_eq!(
+            choices,
+            [
+                Choice::Undecided,
+                Choice::AnotherCard,
+                Choice::Keep(GIRO),
+                Choice::Switch(GIRO),
+                Choice::Separate(4),
+                Choice::Existing(3)
+            ]
+        );
+        assert_eq!(choices[selected], Choice::Undecided);
+    }
+
+    #[test]
+    fn kept_switched_and_separate_accounts_become_their_decisions() {
+        let accounts = [account(Some("Giro"), None), account(Some("Visa"), None), account(Some("Tagesgeld"), None)];
+        let start = |id: u64| {
+            if id == 4 {
+                SwitchStart::Continue
+            } else {
+                SwitchStart::From(kontofux_core::Date::new(2026, 5, 1).unwrap())
+            }
+        };
+
+        let decided =
+            decisions(&accounts, &[Choice::Switch(GIRO), Choice::AnotherCard, Choice::Keep(COPY)], "Bank", start)
+                .unwrap();
+
+        assert_eq!(decided[0].1, LinkDecision::Switch { account: 4, start: SwitchStart::Continue });
+        assert_eq!(decided[1].1, LinkDecision::Create { group: "Bank".into(), name: "Visa".into() });
+        assert_eq!(decided[2].1, LinkDecision::Skip);
+        let separate = decisions(&accounts[..1], &[Choice::Separate(4)], "Bank", start).unwrap();
+        assert_eq!(separate[0].1, LinkDecision::Separate { group: "Bank".into(), name: "Giro".into(), original: 4 });
+        let switch_copy = decisions(&accounts[..1], &[Choice::Switch(COPY)], "Bank", start).unwrap();
+        assert!(matches!(switch_copy[0].1, LinkDecision::Switch { account: 6, start: SwitchStart::From(_) }));
+        // One account isn't switched twice, nor switched and linked.
+        assert!(decisions(&accounts[..2], &[Choice::Switch(GIRO), Choice::Switch(GIRO)], "Bank", start).is_none());
+        assert!(decisions(&accounts[..2], &[Choice::Switch(GIRO), Choice::Existing(4)], "Bank", start).is_none());
     }
 
     fn account(name: Option<&str>, iban: Option<&str>) -> BankAccount {
@@ -480,18 +628,20 @@ mod tests {
     #[test]
     fn decisions_need_every_account_decided_and_distinct_targets() {
         let accounts = [account(Some("Giro"), None), account(None, Some("DE02120300000000202051"))];
-        let decided = decisions(&accounts, &[Choice::New, Choice::Existing(4)], "Bank").unwrap();
+        let start = |_| SwitchStart::Continue;
+        let decided = decisions(&accounts, &[Choice::New, Choice::Existing(4)], "Bank", start).unwrap();
         assert_eq!(decided[0].1, LinkDecision::Create { group: "Bank".into(), name: "Giro".into() });
         assert_eq!(decided[1].1, LinkDecision::Link(4));
-        assert!(decisions(&accounts, &[Choice::Undecided, Choice::Skip], "Bank").is_none());
-        assert!(decisions(&accounts, &[Choice::Existing(4), Choice::Existing(4)], "Bank").is_none());
-        assert_eq!(decisions(&[], &[], "Bank"), Some(vec![]));
+        assert!(decisions(&accounts, &[Choice::Undecided, Choice::Skip], "Bank", start).is_none());
+        assert!(decisions(&accounts, &[Choice::Existing(4), Choice::Existing(4)], "Bank", start).is_none());
+        assert_eq!(decisions(&[], &[], "Bank", start), Some(vec![]));
     }
 
     #[test]
     fn a_new_securities_account_goes_to_investments() {
         let depot = BankAccount { account_type: Some(AccountType::Depot), ..account(Some("Depot"), None) };
-        let decided = decisions(std::slice::from_ref(&depot), &[Choice::New], "Bank").unwrap();
+        let decided =
+            decisions(std::slice::from_ref(&depot), &[Choice::New], "Bank", |_| SwitchStart::Continue).unwrap();
         assert_eq!(decided[0].1, LinkDecision::Create { group: "Investments".into(), name: "Depot".into() });
         assert_eq!(new_account_group(&account(Some("Giro"), None), "Bank"), "Bank");
     }

@@ -85,7 +85,7 @@ pub use attachments::{
     MAX_ATTACHMENT_LEN, UNREFERENCED_BLOB_GRACE,
 };
 pub use backups::{BackupClass, BackupEntry, BackupId, BackupKind, BackupReason, PasswordEra, KEEP_BEFORE_CHANGE};
-pub use bank_link::{LinkDecision, LinkError, LinkProposal};
+pub use bank_link::{LinkDecision, LinkError, LinkProposal, LinkedAt, SwitchRefusal, SwitchStart, SOURCE_OVERLAP_DAYS};
 pub use crypto::{BlobKey, DatabaseKey};
 pub use database::{
     AccountDeletion, ArrangeError, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError,

@@ -12,13 +12,26 @@
 //! account the bank reports is either linked to an existing Kontofux
 //! account, used to create a new one, or skipped. [`Database::propose_account_links`]
 //! suggests which: an account already linked through the connection stays
-//! linked; otherwise an unlinked Kontofux account with the same IBAN, or
-//! failing that the same bank code and account number, is proposed; several
-//! candidates are left to the user. [`Database::link_bank_accounts`]
-//! applies the user's decisions, all or nothing.
+//! linked; an account with the same IBAN that another connection keeps up
+//! to date is named as such (one source per account, see below); otherwise
+//! an unlinked Kontofux account with the same IBAN, or failing that the
+//! same bank code and account number, is proposed; several candidates are
+//! left to the user. [`Database::link_bank_accounts`] applies the user's
+//! decisions, all or nothing.
 //!
-//! Each Kontofux account is linked at most once. Removing a connection
-//! removes its links but keeps the accounts and their transactions.
+//! Each Kontofux account is linked at most once: one source keeps it up to
+//! date. When a second source (another login, an account service) reports
+//! an account that one already keeps up to date, the user keeps the first
+//! (the bank account stays unlinked), switches the account to the second
+//! ([`LinkDecision::Switch`], `switch`), or keeps it twice as a separate
+//! account ([`LinkDecision::Separate`], recorded as `Account::same_as`).
+//! Bookings are never merged by their content across sources: the two
+//! share no identifier, and their texts differ.
+//!
+//! Removing a connection removes its links but keeps the accounts and
+//! their transactions.
+
+mod switch;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -28,6 +41,8 @@ use crate::{
     Account, AccountLink, AccountServices, AccountType, BackendId, BankAccount, BankConnection, BankExtras,
     ConnectionKind, Currency, Database, FinTsPinTan, FinTsTanMethod, Money, PinStorage,
 };
+
+pub use switch::{SwitchRefusal, SwitchStart, SOURCE_OVERLAP_DAYS};
 
 /// What [`Database::propose_account_links`] suggests for one bank account.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,8 +54,28 @@ pub enum LinkProposal {
     /// Several unlinked Kontofux accounts match (or one matches several
     /// bank accounts): the user decides.
     Ambiguous(Vec<u64>),
+    /// Another connection keeps a Kontofux account with this IBAN up to
+    /// date (also another login of a joint account): the user keeps that
+    /// source, switches the account to this one, or keeps it twice.
+    /// `linked` is never empty and in id order; with more than one (an
+    /// account kept twice already, or two accounts with the IBAN) nothing
+    /// is preselected. `unlinked` are the unlinked accounts that match as
+    /// for [`Self::Match`], e.g. a separate copy whose connection is gone.
+    LinkedElsewhere { linked: Vec<LinkedAt>, unlinked: Vec<u64> },
+    /// A bank account without an IBAN that has the type, currency and last
+    /// four digits of its number of one another connection keeps up to
+    /// date: perhaps the same card, perhaps another one. A hint only:
+    /// nothing is preselected. Never empty, in id order.
+    MaybeLinkedElsewhere(Vec<LinkedAt>),
     /// Nothing matches.
     New,
+}
+
+/// A Kontofux account and the connection that keeps it up to date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LinkedAt {
+    pub account: u64,
+    pub connection: u64,
 }
 
 /// What to do with one bank account.
@@ -52,6 +87,14 @@ pub enum LinkDecision {
     /// Create a new Kontofux account named `name` in the group `group` and
     /// link it.
     Create { group: String, name: String },
+    /// "Keep as a Separate Account": create it as for [`Self::Create`],
+    /// recorded as a separate copy of the account `original` (of that
+    /// one's original, if it is a copy itself): the same account at the
+    /// bank, kept twice (see [`Database::original_of`]).
+    Separate { group: String, name: String, original: u64 },
+    /// Take the Kontofux account `account` over from the connection that
+    /// keeps it up to date now (see [`Database::switch_account_source`]).
+    Switch { account: u64, start: SwitchStart },
     /// Leave it unlinked. An existing link through the connection is
     /// removed.
     Skip,
@@ -71,6 +114,12 @@ pub enum LinkError {
     CurrencyMismatch(u64),
     /// A new account needs a name.
     EmptyName,
+    /// The account can't switch to this connection (see
+    /// [`Database::switch_refusal`]).
+    SwitchRefused(u64, SwitchRefusal),
+    /// The day a switched account's bookings start from doesn't fit its
+    /// earlier source (see [`SwitchStart`]).
+    InvalidSwitchStart(u64),
 }
 
 impl fmt::Display for LinkError {
@@ -82,6 +131,10 @@ impl fmt::Display for LinkError {
             LinkError::DuplicateTarget(id) => write!(f, "account {id} was chosen for two bank accounts"),
             LinkError::CurrencyMismatch(id) => write!(f, "account {id} has a different currency"),
             LinkError::EmptyName => f.write_str("a new account needs a name"),
+            LinkError::SwitchRefused(id, refusal) => write!(f, "account {id} can't switch its source: {refusal}"),
+            LinkError::InvalidSwitchStart(id) => {
+                write!(f, "account {id} can't take bookings from that day on")
+            }
         }
     }
 }
@@ -120,6 +173,14 @@ fn same_account_number(a: &Option<String>, b: &Option<String>) -> bool {
 
 fn same_text(a: &Option<String>, b: &Option<String>) -> bool {
     non_empty(a) == non_empty(b)
+}
+
+/// The last four digits of an account or card number, however it is
+/// masked or spaced ("XXXX XXXX XXXX 1234", "4871********1234"); `None`
+/// with fewer than four digits.
+fn last_four_digits(number: &Option<String>) -> Option<[u8; 4]> {
+    let digits: Vec<u8> = non_empty(number)?.bytes().filter(u8::is_ascii_digit).collect();
+    digits.get(digits.len().checked_sub(4)?..)?.try_into().ok()
 }
 
 /// Whether `link` refers to the bank account `account`: by IBAN if both
@@ -276,6 +337,58 @@ impl Database {
         Some(removed)
     }
 
+    /// The accounts with `account`'s IBAN (their link's or their own) that
+    /// a connection other than `connection_id` keeps up to date, in id
+    /// order.
+    fn linked_elsewhere(&self, connection_id: Option<u64>, account: &BankAccount) -> Vec<LinkedAt> {
+        if non_empty(&account.iban).is_none() {
+            return Vec::new();
+        }
+        let mut linked: Vec<LinkedAt> = self
+            .account_links
+            .iter()
+            .filter(|link| Some(link.connection_id) != connection_id)
+            .filter(|link| {
+                same_iban(&link.iban, &account.iban)
+                    || self.account(link.account_id).is_some_and(|linked| same_iban(&linked.iban, &account.iban))
+            })
+            .map(|link| LinkedAt { account: link.account_id, connection: link.connection_id })
+            .collect();
+        linked.sort_unstable();
+        linked
+    }
+
+    /// For a bank account without an IBAN: the accounts of its type and
+    /// currency whose number ends in the same four digits that a
+    /// connection other than `connection_id` keeps up to date, in id
+    /// order.
+    fn maybe_linked_elsewhere(&self, connection_id: Option<u64>, account: &BankAccount) -> Vec<LinkedAt> {
+        let (None, Some(digits), Some(account_type), Some(currency)) = (
+            non_empty(&account.iban),
+            last_four_digits(&account.account_number),
+            account.account_type,
+            account.currency,
+        ) else {
+            return Vec::new();
+        };
+        let mut linked: Vec<LinkedAt> = self
+            .account_links
+            .iter()
+            .filter(|link| Some(link.connection_id) != connection_id)
+            .filter(|link| {
+                self.account(link.account_id).is_some_and(|linked| {
+                    linked.account_type == account_type
+                        && linked.currency() == currency
+                        && (last_four_digits(&link.account_number) == Some(digits)
+                            || last_four_digits(&linked.account_number) == Some(digits))
+                })
+            })
+            .map(|link| LinkedAt { account: link.account_id, connection: link.connection_id })
+            .collect();
+        linked.sort_unstable();
+        linked
+    }
+
     /// Suggests, for each of `accounts` (reported by the bank through
     /// `connection_id`, or through a connection not stored yet if `None`),
     /// how to link it. See the module documentation for the rules.
@@ -295,15 +408,24 @@ impl Database {
                     .filter(|candidate| !linked_ids.contains(&candidate.id))
                     .filter_map(|candidate| similarity(candidate, account).map(|s| (s, candidate.id)))
                     .collect();
-                let Some(best) = scored.iter().map(|(s, _)| *s).max() else {
-                    return LinkProposal::New;
-                };
-                let mut ids: Vec<u64> = scored.iter().filter(|(s, _)| *s == best).map(|(_, id)| *id).collect();
+                let best = scored.iter().map(|(s, _)| *s).max();
+                let mut ids: Vec<u64> = scored.iter().filter(|(s, _)| Some(*s) == best).map(|(_, id)| *id).collect();
                 ids.sort_unstable();
-                if ids.len() == 1 {
-                    LinkProposal::Match(ids[0])
-                } else {
-                    LinkProposal::Ambiguous(ids)
+                let linked = self.linked_elsewhere(connection_id, account);
+                if !linked.is_empty() {
+                    return LinkProposal::LinkedElsewhere { linked, unlinked: ids };
+                }
+                match ids.as_slice() {
+                    [] => {
+                        let maybe = self.maybe_linked_elsewhere(connection_id, account);
+                        if maybe.is_empty() {
+                            LinkProposal::New
+                        } else {
+                            LinkProposal::MaybeLinkedElsewhere(maybe)
+                        }
+                    }
+                    [id] => LinkProposal::Match(*id),
+                    _ => LinkProposal::Ambiguous(ids),
                 }
             })
             .collect();
@@ -348,6 +470,9 @@ impl Database {
                 }
                 !refers
             });
+            // The day a switched account's bookings come from this
+            // connection.
+            let mut switched_on = None;
             let target = match decision {
                 LinkDecision::Skip => None,
                 LinkDecision::Link(id) => {
@@ -361,15 +486,23 @@ impl Database {
                     }
                     Some(*id)
                 }
-                LinkDecision::Create { group, name } => {
-                    let currency = account.currency.unwrap_or(Currency::EUR);
-                    let account_type = account.account_type.unwrap_or(AccountType::Checking);
-                    let id =
-                        self.add_account(group, name.trim().to_owned(), account_type, Money::from_minor(0, currency));
+                LinkDecision::Create { group, name } => Some(self.create_linked_account(account, group, name)),
+                LinkDecision::Separate { group, name, original } => {
+                    let original = self.bank_account_of(*original);
+                    let id = self.create_linked_account(account, group, name);
+                    // Checked: the original is no copy, the new account
+                    // has none.
                     if let Some(created) = self.account_mut(id) {
-                        fill_missing_details(created, account);
+                        created.same_as = Some(original);
                     }
                     Some(id)
+                }
+                LinkDecision::Switch { account: id, start } => {
+                    switched_on = self.take_over_link(*id, *start);
+                    if let Some(existing) = self.account_mut(*id) {
+                        fill_missing_details(existing, account);
+                    }
+                    Some(*id)
                 }
             };
             if let Some(account_id) = target {
@@ -387,12 +520,24 @@ impl Database {
                     depot_synced_through: previous.and_then(|link| link.depot_synced_through),
                     backfill_due: previous.is_some_and(|link| link.backfill_due),
                     statement_fetch: previous.map(|link| link.statement_fetch).unwrap_or_default(),
-                    source_start: previous.and_then(|link| link.source_start),
+                    source_start: switched_on.or_else(|| previous.and_then(|link| link.source_start)),
                 });
             }
             result.push(target);
         }
         Ok(result)
+    }
+
+    /// Adds the Kontofux account for the bank account `account`, named
+    /// `name` in the group `group`, with the bank's details; its id.
+    fn create_linked_account(&mut self, account: &BankAccount, group: &str, name: &str) -> u64 {
+        let currency = account.currency.unwrap_or(Currency::EUR);
+        let account_type = account.account_type.unwrap_or(AccountType::Checking);
+        let id = self.add_account(group, name.trim().to_owned(), account_type, Money::from_minor(0, currency));
+        if let Some(created) = self.account_mut(id) {
+            fill_missing_details(created, account);
+        }
+        id
     }
 
     fn check_link_decisions(
@@ -404,6 +549,16 @@ impl Database {
             return Err(LinkError::UnknownConnection(connection_id));
         }
         let mut targets = Vec::new();
+        let mut take = |id: u64| match targets.contains(&id) {
+            true => Err(LinkError::DuplicateTarget(id)),
+            false => {
+                targets.push(id);
+                Ok(())
+            }
+        };
+        let same_currency = |account: &BankAccount, target: &Account| {
+            account.currency.is_none_or(|currency| currency == target.currency())
+        };
         for (account, decision) in decisions {
             match decision {
                 LinkDecision::Skip => {}
@@ -412,12 +567,18 @@ impl Database {
                         return Err(LinkError::EmptyName);
                     }
                 }
+                LinkDecision::Separate { name, original, .. } => {
+                    if name.trim().is_empty() {
+                        return Err(LinkError::EmptyName);
+                    }
+                    let original = self.bank_account_of(*original);
+                    if self.account(original).is_none_or(|account| account.same_as.is_some()) {
+                        return Err(LinkError::UnknownAccount(original));
+                    }
+                }
                 LinkDecision::Link(id) => {
                     let target = self.account(*id).ok_or(LinkError::UnknownAccount(*id))?;
-                    if targets.contains(id) {
-                        return Err(LinkError::DuplicateTarget(*id));
-                    }
-                    targets.push(*id);
+                    take(*id)?;
                     if let Some(link) = self.account_link(*id) {
                         // A link through this connection to one of the
                         // bank accounts decided on here gets replaced.
@@ -427,7 +588,20 @@ impl Database {
                             return Err(LinkError::AccountAlreadyLinked(*id));
                         }
                     }
-                    if account.currency.is_some_and(|currency| currency != target.currency()) {
+                    if !same_currency(account, target) {
+                        return Err(LinkError::CurrencyMismatch(*id));
+                    }
+                }
+                LinkDecision::Switch { account: id, start } => {
+                    let target = self.account(*id).ok_or(LinkError::UnknownAccount(*id))?;
+                    take(*id)?;
+                    if let Some(refusal) = self.switch_refusal(*id, Some(connection_id), account) {
+                        return Err(LinkError::SwitchRefused(*id, refusal));
+                    }
+                    if self.switch_day(*id, *start).is_none() {
+                        return Err(LinkError::InvalidSwitchStart(*id));
+                    }
+                    if !same_currency(account, target) {
                         return Err(LinkError::CurrencyMismatch(*id));
                     }
                 }
@@ -586,8 +760,12 @@ mod tests {
             db.propose_account_links(Some(connection), std::slice::from_ref(&bank_account)),
             [LinkProposal::Linked(giro)]
         );
-        // Through another (new) connection the account is taken.
-        assert_eq!(db.propose_account_links(None, &[bank_account]), [LinkProposal::New]);
+        // Another (new) connection finds it kept up to date by this one.
+        let elsewhere = LinkedAt { account: giro, connection };
+        assert_eq!(
+            db.propose_account_links(None, &[bank_account]),
+            [LinkProposal::LinkedElsewhere { linked: vec![elsewhere], unlinked: Vec::new() }]
+        );
     }
 
     fn services(balance: Availability) -> AccountServices {

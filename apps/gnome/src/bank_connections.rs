@@ -643,7 +643,8 @@ impl Connections {
         let Some(app) = self.app() else {
             return;
         };
-        let Some(form) = app.with_database(|database| Rc::new(AccountLinkForm::new(database, Some(id), &accounts)))
+        let Some(form) = app
+            .with_database(|database| Rc::new(AccountLinkForm::new(database, Some(id), &accounts, &connection.name)))
         else {
             return;
         };
@@ -657,28 +658,41 @@ impl Connections {
         form.connect_changed(update);
         let weak = Rc::downgrade(self);
         let form_for_click = Rc::clone(&form);
-        apply.connect_clicked(move |_| {
+        let kind = connection.kind.clone();
+        let source = connection.name.clone();
+        apply.connect_clicked(move |button| {
             let (Some(connections), Some(decisions)) = (weak.upgrade(), form_for_click.decisions(&group)) else {
                 return;
             };
             let Some(app) = connections.app() else {
                 return;
             };
-            let link = |database: &mut kontofux_core::Database| {
-                let linked = database.link_bank_accounts(id, &decisions)?;
-                kontofux_banking_app::reference::preset_all(database, id);
-                Ok::<_, kontofux_core::LinkError>(linked)
-            };
-            match app.core().try_mutate(Change::Ledger, link) {
-                Some(Ok(_)) => {
-                    connections.rebuild(Some(id));
+            // Once, until the questions before switches are answered.
+            button.set_sensitive(false);
+            let (button, kind, source) = (button.clone(), kind.clone(), source.clone());
+            glib::spawn_future_local(async move {
+                let confirmed =
+                    bank_setup::confirm_switches(&connections.dialog, &app, decisions, &source, &kind).await;
+                button.set_sensitive(true);
+                let Some(decisions) = confirmed else {
+                    return;
+                };
+                match kontofux_app::source_switch::link_accounts(app.core(), id, &decisions) {
+                    Some(Ok(linked)) => {
+                        connections.rebuild(Some(id));
+                        bank_setup::offer_undo(&app, &linked, &decisions);
+                    }
+                    Some(Err(error)) => {
+                        log::error!("Could not link the accounts: {error}");
+                        alert(
+                            &connections.dialog,
+                            &gettext("Could Not Link the Accounts"),
+                            &accounts_not_linked_text(),
+                        );
+                    }
+                    None => {}
                 }
-                Some(Err(error)) => {
-                    log::error!("Could not link the accounts: {error}");
-                    alert(&connections.dialog, &gettext("Could Not Link the Accounts"), &accounts_not_linked_text());
-                }
-                None => {}
-            }
+            });
         });
         self.navigation.push(&page(&gettext("Accounts"), &form.widget, Some(&apply)));
     }
