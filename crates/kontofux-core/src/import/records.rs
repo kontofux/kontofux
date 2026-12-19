@@ -41,6 +41,8 @@ pub struct ImportBatch {
     pub profile: Option<ProfileUsed>,
     /// The accounts it went into, ascending.
     pub accounts: Vec<u64>,
+    /// What the import did; removing it ("Remove Import") leaves them as
+    /// they are (`Database::transactions_of_import` counts what is left).
     pub counts: ImportCounts,
 }
 

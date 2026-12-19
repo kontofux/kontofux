@@ -980,12 +980,13 @@ origin_account_id, import_batch }`:
   account, so that account's next data still recognises it (and the moved
   transaction doesn't count as the new account's own booking). Cleared
   when the origin account is deleted (account ids are reused).
-- `import_batch`: `ImportedIn { batch, edited, reported_by_bank }`, the
+- `import_batch`: `ImportedIn { batch, edited, reported_by_bank, also_in }`, the
   import of a file that brought the transaction in (§9 "Possible duplicates
   and Remove Import"); `edited` once the user changed
   it through `Database::update_transaction`, `reported_by_bank` once a bank
-  sync recognised it as one of its bookings. Set only by the import itself,
-  never taken from a file or a sync.
+  sync recognised it as one of its bookings, `also_in` a later import whose
+  file holds it too. Set only by the import itself, never taken from a file
+  or a sync.
 
 Fingerprint scheme **fp1** (`fingerprint.rs`, frozen): BLAKE2s-256 over a
 domain-separated, length-prefixed encoding of booking date, amount (minor
@@ -3053,11 +3054,14 @@ cross-source keys, deleted bookings), an import looks for possible
 duplicates (`kontofux-core/src/import/duplicates.rs`): a new entry of the
 file and a booked transaction of the account from another source (a bank
 sync, another file format, an entry made by hand) that no entry is
-recognised as, with the same amount and booking dates at most three days
+recognised as (by any statement of the file: all are recognised before
+any is paired), with the same amount and booking dates at most three days
 apart (or one's booking date the other's value date). They are paired one
 to one (also across the statements of one file), a similar counterparty
 first, then the nearest date; a pair is strong if neither side has another
-candidate and the counterparties are similar or the dates equal. The
+candidate (among all new entries of the file into the account) and the
+counterparties are similar (words naming the kind of booking or a legal
+form don't count) or the booking dates equal. The
 preview lists them (`ImportOutcome::possible_duplicates`, each naming the
 statement, the entry and the stored transaction); the user's
 `DuplicateDecisions` (strong ones preselected "Skip") go with the import,
@@ -3071,17 +3075,21 @@ Every import is recorded (`Database::import_file` → `ImportBatch`, also
 when it brought nothing new), and its new transactions name it
 (`ImportedIn`). "Remove Import" (`Database::import_removal` says what it
 would do, `remove_import` does it; `App::remove_import` as one change with
-an undo) removes the import's transactions that are still as it stored
-them. It keeps those the user worked on (`ImportRemoval::changed`: edited,
-moved, a category, transfer mark, comment, reviewed mark, attachment or a
-chosen depot link, or other content than the fingerprint's) and those a
+an undo, after a backup of the reason "Before an import") removes the
+import's transactions that are still as it stored them, and hands those a
+later import in the history holds too (recognised, or skipped as a possible
+duplicate of it: `ImportedIn::also_in`) over to that import. It keeps those the user worked on (`ImportRemoval::changed`: edited,
+moved, a category, transfer mark, comment, reviewed mark, attachment, a
+recurring-payment mark or a chosen depot link, or other content than the
+fingerprint's) and those a
 bank sync reported since (`reported_by_bank`: the next sync would not bring
 them back). The removed ones are not remembered as deleted, so the file can
 be imported again; their links (a payment order's match, a depot entry's
 automatic link) go as with a deletion. The record goes when nothing of the
-import is left. What the import changed beyond its own transactions stays:
-details it completed, a balance it took over, payments it recognised,
-pending entries its bookings replaced.
+import is left; its counts stay what the import did. What the import
+changed beyond its own transactions stays: details it completed, a balance
+it took over, pending entries its bookings replaced, a payment order's
+recorded state.
 
 ### Electronic statements
 

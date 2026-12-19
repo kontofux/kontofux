@@ -8,11 +8,16 @@
 //! "Remove Import": taking the transactions an import brought in out again,
 //! later, from the import history. Only those that are still as the import
 //! stored them go; what the user has worked on stays (see
-//! [`ImportRemoval`]), and so does what a bank sync has reported since. The
+//! [`ImportRemoval`]), and so does what a bank sync has reported since. One
+//! a later recorded import holds too is handed over to that import. The
 //! removed ones are not remembered as deleted, so the file can be imported
-//! again. What the import changed beyond its own transactions stays: details
-//! it completed on transactions that were there, a balance it took over,
-//! payments it recognised, pending entries its bookings replaced.
+//! again; a payment order or a depot entry matched with one loses that
+//! match, as with a deletion. What the import changed beyond its own
+//! transactions stays: details it completed on transactions that were
+//! there, a balance it took over, pending entries its bookings replaced, a
+//! payment order's recorded state. The record's counts stay what the import
+//! did; [`Database::transactions_of_import`] says how many of its
+//! transactions are left.
 
 use std::collections::HashSet;
 
@@ -26,16 +31,25 @@ pub struct ImportRemoval {
     pub removed: Vec<u64>,
     /// Changed by the user since: edited, moved to another account, given a
     /// category, a transfer mark, a comment, the reviewed mark or an
-    /// attachment, or linked to a security entry. Kept.
+    /// attachment, marked as a recurring payment, or linked to a security
+    /// entry. Kept.
     pub changed: Vec<u64>,
     /// Reported by a bank sync since: they stand for the bank's bookings,
     /// which the next sync wouldn't bring back. Kept.
     pub reported_by_bank: Vec<u64>,
+    /// Unchanged, but a later import still in the history holds them too
+    /// ([`crate::ImportedIn::also_in`]): kept as that import's.
+    pub also_imported: Vec<u64>,
 }
 
 impl ImportRemoval {
     /// How many stay.
     pub fn kept(&self) -> usize {
+        self.still_named() + self.also_imported.len()
+    }
+
+    /// How many stay with the import: then its record stays too.
+    fn still_named(&self) -> usize {
         self.changed.len() + self.reported_by_bank.len()
     }
 }
@@ -54,6 +68,8 @@ impl Database {
                 &mut removal.reported_by_bank
             } else if imported.edited || self.changed_since_import(tx) {
                 &mut removal.changed
+            } else if self.later_import(imported).is_some() {
+                &mut removal.also_imported
             } else {
                 &mut removal.removed
             };
@@ -63,20 +79,45 @@ impl Database {
     }
 
     /// Removes the transactions the import `batch` brought in that are
-    /// still as it stored them, and says what it did ([`ImportRemoval`]).
-    /// The record goes too, unless transactions of it stay. `None` if there
-    /// is no record of it; an error (and nothing changed) if a balance
-    /// would overflow.
+    /// still as it stored them, hands those a later import holds too over
+    /// to it, and says what it did ([`ImportRemoval`]). The record goes too,
+    /// unless transactions of it stay. `None` if there is no record of it;
+    /// an error (and nothing changed) if a balance would overflow.
     pub fn remove_import(&mut self, batch: u64) -> Result<Option<ImportRemoval>, MoneyError> {
         let Some(removal) = self.import_removal(batch) else {
             return Ok(None);
         };
         let ids: HashSet<u64> = removal.removed.iter().copied().collect();
         self.remove_transactions_remembering(&ids, false)?;
-        if removal.kept() == 0 {
+        let handed_over: HashSet<u64> = removal.also_imported.iter().copied().collect();
+        let later: Vec<(u64, u64)> = self
+            .transactions
+            .iter()
+            .filter(|tx| handed_over.contains(&tx.id))
+            .filter_map(|tx| Some((tx.id, self.later_import(tx.provenance.import_batch?)?)))
+            .collect();
+        for (id, later) in later {
+            if let Some(tx) = self.transactions.by_id_mut(id) {
+                tx.provenance.import_batch = Some(crate::ImportedIn::new(later));
+            }
+        }
+        if removal.still_named() == 0 {
             self.import_batches.retain(|recorded| recorded.id != batch);
         }
         Ok(Some(removal))
+    }
+
+    /// How many transactions the import `batch` brought in are left (also
+    /// those handed over to it), for its record in the history.
+    pub fn transactions_of_import(&self, batch: u64) -> usize {
+        self.transactions.iter().filter(|tx| tx.provenance.import_batch.is_some_and(|i| i.batch == batch)).count()
+    }
+
+    /// The later import `imported` names that holds the transaction too, if
+    /// its record is still there.
+    fn later_import(&self, imported: crate::ImportedIn) -> Option<u64> {
+        let later = imported.also_in?.get();
+        (later != imported.batch && self.import_batch(later).is_some()).then_some(later)
     }
 
     /// Whether the user changed `tx` since an import brought it in in a way
@@ -85,7 +126,8 @@ impl Database {
     fn changed_since_import(&self, tx: &Transaction) -> bool {
         let moved = tx.provenance.origin_account_id.is_some_and(|origin| origin != tx.account_id);
         let content = tx.provenance.fingerprint.is_some_and(|stored| stored.key != tx.fingerprint_key());
-        moved || content || self.has_user_data(tx)
+        let recurring = self.report_settings.manual_recurring.iter().any(|marked| marked.transaction == tx.id);
+        moved || content || recurring || self.has_user_data(tx)
     }
 }
 

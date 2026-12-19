@@ -8,9 +8,9 @@
 //! Applying an imported account statement to the database: its
 //! transactions, merged like a sync's, and its closing balance.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use super::duplicates::{DuplicateDecisions, PossibleCheck, PossibleDuplicate};
+use super::duplicates::{BookingKey, DuplicateDecisions, PossibleCheck, PossibleDuplicate};
 use super::records::{ImportCounts, ProfileUsed};
 use crate::sync::{BankStatement, Merge};
 use crate::{Database, Date, ImportFormat, ImportedIn, Money, Timestamp, Transaction};
@@ -200,17 +200,29 @@ impl Database {
         now: Timestamp,
     ) -> ImportOutcome {
         let mut outcome = ImportOutcome { batch, ..ImportOutcome::default() };
+        // What every statement recognises, before any is merged: no
+        // statement pairs a booking another one is, and whether a booking
+        // has another candidate counts the whole file.
         let mut taken = HashSet::new();
+        let mut file_entries: HashMap<u64, Vec<BookingKey>> = HashMap::new();
+        for part in parts.iter().filter(|part| self.account(part.account_id).is_some()) {
+            let (transactions, _, _) = self.importable(part.statement, part.account_id, None);
+            let (recognised, new) = self.recognised_by(part.account_id, transactions);
+            taken.extend(recognised);
+            file_entries.entry(part.account_id).or_default().extend(new);
+        }
         for part in parts {
             if self.account(part.account_id).is_none() {
                 outcome.summaries.push(ImportSummary::default());
                 continue;
             }
             let mut check = PossibleCheck {
+                batch,
                 statement: part.position,
                 entries: Vec::new(),
                 decisions,
                 taken: &mut taken,
+                file_entries: file_entries.get(&part.account_id).map_or(&[], Vec::as_slice),
                 found: Vec::new(),
                 left_out: 0,
             };
@@ -270,6 +282,36 @@ impl Database {
         outcome.summaries.first().copied().unwrap_or_default()
     }
 
+    /// The entries of `statement` an import into `account_id` merges, each
+    /// naming `batch`, with their indices in the statement, and how many are
+    /// left out for another currency than the account's: such a booking
+    /// can't be one of its bookings (a file that names no currency, like
+    /// QIF, is read in one the user may not have meant), and is never
+    /// stored with a wrong currency.
+    fn importable(
+        &self,
+        statement: &ParsedStatement,
+        account_id: u64,
+        batch: Option<u64>,
+    ) -> (Vec<Transaction>, Vec<usize>, usize) {
+        let account_currency = self.account(account_id).map(|account| account.currency());
+        let mut other_currency = 0;
+        let mut transactions = Vec::with_capacity(statement.transactions.len());
+        let mut entries = Vec::with_capacity(statement.transactions.len());
+        for (index, tx) in statement.transactions.iter().enumerate() {
+            if account_currency.is_some_and(|currency| tx.amount.currency() != currency) {
+                other_currency += 1;
+                continue;
+            }
+            let mut tx = tx.clone();
+            // What a file says is never taken for membership in an import.
+            tx.provenance.import_batch = batch.map(ImportedIn::new);
+            transactions.push(tx);
+            entries.push(index);
+        }
+        (transactions, entries, other_currency)
+    }
+
     /// [`Self::import_transactions`] as a part of an import: its new
     /// transactions name `batch`, and possible duplicates go as `check`
     /// says.
@@ -282,24 +324,8 @@ impl Database {
         today: Date,
         now: Timestamp,
     ) -> ImportSummary {
-        // A booking in another currency than the account's can't be one of
-        // its bookings (a file that names no currency, like QIF, is read in
-        // one the user may not have meant): it is left out and counted,
-        // never stored with a wrong currency.
-        let account_currency = self.account(account_id).map(|account| account.currency());
-        let mut other_currency = 0;
-        let mut transactions = Vec::with_capacity(statement.transactions.len());
-        for (index, tx) in statement.transactions.iter().enumerate() {
-            if account_currency.is_some_and(|currency| tx.amount.currency() != currency) {
-                other_currency += 1;
-                continue;
-            }
-            let mut tx = tx.clone();
-            // What a file says is never taken for membership in an import.
-            tx.provenance.import_batch = batch.map(ImportedIn::new);
-            transactions.push(tx);
-            check.entries.push(index);
-        }
+        let (transactions, entries, other_currency) = self.importable(statement, account_id, batch);
+        check.entries = entries;
         let merged = self.merge_transactions(account_id, transactions, None, Merge::Import(check));
 
         let mut balance_updated = false;

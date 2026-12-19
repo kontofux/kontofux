@@ -114,6 +114,7 @@ pub(crate) mod tests {
         PluginId, PluginKind, PluginLogin, PluginSetting, PluginSettings, PluginVersion, SignerId,
     };
     use kontofux_model::ImportProfile;
+    use std::num::NonZeroU64;
 
     /// A database exercising every persisted type and enum variant, with
     /// deterministic content. `tests/fixtures/db-v5-sample.kfxdb` holds
@@ -319,8 +320,16 @@ pub(crate) mod tests {
                 transaction(3, TransactionSource::FileImport(ImportFormat::Mt940)),
                 transaction(4, TransactionSource::BankSync { connection_id: 1 }),
                 imported(5, ImportFormat::Csv, Some(ImportedIn::new(1))),
-                imported(6, ImportFormat::Qif, Some(ImportedIn { batch: 3, edited: true, reported_by_bank: false })),
-                imported(7, ImportFormat::Ofx, Some(ImportedIn { batch: 2, edited: false, reported_by_bank: true })),
+                imported(
+                    6,
+                    ImportFormat::Qif,
+                    Some(ImportedIn { batch: 3, edited: true, reported_by_bank: false, also_in: None }),
+                ),
+                imported(
+                    7,
+                    ImportFormat::Ofx,
+                    Some(ImportedIn { batch: 2, edited: false, reported_by_bank: true, also_in: NonZeroU64::new(4) }),
+                ),
                 imported(8, ImportFormat::Spreadsheet, None),
             ]
             .into(),

@@ -305,6 +305,8 @@ fn a_stored_booking_is_paired_with_one_entry_of_a_file_only() {
     let preview =
         db.account_snapshot(account).unwrap().import_parts(&parts, &DuplicateDecisions::default(), TODAY, NOW);
     assert_eq!(preview.possible_duplicates.len(), 1, "{:?}", preview.possible_duplicates);
+    let confidence = preview.possible_duplicates[0].confidence;
+    assert_eq!(confidence, DuplicateConfidence::Weak, "the other statement has a candidate too");
     let mut skip_all = DuplicateDecisions::default();
     for statement in 0..2 {
         let candidate = PossibleDuplicate { statement, ..preview.possible_duplicates[0] };
@@ -350,7 +352,7 @@ fn what_a_file_says_about_membership_is_never_believed() {
     let (mut db, account) = setup();
     let forged = Transaction {
         provenance: TransactionProvenance {
-            import_batch: Some(ImportedIn { batch: 77, edited: true, reported_by_bank: true }),
+            import_batch: Some(ImportedIn { batch: 77, edited: true, reported_by_bank: true, also_in: None }),
             ..csv_entry("Shop", -100, day(3)).provenance
         },
         ..csv_entry("Shop", -100, day(3))
@@ -441,4 +443,84 @@ fn a_sync_never_brings_membership_in_an_import() {
     entry.provenance.import_batch = Some(ImportedIn::new(1));
     sync(&mut db, account, vec![entry]);
     assert_eq!(db.transactions[0].provenance.import_batch, None);
+}
+
+/// A synced booking that a statement of a file is (by its purpose), and,
+/// in another statement, a payment of the same amount a day later that
+/// only amount and date tie to it.
+fn recognised_and_similar(recognised_first: bool) -> (Database, u64, Vec<ParsedStatement>) {
+    let (mut db, account) = setup();
+    let purpose = "Rechnung 2026-0815 Stadtwerke";
+    sync(&mut db, account, vec![booking("Stadtwerke", purpose, -6_000, day(10))]);
+    let same = statement(vec![Transaction { purpose: purpose.into(), ..csv_entry("STADTWERKE", -6_000, day(10)) }]);
+    let another = statement(vec![csv_entry("STADTWERKE", -6_000, day(11))]);
+    let statements = if recognised_first { vec![same, another] } else { vec![another, same] };
+    (db, account, statements)
+}
+
+#[test]
+fn no_statement_pairs_a_booking_another_statement_of_the_file_is() {
+    for recognised_first in [true, false] {
+        let (mut db, account, statements) = recognised_and_similar(recognised_first);
+        let parts: Vec<ImportPart> = statements
+            .iter()
+            .enumerate()
+            .map(|(position, statement)| ImportPart { position, statement, account_id: account })
+            .collect();
+        let preview =
+            db.account_snapshot(account).unwrap().import_parts(&parts, &DuplicateDecisions::default(), TODAY, NOW);
+        assert!(preview.possible_duplicates.is_empty(), "{recognised_first}: {:?}", preview.possible_duplicates);
+
+        let outcome = db.import_file(&record(), &parts, &DuplicateDecisions::default(), TODAY, NOW);
+
+        let imported: usize = outcome.summaries.iter().map(|summary| summary.imported).sum();
+        assert_eq!(imported, 1, "{recognised_first}: the second payment is a booking of its own");
+        assert!(db.transactions.iter().all(|tx| !tx.extras.has(keys::POSSIBLE_DUPLICATE)));
+    }
+}
+
+fn camt(entry: Transaction) -> Transaction {
+    Transaction {
+        provenance: TransactionProvenance {
+            source: TransactionSource::FileImport(ImportFormat::Camt),
+            ..TransactionProvenance::default()
+        },
+        ..entry
+    }
+}
+
+#[test]
+fn a_later_import_that_holds_a_booking_too_is_noted_on_it() {
+    let (mut db, account) = setup();
+    let purpose = "Beitrag Verein 2026 Mitglied 4711";
+    let file = statement(vec![
+        Transaction { purpose: purpose.into(), ..csv_entry("Verein", -3_000, day(5)) },
+        csv_entry("Kiosk", -250, day(5)),
+    ]);
+    let first = import(&mut db, account, &file, &DuplicateDecisions::default()).batch.unwrap();
+    // The camt file of the account: the club's fee by its purpose, the
+    // kiosk as a possible duplicate the user skips.
+    let other = statement(vec![
+        camt(booking("VEREIN E.V.", purpose, -3_000, day(5))),
+        camt(booking("KIOSK AM PLATZ", "Kartenzahlung", -250, day(6))),
+    ]);
+    let preview = db.account_snapshot(account).unwrap().import_parts(
+        &[ImportPart { position: 0, statement: &other, account_id: account }],
+        &DuplicateDecisions::default(),
+        TODAY,
+        NOW,
+    );
+    let decisions = DuplicateDecisions::preselected(&preview.possible_duplicates);
+    let record = ImportRecord { file_name: "camt.xml".into(), format: ImportFormat::Camt, profile: None };
+    let part = ImportPart { position: 0, statement: &other, account_id: account };
+    let second = db.import_file(&record, &[part], &decisions, TODAY, NOW).batch.unwrap();
+
+    let named: Vec<Option<ImportedIn>> = db.transactions.iter().map(|tx| tx.provenance.import_batch).collect();
+    let also = |batch| Some(ImportedIn { also_in: std::num::NonZeroU64::new(second), ..ImportedIn::new(batch) });
+    assert_eq!(named, [also(first), also(first)]);
+
+    // A third import of the first file names its own record only while
+    // the second one is gone.
+    import(&mut db, account, &file, &DuplicateDecisions::default());
+    assert!(db.transactions.iter().all(|tx| tx.provenance.import_batch == also(first)));
 }

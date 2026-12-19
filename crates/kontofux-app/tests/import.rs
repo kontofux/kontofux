@@ -203,3 +203,41 @@ fn a_possible_duplicate_the_user_skips_is_not_imported() {
     let recorded = fixture.app.with_database(|db| db.import_batch(result.batch.unwrap()).cloned()).flatten().unwrap();
     assert_eq!(recorded.counts.skipped, 1);
 }
+
+#[test]
+fn removing_an_import_backs_up_first() {
+    let fixture = Fixture::unlocked("import-remove-backup");
+    let (result, _) = fixture.app.import_statements(&into_new_account(&fixture, statement(2)), TODAY).unwrap();
+    let wait_for = |count: usize| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while backups(&fixture) < count {
+            assert!(std::time::Instant::now() < deadline, "no backup");
+            fixture.host.run_ready();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_for(1);
+
+    fixture.app.remove_import(result.batch.unwrap()).unwrap().unwrap();
+
+    wait_for(2);
+    assert_eq!(purposes(&fixture), Vec::<String>::new());
+}
+
+#[test]
+fn handing_an_import_s_entries_over_to_a_later_one_can_be_undone() {
+    let fixture = Fixture::unlocked("import-hand-over");
+    let (first, _) = fixture.app.import_statements(&into_new_account(&fixture, statement(2)), TODAY).unwrap();
+    let again =
+        ImportPlan { targets: vec![Target::Existing(giro(&fixture))], ..into_new_account(&fixture, statement(2)) };
+    let (second, _) = fixture.app.import_statements(&again, TODAY).unwrap();
+
+    let (removal, undo) = fixture.app.remove_import(first.batch.unwrap()).unwrap().unwrap();
+
+    assert_eq!((removal.removed.len(), removal.also_imported.len()), (0, 2));
+    let named =
+        |fixture: &Fixture| fixture.app.with_database(|db| db.transactions_of_import(second.batch.unwrap())).unwrap();
+    assert_eq!(named(&fixture), 2);
+    assert_eq!(fixture.app.undo(undo.expect("a change")), UndoOutcome::Restored);
+    assert_eq!(named(&fixture), 0);
+}

@@ -101,7 +101,7 @@ pub use statements::{BankStatement, MAX_STATEMENTS_PER_ACCOUNT};
 use crate::depot::merge::{HoldingsUpdate, SyncHoldings, SyncedMovements};
 use crate::extras::{keys, Scope};
 use crate::fingerprint::{OccurrenceCounter, TransactionFingerprint};
-use crate::import::duplicates::{self, DuplicateDecision, PossibleCheck, PossibleDuplicate};
+use crate::import::duplicates::{self, BookingKey, DuplicateDecision, PossibleCheck, PossibleDuplicate};
 use crate::{
     AccountType, BankExtras, Database, Date, DismissedBooking, Money, Timestamp, Transaction, TransactionSource,
 };
@@ -505,35 +505,36 @@ impl Database {
         };
         let stale = self.transactions.extract(is_stale);
 
-        // What this account's data brought in before, wherever the user has
-        // moved it since (and nothing other accounts' data brought in).
-        let of_account = |tx: &Transaction| match tx.provenance.origin_account_id {
-            Some(origin) => origin == account_id,
-            None => tx.account_id == account_id,
-        };
         let account = self.account(account_id).cloned();
         let earlier = account.as_ref().and_then(EarlierReading::of);
-        let bookings = Bookings {
-            stored: self.transactions.iter().enumerate().filter(|(_, tx)| of_account(tx)).collect(),
-            dismissed: self.dismissed_bookings.iter().filter(|d| d.account_id == account_id).collect(),
-        };
+        let bookings = self.bookings_of(account_id);
         let Recognised { entries, stored: recognised } = recognise(&bookings, &incoming, earlier.as_ref());
         let mut check = match merge {
             Merge::Import(check) => Some(check),
             Merge::Sync => None,
         };
         let possible = match &mut check {
-            Some(check) => possible_duplicates(&bookings, &incoming, &entries, &recognised, check.taken),
+            Some(check) => {
+                possible_duplicates(&bookings, &incoming, &entries, &recognised, check.taken, check.file_entries)
+            }
             None => vec![None; incoming.len()],
         };
         drop(bookings);
-        if check.is_none() {
-            self.note_reported_by_bank(&recognised);
+        match &mut check {
+            None => self.note_reported_by_bank(&recognised),
+            Some(check) => {
+                // Taken for the file's later statements too.
+                check.taken.extend(recognised.iter().map(|&index| self.transactions[index].id));
+                if let Some(batch) = check.batch {
+                    self.note_also_in(recognised.iter().copied(), batch);
+                }
+            }
         }
         let own_iban = account.as_ref().and_then(|account| account.iban.as_deref());
         let first_inserted = self.transactions.len();
+        let mut skipped = Vec::new();
         for (position, ((mut tx, entry), possible)) in incoming.into_iter().zip(entries).zip(possible).enumerate() {
-            if let (Some(check), Some((existing, confidence))) = (&mut check, possible) {
+            if let (Some(check), Some((index, existing, confidence))) = (&mut check, possible) {
                 check.taken.insert(existing);
                 let candidate = PossibleDuplicate {
                     statement: check.statement,
@@ -545,6 +546,7 @@ impl Database {
                 match check.decisions.decision(&candidate) {
                     Some(DuplicateDecision::Skip) => {
                         check.left_out += 1;
+                        skipped.push(index);
                         continue;
                     }
                     Some(DuplicateDecision::Import) => {}
@@ -573,6 +575,10 @@ impl Database {
             next_id = next_id.saturating_add(1);
             self.transactions.push(tx);
             outcome.inserted += 1;
+        }
+
+        if let Some(batch) = check.and_then(|check| check.batch) {
+            self.note_also_in(skipped.into_iter(), batch);
         }
 
         // Successors of the replaced pending entries first, then of the
@@ -623,6 +629,57 @@ impl Database {
             self.transactions.retain(|tx| !replaced_ids.contains(&tx.id));
         }
         outcome
+    }
+
+    /// The bookings `merge_transactions` recognises entries for
+    /// `account_id` among: what this account's data brought in before,
+    /// wherever the user has moved it since (and nothing other accounts'
+    /// data brought in), and what the user deleted of it.
+    fn bookings_of(&self, account_id: u64) -> Bookings<'_> {
+        let of_account = |tx: &Transaction| match tx.provenance.origin_account_id {
+            Some(origin) => origin == account_id,
+            None => tx.account_id == account_id,
+        };
+        Bookings {
+            stored: self.transactions.iter().enumerate().filter(|(_, tx)| of_account(tx)).collect(),
+            dismissed: self.dismissed_bookings.iter().filter(|d| d.account_id == account_id).collect(),
+        }
+    }
+
+    /// What a merge of `incoming` into `account_id` would recognise, without
+    /// merging: the ids of the stored transactions entries are (or may be),
+    /// and the new entries' keys. For pairing the possible duplicates of
+    /// every statement of a file with what all of them recognise.
+    pub(crate) fn recognised_by(
+        &self,
+        account_id: u64,
+        mut incoming: Vec<Transaction>,
+    ) -> (HashSet<u64>, Vec<BookingKey>) {
+        prepare(&mut incoming, account_id);
+        let account = self.account(account_id).cloned();
+        let earlier = account.as_ref().and_then(EarlierReading::of);
+        let Recognised { entries, stored } = recognise(&self.bookings_of(account_id), &incoming, earlier.as_ref());
+        let ids = stored.into_iter().map(|index| self.transactions[index].id).collect();
+        let new = incoming.iter().zip(&entries).filter(|(_, entry)| **entry == Entry::New);
+        (ids, new.map(|(tx, _)| BookingKey::of(tx)).collect())
+    }
+
+    /// Notes on the stored transactions at `indices` that another import
+    /// brought in that the import `batch` holds them too
+    /// ([`crate::ImportedIn::also_in`]), unless they name a later import
+    /// whose record is still there.
+    fn note_also_in(&mut self, indices: impl Iterator<Item = usize>, batch: u64) {
+        let Some(later) = std::num::NonZeroU64::new(batch) else { return };
+        for index in indices {
+            let due = self.transactions[index].provenance.import_batch.is_some_and(|imported| {
+                imported.batch != batch && imported.also_in.is_none_or(|named| self.import_batch(named.get()).is_none())
+            });
+            if due {
+                if let Some(imported) = &mut self.transactions.make_mut(index).provenance.import_batch {
+                    imported.also_in = Some(later);
+                }
+            }
+        }
     }
 
     /// Notes on the stored transactions at `indices` that an import brought
@@ -692,18 +749,20 @@ impl Database {
     }
 }
 
-/// For each entry of `incoming`, the stored transaction (by id) it may be
-/// as a possible duplicate, and how sure that is: only for new entries
-/// (`entries`), and only booked transactions of another source than the
-/// entry's that no entry is (`recognised`) and that no entry of the same
-/// import was paired with before (`taken`).
+/// For each entry of `incoming`, the stored transaction (by index and id)
+/// it may be as a possible duplicate, and how sure that is: only for new
+/// entries (`entries`), and only booked transactions of another source than
+/// the entry's that no entry is (`recognised`) and that the import didn't
+/// take otherwise (`taken`); `file_entries` are the new entries of the
+/// whole file into the account.
 fn possible_duplicates(
     bookings: &Bookings<'_>,
     incoming: &[Transaction],
     entries: &[Entry],
     recognised: &HashSet<usize>,
     taken: &HashSet<u64>,
-) -> Vec<Option<(u64, duplicates::DuplicateConfidence)>> {
+    file_entries: &[BookingKey],
+) -> Vec<Option<(usize, u64, duplicates::DuplicateConfidence)>> {
     let mut result = vec![None; incoming.len()];
     // The entries of a file share their source; any that didn't would be
     // paired among their own source's.
@@ -715,9 +774,10 @@ fn possible_duplicates(
     }
     let mut paired: HashSet<u64> = HashSet::new();
     for source in sources {
-        let stored: Vec<&Transaction> = bookings
+        let stored: Vec<(usize, &Transaction)> = bookings
             .stored
             .iter()
+            .copied()
             .filter(|(index, tx)| {
                 tx.status.is_booked()
                     && tx.provenance.source != source
@@ -725,16 +785,17 @@ fn possible_duplicates(
                     && !taken.contains(&tx.id)
                     && !paired.contains(&tx.id)
             })
-            .map(|(_, tx)| *tx)
             .collect();
+        let transactions: Vec<&Transaction> = stored.iter().map(|(_, tx)| *tx).collect();
         let positions: Vec<usize> = (0..incoming.len())
             .filter(|&i| entries[i] == Entry::New && incoming[i].provenance.source == source)
             .collect();
         let new: Vec<&Transaction> = positions.iter().map(|&i| &incoming[i]).collect();
-        for (position, found) in positions.into_iter().zip(duplicates::pair(&stored, &new)) {
-            if let Some((index, confidence)) = found {
-                paired.insert(stored[index].id);
-                result[position] = Some((stored[index].id, confidence));
+        for (position, found) in positions.into_iter().zip(duplicates::pair(&transactions, &new, file_entries)) {
+            if let Some((paired_with, confidence)) = found {
+                let (index, tx) = stored[paired_with];
+                paired.insert(tx.id);
+                result[position] = Some((index, tx.id, confidence));
             }
         }
     }

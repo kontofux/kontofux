@@ -296,17 +296,24 @@ pub struct TransactionProvenance {
 pub struct ImportedIn {
     /// The [`crate::ImportBatch`]'s id.
     pub batch: u64,
-    /// The user edited it since (`Database::update_transaction`).
+    /// The user edited it since (`Database::update_transaction`). Edits that
+    /// only add the user's own marks (a category, a transfer mark, the
+    /// reviewed mark, also for many transactions at once) don't set it:
+    /// "Remove Import" sees those on the transaction itself.
     pub edited: bool,
     /// A bank sync reported the same booking since: it stands for the
     /// bank's booking now, which the next sync wouldn't bring back.
     pub reported_by_bank: bool,
+    /// A later import whose file holds the same booking (recognised, or a
+    /// possible duplicate the user skipped as this one): removing `batch`
+    /// hands the transaction over to it, if its record is still there.
+    pub also_in: Option<std::num::NonZeroU64>,
 }
 
 impl ImportedIn {
     /// A transaction the import `batch` brings in now.
     pub fn new(batch: u64) -> Self {
-        ImportedIn { batch, edited: false, reported_by_bank: false }
+        ImportedIn { batch, edited: false, reported_by_bank: false, also_in: None }
     }
 }
 

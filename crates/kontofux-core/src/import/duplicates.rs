@@ -20,8 +20,11 @@
 //! matched one to one: each entry with at most one transaction, each
 //! transaction with at most one entry, preferring a similar counterparty,
 //! then the nearest date. A pair is [`DuplicateConfidence::Strong`] if
-//! neither side has another candidate and the counterparties are similar
-//! or the dates equal.
+//! neither side has another candidate (among all new entries of the file
+//! that go into the account) and the counterparties are similar or the
+//! booking dates equal. Words that name the kind of a booking
+//! ("Kartenzahlung", "SEPA") or a legal form don't make two counterparties
+//! similar.
 
 use std::collections::{HashMap, HashSet};
 
@@ -118,42 +121,70 @@ fn key(candidate: &PossibleDuplicate) -> (usize, usize, u64) {
 /// What the merge of one statement of an import needs for possible
 /// duplicates, and what it found (`Database::merge_transactions`).
 pub(crate) struct PossibleCheck<'a> {
+    /// The record of the import, if one is made.
+    pub(crate) batch: Option<u64>,
     /// The statement's position in the file.
     pub(crate) statement: usize,
     /// For each entry merged, its index in the statement.
     pub(crate) entries: Vec<usize>,
     pub(crate) decisions: &'a DuplicateDecisions,
     /// The stored transactions an entry of this import was paired with
-    /// already, also in an earlier statement of its file: none is paired
-    /// twice.
+    /// already, also in an earlier statement of its file, and those an entry
+    /// of any of its statements is (`Database::recognised_by_file`): none is
+    /// paired twice, and none with an entry while another is that booking.
     pub(crate) taken: &'a mut HashSet<u64>,
+    /// The new entries of the whole file that go into this account, for
+    /// whether a stored transaction has another candidate.
+    pub(crate) file_entries: &'a [BookingKey],
     pub(crate) found: Vec<PossibleDuplicate>,
     /// Of `found`, the entries left out as the user decided.
     pub(crate) left_out: usize,
 }
 
+/// What pairing looks at of a booking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BookingKey {
+    amount: Money,
+    booking_date: Date,
+    value_date: Option<Date>,
+}
+
+impl BookingKey {
+    pub(crate) fn of(tx: &Transaction) -> Self {
+        BookingKey { amount: tx.amount, booking_date: tx.booking_date, value_date: tx.value_date }
+    }
+}
+
 /// For each of `entries`, the index into `stored` of the transaction it was
 /// paired with, and how sure that is; see the module documentation.
 /// `stored` are the transactions an entry may be (booked, of another
-/// source, not recognised as any entry).
-pub(crate) fn pair(stored: &[&Transaction], entries: &[&Transaction]) -> Vec<Option<(usize, DuplicateConfidence)>> {
-    let stored_side = Side::of(stored);
-    let entry_side = Side::of(entries);
+/// source, not recognised as any entry); `file_entries` the new entries of
+/// the whole file that go into the account, `entries` among them.
+pub(crate) fn pair(
+    stored: &[&Transaction],
+    entries: &[&Transaction],
+    file_entries: &[BookingKey],
+) -> Vec<Option<(usize, DuplicateConfidence)>> {
+    let stored_side = Side::of(stored.iter().map(|tx| BookingKey::of(tx)));
+    let entry_side = Side::of(file_entries.iter().copied());
     let mut pairs: Vec<Pair> = Vec::new();
     let mut entry_unique = vec![false; entries.len()];
     for (entry, tx) in entries.iter().enumerate() {
-        let candidates = stored_side.related(tx);
+        let candidates = stored_side.related(&BookingKey::of(tx));
         entry_unique[entry] = candidates.len() == 1;
         pairs.extend(candidates.into_iter().take(CANDIDATE_LIMIT).map(|existing| Pair {
             entry,
             stored: existing,
             similar: similar_parties(tx, stored[existing]),
             distance: distance(tx, stored[existing]),
+            same_day: tx.booking_date == stored[existing].booking_date,
         }));
     }
     let mut stored_unique: HashMap<usize, bool> = HashMap::new();
     for pair in &pairs {
-        stored_unique.entry(pair.stored).or_insert_with(|| entry_side.related(stored[pair.stored]).len() == 1);
+        stored_unique
+            .entry(pair.stored)
+            .or_insert_with(|| entry_side.related(&BookingKey::of(stored[pair.stored])).len() == 1);
     }
     pairs.sort_by_key(|pair| (!pair.similar, pair.distance, pair.entry, pair.stored));
 
@@ -165,7 +196,7 @@ pub(crate) fn pair(stored: &[&Transaction], entries: &[&Transaction]) -> Vec<Opt
         }
         taken.insert(pair.stored);
         let unique = entry_unique[pair.entry] && stored_unique[&pair.stored];
-        let confidence = match unique && (pair.similar || pair.distance == 0) {
+        let confidence = match unique && (pair.similar || pair.same_day) {
             true => DuplicateConfidence::Strong,
             false => DuplicateConfidence::Weak,
         };
@@ -179,11 +210,14 @@ struct Pair {
     entry: usize,
     stored: usize,
     similar: bool,
+    /// For the order: the nearest first.
     distance: i64,
+    /// The booking dates are equal (a value date doesn't count).
+    same_day: bool,
 }
 
-/// How many days apart two possible duplicates are: none if one's booking
-/// date is the other's value date.
+/// How many days apart two possible duplicates are, for the order: none if
+/// one's booking date is the other's value date.
 fn distance(a: &Transaction, b: &Transaction) -> i64 {
     if Some(a.booking_date) == b.value_date || a.value_date == Some(b.booking_date) {
         0
@@ -202,9 +236,9 @@ struct Side {
 }
 
 impl Side {
-    fn of(transactions: &[&Transaction]) -> Self {
+    fn of(bookings: impl Iterator<Item = BookingKey>) -> Self {
         let mut side = Side { by_day: HashMap::new(), by_value_day: HashMap::new() };
-        for (index, tx) in transactions.iter().enumerate() {
+        for (index, tx) in bookings.enumerate() {
             side.by_day.entry(tx.amount).or_default().push((tx.booking_date, index));
             if let Some(value_date) = tx.value_date {
                 side.by_value_day.entry((tx.amount, value_date)).or_default().push(index);
@@ -216,7 +250,7 @@ impl Side {
 
     /// The bookings of this side `tx` may be, ascending; at most
     /// [`CANDIDATE_LIMIT`] + 1, so that more than the limit shows.
-    fn related(&self, tx: &Transaction) -> Vec<usize> {
+    fn related(&self, tx: &BookingKey) -> Vec<usize> {
         let mut related = Vec::new();
         if let Some(days) = self.by_day.get(&tx.amount) {
             let mut within = |from: Date, to: Date| {
@@ -240,30 +274,78 @@ impl Side {
     }
 }
 
-/// Words that say nothing about who a counterparty is.
-const GENERIC_WORDS: [&str; 16] =
-    ["gmbh", "mbh", "co", "kg", "ag", "se", "inc", "ltd", "llc", "und", "and", "the", "der", "die", "das", "von"];
+/// Words that say nothing about who a counterparty is: legal forms, fill
+/// words, and the kinds of bookings banks put where a name belongs.
+const GENERIC_WORDS: &[&str] = &[
+    "gmbh",
+    "mbh",
+    "co",
+    "kg",
+    "ag",
+    "se",
+    "ev",
+    "inc",
+    "ltd",
+    "llc",
+    "und",
+    "and",
+    "the",
+    "der",
+    "die",
+    "das",
+    "von",
+    "kartenzahlung",
+    "karte",
+    "lastschrift",
+    "basislastschrift",
+    "sepa",
+    "gutschrift",
+    "girocard",
+    "visa",
+    "mastercard",
+    "maestro",
+    "debit",
+    "credit",
+    "card",
+    "ueberweisung",
+    "überweisung",
+    "dauerauftrag",
+    "zahlung",
+    "einzahlung",
+    "auszahlung",
+    "bargeld",
+    "payment",
+    "purchase",
+    "transfer",
+    "online",
+    "kauf",
+    "lohn",
+    "gehalt",
+    "entgelt",
+    "abschluss",
+];
 
 /// Whether the counterparties of `a` and `b` (else their purposes, where a
-/// file names none) look like the same: a word of four or more letters in
-/// both, or one's letters and digits within the other's.
+/// file names none) look like the same, apart from [`GENERIC_WORDS`]: a
+/// word of four or more letters in both, or one's letters and digits within
+/// the other's.
 fn similar_parties(a: &Transaction, b: &Transaction) -> bool {
-    let party = |tx: &Transaction| -> String {
+    let words = |tx: &Transaction| -> Vec<String> {
         let text = if tx.counterparty.trim().is_empty() { &tx.purpose } else { &tx.counterparty };
         text.to_lowercase()
-    };
-    let (a, b) = (party(a), party(b));
-    let words = |text: &str| -> HashSet<String> {
-        text.split(|c: char| !c.is_alphanumeric())
-            .filter(|word| word.chars().count() >= 4 && !GENERIC_WORDS.contains(word))
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty() && !GENERIC_WORDS.contains(word))
             .map(str::to_owned)
             .collect()
     };
-    if !words(&a).is_disjoint(&words(&b)) {
+    let (a, b) = (words(a), words(b));
+    let long = |words: &[String]| -> HashSet<String> {
+        words.iter().filter(|word| word.chars().count() >= 4).cloned().collect()
+    };
+    if !long(&a).is_disjoint(&long(&b)) {
         return true;
     }
-    let compact = |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
-    let (a, b) = (compact(&a), compact(&b));
+    let (a, b) = (a.concat(), b.concat());
     let (shorter, longer) = if a.chars().count() <= b.chars().count() { (a, b) } else { (b, a) };
     shorter.chars().count() >= 4 && longer.contains(&shorter)
 }
@@ -288,8 +370,9 @@ mod tests {
 
     fn paired(stored: &[Transaction], entries: &[Transaction]) -> Vec<Option<(usize, DuplicateConfidence)>> {
         let stored: Vec<&Transaction> = stored.iter().collect();
+        let keys: Vec<BookingKey> = entries.iter().map(BookingKey::of).collect();
         let entries: Vec<&Transaction> = entries.iter().collect();
-        pair(&stored, &entries)
+        pair(&stored, &entries, &keys)
     }
 
     use DuplicateConfidence::{Strong, Weak};
@@ -317,9 +400,43 @@ mod tests {
         // Card bookings: the purchase day is the value date, the booking
         // comes much later.
         let stored = [Transaction { value_date: Some(day(1)), ..tx("Shop", -1_999, day(20)) }];
-        assert_eq!(paired(&stored, &[tx("Other", -1_999, day(1))]), [Some((0, Strong))]);
+        assert_eq!(paired(&stored, &[tx("Other", -1_999, day(1))]), [Some((0, Weak))]);
         let entry = Transaction { value_date: Some(day(20)), ..tx("Other", -1_999, day(2)) };
+        assert_eq!(paired(&[tx("Shop", -1_999, day(20))], std::slice::from_ref(&entry)), [Some((0, Weak))]);
+        // Only a similar counterparty makes it sure: a value date is no
+        // booking date.
+        let entry = Transaction { counterparty: "SHOP 4711".into(), ..entry };
         assert_eq!(paired(&[tx("Shop", -1_999, day(20))], &[entry]), [Some((0, Strong))]);
+    }
+
+    #[test]
+    fn a_value_date_link_is_paired_before_a_nearer_booking_date() {
+        // The card booking whose value date is the purchase day, before an
+        // unrelated payment of the amount two days away.
+        let linked = Transaction { value_date: Some(day(10)), ..tx("Shop", -1_999, day(25)) };
+        let stored = [tx("Other", -1_999, day(12)), linked];
+        assert_eq!(paired(&stored, &[tx("Entry", -1_999, day(10))]), [Some((1, Weak))]);
+    }
+
+    #[test]
+    fn the_kind_of_a_booking_says_nothing_about_who_was_paid() {
+        let stored = [tx("Kartenzahlung REWE", -2_350, day(10))];
+        assert_eq!(paired(&stored, &[tx("KARTENZAHLUNG LIDL", -2_350, day(12))]), [Some((0, Weak))]);
+        let stored = [tx("SEPA-Lastschrift", -2_350, day(10))];
+        assert_eq!(paired(&stored, &[tx("Lastschrift", -2_350, day(12))]), [Some((0, Weak))]);
+        assert_eq!(paired(&stored, &[tx("SEPA Lastschrift Telekom", -2_350, day(12))]), [Some((0, Weak))]);
+    }
+
+    #[test]
+    fn another_new_entry_of_the_file_makes_a_stored_booking_unsure() {
+        // The entry of this statement is the only candidate of the stored
+        // booking here, but another statement of the file has one too.
+        let stored = [tx("REWE", -2_350, day(10))];
+        let entry = tx("REWE", -2_350, day(10));
+        let elsewhere = BookingKey::of(&tx("REWE", -2_350, day(11)));
+        let found = pair(&[&stored[0]], &[&entry], &[BookingKey::of(&entry), elsewhere]);
+        assert_eq!(found, [Some((0, Weak))]);
+        assert_eq!(pair(&[&stored[0]], &[&entry], &[BookingKey::of(&entry)]), [Some((0, Strong))]);
     }
 
     #[test]

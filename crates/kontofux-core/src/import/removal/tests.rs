@@ -202,3 +202,59 @@ fn an_import_that_added_nothing_goes_from_the_history_when_removed() {
     assert!(db.import_batch(empty).is_none());
     assert_eq!(parties(&db), ["A"]);
 }
+
+/// The import `first` of "A" and "B" into `account`, and a later import of
+/// the same file, which holds both too.
+fn imported_twice() -> (Database, u64, u64, u64) {
+    let (mut db, account) = setup();
+    let first = import(&mut db, account, &["A", "B"]);
+    let second = import(&mut db, account, &["A", "B"]);
+    (db, account, first, second)
+}
+
+#[test]
+fn a_booking_a_later_import_holds_too_is_handed_over_to_it() {
+    let (mut db, _, first, second) = imported_twice();
+    let ids: Vec<u64> = db.transactions.iter().map(|tx| tx.id).collect();
+
+    let removal = db.remove_import(first).unwrap().unwrap();
+
+    assert_eq!((removal.kept(), removal.removed.len(), removal.also_imported), (2, 0, ids.clone()));
+    assert_eq!(parties(&db), ["A", "B"]);
+    assert!(db.transactions.iter().all(|tx| tx.provenance.import_batch == Some(crate::ImportedIn::new(second))));
+    assert!(db.import_batch(first).is_none(), "nothing names it any more");
+    assert_eq!(db.transactions_of_import(second), 2);
+    assert_eq!(db.remove_import(second).unwrap().unwrap().removed, ids, "then they go with that one");
+    assert!(db.transactions.is_empty());
+}
+
+#[test]
+fn a_later_import_that_is_gone_holds_nothing() {
+    let (mut db, _, first, second) = imported_twice();
+    db.remove_import(second).unwrap();
+    let removal = db.remove_import(first).unwrap().unwrap();
+    assert_eq!((removal.removed.len(), removal.also_imported.len()), (2, 0));
+    assert!(db.transactions.is_empty());
+}
+
+#[test]
+fn a_booking_marked_as_a_recurring_payment_stays() {
+    let (mut db, account) = setup();
+    let batch = import(&mut db, account, &["Gym", "Kiosk"]);
+    let gym = id_of(&db, "Gym");
+    let key = crate::reports::SeriesKey {
+        payee: crate::reports::PayeeKey::Name("gym".into()),
+        direction: crate::reports::Direction::Out,
+        amount: Money::from_minor(1, Currency::EUR),
+    };
+    db.report_settings.manual_recurring.push(crate::reports::ManualRecurring {
+        key,
+        cadence: crate::reports::Cadence::Monthly,
+        next: None,
+        transaction: gym,
+    });
+
+    let removal = db.remove_import(batch).unwrap().unwrap();
+
+    assert_eq!((removal.changed, removal.removed.len()), (vec![gym], 1));
+}
