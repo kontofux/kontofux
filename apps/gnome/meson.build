@@ -27,6 +27,10 @@ cargo_env += [
 # the host isn't built and the app runs no plugin (its connections' data
 # stays).
 plugin_host = get_option('plugin_host').allowed()
+# The plugin developer's runner is never part of the app: it is built only
+# to pack the build's own plugins (meson option `plugins`, plugins/meson.build).
+plugin_dev_name = 'kontofux-plugin-dev'
+cargo_opt += [ '--exclude', plugin_dev_name ]
 if plugin_host
   cargo_env += [
     'KONTOFUX_PLUGIN_HOST=' + get_option('prefix') / get_option('libexecdir') / plugin_host_name,

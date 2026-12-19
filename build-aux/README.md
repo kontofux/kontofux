@@ -37,6 +37,16 @@ compiles its C sources with the SDK's C compiler (no CMake, Go or bindgen on
 x86_64 and aarch64). The bank helper lands in `/app/libexec` (Meson's
 default libexecdir), where the app expects it.
 
+## `build-plugin.sh`
+
+Builds one in-tree plugin for the Meson option `plugins`
+(`plugins/meson.build`): the plugin (`plugins/<name>`) for `wasm32-wasip2`
+in the plugin kit's workspace (`<build>/plugins`), and the plugin
+developer's runner as the app is built, which packs it unsigned with its
+manifest into the bundle Meson installs to `<libdir>/kontofux/plugins`
+(replacing the one of an earlier build). Unsigned plugins run only in dev
+mode ([docs/plugins.md](../docs/plugins.md#dev-mode)).
+
 ## `fetch-kontofux-fints.sh`
 
 Checks out the kontofux-fints library next to this repository

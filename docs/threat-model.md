@@ -323,6 +323,19 @@ every request to the loopback test server's address (or nowhere); Landlock
 limits it to that server's port, not its address. Outside dev mode it
 refuses demo and unsigned plugins and the test server's variables.
 
+**The plugin developer's runner** (`kontofux-plugin-dev`) is a developer's
+tool, not part of Kontofux: the app never starts it, and it uses no
+database or account data of Kontofux. It runs a plugin in the plugin host's
+library, on a thread that restricts itself with `PLUGIN_HOST` where the
+kernel can, in the same process as the thread that reads the terminal and
+writes the developer's files (a second layer behind wasmtime's, weaker than
+the plugin host's process boundary). It refuses Kontofux's data directories
+for its state and fixtures, keeps the state only when asked (owner-only, not
+encrypted, said so), and writes recorded fixtures only after scrubbing, a
+review and the developer's confirmation. Its hook between a request's
+checks and the network (`egress::Tap`, replay and recording) exists only in
+the library; the plugin host binary never sets one.
+
 **The app.** The GTK app only disables core dumps. It stays dumpable: a
 non-dumpable process's `/proc/<pid>` entries belong to root, and the desktop
 portals identify Flatpak apps through `/proc/<pid>/root` (file chooser,

@@ -19,6 +19,9 @@ For contributors:
   backend.
 - [Import profiles](import-profiles.md) — the built-in profiles of banks'
   table files, how to add one with a made-up sample file.
+- [Plugins](plugins.md) — writing, testing, signing and publishing a
+  plugin: the plugin interface, the SDK, the test kit, the runner, fixtures,
+  the demo plugins.
 - [Threat model](threat-model.md) — assets, attackers, trust boundaries,
   mitigations, the helper's sandbox, residual risks.
 - [Contributing](../CONTRIBUTING.md) and [security policy](../SECURITY.md).

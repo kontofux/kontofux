@@ -18,7 +18,7 @@ compile from source.
 | Component | Version |
 |---|---|
 | Rust (cargo, rustc) | ≥ 1.89 (`rust-version` in `Cargo.toml`; via [rustup](https://rustup.rs) where the distribution's is older); ≥ 1.95 for the plugin host (`crates/kontofux-plugin-host`) |
-| The `wasm32-wasip2` target | only for the plugin host's tests (`cargo test --workspace`, and `meson test` without `--suite`), which build a test plugin (`rustup target add wasm32-wasip2`); its build fetches the test plugin's crates (`wit-bindgen`) the first time |
+| The `wasm32-wasip2` target | for the plugin host's and the plugin runner's tests (`cargo test --workspace`, and `meson test` without `--suite`), which build a test plugin, the template and the demo plugins (`rustup target add wasm32-wasip2`), and for `-Dplugins=…`; their builds fetch the plugin kit's crates (`wit-bindgen`) the first time |
 | Meson, Ninja | Meson ≥ 1.0 |
 | GTK | ≥ 4.16 |
 | libadwaita | ≥ 1.7 (GNOME 48) |
@@ -96,7 +96,17 @@ runs only there. Neither is meant to be run by hand.
 The plugin host can be left out: `meson setup _build -Dplugin_host=disabled`
 builds Kontofux without it (cargo then skips `kontofux-plugin-host` and its
 WebAssembly runtime). Such a build runs no plugin; connections through one
-keep their accounts and transactions but don't sync.
+keep their accounts and transactions but don't sync. The plugin kit and the
+in-tree plugins (`plugins/`, a cargo workspace of its own) are never part
+of the app's build, and neither is the plugin developer's runner
+(`kontofux-plugin-dev`, which Meson leaves out).
+
+`-Dplugins=demo-website,demo-aggregator` (directories of `plugins/`; none by
+default) builds those plugins for `wasm32-wasip2`, packs them unsigned with
+the runner and installs them to `<libdir>/kontofux/plugins`, where the app
+looks for the build's own plugins. Unsigned plugins run only in dev mode
+(`kontofux --dev`); this is for trying the demo plugins
+([plugins](plugins.md#dev-mode)). It needs the plugin host.
 
 `cargo build --workspace` / `cargo test --workspace` is enough for
 day-to-day work (without `--workspace`, cargo builds only the portable

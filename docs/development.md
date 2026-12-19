@@ -23,9 +23,13 @@ app's crate is `kontofux-gnome`.
 | `crates/kontofux-banking-fints` | the kontofux-fints backend (the only crate that knows the library) |
 | `crates/kontofux-banking-demo` | dev mode's offline demo backend: answers like a bank, sends nothing (see [Dev mode](#dev-mode)) |
 | `crates/kontofux-bank-helper` | the bank helper executable (runs the backend in its own sandboxed process) |
+| `crates/kontofux-plugin-host` | the plugin host executable and library: runs one plugin, a WebAssembly component, in its own sandboxed process ([plugins](plugins.md)) |
+| `crates/kontofux-plugin-dev` | the plugin developer's runner (`kontofux-plugin-dev`): runs a plugin live, against a test server or replayed, records scrubbed fixtures, packs bundles; never installed with the app |
 | `crates/kontofux-sandbox` | Linux process hardening (Landlock, seccomp) |
 | `crates/kontofux-fuzz` | mutation-test harness for the parsers (tests only) |
 | `apps/gnome` | the GNOME app (crate `kontofux-gnome`, the `kontofux` binary): GTK4/libadwaita sources, UI files and action icons, its `meson.build`, and in `data/` the desktop file, AppStream metadata, GSettings schema, D-Bus service and app icons |
+| `plugin-api/wit` | the plugin interface, the WIT world `kontofux:plugin@0.1.0` (MIT OR Apache-2.0) |
+| `plugins/` | a cargo workspace of its own (MIT OR Apache-2.0): the plugin SDK, the test kit, the template and the demo plugins ([plugins](plugins.md)) |
 | `assets/fonts` | the IBAN font and its licence ([The IBAN font](#the-iban-font)) |
 | `po/` | translations ([Translations](#translations); the paths in `POTFILES.in` are relative to the repository root) |
 | `meson.build` | the meson project: checks the version and the C compiler, enters `apps/gnome` and `po` |
@@ -81,6 +85,12 @@ In `--dev` mode:
   only in dev mode; outside it, it is refused before anything starts.
   A dev database created before this connection existed doesn't get it:
   delete `~/.local/share/kontofux_dev` once (see below) to get a new one.
+- Plugins: unsigned bundles are read, the demo plugins run (`demo-website`,
+  `demo-aggregator`; install them with `-Dplugins=demo-website,demo-aggregator`),
+  and the plugin host reaches only the loopback test server dev mode names, or
+  nothing ([plugins](plugins.md#dev-mode)). A freshly created dev database has
+  "Allow Plugins" on, the installed demo plugins approved and the connection
+  "Demo Card (plugin)"; a real one starts with plugins off.
 - A freshly created database is filled with demo accounts and about 14
   months of transactions ending on the day it is created (salary, rent,
   fixed costs, groceries, card spending, transfers between the demo
@@ -140,6 +150,17 @@ cargo deny check          # dependencies (deny.toml)
 reuse lint                # licensing information of every file (REUSE.toml)
 ```
 
+The plugin kit (`plugins/`, a workspace of its own; CI job `plugins`):
+
+```sh
+cargo fmt --check --manifest-path plugins/Cargo.toml
+cargo clippy --manifest-path plugins/Cargo.toml --workspace --all-targets --locked -- -D warnings
+cargo clippy --manifest-path plugins/Cargo.toml --workspace --target wasm32-wasip2 --locked -- -D warnings
+cargo test --manifest-path plugins/Cargo.toml --workspace --locked
+cargo build --manifest-path plugins/Cargo.toml --workspace --release --target wasm32-wasip2 --locked
+cargo deny --manifest-path plugins/Cargo.toml check   # plugins/deny.toml: permissive licences only
+```
+
 The sandbox tests (Landlock, seccomp, the bank helper's containment: nothing
 outside its read allow list readable, nothing writable, `localhost`
 resolving, the trust store loading, no socket for offline requests) skip
@@ -155,7 +176,12 @@ wasm32-wasip2`; the build goes to cargo's temporary directory below
 endless loops, memory blow-ups, undeclared hosts, private addresses,
 oversize responses, too many prompts, secrets in the log. Their HTTPS goes
 only to a loopback server with certificates made up for each run; nothing
-reaches the network.
+reaches the network. They also build the demo plugins from `plugins/` and
+run them in the host binary (refused without `--demo`). The runner's tests
+(`crates/kontofux-plugin-dev/tests`) build the template and replay its
+fixtures, record from a loopback server of its made-up API (scrubbed,
+reviewed, replayed again), all in throwaway directories with a made-up
+home.
 
 A few tests of `kontofux-gnome` build real widgets (`display_test.rs`), for
 what depends on how GTK and libadwaita behave; they show no window, simulate

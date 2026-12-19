@@ -275,6 +275,49 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked --target aarch64-apple-darwin -- -D warnings
 
+  # The plugin kit and the in-tree plugins (plugins/, a cargo workspace of
+  # its own, docs/plugins.md): formatting, clippy natively and for
+  # wasm32-wasip2, their tests (the test kit's fake host, the replayed
+  # fixtures, the fixtures' review), and the plugins built as components.
+  # The Debian jobs run the plugin host's and the runner's tests, which
+  # build the template and the demo plugins and run them in the host
+  # binary and in kontofux-plugin-dev --replay (sandbox required).
+  plugins:
+    name: Plugins
+    runs-on: ubuntu-latest
+    container: debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 # trixie
+    timeout-minutes: 30
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: build-aux/ci/install-rust.sh "$RUST_TOOLCHAIN" rustfmt,clippy
+
+      - name: Add the WebAssembly target
+        run: rustup target add wasm32-wasip2
+
+      - name: Format
+        run: cargo fmt --check --manifest-path plugins/Cargo.toml
+
+      - name: Clippy
+        run: cargo clippy --manifest-path plugins/Cargo.toml --workspace --all-targets --locked -- -D warnings
+
+      - name: Clippy (wasm32-wasip2)
+        run: cargo clippy --manifest-path plugins/Cargo.toml --workspace --target wasm32-wasip2 --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --manifest-path plugins/Cargo.toml --workspace --locked
+
+      - name: Build the plugins
+        run: cargo build --manifest-path plugins/Cargo.toml --workspace --release --target wasm32-wasip2 --locked
+
   # Supply chain (deny.toml): licences compatible with GPL-3.0-or-later,
   # banned and duplicate crates, allowed sources. New RustSec advisories
   # appear without any change here, so they are checked weekly
@@ -302,6 +345,15 @@ jobs:
         run: |
           read -ra checks <<<"$CHECKS"
           cargo deny check "${checks[@]}"
+        env:
+          CHECKS: ${{ inputs.advisories && 'advisories bans licenses sources' || 'bans licenses sources' }}
+
+      # The plugin kit's workspace (plugins/deny.toml): permissive licences
+      # only, no TLS or crypto stack of its own.
+      - name: Check the plugin kit
+        run: |
+          read -ra checks <<<"$CHECKS"
+          cargo deny --manifest-path plugins/Cargo.toml check "${checks[@]}"
         env:
           CHECKS: ${{ inputs.advisories && 'advisories bans licenses sources' || 'bans licenses sources' }}
 
@@ -464,6 +516,7 @@ jobs:
       - portable
       - portable-banking
       - macos-check
+      - plugins
       - dependencies
       - reuse
       - release-files

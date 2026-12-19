@@ -4,3 +4,10 @@
 # keep their accounts and transactions but don't sync (docs/building.md).
 option('plugin_host', type: 'feature', value: 'enabled',
        description: 'Build the plugin host, so Kontofux can run plugins')
+# The in-tree plugins (directories of plugins/) to build, pack unsigned
+# and install to <libdir>/kontofux/plugins, e.g.
+# -Dplugins=demo-website,demo-aggregator. Unsigned plugins run only in dev
+# mode (`kontofux --dev`). Needs `plugin_host` and the Rust target
+# wasm32-wasip2 (`rustup target add wasm32-wasip2`); none by default.
+option('plugins', type: 'array', value: [],
+       description: 'In-tree plugins to build and install (for dev mode)')

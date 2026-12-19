@@ -1,0 +1,415 @@
+# Writing plugins for Kontofux
+
+A plugin lets Kontofux read accounts, balances and transactions from a
+website or an account-information service it has no built-in support for.
+Plugins are optional add-ons: Kontofux builds and runs without any, the user
+turns them on under Settings → Plugins ("Allow Plugins" is off by default,
+and each plugin has its own switch), and a plugin that is off is never
+started and gets nothing.
+
+This guide is for plugin authors. How Kontofux runs plugins is in
+[architecture](architecture.md) ("Plugins"), what they can and can't reach
+in the [threat model](threat-model.md).
+
+The plugin interface is **0.x**: it may change until a website plugin has
+proved it, and Kontofux runs exactly the minor version it was built for
+(`api = "0.1"`).
+
+## What a plugin is
+
+A plugin is a WebAssembly component of the world `kontofux:plugin@0.1.0`
+(`plugin-api/wit/plugin.wit`), built for the Rust target `wasm32-wasip2`,
+packed with its manifest into a signed bundle (`.kfxplugin`). Kontofux runs
+it in the plugin host, a separate, sandboxed process started for each
+operation, which gives the plugin nothing but the plugin interface:
+
+| It may | Through | Bounds per operation |
+|---|---|---|
+| send HTTPS requests to the hosts its manifest declares | `http.send` | `https://`, port 443, public addresses only; no redirects followed (the SDK's client follows them, each checked again); no framing headers (Host, Content-Length, Connection, Transfer-Encoding, TE, Upgrade, Keep-Alive, Trailer, Expect, Proxy-*); 500 requests, 128 MiB, 16 MiB per response, 30 s per request |
+| ask the user, in fixed kinds Kontofux words | `prompts` | 3 secrets, 5 codes, 3 approvals, 3 links, 1 sign-in window, 12 in all; one open at a time; a message of its own of at most 512 bytes, one plain line |
+| keep a state for its login | `host.load-state`, `store-state` | 32 MiB, its own format |
+| tell progress, a consent's end, log | `host.progress`, `consent-expires`, `log` | the log is dropped unless the user names the plugin |
+| know today, the user's language, whether to stop | `host.today`, `locale`, `cancelled` | |
+
+Besides, it gets the parts of WASI the Rust standard library needs: random
+numbers, clocks, standard output and error (as its log). **Not** files, not
+sockets, not environment variables, not `wasi:http`: a plugin that uses
+`std::fs` imports `wasi:filesystem` and is refused before it runs. Each call
+gets a fresh instance with at most 256 MiB of memory and 60 s of its own
+computing time; the operation as a whole at most 10 minutes (but for the
+time the user takes to answer).
+
+A plugin only **reads**: Kontofux refuses orders, statements and securities
+for plugin connections before anything starts. It sees only its own
+connection: its settings, its state, its accounts' references, the asked
+range, its own secret (as the answer to its prompt), and what it fetches.
+
+### Kinds
+
+- **website**: reads a website. It signs in **only** through the sign-in
+  window (`prompts.interactive-login(login-id)`): Kontofux shows the site's
+  login page in a separate, locked-down browser window, fills in the user
+  name (and the password, if the user chose to remember it), and the user
+  signs in, answering any 2FA or CAPTCHA. The plugin gets the session
+  cookies of its declared hosts, never the password (`prompts.secret` is
+  refused for website plugins). One-time codes the site asks for outside
+  the login are `prompts.code`.
+- **aggregator**: uses an account-information service (open banking) with
+  the user's own access: a credential bundle (`prompts.secret(credential-
+  bundle)`, at most 8 KiB) or a password. Consent is managed at the
+  provider; the plugin reports when it ends (`host.consent-expires`, from
+  about two weeks before; `consent-expired` once it has).
+
+### Errors
+
+Each failure is a `plugin-error` Kontofux words for the user: `outdated`
+(the site changed: "Update the plugin, or import a file meanwhile"),
+`human-check-required`, `consent-expired`, `rate-limited(seconds)`,
+`service-unavailable`, `bad-credentials`, `access-blocked`, `network`,
+`cancelled`, `not-found`. `other(text)` is for the plugin's log only (at
+most 1 KiB, one line, no secrets): the user sees "the plugin failed". A
+plugin that can't read all of a range says so (`incomplete`); it never
+passes partial data off as complete.
+
+### Deliberately not in 0.1
+
+- Documents (statements, PDFs), securities, orders: plugins only read
+  accounts, balances and transactions.
+- Free URLs to open: `open-link` opens only the manifest's `renew`,
+  `revoke` and `help` pages. A provider whose consent flow needs a
+  per-session address (Enable Banking's redirect) needs a relay page or a
+  paste-the-code flow (`prompts.code`).
+- A per-account consent: `consent-expires` is per login, as providers grant
+  it.
+- Pending balances or credit limits beyond `booked-balance` and
+  `available-balance`; extra details of a transaction beyond the record's
+  fields (purpose codes, structured remittance).
+
+## The plugin kit
+
+`plugins/` is a cargo workspace of its own, MIT OR Apache-2.0 (so your
+plugin can have the licence you choose):
+
+| Crate | What |
+|---|---|
+| `plugins/sdk` (`kontofux-plugin-sdk`) | the plugin interface's bindings and types; `Plugin` and `export_plugin!`; `http` (requests, and a `Client` with a cookie jar, default headers and checked redirects; form and JSON bodies); `prompt`, `state` (with JSON), `host`, `log`; exact `Money::parse`, checked `Date`s; `url` |
+| `plugins/testkit` (`kontofux-plugin-testkit`) | `FakeHost`: runs a plugin natively in `cargo test`, with the plugin host's rules and limits, scripted prompt answers, replayed HTTP fixtures, its state; `fixture` (the fixture format and replay); `scrub` (scrubbing and the review of recorded fixtures) |
+| `plugins/template` | a plugin to start from, against a made-up bank API, with made-up fixtures and its tests |
+| `plugins/demo-website`, `plugins/demo-aggregator` | dev mode's demo plugins ([Dev mode](#dev-mode)) |
+
+`crates/kontofux-plugin-dev` is the runner (`kontofux-plugin-dev`): part of
+Kontofux's own workspace (GPL-3.0-or-later, it links the plugin host), for
+plugin authors only, never installed with the app.
+
+Until the interface reaches 1.0 the kit is a git dependency on a tagged
+release; from 1.0 on it will be on crates.io:
+
+```toml
+[lib]
+crate-type = ["cdylib", "rlib"]   # the component, and the native tests
+
+[dependencies]
+kontofux-plugin-sdk = { git = "https://github.com/kontofux/kontofux", tag = "v0.0.8" }
+
+[dev-dependencies]
+kontofux-plugin-testkit = { git = "https://github.com/kontofux/kontofux", tag = "v0.0.8" }
+```
+
+You need Rust 1.95 or newer and the target: `rustup target add wasm32-wasip2`.
+The runner builds in a checkout of Kontofux, which needs the kontofux-fints
+library next to it ([building](building.md#the-kontofux-fints-library)).
+
+### Writing one
+
+Copy `plugins/template`, rename the crate and the manifest's `id`, and
+replace the made-up API. The template shows what every plugin does the same
+way: the secret only through `prompt::secret` and `secret_checked` once the
+provider has accepted or refused it; every request through `http`; amounts
+with `Money::parse`, never floating point; an error of the right kind
+(`Outdated` when an answer no longer has the expected form); `incomplete`
+for a range read only in part; nothing about the user's accounts in the log.
+
+```rust
+use kontofux_plugin_sdk::prelude::*;
+
+pub struct MyBank;
+
+impl Plugin for MyBank {
+    fn describe() -> Capabilities { /* kind, account types, … as the manifest says */ }
+    fn setup(login: &Login) -> Result<(), PluginError> { /* sign in once, store the first state */ }
+    fn refresh_accounts(login: &Login) -> Result<Vec<Account>, PluginError> { /* stable references */ }
+    fn fetch(login: &Login, accounts: &[AccountRequest]) -> FetchResult { /* one result per account */ }
+}
+
+kontofux_plugin_sdk::export_plugin!(MyBank);
+```
+
+A website plugin signs in like this:
+
+```rust
+let cookies = prompt::interactive_login("main").map_err(|e| match e {
+    prompt::LoginError::PageChanged => PluginError::Outdated,
+    prompt::LoginError::Cancelled | prompt::LoginError::TimedOut => PluginError::Cancelled,
+    _ => PluginError::AccessBlocked,
+})?;
+let mut client = kontofux_plugin_sdk::http::Client::with_cookies(cookies);
+let overview = client.get("https://www.example-bank.com/overview")?.check_status()?;
+```
+
+An account's `reference` is the plugin's own: stable across syncs and
+unique within the login (at most 256 bytes). A pending entry carries no
+`bank-reference` (its id changes once it is booked). States: give each
+format a number; a new version reads the formats its older versions wrote,
+or fails with `other` (the user sets the connection up again); a format
+newer than it knows it refuses.
+
+Build the component:
+
+```sh
+cargo build --release --target wasm32-wasip2
+# target/wasm32-wasip2/release/<crate>.wasm
+```
+
+### Testing with the test kit
+
+```rust
+use kontofux_plugin_testkit::{Answer, FakeHost, Grant, Replay};
+
+let host = FakeHost::new(Grant::aggregator(&["api.example.com"]))
+    .setting("customer", "C-000001")
+    .answer(Answer::Text("made-up API key".into()))
+    .replay(Replay::from_dir("tests/fixtures").unwrap());
+assert_eq!(host.setup::<MyBank>(), Ok(()));
+assert!(host.violations().is_empty(), "{:?}", host.violations());
+assert!(host.unused_exchanges().is_empty());
+```
+
+`violations()` lists what the plugin host would refuse or cut (a request to
+an undeclared host, a forbidden header, too many requests or prompts, a
+secret of a kind the manifest doesn't declare, a logged secret, an overlong
+prompt message) and what breaks the interface in the plugin's answers (two
+accounts with one reference, transactions not asked for, invalid dates or
+currencies). A request without a recorded exchange is refused and noted.
+
+### Fixtures
+
+One TOML file per exchange (`tests/fixtures/*.toml`, read in the order of
+their names):
+
+```toml
+[request]
+method = "GET"
+url = "https://api.example.com/v1/accounts"
+# headers = [["accept", "application/json"]]   # not matched
+# body = "…" or body_base64 = "…"              # matched
+
+[response]
+status = 200
+headers = [["content-type", "application/json"]]
+body = '''
+{"accounts": []}
+'''
+```
+
+A request is answered by the first unused exchange of its method, address
+and body; each exchange answers once. Before matching, a request is brought
+into the form recorded fixtures have: the run's secrets become
+`[redacted]`; the login's settings and the values of fields named like a
+secret (password, pin, tan, token, api_key, …) become `[scrubbed]` (in a
+form, a query, a JSON body; a JSON body is then written compactly with its
+keys sorted). So a request body in a fixture reads like
+`{"api_key":"[scrubbed]","customer":"[scrubbed]"}`.
+
+**Prefer made-up fixtures.** Before committing a recorded one, remove or
+replace:
+
+- names, addresses, e-mail addresses and phone numbers;
+- IBANs, card numbers (even partly masked), customer and contract numbers;
+- merchant names and places (they show habits and where someone lives);
+- real amounts and dates where you can;
+- session tokens, device ids, IP addresses, and request ids bound to a
+  person.
+
+Made-up IBANs and card numbers are all zeros but their last digits (with
+valid check digits), e.g. `DE09000000000000000001`; addresses and e-mail at
+`example.com`/`.example`. A test of the kit (`fixtures_are_made_up`) reviews
+every in-tree fixture and fails on anything that looks personal; plugins in
+the official repository are checked the same way.
+
+### The runner
+
+`kontofux-plugin-dev` runs a component, signed or not, in the plugin
+host's library, its thread restricted like the plugin host (Landlock and
+seccomp where the kernel has them):
+
+```sh
+cargo build -p kontofux-plugin-dev          # in a Kontofux checkout
+R=target/debug/kontofux-plugin-dev
+
+# Against the live site: its declared hosts only, with the same checks.
+$R run manifest.toml plugin.wasm --state-dir ~/scratch/mybank --live --setting user=… [--keep-state] [--log]
+
+# Against a mock of the site on this machine.
+$R run manifest.toml plugin.wasm --state-dir … --test-server 127.0.0.1:4443 --test-ca ca.der
+
+# Offline, from fixtures (pin the day they were recorded on).
+$R run manifest.toml plugin.wasm --state-dir … --replay tests/fixtures --today 2026-12-19
+```
+
+A run sets the login up (or takes the state kept in `--state-dir`), reads
+its accounts and the last `--days` (30) of each. Prompts come on the
+terminal (secrets without echo; a credential bundle as `@file`). The state
+directory is a throwaway one: the runner refuses Kontofux's data
+directories (native, Flatpak and old ones), anything inside them and
+anything that holds them. The state is written only with `--keep-state`,
+owner-only and **not encrypted**, and removed by a run without it. A replay
+fails when a request has no fixture or a fixture was not used. The
+sign-in window comes with a later version of Kontofux; until then
+`interactive-login` answers `unavailable`.
+
+**Recording**: `--record <dir>` (with `--live` or `--test-server`) keeps
+the run's exchanges, scrubs them (the secrets typed in the run, in every
+form the plugin host's log redaction knows; the settings and each
+`--scrub <text>`; credential headers, `Set-Cookie`; fields named like a
+secret, and each `--secret-field <name>`; IBANs and card numbers, which
+become made-up ones), then lists what still looks personal (IBANs, masked
+card numbers, long numbers, e-mail addresses, phone numbers, the names seen
+in the run). It writes them only with `--confirm-scrubbed`, never replacing
+a file. Scrubbing is a best effort: read every fixture before you commit
+it.
+
+The plugin's log (`--log`, or `KONTOFUX_LOG=plugin=debug` in Kontofux)
+shows what the plugin logs, secrets it was handed replaced as far as the
+host can tell. It can still put account data into a terminal or the system
+journal: use it on test data, and turn it off again.
+
+### The manifest
+
+```toml
+id = "my-bank"                  # [a-z][a-z0-9-]{0,23}
+name = "My Bank"
+version = "1.0.0"
+kind = "website"                # or "aggregator"
+api = "0.1"
+code = "<SHA-256 of the component>"   # kontofux-plugin-dev manifest sets it
+credentials = "password"        # website: none or password (for the sign-in window); aggregator: also credential-bundle
+account_types = ["checking", "credit-card"]
+hosts = ["www.my-bank.example"]       # exact names, https on 443
+login_hosts = ["login.my-bank.example"]   # what only the sign-in window may show
+
+[links]                         # optional
+help = "https://www.my-bank.example/help"
+
+[[logins]]                      # website plugins: at least one
+id = "main"
+start = "https://login.my-bank.example/"
+success = "https://www.my-bank.example/overview"
+fill = { page = "https://login.my-bank.example/", username = "#user", password = "#password" }
+
+[[settings]]                    # a website plugin has exactly one username
+key = "user"
+label = "User ID"
+kind = "username"
+required = true
+
+[about]
+license = "MIT"
+source = "https://github.com/…"
+maintainers = ["…"]
+min_kontofux = "0.0.8"
+tested = "2026-12-01"
+```
+
+Unknown fields are refused. The `fill` part may change between versions
+without asking the user (it follows the website); a new host, sign-in
+host, login `start` or `success`, link, account type or secret is a new
+permission, which the user approves (shown as what it adds).
+
+## Signing and publishing
+
+Kontofux runs only bundles signed by a key the user trusts: the project's
+key (built in) or a developer's the user added under "Trusted Developers"
+(by its fingerprint, the SHA-256 of the key; minisign's key id is shown
+only as "key id (unverified)", since anyone can pick it). Unsigned bundles
+run only in dev mode. A plugin is identified by its id **and** its signer:
+a bundle of the same id by another signer is a conflict, not an update,
+until the user forgets the approved one (which removes its connections'
+states and secrets; set up again).
+
+With [minisign](https://jedisct1.github.io/minisign/):
+
+```sh
+minisign -G -p my.pub -s my.key                       # once; keep my.key offline
+cargo build --release --target wasm32-wasip2
+R=…/kontofux-plugin-dev
+$R manifest manifest.toml target/wasm32-wasip2/release/my_bank.wasm > release/manifest.toml
+minisign -S -s my.key -m release/manifest.toml -t "kontofux-plugin my-bank 1.0.0"
+$R pack release/manifest.toml target/wasm32-wasip2/release/my_bank.wasm \
+    --public-key my.pub --signature release/manifest.toml.minisig --output my-bank-1.0.0.kfxplugin
+$R check my-bank-1.0.0.kfxplugin
+```
+
+The trusted comment must be exactly `kontofux-plugin <id> <version>`, so
+nothing else the key signed passes for the plugin. `pack` checks the bundle
+as Kontofux reads it; `pack --unsigned` makes a bundle for dev mode (it sets
+the code's hash itself).
+
+Publish the bundle (e.g. as a release asset) with its source; users install
+it with "Install from File…" or put it in `~/.local/share/kontofux/plugins/`.
+Updates: a strictly higher version of the same signer that asks for no new
+permission is approved by itself; anything else asks the user. Kontofux
+never downloads plugins or checks for updates itself.
+
+### Review checklist
+
+Before a release, and for plugins submitted to the official repository:
+
+- [ ] The manifest declares exactly the hosts the plugin needs; sign-in
+      pages only in `login_hosts`; no host it doesn't use.
+- [ ] The secret comes only from `prompt::secret` (aggregators) or the
+      sign-in window (websites); nothing secret in a setting.
+- [ ] Nothing about accounts, amounts, names or secrets in the log or in
+      `other` errors.
+- [ ] Every answer of the site is checked; a changed page is `outdated`, a
+      partial read `incomplete`, never silently fewer transactions.
+- [ ] Amounts are exact (`Money::parse`), dates checked, currencies ISO 4217.
+- [ ] Account references are stable and unique; pending entries carry no
+      booking reference.
+- [ ] States have a format number; older formats are read or refused
+      clearly.
+- [ ] Tests run with the test kit; `violations()` and `unused_exchanges()`
+      are empty; fixtures are made up or scrubbed and reviewed (the
+      checklist above).
+- [ ] `cargo clippy` and `cargo deny` pass (the kit's `plugins/deny.toml`
+      allows permissive licences only and no TLS or crypto stack of the
+      plugin's own: the plugin host does HTTPS).
+- [ ] The licence (`about.license`) and source are stated; the bundle is
+      signed with the trusted comment for its id and version.
+
+## Dev mode
+
+In dev mode (`kontofux --dev`) Kontofux reaches no real service: the plugin
+host gets `--demo` and reaches only the loopback test server dev mode names
+(`KONTOFUX_PLUGIN_TEST_SERVER`, trusting only `KONTOFUX_PLUGIN_TEST_CA`),
+or nothing. Unsigned bundles are read, and the demo plugins run:
+
+- `demo-website` ("Demo Card"): signs in through the sign-in window (any
+  user name and password on the demo login page the window shows in dev
+  mode; until Kontofux has the window, it goes on without), and has a
+  made-up credit card in two holders' names, with card payments, some in
+  dollars, some pending.
+- `demo-aggregator` ("Demo Open Banking"): takes any credential bundle, has
+  a made-up current and savings account, and a consent that ends after the
+  days its setting `consent_days` says (90; `0`: already ended), which it
+  reports from two weeks before.
+
+Both reach nothing. Their ids start with `demo-` and they are never signed,
+so outside dev mode Kontofux refuses them before anything starts, and the
+plugin host refuses them without `--demo`. Build and install them with
+Meson: `meson setup _build -Dplugins=demo-website,demo-aggregator` (any
+directory of `plugins/` with a manifest works); they go to
+`<libdir>/kontofux/plugins`. A database newly created in dev mode then has
+"Allow Plugins" on, the installed demo plugins approved, and the
+connection "Demo Card (plugin)" with its card account.
+
+Never test a plugin against a live site with the app: use the runner.

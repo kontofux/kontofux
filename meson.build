@@ -26,6 +26,9 @@ gnome = import('gnome')
 add_languages('c', native: false)
 
 subdir('apps/gnome')
+if get_option('plugins').length() > 0
+  subdir('plugins')
+endif
 subdir('po')
 
 gnome.post_install(

@@ -2581,6 +2581,21 @@ a bundle of another.
   states and secrets (connections, accounts and transactions stay); refused
   while any bank operation runs, and not undoable (it ends every earlier
   undo point), so nothing of the forgotten signer comes back.
+- **Dev mode** (`plugins::dev_seed`): a database created in dev mode gets
+  "Allow Plugins" on, the installed unsigned demo plugins (`demo-…`)
+  approved and the connection "Demo Card (plugin)"; nothing outside dev
+  mode.
+
+The plugin side is the plugin interface (`plugin-api/wit`, MIT OR
+Apache-2.0) and the plugin kit, `plugins/`, a cargo workspace of its own
+that no crate of the app depends on: the SDK (`kontofux-plugin-sdk`, the
+interface's bindings, an HTTP client with cookies, exact amounts), the test
+kit (`kontofux-plugin-testkit`, a native fake host with the plugin host's
+rules, replayed fixtures, scrubbing), the template and the demo plugins.
+The plugin developer's runner, `crates/kontofux-plugin-dev`, runs a plugin
+in the plugin host's library (through `egress::Tap`, which only it sets,
+for replaying and recording) and packs bundles with this module's reader
+and checks. See [plugins](plugins.md).
 
 ### Login setup (FinTS PIN/TAN)
 

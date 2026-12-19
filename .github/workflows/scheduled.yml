@@ -45,6 +45,9 @@ jobs:
       - name: Check
         run: cargo deny check advisories
 
+      - name: Check the plugin kit
+        run: cargo deny --manifest-path plugins/Cargo.toml check advisories
+
   # The `robustness` tests (harness in crates/kontofux-fuzz) with the week's
   # seed and 30,000 inputs per campaign. A failure prints the
   # KONTOFUX_FUZZ_SEED that reproduces it locally.

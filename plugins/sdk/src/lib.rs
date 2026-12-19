@@ -151,14 +151,17 @@ impl Login {
 /// component. Once per plugin crate, whose `crate-type` is `cdylib`.
 /// Expands to nothing when not building for WebAssembly, so the crate's
 /// native tests build too.
+// rustfmt can't read wit-bindgen's `with_types_in` and indents the line
+// wrongly.
+#[rustfmt::skip]
 #[macro_export]
 macro_rules! export_plugin {
     ($plugin:ty) => {
         #[cfg(target_arch = "wasm32")]
         const _: () = {
-            struct KontofuxPluginExport;
+            struct Export;
 
-            impl $crate::bindings::exports::kontofux::plugin::reader::Guest for KontofuxPluginExport {
+            impl $crate::bindings::exports::kontofux::plugin::reader::Guest for Export {
                 fn describe() -> $crate::types::Capabilities {
                     $crate::__private::describe::<$plugin>()
                 }
@@ -184,7 +187,7 @@ macro_rules! export_plugin {
                 }
             }
 
-            $crate::bindings::__export_plugin_world!(KontofuxPluginExport with_types_in $crate::bindings);
+            $crate::bindings::__export_plugin_world!(Export with_types_in $crate::bindings);
         };
     };
 }
