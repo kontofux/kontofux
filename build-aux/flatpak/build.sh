@@ -35,7 +35,8 @@
 # release contract requires (docs/releasing.md): branch stable, the bundle
 # io.github.kontofux.Kontofux-VERSION-x86_64.flatpak with the repository's
 # address and public key, nothing installed. It refuses to start unless the
-# tree's version is VERSION, the public key build-aux/flatpak/kontofux.gpg
+# tree's version is VERSION, the project's plugin key is built in
+# (release.py check --release), the public key build-aux/flatpak/kontofux.gpg
 # exists and the FinTS product registration (fints-product-id, see
 # docs/building.md) does, and checks the built metainfo's newest release.
 #
@@ -244,8 +245,8 @@ if [ -n "$release_version" ]; then
     $sources_only && die "--release and --sources-only exclude each other"
     [[ "$release_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
         || die "--release: $release_version is no version X.Y.Z (numbers without leading zeros)"
-    "$python" -I build-aux/release.py check --tag "v$release_version" >/dev/null \
-        || die "--release: the tree is not version $release_version (see above)"
+    "$python" -I build-aux/release.py check --release --tag "v$release_version" >/dev/null \
+        || die "--release: the tree is not release $release_version (see above)"
     [ -s "$RELEASE_PUBLIC_KEY" ] \
         || die "--release: $RELEASE_PUBLIC_KEY is missing; a release bundle needs the Flatpak repository's public key (docs/releasing.md)"
     [ -s "$PRODUCT_ID_FILE" ] \

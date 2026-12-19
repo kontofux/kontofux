@@ -73,9 +73,12 @@ the script makes. Not part of the build. See
 
 ## `release.py`
 
-The release version: `check [--tag vX.Y.Z]` checks that `Cargo.toml`,
-`meson.build`, the metainfo's newest release and a non-empty CHANGELOG.md
-section state the same version (and the tag, in the release workflow),
+The release version: `check [--release] [--tag vX.Y.Z]` checks that
+`Cargo.toml`, `meson.build`, the metainfo's newest release and a non-empty
+CHANGELOG.md section state the same version (and the tag, in the release
+workflow; with `--release`, which the release workflow and `build.sh
+--release` pass, also that the project's plugin key is built in:
+`PROJECT_PUBLIC_KEY` not `None`, a minisign public key),
 `notes X.Y.Z` prints the CHANGELOG section as release notes, and
 `metainfo-version FILE` the newest release of a metainfo file (`build.sh
 --release` checks the built one). See [docs/releasing.md](../docs/releasing.md).

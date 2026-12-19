@@ -3,8 +3,9 @@
 # (https://github.com/kontofux/kontofux.github.io, README.md, "The release
 # contract"). docs/releasing.md describes the procedure. Jobs:
 #
-#   preflight  the tag against every statement of the version, and the
-#              Flatpak repository's public key (build-aux/flatpak/kontofux.gpg)
+#   preflight  the tag against every statement of the version, the project's
+#              plugin key built in (PROJECT_PUBLIC_KEY), and the Flatpak
+#              repository's public key (build-aux/flatpak/kontofux.gpg)
 #   checks     the CI checks (ci.yml) with the RustSec advisories
 #   dist       the source tarball (meson dist)
 #   flatpak    environment `release` (a maintainer approves it): the release
@@ -46,11 +47,12 @@ jobs:
           persist-credentials: false
 
       # The tag is vX.Y.Z of Cargo.toml's version, which meson.build, the
-      # metainfo's newest release and a CHANGELOG.md section state too.
+      # metainfo's newest release and a CHANGELOG.md section state too; and
+      # what only a release needs: the project's plugin key built in.
       - name: Check the tag against the version
         id: version
         run: |
-          version="$(python3 -I build-aux/release.py check --tag "$GITHUB_REF_NAME")"
+          version="$(python3 -I build-aux/release.py check --release --tag "$GITHUB_REF_NAME")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       # The bundle carries the public key of the Flatpak repository the app

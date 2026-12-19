@@ -3,11 +3,13 @@
 """The release version and its statements (docs/releasing.md).
 
 Usage:
-  release.py check [--tag TAG]
+  release.py check [--release] [--tag TAG]
       checks that every statement of the version agrees and prints it:
       Cargo.toml's [workspace.package] version, meson.build's project
       version, the newest release of the metainfo and a non-empty section of
-      CHANGELOG.md; with --tag also that TAG is vX.Y.Z of that version
+      CHANGELOG.md; with --tag also that TAG is vX.Y.Z of that version;
+      with --release also what only a release needs: the project's plugin
+      key built in (PROJECT_PUBLIC_KEY, not the placeholder None)
   release.py notes VERSION
       prints CHANGELOG.md's section of VERSION without its heading (the
       release notes)
@@ -19,6 +21,8 @@ Paths are relative to the repository root (the directory above this
 script). Exit status 1 and a message on stderr if anything disagrees.
 """
 
+import base64
+import binascii
 import re
 import sys
 import tomllib
@@ -27,6 +31,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 METAINFO = Path("apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in")
+SIGNATURE = Path("crates/kontofux-app/src/plugins/signature.rs")
 
 # X.Y.Z without leading zeros or suffix, as the Flatpak repository's release
 # contract requires of the tag.
@@ -35,6 +40,9 @@ MESON_VERSION_RE = re.compile(r"^\s*version:\s*'([^']*)'", re.MULTILINE)
 # The end of a section: the next heading of the same or a higher level, or
 # the link reference definitions at the end of the file.
 SECTION_END_RE = re.compile(r"^(#{1,2} |\[[^\]]+\]: )")
+# The project's plugin key as signature.rs declares it: the placeholder
+# `None`, or `Some("RW…")`, the second line of its minisign.pub file.
+PROJECT_KEY_RE = re.compile(r'^pub const PROJECT_PUBLIC_KEY: Option<&str> = (None|Some\("([^"]*)"\));$', re.MULTILINE)
 
 
 class ReleaseError(Exception):
@@ -103,9 +111,32 @@ def changelog_notes(text, version):
     return notes + "\n"
 
 
-def check(root, tag=None):
+def project_public_key(text):
+    """The project's plugin key that signature.rs builds in; ReleaseError
+    while it is the placeholder `None` or not a minisign public key (the
+    42 bytes of an Ed25519 key: "Ed", the key id, the key)."""
+    found = PROJECT_KEY_RE.findall(text)
+    if len(found) != 1:
+        raise ReleaseError(f"{SIGNATURE} doesn't declare PROJECT_PUBLIC_KEY once in the form the release checks")
+    declared, key = found[0]
+    if declared == "None":
+        raise ReleaseError(
+            "PROJECT_PUBLIC_KEY is None, the placeholder: a release must have the project's plugin key built in "
+            '(docs/releasing.md, "Once: setting up", step 4)'
+        )
+    try:
+        decoded = base64.b64decode(key, validate=True)
+    except binascii.Error as error:
+        raise ReleaseError(f"PROJECT_PUBLIC_KEY is not base64: {error}") from error
+    if len(decoded) != 42 or not decoded.startswith(b"Ed"):
+        raise ReleaseError("PROJECT_PUBLIC_KEY is not a minisign public key (the base64 line starting with RW)")
+    return key
+
+
+def check(root, tag=None, release=False):
     """Checks the statements of the version in the tree at `root` (and the
-    tag, if given) and returns the version."""
+    tag, if given; with `release` also what only a release needs) and
+    returns the version."""
     version = cargo_version((root / "Cargo.toml").read_text(encoding="utf-8"))
     parse_version(version)
     statements = {
@@ -118,6 +149,8 @@ def check(root, tag=None):
     changelog_notes((root / "CHANGELOG.md").read_text(encoding="utf-8"), version)
     if tag is not None and tag != f"v{version}":
         raise ReleaseError(f"the tag {tag} is not v{version}, the version of the tree")
+    if release:
+        project_public_key((root / SIGNATURE).read_text(encoding="utf-8"))
     return version
 
 
@@ -128,6 +161,10 @@ def main(argv):
                 print(check(ROOT))
             case ["check", "--tag", tag]:
                 print(check(ROOT, tag))
+            case ["check", "--release"]:
+                print(check(ROOT, release=True))
+            case ["check", "--release", "--tag", tag]:
+                print(check(ROOT, tag, release=True))
             case ["notes", version]:
                 parse_version(version)
                 sys.stdout.write(changelog_notes((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), version))

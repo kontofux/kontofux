@@ -133,7 +133,12 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
    verification), importing and saving files through the file chooser,
    opening statements, locking on suspend; and everything else with
    `--dev`.
-3. Merge the change into `main` through a pull request, and wait for CI.
+3. **Check what only a release needs**: `python3 -I build-aux/release.py
+   check --release` (the version's statements as above, and the project's
+   plugin key built in: it refuses `PROJECT_PUBLIC_KEY = None`, "Once"
+   step 4). The release workflow and `build.sh --release` run the same
+   check and refuse to start without the key; normal CI doesn't ask for it.
+4. Merge the change into `main` through a pull request, and wait for CI.
 
 The official plugins are released from their own repository, after the
 Kontofux release whose SDK they build against (a git dependency on its tag,
@@ -192,7 +197,7 @@ was not published and is part of the next one.
 
 | Job | What it does |
 |---|---|
-| Version and public key | `build-aux/release.py check --tag` (the tag is `v` + `Cargo.toml`'s version, which `meson.build`, the metainfo's newest release and a non-empty CHANGELOG section state too); `build-aux/flatpak/kontofux.gpg` is there, one public key without secret material, and byte-identical to kontofux.github.io's `flatpak/kontofux.gpg` |
+| Version and public key | `build-aux/release.py check --release --tag` (the tag is `v` + `Cargo.toml`'s version, which `meson.build`, the metainfo's newest release and a non-empty CHANGELOG section state too; the project's plugin key is built in); `build-aux/flatpak/kontofux.gpg` is there, one public key without secret material, and byte-identical to kontofux.github.io's `flatpak/kontofux.gpg` |
 | Checks | all of CI ([`ci.yml`](../.github/workflows/ci.yml)), with the RustSec advisories |
 | Source tarball | `meson dist` |
 | Release Flatpak | environment `release`: writes the FinTS product registration, builds the release bundle (`build-aux/flatpak/build.sh --release X.Y.Z`) in CI's GNOME container, removes the registration and the build |
@@ -205,8 +210,9 @@ build and has no secret.
 ### The release bundle
 
 `build-aux/flatpak/build.sh --release X.Y.Z` builds the bundle the
-contract describes and refuses to start unless the tree is version X.Y.Z,
-the machine is x86_64, and `build-aux/flatpak/kontofux.gpg` and
+contract describes and refuses to start unless the tree is version X.Y.Z
+with the project's plugin key built in (`release.py check --release`), the
+machine is x86_64, and `build-aux/flatpak/kontofux.gpg` and
 `fints-product-id` exist:
 
 - flatpak-builder with `--default-branch=stable`, so the app's ref is
