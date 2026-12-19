@@ -13,12 +13,14 @@
 //! statement (a PDF beside the camt files, a read-me) are left out. The
 //! archive is bounded before anything is unpacked ([`MAX_ENTRIES`], no
 //! ZIP64) and while it is ([`MAX_UNPACKED`] in all, [`MAX_RATIO`] per
-//! entry, [`kontofux_banking::validate::MAX_IMPORT_FILE_LEN`] per entry);
+//! entry of the bytes it really took, [`kontofux_banking::validate::MAX_IMPORT_FILE_LEN`] per entry);
 //! an archive inside the archive, an encrypted entry or one that doesn't
 //! unpack cleanly fails the whole file rather than leaving a part of it
 //! out unnoticed.
 
-use std::io::{Cursor, Read};
+use std::cell::Cell;
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::rc::Rc;
 
 use kontofux_banking::types::ImportedFile;
 use kontofux_banking::validate::{MAX_IMPORTED_STATEMENTS, MAX_IMPORT_FILE_LEN, MAX_TRANSACTIONS_TOTAL};
@@ -48,9 +50,19 @@ fn invalid(detail: impl Into<String>) -> BankError {
     BankError::new(BankErrorKind::InvalidRequest, detail)
 }
 
-/// Checks the entry count the archive's end record names before the
-/// archive is opened (which builds a list of every entry).
+/// The start of an entry of the central directory.
+const DIRECTORY_ENTRY_MAGIC: &[u8] = b"PK\x01\x02";
+
+/// Checks the entry count before the archive is opened (which builds a
+/// list of every entry): the one the last end record names, and the
+/// directory entries anywhere in the archive, since the ZIP reader may
+/// fall back to an earlier end record. (Data that happens to hold the
+/// signature counts too: an archive of statements is far below the bound.)
 fn check_directory(data: &[u8]) -> Result<(), BankError> {
+    let directory_entries = data.windows(DIRECTORY_ENTRY_MAGIC.len()).filter(|w| *w == DIRECTORY_ENTRY_MAGIC).count();
+    if directory_entries > MAX_ENTRIES {
+        return Err(invalid("the archive has too many entries"));
+    }
     // The end record is the last 22 bytes, followed by a comment of at most
     // 65535 bytes.
     let search = data.len().saturating_sub(END_LEN + u16::MAX as usize);
@@ -71,9 +83,30 @@ fn check_directory(data: &[u8]) -> Result<(), BankError> {
     Ok(())
 }
 
+/// A reader that counts the bytes read through it: what an entry's
+/// unpacking actually consumed of the archive, whatever its header claims.
+struct Counting<R> {
+    inner: R,
+    read: Rc<Cell<u64>>,
+}
+
+impl<R: Read> Read for Counting<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read.set(self.read.get().saturating_add(n as u64));
+        Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for Counting<R> {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(position)
+    }
+}
+
 /// Whether the archive is a spreadsheet (Office Open XML or OpenDocument)
 /// rather than a bundle of statements.
-fn is_spreadsheet<R: Read + std::io::Seek>(archive: &zip::ZipArchive<R>) -> bool {
+fn is_spreadsheet<R: Read + Seek>(archive: &zip::ZipArchive<R>) -> bool {
     archive.file_names_raw().any(|name| name == b"[Content_Types].xml" || name == b"mimetype")
 }
 
@@ -87,8 +120,9 @@ pub fn read(
     check_cancelled: &dyn Fn() -> Result<(), BankError>,
 ) -> Result<ImportedFile, BankError> {
     check_directory(data)?;
-    let mut archive =
-        zip::ZipArchive::new(Cursor::new(data)).map_err(|e| invalid(format!("not a readable ZIP archive: {e}")))?;
+    let consumed = Rc::new(Cell::new(0u64));
+    let reader = Counting { inner: Cursor::new(data), read: Rc::clone(&consumed) };
+    let mut archive = zip::ZipArchive::new(reader).map_err(|e| invalid(format!("not a readable ZIP archive: {e}")))?;
     if archive.len() > MAX_ENTRIES {
         return Err(invalid("the archive has too many entries"));
     }
@@ -107,6 +141,9 @@ pub fn read(
             if entry.is_dir() {
                 continue;
             }
+            // The claimed size bounds the memory while unpacking, the bytes
+            // actually consumed the ratio afterwards.
+            let before = consumed.get();
             let ratio_limit = entry.compressed_size().max(1).saturating_mul(MAX_RATIO);
             let limit = (MAX_IMPORT_FILE_LEN as u64).min(MAX_UNPACKED - unpacked).min(ratio_limit);
             let mut content = Vec::new();
@@ -114,7 +151,8 @@ pub fn read(
                 .take(limit + 1)
                 .read_to_end(&mut content)
                 .map_err(|e| invalid(format!("entry {index} of the archive doesn't unpack: {e}")))?;
-            if content.len() as u64 > limit {
+            let packed = consumed.get().saturating_sub(before).max(1);
+            if content.len() as u64 > limit || content.len() as u64 > packed.saturating_mul(MAX_RATIO) {
                 return Err(invalid(format!("entry {index} of the archive unpacks to too much")));
             }
             unpacked += content.len() as u64;

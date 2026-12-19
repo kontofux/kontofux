@@ -18,13 +18,14 @@
 
 use std::io::Read;
 
-use kontofux_banking::FileFormat;
+use kontofux_banking::{BankErrorKind, FileContent, FileFormat, ImportedFile, RequestProblem, Response};
 use kontofux_core::{
     sepa, AccountType, BackupReason, Currency, Database, Date, ImportAccountMatch, ImportSummary, Money,
     ParsedStatement, Timestamp, MAX_IMPORT_FILE_LEN,
 };
 
 use crate::application::App;
+use crate::bank_service::{request_problem_text, BankFailure};
 use crate::change::Change;
 use crate::dates::format_date;
 use crate::i18n::{gettext, ngettext};
@@ -250,6 +251,71 @@ pub enum Hint {
     NotIdentified,
     /// A new account, though these accounts match.
     AlreadyThere(Vec<u64>),
+    /// The account is in another currency than the file's amounts.
+    OtherCurrency {
+        file: Currency,
+        account: Currency,
+    },
+}
+
+/// [`Hint::OtherCurrency`] if the amounts of `members` (the statements of
+/// one group) aren't all in `account`: such bookings would be left out
+/// (`Database::import_transactions`). A QIF file names no currency, its
+/// amounts are read as euros.
+pub fn currency_hint(members: &[&ParsedStatement], account: Currency) -> Option<Hint> {
+    let file = members.iter().flat_map(|s| &s.transactions).map(|tx| tx.amount.currency()).find(|c| *c != account)?;
+    Some(Hint::OtherCurrency { file, account })
+}
+
+/// What the dialog does with the bank helper's answer to reading a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadOutcome {
+    /// Statements to import.
+    Statements(ImportedFile),
+    /// The format isn't recognised: the user may name it (camt, MT940,
+    /// MT942).
+    AskFormat,
+    /// Nothing to import: this is what to tell the user.
+    Failed(String),
+}
+
+/// What to do with `read`, the answer to reading a file as `asked` (`None`:
+/// as recognised).
+pub fn read_outcome(asked: Option<FileFormat>, read: Result<Response, BankFailure>) -> ReadOutcome {
+    match read {
+        Ok(Response::Imported(FileContent::Statements(file))) if file.accounts.is_empty() => {
+            ReadOutcome::Failed(gettext("The file contains no statements."))
+        }
+        Ok(Response::Imported(FileContent::Statements(file))) => ReadOutcome::Statements(file),
+        // Until the columns of a table can be mapped, a text file that
+        // reads as one may still be a statement whose format wasn't
+        // recognised: the user may name it, as before.
+        Ok(Response::Imported(FileContent::Table(_))) => ReadOutcome::AskFormat,
+        Ok(_) => ReadOutcome::Failed(gettext("The bank helper did not respond correctly.")),
+        Err(BankFailure::Bank(error)) => match (error.problem, error.kind) {
+            (Some(RequestProblem::UnknownFormat), _) => ReadOutcome::AskFormat,
+            // Asking for the order of day and month comes with the columns
+            // page.
+            (Some(problem @ RequestProblem::AmbiguousDateOrder), _) => {
+                ReadOutcome::Failed(request_problem_text(problem))
+            }
+            (_, BankErrorKind::InvalidRequest) => {
+                log::warn!("Could not read a statement file: {error}");
+                ReadOutcome::Failed(match asked {
+                    Some(format) => {
+                        gettext("The file is not a valid {format} statement.").replace("{format}", format_name(format))
+                    }
+                    None => gettext("The file is not a valid bank statement."),
+                })
+            }
+            (_, BankErrorKind::Unsupported) => {
+                log::warn!("Could not read a statement file: {error}");
+                ReadOutcome::Failed(gettext("Kontofux can't import this kind of statement file."))
+            }
+            _ => ReadOutcome::Failed(BankFailure::Bank(error).user_message()),
+        },
+        Err(failure) => ReadOutcome::Failed(failure.user_message()),
+    }
 }
 
 /// The preselected choice for a match result: a unique match, else a new
@@ -397,6 +463,19 @@ impl ImportPlan {
             self.targets.iter().all(|target| !matches!(target, Target::New(draft) if draft.problem().is_some()));
         new_ok && self.targets.iter().any(|target| *target != Target::Skip)
     }
+
+    /// [`Self::is_ready`], and no group goes into an existing account of
+    /// `database` in another currency than its amounts ([`currency_hint`]).
+    pub fn is_ready_in(&self, database: &Database) -> bool {
+        let fits = self.groups.iter().zip(&self.targets).all(|(group, target)| match target {
+            Target::Existing(id) => database.account(*id).is_some_and(|account| {
+                let members: Vec<&ParsedStatement> = group.iter().filter_map(|&i| self.statements.get(i)).collect();
+                currency_hint(&members, account.currency()).is_none()
+            }),
+            _ => true,
+        });
+        fits && self.is_ready()
+    }
 }
 
 impl App {
@@ -439,6 +518,12 @@ pub fn hint_text(hint: &Hint, accounts: &[(u64, String)]) -> String {
                 .collect();
             // Translators: {accounts} are one or more account names.
             gettext("This account is in Kontofux already: {accounts}.").replace("{accounts}", &names.join(", "))
+        }
+        // Translators: {file} and {account} are currency codes, e.g. "EUR".
+        Hint::OtherCurrency { file, account } => {
+            gettext("The file's amounts are in {file}, but this account's are in {account}. Choose another account.")
+                .replace("{file}", file.as_str())
+                .replace("{account}", account.as_str())
         }
     }
 }
@@ -744,6 +829,88 @@ mod tests {
             }],
             ..ParsedStatement::default()
         }
+    }
+
+    #[test]
+    fn a_file_in_another_currency_than_the_account_is_refused() {
+        let euros = statement(None, 1, "QIF, read as euros");
+        let usd = Currency::new("USD").unwrap();
+        assert_eq!(currency_hint(&[&euros], Currency::EUR), None);
+        let hint = currency_hint(&[&euros], usd);
+        assert_eq!(hint, Some(Hint::OtherCurrency { file: Currency::EUR, account: usd }));
+        let text = hint_text(&hint.unwrap(), &accounts());
+        assert!(text.contains("EUR") && text.contains("USD"), "{text}");
+
+        let mut database = Database::default();
+        let euro_account =
+            database.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        let dollar_account = database.add_account("Bank", "Dollars".into(), AccountType::Checking, Money::zero(usd));
+        let plan =
+            |target| ImportPlan { statements: vec![euros.clone()], groups: vec![vec![0]], targets: vec![target] };
+        assert!(plan(Target::Existing(euro_account)).is_ready_in(&database));
+        assert!(!plan(Target::Existing(dollar_account)).is_ready_in(&database));
+        assert!(plan(Target::Existing(dollar_account)).is_ready(), "only the database tells");
+    }
+
+    fn read_failed(error: kontofux_banking::BankError) -> ReadOutcome {
+        read_outcome(None, Err(BankFailure::Bank(error)))
+    }
+
+    #[test]
+    fn what_the_helper_read_decides_the_next_step() {
+        use kontofux_banking::{BankError, Dialect, EncodingSource, TableRead};
+        use kontofux_core::import_profile::{Delimiter, TextEncoding};
+
+        let file = ImportedFile { format: FileFormat::Qif, accounts: vec![] };
+        let empty = read_outcome(None, Ok(Response::Imported(FileContent::Statements(file))));
+        assert_eq!(empty, ReadOutcome::Failed(gettext("The file contains no statements.")));
+
+        // A table still lets the user name a statement format.
+        let table = TableRead {
+            encoding: TextEncoding::Utf8,
+            encoding_source: EncodingSource::ValidUtf8,
+            dialect: Dialect { delimiter: Delimiter::Semicolon, quoted: true },
+            delimiter_requested: false,
+            candidates: vec![],
+            rows: vec![],
+        };
+        assert_eq!(read_outcome(None, Ok(Response::Imported(FileContent::Table(table)))), ReadOutcome::AskFormat);
+        let unknown = BankError::invalid_request(RequestProblem::UnknownFormat, "unknown");
+        assert_eq!(read_failed(unknown), ReadOutcome::AskFormat);
+
+        // The order of a QIF file's dates has its own text.
+        let ambiguous = BankError::invalid_request(RequestProblem::AmbiguousDateOrder, "dates");
+        assert_eq!(
+            read_failed(ambiguous),
+            ReadOutcome::Failed(request_problem_text(RequestProblem::AmbiguousDateOrder))
+        );
+
+        let invalid = BankError::new(BankErrorKind::InvalidRequest, "broken");
+        assert_eq!(
+            read_outcome(Some(FileFormat::Mt940), Err(BankFailure::Bank(invalid.clone()))),
+            ReadOutcome::Failed(gettext("The file is not a valid {format} statement.").replace("{format}", "MT940"))
+        );
+        assert_eq!(read_failed(invalid), ReadOutcome::Failed(gettext("The file is not a valid bank statement.")));
+        let unsupported = BankError::unsupported("spreadsheets");
+        assert_eq!(
+            read_failed(unsupported),
+            ReadOutcome::Failed(gettext("Kontofux can't import this kind of statement file."))
+        );
+        assert_eq!(
+            read_outcome(
+                None,
+                Ok(Response::Capabilities(kontofux_banking::Capabilities {
+                    backend: kontofux_core::BackendId::new("x").unwrap(),
+                    backend_name: String::new(),
+                    components: vec![],
+                    protocols: vec![],
+                    verification_of_payee: false,
+                    operations: kontofux_banking::SupportedOperations::default(),
+                    tan_kinds: kontofux_banking::SupportedTanKinds::default(),
+                }))
+            ),
+            ReadOutcome::Failed(gettext("The bank helper did not respond correctly."))
+        );
     }
 
     #[test]

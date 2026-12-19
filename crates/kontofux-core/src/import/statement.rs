@@ -99,6 +99,9 @@ impl Database {
     /// neither merged nor duplicated), and a booking replaces the pending
     /// entry a bank sync stored for it; see [`Database::apply_sync_batch`].
     ///
+    /// Bookings in another currency than the account's are left out and
+    /// counted with [`ImportSummary::skipped_entries`].
+    ///
     /// Also updates `account_id`'s balance (and available balance, if the
     /// statement distinguished one) from the statement's closing balance,
     /// when it reported one in the account's currency: a statement's
@@ -123,7 +126,17 @@ impl Database {
         today: Date,
         now: Timestamp,
     ) -> ImportSummary {
-        let merged = self.merge_transactions(account_id, statement.transactions.clone(), None);
+        // A booking in another currency than the account's can't be one of
+        // its bookings (a file that names no currency, like QIF, is read in
+        // one the user may not have meant): it is left out and counted,
+        // never stored with a wrong currency.
+        let account_currency = self.account(account_id).map(|account| account.currency());
+        let (transactions, other_currency): (Vec<Transaction>, Vec<Transaction>) = statement
+            .transactions
+            .iter()
+            .cloned()
+            .partition(|tx| account_currency.is_none_or(|currency| tx.amount.currency() == currency));
+        let merged = self.merge_transactions(account_id, transactions, None);
 
         let mut balance_updated = false;
         if let Some(account) = self.account_mut(account_id) {
@@ -160,7 +173,7 @@ impl Database {
             replaced_pending: merged.successors,
             skipped_duplicates: merged.duplicates,
             completed: merged.completed,
-            skipped_entries: statement.skipped_entries,
+            skipped_entries: statement.skipped_entries + other_currency.len(),
             reconciled_payments: reconciled.matched.len(),
             payments_executed_despite: reconciled.executed_despite.len(),
             balance_updated,
@@ -285,7 +298,8 @@ mod tests {
 
         let summary = import(&mut db, id, &statement());
 
-        assert_eq!(summary.imported, 2);
+        // Nor are its euro bookings stored in the dollar account.
+        assert_eq!((summary.imported, summary.skipped_entries), (0, 2));
         assert!(!summary.balance_updated);
         let account = db.account(id).unwrap();
         assert_eq!((account.balance, account.available_balance), (usd, None));
@@ -340,6 +354,17 @@ mod tests {
 
         assert_eq!((summary.imported, summary.skipped_duplicates), (1, 3));
         assert_eq!(coffees(&db), 3);
+    }
+
+    #[test]
+    fn bookings_in_another_currency_than_the_account_s_are_left_out_and_counted() {
+        let (mut db, id) = database_with_account();
+        let mut dollars = coffee();
+        dollars.amount = Money::from_minor(-350, Currency::new("USD").unwrap());
+        let statement = ParsedStatement { transactions: vec![salary(), dollars], ..statement() };
+        let summary = import(&mut db, id, &statement);
+        assert_eq!((summary.imported, summary.skipped_entries), (1, 1));
+        assert!(db.transactions.iter().all(|tx| tx.amount.currency() == Currency::EUR));
     }
 
     #[test]

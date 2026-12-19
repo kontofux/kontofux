@@ -291,7 +291,17 @@ impl Ahead {
     /// Puts the lists back into the response they belong to. An error
     /// response drops them: the service sends one in place of a response
     /// it couldn't send.
-    fn merge_into(self, outcome: &mut Result<Response, BankError>) -> Result<(), ClientError> {
+    fn merge_into(mut self, outcome: &mut Result<Response, BankError>) -> Result<(), ClientError> {
+        if let Ok(Response::Imported(FileContent::Table(table))) = &mut *outcome {
+            // Its rows travel ahead of it, only there are they bounded as
+            // they arrive.
+            if !table.rows.is_empty() {
+                return Err(ClientError::Protocol("table rows in the response itself"));
+            }
+            table.rows = std::mem::take(&mut self.rows);
+            table.validate().map_err(|_| ClientError::Protocol("invalid table with its rows"))?;
+            table.check_runs().map_err(|_| ClientError::Protocol("a table whose runs lie beyond its rows"))?;
+        }
         if self.transactions.received.is_empty() && self.movements.received.is_empty() && self.rows.is_empty() {
             return Ok(());
         }
@@ -299,10 +309,7 @@ impl Ahead {
             return Ok(());
         };
         if !self.rows.is_empty() {
-            let Response::Imported(FileContent::Table(table)) = &mut *response else {
-                return Err(ClientError::Protocol("table rows without a table"));
-            };
-            table.rows.extend(self.rows);
+            return Err(ClientError::Protocol("table rows without a table"));
         }
         for (account, batch) in self.transactions.received {
             let list = match &mut *response {
@@ -1781,6 +1788,30 @@ mod tests {
         session.ahead.table.text = validate::MAX_TABLE_TEXT;
         let refused = session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1"]) });
         assert_eq!(refused, Err(ClientError::Protocol("the table holds too much text")));
+    }
+
+    #[test]
+    fn a_table_s_rows_come_only_ahead_of_it_and_its_runs_lie_within_them() {
+        // Rows in the response itself are refused, ahead of it or not.
+        let (mut session, id) = reading_a_file();
+        let response = Ok(Response::Imported(crate::FileContent::Table(table(rows(&["1"])))));
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: response });
+        assert_eq!(finished, Err(ClientError::Protocol("table rows in the response itself")));
+
+        let run = |run_len| {
+            let mut read = table(vec![]);
+            read.candidates =
+                vec![crate::DialectCandidate { dialect: read.dialect, score: 1000, columns: 2, run_start: 0, run_len }];
+            Ok(Response::Imported(crate::FileContent::Table(read)))
+        };
+        let (mut session, id) = reading_a_file();
+        session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1", "2"]) }).unwrap();
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: run(3) });
+        assert_eq!(finished, Err(ClientError::Protocol("a table whose runs lie beyond its rows")));
+        let (mut session, id) = reading_a_file();
+        session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1", "2"]) }).unwrap();
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: run(2) });
+        assert!(matches!(finished, Ok(ClientEvent::Finished { outcome: Ok(_), .. })), "{finished:?}");
     }
 
     #[test]

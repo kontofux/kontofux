@@ -268,6 +268,35 @@ fn a_bundle_is_bounded_in_entries_and_in_all() {
     assert!(error.detail.contains("unpacks to too much"), "{}", error.detail);
 }
 
+/// The ZIP reader may fall back to an earlier end record than the one
+/// checked: the entries of the directory are counted wherever they are.
+#[test]
+fn hidden_directory_entries_are_counted() {
+    let names: Vec<String> = (0..=bundle::MAX_ENTRIES).map(|n| format!("{n}")).collect();
+    let many: Vec<(&str, &[u8])> = names.iter().map(|name| (name.as_str(), &b"CAMT"[..])).collect();
+    let mut data = zip_of(&many, CompressionMethod::Stored);
+    let end = data.len() - 22;
+    data[end + 8..end + 12].copy_from_slice(&[1, 0, 1, 0]);
+    let error = read_bytes(&data).unwrap_err();
+    assert!(error.detail.contains("too many entries"), "{}", error.detail);
+}
+
+/// An entry that claims to take more of the archive than it does gets no
+/// larger share of the ratio.
+#[test]
+fn the_ratio_counts_the_bytes_an_entry_really_takes() {
+    let mut bomb = b"CAMT".to_vec();
+    bomb.resize(1 << 20, b' ');
+    let mut data = zip_of(&[("bomb.xml", &bomb)], CompressionMethod::Deflated);
+    // The central directory's compressed size (offset 20 of its entry),
+    // claimed a hundred times larger.
+    let directory = data.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    let size = u32::from_le_bytes(data[directory + 20..directory + 24].try_into().unwrap());
+    data[directory + 20..directory + 24].copy_from_slice(&(size * 100).to_le_bytes());
+    let error = read_bytes(&data).unwrap_err();
+    assert!(error.detail.contains("unpacks to too much"), "{}", error.detail);
+}
+
 #[test]
 fn a_bundle_stops_when_cancelled() {
     let data = zip_of(&[("a", b"CAMT")], CompressionMethod::Stored);

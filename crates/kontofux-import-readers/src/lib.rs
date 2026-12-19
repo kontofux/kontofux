@@ -179,7 +179,11 @@ pub fn read_file(
         }
         ImportFileKind::Statement => statement_file(file, statements, check_cancelled)?,
     };
-    content.validate().map_err(|e| {
+    let checked = match &content {
+        FileContent::Table(table) => content.validate().and_then(|()| table.check_runs()),
+        _ => content.validate(),
+    };
+    checked.map_err(|e| {
         BankError::new(BankErrorKind::InvalidRequest, format!("the file holds more than an import may carry: {e}"))
     })?;
     Ok(content)

@@ -2829,15 +2829,20 @@ delimiter, QIF date order and currency) for a second reading after the user
 corrected a guess. The answer is a `FileContent`:
 
 - `Statements(ImportedFile)`: camt and MT94x by the backend; a ZIP archive
-  of them (≤ 1 000 entries checked before it is opened, no ZIP64, ≤ 64 MiB
-  unpacked, ≤ 100:1 per entry, no archive inside, entries recognised by
+  of them (≤ 1 000 entries, counted in its end record and as directory
+  entries anywhere in it before it is opened, no ZIP64, ≤ 64 MiB unpacked,
+  ≤ 100:1 per entry of the bytes it really took, no archive inside, entries recognised by
   content only, names never used as paths, non-statements left out, at most
   1 024 statements per file); OFX 1.x and 2.x (one tolerant tag reader,
   nesting ≤ 32, a `FITID` reused within a statement or a placeholder is no
   reference, foreign-currency bookings and corrections left out and
   counted); QIF (bank, cash and card lists; the date order from a day above
   12, dots, or else `RequestProblem::AmbiguousDateOrder`; no currency, so
-  `ImportedAccount::currency` is `None`).
+  `ImportedAccount::currency` is `None` and the amounts are in
+  `ReadHints::currency`, euros unless the app says otherwise; the dialog
+  refuses an account in another currency (`currency_hint`), and
+  `Database::import_transactions` leaves out and counts any booking in
+  another currency than the account's).
 - `Table(TableRead)`: any other text (not binary): the encoding (byte order
   mark, strict UTF-8, else Windows-1252 or ISO 8859-15 told apart by the
   bytes they read differently), the dialect (every delimiter with and
@@ -2846,7 +2851,11 @@ corrected a guess. The answer is a `FileContent`:
   every non-blank row as one string with its cells' end offsets. Cells are
   plain single lines (≤ 4 KiB, cut with "…"); a table has ≤ 200 000 rows,
   ≤ 64 cells per row (padding beyond is dropped), ≤ 4 M cells and ≤ 32 MiB
-  of text. The app detects the header and maps the columns (`kontofux-import`).
+  of text. The app detects the header and maps the columns (`kontofux-import`);
+  until that page exists the dialog offers to name a statement format, as
+  for a file of no known format (`kontofux_app::import_dialog::read_outcome`).
+  The rows travel only ahead of the response; the app checks the whole
+  table and that every candidate's run lies within its rows.
 - `Profile(ImportProfile)`: a profile file (≤ 64 KiB, `kontofux_import::profile`'s
   strict TOML schema, `ImportProfile::check`).
 

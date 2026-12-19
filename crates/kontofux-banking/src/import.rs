@@ -258,9 +258,22 @@ impl TableSize {
     }
 }
 
+impl TableRead {
+    /// What only the whole table can show: every candidate's run lies
+    /// within its rows. Checked once the rows that travel ahead of the
+    /// response are back in it.
+    pub fn check_runs(&self) -> validate::Result {
+        let rows = self.rows.len() as u64;
+        let within = self.candidates.iter().all(|c| u64::from(c.run_start) + u64::from(c.run_len) <= rows);
+        ensure(within, "table.candidates", "a run beyond the rows")
+    }
+}
+
 impl Validate for DialectCandidate {
     fn validate(&self) -> validate::Result {
         ensure(self.score <= 1000, "table.candidates", "score out of range")?;
+        let bound = validate::MAX_TABLE_ROWS as u64;
+        ensure(u64::from(self.run_start) + u64::from(self.run_len) <= bound, "table.candidates", "run out of range")?;
         ensure(usize::from(self.columns) <= validate::MAX_TABLE_COLUMNS, "table.candidates", "too many columns")
     }
 }
@@ -380,6 +393,18 @@ mod tests {
             candidates: vec![DialectCandidate { dialect, score: 1000, columns: 2, run_start: 0, run_len: 2 }],
             rows,
         }
+    }
+
+    #[test]
+    fn a_candidate_s_run_lies_within_the_rows() {
+        let rows = vec![TableRow::from_cells(["a", "b"]), TableRow::from_cells(["1", "2"])];
+        let mut read = table(rows);
+        read.candidates[0].run_len = 2;
+        assert_eq!(read.check_runs(), Ok(()));
+        read.candidates[0].run_start = 1;
+        assert!(read.check_runs().is_err());
+        read.candidates[0].run_start = u32::MAX;
+        assert!(read.validate().is_err(), "beyond any table");
     }
 
     #[test]

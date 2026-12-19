@@ -36,7 +36,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
-use kontofux_banking::{BankErrorKind, FileContent, FileFormat, RequestProblem, Response};
+use kontofux_banking::FileFormat;
 use kontofux_banking_app::import as file_import;
 use kontofux_core::{AccountType, Database, ImportAccountMatch, ImportSummary, ParsedStatement};
 
@@ -49,9 +49,10 @@ use kontofux_app::account_dialog::ACCOUNT_TYPES;
 use kontofux_app::amount_entry::parse_amount_text;
 use kontofux_app::dates::{self};
 use kontofux_app::import_dialog::{
-    add_summary, apply_import, choice_at, choice_position, draft_problem_text, format_name, group_description,
-    group_statements, hint, hint_text, import_accounts, initial_choice, offered_match, preview_text, read_limited,
-    result_text, statement_title, Choice, FileAccount, ImportPlan, NewAccountDraft, Target,
+    add_summary, apply_import, choice_at, choice_position, currency_hint, draft_problem_text, format_name,
+    group_description, group_statements, hint, hint_text, import_accounts, initial_choice, offered_match, preview_text,
+    read_limited, read_outcome, result_text, statement_title, Choice, FileAccount, ImportPlan, NewAccountDraft,
+    ReadOutcome, Target,
 };
 
 fn combo_items(accounts: &[(u64, String)]) -> gtk::StringList {
@@ -374,43 +375,17 @@ impl Import {
         }
         // The data is kept in case the user has to name the format.
         let read = app.bank_service().run(file_import::request(format, data.clone())).await;
-        match read {
-            Ok(Response::Imported(FileContent::Statements(file))) if file.accounts.is_empty() => {
-                self.show_error(&gettext("The file contains no statements."));
-            }
-            Ok(Response::Imported(FileContent::Statements(file))) => {
+        match read_outcome(format, read) {
+            ReadOutcome::Statements(file) => {
                 let format = file.format;
                 self.set_busy(false);
                 self.show_statements(&app, format, file_import::to_parsed_statements(file));
             }
-            // Mapping a table's columns comes with the import dialog's
-            // columns page.
-            Ok(Response::Imported(FileContent::Table(_))) => {
-                self.show_error(&gettext("Kontofux can't import this kind of statement file."));
-            }
-            Ok(_) => self.show_error(&gettext("The bank helper did not respond correctly.")),
-            Err(kontofux_app::bank_service::BankFailure::Bank(error))
-                if error.problem == Some(RequestProblem::UnknownFormat) =>
-            {
+            ReadOutcome::AskFormat => {
                 self.set_busy(false);
                 self.ask_format(data);
             }
-            Err(kontofux_app::bank_service::BankFailure::Bank(error))
-                if error.kind == BankErrorKind::InvalidRequest =>
-            {
-                log::warn!("Could not read a statement file: {error}");
-                self.show_error(&match format {
-                    Some(format) => {
-                        gettext("The file is not a valid {format} statement.").replace("{format}", format_name(format))
-                    }
-                    None => gettext("The file is not a valid bank statement."),
-                });
-            }
-            Err(kontofux_app::bank_service::BankFailure::Bank(error)) if error.kind == BankErrorKind::Unsupported => {
-                log::warn!("Could not read a statement file: {error}");
-                self.show_error(&gettext("Kontofux can't import this kind of statement file."));
-            }
-            Err(failure) => self.show_error(&failure.user_message()),
+            ReadOutcome::Failed(text) => self.show_error(&text),
         }
     }
 
@@ -565,7 +540,8 @@ impl Import {
             let rows = self.rows.borrow();
             let row = &rows[index];
             let choice = choice_at(row.combo.selected(), &self.accounts);
-            let hint = hint(&row.found, choice).map(|hint| hint_text(&hint, &self.accounts));
+            let hint = hint(&row.found, choice).or_else(|| self.currency_hint(index, choice));
+            let hint = hint.map(|hint| hint_text(&hint, &self.accounts));
             row.combo.set_subtitle(hint.as_deref().unwrap_or_default());
             row.new_account.show(choice == Choice::NewAccount);
             if choice == Choice::NewAccount && !row.new_account.looked_up.replace(true) {
@@ -641,7 +617,19 @@ impl Import {
             .collect();
         let plan =
             ImportPlan { statements: self.statements.borrow().clone(), groups: self.groups.borrow().clone(), targets };
-        (complete && plan.is_ready()).then_some(plan)
+        let ready = self.app.upgrade().and_then(|app| app.with_database(|db| plan.is_ready_in(db)));
+        (complete && ready == Some(true)).then_some(plan)
+    }
+
+    /// The hint that the account `choice` of group `index` is in another
+    /// currency than the group's amounts.
+    fn currency_hint(&self, index: usize, choice: Choice) -> Option<kontofux_app::import_dialog::Hint> {
+        let Choice::Existing(id) = choice else { return None };
+        let account = self.app.upgrade()?.with_database(|db| db.account(id).map(|account| account.currency()))??;
+        let statements = self.statements.borrow();
+        let groups = self.groups.borrow();
+        let members: Vec<&ParsedStatement> = groups.get(index)?.iter().filter_map(|&i| statements.get(i)).collect();
+        currency_hint(&members, account)
     }
 
     fn update_button(&self) {

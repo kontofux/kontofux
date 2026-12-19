@@ -33,8 +33,8 @@ log.workspace = true
 kontofux-sandbox = { path = "../kontofux-sandbox" }
 
 [dev-dependencies]
-# Building ZIP archives of statement files (stored entries only).
-zip = { version = "9.10", default-features = false }
+# Building ZIP archives of statement files (stored and deflated entries).
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Random names for the tests' temporary directories (already in the
 # lockfile through kontofux-core).
 getrandom.workspace = true

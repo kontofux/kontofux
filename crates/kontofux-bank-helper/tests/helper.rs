@@ -304,9 +304,13 @@ date_format = \"dd.mm.yyyy\"\nnumber_format = \"decimal-comma\"\nsign = \"signed
     let mt940 = b":20:STARTUMSE\r\n:25:37040044/0532013000\r\n:28C:1/1\r\n:60F:C260101EUR100,00\r\n\
 :61:2601020102D12,50NDDTNONREF//BANKREF-9\r\n:86:105?20Rechnung 9?32Stadtwerke\r\n:62F:C260102EUR87,50\r\n-";
     let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, content) in [("2026-01-02.sta", &mt940[..]), ("statement.pdf", b"%PDF-1.7")] {
-        archive.start_file(name, stored).unwrap();
+    // Unpacked inside the sandbox: deflated and stored entries.
+    let method = |method| zip::write::SimpleFileOptions::default().compression_method(method);
+    for (name, content, compression) in [
+        ("2026-01-02.sta", &mt940[..], zip::CompressionMethod::Deflated),
+        ("statement.pdf", b"%PDF-1.7", zip::CompressionMethod::Stored),
+    ] {
+        archive.start_file(name, method(compression)).unwrap();
         archive.write_all(content).unwrap();
     }
     send_file(&mut stdin, 4, ImportFileRequest::statement(None, archive.finish().unwrap().into_inner()));
