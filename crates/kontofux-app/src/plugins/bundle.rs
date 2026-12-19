@@ -138,6 +138,19 @@ impl BundleHead {
     pub fn code_len(&self) -> usize {
         self.code_len as usize
     }
+
+    /// A head of these parts, also one no reader produces (tests of what
+    /// reads heads).
+    #[cfg(test)]
+    pub(crate) fn for_test(public_key: Option<[u8; PUBLIC_KEY_LEN]>, manifest: &[u8], signature: Option<&str>) -> Self {
+        BundleHead {
+            public_key,
+            manifest: manifest.to_vec(),
+            signature: signature.map(str::to_owned),
+            code_offset: 0,
+            code_len: 1,
+        }
+    }
 }
 
 /// Reads a part's length and checks it against `min..=max`.

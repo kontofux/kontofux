@@ -96,7 +96,7 @@ use kontofux_banking::{
 use kontofux_banking_app::finished::{self, FinishedRequest, StateStored};
 use kontofux_banking_app::login_states;
 use kontofux_banking_app::remembered_pin::{login_outcome, PinKeeper, PinPrompt};
-use kontofux_core::{BackendId, BackendState, Database, PinStorage, Timestamp};
+use kontofux_core::{BackendId, BackendState, Database, PinStorage, PluginPermissions, Timestamp};
 use kontofux_platform::helper::{Input, Output};
 use zeroize::Zeroizing;
 
@@ -114,7 +114,7 @@ use crate::bank_progress::{step_subtitle, CancelWarning, StepNames, UserTurn};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::change::Change;
 use crate::host::{Host, KeepAlive};
-use crate::plugins::{gate, GateContext, PluginTarget, TrustRoots};
+use crate::plugins::{gate, prompt_permitted, GateContext, PluginTarget, TrustRoots};
 
 /// How long the helper may take to start and answer the handshake.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -447,24 +447,30 @@ impl BankService {
         }
     }
 
-    /// Runs a setup step for a login that has no bank connection yet, with
-    /// `keeper` handling its PIN (the setup assistant's "Remember PIN");
-    /// returns the keeper with the step's changes. `name` is what the
-    /// connection is going to be called, for the PIN dialog.
+    /// Runs a setup step for a login that has no bank connection yet, its
+    /// PIN (or a plugin login's secret) handled with `storage` (the setup
+    /// assistant's "Remember PIN") by the rules of the request's own kind of
+    /// login ([`PinKeeper::for_setup`]); returns the storage with the step's
+    /// changes. `name` is what the connection is going to be called, for the
+    /// PIN dialog.
     pub async fn setup_with_pin(
         self: &Rc<Self>,
         request: SetupRequest,
-        keeper: PinKeeper,
+        storage: PinStorage,
         name: Option<String>,
-    ) -> (Result<SetupResponse, BankFailure>, PinKeeper) {
-        let login = keeper.login().to_owned();
+    ) -> (Result<SetupResponse, BankFailure>, PinStorage) {
+        let request = Request::Setup(request);
+        let keeper = self.app.with_database(|database| PinKeeper::for_setup(database, &request, storage.clone()));
+        let Some(keeper) = keeper.flatten() else {
+            // No login named, or locked (the request then fails as such).
+            return (setup_response(self.run(request).await), storage);
+        };
         let target = PinTarget { keeper, connection_id: None };
-        let (result, target) =
-            run_with_pin(self, Request::Setup(request), Some((target, name)), Hooks::default()).await;
+        let (result, target) = run_with_pin(self, request, Some((target, name)), Hooks::default()).await;
         // The keeper passed in always comes back; should it not, nothing is
         // remembered (fail closed).
-        let keeper = target.map_or_else(|| PinKeeper::new(login, PinStorage::Off), |target| target.keeper);
-        (setup_response(result), keeper)
+        let storage = target.map_or(PinStorage::Off, |target| target.keeper.storage().clone());
+        (setup_response(result), storage)
     }
 
     /// Runs `request` in a new helper process and returns its response. The
@@ -623,7 +629,8 @@ async fn run_with_pin(
             .or_else(|| app.session().as_ref().and_then(|session| connection_name(&session.database, connection)));
         PinContext::of(connection, name.as_deref())
     });
-    let active = match Active::start(service, &request, pin_context, mode) {
+    // The bank helper runs no plugin.
+    let active = match Active::start(service, &request, pin_context, mode, None) {
         Ok(active) => active,
         Err(detail) => return (Err(BankFailure::Unavailable(detail)), setup_pin),
     };
@@ -778,6 +785,9 @@ struct Active {
     /// Whose PIN its PIN dialogs ask for: its connection, as the app knows
     /// it.
     pin_context: Option<PinContext>,
+    /// What the approved plugin it runs may do, if it runs one: a prompt of
+    /// a kind it may not ask ends the session ([`prompt_permitted`]).
+    plugin: Option<PluginPermissions>,
     cancel_requested: Cell<bool>,
     /// It was a quick local query and was stopped for taking far too long.
     timed_out: Cell<bool>,
@@ -825,6 +835,7 @@ impl Active {
         request: &Request,
         pin_context: Option<PinContext>,
         mode: HelperMode,
+        plugin: Option<PluginPermissions>,
     ) -> Result<Rc<Self>, String> {
         let args = helper_arguments(request, &mode);
         let started = service.launcher.start(args, helper_environment(std::env::vars_os()))?;
@@ -857,6 +868,7 @@ impl Active {
             sends_order: request.sends_order(),
             order: OrderContext::of(request),
             pin_context,
+            plugin,
             cancel_requested: Cell::new(false),
             timed_out: Cell::new(false),
             finished: Cell::new(false),
@@ -1327,7 +1339,14 @@ async fn serve(
         let event = active.session.borrow_mut().receive(message);
         match event.map_err(|e| active.failure(e.to_string()))? {
             ClientEvent::Event(event) => active.on_event(&event),
-            ClientEvent::Prompt { id, prompt } => active.on_prompt(id, prompt),
+            ClientEvent::Prompt { id, prompt } => {
+                // A plugin asks only what its approved kind and secret allow
+                // (the plugin host refuses the rest too).
+                if active.plugin.as_ref().is_some_and(|permissions| !prompt_permitted(permissions, &prompt)) {
+                    return Err(active.failure("a prompt the plugin may not ask".into()));
+                }
+                active.on_prompt(id, prompt)
+            }
             ClientEvent::PromptClosed(id) => active.close_prompt(id),
             ClientEvent::Received => {}
             ClientEvent::Checkpoint { id, state, statements } => {

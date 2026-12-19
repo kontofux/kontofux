@@ -325,6 +325,16 @@ fn a_request_carries_only_its_own_connections_data() {
         let request = Request::Setup(SetupRequest::RefreshAccounts { connection: other.clone() });
         assert!(matches!(world.gate(&request), Err(BankFailure::StateMismatch(_))), "{other:?}");
     }
+    // A new login under no reference, or one the app didn't choose (the
+    // protocol refuses these too; the gate doesn't rely on it).
+    for reference in [None, Some("7"), Some("p1.short")] {
+        let request = Request::Setup(SetupRequest::CreateLogin {
+            name: "Card".into(),
+            kind: ConnectionKind::Plugin(plugin_login(1, "max")),
+            login: reference.map(str::to_owned),
+        });
+        assert!(matches!(world.gate(&request), Err(BankFailure::StateMismatch(_))), "{reference:?}");
+    }
     // A new login under a reference in use, by a connection or a state.
     assert!(matches!(world.gate(&create(1, LOGIN)), Err(BankFailure::StateMismatch(_))));
     let mut world = world;
@@ -422,4 +432,49 @@ fn a_connection_that_is_not_exactly_one_of_its_plugins_runs_nothing() {
     let fints = kontofux_core::BackendId::new("kontofux-fints").unwrap();
     elsewhere.database.add_bank_connection("Card".into(), kind, fints, Some(LOGIN.into()));
     assert!(matches!(elsewhere.gate(&refresh()), Err(BankFailure::StateMismatch(_))));
+}
+
+/// A plugin asks only what its kind and declared secret allow.
+#[test]
+fn a_plugin_asks_only_the_prompts_it_may() {
+    use kontofux_banking::prompt::{CredentialPrompt, DecoupledPrompt, PayeeCheck, PayeeVerificationPrompt};
+    use kontofux_banking::{SecretPrompt, TanChallenge, TanPrompt};
+    use kontofux_core::plugin::{PluginCredentials, PluginKind};
+    let password =
+        Prompt::Secret(SecretPrompt { text: String::new(), min_len: 0, max_len: 64, numeric: false, login: None });
+    let bundle = Prompt::Credential(CredentialPrompt { message: String::new(), login: LOGIN.into() });
+    let code = Prompt::Tan(TanPrompt {
+        text: String::new(),
+        challenge: TanChallenge::Text,
+        medium: None,
+        payee_check: None,
+        min_len: 0,
+        max_len: 8,
+        numeric: true,
+        skippable: false,
+    });
+    let approval = Prompt::Decoupled(DecoupledPrompt {
+        text: String::new(),
+        polls_left: None,
+        automatic: true,
+        retry: false,
+        payee_check: None,
+        skippable: false,
+    });
+    let payee = Prompt::PayeeVerification(PayeeVerificationPrompt {
+        bank_message: String::new(),
+        check: PayeeCheck { result: None, detail: String::new() },
+    });
+    let mut permissions = World::new().installed[0].manifest.permissions.clone();
+    let allowed = |permissions: &PluginPermissions| -> [bool; 5] {
+        [&password, &bundle, &code, &approval, &payee].map(|prompt| prompt_permitted(permissions, prompt))
+    };
+    // A website plugin with a remembered password: never asked for it.
+    assert_eq!(allowed(&permissions), [false, false, true, true, false]);
+    permissions.kind = PluginKind::Aggregator;
+    assert_eq!(allowed(&permissions), [true, false, true, true, false]);
+    permissions.credentials = PluginCredentials::CredentialBundle;
+    assert_eq!(allowed(&permissions), [false, true, true, true, false]);
+    permissions.credentials = PluginCredentials::None;
+    assert_eq!(allowed(&permissions), [false, false, true, true, false]);
 }

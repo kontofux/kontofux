@@ -633,3 +633,46 @@ fn a_plugin_connections_keeper_follows_its_approval() {
     let (_, mut keeper) = PinKeeper::for_request(&db, &backend, &request).unwrap();
     assert_eq!(keeper.on_prompt(&bundle_prompt(PLUGIN_LOGIN)), PinPrompt::NotThisLogin, "another signer's approval");
 }
+
+/// A setup step's keeper follows the request's own kind of login: a plugin
+/// setup never gets a bank's rules.
+#[test]
+fn a_setups_keeper_follows_the_kind_of_its_login() {
+    use kontofux_core::plugin::{PluginId, PluginVersion, SignerId};
+    let mut db = Database::default();
+    db.record_plugin_approval(kontofux_core::PluginApproval {
+        plugin: PluginId::new("demo").unwrap(),
+        signer: SignerId::from_bytes([1; 32]),
+        enabled: true,
+        bundle_hash: [0; 32],
+        permissions: aggregator(PluginCredentials::CredentialBundle),
+        highest_version: PluginVersion { major: 1, minor: 0, patch: 0 },
+    })
+    .unwrap();
+    let create = Request::Setup(SetupRequest::CreateLogin {
+        name: "Card".into(),
+        kind: plugin(1, "erika"),
+        login: Some(PLUGIN_LOGIN.into()),
+    });
+    let mut keeper = PinKeeper::for_setup(&db, &create, PinStorage::Stored(pin("api-key"))).unwrap();
+    assert_eq!(keeper.login(), PLUGIN_LOGIN);
+    assert_eq!(bundle_answered_with(keeper.on_prompt(&bundle_prompt(PLUGIN_LOGIN))), "api-key");
+    // Asked again: kept (a bank's rules would delete it).
+    assert_eq!(
+        keeper.on_prompt(&bundle_prompt(PLUGIN_LOGIN)),
+        PinPrompt::Ask { remember: true, stored_rejected: false }
+    );
+    assert!(keeper.take_changes().is_empty());
+
+    let activate = Request::Setup(SetupRequest::ActivateLogin {
+        connection: ConnectionRef { kind: kind("erika", 921), backend_ref: Some("7".into()) },
+    });
+    let mut bank = PinKeeper::for_setup(&db, &activate, PinStorage::Stored(pin("12345"))).unwrap();
+    assert_eq!(answered_with(bank.on_prompt(&ours())), "12345");
+    assert_eq!(bank.on_prompt(&ours()), PinPrompt::Ask { remember: true, stored_rejected: true }, "a bank's rules");
+
+    let fints_create =
+        Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: kind("erika", 921), login: None });
+    assert!(PinKeeper::for_setup(&db, &fints_create, PinStorage::Off).is_none(), "no login yet");
+    assert!(PinKeeper::for_setup(&db, &Request::Capabilities, PinStorage::Off).is_none());
+}

@@ -58,9 +58,8 @@ impl TestKey {
         signer_of(&self.public_key())
     }
 
-    fn signature_file(&self, algorithm: &[u8; 2], signed: &[u8]) -> String {
+    fn signature_file(&self, algorithm: &[u8; 2], signed: &[u8], trusted: &str) -> String {
         let signature = self.pair.sk.sign(signed, None);
-        let trusted = "test";
         let global = self.pair.sk.sign([&signature[..], trusted.as_bytes()].concat(), None);
         let mut line = algorithm.to_vec();
         line.extend_from_slice(&self.key_id);
@@ -72,14 +71,31 @@ impl TestKey {
         )
     }
 
-    /// minisign's signature file of `manifest` (pre-hashed, its default).
+    /// minisign's signature file of `manifest` (pre-hashed, its default)
+    /// with the trusted comment `trusted`.
+    pub(crate) fn sign_with(&self, manifest: &[u8], trusted: &str) -> String {
+        self.signature_file(b"ED", &Blake2b512::digest(manifest), trusted)
+    }
+
+    /// The signature file of `manifest` as a plugin's is made: its trusted
+    /// comment names the `id` and `version` of the manifest's text (`test`
+    /// if it has none).
     pub(crate) fn sign(&self, manifest: &[u8]) -> String {
-        self.signature_file(b"ED", &Blake2b512::digest(manifest))
+        let text = String::from_utf8_lossy(manifest);
+        let field = |name: &str| {
+            let prefix = format!("{name} = \"");
+            text.lines().find_map(|line| line.strip_prefix(&prefix)?.strip_suffix('"').map(str::to_owned))
+        };
+        let trusted = match (field("id"), field("version")) {
+            (Some(id), Some(version)) => format!("kontofux-plugin {id} {version}"),
+            _ => "test".to_owned(),
+        };
+        self.sign_with(manifest, &trusted)
     }
 
     /// A legacy signature (not pre-hashed), which Kontofux refuses.
     pub(crate) fn sign_legacy(&self, manifest: &[u8]) -> String {
-        self.signature_file(b"Ed", manifest)
+        self.signature_file(b"Ed", manifest, "test")
     }
 
     /// A bundle of `manifest` signed by this key, with `code`.

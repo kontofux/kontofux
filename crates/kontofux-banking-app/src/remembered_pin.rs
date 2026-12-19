@@ -95,6 +95,19 @@ enum SecretKind {
 }
 
 impl Rules {
+    /// The rules of a login of `kind`: a bank's, or a plugin's with what the
+    /// approval in `database` of its plugin and signer declared.
+    fn of(database: &Database, kind: &ConnectionKind) -> Self {
+        match kind.plugin() {
+            None => Rules::FinTs,
+            Some(plugin) => {
+                let approval =
+                    database.plugins().approval(&plugin.plugin).filter(|approval| approval.signer == plugin.signer);
+                Rules::of_plugin(approval.map(|approval| &approval.permissions))
+            }
+        }
+    }
+
     /// The rules of a login through the plugin approved with
     /// `permissions` (`None`: no approval, so its stored secret answers
     /// nothing).
@@ -180,15 +193,19 @@ impl PinKeeper {
                 && stored.backend_ref.as_deref() == Some(login)
                 && same_login(&stored.kind, &connection.kind)
         })?;
-        let rules = match stored.kind.plugin() {
-            None => Rules::FinTs,
-            Some(plugin) => {
-                let approval =
-                    database.plugins().approval(&plugin.plugin).filter(|approval| approval.signer == plugin.signer);
-                Rules::of_plugin(approval.map(|approval| &approval.permissions))
-            }
-        };
+        let rules = Rules::of(database, &stored.kind);
         Some((stored.id, Self::with_rules(login.to_owned(), stored.pin.clone(), rules)))
+    }
+
+    /// The keeper for a setup step `request` of a login that has no bank
+    /// connection yet, whose secret's storage is `storage` (the setup
+    /// assistant's "Remember PIN"): the rules of the request's own kind of
+    /// login, for a plugin with what its approval in `database` declared.
+    /// `None` for a request that names no login.
+    pub fn for_setup(database: &Database, request: &Request, storage: PinStorage) -> Option<Self> {
+        let login = request.login_ref().filter(|login| !login.is_empty())?;
+        let rules = Rules::of(database, request.connection_kind()?);
+        Some(Self::with_rules(login.to_owned(), storage, rules))
     }
 
     /// The backend's reference to the login.

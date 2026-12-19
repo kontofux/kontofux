@@ -48,7 +48,6 @@ use kontofux_banking::{
     TanMediumInfo,
 };
 use kontofux_banking_app::login_states;
-use kontofux_banking_app::remembered_pin::PinKeeper;
 use kontofux_core::fints::{self, FinTsInputError};
 use kontofux_core::{
     AccountType, BackendId, BankAccount, ConnectionKind, Database, FinTsPinTan, LinkDecision, PinStorage,
@@ -573,12 +572,11 @@ impl Assistant {
             (SetupRequest::LookupBank { country, bank_code }, _) => {
                 app.bank_service().lookup_bank(country.clone(), bank_code.clone()).await.map(SetupResponse::Bank)
             }
-            (_, Some(login)) => {
-                let keeper = PinKeeper::new(login, self.pin.take());
+            (_, Some(_)) => {
                 // The name the user gave the connection, for the PIN dialog.
                 let name = self.login_data.borrow().as_ref().map(|data| data.name.clone());
-                let (result, keeper) = app.bank_service().setup_with_pin(request, keeper, name).await;
-                self.pin.replace(keeper.storage().clone());
+                let (result, storage) = app.bank_service().setup_with_pin(request, self.pin.take(), name).await;
+                self.pin.replace(storage);
                 result
             }
             (_, None) => app.bank_service().setup(request).await,

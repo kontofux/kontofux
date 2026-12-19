@@ -18,6 +18,15 @@
 //!   which removes the stored states and secrets of its connections. So the
 //!   states under its backend (`plugin-<id>`) are only ever the one approved
 //!   signer's.
+//! - **One kind per plugin id.** A website plugin never turns into an
+//!   aggregator (or back) by an approval ([`ApprovalError::OtherKind`]): its
+//!   connections' remembered website password would go to a plugin, or an
+//!   API bundle into a web form. Such a plugin is a new one: the approved
+//!   one must be forgotten first.
+//! - **A remembered secret is only for the kind of secret it was given
+//!   for.** An approval that changes what secret the plugin's connections
+//!   keep (`PluginPermissions::credentials`) deletes their remembered
+//!   secrets.
 //! - **The highest approved version is never lowered**, so an older bundle
 //!   is never taken for an update.
 //! - Nothing here starts or reaches a plugin; turning plugins off removes
@@ -113,12 +122,16 @@ pub enum ApprovalError {
     /// The plugin id is approved for another signer: that approval must be
     /// forgotten first.
     OtherSigner,
+    /// The plugin id is approved as another kind of plugin: that approval
+    /// must be forgotten first.
+    OtherKind,
 }
 
 impl std::fmt::Display for ApprovalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             ApprovalError::OtherSigner => "the plugin is approved with another signer",
+            ApprovalError::OtherKind => "the plugin is approved as another kind of plugin",
         })
     }
 }
@@ -170,19 +183,26 @@ impl Database {
     }
 
     /// Records the user's approval of a plugin: a new one, or one that
-    /// replaces the approval of the same plugin and signer. The stored
-    /// highest version stays if it is higher than `approval`'s.
+    /// replaces the approval of the same plugin, signer and kind. The stored
+    /// highest version stays if it is higher than `approval`'s. If it
+    /// changes the secret the plugin's connections keep, their remembered
+    /// secrets are deleted.
     ///
     /// # Errors
     ///
     /// [`ApprovalError::OtherSigner`] if the plugin id is approved for
-    /// another signer.
+    /// another signer, [`ApprovalError::OtherKind`] if for another kind.
     pub fn record_plugin_approval(&mut self, mut approval: PluginApproval) -> Result<(), ApprovalError> {
         let plugin = approval.plugin.clone();
         let stored = || self.plugins.approvals.iter().filter(|stored| stored.plugin == plugin);
         if stored().any(|stored| stored.signer != approval.signer) {
             return Err(ApprovalError::OtherSigner);
         }
+        if stored().any(|stored| stored.permissions.kind != approval.permissions.kind) {
+            return Err(ApprovalError::OtherKind);
+        }
+        let credentials = approval.permissions.credentials;
+        let other_secret = stored().any(|stored| stored.permissions.credentials != credentials);
         if let Some(highest) = stored().map(|stored| stored.highest_version).max() {
             approval.highest_version = approval.highest_version.max(highest);
         }
@@ -194,6 +214,9 @@ impl Database {
                 self.plugins.approvals.retain(|stored| stored.plugin != plugin || std::mem::take(&mut first));
             }
             None => self.plugins.approvals.push(approval),
+        }
+        if other_secret {
+            self.forget_plugin_secrets(&plugin);
         }
         Ok(())
     }
@@ -225,13 +248,20 @@ impl Database {
         self.plugins.approvals.retain(|approval| approval.plugin != *plugin);
         let backend = plugin.backend_id();
         self.backend_states.retain(|state| state.backend != backend);
+        self.forget_plugin_secrets(plugin);
+        forgotten
+    }
+
+    /// Deletes the remembered secrets of `plugin`'s connections (and turns
+    /// remembering off).
+    fn forget_plugin_secrets(&mut self, plugin: &PluginId) {
+        let backend = plugin.backend_id();
         for connection in self.bank_connections.iter_mut() {
             let of_plugin = connection.kind.plugin().is_some_and(|login| login.plugin == *plugin);
             if of_plugin || connection.backend == backend {
                 connection.pin = PinStorage::Off;
             }
         }
-        forgotten
     }
 
     /// Trusts the developer's key `key.signer` under `key.name`, or renames
@@ -353,6 +383,46 @@ mod tests {
         assert_eq!(*database.plugins(), before);
         assert!(database.record_plugin_approval(approval("other", 2, version(1, 0))).is_ok());
         assert_eq!(database.plugins().approvals().len(), 2);
+    }
+
+    /// A website plugin never becomes an aggregator by an approval: its
+    /// remembered website passwords would reach a plugin.
+    #[test]
+    fn a_plugin_id_is_approved_for_one_kind_only() {
+        let mut database = Database::empty();
+        database.record_plugin_approval(approval("amex-de", 1, version(1, 0))).unwrap();
+        database.bank_connections.push(plugin_connection(1, "amex-de", 1, "p1.a"));
+        let before = database.clone();
+        let mut aggregator = approval("amex-de", 1, version(2, 0));
+        aggregator.permissions.kind = PluginKind::Aggregator;
+
+        assert_eq!(database.record_plugin_approval(aggregator.clone()), Err(ApprovalError::OtherKind));
+
+        assert_eq!(database, before, "nothing changed");
+        database.forget_plugin(&id("amex-de"));
+        assert!(database.record_plugin_approval(aggregator).is_ok());
+    }
+
+    /// A remembered secret answers only the kind of secret it was given
+    /// for: an approval that changes it deletes the connections' secrets,
+    /// and one that keeps it keeps them.
+    #[test]
+    fn a_change_of_the_plugins_secret_deletes_the_remembered_ones() {
+        let mut database = Database::empty();
+        database.record_plugin_approval(approval("amex-de", 1, version(1, 0))).unwrap();
+        database.bank_connections.push(plugin_connection(1, "amex-de", 1, "p1.a"));
+        database.bank_connections.push(plugin_connection(2, "other", 1, "p1.b"));
+        database.backend_states.push(state("plugin-amex-de", "p1.a"));
+
+        database.record_plugin_approval(approval("amex-de", 1, version(1, 1))).unwrap();
+        assert!(matches!(database.bank_connections[0].pin, PinStorage::Stored(_)), "same secret kind");
+
+        let mut none = approval("amex-de", 1, version(1, 2));
+        none.permissions.credentials = PluginCredentials::None;
+        database.record_plugin_approval(none).unwrap();
+        assert_eq!(database.bank_connections[0].pin, PinStorage::Off);
+        assert!(matches!(database.bank_connections[1].pin, PinStorage::Stored(_)), "another plugin's stays");
+        assert_eq!(database.backend_states.len(), 1, "the login's state stays");
     }
 
     #[test]

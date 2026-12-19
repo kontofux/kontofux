@@ -44,7 +44,8 @@ mod test_bundles;
 pub use approval::{apply_auto_updates, approval_state, approve, ApprovalState, ApproveError, PermissionChanges};
 pub use catalog::{discover, load_code, read_bundle, CodeError, Listed, Problem, ReadContext, VerifiedPlugin};
 pub use gate::{
-    create_login_request, gate, new_login_ref, plugin_host_environment, GateContext, PluginLaunch, PluginTarget,
+    create_login_request, gate, new_login_ref, plugin_host_environment, prompt_permitted, GateContext, PluginLaunch,
+    PluginTarget,
 };
 pub use manifest::Manifest;
 pub use signature::{fingerprint_text, key_id_text, Signer, Trust, TrustRoots};

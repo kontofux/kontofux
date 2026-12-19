@@ -66,8 +66,12 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
       (`sed -n 2p kontofux-plugins.pub | base64 -d | sha256sum`), and publish
       it with the release notes.
    4. Sign each plugin's manifest with `minisign -S -s kontofux-plugins.key
-      -m manifest.toml` (pre-hashed, minisign's default; legacy signatures
-      are refused) and pack the bundle with its `.minisig`.
+      -m manifest.toml -t "kontofux-plugin <id> <version>"`, the manifest's
+      own id and version (pre-hashed, minisign's default; legacy signatures
+      are refused), and pack the bundle with its `.minisig`. Kontofux
+      accepts a signature only with exactly this trusted comment, so
+      nothing else the key signs can pass for a plugin; still use the key
+      for plugins only.
 
    Changing the key later makes every plugin signed with the old one a
    plugin of another signer: users must forget it and set its connections

@@ -54,7 +54,7 @@ kontofux-gnome                              composition root: serve(adapter)
 | `kontofux-model` | The value types both processes share: exact money and currencies, dates, a bank connection's identity and settings (`BackendId`, `ConnectionKind`, `BackendState`, …), a plugin's identity and a plugin login (`plugin`), saved ways to read import files (`import_profile`), standing order schedules, what banks say beyond the fields (`extras`, §2), the SEPA and FinTS input rules, shared limits, and what the demo database and the offline demo backend share (`offline_demo`). No cryptography, no file access, no database. |
 | `kontofux-core` | Domain model, the encrypted database file (format, encryption, versioning), the merge of synced and imported statements, payment orders, settings; builds on `kontofux-model` and re-exports it. No UI, no C dependencies, no banking-backend names or types; everything is unit-testable. |
 | `kontofux-app` | The application without a toolkit, shared by every app: the application itself (`application::App`, see "Application layer" below: settings, the session, the savers, undo, the report analysis, locking, the end of the desktop session, unlocking, creating and the password change; `host::Host`, what a shell provides; `paths::AppDirs`, the file names), the user-visible texts and their translation facade (`i18n`: gettext's functions, answered by the translator the app installs; the language list), date formatting, category names, purpose lines, texts that show an IBAN (`IbanText`), what a change touched (`change`), the transaction list's rows, columns and search texts and the list model (`row_list::RowList`, built for 150,000 transactions), the texts of a transaction's details and of what banks say beyond the fields (`transaction_details`, `bank_details`, `bank_facts`), the securities accounts' rows, details, entry forms and payments (`depot_rows`, `depot_bank_details`, `depot_edit`, `depot_payments`), reading typed amounts (`amount_entry`), the Reports tab's words (`report_text`), the colour palette, undo, the saver and its scheduling rules (`SaverState`), the analysis service, the close and lock decisions (`lifecycle`), dev mode, `VERSION`. The rules and texts of the dialogs and views, in modules named like the GNOME app's that show them: bank operations (`bank_service`: `BankService`, which runs them in the bank helper through the shell's `BankShell`, see §9; `BankFailure` and its texts, the sandbox verdict, the helper's environment allow list, mode and arguments; `bank_prompts`: what the PIN, TAN, approval and payee questions say, `OrderContext`, `PinContext`; `bank_progress`: `ProgressGate`; `bank_sync`: `SyncReport`; `bank_setup`, `bank_connections`), payments (`payment_form::validate_input`, `recipient_picker`, `iban_rows`, `address_book`, `payment_dialog`, `payment_orders_view`, `order_review`), the other forms (`account_dialog`, `import_dialog`, `rule_dialog`, `budget_dialog`, `salary_dialog`, `recurring_dialog`, `settings_dialog`, `unlock_page`), views (`accounts`, `statements_view`, `reports`, `category_picker`, `categorise_dialog`, `categories_dialog`, `window`), the charts' data and pan arithmetic (`chart`, `report_charts`, `forecast_chart`, `chart_pan`), the IBAN fields' rules (`iban_text`) and the TAN graphics' geometry (`flicker`, `tan_image`); plugins (`plugins`: bundles, signatures, manifests, approvals, the gate, §9 "Plugins"). Depends on `kontofux-core`, `kontofux-banking`, `kontofux-banking-app` (never a backend; the offline demo backend only for its tests), `kontofux-import`, `kontofux-platform`, `futures-channel`, `log`, `zeroize`, and for plugins `minisign-verify`, `sha2`, `base64ct`, `getrandom`, `serde` and `toml` (tests sign bundles with `ed25519-compact` and `blake2`, with keys made in memory per run). No `unsafe`, no GUI toolkit, no gettext library; tested without a display, on Linux, macOS and Windows. Feature `test-support` (only for other crates' tests): dev mode always on, sample data. |
-| `kontofux-platform` | What the app needs from the operating system beyond `std`, one implementation per system chosen at compile time: the local date and time (`time`: `localtime_r` on Unix, `localtime_s` on Windows), the private copies of opened documents (`documents`: written on Linux only, removed on every Unix system; unavailable elsewhere) and starting the bank helper (`helper`: exact environment, working directory, three pipes, threads that keep its I/O off the UI thread, kill and wait; see §9 "Bank helper process"). Depends only on `kontofux-model`, `libc`, `futures-channel`, `getrandom`, `log` and `zeroize`; derives no paths, keeps no state. |
+| `kontofux-platform` | What the app needs from the operating system beyond `std`, one implementation per system chosen at compile time: the local date and time (`time`: `localtime_r` on Unix, `localtime_s` on Windows), the private copies of opened documents (`documents`: written on Linux only, removed on every Unix system; unavailable elsewhere) and starting the bank helper (`helper`: exact environment, working directory, three pipes, threads that keep its I/O off the UI thread, kill and wait; see §9 "Bank helper process") and opening only regular files (`files`: `O_NOFOLLOW | O_NONBLOCK` and `fstat` on Unix, for plugin bundles). Depends only on `kontofux-model`, `libc`, `futures-channel`, `getrandom`, `log` and `zeroize`; derives no paths, keeps no state. |
 | `kontofux-gnome` | GTK4/libadwaita application (`kontofux` binary, in `apps/gnome`): a shell over `App` (`KontofuxApplication` implements its `Host` with GLib and forwards its announcements to the windows), windows, dialogs, gettext set-up, the base directories (GLib, the environment), and the dialogs of online banking (`GtkBankShell`: questions, progress, notices, for `kontofux-app`'s `BankService`); what it shows, checks and decides without widgets comes from `kontofux-app`. Depends on `kontofux-app`, `kontofux-banking` and `kontofux-banking-app` — never on an adapter. |
 | `kontofux-banking` | Backend-neutral online banking (§9, §10): the `BankBackend` trait and neutral data types, Kontofux's prompt/event model (the `Operation` records what the user answered), the protocol and its framing, the service loop (helper side), the client session logic (app side), the capability model, log forwarding, image decoding for the helper (feature `decode`), and the rules every backend shares: what was reviewed is what is sent (`PreparedOrder::check_describes`), flicker codes (`hhd`). Depends on `kontofux-model`, not on `kontofux-core`. |
 | `kontofux-banking-app` | The app's side of online banking, on the database: planning and applying sync, payments and their orders, the backend's tracked orders, electronic statements, imported statement files, login states, account services, remembered PINs. App only. |
@@ -2492,7 +2492,9 @@ stored. Threats and accepted risk: `docs/threat-model.md`.
   false }`, never for a failed operation. FinTS's rules are unchanged.
 - **Setup assistant.** The new login's PIN dialogs offer "Remember PIN"
   too; the assistant keeps the resulting `PinStorage` in memory and gives it
-  to the connection when it is stored. A PIN is stored only after a
+  to the connection when it is stored. `BankService::setup_with_pin` takes
+  only the storage and makes the keeper from the request itself
+  (`PinKeeper::for_setup`: a plugin login's rules for a plugin setup). A PIN is stored only after a
   successful activation; a PIN accepted for a login the assistant replaced
   is dropped.
 - **Bank Connections.** Each connection's details have a "Remember PIN"
@@ -2512,7 +2514,10 @@ a bundle of another.
   length is checked before anything is allocated.
 - **Signature and signer** (`signature`): the signature is checked with the
   carried key over the manifest's raw bytes before the manifest is parsed
-  (pre-hashed Ed25519 or SLH-DSA; legacy Ed25519 refused). The signer
+  (pre-hashed Ed25519 or SLH-DSA; legacy Ed25519 refused), and its trusted
+  comment must be `kontofux-plugin <id> <version>` of that manifest
+  (`Verified::signed_for`), so nothing else the key signed passes for a
+  plugin. The signer
   (`SignerId`) is the SHA-256 of the carried key's 42 bytes; minisign's key
   id is shown only as "key id (unverified)" beside the fingerprint. Trusted
   are the project's key (`PROJECT_PUBLIC_KEY`, built in; a placeholder until
@@ -2529,15 +2534,20 @@ a bundle of another.
   plain one-line labels; a website plugin has exactly one `username`) and
   `about` (licence, source, maintainers, `min_kontofux`, `tested`).
 - **Catalog** (`catalog`, file I/O on worker threads): regular
-  `*.kfxplugin` files of the plugin directories, never through a symlink,
+  `*.kfxplugin` files of the plugin directories, never through a symlink
+  and never waiting on a FIFO (`kontofux_platform::files`),
   at most 256 per directory. Before the code is handed out it is read again
   and must be the approved manifest's and the code that manifest names
   (`load_code`).
 - **Approval** (`approval`, stored in the encrypted database, §2
-  "plugins"): one signer per id; a bundle of another signer is a conflict
-  until the approved one is forgotten. A strictly newer version of the same
-  signer asking for no new permission (hosts, sign-in hosts, a login's
-  start or success, links, account types, kind, secret) is approved by
+  "plugins"): one signer and one kind per id; a bundle of another signer
+  is a conflict, one of another kind (website, aggregator) a new plugin,
+  until the approved one is forgotten (`ApprovalError::OtherSigner`,
+  `OtherKind` in the database too). An approval that changes the secret
+  the connections keep (`credentials`) deletes their remembered secrets. A
+  strictly newer version of the same signer asking for no new permission
+  (hosts, sign-in hosts, a login's start or success, links, account types,
+  secret) is approved by
   itself (`apply_auto_updates`); a newer one asking for more needs the user,
   shown as what it adds; an older one, or the highest approved version with
   other content, needs the user and never lowers the highest approved
@@ -2556,7 +2566,11 @@ a bundle of another.
   signer no longer trusted (`PluginNeedsApproval`), and a request carrying
   more than its own connection's data (`StateMismatch`: not exactly one
   stored connection, an account of another connection, a new login's
-  reference in use). The plugin host gets only an allow-listed environment;
+  reference not the app's `p1.…` or in use). While a plugin runs, the
+  driver ends the session on a prompt its approval doesn't allow
+  (`prompt_permitted`: codes and approvals always, its secret only in the
+  declared kind and never a website plugin, no payee warning). The plugin
+  host gets only an allow-listed environment;
   the loopback test server only in dev mode (`plugin_host_environment`).
 - **Logins** are referenced by the app's choice, `p1.` and 16 random bytes
   in URL-safe base64 (`new_login_ref`, `CreateLogin { login }`): the

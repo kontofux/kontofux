@@ -28,7 +28,7 @@
 //! 8. the request carries only its own connection's data
 //!    ([`BankFailure::StateMismatch`]): the stored connection it names, only
 //!    that connection's accounts, and for a new login a reference no
-//!    connection or state has.
+//!    connection or state has, and only one the app chose (`p1.…`).
 //!
 //! The plugin is taken from the request's own connection kind
 //! ([`PluginTarget::of_request`]), so this works for a setup too, where no
@@ -39,10 +39,10 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use kontofux_banking::{Request, SetupRequest};
+use kontofux_banking::{Prompt, Request, SetupRequest};
 use kontofux_core::plugin::PluginLogin;
-use kontofux_core::plugin::{PluginId, SignerId, PLUGIN_LOGIN_REF_RANDOM_BYTES};
-use kontofux_core::{Database, PluginApproval};
+use kontofux_core::plugin::{PluginCredentials, PluginId, PluginKind, SignerId, PLUGIN_LOGIN_REF_RANDOM_BYTES};
+use kontofux_core::{Database, PluginApproval, PluginPermissions};
 
 use super::catalog::VerifiedPlugin;
 use super::signature::{Trust, TrustRoots, UNSIGNED_SIGNER};
@@ -179,13 +179,34 @@ pub fn gate(request: &Request, target: &PluginTarget, context: &GateContext<'_>)
     })
 }
 
+/// Whether a plugin approved with `permissions` may ask `prompt`: a code
+/// (TAN) or an approval in the provider's app always; its secret only in
+/// the kind it declared, and never a website plugin (only the sign-in
+/// window gets a website's password); never a payee warning (plugins send
+/// no orders).
+pub fn prompt_permitted(permissions: &PluginPermissions, prompt: &Prompt) -> bool {
+    let aggregator_secret =
+        |declared| permissions.kind == PluginKind::Aggregator && permissions.credentials == declared;
+    match prompt {
+        Prompt::Tan(_) | Prompt::Decoupled(_) => true,
+        Prompt::Secret(_) => aggregator_secret(PluginCredentials::Password),
+        Prompt::Credential(_) => aggregator_secret(PluginCredentials::CredentialBundle),
+        Prompt::PayeeVerification(_) => false,
+    }
+}
+
 /// Data minimisation: `request` names only its own stored connection and
 /// that connection's accounts; a new login names a reference nothing in
 /// the database has.
 fn carries_only_its_own(database: &Database, request: &Request, approval: &PluginApproval) -> Result<(), BankFailure> {
     let mismatch = |detail: &str| Err(BankFailure::StateMismatch(detail.into()));
     let backend = approval.plugin.backend_id();
-    if let Some(login) = request.new_login_ref() {
+    if let Request::Setup(SetupRequest::CreateLogin { .. }) = request {
+        // Only under a reference the app chose.
+        let Some(login) = request.new_login_ref().filter(|login| kontofux_core::plugin::is_plugin_login_ref(login))
+        else {
+            return mismatch("a new plugin login needs the reference the app chose");
+        };
         let used = database.bank_connections.iter().any(|connection| connection.backend_ref.as_deref() == Some(login))
             || database.backend_states.iter().any(|state| state.login == login);
         return if used { mismatch("the new login's reference is in use") } else { Ok(()) };

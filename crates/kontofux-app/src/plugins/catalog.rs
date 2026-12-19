@@ -102,16 +102,14 @@ fn this_version() -> PluginVersion {
 /// Opens the regular file `path` (not a symlink) of at most
 /// [`MAX_BUNDLE_LEN`] bytes.
 fn open_bundle(path: &Path) -> Result<File, Problem> {
-    let entry = fs::symlink_metadata(path).map_err(|error| Problem::Bundle(error.into()))?;
-    if !entry.file_type().is_file() {
-        return Err(Problem::NotAFile);
-    }
-    let file = File::open(path).map_err(|error| Problem::Bundle(error.into()))?;
-    // What was opened, in case the entry changed meanwhile: a symlink put
-    // in its place still names a regular file here, but the file must pass
-    // the signature and, to run, the approved hash.
+    // Checked on what was opened: never through a symlink, never waiting
+    // on a FIFO or device swapped in.
+    let file = kontofux_platform::files::open_regular_file(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => Problem::Bundle(error.into()),
+        _ => Problem::NotAFile,
+    })?;
     let opened = file.metadata().map_err(|error| Problem::Bundle(error.into()))?;
-    if !opened.is_file() || opened.len() > MAX_BUNDLE_LEN {
+    if opened.len() > MAX_BUNDLE_LEN {
         return Err(Problem::NotAFile);
     }
     Ok(file)
@@ -132,10 +130,11 @@ pub fn read_bundle(path: &Path, context: &ReadContext<'_>) -> Listed {
         Ok(read) => read,
         Err(problem) => return unusable(problem),
     };
-    let signer = match verify(&head) {
-        Ok(signer) => signer,
+    let verified = match verify(&head) {
+        Ok(verified) => verified,
         Err(error) => return unusable(Problem::Signature(error)),
     };
+    let signer = verified.signer;
     let trust = context.roots.trust(&signer, context.registry);
     match (&trust, signer) {
         (Trust::Untrusted, Signer::Key { signer, key_id }) => {
@@ -148,6 +147,9 @@ pub fn read_bundle(path: &Path, context: &ReadContext<'_>) -> Listed {
         Ok(manifest) => manifest,
         Err(error) => return unusable(Problem::Manifest(error)),
     };
+    if !verified.signed_for(&manifest.id, manifest.version) {
+        return unusable(Problem::Signature(SignatureError::OtherPurpose));
+    }
     if let Some(needed) = manifest.about.min_kontofux.filter(|needed| *needed > this_version()) {
         return unusable(Problem::NeedsKontofux(needed));
     }
@@ -319,6 +321,26 @@ pub(crate) mod tests {
         ));
         let path = setup.write("u.kfxplugin", b"KFXPLUG1\x01garbage");
         assert!(matches!(setup.read(&path, true), Listed::Unusable { problem: Problem::Bundle(_), .. }));
+    }
+
+    /// A trusted key's signature made for another plugin or version, or
+    /// for anything else, doesn't make a bundle of this manifest.
+    #[test]
+    fn a_signature_for_another_purpose_is_unusable() {
+        let setup = Setup::new();
+        let manifest = aggregator("example-service", "1.0.0", &code_hash(b"code"));
+        for comment in ["kontofux-plugin example-service 0.9.0", "kontofux-plugin other 1.0.0", "timestamp:1\tfile:x"] {
+            let signature = setup.project.sign_with(manifest.as_bytes(), comment);
+            let bytes = pack(Some(&setup.project.public_key()), manifest.as_bytes(), Some(&signature), b"code");
+            let path = setup.write("p.kfxplugin", &bytes);
+            assert!(
+                matches!(
+                    setup.read(&path, true),
+                    Listed::Unusable { problem: Problem::Signature(SignatureError::OtherPurpose), .. }
+                ),
+                "{comment}"
+            );
+        }
     }
 
     /// Unsigned bundles are a developer's own files: only dev mode reads them.

@@ -12,7 +12,11 @@
 //! signature with that key over the manifest's raw bytes, before anything
 //! parses them. Only legacy (not pre-hashed) Ed25519 signatures are
 //! refused; minisign's default (pre-hashed Ed25519) and its post-quantum
-//! SLH-DSA are accepted.
+//! SLH-DSA are accepted. The signature is bound to its purpose: its
+//! trusted comment (which minisign signs too) must be exactly
+//! `kontofux-plugin <id> <version>` of the manifest it signs
+//! ([`Verified::signed_for`], checked once the manifest is parsed), so no
+//! other file the key ever signed passes for a plugin.
 //!
 //! **The signer is the SHA-256 of the carried public key** ([`SignerId`]):
 //! the 8-byte key id minisign shows is chosen by whoever makes the key, so
@@ -25,7 +29,7 @@
 //! and fingerprint; its manifest is never parsed.
 
 use base64ct::{Base64, Encoding};
-use kontofux_core::plugin::SignerId;
+use kontofux_core::plugin::{PluginId, PluginVersion, SignerId};
 use kontofux_core::PluginRegistry;
 use sha2::{Digest, Sha256};
 
@@ -72,6 +76,9 @@ pub enum SignatureError {
     Malformed,
     /// The signature is not the key's signature of the manifest.
     Invalid,
+    /// The signature was not made for this plugin and version (its trusted
+    /// comment isn't `kontofux-plugin <id> <version>`).
+    OtherPurpose,
 }
 
 impl std::fmt::Display for SignatureError {
@@ -80,6 +87,7 @@ impl std::fmt::Display for SignatureError {
             SignatureError::BadKey => "the plugin's public key is not a supported minisign key",
             SignatureError::Malformed => "the plugin's signature is not a minisign signature",
             SignatureError::Invalid => "the plugin's signature doesn't match its manifest",
+            SignatureError::OtherPurpose => "the plugin's signature was made for another plugin or version",
         })
     }
 }
@@ -91,20 +99,52 @@ pub fn signer_of(key: &[u8; PUBLIC_KEY_LEN]) -> SignerId {
     SignerId::from_bytes(Sha256::digest(key).into())
 }
 
+/// What a verified signature says: who signed, and (signed with it) what
+/// for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verified {
+    pub signer: Signer,
+    /// The signature's trusted comment; `None` for an unsigned bundle.
+    trusted_comment: Option<String>,
+}
+
+/// The trusted comment a plugin's signature carries: `kontofux-plugin
+/// <id> <version>` (minisign's `-t`).
+pub fn purpose(id: &PluginId, version: PluginVersion) -> String {
+    format!("kontofux-plugin {id} {version}")
+}
+
+impl Verified {
+    /// Whether the signature was made for the plugin `id` at `version`
+    /// (always for an unsigned bundle, which has no signature to bind).
+    pub fn signed_for(&self, id: &PluginId, version: PluginVersion) -> bool {
+        match (&self.signer, &self.trusted_comment) {
+            (Signer::Unsigned, None) => true,
+            (Signer::Key { .. }, Some(comment)) => *comment == purpose(id, version),
+            _ => false,
+        }
+    }
+}
+
 /// Checks the signature of `head`'s manifest with the public key it
-/// carries; says who signed it. An unsigned bundle is
-/// [`Signer::Unsigned`] (only dev mode reads it further).
-pub fn verify(head: &BundleHead) -> Result<Signer, SignatureError> {
-    let (Some(key), Some(signature)) = (&head.public_key, &head.signature) else {
-        // The reader admits only both or neither.
-        return Ok(Signer::Unsigned);
+/// carries; says who signed it and what for. An unsigned bundle is
+/// [`Signer::Unsigned`] (only dev mode reads it further); a key without a
+/// signature or the other way round is [`SignatureError::Malformed`].
+pub fn verify(head: &BundleHead) -> Result<Verified, SignatureError> {
+    let (key, signature) = match (&head.public_key, &head.signature) {
+        (Some(key), Some(signature)) => (key, signature),
+        (None, None) => return Ok(Verified { signer: Signer::Unsigned, trusted_comment: None }),
+        _ => return Err(SignatureError::Malformed),
     };
     let public_key =
         minisign_verify::PublicKey::from_base64(&Base64::encode_string(key)).map_err(|_| SignatureError::BadKey)?;
     let signature = minisign_verify::Signature::decode(signature).map_err(|_| SignatureError::Malformed)?;
     public_key.verify(&head.manifest, &signature, false).map_err(|_| SignatureError::Invalid)?;
     let key_id = <[u8; 8]>::try_from(&key[2..10]).expect("a key holds its id");
-    Ok(Signer::Key { signer: signer_of(key), key_id })
+    Ok(Verified {
+        signer: Signer::Key { signer: signer_of(key), key_id },
+        trusted_comment: Some(signature.trusted_comment().to_owned()),
+    })
 }
 
 /// A minisign public key from its base64 line (the second line of a
@@ -196,7 +236,8 @@ mod tests {
     fn a_bundle_signed_by_its_carried_key_verifies() {
         let key = TestKey::new();
         let bundle = head(&key.bundle(b"id = \"demo\"", b"code"));
-        assert_eq!(verify(&bundle), Ok(Signer::Key { signer: key.signer(), key_id: key.key_id() }));
+        let signer = Signer::Key { signer: key.signer(), key_id: key.key_id() };
+        assert_eq!(verify(&bundle).map(|verified| verified.signer), Ok(signer));
         assert_eq!(key.signer(), signer_of(&key.public_key()));
     }
 
@@ -225,7 +266,7 @@ mod tests {
         assert_eq!(verify(&head(&bundle)), Err(SignatureError::Invalid));
         // The impostor's own key verifies, but is another signer.
         let own = pack(Some(&impostor.public_key()), b"id = \"demo\"", Some(&signature), b"code");
-        let verified = verify(&head(&own)).unwrap();
+        let verified = verify(&head(&own)).unwrap().signer;
         assert_ne!(verified.id(), signer.signer());
         assert_eq!(verified, Signer::Key { signer: impostor.signer(), key_id: signer.key_id() });
     }
@@ -233,7 +274,7 @@ mod tests {
     #[test]
     fn the_trusted_comment_is_covered_too() {
         let key = TestKey::new();
-        let signature = key.sign(b"m").replace("trusted comment: test", "trusted comment: tset");
+        let signature = key.sign_with(b"m", "kontofux-plugin demo 1.0.0").replace("demo 1.0.0", "demo 9.0.0");
         let bundle = pack(Some(&key.public_key()), b"m", Some(&signature), b"code");
         assert_eq!(verify(&head(&bundle)), Err(SignatureError::Invalid));
     }
@@ -255,9 +296,80 @@ mod tests {
     #[test]
     fn an_unsigned_bundle_is_the_unsigned_signer() {
         let bundle = head(&pack(None, b"m", None, b"c"));
-        assert_eq!(verify(&bundle), Ok(Signer::Unsigned));
+        assert_eq!(verify(&bundle).map(|verified| verified.signer), Ok(Signer::Unsigned));
         assert_eq!(Signer::Unsigned.id(), UNSIGNED_SIGNER);
         assert_ne!(TestKey::new().signer(), UNSIGNED_SIGNER);
+    }
+
+    /// The reader admits no half-signed bundle; should one get this far, it
+    /// is malformed, never unsigned.
+    #[test]
+    fn a_half_signed_head_is_malformed_not_unsigned() {
+        let key = TestKey::new();
+        let signature = key.sign(b"m");
+        let half = [
+            BundleHead::for_test(Some(key.public_key()), b"m", None),
+            BundleHead::for_test(None, b"m", Some(&signature)),
+        ];
+        for head in half {
+            assert_eq!(verify(&head), Err(SignatureError::Malformed));
+        }
+    }
+
+    /// A signature names what it was made for: exactly this plugin and
+    /// version, so no other file signed with the key passes for a plugin.
+    #[test]
+    fn a_signature_is_made_for_one_plugin_and_version() {
+        let key = TestKey::new();
+        let id = PluginId::new("example-card").unwrap();
+        let version = PluginVersion::parse("1.2.0").unwrap();
+        let signed = |comment: &str| {
+            let bundle = pack(Some(&key.public_key()), b"m", Some(&key.sign_with(b"m", comment)), b"c");
+            verify(&head(&bundle)).unwrap()
+        };
+        assert!(signed("kontofux-plugin example-card 1.2.0").signed_for(&id, version));
+        for other in [
+            "kontofux-plugin example-card 1.1.0",
+            "kontofux-plugin other 1.2.0",
+            "kontofux-plugin example-card 1.2.0 ",
+            "timestamp:1556193335\tfile:manifest.toml\thashed",
+            "",
+        ] {
+            assert!(!signed(other).signed_for(&id, version), "{other:?}");
+        }
+        let unsigned = verify(&head(&pack(None, b"m", None, b"c"))).unwrap();
+        assert!(unsigned.signed_for(&id, version));
+        assert_eq!(purpose(&id, version), "kontofux-plugin example-card 1.2.0");
+    }
+
+    /// The minisign tool's own output verifies: the vector of
+    /// minisign-verify 0.3.2's tests (`verify_prehashed`, MIT), a signature
+    /// of the four bytes `test` made with the minisign tool. It holds no
+    /// secret key, and it is no plugin's: its trusted comment is
+    /// minisign's default, so nothing signed like it passes for a plugin.
+    #[test]
+    fn a_signature_made_by_the_minisign_tool_verifies() {
+        const PUBLIC_KEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+        const SIGNATURE: &str = "untrusted comment: signature from minisign secret key\n\
+            RUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\n\
+            trusted comment: timestamp:1556193335\tfile:test\n\
+            y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==\n";
+        const LEGACY: &str = "untrusted comment: signature from minisign secret key\n\
+            RWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=\n\
+            trusted comment: timestamp:1555779966\tfile:test\n\
+            QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==\n";
+        let key = decode_public_key(PUBLIC_KEY).unwrap();
+        let bundle = |manifest: &[u8], signature: &str| head(&pack(Some(&key), manifest, Some(signature), b"c"));
+        let key_id = [0x1f, 0xe8, 0xb4, 0x42, 0x18, 0x0f, 0x62, 0xe7];
+
+        let verified = verify(&bundle(b"test", SIGNATURE)).unwrap();
+
+        assert_eq!(verified.signer, Signer::Key { signer: signer_of(&key), key_id });
+        assert_eq!(key_id_text(&key_id), "E7620F1842B4E81F", "as minisign shows it");
+        let version = PluginVersion { major: 1, minor: 0, patch: 0 };
+        assert!(!verified.signed_for(&PluginId::new("test").unwrap(), version));
+        assert_eq!(verify(&bundle(b"Test", SIGNATURE)), Err(SignatureError::Invalid));
+        assert_eq!(verify(&bundle(b"test", LEGACY)), Err(SignatureError::Invalid), "legacy signatures are refused");
     }
 
     #[test]

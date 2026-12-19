@@ -12,6 +12,10 @@
 //!   another key is a [`ApprovalState::Conflict`] until the user forgets the
 //!   approved one; bundles of different signers are never versions of each
 //!   other.
+//! - **One kind per plugin id.** A bundle of another kind (website,
+//!   aggregator) is no update either ([`ApprovalState::KindChanged`]): it is
+//!   a new plugin, approvable only once the approved one is forgotten and
+//!   its connections set up again.
 //! - **Exactly the approved bundle runs**: the approval holds the hash of
 //!   its manifest, which names its code's hash.
 //! - **An update is approved by itself only if it is strictly newer than
@@ -24,7 +28,7 @@
 //!   the highest approved version, so no later bundle can roll back past it
 //!   by itself.
 
-use kontofux_core::plugin::{PluginCredentials, PluginId, PluginVersion, SignerId};
+use kontofux_core::plugin::{PluginCredentials, PluginId, PluginKind, PluginVersion, SignerId};
 use kontofux_core::{AccountType, ApprovalError, Database, LoginPermission, PluginApproval, PluginPermissions};
 
 use super::catalog::VerifiedPlugin;
@@ -53,14 +57,15 @@ pub enum ApprovalState {
     /// The id is approved for another signer: shown as a conflict with it,
     /// and not approvable until that one is forgotten.
     Conflict { approved: SignerId },
+    /// The id is approved as another kind of plugin: a new plugin, not
+    /// approvable until the approved one is forgotten.
+    KindChanged { approved: PluginKind },
 }
 
 /// What a bundle's permissions add to the approved ones: only additions
 /// count, fewer permissions are no change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PermissionChanges {
-    /// It is another kind of plugin.
-    pub kind: bool,
     pub hosts: Vec<String>,
     pub login_hosts: Vec<String>,
     /// Logins with a new id, start or success address.
@@ -89,7 +94,6 @@ impl PermissionChanges {
         let credentials = (wanted.credentials != approved.credentials && wanted.credentials != PluginCredentials::None)
             .then_some(wanted.credentials);
         PermissionChanges {
-            kind: wanted.kind != approved.kind,
             hosts: added(&wanted.hosts, &approved.hosts),
             login_hosts: added(&wanted.login_hosts, &approved.login_hosts),
             logins: wanted.logins.iter().filter(|login| !approved.logins.contains(login)).cloned().collect(),
@@ -122,6 +126,9 @@ pub fn approval_state(database: &Database, plugin: &VerifiedPlugin) -> ApprovalS
     if approval.signer != plugin.signer.id() {
         return ApprovalState::Conflict { approved: approval.signer };
     }
+    if approval.permissions.kind != plugin.manifest.permissions.kind {
+        return ApprovalState::KindChanged { approved: approval.permissions.kind };
+    }
     if approval.bundle_hash == plugin.manifest_hash {
         return ApprovalState::Approved;
     }
@@ -145,6 +152,8 @@ pub fn approval_state(database: &Database, plugin: &VerifiedPlugin) -> ApprovalS
 pub enum ApproveError {
     /// Its id is approved for another signer: forget that one first.
     OtherSigner,
+    /// Its id is approved as another kind of plugin: forget that one first.
+    OtherKind,
     /// An unsigned bundle outside dev mode.
     Unsigned,
     /// Its signer is not trusted.
@@ -176,6 +185,7 @@ pub fn approve(database: &mut Database, plugin: &VerifiedPlugin, dev_mode: bool)
     let enabled = database.plugins().approval(&plugin.manifest.id).is_none_or(|approval| approval.enabled);
     database.record_plugin_approval(approval_of(plugin, enabled)).map_err(|error| match error {
         ApprovalError::OtherSigner => ApproveError::OtherSigner,
+        ApprovalError::OtherKind => ApproveError::OtherKind,
     })
 }
 
@@ -243,6 +253,31 @@ mod tests {
         approved(&mut database, &other);
     }
 
+    /// A plugin that changes its kind is a new plugin: never an update, not
+    /// even a newer one with the same signer, until the approved one is
+    /// forgotten.
+    #[test]
+    fn a_change_of_kind_is_never_an_update() {
+        let mut database = Database::empty();
+        let website = verified("example-card", "1.0.0", signer(1), Trust::Project);
+        approved(&mut database, &website);
+        let mut aggregator = verified("example-card", "2.0.0", signer(1), Trust::Project);
+        aggregator.manifest.permissions.kind = PluginKind::Aggregator;
+        aggregator.manifest.permissions.logins.clear();
+        aggregator.manifest.permissions.login_hosts.clear();
+
+        assert_eq!(
+            approval_state(&database, &aggregator),
+            ApprovalState::KindChanged { approved: PluginKind::Website }
+        );
+        assert_eq!(apply_auto_updates(&mut database, std::slice::from_ref(&aggregator), false), []);
+        assert_eq!(approve(&mut database, &aggregator, false), Err(ApproveError::OtherKind));
+        assert_eq!(database.plugins().approval(&website.manifest.id).unwrap().bundle_hash, website.manifest_hash);
+
+        database.forget_plugin(&website.manifest.id);
+        assert_eq!(approval_state(&database, &aggregator), ApprovalState::New);
+    }
+
     #[test]
     fn the_approved_bundle_is_approved_and_nothing_else() {
         let mut database = Database::empty();
@@ -302,7 +337,6 @@ mod tests {
             change(&mut wanted);
             PermissionChanges::between(&base, &wanted)
         };
-        assert!(changed(|p| p.kind = kontofux_core::plugin::PluginKind::Aggregator).kind);
         assert_eq!(changed(|p| p.login_hosts.push("captcha.example.net".into())).login_hosts, ["captcha.example.net"]);
         assert_eq!(changed(|p| p.logins[0].start = "https://login.example.com/other".into()).logins.len(), 1);
         assert_eq!(changed(|p| p.logins[0].success = "https://api.example.com/".into()).logins.len(), 1);
