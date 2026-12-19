@@ -1,0 +1,40 @@
+[package]
+name = "kontofux-login-window"
+description = "Kontofux's sign-in window for website plugins: WebKitGTK in a process of its own, behind its own checking proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Linux only, not a default member: started by the app (from libexecdir)
+# for a website plugin's sign-in, inside bubblewrap
+# (kontofux-sandbox::login_window). It gets nothing of the app but its one
+# request on standard input: no database, no key, no file. Building it
+# needs the WebKitGTK 6.0 development files (meson option `login_window`;
+# docs/building.md). The app's own process never links WebKit.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "kontofux-login-window"
+path = "src/main.rs"
+
+[dependencies]
+kontofux-banking = { path = "../kontofux-banking" }
+kontofux-sandbox = { path = "../kontofux-sandbox" }
+libc.workspace = true
+log.workspace = true
+zeroize.workspace = true
+# The window: the same GTK, GLib and libadwaita as the app's, and the
+# WebKitGTK 6.0 bindings of the same gtk-rs release.
+glib = { version = "0.20", features = ["log"] }
+gio = "0.20"
+gtk = { version = "0.9", package = "gtk4", features = ["gnome_47"] }
+adw = { version = "0.7", package = "libadwaita", features = ["v1_7"] }
+webkit6 = { version = "0.4", features = ["v2_42"] }
+# Dev mode's demo login page (served on loopback by the window itself):
+# its certificate is made per run, and only this window pins it.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+base64ct = { version = "1.8.3", features = ["alloc"] }
