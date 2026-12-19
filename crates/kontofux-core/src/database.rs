@@ -445,6 +445,36 @@ impl Database {
         Ok(())
     }
 
+    /// The account `account_id` stands for at the bank: its original if it
+    /// is a separate copy (see [`Self::original_of`]), else itself. Own-IBAN
+    /// checks and transfers between accounts name this one.
+    pub fn bank_account_of(&self, account_id: u64) -> u64 {
+        self.original_of(account_id).map_or(account_id, |original| original.id)
+    }
+
+    /// The accounts that are the same account at the bank as `account_id`
+    /// (its original and every copy of that, see [`Self::original_of`]),
+    /// itself included, in id order; empty for an unknown account.
+    pub fn twins_of(&self, account_id: u64) -> Vec<u64> {
+        if self.account(account_id).is_none() {
+            return Vec::new();
+        }
+        let original = self.bank_account_of(account_id);
+        let mut twins: Vec<u64> = self
+            .accounts()
+            .filter(|account| account.id == original || self.bank_account_of(account.id) == original)
+            .map(|account| account.id)
+            .collect();
+        twins.sort_unstable();
+        twins
+    }
+
+    /// Every valid separate copy (see [`Self::original_of`]) with its
+    /// original: for checks that look at many accounts at once.
+    pub fn originals_of_copies(&self) -> std::collections::HashMap<u64, u64> {
+        self.accounts().filter_map(|account| Some((account.id, self.original_of(account.id)?.id))).collect()
+    }
+
     /// The accounts whose stored [`Account::same_as_id`] is not valid (see
     /// [`Self::original_of`]): gone, themselves, or a copy themselves.
     pub(crate) fn invalid_same_as(&self) -> Vec<u64> {
@@ -1289,6 +1319,23 @@ mod tests {
         assert_eq!(database, before, "nothing changed");
         database.set_same_as(2, Some(3)).unwrap();
         assert_eq!(database.original_of(2).map(|account| account.id), Some(3), "a copy may change its original");
+    }
+
+    #[test]
+    fn twins_are_an_original_and_its_copies() {
+        let mut database = Database::default();
+        for name in ["Giro", "Giro copy", "Other", "Giro second copy"] {
+            database.add_account("Bank", name.into(), AccountType::Checking, Money::zero(Currency::EUR));
+        }
+        database.set_same_as(2, Some(1)).unwrap();
+        database.set_same_as(4, Some(1)).unwrap();
+
+        assert_eq!(database.twins_of(1), [1, 2, 4]);
+        assert_eq!(database.twins_of(2), [1, 2, 4], "a copy finds its original and the other copies");
+        assert_eq!(database.twins_of(3), [3], "an account without copies is alone");
+        assert!(database.twins_of(99).is_empty());
+        assert_eq!((database.bank_account_of(2), database.bank_account_of(1), database.bank_account_of(3)), (1, 1, 3));
+        assert_eq!(database.originals_of_copies(), std::collections::HashMap::from([(2, 1), (4, 1)]));
     }
 
     #[test]

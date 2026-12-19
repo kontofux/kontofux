@@ -466,3 +466,59 @@ fn equal_transfers_close_together_pair_in_date_order() {
     let report = analysis.period_report(ReportScope::All, 0).unwrap().unwrap();
     assert_eq!(report.income, eur(30_000), "only the three unexplained arrivals");
 }
+
+// -- An account kept twice ("Keep as a Separate Account") ---------------------
+
+/// The database with a separate copy of the checking account (4), as
+/// another source keeps it: the same account at the bank.
+fn with_copy_of_giro() -> (Database, u64) {
+    let mut database = database();
+    let copy = database.add_account("Bank", "Giro (aggregator)".to_string(), AccountType::Checking, eur(0));
+    database.account_mut(copy).unwrap().iban = Some(GIRO_IBAN.to_string());
+    database.set_same_as(copy, Some(GIRO)).unwrap();
+    (database, copy)
+}
+
+#[test]
+fn bookings_of_an_account_kept_twice_never_pair_with_each_other() {
+    let (mut database, copy) = with_copy_of_giro();
+    // The same transfer from both sources, then one between the copy and
+    // savings: each copy's bookings are the other's twins, not transfers.
+    let out = push(&mut database, tx(GIRO, "Max Mustermann", -50_000, date(6)));
+    let twin_in = push(&mut database, tx(copy, "Max Mustermann", 50_000, date(6)));
+
+    let analysis = analyse(&database);
+
+    assert_eq!((transfer(&analysis, out), transfer(&analysis, twin_in)), (None, None));
+}
+
+#[test]
+fn the_iban_of_an_account_kept_twice_names_its_original() {
+    let (mut database, copy) = with_copy_of_giro();
+    // A fee naming the account itself, on either of the two: no transfer.
+    let fee = push(&mut database, to(GIRO_IBAN, tx(GIRO, "Bank", -500, date(3))));
+    let fee_on_copy = push(&mut database, to(GIRO_IBAN, tx(copy, "Bank", -500, date(3))));
+    // Money from savings to the account goes to the original.
+    let saved = push(&mut database, to(GIRO_IBAN, tx(SAVINGS, "Max Mustermann", -10_000, date(4))));
+
+    let analysis = analyse(&database);
+
+    assert_eq!((transfer(&analysis, fee), transfer(&analysis, fee_on_copy)), (None, None));
+    let by_iban = Transfer { counterpart: TransferCounterpart::Account(GIRO), found: TransferFound::Iban };
+    assert_eq!(transfer(&analysis, saved), Some(by_iban));
+}
+
+#[test]
+fn a_booking_naming_an_account_kept_twice_pairs_with_its_original() {
+    let (mut database, copy) = with_copy_of_giro();
+    database.account_mut(copy).unwrap().name = "Haushaltskonto".to_string();
+    // Savings names the copy; both sources report the money arriving.
+    let out = push(&mut database, tx(SAVINGS, "Haushaltskonto", -2_000, date(5)));
+    let arrived = push(&mut database, tx(GIRO, "", 2_000, date(5)));
+    let twin = push(&mut database, tx(copy, "", 2_000, date(5)));
+
+    let analysis = analyse(&database);
+
+    assert_eq!((transfer(&analysis, out), transfer(&analysis, arrived)), (paired(GIRO), paired(SAVINGS)));
+    assert_eq!(transfer(&analysis, twin), None);
+}

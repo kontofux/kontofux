@@ -52,6 +52,11 @@
 //    that fit only them pair in date order when there are several (two
 //    equal transfers in one week): which pairs with which changes nothing.
 //
+// An account kept twice ("Keep as a Separate Account", `Account::same_as`)
+// is one account at the bank: its IBAN names its original, a booking
+// naming it on either of them is no transfer, and bookings of the two are
+// never each other's other side.
+//
 // Weaker signs (the counterparty is the account holder, a text such as
 // "Umbuchung") are only suggestions the user confirms or rejects
 // (`Analysis::transfer_suggestions`); so are possible payments for a
@@ -155,20 +160,28 @@ pub(super) struct OwnIbans {
     /// Per transaction id, the securities account whose entry it pays
     /// for.
     depot_payments: HashMap<u64, u64>,
+    /// The original of each separate copy ([`Database::bank_account_of`]).
+    originals: HashMap<u64, u64>,
 }
 
 impl OwnIbans {
     pub(super) fn new(database: &Database) -> Self {
         let accounts = database.accounts().filter_map(|account| Some((account.iban.as_deref()?, account.id)));
         let links = database.account_links.iter().filter_map(|link| Some((link.iban.as_deref()?, link.account_id)));
-        let mut own = OwnIbans { depot_payments: database.depot_payments(), ..OwnIbans::default() };
+        let mut own = OwnIbans {
+            depot_payments: database.depot_payments(),
+            originals: database.originals_of_copies(),
+            ..OwnIbans::default()
+        };
         for (iban, account_id) in accounts.chain(links) {
             let iban = normalize_iban(iban);
             if !iban.is_empty() {
                 own.with_iban.insert(account_id);
+                // A copy's IBAN is its original's.
+                let owner = own.bank_account_of(account_id);
                 let owners = own.tracked.entry(iban).or_default();
-                if !owners.contains(&account_id) {
-                    owners.push(account_id);
+                if !owners.contains(&owner) {
+                    owners.push(owner);
                 }
             }
         }
@@ -185,9 +198,16 @@ impl OwnIbans {
     pub(super) fn counterpart(&self, tx: &Transaction) -> Option<TransferCounterpart> {
         let iban = normalize_iban(tx.counterparty_iban.as_deref()?);
         if let Some(owners) = self.tracked.get(&iban) {
-            return owners.iter().copied().find(|&account| account != tx.account_id).map(TransferCounterpart::Account);
+            let own = self.bank_account_of(tx.account_id);
+            return owners.iter().copied().find(|&account| account != own).map(TransferCounterpart::Account);
         }
         self.other.get(&iban).map(|&id| TransferCounterpart::OtherAccount(id))
+    }
+
+    /// The account `account_id` is at the bank: its original if it is a
+    /// separate copy, else itself.
+    fn bank_account_of(&self, account_id: u64) -> u64 {
+        self.originals.get(&account_id).copied().unwrap_or(account_id)
     }
 
     /// Whether `iban` (normalised) is one of the user's.
@@ -249,6 +269,9 @@ impl PairContext {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PairCandidate {
     pub account: u64,
+    /// The account it is at the bank: [`Self::account`]'s original if
+    /// that is a separate copy.
+    pub bank_account: u64,
     pub day: Date,
     /// Signed minor units, never zero.
     pub amount: i64,
@@ -309,6 +332,7 @@ impl PairCandidate {
             if has_iban { (false, None) } else { (signs.says_transfer(tx), context.mentions.other_account(tx)) };
         Some(PairCandidate {
             account: tx.account_id,
+            bank_account: ibans.bank_account_of(tx.account_id),
             day: tx.booking_date,
             amount: tx.amount.minor(),
             currency: tx.amount.currency(),
@@ -326,7 +350,7 @@ impl PairCandidate {
     /// Whether `self` (money out) and `incoming` can be the two sides of
     /// one transfer, by date, accounts, IBANs and evidence.
     fn fits(&self, incoming: &PairCandidate, ibans: &OwnIbans) -> bool {
-        self.account != incoming.account
+        self.bank_account != incoming.bank_account
             && self.day.days_until(incoming.day).abs() <= PAIR_WINDOW_DAYS
             && self.partner_account.is_none_or(|account| account == incoming.account)
             && incoming.partner_account.is_none_or(|account| account == self.account)
@@ -606,16 +630,21 @@ pub(super) struct AccountMentions {
     /// continue with digits) rather than a name or IBAN (which must not
     /// continue with letters or digits).
     owners: Vec<(u64, bool)>,
+    /// The original of each separate copy.
+    originals: HashMap<u64, u64>,
 }
 
 impl AccountMentions {
     fn new(database: &Database) -> Self {
         let mut patterns: Vec<String> = Vec::new();
         let mut owners = Vec::new();
+        let originals = database.originals_of_copies();
         for account in database.accounts() {
+            // A copy's name or number names its original.
+            let owner = originals.get(&account.id).copied().unwrap_or(account.id);
             let mut add = |pattern: String, number: bool| {
                 patterns.push(pattern);
-                owners.push((account.id, number));
+                owners.push((owner, number));
             };
             if let Some(iban) = account.iban.as_deref().map(normalize_iban).filter(|iban| iban.len() >= 15) {
                 let grouped =
@@ -638,7 +667,7 @@ impl AccountMentions {
         let finder = (!patterns.is_empty())
             .then(|| AhoCorasick::builder().ascii_case_insensitive(true).build(&patterns).ok())
             .flatten();
-        AccountMentions { finder, owners }
+        AccountMentions { finder, owners, originals }
     }
 
     /// An account in Kontofux other than its own that `tx`'s counterparty
@@ -659,7 +688,8 @@ impl AccountMentions {
                 let before = start.checked_sub(1).map(|i| bytes[i]);
                 let after = bytes.get(found.end()).copied();
                 let alone = !before.is_some_and(joins) && !after.is_some_and(joins);
-                (alone && account != tx.account_id).then_some(account)
+                let own = self.originals.get(&tx.account_id).copied().unwrap_or(tx.account_id);
+                (alone && account != own).then_some(account)
             })
         })
     }

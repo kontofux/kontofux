@@ -86,15 +86,22 @@ impl Database {
     /// Which existing account `statement` belongs to, by IBAN, else bank
     /// code + account number (zero padding ignored). Only *reports* the
     /// result: an ambiguous or missing match is the user's decision, never
-    /// guessed.
+    /// guessed. An account kept twice (a separate copy, see
+    /// [`Database::twins_of`]) matches with its twins, so it is ambiguous
+    /// even where only one of them names the account.
     pub fn match_import_account(&self, statement: &ParsedStatement) -> ImportAccountMatch {
         let identified = non_empty(&statement.iban).is_some()
             || (non_empty(&statement.bank_code).is_some() && non_empty(&statement.account_number).is_some());
         if !identified {
             return ImportAccountMatch::NoIdentifier;
         }
-        let matching: Vec<u64> =
-            self.accounts().filter(|account| describes(statement, account)).map(|account| account.id).collect();
+        let mut matching: Vec<u64> = self
+            .accounts()
+            .filter(|account| describes(statement, account))
+            .flat_map(|account| self.twins_of(account.id))
+            .collect();
+        matching.sort_unstable();
+        matching.dedup();
         match matching.as_slice() {
             [] => ImportAccountMatch::NoMatch,
             [id] => ImportAccountMatch::Matched(*id),
@@ -188,6 +195,23 @@ mod tests {
             (Some("DE89370400440532013000"), None, None),
         ]);
         assert_eq!(db.match_import_account(&statement(Some(IBAN), None, None)), ImportAccountMatch::Matched(1));
+    }
+
+    #[test]
+    fn an_account_kept_twice_is_ambiguous_also_where_only_one_names_it() {
+        // Giro, its separate copy (without the IBAN), another account.
+        let mut db =
+            database(&[(Some(IBAN), None, None), (None, None, None), (Some("DE89370400440532013000"), None, None)]);
+        db.set_same_as(2, Some(1)).unwrap();
+        let by_iban = statement(Some(IBAN), None, None);
+
+        assert_eq!(db.match_import_account(&by_iban), ImportAccountMatch::Ambiguous(vec![1, 2]));
+
+        db.account_mut(2).unwrap().iban = Some(IBAN.into());
+        assert_eq!(db.match_import_account(&by_iban), ImportAccountMatch::Ambiguous(vec![1, 2]), "each once");
+        db.set_same_as(2, None).unwrap();
+        db.account_mut(2).unwrap().iban = None;
+        assert_eq!(db.match_import_account(&by_iban), ImportAccountMatch::Matched(1), "no longer a copy");
     }
 
     #[test]

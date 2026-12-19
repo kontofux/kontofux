@@ -153,14 +153,17 @@ pub fn account_ibans(db: &Database, account_id: u64) -> Vec<String> {
 /// outside Kontofux with a SEPA IBAN, then the contacts of the address
 /// book by name. The sender is left out by id and by IBAN; each IBAN is
 /// listed once, the first time it occurs (so a contact whose IBAN became
-/// one of the user's accounts' shows as theirs).
+/// one of the user's accounts' shows as theirs). An account kept twice is
+/// offered as its original only ([`Database::bank_account_of`]), and not
+/// at all when it is the sender.
 pub fn recipient_choices(db: &Database, sender: Option<u64>) -> Vec<RecipientChoice> {
     let mut taken: HashSet<String> = sender.map(|id| account_ibans(db, id)).unwrap_or_default().into_iter().collect();
     let sender_holder = sender.and_then(|id| db.account(id)).and_then(holder_of);
+    let sender_at_bank = sender.map(|id| db.bank_account_of(id));
 
     let own = db
         .accounts()
-        .filter(|account| Some(account.id) != sender)
+        .filter(|account| db.original_of(account.id).is_none() && Some(account.id) != sender_at_bank)
         .filter_map(|account| own_account_choice(db, account, sender_holder.as_deref()));
     let others = db.other_accounts().iter().filter_map(|other| {
         Some(RecipientChoice {
@@ -683,6 +686,28 @@ mod tests {
 
         assert_eq!(setup.sources(None), [RecipientSource::Account(giro), RecipientSource::Contact(club)]);
         assert!(setup.db.contact(rent).is_some(), "kept, only not offered");
+    }
+
+    /// "Keep as a Separate Account": one account at the bank, kept twice,
+    /// is one recipient, and none when it sends.
+    #[test]
+    fn an_account_kept_twice_is_one_recipient_and_none_from_itself() {
+        let mut setup = Setup::new();
+        let giro = setup.account("Giro", AccountType::Checking, Some(GIRO), None);
+        let savings = setup.account("Tagesgeld", AccountType::Savings, Some(SAVINGS), None);
+        // The copy without an IBAN of its own, known by its link's.
+        let copy = setup.account("Giro (open-banking.io)", AccountType::Checking, None, None);
+        setup.link(copy, GIRO);
+        setup.db.set_same_as(copy, Some(giro)).unwrap();
+
+        assert_eq!(setup.sources(None), [RecipientSource::Account(giro), RecipientSource::Account(savings)]);
+        assert_eq!(setup.sources(Some(copy)), [RecipientSource::Account(savings)], "not to its original");
+        assert_eq!(setup.sources(Some(giro)), [RecipientSource::Account(savings)], "not to its copy");
+        // A copy that knows no IBAN at all still doesn't send to its original.
+        let unknown = setup.account("Giro (unknown)", AccountType::Checking, None, None);
+        setup.db.set_same_as(unknown, Some(giro)).unwrap();
+        assert_eq!(setup.sources(Some(unknown)), [RecipientSource::Account(savings)]);
+        assert_eq!(own_recipient_ibans(&setup.db), HashSet::from([GIRO.to_owned(), SAVINGS.to_owned()]));
     }
 
     /// The payment form names a contact by the address book as it is now
