@@ -479,6 +479,24 @@ fn a_plugin_asks_only_the_prompts_it_may() {
     assert_eq!(allowed(&permissions), [false, false, true, true, false]);
 }
 
+/// A plugin may ask to open only a page its approval declares, and the
+/// address opened is the approval's.
+#[test]
+fn only_a_declared_page_is_opened_at_the_approval_s_address() {
+    use kontofux_banking::plugin::PluginLink;
+    let link = |link| Prompt::OpenLink(kontofux_banking::LinkPrompt { link });
+    let mut permissions = World::new().installed[0].manifest.permissions.clone();
+    permissions.links.renew = None;
+    permissions.links.revoke = Some("https://www.example.com/revoke".into());
+    permissions.links.help = Some("https://www.example.com/help".into());
+
+    assert!(!prompt_permitted(&permissions, &link(PluginLink::Renew)));
+    assert!(prompt_permitted(&permissions, &link(PluginLink::Revoke)));
+    assert_eq!(link_address(&permissions, PluginLink::Renew), None);
+    assert_eq!(link_address(&permissions, PluginLink::Revoke), Some("https://www.example.com/revoke"));
+    assert_eq!(link_address(&permissions, PluginLink::Help), Some("https://www.example.com/help"));
+}
+
 /// What the host is sent comes from the approval: its permissions and
 /// signer, the approved bundle's version and the code read for it.
 #[test]

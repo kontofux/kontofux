@@ -160,7 +160,20 @@ impl App {
             })
             .await;
             match opened {
-                Ok((Ok(unlocked), _)) => Ok(app.start_session_if(unlocked, Opened::Unlocked, still_wanted)),
+                Ok((Ok(unlocked), _)) => {
+                    let started = app.start_session_if(unlocked, Opened::Unlocked, still_wanted);
+                    let allowed = app.with_database(|database| database.plugins().allowed()).unwrap_or(false);
+                    if started.is_some() && allowed {
+                        // Updates of approved plugins that need no one's
+                        // say; the bundles are read on a worker. Nothing
+                        // is read while plugins aren't allowed.
+                        let refreshing = app.clone();
+                        app.host().spawn(Box::pin(async move {
+                            crate::plugins::refresh(&refreshing).await;
+                        }));
+                    }
+                    Ok(started)
+                }
                 Ok((Err(e), schema)) => {
                     match schema {
                         Some(schema) => log::warn!("Failed to unlock database (schema version {schema}): {e}"),

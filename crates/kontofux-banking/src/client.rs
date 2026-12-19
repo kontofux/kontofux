@@ -544,6 +544,7 @@ impl ClientSession {
                 _ => None,
             },
             Prompt::Credential(_) if !running.plugin => Some("a credential prompt during a request of no plugin"),
+            Prompt::OpenLink(_) if !running.plugin => Some("a link prompt during a request of no plugin"),
             Prompt::Credential(credential) if Some(&credential.login) != self.login.as_ref() => {
                 Some("a credential prompt for another login")
             }
@@ -2133,6 +2134,21 @@ mod tests {
             session.receive(asked),
             Err(ClientError::Protocol("a credential prompt during a request of no plugin"))
         );
+    }
+
+    /// Only a plugin's request may ask to open a page: never the bank
+    /// helper's.
+    #[test]
+    fn a_link_prompt_comes_only_from_a_plugin() {
+        let link = || Prompt::OpenLink(crate::prompt::LinkPrompt { link: crate::plugin::PluginLink::Renew });
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection: plugin_connection() });
+        let (mut session, id) = running_request(refresh);
+        let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: link() };
+        assert!(matches!(session.receive(asked), Ok(ClientEvent::Prompt { .. })));
+
+        let (mut bank, id) = running();
+        let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: link() };
+        assert_eq!(bank.receive(asked), Err(ClientError::Protocol("a link prompt during a request of no plugin")));
     }
 
     /// The answer to a plugin's setup names exactly the login the app chose

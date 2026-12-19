@@ -298,9 +298,11 @@ pub fn pin_summary(pin: &PinStorage) -> String {
 }
 
 /// The login of a setup step that may ask for its PIN (it contacts the
-/// bank), whose PIN prompts offer "Remember PIN".
+/// bank), whose PIN prompts offer "Remember PIN"; for a plugin's new login
+/// (which reaches its service) the reference the app chose for it.
 pub fn pin_login(request: &SetupRequest) -> Option<String> {
     match request {
+        SetupRequest::CreateLogin { login, .. } => login.clone(),
         SetupRequest::ActivateLogin { connection }
         | SetupRequest::ListTanMedia { connection }
         | SetupRequest::RefreshAccounts { connection } => connection.backend_ref.clone(),

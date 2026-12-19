@@ -272,6 +272,27 @@ fn prompts_are_bounded_per_operation() {
     assert_eq!(script.prompts().len(), 5);
 }
 
+/// A declared page goes to the app as its kind only (the app opens the
+/// approval's address), within the operation's budget of 3; an undeclared
+/// one is refused without asking; one the user declines is cancelled.
+#[test]
+fn only_declared_links_are_offered_within_the_budget() {
+    let mut backend = Setup::default().backend();
+    let script = ScriptedInteraction::new();
+    for _ in 0..3 {
+        script.answer(Answer::Approved);
+    }
+    let detail = setup(&mut backend, &script, &[("scenario", "links")]).unwrap();
+    assert_eq!(detail, "opened PromptError::NotAllowed opened opened PromptError::LimitReached");
+    let renew = Prompt::OpenLink(kontofux_banking::LinkPrompt { link: kontofux_banking::plugin::PluginLink::Renew });
+    assert_eq!(script.prompts(), vec![renew.clone(), renew.clone(), renew]);
+
+    let declined = ScriptedInteraction::new();
+    declined.answer(Answer::Cancel);
+    let detail = setup(&mut backend, &declined, &[("scenario", "links")]).unwrap();
+    assert!(detail.starts_with("PromptError::Cancelled PromptError::NotAllowed"), "{detail}");
+}
+
 #[test]
 fn the_sign_in_window_is_reserved_and_only_for_declared_logins() {
     let mut website = Setup { kind: PluginKind::Website, ..Setup::default() }.backend();

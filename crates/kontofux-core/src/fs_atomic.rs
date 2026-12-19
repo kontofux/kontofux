@@ -368,6 +368,26 @@ pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
+/// Writes `bytes` as the new file `name` in the owner-only directory `dir`
+/// (created if missing; its parent must exist), atomically and durably as
+/// [`write_new_atomically`] does: never replacing anything at that name
+/// ([`io::ErrorKind::AlreadyExists`]), and never through a symlink, neither
+/// `dir` nor the file. `name` must be a plain file name. For files the app
+/// takes in from elsewhere, e.g. an installed plugin bundle.
+pub fn write_new_private_file(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    let plain = !name.is_empty()
+        && !name.starts_with('.')
+        && Path::new(name).file_name() == Some(OsStr::new(name))
+        && !name.contains(['/', '\\']);
+    if !plain {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file name"));
+    }
+    create_private_dir(dir)?;
+    let path = dir.join(name);
+    write_new_atomically(&path, bytes)?;
+    Ok(path)
+}
+
 /// A builder of directories that are owner-only (0700) from the start.
 #[cfg(unix)]
 fn owner_only_dir_builder() -> fs::DirBuilder {
@@ -668,6 +688,40 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&path).unwrap(), b"original");
         assert!(leftover_temp_files(&dir).is_empty());
+    }
+
+    #[test]
+    fn a_new_private_file_never_replaces_one_and_needs_a_plain_name() {
+        let dir = TempDir::new("private-file");
+        let plugins = dir.join("plugins");
+
+        let path = write_new_private_file(&plugins, "a.kfxplugin", b"first").unwrap();
+        let error = write_new_private_file(&plugins, "a.kfxplugin", b"second").unwrap_err();
+
+        assert_eq!(path, plugins.join("a.kfxplugin"));
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        for name in ["", ".hidden", "../a", "sub/a", "sub\\a", ".."] {
+            let refused = write_new_private_file(&plugins, name, b"x").unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{name:?}");
+        }
+        let names: Vec<String> =
+            fs::read_dir(&plugins).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into()).collect();
+        assert_eq!(names, ["a.kfxplugin"], "no temp file is left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_private_file_is_never_written_through_a_symlinked_directory() {
+        let dir = TempDir::new("private-file-link");
+        let elsewhere = dir.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.join("plugins")).unwrap();
+
+        let error = write_new_private_file(&dir.join("plugins"), "a.kfxplugin", b"x").unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
     #[cfg(unix)]

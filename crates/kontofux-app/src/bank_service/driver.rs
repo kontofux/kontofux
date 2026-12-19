@@ -98,6 +98,7 @@ use kontofux_banking::{
 use kontofux_banking_app::finished::{self, FinishedRequest, StateStored};
 use kontofux_banking_app::login_states;
 use kontofux_banking_app::remembered_pin::{login_outcome, PinKeeper, PinPrompt};
+use kontofux_core::plugin::PluginId;
 use kontofux_core::{BackendId, BackendState, Database, PinStorage, PluginPermissions, Timestamp};
 use kontofux_platform::helper::{Input, Output};
 use zeroize::Zeroizing;
@@ -117,8 +118,8 @@ use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::change::Change;
 use crate::host::{Host, KeepAlive};
 use crate::plugins::{
-    discover, gate, load_code, plugin_code, plugin_host_environment, prompt_permitted, still_approved, CodeError,
-    GateContext, Listed, PluginLaunch, PluginTarget, ReadContext, TrustRoots, VerifiedPlugin,
+    discover, gate, link_address, load_code, plugin_code, plugin_host_environment, prompt_permitted, still_approved,
+    CodeError, GateContext, Listed, PluginLaunch, PluginTarget, ReadContext, TrustRoots, VerifiedPlugin,
 };
 use crate::worker;
 
@@ -395,6 +396,24 @@ impl BankService {
     /// change: cancelling it leaves its outcome unknown.
     pub fn is_sending_order(&self) -> bool {
         self.active.borrow().as_ref().is_some_and(|active| active.sends_order)
+    }
+
+    /// Stops the running operation at once if it runs the plugin `plugin`
+    /// (with `None`, any plugin): for a plugin (or "Allow Plugins") just
+    /// switched off. Its host is killed right away, so nothing more is sent
+    /// to it; the operation fails with `failure` ([`BankFailure::PluginOff`]
+    /// or [`BankFailure::PluginsOff`]) and its questions close. Says whether
+    /// it stopped one. Not for the bank helper's operations.
+    pub fn stop_plugin_operation(&self, plugin: Option<&PluginId>, failure: BankFailure) -> bool {
+        let active = self.active.borrow().clone();
+        let Some(active) = active else { return false };
+        let Some(launch) = &active.plugin_launch else { return false };
+        if plugin.is_some_and(|plugin| *plugin != launch.approval.plugin) {
+            return false;
+        }
+        log::info!("Stopping the operation of the plugin {}: it was switched off", launch.approval.plugin);
+        active.switch_off(failure);
+        true
     }
 
     /// Asks the running operation to stop; see the module documentation.
@@ -680,6 +699,11 @@ async fn run_with_pin(
     // also if this future is dropped first.
     let mut running = Running { service, active: Rc::clone(&active), hold: Some(app.hold_unlocked()), over: false };
     let result = drive(service, &active, request, hooks).await;
+    // Switched off while it ran: whatever ended it, that is why.
+    let result = match (result, active.switched_off.borrow().clone()) {
+        (Err(_), Some(failure)) => Err(failure),
+        (result, _) => result,
+    };
     active.close_dialogs();
     if let Some(user) = hooks.user {
         let cancelled = active.user_cancelled.get() || (active.cancel_requested.get() && !active.timed_out.get());
@@ -897,6 +921,9 @@ struct Active {
     /// What the gate let run, checked again right before the plugin and its
     /// request are sent ([`still_approved`]).
     plugin_launch: Option<PluginLaunch>,
+    /// Its plugin was switched off while it ran: how it fails (see
+    /// [`BankService::stop_plugin_operation`]).
+    switched_off: RefCell<Option<BankFailure>>,
     cancel_requested: Cell<bool>,
     /// It was a quick local query and was stopped for taking far too long.
     timed_out: Cell<bool>,
@@ -991,6 +1018,7 @@ impl Active {
             plugin,
             plugin_code: RefCell::new(plugin_code),
             plugin_launch,
+            switched_off: RefCell::default(),
             cancel_requested: Cell::new(false),
             timed_out: Cell::new(false),
             finished: Cell::new(false),
@@ -1070,6 +1098,15 @@ impl Active {
                 }
             }),
         );
+    }
+
+    /// Its plugin was switched off: the host is killed at once (nothing
+    /// more reaches it), no further request is admitted, and the operation
+    /// fails with `failure`.
+    fn switch_off(&self, failure: BankFailure) {
+        self.switched_off.replace(Some(failure));
+        self.cancel_requested.set(true);
+        self.kill();
     }
 
     fn kill(&self) {
@@ -1175,6 +1212,19 @@ impl Active {
         let order = self.order.clone();
         let pin_context = self.pin_context.clone();
         let step = self.step.borrow().clone();
+        // The address is the approval's: the plugin only names which page.
+        let link = match &prompt {
+            Prompt::OpenLink(asked) => {
+                let address = self.plugin.as_ref().and_then(|permissions| link_address(permissions, asked.link));
+                let Some(address) = address else {
+                    self.end_turn(id);
+                    self.answer(id, Answer::Cancel);
+                    return;
+                };
+                Some(address.to_owned())
+            }
+            _ => None,
+        };
         let shell = Rc::clone(&self.shell);
         self.app.host().spawn(Box::pin(async move {
             // The operation may have ended (or the prompt expired) before
@@ -1193,7 +1243,7 @@ impl Active {
             drop(active);
             // "Remember PIN" goes with a PIN prompt only.
             let remember = offer.filter(|_| matches!(prompt, Prompt::Secret(_)));
-            let question = Question { prompt: prompt.clone(), order, pin: pin_context, remember, step };
+            let question = Question { prompt: prompt.clone(), order, pin: pin_context, remember, step, link };
             let reply = shell.ask(id, question).await;
             if let Some(active) = weak.upgrade() {
                 if remember.is_some() {
@@ -1281,7 +1331,9 @@ impl Active {
     }
 
     fn failure(&self, detail: String) -> BankFailure {
-        if self.timed_out.get() {
+        if let Some(failure) = self.switched_off.borrow().clone() {
+            failure
+        } else if self.timed_out.get() {
             BankFailure::NotResponding
         } else if self.cancel_requested.get() {
             BankFailure::Bank(BankError::cancelled())

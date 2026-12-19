@@ -148,6 +148,14 @@ pub fn answer(prompt: &Prompt) -> io::Result<(Answer, Option<TypedSecret>)> {
                 };
                 (if line.trim() == "cancel" { Answer::Cancel } else { Answer::CheckNow }, None)
             }
+            Prompt::OpenLink(link) => {
+                // The runner opens nothing: the address is the manifest's.
+                eprintln!("The plugin asks to open its {:?} page (the manifest's [links]).", link.link);
+                let Some(line) = ask("Press Enter once you opened it (or type cancel):", false)? else {
+                    return Ok((Answer::Cancel, None));
+                };
+                (if line.trim() == "cancel" { Answer::Cancel } else { Answer::Approved }, None)
+            }
             // Plugins send no orders.
             Prompt::PayeeVerification(_) => return Ok((Answer::Cancel, None)),
         };

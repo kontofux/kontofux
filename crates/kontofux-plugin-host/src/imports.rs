@@ -309,7 +309,14 @@ impl prompts::Host for HostState {
         if !self.grant.links.contains(&declared) {
             return Ok(Err(PromptError::NotAllowed));
         }
-        Ok(Err(PromptError::Unavailable))
+        if let Err(error) = self.admit_prompt(PromptClass::Link) {
+            return Ok(Err(error));
+        }
+        // Only the kind goes out: the app opens the approval's address.
+        match self.in_prompt(|state| state.op.open_link(kontofux_banking::LinkPrompt { link: declared })) {
+            Ok(()) => Ok(Ok(())),
+            Err(reason) => Ok(Err(self.interrupted(reason)?)),
+        }
     }
 
     fn interactive_login(&mut self, login_id: String) -> wasmtime::Result<Result<Vec<Cookie>, LoginError>> {

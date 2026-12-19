@@ -119,6 +119,7 @@ impl PromptClass {
             crate::Prompt::Secret(_) | crate::Prompt::Credential(_) => Some(PromptClass::Secret),
             crate::Prompt::Tan(_) => Some(PromptClass::Code),
             crate::Prompt::Decoupled(_) => Some(PromptClass::Approval),
+            crate::Prompt::OpenLink(_) => Some(PromptClass::Link),
             crate::Prompt::PayeeVerification(_) => None,
         }
     }

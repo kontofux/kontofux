@@ -67,8 +67,8 @@ use crate::plain_text;
 use crate::tan_image::TanImageView;
 use crate::widgets::boxed_list;
 use kontofux_app::bank_prompts::{
-    decoupled_texts, manual_entry_items, order_rows, payee_finding, payee_warning_texts, pin_texts, skip_hint,
-    tan_instructions, tan_medium_text, OrderContext, PinContext, RememberOffer,
+    decoupled_texts, link_texts, manual_entry_items, order_rows, payee_finding, payee_warning_texts, secret_texts,
+    skip_hint, tan_instructions, tan_medium_text, OrderContext, PinContext, RememberOffer,
 };
 
 /// Response id of declining; also the close response of most dialogs.
@@ -128,6 +128,7 @@ pub(crate) async fn ask(
     order: Option<&OrderContext>,
     pin: Option<&PinContext>,
     step: Option<&str>,
+    link: Option<&str>,
     register: impl FnOnce(&adw::Dialog),
 ) -> Answer {
     match prompt {
@@ -141,6 +142,39 @@ pub(crate) async fn ask(
         // operation: one the app couldn't answer from what is stored ends
         // the operation, and the stored one stays.
         Prompt::Credential(_) => Answer::Cancel,
+        Prompt::OpenLink(prompt) => match link {
+            Some(address) => ask_open_link(parent, prompt.link, address, register).await,
+            None => Answer::Cancel,
+        },
+    }
+}
+
+/// Offers to open a plugin's page `link` at `address` (from its approval)
+/// in the browser: opened, the answer is `Approved`.
+async fn ask_open_link(
+    parent: &gtk::Widget,
+    link: kontofux_banking::plugin::PluginLink,
+    address: &str,
+    register: impl FnOnce(&adw::Dialog),
+) -> Answer {
+    let (heading, body, open) = link_texts(link, address);
+    let dialog = alert(&heading, &body);
+    dialog.add_response(CANCEL, &gettext("_Cancel"));
+    dialog.add_response(CONTINUE, &open);
+    dialog.set_response_appearance(CONTINUE, adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some(CONTINUE));
+    dialog.set_close_response(CANCEL);
+    register(dialog.upcast_ref());
+    if dialog.choose_future(parent).await != CONTINUE {
+        return Answer::Cancel;
+    }
+    let window = parent.root().and_downcast::<gtk::Window>();
+    match gtk::UriLauncher::new(address).launch_future(window.as_ref()).await {
+        Ok(()) => Answer::Approved,
+        Err(e) => {
+            log::warn!("Could not open the plugin's page: {e}");
+            Answer::Cancel
+        }
     }
 }
 
@@ -251,31 +285,27 @@ async fn ask_secret_with(
     offer: Option<RememberOffer>,
     register: impl FnOnce(&adw::Dialog),
 ) -> (Answer, bool) {
-    let (heading, body) = pin_texts(pin);
-    let dialog = alert(&heading, &body);
+    let texts = secret_texts(pin);
+    let dialog = alert(&texts.heading, &texts.body);
     let entry = gtk::PasswordEntry::new();
     entry.set_show_peek_icon(true);
     entry.set_activates_default(true);
-    entry.update_property(&[gtk::accessible::Property::Label(&gettext("PIN"))]);
+    entry.update_property(&[gtk::accessible::Property::Label(&texts.entry)]);
     validate_while_typing(&dialog, &entry, prompt.min_len, prompt.max_len, prompt.numeric);
     focus_when_shown(&entry);
     let remember = offer.map(|offer| {
-        let check = gtk::CheckButton::with_mnemonic(&gettext("_Remember PIN"));
+        let check = gtk::CheckButton::with_mnemonic(&texts.remember);
         check.set_active(offer.remember);
         check
     });
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     if offer.is_some_and(|offer| offer.stored_rejected) {
-        content.append(&notice(&gettext(
-            "Your bank did not accept the stored PIN, so it has been deleted. Please enter the PIN.",
-        )));
+        content.append(&notice(&texts.stored_rejected));
     }
     content.append(&entry);
     if let Some(check) = &remember {
         // What remembering means, visible rather than in a tooltip.
-        let explanation = text_label(&gettext(
-            "The PIN is kept in your encrypted database, as safe as its password, and entered for you next time. TANs are never stored.",
-        ));
+        let explanation = text_label(&texts.remember_explanation);
         explanation.set_selectable(false);
         explanation.add_css_class("dim-label");
         explanation.add_css_class("caption");

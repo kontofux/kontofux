@@ -73,6 +73,16 @@ pub struct CredentialPrompt {
     pub login: String,
 }
 
+/// A plugin's request to open one of the pages its approval declares
+/// (renew or revoke the consent with its service, its help). Only the
+/// link's kind travels: the app takes the address from the approval it
+/// keeps, never from the plugin, and opens it only if the user agrees
+/// ([`Answer::Approved`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkPrompt {
+    pub link: crate::plugin::PluginLink,
+}
+
 /// How a TAN challenge is to be presented.
 ///
 /// chipTAN codes are the encoded flicker payload (hex digits, see
@@ -202,6 +212,7 @@ pub enum Prompt {
     Decoupled(DecoupledPrompt),
     PayeeVerification(PayeeVerificationPrompt),
     Credential(CredentialPrompt),
+    OpenLink(LinkPrompt),
 }
 
 /// The user's answer to a [`Prompt`].
@@ -211,7 +222,8 @@ pub enum Answer {
     Secret(Secret),
     /// For [`Prompt::Credential`]: the bundle, never empty.
     Credential(Secret),
-    /// For [`Prompt::PayeeVerification`]: send anyway.
+    /// For [`Prompt::PayeeVerification`]: send anyway. For
+    /// [`Prompt::OpenLink`]: the page was opened.
     Approved,
     /// For [`Prompt::Decoupled`]: the user says they approved; ask the bank
     /// now (as soon as the bank allows).
@@ -288,7 +300,9 @@ impl Prompt {
             (Prompt::Secret(p), Answer::Secret(s)) => text_fits(s.expose(), p.min_len, p.max_len, p.numeric),
             (Prompt::Tan(p), Answer::Secret(s)) => text_fits(s.expose(), p.min_len, p.max_len, p.numeric),
             (Prompt::Credential(_), Answer::Credential(s)) => credential_fits(s.expose()),
-            (Prompt::Decoupled(_), Answer::CheckNow) | (Prompt::PayeeVerification(_), Answer::Approved) => true,
+            (Prompt::Decoupled(_), Answer::CheckNow)
+            | (Prompt::PayeeVerification(_), Answer::Approved)
+            | (Prompt::OpenLink(_), Answer::Approved) => true,
             (_, Answer::Skip) => self.is_skippable(),
             _ => false,
         }
@@ -299,7 +313,7 @@ impl Prompt {
         match self {
             Prompt::Tan(p) => p.skippable,
             Prompt::Decoupled(p) => p.skippable,
-            Prompt::Secret(_) | Prompt::PayeeVerification(_) | Prompt::Credential(_) => false,
+            Prompt::Secret(_) | Prompt::PayeeVerification(_) | Prompt::Credential(_) | Prompt::OpenLink(_) => false,
         }
     }
 }
@@ -341,6 +355,7 @@ impl Prompt {
                 p.check.make_displayable();
             }
             Prompt::Credential(p) => p.message = display::line(&p.message, validate::MAX_PLUGIN_MESSAGE_LEN),
+            Prompt::OpenLink(_) => {}
         }
     }
 }
@@ -459,6 +474,7 @@ impl Validate for Prompt {
             Prompt::Decoupled(p) => p.validate(),
             Prompt::PayeeVerification(p) => p.validate(),
             Prompt::Credential(p) => p.validate(),
+            Prompt::OpenLink(_) => Ok(()),
         }
     }
 }
@@ -499,6 +515,17 @@ mod tests {
             message: "Your key from the provider's web app".into(),
             login: "p1.x".into(),
         })
+    }
+
+    /// A link prompt is answered only by opening the page or cancelling.
+    #[test]
+    fn a_link_prompt_takes_only_opened_or_cancel() {
+        let prompt = Prompt::OpenLink(LinkPrompt { link: crate::plugin::PluginLink::Help });
+        assert!(prompt.accepts(&Answer::Approved) && prompt.accepts(&Answer::Cancel));
+        for answer in [Answer::Skip, Answer::CheckNow, Answer::Secret(Secret::new("x".into()))] {
+            assert!(!prompt.accepts(&answer), "{answer:?}");
+        }
+        assert!(prompt.validate().is_ok());
     }
 
     /// A credential bundle has its own limit, larger than a PIN's; nothing

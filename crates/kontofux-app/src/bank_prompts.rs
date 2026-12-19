@@ -18,8 +18,11 @@
 // name they entered with the account holder's.
 
 use kontofux_banking::hhd::FlickerCode;
+use kontofux_banking::plugin::PluginLink;
 use kontofux_banking::{ConnectionRef, DecoupledPrompt, OrderRequest, PaymentKind, Request, TanChallenge};
-use kontofux_core::{Date, HeldPayment, Money, PayeeVerification, StandingOrderSchedule, StandingOrderSuspension};
+use kontofux_core::{
+    ConnectionKind, Date, HeldPayment, Money, PayeeVerification, StandingOrderSchedule, StandingOrderSuspension,
+};
 
 use crate::i18n::{gettext, ngettext};
 
@@ -168,20 +171,28 @@ pub fn suspension_text(suspension: StandingOrderSuspension) -> String {
 pub struct PinContext {
     /// The connection's name in Kontofux, if it has one yet.
     pub name: Option<String>,
-    pub bank_code: String,
-    pub login_name: String,
+    pub login: PinLogin,
+}
+
+/// The login whose secret a dialog asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinLogin {
+    /// A FinTS login: its online banking PIN.
+    FinTs { bank_code: String, login_name: String },
+    /// A plugin's login: the password of the service it uses.
+    Plugin { plugin: String },
 }
 
 impl PinContext {
-    /// The context of `connection` (named `name` in Kontofux, if known);
-    /// `None` for a plugin's login, which has no bank code and login name.
+    /// The context of `connection` (named `name` in Kontofux, if known).
     pub fn of(connection: &ConnectionRef, name: Option<&str>) -> Option<Self> {
-        let login = connection.kind.fints()?;
-        Some(Self {
-            name: name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned),
-            bank_code: login.bank_code.clone(),
-            login_name: login.user_id.clone(),
-        })
+        let login = match &connection.kind {
+            ConnectionKind::FinTsPinTan(login) => {
+                PinLogin::FinTs { bank_code: login.bank_code.clone(), login_name: login.user_id.clone() }
+            }
+            ConnectionKind::Plugin(login) => PinLogin::Plugin { plugin: login.plugin.to_string() },
+        };
+        Some(Self { name: name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned), login })
     }
 }
 
@@ -195,23 +206,84 @@ pub struct RememberOffer {
     pub stored_rejected: bool,
 }
 
-/// The heading and body of a PIN dialog, in Kontofux's own words: whose
-/// PIN it is. (No other secret is ever asked for: a backend can't put the
+/// What a PIN (or password) dialog says, in Kontofux's own words: whose
+/// secret it is, and what remembering it means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretTexts {
+    pub heading: String,
+    pub body: String,
+    /// The accessible label of the entry.
+    pub entry: String,
+    /// The "Remember" check box (with a mnemonic).
+    pub remember: String,
+    /// What remembering means.
+    pub remember_explanation: String,
+    /// The stored secret was just rejected (and deleted).
+    pub stored_rejected: String,
+}
+
+/// The texts of a PIN dialog (a plugin's: a password dialog): whose secret
+/// it is. (No other secret is ever asked for: a backend can't put the
 /// question for, say, the database password into a dialog of Kontofux's.)
-pub fn pin_texts(context: Option<&PinContext>) -> (String, String) {
-    match context {
-        Some(context) => {
-            let whose = match &context.name {
+pub fn secret_texts(context: Option<&PinContext>) -> SecretTexts {
+    if let Some(PinContext { name, login: PinLogin::Plugin { plugin } }) = context {
+        let body = match name {
+            Some(name) => {
+                gettext("The password the plugin “{plugin}” uses for “{connection}”.").replace("{connection}", name)
+            }
+            None => gettext("The password the plugin “{plugin}” uses for this connection."),
+        }
+        .replace("{plugin}", plugin);
+        return SecretTexts {
+            heading: gettext("Enter Password"),
+            body,
+            entry: gettext("Password"),
+            remember: gettext("_Remember Password"),
+            remember_explanation: gettext(
+                "The password is kept in your encrypted database, as safe as its password, and given to this connection's plugin only.",
+            ),
+            stored_rejected: gettext(
+                "The service did not accept the stored password, so it has been deleted. Please enter the password.",
+            ),
+        };
+    }
+    let body = match context {
+        Some(PinContext { name, login: PinLogin::FinTs { bank_code, login_name } }) => {
+            let whose = match name {
                 Some(name) => gettext("The online banking PIN for “{connection}”.").replace("{connection}", name),
                 None => gettext("The online banking PIN for this bank connection."),
             };
             let login = gettext("Bank code {bank_code} · Login name {login_name}")
-                .replace("{bank_code}", &context.bank_code)
-                .replace("{login_name}", &context.login_name);
-            (gettext("Enter PIN"), format!("{whose}\n{login}"))
+                .replace("{bank_code}", bank_code)
+                .replace("{login_name}", login_name);
+            format!("{whose}\n{login}")
         }
-        None => (gettext("Enter PIN"), gettext("The PIN of your online banking login.")),
+        _ => gettext("The PIN of your online banking login."),
+    };
+    SecretTexts {
+        heading: gettext("Enter PIN"),
+        body,
+        entry: gettext("PIN"),
+        remember: gettext("_Remember PIN"),
+        remember_explanation: gettext(
+            "The PIN is kept in your encrypted database, as safe as its password, and entered for you next time. TANs are never stored.",
+        ),
+        stored_rejected: gettext(
+            "Your bank did not accept the stored PIN, so it has been deleted. Please enter the PIN.",
+        ),
     }
+}
+
+/// What the dialog says that offers to open a plugin's page `link` at
+/// `address` (the approval's): its heading, body and the label of its
+/// "Open" response.
+pub fn link_texts(link: PluginLink, address: &str) -> (String, String, String) {
+    let why = match link {
+        PluginLink::Renew => gettext("The plugin asks you to renew your consent with its service on this page:"),
+        PluginLink::Revoke => gettext("The plugin asks you to open the page where you revoke your consent:"),
+        PluginLink::Help => gettext("The plugin asks you to open its help page:"),
+    };
+    (gettext("Open Page?"), format!("{why}\n{address}"), gettext("_Open"))
 }
 
 /// The dialog's heading and instructions for a kind of challenge: Kontofux
@@ -580,11 +652,34 @@ mod tests {
         let connection = connection();
         let context = PinContext::of(&connection, Some("Sparkasse ")).unwrap();
         assert_eq!(context.name.as_deref(), Some("Sparkasse"));
-        let (heading, body) = pin_texts(Some(&context));
-        assert_eq!(heading, "Enter PIN");
-        assert_eq!(body, "The online banking PIN for “Sparkasse”.\nBank code 12030000 · Login name login");
+        let texts = secret_texts(Some(&context));
+        assert_eq!(texts.heading, "Enter PIN");
+        assert_eq!(texts.body, "The online banking PIN for “Sparkasse”.\nBank code 12030000 · Login name login");
+        assert_eq!(texts.remember, "_Remember PIN");
         // Before the connection has a name (during setup).
         let unnamed = PinContext::of(&connection, Some("  ")).unwrap();
-        assert!(pin_texts(Some(&unnamed)).1.starts_with("The online banking PIN for this"));
+        assert!(secret_texts(Some(&unnamed)).body.starts_with("The online banking PIN for this"));
+    }
+
+    /// A plugin's login is asked for its service's password, naming the
+    /// plugin and the connection from the app's data, never a PIN.
+    #[test]
+    fn a_plugin_s_password_dialog_names_its_plugin_and_connection() {
+        use kontofux_core::plugin::{PluginId, PluginLogin, PluginSettings, SignerId};
+        let login = PluginLogin {
+            plugin: PluginId::new("example-service").unwrap(),
+            signer: SignerId::from_bytes([1; 32]),
+            settings: PluginSettings::default(),
+        };
+        let connection = ConnectionRef { kind: ConnectionKind::Plugin(login), backend_ref: Some("p1.x".into()) };
+
+        let texts = secret_texts(PinContext::of(&connection, Some("Card")).as_ref());
+
+        assert_eq!(texts.heading, "Enter Password");
+        assert_eq!(texts.body, "The password the plugin “example-service” uses for “Card”.");
+        assert_eq!((texts.entry.as_str(), texts.remember.as_str()), ("Password", "_Remember Password"));
+        assert!(!texts.stored_rejected.contains("PIN") && !texts.remember_explanation.contains("PIN"));
+        let unnamed = secret_texts(PinContext::of(&connection, None).as_ref());
+        assert_eq!(unnamed.body, "The password the plugin “example-service” uses for this connection.");
     }
 }

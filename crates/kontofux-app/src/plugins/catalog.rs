@@ -74,6 +74,26 @@ pub enum Listed {
     },
 }
 
+impl Listed {
+    /// Where the bundle file is.
+    pub fn path(&self) -> &Path {
+        match self {
+            Listed::Plugin(plugin) => &plugin.path,
+            Listed::Untrusted { path, .. } | Listed::Unsigned { path, .. } | Listed::Unusable { path, .. } => path,
+        }
+    }
+
+    /// The file's name, fit for display.
+    pub fn file_name(&self) -> &str {
+        match self {
+            Listed::Plugin(plugin) => &plugin.file_name,
+            Listed::Untrusted { file_name, .. }
+            | Listed::Unsigned { file_name, .. }
+            | Listed::Unusable { file_name, .. } => file_name,
+        }
+    }
+}
+
 /// Why a bundle file can't be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Problem {
@@ -124,13 +144,20 @@ fn read_head_of(path: &Path) -> Result<(BufReader<File>, BundleHead), Problem> {
 /// Reads the bundle at `path` as far as `context` lets it be read.
 pub fn read_bundle(path: &Path, context: &ReadContext<'_>) -> Listed {
     let file_name = displayable_file_name(&path.file_name().unwrap_or_default().to_string_lossy());
+    match read_head_of(path) {
+        Ok((_, head)) => classify(&head, path, file_name, context),
+        Err(problem) => Listed::Unusable { path: path.to_path_buf(), file_name, problem },
+    }
+}
+
+/// What the bundle with the head `head`, to be listed as `file_name` at
+/// `path`, is as far as `context` lets it be read: its signature checked
+/// with the key it carries, and only for a trusted signer (or, in dev mode,
+/// unsigned) its manifest parsed.
+pub(crate) fn classify(head: &BundleHead, path: &Path, file_name: String, context: &ReadContext<'_>) -> Listed {
     let path_buf = path.to_path_buf();
     let unusable = |problem| Listed::Unusable { path: path.to_path_buf(), file_name: file_name.clone(), problem };
-    let (_, head) = match read_head_of(path) {
-        Ok(read) => read,
-        Err(problem) => return unusable(problem),
-    };
-    let verified = match verify(&head) {
+    let verified = match verify(head) {
         Ok(verified) => verified,
         Err(error) => return unusable(Problem::Signature(error)),
     };

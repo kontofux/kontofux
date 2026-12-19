@@ -597,6 +597,8 @@ enum Scripted {
     Skips,
     /// Leaves the question open until it is withdrawn.
     LeavesOpen,
+    /// Opens the page a link prompt offers.
+    Opens,
 }
 
 /// A progress dialog that writes down what it is told.
@@ -661,6 +663,7 @@ impl Shell {
             Prompt::Decoupled(_) => "decoupled",
             Prompt::PayeeVerification(_) => "payee",
             Prompt::Credential(_) => "credential",
+            Prompt::OpenLink(_) => "link",
         };
         self.asked.borrow().iter().map(|question| (kind(&question.prompt), question.remember.is_some())).collect()
     }
@@ -675,6 +678,7 @@ impl BankShell for Shell {
                 Box::pin(std::future::ready(reply))
             }
             Some(Scripted::Skips) => Box::pin(std::future::ready(Reply { answer: Answer::Skip, remember: false })),
+            Some(Scripted::Opens) => Box::pin(std::future::ready(Reply { answer: Answer::Approved, remember: false })),
             Some(Scripted::LeavesOpen) => {
                 let (reply, replied) = oneshot::channel();
                 self.open.borrow_mut().insert(id, reply);
@@ -1820,6 +1824,8 @@ enum PluginBehaviour {
     Answers,
     /// Asks for a PIN, which an aggregator with a credential bundle may not.
     AsksForAPassword,
+    /// Asks to open its page `0` first.
+    OpensLink(kontofux_banking::plugin::PluginLink),
 }
 
 /// A plugin backend in this process, as the plugin host would run it.
@@ -1828,6 +1834,8 @@ struct InProcessPlugin {
     behaviour: PluginBehaviour,
     /// How many requests reached it.
     requests: Arc<AtomicU32>,
+    /// If set, its first request waits for a message on it (after counting).
+    hold: Option<mpsc::Receiver<()>>,
 }
 
 impl BankBackend for InProcessPlugin {
@@ -1845,6 +1853,9 @@ impl BankBackend for InProcessPlugin {
         request: &kontofux_banking::SetupRequest,
     ) -> Result<kontofux_banking::SetupResponse, BankError> {
         self.requests.fetch_add(1, Ordering::SeqCst);
+        if let Some(hold) = self.hold.take() {
+            let _ = hold.recv();
+        }
         let kontofux_banking::SetupRequest::RefreshAccounts { connection } = request else {
             return Err(BankError::unsupported("this step"));
         };
@@ -1857,6 +1868,9 @@ impl BankBackend for InProcessPlugin {
                 login: connection.backend_ref.clone(),
             };
             op.ask_secret(prompt).map_err(|_| BankError::cancelled())?;
+        }
+        if let PluginBehaviour::OpensLink(link) = self.behaviour {
+            op.open_link(kontofux_banking::LinkPrompt { link }).map_err(|_| BankError::cancelled())?;
         }
         Ok(kontofux_banking::SetupResponse::Accounts(vec![]))
     }
@@ -1874,6 +1888,10 @@ struct InProcessPluginHost {
     hold_load: Mutex<Option<mpsc::Receiver<()>>>,
     /// Requests that reached the plugin's backend.
     requests: Arc<AtomicU32>,
+    /// If set, the plugin's first request waits for a message on it.
+    hold_request: Mutex<Option<mpsc::Receiver<()>>>,
+    /// The hosts started.
+    processes: RefCell<Vec<FakeProcess>>,
 }
 
 impl HelperLauncher for InProcessPluginHost {
@@ -1889,8 +1907,10 @@ impl HelperLauncher for InProcessPluginHost {
         }
         let process = FakeProcess::default();
         lock(&process.state).stdout = Some(stdout);
+        self.processes.borrow_mut().push(process.clone());
         let config = ServiceConfig { sandbox: full_sandbox(), ..ServiceConfig::default() };
         let (hold, reached) = (lock(&self.hold_load).take(), Arc::clone(&self.requests));
+        let hold_request = lock(&self.hold_request).take();
         let (forwarding, bank) = (process.clone(), Arc::new(Mutex::new(Bank::default())));
         thread::spawn(move || forward_frames(from_service, forwarding, bank));
         let (ending, loaded, behaviour) = (process.clone(), Arc::clone(&self.loaded), self.behaviour);
@@ -1901,7 +1921,7 @@ impl HelperLauncher for InProcessPluginHost {
                 if let Some(hold) = hold {
                     let _ = hold.recv();
                 }
-                Ok(InProcessPlugin { id, behaviour, requests: reached })
+                Ok(InProcessPlugin { id, behaviour, requests: reached, hold: hold_request })
             };
             let served = kontofux_banking::service::serve_plugin(load, requests, responses, config);
             drop(log_writer);
@@ -1935,7 +1955,8 @@ fn install_test_plugin_with(banking: &Banking, code: &[u8]) -> ConnectionRef {
     let manifest = format!(
         "id = \"test-card\"\nname = \"Test Card\"\nversion = \"1.0.0\"\nkind = \"aggregator\"\napi = \"0.1\"\n\
          code = \"{digest}\"\ncredentials = \"credential-bundle\"\naccount_types = [\"credit-card\"]\n\
-         hosts = [\"api.example.org\"]\n\n[about]\nlicense = \"MIT\"\nsource = \"https://github.com/example/test\"\n"
+         hosts = [\"api.example.org\"]\n\n[links]\nrenew = \"https://app.example.org/renew\"\n\n\
+         [about]\nlicense = \"MIT\"\nsource = \"https://github.com/example/test\"\n"
     );
     let mut bundle = b"KFXPLUG1\x01".to_vec();
     for part in [&b""[..], manifest.as_bytes(), b"", code] {
@@ -1979,6 +2000,8 @@ fn banking_with_plugin_host(label: &str, behaviour: PluginBehaviour) -> (Banking
         on_start: RefCell::default(),
         hold_load: Mutex::default(),
         requests: Arc::default(),
+        hold_request: Mutex::default(),
+        processes: RefCell::default(),
     });
     banking.service = BankService::with_launchers(
         &banking.fixture.app,
@@ -2106,4 +2129,110 @@ fn a_plugin_switched_off_while_it_loads_gets_no_request() {
     banking.fixture.host.run_until(|| result.borrow().is_some());
     assert_eq!(result.take().unwrap().unwrap_err(), BankFailure::PluginOff);
     assert_eq!(host.requests.load(Ordering::SeqCst), 0, "the request never reached the plugin");
+}
+
+/// Starts a refresh through the test plugin whose request waits in the
+/// plugin until the returned sender is used; returns once the request
+/// reached it.
+fn start_waiting_plugin_operation(
+    banking: &Banking,
+    host: &InProcessPluginHost,
+) -> (ConnectionRef, Outcome, mpsc::Sender<()>) {
+    let connection = install_test_plugin(banking);
+    let (go, hold) = mpsc::channel();
+    *lock(&host.hold_request) = Some(hold);
+    let request = Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection: connection.clone() });
+    let result = banking.start(request);
+    let deadline = Instant::now() + PATIENCE;
+    while host.requests.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the request never reached the plugin");
+        banking.fixture.host.run_ready();
+        thread::sleep(MOMENT);
+    }
+    (connection, result, go)
+}
+
+/// Switched off while its operation runs (the plugin, or "Allow Plugins"):
+/// the host is killed at once, so nothing more reaches the plugin, and the
+/// operation fails as switched off.
+#[test]
+fn switching_a_plugin_off_while_it_runs_stops_it_at_once() {
+    for all in [false, true] {
+        let (banking, host) = banking_with_plugin_host("bank-plugin-switch-off", PluginBehaviour::Answers);
+        let (connection, result, go) = start_waiting_plugin_operation(&banking, &host);
+        let plugin = connection.kind.plugin().unwrap().plugin.clone();
+        let app = &banking.fixture.app;
+
+        if all {
+            kontofux_app::plugins::set_allowed(app, &banking.service, false).unwrap();
+        } else {
+            kontofux_app::plugins::set_enabled(app, &banking.service, &plugin, false).unwrap();
+        }
+
+        assert_eq!(host.processes.borrow()[0].kills(), 1, "killed right away");
+        banking.fixture.host.run_until(|| result.borrow().is_some());
+        let expected = if all { BankFailure::PluginsOff } else { BankFailure::PluginOff };
+        assert_eq!(result.take().unwrap().unwrap_err(), expected);
+        assert!(!banking.service.is_busy());
+        let _ = go.send(());
+    }
+}
+
+/// Switching off another plugin leaves a running operation alone.
+#[test]
+fn switching_another_plugin_off_leaves_the_operation_running() {
+    let (banking, host) = banking_with_plugin_host("bank-plugin-other-off", PluginBehaviour::Answers);
+    let (_, result, go) = start_waiting_plugin_operation(&banking, &host);
+    let other = kontofux_core::plugin::PluginId::new("other-card").unwrap();
+
+    let switched = kontofux_app::plugins::set_enabled(&banking.fixture.app, &banking.service, &other, false);
+
+    assert_eq!(switched, Err(kontofux_app::plugins::SwitchError::NotApproved));
+    assert_eq!(host.processes.borrow()[0].kills(), 0);
+    go.send(()).unwrap();
+    banking.fixture.host.run_until(|| result.borrow().is_some());
+    assert!(result.take().unwrap().is_ok());
+}
+
+/// A developer's key (like a plugin) isn't taken back while a bank
+/// operation runs; afterwards it is.
+#[test]
+fn a_trusted_key_is_not_removed_while_an_operation_runs() {
+    let (banking, host) = banking_with_plugin_host("bank-plugin-key", PluginBehaviour::Answers);
+    let (_, result, go) = start_waiting_plugin_operation(&banking, &host);
+    let app = &banking.fixture.app;
+    let signer = kontofux_core::plugin::SignerId::from_bytes([7; 32]);
+    kontofux_app::plugins::trust(app, signer, "Erika").unwrap();
+
+    let refused = kontofux_app::plugins::distrust(app, &banking.service, &signer);
+
+    assert_eq!(refused, Err(kontofux_app::plugins::KeyError::Running));
+    assert!(app.with_database(|database| database.plugins().trusts(&signer)).unwrap());
+    go.send(()).unwrap();
+    banking.fixture.host.run_until(|| result.borrow().is_some());
+    assert_eq!(kontofux_app::plugins::distrust(app, &banking.service, &signer), Ok(true));
+    assert!(!app.with_database(|database| database.plugins().trusts(&signer)).unwrap());
+}
+
+/// A plugin's page is offered at the address its approval declares (the
+/// plugin names only which page); one it doesn't declare ends the session
+/// without asking.
+#[test]
+fn a_plugin_s_page_is_opened_at_the_approval_s_address() {
+    use kontofux_banking::plugin::PluginLink;
+    let (banking, _host) = banking_with_plugin_host("bank-plugin-link", PluginBehaviour::OpensLink(PluginLink::Renew));
+    let connection = install_test_plugin(&banking);
+    banking.shell.answers([Scripted::Opens]);
+    let request = Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection });
+    assert!(banking.run(request).is_ok());
+    let asked = banking.shell.asked.borrow();
+    let [question] = &asked[..] else { panic!("asked {}", asked.len()) };
+    assert_eq!(question.link.as_deref(), Some("https://app.example.org/renew"));
+
+    let (banking, _host) = banking_with_plugin_host("bank-plugin-help", PluginBehaviour::OpensLink(PluginLink::Help));
+    let connection = install_test_plugin(&banking);
+    let request = Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection });
+    let failure = banking.run(request).unwrap_err();
+    assert!(matches!(failure, BankFailure::Interrupted(ref detail) if detail.contains("may not ask")), "{failure:?}");
+    assert!(banking.shell.asked().is_empty(), "nothing asked");
 }

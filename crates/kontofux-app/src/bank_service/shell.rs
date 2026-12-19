@@ -85,6 +85,9 @@ pub struct Question {
     /// (e.g. "Fetching statements for Giro"): what a TAN or approval is
     /// for. `None` where it didn't say.
     pub step: Option<String>,
+    /// For a plugin's [`Prompt::OpenLink`]: the address to open, from the
+    /// plugin's approval (never from the plugin).
+    pub link: Option<String>,
 }
 
 /// The user's reply to a [`Question`].

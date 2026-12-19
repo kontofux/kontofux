@@ -90,6 +90,18 @@ fn run(scenario: &str, settings: &[Setting]) -> Result<(), PluginError> {
             };
             Err(other(format!("{} {}", name(prompts::interactive_login("main")), name(prompts::interactive_login("other")))))
         }
+        "links" => {
+            let name = |result: Result<(), prompts::PromptError>| match result {
+                Ok(()) => "opened".to_owned(),
+                Err(error) => format!("{error:?}"),
+            };
+            let opened: Vec<String> = [prompts::Link::Renew, prompts::Link::Help, prompts::Link::Renew]
+                .into_iter()
+                .chain(std::iter::repeat_n(prompts::Link::Renew, 2))
+                .map(|link| name(prompts::open_link(link)))
+                .collect();
+            Err(other(opened.join(" ")))
+        }
         "fail" => Err(other(setting(settings, "text"))),
         "http-count" => {
             let (mut refused, mut limited) = (0, 0);

@@ -248,7 +248,19 @@ pub fn prompt_permitted(permissions: &PluginPermissions, prompt: &Prompt) -> boo
         Prompt::Tan(_) | Prompt::Decoupled(_) => true,
         Prompt::Secret(_) => aggregator_secret(PluginCredentials::Password),
         Prompt::Credential(_) => aggregator_secret(PluginCredentials::CredentialBundle),
+        Prompt::OpenLink(prompt) => link_address(permissions, prompt.link).is_some(),
         Prompt::PayeeVerification(_) => false,
+    }
+}
+
+/// The address of the page `link` of the approved `permissions`, if it
+/// declares one: what a plugin's link prompt opens, never an address of
+/// the plugin's.
+pub fn link_address(permissions: &PluginPermissions, link: PluginLink) -> Option<&str> {
+    match link {
+        PluginLink::Renew => permissions.links.renew.as_deref(),
+        PluginLink::Revoke => permissions.links.revoke.as_deref(),
+        PluginLink::Help => permissions.links.help.as_deref(),
     }
 }
 

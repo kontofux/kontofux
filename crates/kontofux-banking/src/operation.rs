@@ -18,7 +18,8 @@ use kontofux_model::{BackendId, BackendState, Timestamp};
 
 use crate::error::{BankError, BankErrorKind};
 use crate::prompt::{
-    Answer, CredentialPrompt, DecoupledPrompt, Event, PayeeVerificationPrompt, Prompt, SecretPrompt, TanPrompt,
+    Answer, CredentialPrompt, DecoupledPrompt, Event, LinkPrompt, PayeeVerificationPrompt, Prompt, SecretPrompt,
+    TanPrompt,
 };
 use crate::secret::Secret;
 use crate::types::{ClientInfo, LoginReport, Statement};
@@ -440,6 +441,15 @@ impl Operation {
         match self.ask(Prompt::Credential(prompt))? {
             Answer::Credential(bundle) => Ok(bundle),
             _ => unreachable!("accepts() only lets bundles through for credential prompts"),
+        }
+    }
+
+    /// Asks the user to open one of the plugin's declared pages; `Ok` once
+    /// it was opened.
+    pub fn open_link(&self, prompt: LinkPrompt) -> Result<(), Interrupted> {
+        match self.ask(Prompt::OpenLink(prompt))? {
+            Answer::Approved => Ok(()),
+            _ => unreachable!("accepts() only lets Approved through for link prompts"),
         }
     }
 

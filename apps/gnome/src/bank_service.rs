@@ -88,6 +88,7 @@ impl BankShell for GtkBankShell {
                         question.order.as_ref(),
                         question.pin.as_ref(),
                         question.step.as_deref(),
+                        question.link.as_deref(),
                         register,
                     )
                     .await;
