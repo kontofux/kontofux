@@ -1,0 +1,37 @@
+# The open-banking.io plugin: an account-information service plugin
+# (kind aggregator) for open-banking.io, with the user's own credentials
+# (README.md). Its envelope decryption is open-banking-io 3.0.0's own code,
+# copied unchanged (src/upstream/, MIT).
+[package]
+name = "kontofux-plugin-open-banking-io"
+description = "Kontofux plugin for open-banking.io: balances and transactions through the user's own open-banking.io access"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# What open-banking-io 3.0.0 depends on for its envelope, models and errors
+# (its Cargo.toml), without its HTTP client: the plugin host does HTTPS.
+[dependencies]
+kontofux-plugin-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+aes-gcm = "0.11.1"
+base64 = "0.23.1"
+hkdf = "0.13.0"
+# Only what the envelope uses (upstream takes the default features too).
+p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "pkcs8"] }
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+kontofux-plugin-testkit.workspace = true
+# The tests seal their made-up answers to a made-up key, as the service
+# does (tests/support/seal.rs), with the same crates.
+p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "pkcs8", "alloc"] }

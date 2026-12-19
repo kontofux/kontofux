@@ -1,0 +1,29 @@
+# The open-banking.io plugin's manifest (docs/plugins.md, "The manifest").
+# `code` is the SHA-256 of the built component: `kontofux-plugin-dev
+# manifest` fills it in before signing, `kontofux-plugin-dev pack
+# --unsigned` by itself.
+id = "open-banking-io"
+name = "open-banking.io"
+version = "0.1.0"
+kind = "aggregator"
+api = "0.1"
+code = "0000000000000000000000000000000000000000000000000000000000000000"
+# The user's own credentials.json from open-banking.io.
+credentials = "credential-bundle"
+account_types = ["checking", "savings", "credit-card", "loan"]
+# The documented API, exactly: no other server, whatever a bundle says.
+hosts = ["open-banking.io"]
+
+# Consents are created, renewed and revoked only in open-banking.io's web
+# app.
+[links]
+renew = "https://open-banking.io/app"
+revoke = "https://open-banking.io/app"
+
+[about]
+license = "MIT OR Apache-2.0"
+source = "https://github.com/kontofux/kontofux"
+maintainers = ["The Kontofux contributors"]
+# No min_kontofux yet: the app on this branch is still 0.0.7, which would
+# hide the plugin. Set "0.0.8" when the plugin moves to the plugins
+# repository for the release.

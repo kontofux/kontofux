@@ -84,3 +84,19 @@ path = ["plugin-api/**", "plugins/**"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 The Kontofux contributors"
 SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+# open-banking-io 3.0.0's envelope, models and errors, copied unchanged
+# into the open-banking.io plugin, with its licence (src/upstream/LICENSE),
+# and upstream's interop vectors the plugin's tests read
+# (github.com/open-banking-io/clients, fixtures/ at the 3.0.0 release).
+[[annotations]]
+path = [
+    "plugins/open-banking-io/src/upstream/envelope.rs",
+    "plugins/open-banking-io/src/upstream/error.rs",
+    "plugins/open-banking-io/src/upstream/models.rs",
+    "plugins/open-banking-io/src/upstream/LICENSE",
+    "plugins/open-banking-io/tests/upstream/*.json",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 open-banking.io"
+SPDX-License-Identifier = "MIT"
