@@ -29,8 +29,8 @@ use kontofux_core::import_profile::{
 use kontofux_core::{Currency, Date, ImportFormat, ParsedStatement, ProfileUsed, SavedImportProfile, Settings};
 use kontofux_import::header::{known_direction, known_status, token};
 use kontofux_import::{
-    builtin_candidates, same_status, Detection, Mapping, MappingProblem, ProfileCandidate, ProfileMatch, ProfileOrigin,
-    RowError, RowOutcome, RowProblem, PREVIEW_ROWS,
+    booking_end, builtin_candidates, same_status, Detection, Mapping, MappingProblem, ProfileCandidate, ProfileMatch,
+    ProfileOrigin, RowError, RowOutcome, RowProblem, PREVIEW_ROWS,
 };
 
 use crate::dates::format_date;
@@ -165,6 +165,9 @@ pub struct PreviewRow {
     pub error: Option<String>,
 }
 
+/// How many of the rows left out at the end the preview shows.
+const SHOWN_FOOTER_ROWS: usize = 10;
+
 /// The preview of the first rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
@@ -172,6 +175,11 @@ pub struct Preview {
     /// What the preview's heading says: how many rows it shows and how
     /// many of them can't be read.
     pub description: String,
+    /// The rows at the end that aren't read as bookings (a total, a
+    /// closing line, a booking whose date doesn't read), at most
+    /// `SHOWN_FOOTER_ROWS`, and what is said about them.
+    pub footer: Vec<PreviewRow>,
+    pub footer_text: Option<String>,
 }
 
 /// The proposal for reading one table file and the user's changes to it.
@@ -332,6 +340,7 @@ impl TableImport {
             self.mapping.first_row = self.mapping.first_row.max(header + 1);
         }
         self.changed = true;
+        self.find_end();
         self.read_value_texts();
     }
 
@@ -350,6 +359,7 @@ impl TableImport {
         }
         self.mapping.first_row = first;
         self.changed = true;
+        self.find_end();
         self.read_value_texts();
     }
 
@@ -413,8 +423,13 @@ impl TableImport {
                 }
             }
         }
+        let date_column = |roles: &[ColumnRole]| roles.iter().position(|role| *role == ColumnRole::BookingDate);
+        let before = date_column(&self.mapping.columns);
         self.mapping.columns[column] = role;
         self.changed = true;
+        if date_column(&self.mapping.columns) != before {
+            self.find_end();
+        }
         self.read_value_texts();
         others
     }
@@ -446,6 +461,8 @@ impl TableImport {
         if format != self.mapping.date_format {
             self.mapping.date_format = format;
             self.changed = true;
+            self.find_end();
+            self.read_value_texts();
         }
     }
 
@@ -685,6 +702,11 @@ impl TableImport {
         (*outgoing, *incoming) = (of(Way::Out), of(Way::In));
     }
 
+    /// Where the booking rows end, for the mapping as it is now.
+    fn find_end(&mut self) {
+        self.mapping.end_row = booking_end(&self.mapping, &self.table);
+    }
+
     fn data_rows(&self) -> impl Iterator<Item = &kontofux_banking::TableRow> + '_ {
         let end = self.mapping.end_row.min(self.table.rows.len());
         self.table.rows[self.mapping.first_row.min(end)..end].iter()
@@ -733,9 +755,12 @@ impl TableImport {
 
     /// The first rows as they would be imported (on every change).
     pub fn preview(&self, settings: Settings) -> Preview {
+        let (footer, footer_text) = self.footer();
         let rows = match self.mapping.preview(&self.table, PREVIEW_ROWS) {
             Ok(rows) => rows,
-            Err(problem) => return Preview { rows: Vec::new(), description: mapping_problem_text(problem) },
+            Err(problem) => {
+                return Preview { rows: Vec::new(), description: mapping_problem_text(problem), footer, footer_text }
+            }
         };
         let shown: Vec<PreviewRow> =
             rows.into_iter().map(|(index, outcome)| self.preview_row(index, outcome, settings)).collect();
@@ -751,7 +776,40 @@ impl TableImport {
                     .replace("{n}", &failed.to_string())
             );
         }
-        Preview { rows: shown, description }
+        Preview { rows: shown, description, footer, footer_text }
+    }
+
+    /// The rows after the bookings, as the preview shows them.
+    fn footer(&self) -> (Vec<PreviewRow>, Option<String>) {
+        let start = self.mapping.end_row.max(self.mapping.first_row).min(self.table.rows.len());
+        let left_out = self.table.rows.len() - start;
+        if left_out == 0 {
+            return (Vec::new(), None);
+        }
+        let rows = self.table.rows[start..]
+            .iter()
+            .enumerate()
+            .take(SHOWN_FOOTER_ROWS)
+            .map(|(offset, row)| {
+                let cells: Vec<&str> = row.cells().map(str::trim).filter(|cell| !cell.is_empty()).collect();
+                let shown: String = cells.join(" · ").chars().take(120).collect();
+                PreviewRow {
+                    row: start + offset + 1,
+                    title: gettext("Row {n}").replace("{n}", &(start + offset + 1).to_string()),
+                    subtitle: shown,
+                    amount: None,
+                    negative: false,
+                    error: None,
+                }
+            })
+            .collect();
+        let text = ngettext(
+            "The last row of the file isn’t read as a booking and is left out: a total, a closing line, or a booking whose date doesn’t read.",
+            "The last {n} rows of the file aren’t read as bookings and are left out: totals, closing lines, or bookings whose date doesn’t read.",
+            u32::try_from(left_out).unwrap_or(u32::MAX),
+        )
+        .replace("{n}", &left_out.to_string());
+        (rows, Some(text))
     }
 
     fn preview_row(&self, index: usize, outcome: RowOutcome, settings: Settings) -> PreviewRow {
@@ -1160,6 +1218,34 @@ mod tests {
         assert_eq!(mapped.statement.skipped_entries, 2, "recorded as unreadable");
         assert_eq!(unreadable_text(2).as_deref(), Some("2 rows of the file can’t be read and are left out."));
         assert_eq!(unreadable_text(0), None);
+    }
+
+    /// Rows left out at the end are shown and said; changing the date
+    /// format finds the end again (review of slice 5, 6).
+    #[test]
+    fn rows_left_out_at_the_end_are_shown_and_follow_the_date_format() {
+        let mut import = import(&[
+            &["Buchungstag", "Betrag"],
+            &["15.12.2026", "-1,00"],
+            &["16.12.2026", "-2,00"],
+            &["Summe", "-3,00"],
+        ]);
+        let preview = import.preview(settings());
+        assert_eq!(preview.rows.len(), 2);
+        assert_eq!(preview.footer.len(), 1);
+        assert_eq!((preview.footer[0].row, preview.footer[0].subtitle.as_str()), (4, "Summe · -3,00"));
+        assert!(preview.footer_text.as_deref().is_some_and(|text| text.starts_with("The last row")));
+
+        // A format none of the dates has: no row is a booking by its date.
+        let iso =
+            position_of(&DATE_FORMATS, &DateFormat::YearMonthDay(DateSeparator::Dash)) + u32::from(import.date_open);
+        import.set_date_format(iso);
+        assert_eq!(import.mapping().end_row, 4, "a table of no booking keeps its rows, to show why");
+        assert!(import.preview(settings()).footer.is_empty());
+        import.set_date_format(
+            position_of(&DATE_FORMATS, &DateFormat::DayMonthYear(DateSeparator::Dot)) + u32::from(import.date_open),
+        );
+        assert_eq!(import.mapping().end_row, 3);
     }
 
     #[test]

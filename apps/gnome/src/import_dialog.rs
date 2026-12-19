@@ -61,6 +61,7 @@ use crate::application::KontofuxApplication;
 use crate::bank_setup::{action_button, page};
 use crate::import_columns::{ColumnsCallbacks, ColumnsPage};
 use crate::import_profiles::ProfilesPage;
+use crate::item_list::fill;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::mark_invalid;
 use crate::KontofuxWindow;
@@ -68,11 +69,11 @@ use kontofux_app::account_dialog::ACCOUNT_TYPES;
 use kontofux_app::amount_entry::parse_amount_text;
 use kontofux_app::dates::{self};
 use kontofux_app::import_dialog::{
-    apply_import, choice_at, choice_position, currency_hint, currency_to_read, date_order_choices, date_order_text,
-    draft_problem_text, duplicate_pairs, duplicates_text, format_name, group_description, group_statements, hint,
-    hint_text, import_accounts, initial_choice, offered_match, preview_import, preview_text, read_limited,
-    read_outcome, result_text, statement_title, table_match, Choice, DuplicateChoices, DuplicatePair, FileAccount,
-    ImportPlan, NewAccountDraft, ProfileSave, ReadOutcome, Target,
+    apply_import, choice_at, choice_position, currency_hint, date_order_choices, date_order_text, draft_problem_text,
+    duplicate_pairs, duplicates_text, format_name, group_description, group_statements, hint, hint_text,
+    import_accounts, initial_choice, offered_match, preview_text, preview_with_choices, read_limited, read_outcome,
+    rereading_text, result_text, statement_title, table_choice, Choice, CurrencyReading, DuplicateChoices,
+    DuplicatePair, FileAccount, ImportPlan, NewAccountDraft, ProfileSave, ReadOutcome, ReadToken, Target,
 };
 use kontofux_app::import_history::import_format_name;
 use kontofux_app::import_table::{unreadable_text, TableImport};
@@ -144,6 +145,10 @@ struct NewAccountRows {
     /// Why to give a balance, where the file has none.
     no_balance: adw::ActionRow,
     balance: adw::EntryRow,
+    /// The new account's currency, where the file names none (QIF, a table
+    /// without a currency column): its amounts are read in it.
+    currency: adw::EntryRow,
+    chooses_currency: bool,
     /// The user typed a name, or a group's: the bank's name, arriving later,
     /// doesn't overwrite it.
     name_typed: Rc<Cell<bool>>,
@@ -155,9 +160,10 @@ struct NewAccountRows {
 }
 
 impl NewAccountRows {
-    fn rows(&self) -> [gtk::Widget; 7] {
+    fn rows(&self) -> [gtk::Widget; 8] {
         [
             self.name.clone().upcast(),
+            self.currency.clone().upcast(),
             self.account_type.clone().upcast(),
             self.group.clone().upcast(),
             self.new_group.clone().upcast(),
@@ -172,6 +178,7 @@ impl NewAccountRows {
             row.set_visible(shown);
         }
         if shown {
+            self.currency.set_visible(self.chooses_currency);
             self.new_group.set_visible(self.group.selected() as usize == self.groups().len());
             self.no_balance.set_visible(!self.details.has_balance);
             self.balance.set_visible(!self.details.has_balance);
@@ -205,21 +212,34 @@ impl NewAccountRows {
         self.show(self.name.get_visible());
     }
 
+    /// The currency chosen for the new account: the file's own where it
+    /// names one; `None` while the code typed is none.
+    fn currency(&self) -> Option<Currency> {
+        match self.chooses_currency {
+            true => kontofux_app::amount_entry::parse_currency(&self.currency.text()),
+            false => Some(self.details.currency()),
+        }
+    }
+
     /// The new account as filled in; marks what is missing or wrong.
     fn draft(&self, format: kontofux_core::NumberFormat) -> Option<NewAccountDraft> {
+        let currency = self.currency();
+        mark_invalid(&self.currency, currency.is_none());
+        let currency = currency?;
+        let details = FileAccount { currency: Some(currency), ..self.details.clone() };
         let groups = self.groups();
         let selected = self.group.selected() as usize;
         let group = groups.get(selected).cloned().unwrap_or_else(|| self.new_group.text().trim().to_owned());
         let account_type = new_account_types().get(self.account_type.selected() as usize).copied();
         let text = self.balance.text();
-        let balance = (!self.details.has_balance && !text.trim().is_empty())
-            .then(|| parse_amount_text(format, &text, self.details.currency()));
+        let balance =
+            (!self.details.has_balance && !text.trim().is_empty()).then(|| parse_amount_text(format, &text, currency));
         let draft = NewAccountDraft {
             name: self.name.text().trim().to_owned(),
             account_type: account_type.unwrap_or(AccountType::Checking),
             group,
             balance: balance.and_then(Result::ok),
-            details: self.details.clone(),
+            details,
         };
         let problem = draft.problem();
         mark_invalid(&self.name, problem == Some(kontofux_app::import_dialog::DraftProblem::NoName));
@@ -274,10 +294,17 @@ struct Import {
     profile_save: RefCell<Option<ProfileSave>>,
     /// Rows of a table file that can't be read.
     unreadable: Cell<usize>,
-    /// The file is being read or mapped again (in an account's currency, or
-    /// a table's rows after "Continue"): Import waits, Continue does
+    /// A table's rows are being mapped after "Continue": another click does
     /// nothing.
-    rereading: Cell<bool>,
+    mapping: Cell<bool>,
+    /// Which file of the dialog is shown (counted), so that an answer to a
+    /// reading of an earlier one is dropped.
+    files: Cell<u64>,
+    /// The currency the statements shown are read in, and a reading in
+    /// another one under way (Import waits for it).
+    currency: RefCell<Option<CurrencyReading>>,
+    /// The review of possible duplicates shown: its account and its list.
+    review: RefCell<Option<(u64, gio::ListStore)>>,
     columns: RefCell<Option<Rc<ColumnsPage>>>,
     profiles: RefCell<Option<Rc<ProfilesPage>>>,
     /// The last preview of each existing account chosen.
@@ -369,7 +396,10 @@ impl Import {
             table: RefCell::default(),
             profile_save: RefCell::default(),
             unreadable: Cell::new(0),
-            rereading: Cell::new(false),
+            mapping: Cell::new(false),
+            files: Cell::new(0),
+            currency: RefCell::default(),
+            review: RefCell::default(),
             columns: RefCell::default(),
             profiles: RefCell::default(),
             previews: RefCell::default(),
@@ -470,6 +500,10 @@ impl Import {
         self.data.replace(Some(Rc::new(data)));
         self.hints.set(ReadHints::default());
         self.reread_tried.set(false);
+        // Whatever was under way for the file before is no longer wanted.
+        self.files.set(self.files.get() + 1);
+        self.currency.replace(None);
+        self.mapping.set(false);
         self.read(None).await;
     }
 
@@ -626,12 +660,23 @@ impl Import {
     async fn map_table(self: Rc<Self>, table: TableImport, profile: Option<ProfileSave>) {
         let Some(app) = self.app.upgrade() else { return };
         // A second click while the rows are being mapped does nothing.
-        if self.rereading.replace(true) {
+        if self.mapping.replace(true) {
             return;
+        }
+        let files = self.files.get();
+        let columns = self.columns.borrow().clone();
+        if let Some(columns) = &columns {
+            columns.set_busy(true);
         }
         let job = table.job();
         let mapped = gio::spawn_blocking(move || job.run()).await;
-        self.rereading.set(false);
+        self.mapping.set(false);
+        if let Some(columns) = &columns {
+            columns.set_busy(false);
+        }
+        if self.files.get() != files {
+            return;
+        }
         let mapped = match mapped {
             Ok(Ok(mapped)) => mapped,
             Ok(Err(problem)) => {
@@ -656,6 +701,15 @@ impl Import {
         let groups = group_statements(&statements);
         let mut rows = Vec::with_capacity(groups.len());
         let mut names: Vec<String> = Vec::new();
+        let reading = match (self.source.get(), self.table.borrow().as_ref()) {
+            (Source::Table, Some(table)) => {
+                CurrencyReading::new(self.files.get(), table.names_currency(), table.currency())
+            }
+            (Source::Qif, _) => {
+                CurrencyReading::new(self.files.get(), false, self.hints.get().currency.unwrap_or(Currency::EUR))
+            }
+            _ => CurrencyReading::new(self.files.get(), true, Currency::EUR),
+        };
         let last_account = self.table.borrow().as_ref().and_then(TableImport::saved_profile).and_then(|id| {
             app.with_database(|db| db.import_profile(id).and_then(|saved| saved.last_account)).flatten()
         });
@@ -680,13 +734,15 @@ impl Import {
                 let combo = plain_text::combo_row(&gettext("Import Into"));
                 combo.set_model(Some(&combo_items(&self.accounts)));
                 let found = offered_match(session.database.match_import_account(first), &self.accounts);
-                let found = table_match(found, last_account, &self.accounts);
-                let choice = initial_choice(&found);
+                let choice = match self.source.get() {
+                    Source::Table => table_choice(&found, last_account, &self.accounts),
+                    _ => initial_choice(&found),
+                };
                 combo.set_selected(choice_position(choice, &self.accounts));
                 let details = FileAccount::of(&members);
                 let draft = NewAccountDraft::suggested(&session.database, details.clone(), None, &names);
                 names.push(draft.name.clone());
-                let new_account = self.new_account_rows(details);
+                let new_account = self.new_account_rows(details, &reading);
                 new_account.fill(&draft);
                 let preview = plain_text::action_row(&gettext("Preview"), "");
                 let duplicates = plain_text::action_row(&gettext("Possible Duplicates"), "");
@@ -706,6 +762,8 @@ impl Import {
         self.statements.replace(statements);
         self.groups.replace(groups);
         self.rows.replace(rows);
+        self.currency.replace(Some(reading));
+        self.review.replace(None);
         self.previews.replace(HashMap::new());
         self.choices.replace(DuplicateChoices::default());
         self.import_button.replace(Some(import_button.clone()));
@@ -725,6 +783,8 @@ impl Import {
             });
             self.connect_new_account(index);
         }
+        // A preselected account in another currency is followed too.
+        self.read_in_account_currency();
         self.update_previews();
         self.update_button();
         let weak = Rc::downgrade(self);
@@ -737,7 +797,9 @@ impl Import {
     }
 
     /// The (hidden) fields of a new account for the account `details`.
-    fn new_account_rows(&self, details: FileAccount) -> NewAccountRows {
+    fn new_account_rows(&self, details: FileAccount, reading: &CurrencyReading) -> NewAccountRows {
+        let currency = plain_text::entry_row(&gettext("Currency"));
+        currency.set_text(reading.currency().as_str());
         let account_type = plain_text::combo_row(&gettext("Type"));
         let types: Vec<String> = new_account_types()
             .iter()
@@ -765,6 +827,8 @@ impl Import {
             new_group: plain_text::entry_row(&gettext("New Group Name")),
             no_balance,
             balance,
+            currency,
+            chooses_currency: reading.chooses_currency(),
             name_typed: Rc::default(),
             group_chosen: Rc::default(),
             filling: Rc::default(),
@@ -808,6 +872,14 @@ impl Import {
         });
         let on_change = changed;
         fields.balance.connect_changed(move |_| on_change());
+        let weak = Rc::downgrade(self);
+        fields.currency.connect_changed(move |_| {
+            if let Some(import) = weak.upgrade() {
+                import.read_in_account_currency();
+                import.update_previews();
+                import.update_button();
+            }
+        });
         crate::amount_entry::connect_amount_formatting(&fields.balance, self.number_format, {
             let currency = fields.details.currency();
             move || Some(currency)
@@ -882,45 +954,51 @@ impl Import {
         }
     }
 
+    /// The currency the only group's target wants its amounts in: an
+    /// existing account's, or the one chosen for a new account.
+    fn target_currency(&self) -> Option<Currency> {
+        let rows = self.rows.borrow();
+        let [only] = &rows[..] else { return None };
+        match choice_at(only.combo.selected(), &self.accounts) {
+            Choice::Skip => None,
+            Choice::Existing(id) => {
+                self.app.upgrade().and_then(|app| app.with_database(|db| db.account(id).map(|a| a.currency())))?
+            }
+            Choice::NewAccount => only.new_account.currency(),
+        }
+    }
+
     /// A file whose amounts name no currency (QIF, a table without a
     /// currency column) going into an account in another currency than it
-    /// was read in: reads (QIF) or maps (table) it again in that one.
+    /// was read in: reads (QIF) or maps (table) it again in that one
+    /// (`CurrencyReading`). Import waits, the preview says so.
     fn read_in_account_currency(self: &Rc<Self>) {
-        let choice = match &self.rows.borrow()[..] {
-            [only] => choice_at(only.combo.selected(), &self.accounts),
-            _ => return,
+        let target = self.target_currency();
+        let Some(token) = self.currency.borrow_mut().as_mut().and_then(|reading| reading.follow(target)) else {
+            return;
         };
-        let Choice::Existing(id) = choice else { return };
-        let account = self.app.upgrade().and_then(|app| app.with_database(|db| db.account(id).map(|a| a.currency())));
-        let account = account.flatten();
+        for row in self.rows.borrow().iter() {
+            row.preview.set_subtitle(&rereading_text(token.currency));
+        }
+        let import = Rc::clone(self);
         match self.source.get() {
             Source::Statements => {}
             Source::Qif => {
-                let read_in = self.hints.get().currency.unwrap_or(Currency::EUR);
-                if let Some(currency) = currency_to_read(false, read_in, account) {
-                    self.hints.set(ReadHints { currency: Some(currency), ..self.hints.get() });
-                    self.rereading.set(true);
-                    let import = Rc::clone(self);
-                    glib::spawn_future_local(async move { import.read_qif_again().await });
-                }
+                glib::spawn_future_local(async move { import.read_qif_again(token).await });
             }
             Source::Table => {
-                let job = {
-                    let mut table = self.table.borrow_mut();
-                    let Some(table) = table.as_mut() else { return };
-                    let Some(currency) = currency_to_read(table.names_currency(), table.currency(), account) else {
-                        return;
-                    };
-                    table.set_currency(currency);
-                    table.job()
-                };
-                self.rereading.set(true);
-                let import = Rc::clone(self);
+                let Some(mut table) = self.table.borrow().clone() else { return };
+                table.set_currency(token.currency);
+                let job = table.job();
                 glib::spawn_future_local(async move {
                     let mapped = gio::spawn_blocking(move || job.run()).await;
                     match mapped {
-                        Ok(Ok(mapped)) => import.replace_statements(vec![mapped.statement]),
-                        _ => import.rereading.set(false),
+                        Ok(Ok(mapped)) if import.reading_done(token) => {
+                            import.table.replace(Some(table));
+                            import.replace_statements(vec![mapped.statement]);
+                        }
+                        Ok(Ok(_)) => {}
+                        _ => import.reading_failed(token),
                     }
                     import.update_button();
                 });
@@ -928,29 +1006,44 @@ impl Import {
         }
     }
 
-    async fn read_qif_again(self: Rc<Self>) {
+    /// Whether the reading `token` is the one to show.
+    fn reading_done(&self, token: ReadToken) -> bool {
+        self.currency.borrow_mut().as_mut().is_some_and(|reading| reading.finished(token))
+    }
+
+    fn reading_failed(self: &Rc<Self>, token: ReadToken) {
+        if let Some(reading) = self.currency.borrow_mut().as_mut() {
+            reading.failed(token);
+        }
+        log::warn!("A file could not be read again in another currency");
+        self.update_previews();
+    }
+
+    async fn read_qif_again(self: Rc<Self>, token: ReadToken) {
         let (Some(app), Some(data)) = (self.app.upgrade(), self.data.borrow().clone()) else { return };
-        let read = app.bank_service().run(file_import::request_with_hints(None, self.hints.get(), data.to_vec())).await;
+        let hints = ReadHints { currency: Some(token.currency), ..self.hints.get() };
+        let read = app.bank_service().run(file_import::request_with_hints(None, hints, data.to_vec())).await;
         match read_outcome(None, read) {
-            ReadOutcome::Statements(file) => self.replace_statements(file_import::to_parsed_statements(file)),
-            _ => {
-                self.rereading.set(false);
-                log::warn!("A QIF file could not be read again in another currency");
+            ReadOutcome::Statements(file) => {
+                if self.reading_done(token) {
+                    self.hints.set(hints);
+                    self.replace_statements(file_import::to_parsed_statements(file));
+                }
             }
+            _ => self.reading_failed(token),
         }
         self.update_button();
     }
 
     /// The statements of the file read again: kept if they are as many.
     fn replace_statements(self: &Rc<Self>, statements: Vec<ParsedStatement>) {
-        self.rereading.set(false);
         if statements.len() == self.statements.borrow().len() {
             self.statements.replace(statements);
             for index in 0..self.rows.borrow().len() {
                 self.show_choice(index);
             }
-            self.update_previews();
         }
+        self.update_previews();
     }
 
     /// Previews every account chosen off the main thread: for an existing
@@ -961,6 +1054,13 @@ impl Import {
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
         let (Some(app), Some(record)) = (self.app.upgrade(), self.record.borrow().clone()) else { return };
+        if let Some(currency) = self.currency.borrow().as_ref().filter(|reading| reading.is_reading()) {
+            // Previewed once the file is read again.
+            for row in self.rows.borrow().iter() {
+                row.preview.set_subtitle(&rereading_text(currency.currency()));
+            }
+            return;
+        }
         let rows = self.rows.borrow();
         let all = self.statements.borrow();
         let groups = self.groups.borrow();
@@ -1006,17 +1106,7 @@ impl Import {
                 let today = dates::today();
                 let worked = gio::spawn_blocking(move || {
                     let now = kontofux_core::Timestamp::now();
-                    let decisions = choices.decisions(&known);
-                    let mut copy = snapshot.clone();
-                    let mut result = preview_import(&mut copy, &statements, id, &decisions, today, now);
-                    // The first preview of the account finds its pairs: once
-                    // more with what the choices say about them (a strong
-                    // one is left out unless switched on).
-                    let found = choices.decisions(&result.possible_duplicates);
-                    if found != decisions {
-                        let mut copy = snapshot.clone();
-                        result = preview_import(&mut copy, &statements, id, &found, today, now);
-                    }
+                    let result = preview_with_choices(&snapshot, &statements, id, &choices, &known, today, now);
                     let pairs = duplicate_pairs(&statements, &snapshot, &result.possible_duplicates, settings);
                     (result.summary, result.possible_duplicates, pairs)
                 })
@@ -1038,6 +1128,10 @@ impl Import {
                             row.set_subtitle(duplicates.as_deref().unwrap_or_default());
                         }
                     }
+                    // The review shown keeps its rows where they are alike.
+                    if let Some((_, store)) = import.review.borrow().as_ref().filter(|(account, _)| *account == id) {
+                        fill(store, pairs.clone(), false);
+                    }
                     import.previews.borrow_mut().insert(id, AccountPreview { found, pairs });
                 }
                 import.update_button();
@@ -1055,7 +1149,8 @@ impl Import {
         generation: u64,
     ) {
         row.preview.set_subtitle(&gettext("Checking for duplicates…"));
-        let details = row.new_account.details.clone();
+        // In the currency chosen for it, as the import creates it.
+        let details = FileAccount { currency: row.new_account.currency(), ..row.new_account.details.clone() };
         let preview = row.preview.downgrade();
         let current = Rc::clone(&self.generation);
         glib::spawn_future_local(async move {
@@ -1096,7 +1191,8 @@ impl Import {
                 }
             }),
         };
-        let page = crate::import_duplicates::review_page(&name.unwrap_or_default(), pairs, review);
+        let (page, store) = crate::import_duplicates::review_page(&name.unwrap_or_default(), pairs, review);
+        self.review.replace(Some((id, store)));
         self.navigation.push(&page);
     }
 
@@ -1129,7 +1225,8 @@ impl Import {
     /// statements (of up to 200 000 rows) are moved into the plan and back,
     /// never copied.
     fn with_plan<R>(&self, f: impl FnOnce(&ImportPlan) -> R) -> Option<R> {
-        if self.pending.get() > 0 || self.rereading.get() {
+        let reading = self.currency.borrow().as_ref().is_some_and(CurrencyReading::is_reading);
+        if self.pending.get() > 0 || self.mapping.get() || reading {
             return None;
         }
         let rows = self.rows.borrow();
@@ -1225,6 +1322,8 @@ mod tests {
             new_group: plain_text::entry_row("New Group Name"),
             no_balance: plain_text::action_row("", ""),
             balance: plain_text::entry_row("Balance"),
+            currency: plain_text::entry_row("Currency"),
+            chooses_currency: false,
             name_typed: Rc::default(),
             group_chosen: Rc::default(),
             filling: Rc::default(),

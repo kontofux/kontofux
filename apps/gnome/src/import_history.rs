@@ -75,34 +75,43 @@ impl History {
         let entries = self.app.upgrade().and_then(|app| app.with_database(history_entries)).unwrap_or_default();
         self.stack.set_visible_child_name(if entries.is_empty() { "empty" } else { "list" });
         fill(&self.store, entries, false);
+        self.keep_focus();
     }
 
-    /// Asks (if some entries stay) and removes the import `id`.
+    /// Gives the list the keyboard focus if the row that had it is gone
+    /// (its import was removed), rather than leaving it nowhere.
+    fn keep_focus(&self) {
+        let focus = self.dialog.root().and_then(|root| root.focus());
+        if focus.is_some_and(|focus| focus.is_ancestor(&self.dialog)) {
+            return;
+        }
+        if let Some(shown) = self.stack.visible_child() {
+            shown.child_focus(gtk::DirectionType::TabForward);
+        }
+    }
+
+    /// Asks what will be removed and what stays, then removes the import
+    /// `id`.
     fn remove(self: &Rc<Self>, id: u64, title: &str) {
         let Some(app) = self.app.upgrade() else { return };
         let Some(planned) = app.with_database(|db| db.import_removal(id)).flatten() else {
             self.refresh();
             return;
         };
-        match removal_question(&planned) {
-            None => self.remove_now(id),
-            Some(question) => {
-                let alert = adw::AlertDialog::builder().heading(removal_heading()).body(question).build();
-                alert.set_body_use_markup(false);
-                alert.add_responses(&[("cancel", &gettext("_Cancel")), ("remove", &gettext("_Remove"))]);
-                alert.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
-                alert.set_default_response(Some("cancel"));
-                alert.set_close_response("cancel");
-                alert.update_property(&[gtk::accessible::Property::Description(title)]);
-                let weak = Rc::downgrade(self);
-                alert.connect_response(None, move |_, response| {
-                    if let Some(history) = weak.upgrade().filter(|_| response == "remove") {
-                        history.remove_now(id);
-                    }
-                });
-                alert.present(Some(&self.dialog));
+        let alert = adw::AlertDialog::builder().heading(removal_heading()).body(removal_question(&planned)).build();
+        alert.set_body_use_markup(false);
+        alert.add_responses(&[("cancel", &gettext("_Cancel")), ("remove", &gettext("_Remove"))]);
+        alert.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+        alert.set_default_response(Some("cancel"));
+        alert.set_close_response("cancel");
+        alert.update_property(&[gtk::accessible::Property::Description(title)]);
+        let weak = Rc::downgrade(self);
+        alert.connect_response(None, move |_, response| {
+            if let Some(history) = weak.upgrade().filter(|_| response == "remove") {
+                history.remove_now(id);
             }
-        }
+        });
+        alert.present(Some(&self.dialog));
     }
 
     fn remove_now(self: &Rc<Self>, id: u64) {

@@ -34,7 +34,12 @@ pub(crate) struct Review {
 }
 
 /// A navigation page reviewing `pairs`, titled by the account `account`.
-pub(crate) fn review_page(account: &str, pairs: Vec<DuplicatePair>, review: Review) -> adw::NavigationPage {
+/// Also the list's store, to show the pairs of a later preview in.
+pub(crate) fn review_page(
+    account: &str,
+    pairs: Vec<DuplicatePair>,
+    review: Review,
+) -> (adw::NavigationPage, gio::ListStore) {
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
     fill(&store, pairs, true);
     let review = Rc::new(review);
@@ -55,7 +60,8 @@ pub(crate) fn review_page(account: &str, pairs: Vec<DuplicatePair>, review: Revi
     content.append(&explanation);
     content.append(&scrolled);
     // Translators: {account} is the account the file's entries go into.
-    page(&gettext("Possible Duplicates in “{account}”").replace("{account}", account), &content, None)
+    let title = gettext("Possible Duplicates in “{account}”").replace("{account}", account);
+    (page(&title, &content, None), store)
 }
 
 /// The two lines of a side of a pair: its title and amount, its day (and
@@ -97,6 +103,8 @@ impl SideWidgets {
 }
 
 struct PairWidgets {
+    /// Why the switch starts off, for a pair Kontofux is sure about.
+    note: gtk::Label,
     entry: SideWidgets,
     existing: SideWidgets,
     switch: gtk::Switch,
@@ -115,16 +123,21 @@ fn pair_widgets() -> (PairWidgets, gtk::Widget) {
     let looks_like = gtk::Label::builder().label(gettext("Looks like")).xalign(0.0).build();
     looks_like.add_css_class("caption-heading");
     looks_like.add_css_class("dim-label");
+    let note =
+        gtk::Label::builder().xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).visible(false).build();
+    note.add_css_class("caption");
+    note.add_css_class("accent");
     let texts = gtk::Box::new(gtk::Orientation::Vertical, 4);
     texts.set_hexpand(true);
     texts.append(&entry_box);
     texts.append(&looks_like);
     texts.append(&existing_box);
+    texts.append(&note);
     let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
     let row = gtk::Box::builder().spacing(12).margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).build();
     row.append(&texts);
     row.append(&switch);
-    let widgets = PairWidgets { entry, existing, switch, bound: RefCell::default(), binding: Cell::new(false) };
+    let widgets = PairWidgets { note, entry, existing, switch, bound: RefCell::default(), binding: Cell::new(false) };
     (widgets, row.upcast())
 }
 
@@ -151,6 +164,8 @@ fn pair_factory(review: &Rc<Review>) -> gtk::SignalListItemFactory {
         with_item(item, |pair: &DuplicatePair| {
             widgets.entry.show(&pair.entry);
             widgets.existing.show(&pair.existing);
+            widgets.note.set_label(pair.note.as_deref().unwrap_or_default());
+            widgets.note.set_visible(pair.note.is_some());
             widgets.binding.set(true);
             widgets.switch.set_active(review.choices.borrow().imports(&pair.candidate));
             widgets.binding.set(false);
@@ -191,10 +206,13 @@ mod tests {
                 },
                 entry: side("Stadtwerke Musterstadt GmbH Abschlag Strom und Gas", "01.12.2026", "-1.234,56 €"),
                 existing: side("STADTWERKE MUSTERSTADT", "02.12.2026 · From the bank", "-1.234,56 €"),
+                note: Some("Very likely the same booking: left out unless you switch it on.".into()),
             };
             let (widgets, row) = pair_widgets();
             widgets.entry.show(&pair.entry);
             widgets.existing.show(&pair.existing);
+            widgets.note.set_label(pair.note.as_deref().unwrap_or_default());
+            widgets.note.set_visible(true);
             let list = crate::widgets::boxed_list();
             list.append(&row);
             let least = list.measure(gtk::Orientation::Horizontal, -1).0;

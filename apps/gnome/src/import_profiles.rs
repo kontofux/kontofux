@@ -136,6 +136,8 @@ impl ProfilesPage {
             self.toasts.add_toast(toast);
         }
         self.refresh();
+        // Its row, which had the focus, is gone.
+        self.add.grab_focus();
     }
 
     /// Shows what the file of profile `id` will contain, then saves it

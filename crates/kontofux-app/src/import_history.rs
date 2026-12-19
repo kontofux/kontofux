@@ -12,8 +12,8 @@
 // of backup file name, which older versions list as unknown); those the
 // user worked on, and those a bank sync reported since, stay, and those a
 // later import holds too are handed over to it
-// (`kontofux_core::ImportRemoval`). The dialog asks first, with
-// `removal_question`, if any stay.
+// (`kontofux_core::ImportRemoval`). The dialog always asks first, with
+// `removal_question`, which says what stays.
 
 use std::collections::HashMap;
 
@@ -160,12 +160,10 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// What the dialog says before removing an import that `removal` describes,
-/// if some of its entries stay; `None` if all go (nothing to ask).
-pub fn removal_question(removal: &ImportRemoval) -> Option<String> {
-    if removal.kept() == 0 {
-        return None;
-    }
+/// What the dialog asks before removing an import that `removal`
+/// describes: how many of its entries go, which stay and why, and that
+/// what it changed beyond its own entries stays.
+pub fn removal_question(removal: &ImportRemoval) -> String {
     let mut sentences = vec![ngettext(
         "{n} entry of this import will be removed.",
         "{n} entries of this import will be removed.",
@@ -198,7 +196,10 @@ pub fn removal_question(removal: &ImportRemoval) -> Option<String> {
             .replace("{n}", &removal.also_imported.len().to_string()),
         );
     }
-    Some(sentences.join(" "))
+    sentences.push(gettext(
+        "Details the import added to other entries and an account balance it took over stay as they are.",
+    ));
+    sentences.join(" ")
 }
 
 /// What a removal did, for a toast.
@@ -262,22 +263,21 @@ mod tests {
     }
 
     #[test]
-    fn the_dialog_asks_only_if_entries_stay_and_says_which() {
-        assert_eq!(removal_question(&removal(3, 0, 0)), None);
+    fn the_dialog_always_asks_and_says_what_stays() {
+        const REST: &str =
+            "Details the import added to other entries and an account balance it took over stay as they are.";
+        assert_eq!(removal_question(&removal(3, 0, 0)), format!("3 entries of this import will be removed. {REST}"));
         assert_eq!(
-            removal_question(&removal(3, 1, 0)).as_deref(),
-            Some("3 entries of this import will be removed. 1 entry you changed stays.")
+            removal_question(&removal(3, 1, 0)),
+            format!("3 entries of this import will be removed. 1 entry you changed stays. {REST}")
         );
         let handed_over = ImportRemoval { also_imported: vec![7], ..removal(2, 0, 0) };
+        assert!(removal_question(&handed_over).contains("1 entry a later import holds too stays with that import."));
         assert_eq!(
-            removal_question(&handed_over).as_deref(),
-            Some("2 entries of this import will be removed. 1 entry a later import holds too stays with that import.")
-        );
-        assert_eq!(
-            removal_question(&removal(1, 2, 2)).as_deref(),
-            Some(
+            removal_question(&removal(1, 2, 2)),
+            format!(
                 "1 entry of this import will be removed. 2 entries you changed stay. \
-                 2 entries your bank has reported since stay."
+                 2 entries your bank has reported since stay. {REST}"
             )
         );
     }

@@ -3072,11 +3072,12 @@ stays as it is: the bank-synced row stays the reference. One nobody decided
 about is imported, noted with `keys::POSSIBLE_DUPLICATE`: nothing is left
 out unseen. The dialog (`kontofux_app::import_dialog::DuplicateChoices`)
 previews every statement going into one account together, as the import
-pairs them, and shows the pairs on a page of their own, each with a switch:
+pairs them, again until it finds the pairs its decisions name
+(`preview_with_choices`), and shows the pairs on a page of their own, each with a switch:
 off (strong pairs start so) leaves the entry out, on imports it; only a
 pair the user switched on counts as decided, so a weak one left as it was
-is imported and noted. The Transactions list shows the note below the
-amount and first in the details; marking the transaction reviewed or
+is imported and noted. The Transactions list shows the note at the start of the
+row's subtitle and first in the details; marking the transaction reviewed or
 changing it takes the note off.
 
 Every import is recorded (`Database::import_file` → `ImportBatch`, also

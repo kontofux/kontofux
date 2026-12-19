@@ -71,6 +71,11 @@ pub(crate) struct ColumnsPage {
     name: adw::EntryRow,
     preview: adw::PreferencesGroup,
     preview_list: gtk::ListBox,
+    /// The rows after the bookings, left out.
+    footer: adw::PreferencesGroup,
+    footer_list: gtk::ListBox,
+    /// Shown while every row is mapped after "Continue".
+    spinner: adw::Spinner,
     /// The page is setting its rows itself: their change signals are no
     /// user's changes.
     filling: Cell<bool>,
@@ -171,15 +176,21 @@ impl ColumnsPage {
         let preview = plain_text::preferences_group(&gettext("Preview"), "");
         let preview_list = widgets::boxed_list();
         preview.add(&preview_list);
+        let footer = plain_text::preferences_group(&gettext("Left Out at the End"), "");
+        let footer_list = widgets::boxed_list();
+        footer.add(&footer_list);
 
-        for group in [&file, &values, &statuses, &directions, &columns_group, &profile, &preview] {
+        for group in [&file, &values, &statuses, &directions, &columns_group, &profile, &preview, &footer] {
             page_content.add(group);
         }
 
         let banner = plain_text::banner(&import.banner());
         banner.set_revealed(true);
+        let spinner = adw::Spinner::builder().visible(false).build();
+        spinner.update_property(&[gtk::accessible::Property::Label(&gettext("Reading every row…"))]);
         let header = adw::HeaderBar::new();
         header.pack_end(&next);
+        header.pack_end(&spinner);
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&banner);
@@ -210,6 +221,9 @@ impl ColumnsPage {
             name,
             preview,
             preview_list,
+            footer,
+            footer_list,
+            spinner,
             filling: Cell::new(false),
             generation: Cell::new(0),
         });
@@ -415,6 +429,22 @@ impl ColumnsPage {
         for row in &preview.rows {
             self.preview_list.append(&preview_row(row));
         }
+        self.footer.set_visible(preview.footer_text.is_some());
+        self.footer.set_plain_description(preview.footer_text.as_deref().unwrap_or_default());
+        self.footer_list.remove_all();
+        for row in &preview.footer {
+            self.footer_list.append(&preview_row(row));
+        }
+    }
+
+    /// While every row is mapped: a spinner, and Continue waits.
+    pub(crate) fn set_busy(&self, busy: bool) {
+        self.spinner.set_visible(busy);
+        if busy {
+            self.next.set_sensitive(false);
+        } else {
+            self.show_state();
+        }
     }
 
     fn finish(&self) {
@@ -445,7 +475,7 @@ pub(crate) fn preview_row(row: &PreviewRow) -> adw::ActionRow {
     if let Some(error) = &row.error {
         let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
         icon.add_css_class("warning");
-        icon.set_tooltip_text(Some(&gettext("Can’t be read")));
+        widgets::set_tooltip_of_new(&icon, &gettext("Can’t be read"));
         icon.update_property(&[gtk::accessible::Property::Label(&gettext("Can’t be read"))]);
         shown.add_prefix(&icon);
         shown.update_property(&[gtk::accessible::Property::Description(error)]);

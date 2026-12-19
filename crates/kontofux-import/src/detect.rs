@@ -471,6 +471,20 @@ fn structural_end(rows: &[TableRow], first_row: usize, width: usize) -> usize {
     end
 }
 
+/// Where the booking rows of `table` end as `mapping` reads them: before a
+/// footer of rows of another width with few cells filled (a total), and
+/// before trailing rows whose booking date cell holds no date of the
+/// mapping's format (a closing line). For the dialog, after the user changed
+/// the date column or format, or the first row.
+pub fn booking_end(mapping: &Mapping, table: &TableRead) -> usize {
+    let width = mapping.columns.len();
+    let end = structural_end(&table.rows, mapping.first_row, width);
+    let column = mapping.columns.iter().position(|role| *role == ColumnRole::BookingDate);
+    let (Some(column), Some(format)) = (column, mapping.date_format) else { return end };
+    let is_date = |cell: &str| parse_date(cell, format, mapping.today).is_some();
+    trailing_non_bookings(&table.rows, mapping.first_row, end, column, width, is_date)
+}
+
 /// The end after dropping trailing rows that are no bookings, by the
 /// booking date format.
 fn footer_end(detection: &Detection, table: &TableRead, today: Date) -> usize {

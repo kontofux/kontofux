@@ -357,19 +357,17 @@ pub fn date_order_choices() -> [(kontofux_banking::DateOrder, String); 2] {
     ]
 }
 
-/// The match a table file's statement starts from: what its IBAN matches,
-/// else the account the profile it was recognised by last went into
-/// (`last_account`), if offered.
-pub fn table_match(
-    found: ImportAccountMatch,
-    last_account: Option<u64>,
-    accounts: &[(u64, String)],
-) -> ImportAccountMatch {
+/// The choice a table file's statement starts with: what its IBAN match
+/// `found` says, else the account the profile it was recognised by last
+/// went into (`last_account`), if offered. The match itself stays what the
+/// IBAN says: a profile's last account is no reason to warn that a new
+/// account is "already in Kontofux".
+pub fn table_choice(found: &ImportAccountMatch, last_account: Option<u64>, accounts: &[(u64, String)]) -> Choice {
     match (found, last_account) {
         (ImportAccountMatch::NoIdentifier, Some(last)) if accounts.iter().any(|(id, _)| *id == last) => {
-            ImportAccountMatch::Matched(last)
+            Choice::Existing(last)
         }
-        (found, _) => found,
+        (found, _) => initial_choice(found),
     }
 }
 
@@ -379,6 +377,107 @@ pub fn table_match(
 /// in another (`read_in`).
 pub fn currency_to_read(names_currency: bool, read_in: Currency, account: Option<Currency>) -> Option<Currency> {
     account.filter(|account| !names_currency && *account != read_in)
+}
+
+/// A reading of a file again in another currency: which file (of the
+/// dialog's), which reading of it, in which currency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadToken {
+    file: u64,
+    reading: u64,
+    pub currency: Currency,
+}
+
+/// Which currency a file's statements are read in, and the reading again
+/// in another one that is under way. A file whose amounts name no currency
+/// (QIF, a table without a currency column) follows the account its
+/// statements go into: an existing account's currency, or the one chosen
+/// for a new account. Only the answer to the latest reading of the file
+/// the dialog shows counts: one for an earlier choice, or for another file
+/// chosen meanwhile, is dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrencyReading {
+    file: u64,
+    names_currency: bool,
+    read_in: Currency,
+    readings: u64,
+    pending: Option<ReadToken>,
+}
+
+impl CurrencyReading {
+    /// The statements of the dialog's file number `file`, read in
+    /// `read_in`; `names_currency` if the file says its currency.
+    pub fn new(file: u64, names_currency: bool, read_in: Currency) -> Self {
+        CurrencyReading { file, names_currency, read_in, readings: 0, pending: None }
+    }
+
+    /// Whether the user may choose a new account's currency: the file
+    /// names none.
+    pub fn chooses_currency(&self) -> bool {
+        !self.names_currency
+    }
+
+    /// The currency the statements are read in (or are being read in).
+    pub fn currency(&self) -> Currency {
+        self.pending.map_or(self.read_in, |pending| pending.currency)
+    }
+
+    /// The statements now go into an account in `target` (`None`: nowhere,
+    /// or several places): the reading to start, if they must be read in
+    /// another currency. Going back to the currency they are in drops a
+    /// reading under way.
+    pub fn follow(&mut self, target: Option<Currency>) -> Option<ReadToken> {
+        let wanted = target.filter(|_| !self.names_currency)?;
+        if wanted == self.currency() {
+            return None;
+        }
+        if wanted == self.read_in {
+            self.pending = None;
+            return None;
+        }
+        self.readings += 1;
+        let token = ReadToken { file: self.file, reading: self.readings, currency: wanted };
+        self.pending = Some(token);
+        Some(token)
+    }
+
+    /// The reading `token` is done: whether its statements are the ones to
+    /// show (else they are dropped).
+    pub fn finished(&mut self, token: ReadToken) -> bool {
+        if self.pending != Some(token) {
+            return false;
+        }
+        self.pending = None;
+        self.read_in = token.currency;
+        true
+    }
+
+    /// The reading `token` failed: the statements stay as they were.
+    pub fn failed(&mut self, token: ReadToken) {
+        if self.pending == Some(token) {
+            self.pending = None;
+        }
+    }
+
+    pub fn is_reading(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
+/// What the preview says while the file is read again in `currency`.
+pub fn rereading_text(currency: Currency) -> String {
+    // Translators: {currency} is a currency code, e.g. "USD".
+    gettext("Reading the file again in {currency}…").replace("{currency}", currency.as_str())
+}
+
+/// The currency the statements of the only group go into, by its target:
+/// an existing account's, or a new account's as chosen.
+pub fn target_currency(database: &Database, target: &Target) -> Option<Currency> {
+    match target {
+        Target::Skip => None,
+        Target::Existing(id) => database.account(*id).map(kontofux_core::Account::currency),
+        Target::New(draft) => Some(draft.details.currency()),
+    }
 }
 
 /// The preselected choice for a match result: a unique match, else a new
@@ -506,6 +605,11 @@ impl ProfileSave {
                 let name = distinct_profile_name(db, &profile.name, None);
                 Some(db.add_import_profile(ImportProfile { name, ..profile.clone() }, Some(account)))
             }
+            // Deleted meanwhile (from the profiles page): saved anew rather
+            // than lost.
+            ProfileSave::Update { id, profile } if db.import_profile(*id).is_none() => {
+                ProfileSave::New(profile.clone()).apply(db, account)
+            }
             ProfileSave::Update { id, profile } => {
                 let name = distinct_profile_name(db, &profile.name, Some(*id));
                 db.update_import_profile(*id, ImportProfile { name, ..profile.clone() }, Some(account)).then_some(*id)
@@ -593,6 +697,39 @@ pub fn preview_import(
     result
 }
 
+/// The most previews made to reach the pairs the user's choices are about.
+const MOST_PREVIEW_PASSES: usize = 4;
+
+/// What importing `statements` (each with its index in the file) into the
+/// account `account_id` would do with the user's `choices` about possible
+/// duplicates, previewed on copies of `snapshot`, starting from the pairs
+/// `known` of the last preview. The decisions name pairs, and leaving an
+/// entry out can pair another one anew: the preview is made again until it
+/// finds the pairs its decisions were made for (at most
+/// `MOST_PREVIEW_PASSES` times). The import then decides about exactly
+/// those pairs ([`DuplicateChoices::decisions`] of the result's).
+pub fn preview_with_choices(
+    snapshot: &Database,
+    statements: &[(usize, ParsedStatement)],
+    account_id: u64,
+    choices: &DuplicateChoices,
+    known: &[PossibleDuplicate],
+    today: Date,
+    now: Timestamp,
+) -> ImportResult {
+    let mut known = known.to_vec();
+    let mut result = ImportResult::default();
+    for _ in 0..MOST_PREVIEW_PASSES {
+        let mut copy = snapshot.clone();
+        result = preview_import(&mut copy, statements, account_id, &choices.decisions(&known), today, now);
+        if result.possible_duplicates == known {
+            break;
+        }
+        known.clone_from(&result.possible_duplicates);
+    }
+    result
+}
+
 /// An import, ready to go: the file's statements, grouped by account, and
 /// where each group goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -629,15 +766,21 @@ impl ImportPlan {
         new_ok && self.targets.iter().any(|target| *target != Target::Skip)
     }
 
-    /// [`Self::is_ready`], and no group goes into an existing account of
-    /// `database` in another currency than its amounts ([`currency_hint`]).
+    /// [`Self::is_ready`], and no group goes into an account (existing in
+    /// `database`, or new) in another currency than its amounts
+    /// ([`currency_hint`]): none would be imported.
     pub fn is_ready_in(&self, database: &Database) -> bool {
         let fits = self.groups.iter().zip(&self.targets).all(|(group, target)| match target {
             Target::Existing(id) => database.account(*id).is_some_and(|account| {
                 let members: Vec<&ParsedStatement> = group.iter().filter_map(|&i| self.statements.get(i)).collect();
                 currency_hint(&members, account.currency()).is_none()
             }),
-            _ => true,
+            // Else every entry would be left out of the new account.
+            Target::New(draft) => {
+                let members: Vec<&ParsedStatement> = group.iter().filter_map(|&i| self.statements.get(i)).collect();
+                currency_hint(&members, draft.details.currency()).is_none()
+            }
+            Target::Skip => true,
         });
         fits && self.is_ready()
     }
@@ -661,6 +804,8 @@ pub struct DuplicatePair {
     pub candidate: PossibleDuplicate,
     pub entry: PairSide,
     pub existing: PairSide,
+    /// Why the switch starts off, for a pair Kontofux is sure about.
+    pub note: Option<String>,
 }
 
 fn pair_side(tx: &Transaction, source: Option<String>, settings: Settings) -> PairSide {
@@ -709,6 +854,8 @@ pub fn duplicate_pairs(
                 candidate: *candidate,
                 entry: pair_side(entry, None, settings),
                 existing: pair_side(existing, Some(source_text(existing.provenance.source)), settings),
+                note: (candidate.confidence == kontofux_core::DuplicateConfidence::Strong)
+                    .then(|| gettext("Very likely the same booking: left out unless you switch it on.")),
             })
         })
         .collect()
@@ -772,7 +919,7 @@ pub fn duplicates_text(found: &[PossibleDuplicate], choices: &DuplicateChoices) 
 /// What the review of possible duplicates explains above the pairs.
 pub fn duplicates_explanation() -> String {
     gettext(
-        "The account has bookings from another source that look like these entries of the file. Switched off, an entry is left out as the same booking; switched on, it is imported. An entry imported without your choice is marked as a possible duplicate, to check later.",
+        "The account has bookings from another source that look like these entries of the file. Switched off, an entry is left out as the same booking; switched on, it is imported. Those Kontofux is sure about start switched off. An entry imported without your choice is marked as a possible duplicate, to check later.",
     )
 }
 
@@ -933,8 +1080,8 @@ pub(crate) fn completed_text(completed: usize) -> String {
 /// How many entries of a file were not importable.
 fn skipped_text(skipped: usize) -> String {
     ngettext(
-        "{n} entry skipped (no booking or no date)",
-        "{n} entries skipped (no booking or no date)",
+        "{n} entry left out (unreadable, or in another currency)",
+        "{n} entries left out (unreadable, or in another currency)",
         u32::try_from(skipped).unwrap_or(u32::MAX),
     )
     .replace("{n}", &skipped.to_string())
@@ -1266,10 +1413,134 @@ mod tests {
     #[test]
     fn a_table_goes_where_its_profile_s_last_file_went_unless_its_iban_says() {
         use ImportAccountMatch::{Matched, NoIdentifier, NoMatch};
-        assert_eq!(table_match(NoIdentifier, Some(9), &accounts()), Matched(9));
-        assert_eq!(table_match(NoIdentifier, Some(77), &accounts()), NoIdentifier, "not offered");
-        assert_eq!(table_match(NoMatch, Some(9), &accounts()), NoMatch, "the IBAN says another");
-        assert_eq!(table_match(Matched(4), Some(9), &accounts()), Matched(4));
+        assert_eq!(table_choice(&NoIdentifier, Some(9), &accounts()), Choice::Existing(9));
+        assert_eq!(table_choice(&NoIdentifier, Some(77), &accounts()), Choice::Skip, "not offered");
+        assert_eq!(table_choice(&NoMatch, Some(9), &accounts()), Choice::NewAccount, "the IBAN says another");
+        assert_eq!(table_choice(&Matched(4), Some(9), &accounts()), Choice::Existing(4));
+        // Choosing a new account then is no reason to say it is there.
+        assert_eq!(hint(&NoIdentifier, Choice::NewAccount), None);
+    }
+
+    /// Only the answer to the latest reading of the file shown counts: one
+    /// for an earlier choice, or of another file, is dropped (review of
+    /// slice 5, 1).
+    #[test]
+    fn only_the_latest_reading_again_counts() {
+        let usd = Currency::new("USD").unwrap();
+        let chf = Currency::new("CHF").unwrap();
+        let mut reading = CurrencyReading::new(1, false, Currency::EUR);
+        assert!(reading.chooses_currency());
+        let to_usd = reading.follow(Some(usd)).expect("read again");
+        assert!(reading.is_reading());
+        assert_eq!(reading.follow(Some(usd)), None, "already under way");
+        let to_chf = reading.follow(Some(chf)).expect("another account");
+        assert!(!reading.finished(to_usd), "the earlier choice's answer");
+        assert!(reading.finished(to_chf));
+        assert_eq!((reading.currency(), reading.is_reading()), (chf, false));
+
+        // Another file chosen meanwhile: its own state, an old token fails.
+        let mut next = CurrencyReading::new(2, false, Currency::EUR);
+        let stale = reading.follow(Some(usd)).unwrap();
+        assert!(!next.finished(stale), "of the file before");
+        // Back to the currency the statements are in: nothing to read.
+        let back = next.follow(Some(usd)).unwrap();
+        assert_eq!(next.follow(Some(Currency::EUR)), None);
+        assert!(!next.is_reading() && !next.finished(back));
+        let failed = next.follow(Some(chf)).unwrap();
+        next.failed(failed);
+        assert_eq!(next.currency(), Currency::EUR);
+        // A file that names its currency is never read again.
+        assert_eq!(CurrencyReading::new(3, true, Currency::EUR).follow(Some(usd)), None);
+    }
+
+    /// A file without a currency follows its target: an existing account's
+    /// currency, preselected too (review 3), or the one chosen for a new
+    /// account; a new account whose currency the amounts aren't in keeps
+    /// Import off (review 2).
+    #[test]
+    fn a_new_account_takes_the_currency_chosen_for_it() {
+        let usd = Currency::new("USD").unwrap();
+        let mut database = Database::default();
+        let dollars = database.add_account("Bank", "Dollars".into(), AccountType::Checking, Money::zero(usd));
+        let euros = statement(None, 1, "QIF, read as euros");
+        let mut reading = CurrencyReading::new(1, false, Currency::EUR);
+        let preselected = Target::Existing(dollars);
+        assert_eq!(reading.follow(target_currency(&database, &preselected)).map(|t| t.currency), Some(usd));
+
+        let mut draft = NewAccountDraft::suggested(&database, FileAccount::of(&[&euros]), None, &[]);
+        draft.details.currency = Some(usd);
+        let in_dollars = plan(vec![euros.clone()], vec![vec![0]], vec![Target::New(draft.clone())]);
+        assert!(!in_dollars.is_ready_in(&database), "every entry would be left out");
+        assert_eq!(target_currency(&database, &Target::New(draft.clone())), Some(usd));
+        draft.details.currency = Some(Currency::EUR);
+        assert!(plan(vec![euros], vec![vec![0]], vec![Target::New(draft)]).is_ready_in(&database));
+        assert_eq!(target_currency(&database, &Target::Skip), None);
+    }
+
+    /// The preview is made again until its pairs are those its decisions
+    /// name: a strong pair the first pass finds is left out in the result
+    /// (review 7).
+    #[test]
+    fn the_preview_settles_on_the_pairs_its_decisions_name() {
+        let mut db = Database::default();
+        let zero = Money::zero(Currency::EUR);
+        let account = db.add_account("Bank", "Giro".into(), AccountType::Checking, zero);
+        let booked = Transaction {
+            counterparty: "Stadtwerke".into(),
+            amount: Money::from_minor(-500, Currency::EUR),
+            booking_date: Date::new(2026, 5, 1).unwrap(),
+            provenance: kontofux_core::TransactionProvenance {
+                source: TransactionSource::BankSync { connection_id: 1 },
+                ..Default::default()
+            },
+            ..Transaction::default()
+        };
+        db.add_transaction(account, booked).unwrap();
+        let mut entry = statement(None, 1, "Abschlag");
+        entry.transactions[0].counterparty = "STADTWERKE".into();
+        entry.transactions[0].provenance.source = TransactionSource::FileImport(kontofux_core::ImportFormat::Csv);
+        let statements = [(0, entry)];
+        let snapshot = db.account_snapshot(account).unwrap();
+        let choices = DuplicateChoices::default();
+
+        let result = preview_with_choices(&snapshot, &statements, account, &choices, &[], TODAY, Timestamp(0));
+
+        let [pair] = result.possible_duplicates[..] else { panic!("{:?}", result.possible_duplicates) };
+        assert_eq!(pair.confidence, kontofux_core::DuplicateConfidence::Strong, "{pair:?}");
+        assert_eq!((result.summary.left_out, result.summary.imported), (1, 0), "as the switch starts");
+        let mut on = DuplicateChoices::default();
+        on.set(&pair, true);
+        let imported = preview_with_choices(&snapshot, &statements, account, &on, &[pair], TODAY, Timestamp(0));
+        assert_eq!((imported.summary.left_out, imported.summary.imported), (0, 1));
+    }
+
+    /// A profile deleted while the dialog was open is saved anew, not lost.
+    #[test]
+    fn updating_a_deleted_profile_saves_it_anew() {
+        let mut db = Database::default();
+        let giro = db.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        let profile = ImportProfile {
+            name: "My Bank".into(),
+            header: vec!["Datum".into(), "Betrag".into()],
+            preamble_labels: vec![],
+            encoding: None,
+            delimiter: None,
+            date_format: kontofux_core::import_profile::DateFormat::YearMonthDay(
+                kontofux_core::import_profile::DateSeparator::Dash,
+            ),
+            number_format: kontofux_core::import_profile::NumberFormat::DecimalComma,
+            sign: kontofux_core::import_profile::SignRule::Signed,
+            columns: vec![
+                kontofux_core::import_profile::ColumnRole::BookingDate,
+                kontofux_core::import_profile::ColumnRole::Amount,
+            ],
+            status_values: vec![],
+            metadata: vec![],
+        };
+        let saved = ProfileSave::Update { id: 42, profile }.apply(&mut db, giro);
+        let kept = db.import_profiles().first().expect("saved anew");
+        assert_eq!((saved, kept.last_account), (Some(kept.id), Some(giro)));
+        assert_eq!(ProfileSave::LastAccount(99).apply(&mut db, giro), None);
     }
 
     #[test]
@@ -1619,7 +1890,7 @@ mod tests {
         let with_pending = ImportSummary { replaced_pending: 2, ..summary };
         assert!(preview_text(&with_pending).ends_with("2 pending entries replaced"));
         let with_skipped = ImportSummary { skipped_entries: 1, ..summary };
-        assert!(preview_text(&with_skipped).ends_with("1 entry skipped (no booking or no date)"));
+        assert!(preview_text(&with_skipped).ends_with("1 entry left out (unreadable, or in another currency)"));
         let with_payment = ImportSummary { reconciled_payments: 1, ..summary };
         assert!(preview_text(&with_payment).ends_with("1 sent payment recognised"));
         let result = |summary| ImportResult { summary, ..ImportResult::default() };
