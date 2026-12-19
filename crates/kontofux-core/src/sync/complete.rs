@@ -91,12 +91,17 @@ const OF_THE_ENTRY: [u16; 8] = [
 /// What `pending` learned of what an earlier version lost isn't the
 /// booking's: its own purpose is read whole, and its own IBAN is the bank's.
 /// Only where it has no IBAN does the one learned stand for the bank's.
+///
+/// Nor is the mark of a possible duplicate: a booking is marked only by its
+/// own verdict (the one a pending entry carried may have been about another
+/// booking, and the successor may be that very booking).
 pub(super) fn inherit(successor: &mut Transaction, pending: &Transaction) {
     if successor.amount != pending.amount {
         return;
     }
     let mut extras = pending.extras.edit();
     OF_THE_ENTRY.iter().for_each(|key| extras.remove(*key));
+    extras.remove(keys::POSSIBLE_DUPLICATE.number());
     extras.remove(keys::LEARNED_PURPOSE.number());
     if successor.counterparty_iban.is_some() {
         extras.remove(keys::LEARNED_IBAN.number());

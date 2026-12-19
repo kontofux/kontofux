@@ -254,7 +254,9 @@ pub struct SyncSummary {
     pub switch_left_out: Option<SwitchLeftOut>,
     /// Of the new entries, those of the days just before this connection
     /// took the account over that may be bookings the account has from its
-    /// earlier source: stored and marked (`keys::POSSIBLE_DUPLICATE`).
+    /// earlier source: stored and marked (`keys::POSSIBLE_DUPLICATE`). Only
+    /// those this sync marked: not one that succeeds an entry marked before
+    /// (a pending entry listed again, or booked).
     pub possible_duplicates: usize,
     /// A depot's movements not seen before, stored as entries.
     pub new_security_entries: usize,
@@ -323,7 +325,8 @@ pub(crate) struct MergeOutcome {
     pub(crate) completed: usize,
     pub(crate) removed_pending: usize,
     pub(crate) kept_pending: usize,
-    /// Inserted entries of a source overlap marked as possible duplicates.
+    /// Inserted entries of a source overlap newly marked as possible
+    /// duplicates.
     pub(crate) flagged: usize,
 }
 
@@ -788,11 +791,21 @@ impl Database {
         // A mark stays on the successor of the new source's own pending
         // entry: that one may have been a duplicate too.
         let earlier_source = |old: &Transaction| Some(old.provenance.source) != new_source;
+        // Marked entries that succeed an entry marked before (a pending entry
+        // listed again, or booked): the summary named them already.
+        let mut marked_before = HashSet::new();
+        let mut note_marked_before = |old: &Transaction, successor: &Transaction| {
+            if old.extras.has(keys::POSSIBLE_DUPLICATE) {
+                marked_before.insert(successor.id);
+            }
+        };
         for (old, successor) in remaining_pending.iter().zip(succeeded) {
             if let Some(index) = successor {
                 self.hand_over(old, first_inserted + index);
                 if earlier_source(old) {
                     self.not_a_duplicate(first_inserted + index, &mut flagged);
+                } else {
+                    note_marked_before(old, &self.transactions[first_inserted + index]);
                 }
                 replaced_ids.insert(old.id);
                 outcome.successors += 1;
@@ -805,6 +818,8 @@ impl Database {
                     self.hand_over(&old, first_inserted + index);
                     if earlier_source(&old) {
                         self.not_a_duplicate(first_inserted + index, &mut flagged);
+                    } else {
+                        note_marked_before(&old, &self.transactions[first_inserted + index]);
                     }
                     outcome.successors += 1;
                 }
@@ -829,7 +844,7 @@ impl Database {
         if !replaced_ids.is_empty() {
             self.transactions.retain(|tx| !replaced_ids.contains(&tx.id));
         }
-        outcome.flagged = flagged.len();
+        outcome.flagged = flagged.difference(&marked_before).count();
         outcome
     }
 

@@ -496,6 +496,52 @@ fn the_new_source_s_pending_copy_of_a_booking_ends_in_that_booking() {
             && shops[0].provenance.source == TransactionSource::BankSync { connection_id: CONNECTION }
     );
     assert_eq!(shops[0].comment.as_deref(), Some("gift"), "the user's edit moved to the booking");
+    assert!(!shops[0].extras.has(keys::POSSIBLE_DUPLICATE), "the only copy isn't marked by its pending one");
+}
+
+/// An unmarked pending entry that the next sync marks (bookings of another
+/// source near it came meanwhile) is counted by that sync.
+#[test]
+fn a_pending_entry_marked_only_when_listed_again_is_counted_then() {
+    let (mut db, account) = switched(vec![booked("Old", -100, day(12), None)]);
+    let first =
+        db.apply_sync_batch(second_batch(account, day(8), day(25), vec![pending("Cafe", -420, day(22))])).unwrap();
+    assert_eq!((first.possible_duplicates, marked(&db, "Cafe")), (0, vec![false]));
+    for (id, on) in [(900, 21), (901, 23)] {
+        db.transactions.push(Transaction {
+            id,
+            account_id: account,
+            provenance: TransactionProvenance {
+                source: TransactionSource::FileImport(crate::ImportFormat::Camt),
+                ..Default::default()
+            },
+            ..booked("Imported", -420, day(on), None)
+        });
+    }
+
+    let again =
+        db.apply_sync_batch(second_batch(account, day(8), day(26), vec![pending("Cafe", -420, day(22))])).unwrap();
+
+    assert_eq!(again.possible_duplicates, 1, "newly marked");
+    assert_eq!(marked(&db, "Cafe"), [true]);
+}
+
+/// A marked pending entry listed again by the next sync stays marked but is
+/// counted only by the sync that marked it.
+#[test]
+fn a_marked_pending_entry_listed_again_is_counted_once() {
+    let (mut db, account) = switched(vec![booked("Shop", -2_500, day(19), None), booked("Old", -100, day(12), None)]);
+    let first =
+        db.apply_sync_batch(second_batch(account, day(8), day(25), vec![pending("Shop", -2_500, day(19))])).unwrap();
+    assert_eq!(first.possible_duplicates, 1);
+
+    let again =
+        db.apply_sync_batch(second_batch(account, day(8), day(26), vec![pending("Shop", -2_500, day(19))])).unwrap();
+
+    assert_eq!(again.possible_duplicates, 0, "named by the sync before");
+    let copies: Vec<&Transaction> = find(&db, "Shop").into_iter().filter(|tx| !tx.status.is_booked()).collect();
+    assert_eq!(copies.len(), 1);
+    assert!(copies[0].extras.has(keys::POSSIBLE_DUPLICATE), "still marked");
 }
 
 /// The control: the new source's own pending entry with no booking of the
