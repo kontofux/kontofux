@@ -91,12 +91,14 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
       and compare it with what Kontofux shows for the first signed plugin.
 
    How the plugins repository signs (its `release.yml`): a tag
-   `<id>-v<version>` starts it. The build job, without any secret, checks
-   that the tag is the plugin's id and version, builds the component with
-   the pinned Rust release (`--locked`), sets the code's hash in the
-   manifest (`kontofux-plugin-dev manifest`) and uploads the manifest and
-   the component. The signing job then waits for the maintainer's approval
-   of `plugin-signing`; it neither builds nor runs anything of the plugin:
+   `<id>-v<version>` on a commit of `main` starts it. The build job, without
+   any secret, checks that the tag is the plugin's id and version, builds
+   the component with the pinned Rust release (`--locked`), sets the code's
+   hash in the manifest (`kontofux-plugin-dev manifest`), shows both files'
+   SHA-256 in its summary and uploads them. The signing job then waits for
+   the maintainer's approval of `plugin-signing` (compare the summary's
+   checksums, which it prints again); it neither builds nor runs anything
+   of the plugin:
    it signs the manifest (`minisign -S -m manifest.toml -t "kontofux-plugin
    <id> <version>"`, the password given on standard input, the key file
    0600 and removed when the job ends, also after a failure), checks the
