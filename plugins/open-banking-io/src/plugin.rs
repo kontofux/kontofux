@@ -246,7 +246,7 @@ impl Session {
             for (listed, entries) in lists {
                 for entry in entries {
                     // A booking twice (the list moved between pages): once.
-                    if listed == Listed::Booked && !seen.insert(entry.id.clone()) {
+                    if listed == Listed::Booked && !entry.id.is_empty() && !seen.insert(entry.id.clone()) {
                         continue;
                     }
                     let opened = wire::map_transaction(key, entry).map_err(|error| decryption_failed(&error))?;
@@ -259,7 +259,9 @@ impl Session {
             }
             let count = page.items.len() as u64;
             offset += count;
-            if count < u64::from(PAGE_SIZE) || offset >= page.total {
+            // A short page is the last; so is the total reached, where the
+            // service says it (0: it didn't).
+            if count < u64::from(PAGE_SIZE) || (page.total > 0 && offset >= page.total) {
                 break;
             }
         }

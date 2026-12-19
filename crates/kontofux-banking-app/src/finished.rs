@@ -251,6 +251,19 @@ mod tests {
     }
 
     #[test]
+    fn a_consent_s_end_is_kept_only_on_its_backend_s_connection() {
+        let mut db = Database::default();
+        let other_backend = BackendId::new("other").unwrap();
+        let other = db.add_bank_connection("Other".into(), kind(), other_backend, Some("7".into()));
+        let backend = backend();
+        let until = Date::new(2026, 12, 30).unwrap();
+        let said =
+            FinishedRequest { consent: ConsentReport::Read(Some(until)), ..finished(&backend, Some("7"), None, None) };
+        apply(&mut db, said, Timestamp(1));
+        assert_eq!(db.bank_connection(other).unwrap().extras.get(keys::CONSENT_VALID_UNTIL), None);
+    }
+
+    #[test]
     fn a_consent_s_end_of_a_login_without_a_connection_is_kept_nowhere() {
         let mut db = Database::default();
         let connection = db.add_bank_connection("Service".into(), kind(), backend(), Some("7".into()));

@@ -180,6 +180,20 @@ fn a_bundle_for_another_server_is_sent_nowhere() {
 }
 
 #[test]
+fn the_credentials_never_show_themselves() {
+    let credentials = kontofux_plugin_open_banking_io::credentials::Credentials::parse(&bundle()).unwrap();
+    let shown = format!("{credentials:?}");
+    assert!(secrets().iter().all(|secret| !shown.contains(secret.as_str())), "{shown}");
+    for error in [
+        kontofux_plugin_open_banking_io::credentials::Credentials::parse("{").unwrap_err(),
+        kontofux_plugin_open_banking_io::credentials::Credentials::parse(&bundle_with(API_KEY, "", "")).unwrap_err(),
+    ] {
+        let said = format!("{error} {error:?}");
+        assert!(secrets().iter().all(|secret| !said.contains(secret.as_str())), "{said}");
+    }
+}
+
+#[test]
 fn a_cancelled_prompt_cancels() {
     let host = FakeHost::new(Grant::aggregator(&[HOST])).answer(Answer::Cancel);
     assert_eq!(host.setup::<OpenBankingIo>(), Err(PluginError::Cancelled));
@@ -293,6 +307,32 @@ fn every_page_is_read_and_each_booking_once() {
 }
 
 #[test]
+fn without_a_total_the_pages_are_read_until_a_short_one() {
+    let giro = Acc::giro();
+    let full: Vec<Tx> = (0..500)
+        .map(|n| Tx { id: Box::leak(format!("t-{n}").into_boxed_str()), ..Tx::debit("", "2026-12-02", "1.00", "Shop") })
+        .collect();
+    let mut exchanges = fetch_start(&[Acc::giro()], &[(giro.id, "uid-giro-1")]);
+    exchanges.push(page(giro.id, "2026-11-19", "2026-12-19", 0, &full, 0, &[]));
+    exchanges.push(page(giro.id, "2026-11-19", "2026-12-19", 500, &[], 0, &[]));
+    let host = host_for(1, exchanges);
+    let results = host.fetch::<OpenBankingIo>(&[asked(&giro_ref())]).unwrap();
+    clean(&host);
+    assert_eq!(results[0].as_ref().unwrap().transactions.as_ref().unwrap().len(), 500);
+}
+
+#[test]
+fn bookings_without_an_id_are_all_kept() {
+    let giro = Acc::giro();
+    let entries = [Tx::debit("", "2026-12-02", "1.00", "Shop"), Tx::debit("", "2026-12-03", "2.00", "Shop")];
+    let mut exchanges = fetch_start(&[Acc::giro()], &[(giro.id, "uid-giro-1")]);
+    exchanges.push(page(giro.id, "2026-11-19", "2026-12-19", 0, &entries, 2, &[]));
+    let host = host_for(1, exchanges);
+    let results = host.fetch::<OpenBankingIo>(&[asked(&giro_ref())]).unwrap();
+    assert_eq!(results[0].as_ref().unwrap().transactions.as_ref().unwrap().len(), 2);
+}
+
+#[test]
 fn what_can_t_be_read_faithfully_is_left_out_and_said() {
     let giro = Acc::giro();
     let unknown_direction = Tx { indicator: "", ..Tx::debit("t-1", "2026-12-02", "1.00", "Shop") };
@@ -332,6 +372,34 @@ fn a_scheduled_or_cancelled_entry_alone_leaves_the_read_complete() {
     let data = results[0].as_ref().unwrap();
     assert_eq!(data.transactions.as_deref(), Some(&[][..]));
     assert!(!data.incomplete);
+}
+
+#[test]
+fn every_upcoming_entry_is_pending_whatever_its_status_says() {
+    let giro = Acc::giro();
+    let unsaid = Tx { status: None, ..Tx::debit("p-1", "2026-12-18", "5.00", "Example Shop") };
+    let other = Tx::debit("p-2", "2026-12-18", "6.00", "Example Shop").status("OTHR");
+    let mut exchanges = fetch_start(&[Acc::giro()], &[(giro.id, "uid-giro-1")]);
+    exchanges.push(page(giro.id, "2026-11-19", "2026-12-19", 0, &[], 0, &[unsaid, other]));
+    let host = host_for(1, exchanges);
+    let results = host.fetch::<OpenBankingIo>(&[asked(&giro_ref())]).unwrap();
+    let found = results[0].as_ref().unwrap().transactions.as_ref().unwrap();
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|t| t.status == BookingStatus::Pending && t.bank_reference.is_none()));
+}
+
+#[test]
+fn an_original_amount_is_only_one_in_another_currency() {
+    let giro = Acc::giro();
+    let same = Tx::debit("t-1", "2026-12-10", "42.17", "Example Shop").raw(json!({
+        "exchange_rate": { "instructed_amount": { "amount": "42.17", "currency": "EUR" } },
+    }));
+    let mut exchanges = fetch_start(&[Acc::giro()], &[(giro.id, "uid-giro-1")]);
+    exchanges.push(page(giro.id, "2026-11-19", "2026-12-19", 0, &[same], 1, &[]));
+    let host = host_for(1, exchanges);
+    let results = host.fetch::<OpenBankingIo>(&[asked(&giro_ref())]).unwrap();
+    let found = results[0].as_ref().unwrap().transactions.as_ref().unwrap();
+    assert_eq!(found[0].original_amount, None);
 }
 
 #[test]
