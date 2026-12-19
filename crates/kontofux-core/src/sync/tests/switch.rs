@@ -166,6 +166,7 @@ fn the_overlap_ends_once_the_new_source_synced_ten_days_past_the_switch() {
 
     assert_eq!((summary.left_out_before_source, summary.new_transactions, summary.possible_duplicates), (1, 1, 0));
     assert!(find(&db, "Back-dated").is_empty());
+    assert_eq!(summary.switch_left_out, None, "said on the first sync only");
 }
 
 #[test]
@@ -251,6 +252,8 @@ fn switching_back_keeps_both_histories_each_booking_once() {
     let summary = db.apply_sync_batch(back).unwrap();
 
     assert_eq!((summary.left_out_before_source, summary.duplicates, summary.new_transactions), (1, 2, 1));
+    // Its own earlier booking isn't one the earlier source has.
+    assert_eq!(summary.switch_left_out, Some(SwitchLeftOut { first_day: day(19), known: 0, other: 1 }));
     let counterparties: Vec<&str> = of_account(&db, account).iter().map(|tx| tx.counterparty.as_str()).collect();
     assert_eq!(counterparties, ["Rent", "Card Shop", "Gym", "Salary"]);
 }
@@ -311,13 +314,18 @@ fn an_entry_left_out_before_the_overlap_still_claims_its_booking() {
 
     // The earlier source's booking of the 12th comes as CARD A on the 10th
     // (left out); CARD B on the 13th is another payment of that amount.
-    let entries = vec![booked("CARD A", -350, day(10), Some("B1")), booked("CARD B", -350, day(13), Some("B2"))];
+    // One more of that amount on the 2nd, which no booking is near.
+    let entries = vec![
+        booked("CARD A", -350, day(10), Some("B1")),
+        booked("CARD B", -350, day(13), Some("B2")),
+        booked("CARD C", -350, day(2), Some("B3")),
+    ];
     let summary = db.apply_sync_batch(second_batch(account, day(1), day(25), entries)).unwrap();
 
-    assert_eq!((summary.left_out_before_source, summary.new_transactions, summary.duplicates), (1, 1, 0));
+    assert_eq!((summary.left_out_before_source, summary.new_transactions, summary.duplicates), (2, 1, 0));
     assert_eq!(marked(&db, "CARD B"), [true], "kept and marked, not matched");
-    let said = SwitchLeftOut { first_day: day(11), known: 1, other: 0 };
-    assert_eq!(summary.switch_left_out, Some(said), "the earlier source has it");
+    let said = SwitchLeftOut { first_day: day(11), known: 1, other: 1 };
+    assert_eq!(summary.switch_left_out, Some(said), "the earlier source has one of them");
 }
 
 /// The same at the upper edge: entries from the first day on claim too.
@@ -421,4 +429,39 @@ fn the_new_source_s_pending_entries_before_the_switch_keep_the_overlap_open() {
     assert!(find(&db, "Taxi")[0].status.is_booked());
     assert!(!db.in_source_overlap(&link(&db)), "resolved");
     assert_eq!(summary.switch_left_out, None, "said on the first sync only");
+}
+
+/// A booking of another source after the switch (a statement file): an
+/// entry after the overlap may be it too.
+#[test]
+fn an_entry_after_the_overlap_still_claims_a_booking_near_it() {
+    let (mut db, account) = switched(vec![booked("Old", -100, day(12), None)]);
+    let imported = Transaction {
+        id: 900,
+        account_id: account,
+        provenance: TransactionProvenance {
+            source: TransactionSource::FileImport(crate::ImportFormat::Camt),
+            ..Default::default()
+        },
+        ..booked("Imported", -650, day(26), None)
+    };
+    db.transactions.push(imported);
+
+    let entries = vec![booked("X", -650, day(24), Some("B1")), booked("Y", -650, day(28), Some("B2"))];
+    let summary = db.apply_sync_batch(second_batch(account, day(11), day(31), entries)).unwrap();
+
+    assert_eq!((summary.duplicates, summary.new_transactions), (0, 2));
+    assert_eq!(marked(&db, "X"), [true]);
+}
+
+/// The batch must report the days after the booking too.
+#[test]
+fn a_match_needs_the_days_after_the_booking_reported() {
+    let (mut db, account) = switched(vec![booked("Shop", -700, day(20), None)]);
+
+    let summary = db
+        .apply_sync_batch(second_batch(account, day(8), day(22), vec![booked("SHOP", -700, day(19), Some("B1"))]))
+        .unwrap();
+
+    assert_eq!((summary.duplicates, summary.possible_duplicates), (0, 1), "the 23rd wasn't reported");
 }
