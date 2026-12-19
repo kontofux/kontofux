@@ -174,3 +174,21 @@ fn the_changed_page_is_told_in_the_plugin_s_name() {
     assert_eq!(heading, "Sign-In Page Changed");
     assert!(body.contains("“Amex DE”"));
 }
+
+/// The window's verdict on the filled-in password reaches the app through
+/// its reply frame: an edited (or refused) password arrives as not worked.
+#[test]
+fn the_window_s_password_verdict_survives_the_frame() {
+    use kontofux_banking::framing::{decode_message, encode_message, HEADER_LEN};
+    let hosts = ["api.example.com".to_owned()];
+    for worked in [false, true] {
+        let reply = WindowReply::SignedIn {
+            cookies: Cookies::for_hosts(vec![cookie("session", "api.example.com")], &hosts).unwrap(),
+            fields_missing: false,
+            password_worked: worked,
+        };
+        let frame = encode_message(&reply).unwrap();
+        let decoded: WindowReply = decode_message(&frame[HEADER_LEN..]).unwrap();
+        assert_eq!(outcome(Some(decoded), &hosts).password_worked, worked);
+    }
+}

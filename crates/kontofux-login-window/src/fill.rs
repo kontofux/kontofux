@@ -98,6 +98,14 @@ impl Password {
     }
 }
 
+/// Whether the site took the password the window filled in, as far as the
+/// window can tell: it filled one in, the form page didn't load again
+/// after that, and the user didn't edit the filled-in field. Only then
+/// does the app store a password the user typed.
+pub fn password_worked(password_filled: bool, form_again: bool, edited: bool) -> bool {
+    password_filled && !form_again && !edited
+}
+
 /// One argument of the fill function.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Argument<'a> {

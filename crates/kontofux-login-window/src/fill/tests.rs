@@ -83,3 +83,13 @@ fn the_password_is_held_only_until_it_was_filled_in() {
     assert_eq!(password.to_fill(), None);
     assert_eq!(Password::new(None).to_fill(), None);
 }
+
+/// Only a password filled in, not refused (the form didn't load again) and
+/// not edited by the user counts as having worked.
+#[test]
+fn only_an_unedited_unrefused_filled_password_worked() {
+    assert!(password_worked(true, false, false), "control");
+    assert!(!password_worked(true, false, true), "edited on the page");
+    assert!(!password_worked(true, true, false), "the form came back");
+    assert!(!password_worked(false, false, false), "nothing filled in");
+}

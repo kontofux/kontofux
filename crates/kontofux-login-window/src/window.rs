@@ -32,7 +32,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use kontofux_banking::sign_in::{Cookie, Cookies, WindowEnd, WindowReply, WindowRequest};
 use kontofux_login_window::fill::{
-    Argument, FillArguments, Filled, Password, EDITED_HANDLER, FILL_FUNCTION, TRIES_MS, WORLD,
+    password_worked, Argument, FillArguments, Filled, Password, EDITED_HANDLER, FILL_FUNCTION, TRIES_MS, WORLD,
 };
 use kontofux_login_window::policy::{self, Declared};
 use webkit6::prelude::*;
@@ -367,8 +367,11 @@ fn check_success(sign_in: &Rc<SignIn>, session: &NetworkSession, url: &str) -> b
             Ok(cookies) => {
                 log::info!("sign-in window: signed in, {} cookies of the declared hosts", cookies.len());
                 let fields_missing = sign_in.fields_missing();
-                let password_worked =
-                    sign_in.password_filled.get() && !sign_in.form_again.get() && !sign_in.password_edited.get();
+                let password_worked = password_worked(
+                    sign_in.password_filled.get(),
+                    sign_in.form_again.get(),
+                    sign_in.password_edited.get(),
+                );
                 sign_in.finish(WindowReply::SignedIn { cookies, fields_missing, password_worked });
             }
             Err(too_large) => {
