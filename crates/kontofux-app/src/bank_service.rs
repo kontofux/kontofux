@@ -203,10 +203,14 @@ impl BankFailure {
                 BankErrorKind::Security => {
                     gettext("The bank's server could not be verified, so no connection was made.")
                 }
-                BankErrorKind::BadCredentials => gettext("The bank did not accept the login name or PIN."),
-                BankErrorKind::AccessBlocked => {
-                    gettext("The bank has blocked access for this login. Only your bank can unblock it.")
-                }
+                // Also a plugin's service: its credentials, its block (e.g.
+                // an account suspended there).
+                BankErrorKind::BadCredentials => gettext(
+                    "The bank did not accept the login name or PIN, or the service the connection uses did not accept its credentials.",
+                ),
+                BankErrorKind::AccessBlocked => gettext(
+                    "Access for this login is blocked. Only your bank, or the service the connection uses, can unblock it.",
+                ),
                 BankErrorKind::ProductNotRegistered => gettext(
                     "This build of Kontofux has no FinTS registration, so it does not connect to banks: they only admit finance software registered with the German banking industry. The builds the Kontofux project publishes are registered.",
                 ),

@@ -1499,8 +1499,10 @@ struct RequestContext {
     /// The order it sends, left to its own result when the backend's
     /// tracked orders are reconciled.
     in_flight: Option<u64>,
-    /// It reads an existing login of an account service's plugin, which
-    /// says when its consent ends soon (see [`consent_report`]).
+    /// It fetches the linked accounts of an existing login of an account
+    /// service's plugin, which says when their consent ends soon (see
+    /// [`consent_report`]). Refreshing the accounts doesn't count: it lists
+    /// every account, linked or not.
     reads_consent: bool,
 }
 
@@ -1519,8 +1521,7 @@ impl RequestContext {
 
     /// The same for a request run by a plugin with `permissions`.
     fn for_plugin(mut self, permissions: Option<&PluginPermissions>, request: &Request) -> Self {
-        let reads =
-            matches!(request, Request::FetchAccountData { .. } | Request::Setup(SetupRequest::RefreshAccounts { .. }));
+        let reads = matches!(request, Request::FetchAccountData { .. });
         self.reads_consent =
             reads && self.login.is_some() && permissions.is_some_and(|p| p.kind == PluginKind::Aggregator);
         self

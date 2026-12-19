@@ -65,8 +65,9 @@ range, its own secret (as the answer to its prompt), and what it fetches.
   about two weeks before; `consent-expired` once it has). Kontofux keeps
   the day on the connection and shows it from 14 days before, on the
   connection and after a sync, with "Renew Access" opening the manifest's
-  `renew` page; an aggregator's read of the login that doesn't say it
-  clears it (renewed meanwhile). An account that fails with
+  `renew` page; a fetch of an aggregator's accounts that doesn't say it
+  clears it (renewed meanwhile; refreshing the accounts doesn't count, as
+  it lists unlinked ones too). An account that fails with
   `consent-expired` offers the same page after the sync.
 
 ### The sign-in window

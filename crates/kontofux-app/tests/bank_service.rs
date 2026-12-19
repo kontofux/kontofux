@@ -1927,6 +1927,29 @@ impl BankBackend for InProcessPlugin {
         self.id.clone()
     }
 
+    fn fetch_account_data(
+        &mut self,
+        op: &Operation,
+        _connection: &ConnectionRef,
+        fetch: &FetchRequest,
+    ) -> Result<FetchedData, BankError> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        if let PluginBehaviour::SaysConsentEnds { until, then_fails } = self.behaviour {
+            if let Some(until) = until {
+                op.emit(kontofux_banking::Event::ConsentExpires { until });
+            }
+            if then_fails {
+                return Err(BankError::new(BankErrorKind::ServiceUnavailable, "the service is away"));
+            }
+        }
+        let accounts = fetch
+            .accounts
+            .iter()
+            .map(|asked| AccountFetchResult { account: asked.account.clone(), outcome: Ok(AccountData::default()) })
+            .collect();
+        Ok(FetchedData { accounts, statements: vec![] })
+    }
+
     fn capabilities(&mut self) -> Result<Capabilities, BankError> {
         Err(BankError::unsupported("capabilities"))
     }
@@ -1975,13 +1998,9 @@ impl BankBackend for InProcessPlugin {
         if let PluginBehaviour::OpensLink(link) = self.behaviour {
             op.open_link(kontofux_banking::LinkPrompt { link }).map_err(|_| BankError::cancelled())?;
         }
-        if let PluginBehaviour::SaysConsentEnds { until, then_fails } = self.behaviour {
-            if let Some(until) = until {
-                op.emit(kontofux_banking::Event::ConsentExpires { until });
-            }
-            if then_fails {
-                return Err(BankError::new(BankErrorKind::ServiceUnavailable, "the service is away"));
-            }
+        // Refreshing the accounts says it too: it must not count.
+        if let PluginBehaviour::SaysConsentEnds { until: Some(until), .. } = self.behaviour {
+            op.emit(kontofux_banking::Event::ConsentExpires { until });
         }
         if let PluginBehaviour::SignsIn { verdict, then_fails } = self.behaviour {
             let answer = op.sign_in(SignInPrompt { login: "main".into() }).map_err(|_| BankError::cancelled())?;
@@ -2407,6 +2426,29 @@ fn a_plugin_s_page_is_opened_at_the_approval_s_address() {
     assert!(banking.shell.asked().is_empty(), "nothing asked");
 }
 
+/// Links a new account to the test plugin's connection as `card-1`.
+fn link_card(banking: &Banking) {
+    banking
+        .fixture
+        .app
+        .mutate(Change::Hidden, |database| {
+            let id = plugin_connection(database).id;
+            let account = database.add_account(
+                "Cards",
+                "Card".into(),
+                kontofux_core::AccountType::CreditCard,
+                kontofux_core::Money::zero(kontofux_core::Currency::EUR),
+            );
+            let remote = kontofux_core::BankAccount {
+                backend_ref: Some("card-1".into()),
+                currency: Some(kontofux_core::Currency::EUR),
+                ..kontofux_core::BankAccount::default()
+            };
+            database.link_bank_accounts(id, &[(remote, kontofux_core::LinkDecision::Link(account))]).unwrap();
+        })
+        .unwrap();
+}
+
 fn plugin_connection(database: &kontofux_core::Database) -> &kontofux_core::BankConnection {
     database.bank_connections.iter().find(|c| c.backend_ref.as_deref() == Some(PLUGIN_LOGIN)).unwrap()
 }
@@ -2416,8 +2458,9 @@ fn plugin_connection_mut(database: &mut kontofux_core::Database) -> &mut kontofu
 }
 
 /// What an account service's plugin says about the consent's end is kept
-/// on its connection when it read the login; a later read that says nothing
-/// clears it (renewed meanwhile), a failed one leaves it.
+/// on its connection when it fetched the accounts; a later fetch that says
+/// nothing clears it (renewed meanwhile), a failed one leaves it, and
+/// refreshing the accounts (all of them, linked or not) counts for nothing.
 #[test]
 fn the_consent_s_end_a_plugin_says_is_kept_on_its_connection() {
     let until = kontofux_core::Date::new(2026, 12, 30).unwrap();
@@ -2433,15 +2476,43 @@ fn the_consent_s_end_a_plugin_says_is_kept_on_its_connection() {
     let refresh = |connection: &ConnectionRef| {
         Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection: connection.clone() })
     };
+    let fetch = |connection: &ConnectionRef| {
+        let account = kontofux_banking::AccountRef {
+            backend_ref: Some("card-1".into()),
+            iban: None,
+            account_number: None,
+            sub_account_id: None,
+            bank_code: None,
+        };
+        let asked = kontofux_banking::types::AccountFetch {
+            account,
+            balances: true,
+            transactions: None,
+            holdings: false,
+            depot_movements: None,
+        };
+        Request::FetchAccountData {
+            connection: connection.clone(),
+            fetch: FetchRequest { accounts: vec![asked], statements: vec![], movements_without_tan: false },
+        }
+    };
     let says = |until, then_fails| PluginBehaviour::SaysConsentEnds { until, then_fails };
+
+    let (refreshed, _host) = banking_with_plugin_host("bank-plugin-consent-refresh", says(Some(until), false));
+    let connection = install_test_plugin(&refreshed);
+    assert!(refreshed.run(refresh(&connection)).is_ok());
+    assert_eq!(kept(&refreshed), None, "refreshing the accounts doesn't count");
 
     let (banking, _host) = banking_with_plugin_host("bank-plugin-consent", says(Some(until), false));
     let connection = install_test_plugin(&banking);
-    assert!(banking.run(refresh(&connection)).is_ok());
+    link_card(&banking);
+    let fetched = banking.run(fetch(&connection));
+    assert!(fetched.is_ok(), "{fetched:?}");
     assert_eq!(kept(&banking), Some(until));
 
     let (failing, _host) = banking_with_plugin_host("bank-plugin-consent-fails", says(None, true));
     let connection = install_test_plugin(&failing);
+    link_card(&failing);
     failing
         .fixture
         .app
@@ -2452,11 +2523,12 @@ fn the_consent_s_end_a_plugin_says_is_kept_on_its_connection() {
             connection.extras = extras.build();
         })
         .unwrap();
-    assert!(failing.run(refresh(&connection)).is_err());
+    assert!(failing.run(fetch(&connection)).is_err());
     assert_eq!(kept(&failing), Some(until), "a failed read leaves it");
 
     let (silent, _host) = banking_with_plugin_host("bank-plugin-consent-renewed", says(None, false));
     let connection = install_test_plugin(&silent);
+    link_card(&silent);
     silent
         .fixture
         .app
@@ -2467,7 +2539,7 @@ fn the_consent_s_end_a_plugin_says_is_kept_on_its_connection() {
             connection.extras = extras.build();
         })
         .unwrap();
-    assert!(silent.run(refresh(&connection)).is_ok());
+    assert!(silent.run(fetch(&connection)).is_ok());
     assert_eq!(kept(&silent), None, "renewed meanwhile");
 }
 
