@@ -197,7 +197,7 @@ pub fn removal_question(removal: &ImportRemoval) -> String {
         );
     }
     sentences.push(gettext(
-        "Details the import added to other entries and an account balance it took over stay as they are.",
+        "Details the import added to other entries and an account balance it took over stay as they are; pending entries its bookings replaced don’t come back, and the removed entries’ matches with payment orders and securities entries are lost.",
     ));
     sentences.join(" ")
 }
@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn the_dialog_always_asks_and_says_what_stays() {
         const REST: &str =
-            "Details the import added to other entries and an account balance it took over stay as they are.";
+            "Details the import added to other entries and an account balance it took over stay as they are; pending entries its bookings replaced don’t come back, and the removed entries’ matches with payment orders and securities entries are lost.";
         assert_eq!(removal_question(&removal(3, 0, 0)), format!("3 entries of this import will be removed. {REST}"));
         assert_eq!(
             removal_question(&removal(3, 1, 0)),

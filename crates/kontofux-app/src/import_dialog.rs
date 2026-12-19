@@ -139,7 +139,8 @@ impl FileAccount {
             self.bic.clone(),
             number.filter(|_| self.iban.is_none()),
             self.holder.clone(),
-            Some(self.currency().as_str().to_owned()),
+            // Only what the file says: a currency it names none of is chosen.
+            self.currency.map(|currency| currency.as_str().to_owned()),
         ];
         parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
@@ -371,19 +372,11 @@ pub fn table_choice(found: &ImportAccountMatch, last_account: Option<u64>, accou
     }
 }
 
-/// The currency to read a file's amounts in again, now that its
-/// statements go into an account in `account`: `Some` only if the file
-/// names none (QIF, a table without a currency column) and they were read
-/// in another (`read_in`).
-pub fn currency_to_read(names_currency: bool, read_in: Currency, account: Option<Currency>) -> Option<Currency> {
-    account.filter(|account| !names_currency && *account != read_in)
-}
-
-/// A reading of a file again in another currency: which file (of the
-/// dialog's), which reading of it, in which currency.
+/// A reading of a file again in another currency: for which Statements
+/// page ([`StatementPages`]), which reading of it, in which currency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadToken {
-    file: u64,
+    page: u64,
     reading: u64,
     pub currency: Currency,
 }
@@ -392,25 +385,36 @@ pub struct ReadToken {
 /// in another one that is under way. A file whose amounts name no currency
 /// (QIF, a table without a currency column) follows the account its
 /// statements go into: an existing account's currency, or the one chosen
-/// for a new account. Only the answer to the latest reading of the file
-/// the dialog shows counts: one for an earlier choice, or for another file
-/// chosen meanwhile, is dropped.
+/// for a new account. Only the answer to the latest reading for the page
+/// the dialog shows counts: one for an earlier choice, or for a page left
+/// meanwhile, is dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CurrencyReading {
-    file: u64,
+    page: u64,
     names_currency: bool,
     read_in: Currency,
     readings: u64,
     pending: Option<ReadToken>,
 }
 
-impl CurrencyReading {
-    /// The statements of the dialog's file number `file`, read in
-    /// `read_in`; `names_currency` if the file says its currency.
-    pub fn new(file: u64, names_currency: bool, read_in: Currency) -> Self {
-        CurrencyReading { file, names_currency, read_in, readings: 0, pending: None }
-    }
+/// Numbers the dialog's Statements pages: each page's readings are its
+/// own, so a reading for a page that was left (Back, another mapping, another
+/// file) is never applied to the one shown.
+#[derive(Debug, Default)]
+pub struct StatementPages {
+    shown: u64,
+}
 
+impl StatementPages {
+    /// The readings of a new Statements page, whose statements are read in
+    /// `read_in`; `names_currency` if the file says its currency.
+    pub fn page(&mut self, names_currency: bool, read_in: Currency) -> CurrencyReading {
+        self.shown += 1;
+        CurrencyReading { page: self.shown, names_currency, read_in, readings: 0, pending: None }
+    }
+}
+
+impl CurrencyReading {
     /// Whether the user may choose a new account's currency: the file
     /// names none.
     pub fn chooses_currency(&self) -> bool {
@@ -436,7 +440,7 @@ impl CurrencyReading {
             return None;
         }
         self.readings += 1;
-        let token = ReadToken { file: self.file, reading: self.readings, currency: wanted };
+        let token = ReadToken { page: self.page, reading: self.readings, currency: wanted };
         self.pending = Some(token);
         Some(token)
     }
@@ -717,16 +721,33 @@ pub fn preview_with_choices(
     today: Date,
     now: Timestamp,
 ) -> ImportResult {
+    settle(known, choices, |decisions| {
+        let mut copy = snapshot.clone();
+        preview_import(&mut copy, statements, account_id, decisions, today, now)
+    })
+}
+
+/// Previews with `preview` until the pairs found are those the decisions
+/// were made for. With today's merge the pairs don't depend on the
+/// decisions (they are found before any is applied, and the statements of
+/// one file share their source), so two passes settle; the loop doesn't
+/// rely on that. One that doesn't settle is the last pass's result, said
+/// in the log: the import then decides about the pairs it shows.
+fn settle(
+    known: &[PossibleDuplicate],
+    choices: &DuplicateChoices,
+    mut preview: impl FnMut(&DuplicateDecisions) -> ImportResult,
+) -> ImportResult {
     let mut known = known.to_vec();
     let mut result = ImportResult::default();
     for _ in 0..MOST_PREVIEW_PASSES {
-        let mut copy = snapshot.clone();
-        result = preview_import(&mut copy, statements, account_id, &choices.decisions(&known), today, now);
+        result = preview(&choices.decisions(&known));
         if result.possible_duplicates == known {
-            break;
+            return result;
         }
         known.clone_from(&result.possible_duplicates);
     }
+    log::warn!("The preview of an import found other possible duplicates on each of {MOST_PREVIEW_PASSES} passes");
     result
 }
 
@@ -1421,14 +1442,16 @@ mod tests {
         assert_eq!(hint(&NoIdentifier, Choice::NewAccount), None);
     }
 
-    /// Only the answer to the latest reading of the file shown counts: one
-    /// for an earlier choice, or of another file, is dropped (review of
-    /// slice 5, 1).
+    /// Only the answer to the latest reading for the page shown counts:
+    /// one for an earlier choice, or for a page left meanwhile, is dropped
+    /// (review of slice 5, 1; re-check 1: Back, another mapping of the same
+    /// file, Continue made a page whose readings had the same numbers).
     #[test]
     fn only_the_latest_reading_again_counts() {
         let usd = Currency::new("USD").unwrap();
         let chf = Currency::new("CHF").unwrap();
-        let mut reading = CurrencyReading::new(1, false, Currency::EUR);
+        let mut pages = StatementPages::default();
+        let mut reading = pages.page(false, Currency::EUR);
         assert!(reading.chooses_currency());
         let to_usd = reading.follow(Some(usd)).expect("read again");
         assert!(reading.is_reading());
@@ -1438,19 +1461,23 @@ mod tests {
         assert!(reading.finished(to_chf));
         assert_eq!((reading.currency(), reading.is_reading()), (chf, false));
 
-        // Another file chosen meanwhile: its own state, an old token fails.
-        let mut next = CurrencyReading::new(2, false, Currency::EUR);
-        let stale = reading.follow(Some(usd)).unwrap();
-        assert!(!next.finished(stale), "of the file before");
+        // The same file mapped again: a page of its own, with the same
+        // choices; the earlier page's reading is refused.
+        let mut earlier = pages.page(false, Currency::EUR);
+        let stale = earlier.follow(Some(usd)).unwrap();
+        let mut next = pages.page(false, Currency::EUR);
+        let current = next.follow(Some(usd)).unwrap();
+        assert!(!next.finished(stale), "of the page left");
+        assert!(next.finished(current));
         // Back to the currency the statements are in: nothing to read.
-        let back = next.follow(Some(usd)).unwrap();
-        assert_eq!(next.follow(Some(Currency::EUR)), None);
+        let back = next.follow(Some(chf)).unwrap();
+        assert_eq!(next.follow(Some(usd)), None);
         assert!(!next.is_reading() && !next.finished(back));
         let failed = next.follow(Some(chf)).unwrap();
         next.failed(failed);
-        assert_eq!(next.currency(), Currency::EUR);
+        assert_eq!(next.currency(), usd);
         // A file that names its currency is never read again.
-        assert_eq!(CurrencyReading::new(3, true, Currency::EUR).follow(Some(usd)), None);
+        assert_eq!(pages.page(true, Currency::EUR).follow(Some(usd)), None);
     }
 
     /// A file without a currency follows its target: an existing account's
@@ -1463,7 +1490,7 @@ mod tests {
         let mut database = Database::default();
         let dollars = database.add_account("Bank", "Dollars".into(), AccountType::Checking, Money::zero(usd));
         let euros = statement(None, 1, "QIF, read as euros");
-        let mut reading = CurrencyReading::new(1, false, Currency::EUR);
+        let mut reading = StatementPages::default().page(false, Currency::EUR);
         let preselected = Target::Existing(dollars);
         assert_eq!(reading.follow(target_currency(&database, &preselected)).map(|t| t.currency), Some(usd));
 
@@ -1514,6 +1541,35 @@ mod tests {
         assert_eq!((imported.summary.left_out, imported.summary.imported), (0, 1));
     }
 
+    /// The loop previews again until the pairs are those its decisions name:
+    /// a preview whose pairs follow the decisions settles on the third pass,
+    /// one that never settles stops after the last (re-check 5).
+    #[test]
+    fn previews_are_made_again_until_their_pairs_settle() {
+        use kontofux_core::DuplicateConfidence::Strong;
+        let pair = |entry| PossibleDuplicate { statement: 0, entry, existing: 100 + entry as u64, confidence: Strong };
+        let result =
+            |pairs: Vec<PossibleDuplicate>| ImportResult { possible_duplicates: pairs, ..ImportResult::default() };
+        let choices = DuplicateChoices::default();
+        // Leaving out entry 0 pairs entry 1 anew.
+        let mut passes = Vec::new();
+        let settled = settle(&[], &choices, |decisions| {
+            let skipped = |entry| decisions.decision(&pair(entry)) == Some(DuplicateDecision::Skip);
+            let found = if skipped(0) { vec![pair(0), pair(1)] } else { vec![pair(0)] };
+            passes.push(found.len());
+            result(found)
+        });
+        assert_eq!(passes, [1, 2, 2], "the third pass finds the second pass's pairs");
+        assert_eq!(settled.possible_duplicates, [pair(0), pair(1)]);
+
+        let mut count = 0;
+        let unsettled = settle(&[], &choices, |_| {
+            count += 1;
+            result(vec![pair(count)])
+        });
+        assert_eq!((count, unsettled.possible_duplicates.as_slice()), (MOST_PREVIEW_PASSES, &[pair(4)][..]));
+    }
+
     /// A profile deleted while the dialog was open is saved anew, not lost.
     #[test]
     fn updating_a_deleted_profile_saves_it_anew() {
@@ -1543,18 +1599,6 @@ mod tests {
         assert_eq!(ProfileSave::LastAccount(99).apply(&mut db, giro), None);
     }
 
-    #[test]
-    fn a_file_without_a_currency_is_read_again_in_the_account_s() {
-        let usd = Currency::new("USD").unwrap();
-        assert_eq!(currency_to_read(false, Currency::EUR, Some(usd)), Some(usd));
-        assert_eq!(currency_to_read(false, usd, Some(usd)), None, "read so already");
-        assert_eq!(currency_to_read(true, Currency::EUR, Some(usd)), None, "the file names its own");
-        assert_eq!(currency_to_read(false, Currency::EUR, None), None, "a new account");
-    }
-
-    /// A strong pair starts left out, a weak one imported; only what the
-    /// user switched is decided, so an untouched weak pair is imported and
-    /// marked.
     #[test]
     fn possible_duplicates_are_left_out_or_imported_as_the_switches_say() {
         use kontofux_core::DuplicateConfidence::{Strong, Weak};

@@ -73,7 +73,8 @@ use kontofux_app::import_dialog::{
     duplicate_pairs, duplicates_text, format_name, group_description, group_statements, hint, hint_text,
     import_accounts, initial_choice, offered_match, preview_text, preview_with_choices, read_limited, read_outcome,
     rereading_text, result_text, statement_title, table_choice, Choice, CurrencyReading, DuplicateChoices,
-    DuplicatePair, FileAccount, ImportPlan, NewAccountDraft, ProfileSave, ReadOutcome, ReadToken, Target,
+    DuplicatePair, FileAccount, ImportPlan, NewAccountDraft, ProfileSave, ReadOutcome, ReadToken, StatementPages,
+    Target,
 };
 use kontofux_app::import_history::import_format_name;
 use kontofux_app::import_table::{unreadable_text, TableImport};
@@ -300,6 +301,8 @@ struct Import {
     /// Which file of the dialog is shown (counted), so that an answer to a
     /// reading of an earlier one is dropped.
     files: Cell<u64>,
+    /// Numbers the Statements pages, so a reading for one left is dropped.
+    pages: RefCell<StatementPages>,
     /// The currency the statements shown are read in, and a reading in
     /// another one under way (Import waits for it).
     currency: RefCell<Option<CurrencyReading>>,
@@ -398,6 +401,7 @@ impl Import {
             unreadable: Cell::new(0),
             mapping: Cell::new(false),
             files: Cell::new(0),
+            pages: RefCell::default(),
             currency: RefCell::default(),
             review: RefCell::default(),
             columns: RefCell::default(),
@@ -701,15 +705,18 @@ impl Import {
         let groups = group_statements(&statements);
         let mut rows = Vec::with_capacity(groups.len());
         let mut names: Vec<String> = Vec::new();
-        let reading = match (self.source.get(), self.table.borrow().as_ref()) {
-            (Source::Table, Some(table)) => {
-                CurrencyReading::new(self.files.get(), table.names_currency(), table.currency())
+        let reading = {
+            let mut pages = self.pages.borrow_mut();
+            match (self.source.get(), self.table.borrow().as_ref()) {
+                (Source::Table, Some(table)) => pages.page(table.names_currency(), table.currency()),
+                (Source::Qif, _) => pages.page(false, self.hints.get().currency.unwrap_or(Currency::EUR)),
+                _ => pages.page(true, Currency::EUR),
             }
-            (Source::Qif, _) => {
-                CurrencyReading::new(self.files.get(), false, self.hints.get().currency.unwrap_or(Currency::EUR))
-            }
-            _ => CurrencyReading::new(self.files.get(), true, Currency::EUR),
         };
+        // A new account's currency is chosen only where one group's
+        // statements are read again in it; with several, each new account
+        // takes the file's.
+        let chooses_currency = reading.chooses_currency() && groups.len() == 1;
         let last_account = self.table.borrow().as_ref().and_then(TableImport::saved_profile).and_then(|id| {
             app.with_database(|db| db.import_profile(id).and_then(|saved| saved.last_account)).flatten()
         });
@@ -742,7 +749,7 @@ impl Import {
                 let details = FileAccount::of(&members);
                 let draft = NewAccountDraft::suggested(&session.database, details.clone(), None, &names);
                 names.push(draft.name.clone());
-                let new_account = self.new_account_rows(details, &reading);
+                let new_account = self.new_account_rows(details, &reading, chooses_currency);
                 new_account.fill(&draft);
                 let preview = plain_text::action_row(&gettext("Preview"), "");
                 let duplicates = plain_text::action_row(&gettext("Possible Duplicates"), "");
@@ -797,7 +804,12 @@ impl Import {
     }
 
     /// The (hidden) fields of a new account for the account `details`.
-    fn new_account_rows(&self, details: FileAccount, reading: &CurrencyReading) -> NewAccountRows {
+    fn new_account_rows(
+        &self,
+        details: FileAccount,
+        reading: &CurrencyReading,
+        chooses_currency: bool,
+    ) -> NewAccountRows {
         let currency = plain_text::entry_row(&gettext("Currency"));
         currency.set_text(reading.currency().as_str());
         let account_type = plain_text::combo_row(&gettext("Type"));
@@ -819,7 +831,11 @@ impl Import {
         let balance = plain_text::entry_row(&gettext("Current Balance (Optional)"));
         balance.set_input_purpose(gtk::InputPurpose::Number);
         NewAccountRows {
-            taken_over: plain_text::action_row(&gettext("Taken from the File"), &details.summary()),
+            // Without a currency the file doesn't name: it is chosen.
+            taken_over: plain_text::action_row(
+                &gettext("Taken from the File"),
+                &FileAccount { currency: details.currency.filter(|_| !chooses_currency), ..details.clone() }.summary(),
+            ),
             details,
             name: plain_text::entry_row(&gettext("Name")),
             account_type,
@@ -828,7 +844,7 @@ impl Import {
             no_balance,
             balance,
             currency,
-            chooses_currency: reading.chooses_currency(),
+            chooses_currency,
             name_typed: Rc::default(),
             group_chosen: Rc::default(),
             filling: Rc::default(),
@@ -880,9 +896,15 @@ impl Import {
                 import.update_button();
             }
         });
+        // In the currency chosen for the account (the file's where it names
+        // one).
         crate::amount_entry::connect_amount_formatting(&fields.balance, self.number_format, {
-            let currency = fields.details.currency();
-            move || Some(currency)
+            let (chosen, chooses, own) =
+                (fields.currency.downgrade(), fields.chooses_currency, fields.details.currency());
+            move || match chooses {
+                true => chosen.upgrade().and_then(|row| kontofux_app::amount_entry::parse_currency(&row.text())),
+                false => Some(own),
+            }
         });
     }
 
