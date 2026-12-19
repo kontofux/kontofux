@@ -504,7 +504,6 @@ pub(crate) async fn confirm_switches(
     source: &str,
     kind: &ConnectionKind,
 ) -> Option<Vec<(BankAccount, LinkDecision)>> {
-    let today = kontofux_app::dates::today();
     for (_, decision) in &mut decisions {
         let LinkDecision::Switch { account, start } = decision else {
             continue;
@@ -528,10 +527,8 @@ pub(crate) async fn confirm_switches(
         if dialog.choose_future(parent).await != "switch" {
             return None;
         }
-        if let Some(calendar) = calendar {
-            let day = crate::dates::from_glib(&calendar.date()).unwrap_or(today);
-            *start = SwitchStart::From(day.min(today));
-        }
+        let picked = calendar.and_then(|calendar| crate::dates::from_glib(&calendar.date()));
+        *start = question.start(picked);
     }
     Some(decisions)
 }

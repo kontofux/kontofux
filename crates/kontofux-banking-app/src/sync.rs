@@ -212,8 +212,10 @@ fn account_fetch(
     (balances || transactions).then(|| AccountFetch {
         account: account_ref,
         balances,
-        transactions: transactions
-            .then(|| transaction_range(link, database.oldest_synced_pending(link.account_id), options)),
+        transactions: transactions.then(|| {
+            let oldest_pending = database.oldest_synced_pending(link.account_id);
+            transaction_range(link, oldest_pending, database.keeps_bookings_from(link), options)
+        }),
         holdings: false,
         depot_movements: None,
     })
@@ -276,9 +278,15 @@ pub fn account_ref(connection: &BankConnection, link: &AccountLink) -> AccountRe
 /// keeps more of what banks say, it reads the first sync's range again
 /// ([`AccountLink::backfill_due`], until a read is complete). A link that
 /// took its account over from another source goes on as if it had synced
-/// the day before its first one, and never asks for the days its syncs
-/// leave out ([`AccountLink::keeps_bookings_from`]).
-pub fn transaction_range(link: &AccountLink, oldest_pending: Option<Date>, options: SyncOptions) -> DateRange {
+/// the day before its first one, and never asks for the days before
+/// `keeps_from`, which its syncs leave out
+/// ([`kontofux_core::Database::keeps_bookings_from`]).
+pub fn transaction_range(
+    link: &AccountLink,
+    oldest_pending: Option<Date>,
+    keeps_from: Option<Date>,
+    options: SyncOptions,
+) -> DateRange {
     let first_sync_from = options.today.add_days(1 - FIRST_SYNC_DAYS);
     let reach_back = match link.backfill_due {
         true => Some(first_sync_from),
@@ -286,7 +294,7 @@ pub fn transaction_range(link: &AccountLink, oldest_pending: Option<Date>, optio
     };
     let synced_through = link.synced_through.or_else(|| link.source_start.map(|start| start.add_days(-1)));
     let range = sync_range(synced_through, reach_back, options);
-    match link.keeps_bookings_from() {
+    match keeps_from {
         Some(first) => DateRange { from: range.from.max(first).min(options.today), ..range },
         None => range,
     }

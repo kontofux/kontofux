@@ -324,24 +324,24 @@ fn link(synced_through: Option<Date>) -> AccountLink {
 
 #[test]
 fn the_first_sync_covers_the_last_ninety_days() {
-    let range = transaction_range(&link(None), None, options());
+    let range = transaction_range(&link(None), None, None, options());
     assert_eq!(range, DateRange { from: day(2, 20), to: Some(TODAY) });
     assert_eq!(range.from.days_until(TODAY) + 1, FIRST_SYNC_DAYS);
 }
 
 #[test]
 fn later_syncs_overlap_the_last_one() {
-    assert_eq!(transaction_range(&link(Some(day(5, 15))), None, options()).from, day(5, 5));
+    assert_eq!(transaction_range(&link(Some(day(5, 15))), None, None, options()).from, day(5, 5));
     // A long pause is caught up completely.
-    assert_eq!(transaction_range(&link(Some(day(1, 15))), None, options()).from, day(1, 5));
+    assert_eq!(transaction_range(&link(Some(day(1, 15))), None, None, options()).from, day(1, 5));
 }
 
 #[test]
 fn the_range_reaches_back_to_stored_pending_entries_but_not_beyond_the_first_sync_range() {
     let synced = link(Some(day(5, 15)));
-    assert_eq!(transaction_range(&synced, Some(day(4, 30)), options()).from, day(4, 30));
-    assert_eq!(transaction_range(&synced, Some(day(5, 12)), options()).from, day(5, 5));
-    assert_eq!(transaction_range(&synced, Some(day(1, 2)), options()).from, day(5, 5));
+    assert_eq!(transaction_range(&synced, Some(day(4, 30)), None, options()).from, day(4, 30));
+    assert_eq!(transaction_range(&synced, Some(day(5, 12)), None, options()).from, day(5, 5));
+    assert_eq!(transaction_range(&synced, Some(day(1, 2)), None, options()).from, day(5, 5));
 }
 
 /// After an update that keeps more of what banks say: once as far back as
@@ -350,12 +350,12 @@ fn the_range_reaches_back_to_stored_pending_entries_but_not_beyond_the_first_syn
 fn an_update_reads_the_first_sync_range_once_more() {
     let due = |link: AccountLink| AccountLink { backfill_due: true, ..link };
     let synced = due(link(Some(day(5, 15))));
-    assert_eq!(transaction_range(&synced, None, options()).from, day(2, 20));
-    assert_eq!(transaction_range(&synced, Some(day(4, 30)), options()).from, day(2, 20));
+    assert_eq!(transaction_range(&synced, None, None, options()).from, day(2, 20));
+    assert_eq!(transaction_range(&synced, Some(day(4, 30)), None, options()).from, day(2, 20));
     let long_ago = due(link(Some(day(1, 15))));
-    assert_eq!(transaction_range(&long_ago, None, options()).from, day(1, 5), "further back if that is due");
+    assert_eq!(transaction_range(&long_ago, None, None, options()).from, day(1, 5), "further back if that is due");
     let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };
-    assert_eq!(transaction_range(&synced, None, older).from, day(1, 1));
+    assert_eq!(transaction_range(&synced, None, None, older).from, day(1, 1));
 
     let depot = due(AccountLink { depot_synced_through: Some(day(5, 15)), ..link(None) });
     assert_eq!(depot_movement_range(&depot, options()).from, day(2, 20));
@@ -367,9 +367,9 @@ fn an_update_reads_the_first_sync_range_once_more() {
 #[test]
 fn older_history_can_be_requested() {
     let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };
-    assert_eq!(transaction_range(&link(Some(day(5, 15))), None, older).from, day(1, 1));
+    assert_eq!(transaction_range(&link(Some(day(5, 15))), None, None, older).from, day(1, 1));
     let newer = SyncOptions { history_from: Some(day(5, 18)), ..options() };
-    assert_eq!(transaction_range(&link(Some(day(5, 15))), None, newer).from, day(5, 5));
+    assert_eq!(transaction_range(&link(Some(day(5, 15))), None, None, newer).from, day(5, 5));
 }
 
 /// One source per account: a link that took its account over asks from
@@ -377,26 +377,44 @@ fn older_history_can_be_requested() {
 #[test]
 fn a_switched_link_asks_from_its_overlap_and_never_earlier() {
     let switched = |synced_through| AccountLink { source_start: Some(day(5, 10)), ..link(synced_through) };
-    assert_eq!(transaction_range(&switched(None), None, options()).from, day(4, 30), "ten days before");
-    assert_eq!(transaction_range(&switched(Some(day(5, 15))), None, options()).from, day(5, 5), "as ever");
+    let overlap = Some(day(4, 30));
+    let range = |link: &AccountLink, pending, keeps, options| transaction_range(link, pending, keeps, options).from;
+    assert_eq!(range(&switched(None), None, overlap, options()), day(4, 30), "ten days before");
+    assert_eq!(range(&switched(Some(day(5, 15))), None, overlap, options()), day(5, 5), "as ever");
     let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };
-    assert_eq!(transaction_range(&switched(None), Some(day(4, 1)), older).from, day(4, 30));
+    assert_eq!(range(&switched(None), Some(day(4, 1)), overlap, older), day(4, 30));
     // Past the overlap: from its first day on.
-    assert_eq!(transaction_range(&switched(Some(day(5, 20))), None, older).from, day(5, 10));
+    assert_eq!(range(&switched(Some(day(5, 20))), None, Some(day(5, 10)), older), day(5, 10));
     let backfill = AccountLink { backfill_due: true, ..switched(Some(day(5, 20))) };
-    assert_eq!(transaction_range(&backfill, None, options()).from, day(5, 10));
+    assert_eq!(range(&backfill, None, Some(day(5, 10)), options()), day(5, 10));
     // A first day chosen long ago: from its overlap on, not just the last
     // ninety days.
     let long_ago = AccountLink { source_start: Some(day(1, 15)), ..link(None) };
-    assert_eq!(transaction_range(&long_ago, None, options()).from, day(1, 5));
+    assert_eq!(range(&long_ago, None, Some(day(1, 5)), options()), day(1, 5));
     // A first day chosen after today (a clock set back) still gives a range.
     let ahead = AccountLink { source_start: Some(day(12, 1)), ..link(None) };
-    assert_eq!(transaction_range(&ahead, None, options()), DateRange { from: TODAY, to: Some(TODAY) });
+    let today = DateRange { from: TODAY, to: Some(TODAY) };
+    assert_eq!(transaction_range(&ahead, None, Some(day(11, 21)), options()), today);
+}
+
+/// The plan takes the days a switched link keeps from the database.
+#[test]
+fn the_plan_asks_a_switched_account_from_its_overlap_on() {
+    let mut f = fixture();
+    f.db.account_links.iter_mut().filter(|link| link.account_id == f.giro).for_each(|link| {
+        link.source_start = Some(day(5, 10));
+        link.synced_through = None;
+    });
+
+    let plans = plan(&f.db, SyncScope::Account(f.giro), options(), everything());
+
+    let fetch = &plans[0].accounts[0].fetch;
+    assert_eq!(fetch.transactions.map(|range| range.from), Some(day(4, 30)));
 }
 
 #[test]
 fn a_clock_set_back_still_yields_a_valid_range() {
-    let range = transaction_range(&link(Some(day(12, 31))), None, options());
+    let range = transaction_range(&link(Some(day(12, 31))), None, None, options());
     assert_eq!(range, DateRange { from: TODAY, to: Some(TODAY) });
 }
 

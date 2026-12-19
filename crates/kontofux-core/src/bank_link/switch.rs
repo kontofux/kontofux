@@ -25,7 +25,7 @@
 use std::fmt;
 
 use super::LinkDecision;
-use crate::{AccountLink, AccountType, BankAccount, Database, Date, LinkError, TrackedStatus};
+use crate::{AccountLink, AccountType, BankAccount, Database, Date, LinkError, TrackedStatus, TransactionSource};
 
 /// How many days before a new source's first day its bookings are
 /// compared with the account's bookings from the earlier source (banks
@@ -70,28 +70,60 @@ impl fmt::Display for SwitchRefusal {
     }
 }
 
-impl AccountLink {
-    /// Whether this link took its account over from another source and its
+impl Database {
+    /// Whether `link` took its account over from another source and its
     /// syncs still compare the days before that with the account's
-    /// bookings: until it has fetched [`SOURCE_OVERLAP_DAYS`] days past
-    /// its first day.
-    pub fn in_source_overlap(&self) -> bool {
-        self.source_start.is_some_and(|start| {
-            self.synced_through.is_none_or(|through| through < start.add_days(SOURCE_OVERLAP_DAYS))
-        })
+    /// bookings: until it has fetched [`SOURCE_OVERLAP_DAYS`] days past its
+    /// first day, and as long as pending entries it brought in dated before
+    /// that day wait for their bookings.
+    pub fn in_source_overlap(&self, link: &AccountLink) -> bool {
+        let Some(start) = link.source_start else {
+            return false;
+        };
+        let recent = link.synced_through.is_none_or(|through| through < start.add_days(SOURCE_OVERLAP_DAYS));
+        let source = TransactionSource::BankSync { connection_id: link.connection_id };
+        recent
+            || self.transactions.iter().any(|tx| {
+                !tx.status.is_booked()
+                    && tx.provenance.source == source
+                    && tx.provenance.origin_account_id.unwrap_or(tx.account_id) == link.account_id
+                    && tx.booking_date < start
+            })
     }
 
-    /// The first day whose bookings this link's syncs keep, if it took its
+    /// The first day whose bookings `link`'s syncs keep, if it took its
     /// account over from another source: [`SOURCE_OVERLAP_DAYS`] before its
     /// first day while [`Self::in_source_overlap`], its first day after
     /// that. Earlier days are the earlier source's.
-    pub fn keeps_bookings_from(&self) -> Option<Date> {
-        let start = self.source_start?;
-        Some(if self.in_source_overlap() { start.add_days(-SOURCE_OVERLAP_DAYS) } else { start })
+    pub fn keeps_bookings_from(&self, link: &AccountLink) -> Option<Date> {
+        let start = link.source_start?;
+        Some(if self.in_source_overlap(link) { start.add_days(-SOURCE_OVERLAP_DAYS) } else { start })
     }
-}
 
-impl Database {
+    /// The booking date of the latest booked transaction of the account
+    /// `account_id` that the connection `connection_id` brought in (also
+    /// where the user moved it since); `None` without one.
+    pub fn latest_booking_from(&self, account_id: u64, connection_id: u64) -> Option<Date> {
+        let source = TransactionSource::BankSync { connection_id };
+        self.transactions
+            .iter()
+            .filter(|tx| tx.status.is_booked() && tx.provenance.source == source)
+            .filter(|tx| tx.provenance.origin_account_id.unwrap_or(tx.account_id) == account_id)
+            .map(|tx| tx.booking_date)
+            .max()
+    }
+
+    /// The booking date of the latest booked transaction of the account
+    /// `account_id` from a bank or a file; `None` without one.
+    pub fn latest_booking(&self, account_id: u64) -> Option<Date> {
+        self.transactions
+            .iter()
+            .filter(|tx| tx.status.is_booked() && tx.provenance.source != TransactionSource::Manual)
+            .filter(|tx| tx.provenance.origin_account_id.unwrap_or(tx.account_id) == account_id)
+            .map(|tx| tx.booking_date)
+            .max()
+    }
+
     /// Why the account `account_id` can't switch to the connection
     /// `connection_id` (`None`: one not stored yet, being set up), which
     /// reports it as `remote`; `None` if it can.
@@ -129,25 +161,39 @@ impl Database {
     }
 
     /// How a switch of the account `account_id` starts unless the user
-    /// chooses otherwise: after its earlier source's last day, or `today`
-    /// if that never fetched transactions.
+    /// chooses otherwise: after its earlier source's last day; if that never
+    /// fetched all of a range, from the day it took the account over itself
+    /// or the day after its latest booking, whichever is earlier, else
+    /// `today` (never later), so no days are left to no source.
     pub fn default_switch_start(&self, account_id: u64, today: Date) -> SwitchStart {
-        match self.account_link(account_id).and_then(|link| link.synced_through) {
-            Some(_) => SwitchStart::Continue,
-            None => SwitchStart::From(today),
+        let Some(link) = self.account_link(account_id) else {
+            return SwitchStart::From(today);
+        };
+        if link.synced_through.is_some() {
+            return SwitchStart::Continue;
         }
+        let after_latest = self.latest_booking_from(account_id, link.connection_id).map(|day| day.add_days(1));
+        let first = [link.source_start, after_latest].into_iter().flatten().min();
+        SwitchStart::From(first.unwrap_or(today).min(today))
     }
 
     /// The first day of the account `account_id`'s bookings from a new
     /// source starting as `start` says; `None` if the account isn't linked
     /// or `start` doesn't fit its earlier source: [`SwitchStart::Continue`]
-    /// needs one that fetched transactions, [`SwitchStart::From`] one that
-    /// never did (a later day would leave days out, an earlier one fetch
-    /// the earlier source's days again).
+    /// needs one that fetched transactions and goes on after the later of
+    /// its last fetched day and its latest booking (a bank books on the
+    /// next business day too), [`SwitchStart::From`] one that never did (a
+    /// later day would leave days out, an earlier one fetch the earlier
+    /// source's days again).
     pub fn switch_day(&self, account_id: u64, start: SwitchStart) -> Option<Date> {
         let link = self.account_link(account_id)?;
         match (start, link.synced_through) {
-            (SwitchStart::Continue, Some(through)) => Some(through.add_days(1)),
+            (SwitchStart::Continue, Some(through)) => {
+                // A booking dated far ahead (bad data) isn't believed.
+                let latest = self.latest_booking_from(account_id, link.connection_id);
+                let believed = latest.map(|latest| latest.min(through.add_days(SOURCE_OVERLAP_DAYS)));
+                Some(believed.map_or(through, |latest| latest.max(through)).add_days(1))
+            }
             (SwitchStart::From(day), None) => Some(day),
             _ => None,
         }

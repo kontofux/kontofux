@@ -2996,7 +2996,9 @@ identifier, and their texts differ or are missing). When a connection
 reports an account another connection keeps up to date,
 `Database::propose_account_links` says so: `LinkedElsewhere` for an equal
 IBAN (the link's or the account's) under another connection of any
-backend, also two FinTS logins of a joint account; `MaybeLinkedElsewhere`,
+backend, also two FinTS logins of a joint account, of the same currency
+(where both are known) and kind (securities account or not: a pocket of
+another currency under one IBAN is another account); `MaybeLinkedElsewhere`,
 a hint, for a bank account without an IBAN with the type, currency and
 last four digits of its number of one kept elsewhere. The accounts page
 (`kontofux_app::source_switch`, `bank_setup::row_choices`) asks which should
@@ -3014,32 +3016,44 @@ statements, the bank's services; else its statement schedule).
 replaces the link in one change, which the app makes with a backup before
 it (`BackupReason::BeforeSourceSwitch`) and an undo: the old connection
 keeps its other accounts and the finished orders' history; the new link
-starts fresh, with `source_start` the day after the old link's
-`synced_through` (`SwitchStart::Continue`), or a day the user chooses if it
-never fetched transactions (`SwitchStart::From`). Its syncs
-(`Database::apply_sync_batch`, `sync/overlap.rs`):
+starts fresh, with `source_start` the day after the later of the old
+link's `synced_through` and its latest booking on the account (banks book
+on the next business day; at most 10 days later is believed),
+`SwitchStart::Continue`, or a day the user chooses if it never fetched a
+whole range (`SwitchStart::From`; preselected and the latest allowed: the
+day it took the account over itself or the day after its latest booking,
+whichever is earlier, else today, so no days are left to no source).
+Its syncs (`Database::apply_sync_batch`,
+`sync/overlap.rs`):
 
-- leave out (and count, `SyncSummary::left_out_before_source`) entries dated
-  before `AccountLink::keeps_bookings_from`: `SOURCE_OVERLAP_DAYS` (10)
-  before `source_start` while `AccountLink::in_source_overlap` (until the
-  link synced through `source_start + 10`), `source_start` itself after
-  that, so an older range asked for later never brings the earlier
+- leave out (and count, `SyncSummary::left_out_before_source`; the first
+  sync after a switch says once how many the account has from its earlier
+  source and how many it never had, `SyncSummary::switch_left_out`)
+  entries dated before `Database::keeps_bookings_from`:
+  `SOURCE_OVERLAP_DAYS` (10) before `source_start` while
+  `Database::in_source_overlap` (until the link synced through
+  `source_start + 10`, and as long as pending entries it brought in dated
+  before `source_start` wait for their bookings), `source_start` itself
+  after that, so an older range asked for later never brings the earlier
   source's days in twice; `sync::transaction_range` never asks for them;
-- in the overlap before `source_start`, take booked entries the usual
-  rules (with the cross-source keys) don't recognise as the account's
-  booking from another source (not one entered by hand) of the same amount
-  at most 3 days away if that is the only one and no other entry of the
-  overlap is that near to it (left out, counted as a duplicate); every
-  other one is stored and marked `POSSIBLE_DUPLICATE`
+- in the overlap (`source_start − 10` to `source_start + 3`), take a booked
+  entry the usual rules (with the cross-source keys) don't recognise as the
+  account's booking from another source (not one entered by hand) of the
+  same amount at most 3 days away only if that is the only one, no other
+  booked entry of the whole batch (also those left out, and those after the
+  overlap) is that near to it, and the batch reported the days around it
+  completely; such an entry is left out (counted as a duplicate) unless it
+  succeeds a pending entry, then it is that one's booking. Every other one
+  is stored and marked `POSSIBLE_DUPLICATE`
   (`SyncSummary::possible_duplicates`), unless no booking of another
-  source is left over near the overlap (then none can be one) or it
-  succeeds a pending entry of the earlier source (that one hadn't booked
-  it);
+  source is left over near the overlap (then none can be one), it is dated
+  from `source_start` on with no such booking near it, or it succeeds a
+  pending entry of the earlier source (that one hadn't booked it);
 - from `source_start` on, take entries as for any link; pending entries of
   the earlier source in the range are replaced by the existing rules, and
   the user's edits move to their successor.
 
-The sync's report notes both counts per account. Switching back is the
+The sync's report notes the counts per account. Switching back is the
 same procedure. An account kept twice is one account at the bank
 (`Database::bank_account_of`, `twins_of`): importing a statement for it is
 ambiguous, it is one recipient (its original) and none from itself, its

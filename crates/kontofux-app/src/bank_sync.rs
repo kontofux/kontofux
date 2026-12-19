@@ -282,8 +282,7 @@ impl SyncReport {
                 self.failures.push(Failure { subject: name.clone(), message, bank_message: None });
             }
             // What one source per account left out or marked.
-            for message in crate::source_switch::sync_notes(summary.left_out_before_source, summary.possible_duplicates)
-            {
+            for message in crate::source_switch::sync_notes(summary.switch_left_out, summary.possible_duplicates) {
                 self.notices.push(Failure { subject: name.clone(), message, bank_message: None });
             }
         }
@@ -657,9 +656,11 @@ mod tests {
     #[test]
     fn what_a_switched_account_left_out_or_marked_is_noticed_without_failing() {
         let mut report = SyncReport::default();
+        let left_out = kontofux_core::SwitchLeftOut { first_day: Date::new(2026, 5, 11).unwrap(), known: 2, other: 0 };
         let summary = SyncSummary {
             new_transactions: 3,
             left_out_before_source: 2,
+            switch_left_out: Some(left_out),
             possible_duplicates: 1,
             ..SyncSummary::default()
         };
@@ -671,9 +672,10 @@ mod tests {
         assert!(report.failures.is_empty());
         assert_eq!(report.notices.len(), 2);
         assert!(report.notices[0].message.starts_with("2 older bookings were left out"));
-        assert!(report.notices[1].message.starts_with("1 booking from the days before the switch"));
+        assert!(report.notices[1].message.starts_with("1 booking from the days around the switch"));
         assert_eq!(report.notices[1].subject, "Giro");
-        let quiet = SyncSummary { new_transactions: 3, ..SyncSummary::default() };
+        // Later syncs leave out silently what the first one said.
+        let quiet = SyncSummary { new_transactions: 3, left_out_before_source: 4, ..SyncSummary::default() };
         let mut report = SyncReport::default();
         report.add_account(
             "Giro".into(),

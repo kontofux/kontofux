@@ -154,6 +154,42 @@ fn the_switch_question_says_what_happens_to_the_bookings() {
     assert_eq!(question.first_day, Some(today), "a day to choose, today preselected");
     assert!(question.body.contains("Sparkasse never fetched its transactions"));
     assert_eq!(SwitchQuestion::of(&s.db, 99, "Aggregator", &plugin(), start), None);
+
+    // The day chosen: earlier is fine, later never (it would leave days out).
+    let earlier = Date::new(2026, 5, 1).unwrap();
+    assert_eq!(question.start(Some(earlier)), SwitchStart::From(earlier));
+    assert_eq!(question.start(Some(Date::new(2026, 6, 1).unwrap())), SwitchStart::From(today));
+    assert_eq!(question.start(None), SwitchStart::From(today));
+}
+
+#[test]
+fn switching_on_from_a_source_that_never_synced_says_until_when_the_bookings_go() {
+    let mut s = setup();
+    s.db.switch_account_source(s.giro, s.aggregator, &remote(Some(IBAN)), SwitchStart::Continue).unwrap();
+    let booking = kontofux_core::Transaction {
+        id: 1,
+        account_id: s.giro,
+        booking_date: Date::new(2026, 5, 19).unwrap(),
+        provenance: kontofux_core::TransactionProvenance {
+            source: kontofux_core::TransactionSource::BankSync { connection_id: s.bank },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    s.db.transactions.push(booking);
+    let start = s.db.default_switch_start(s.giro, Date::new(2026, 5, 30).unwrap());
+    assert_eq!(start, SwitchStart::From(Date::new(2026, 5, 21).unwrap()), "where the aggregator took over");
+
+    let question = SwitchQuestion::of(&s.db, s.giro, "Sparkasse", &fints(), start).unwrap();
+
+    assert!(question
+        .body
+        .contains(&format!("Its bookings so far go until {}", format_date(Date::new(2026, 5, 19).unwrap()))));
+    assert!(question.body.contains(&format!("{} at the latest", format_date(Date::new(2026, 5, 21).unwrap()))));
+    assert_eq!(question.start(None), start);
+    // Switching on to a source that synced: nothing to choose.
+    let question = SwitchQuestion::of(&s.db, s.giro, "Sparkasse", &fints(), SwitchStart::Continue).unwrap();
+    assert_eq!(question.start(Some(Date::new(2026, 5, 1).unwrap())), SwitchStart::Continue);
 }
 
 #[test]
@@ -168,8 +204,18 @@ fn the_summary_says_what_becomes_of_each_bank_account() {
 
 #[test]
 fn a_sync_notes_what_it_left_out_and_marked() {
-    assert!(sync_notes(0, 0).is_empty());
-    let notes = sync_notes(1, 3);
-    assert_eq!(notes[0], "1 older booking was left out: the account’s earlier connection kept it up to date then.");
-    assert!(notes[1].starts_with("3 bookings from the days before the switch"));
+    assert!(sync_notes(None, 0).is_empty());
+    let first_day = Date::new(2026, 5, 11).unwrap();
+    let notes = sync_notes(Some(kontofux_core::SwitchLeftOut { first_day, known: 1, other: 2 }), 3);
+    assert_eq!(notes[0], "1 older booking was left out: the account has it from its earlier connection.");
+    assert_eq!(
+        notes[1],
+        format!(
+            "2 bookings before {} were left out: the account takes this connection’s bookings from then on.",
+            format_date(first_day)
+        )
+    );
+    assert!(notes[2].starts_with("3 bookings from the days around the switch"));
+    let only_known = sync_notes(Some(kontofux_core::SwitchLeftOut { first_day, known: 1, other: 0 }), 0);
+    assert_eq!(only_known.len(), 1);
 }

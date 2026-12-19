@@ -339,18 +339,25 @@ impl Database {
 
     /// The accounts with `account`'s IBAN (their link's or their own) that
     /// a connection other than `connection_id` keeps up to date, in id
-    /// order.
+    /// order: of its currency, where both are known, and both securities
+    /// accounts or neither (a pocket of another currency under the same
+    /// IBAN is another account).
     fn linked_elsewhere(&self, connection_id: Option<u64>, account: &BankAccount) -> Vec<LinkedAt> {
         if non_empty(&account.iban).is_none() {
             return Vec::new();
         }
+        let depot = account.account_type.map(|kind| kind == AccountType::Depot);
         let mut linked: Vec<LinkedAt> = self
             .account_links
             .iter()
             .filter(|link| Some(link.connection_id) != connection_id)
             .filter(|link| {
-                same_iban(&link.iban, &account.iban)
-                    || self.account(link.account_id).is_some_and(|linked| same_iban(&linked.iban, &account.iban))
+                let Some(linked) = self.account(link.account_id) else {
+                    return false;
+                };
+                let same_kind = account.currency.is_none_or(|currency| currency == linked.currency())
+                    && depot.is_none_or(|depot| depot == (linked.account_type == AccountType::Depot));
+                same_kind && (same_iban(&link.iban, &account.iban) || same_iban(&linked.iban, &account.iban))
             })
             .map(|link| LinkedAt { account: link.account_id, connection: link.connection_id })
             .collect();

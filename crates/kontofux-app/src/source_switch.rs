@@ -214,7 +214,20 @@ impl SwitchQuestion {
                 gettext("Its bookings until {date} stay as {old} fetched them; {source} adds those from then on and marks any it may have twice.")
                     .replace("{date}", &format_date(first.add_days(-1)))
             }
-            _ => gettext("{old} never fetched its transactions. Choose the first day {source} adds bookings for."),
+            (_, first) => {
+                let latest = database.latest_booking(account_id);
+                let first = format_date(first.unwrap_or_else(crate::dates::today));
+                match latest {
+                    // Translators: {old} and {source} are bank connections'
+                    // names, {date} and {first} dates.
+                    Some(latest) => gettext("{old} never fetched a whole range of its transactions. Its bookings so far go until {date}. Choose the first day {source} adds bookings for, {first} at the latest.")
+                        .replace("{date}", &format_date(latest)),
+                    // Translators: {old} and {source} are bank connections'
+                    // names, {first} a date.
+                    None => gettext("{old} never fetched its transactions. Choose the first day {source} adds bookings for, {first} at the latest."),
+                }
+                .replace("{first}", &first)
+            }
         }
         .replace("{old}", &old)
         .replace("{source}", source);
@@ -230,6 +243,16 @@ impl SwitchQuestion {
             SwitchStart::Continue => None,
         };
         Some(Self { heading, body: body.join("\n\n"), first_day, confirm: gettext("_Switch") })
+    }
+
+    /// How the switch starts with the day the user `picked` (if asked):
+    /// never later than the day preselected, which leaves no day to no
+    /// source.
+    pub fn start(&self, picked: Option<Date>) -> SwitchStart {
+        match self.first_day {
+            Some(first) => SwitchStart::From(picked.map_or(first, |picked| picked.min(first))),
+            None => SwitchStart::Continue,
+        }
     }
 }
 
@@ -255,26 +278,40 @@ pub fn losses(database: &Database, account_id: u64, kind: &ConnectionKind) -> Ve
     losses
 }
 
-/// What a sync's summary notes about an account that left out the days of
-/// its earlier source (`left_out`) and marked bookings of the days just
-/// before the switch (`marked`), one sentence each.
-pub fn sync_notes(left_out: usize, marked: usize) -> Vec<String> {
+/// What a sync's summary notes about an account whose new source's first
+/// sync left out days (`left_out`, said once per switch) and that marked
+/// bookings of the days around the switch (`marked`), one sentence each.
+pub fn sync_notes(left_out: Option<kontofux_core::SwitchLeftOut>, marked: usize) -> Vec<String> {
     let mut notes = Vec::new();
-    if left_out > 0 {
-        notes.push(
-            ngettext(
-                "{n} older booking was left out: the account’s earlier connection kept it up to date then.",
-                "{n} older bookings were left out: the account’s earlier connection kept it up to date then.",
-                crate::bank_sync::count(left_out),
-            )
-            .replace("{n}", &left_out.to_string()),
-        );
+    if let Some(left_out) = left_out {
+        if left_out.known > 0 {
+            notes.push(
+                ngettext(
+                    "{n} older booking was left out: the account has it from its earlier connection.",
+                    "{n} older bookings were left out: the account has them from its earlier connection.",
+                    crate::bank_sync::count(left_out.known),
+                )
+                .replace("{n}", &left_out.known.to_string()),
+            );
+        }
+        if left_out.other > 0 {
+            notes.push(
+                // Translators: {date} is a date.
+                ngettext(
+                    "{n} booking before {date} was left out: the account takes this connection’s bookings from then on.",
+                    "{n} bookings before {date} were left out: the account takes this connection’s bookings from then on.",
+                    crate::bank_sync::count(left_out.other),
+                )
+                .replace("{n}", &left_out.other.to_string())
+                .replace("{date}", &format_date(left_out.first_day)),
+            );
+        }
     }
     if marked > 0 {
         notes.push(
             ngettext(
-                "{n} booking from the days before the switch may already be in the account from its earlier connection: it is marked as a possible duplicate.",
-                "{n} bookings from the days before the switch may already be in the account from its earlier connection: they are marked as possible duplicates.",
+                "{n} booking from the days around the switch may already be in the account from its earlier connection: it is marked as a possible duplicate.",
+                "{n} bookings from the days around the switch may already be in the account from its earlier connection: they are marked as possible duplicates.",
                 crate::bank_sync::count(marked),
             )
             .replace("{n}", &marked.to_string()),

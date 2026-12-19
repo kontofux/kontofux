@@ -419,3 +419,78 @@ fn a_separate_account_is_a_copy_of_the_original() {
     assert_eq!(s.db.link_bank_accounts(third, &[(remote("z", Some(IBAN)), unnamed)]), Err(LinkError::EmptyName));
     assert_eq!(s.db, before);
 }
+
+// -- Review fixes ---------------------------------------------------------------
+
+/// A pocket of another currency under the same IBAN, or a securities
+/// account where a current account is kept, is another account.
+#[test]
+fn another_currency_or_kind_under_the_iban_is_a_new_account() {
+    let s = setup();
+    let usd = BankAccount { currency: Some(Currency::new("USD").unwrap()), ..remote("x", Some(IBAN)) };
+    let depot = BankAccount { account_type: Some(AccountType::Depot), ..remote("y", Some(IBAN)) };
+    let unknown = BankAccount { currency: None, account_type: None, ..remote("z", Some(IBAN)) };
+
+    let proposals = s.db.propose_account_links(Some(s.second), &[usd, depot, unknown]);
+
+    assert_eq!(proposals[..2], [LinkProposal::New, LinkProposal::New]);
+    assert!(matches!(proposals[2], LinkProposal::LinkedElsewhere { .. }), "what isn't known doesn't differ");
+}
+
+/// A bank books on the next business day: the switch goes on after the
+/// latest booking, if that is later than the last day fetched (but not
+/// beyond what is believable).
+#[test]
+fn a_switch_continues_after_the_latest_booking_of_the_earlier_source() {
+    let mut s = setup();
+    let booked = |id: u64, day: Date| Transaction {
+        id,
+        account_id: s.giro,
+        amount: Money::from_minor(-100, Currency::EUR),
+        booking_date: day,
+        provenance: crate::TransactionProvenance {
+            source: crate::TransactionSource::BankSync { connection_id: s.bank },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    s.db.transactions.push(booked(2, day(22)));
+    assert_eq!(s.db.switch_day(s.giro, SwitchStart::Continue), Some(day(23)));
+    // A booking of another source or still pending doesn't move it.
+    let other = Transaction { provenance: Default::default(), ..booked(3, day(25)) };
+    let pending = Transaction { status: crate::BookingStatus::Pending, ..booked(4, day(26)) };
+    s.db.transactions.push(other);
+    s.db.transactions.push(pending);
+    assert_eq!(s.db.switch_day(s.giro, SwitchStart::Continue), Some(day(23)));
+    // A date far ahead isn't believed: at most ten days after the last.
+    s.db.transactions.push(booked(5, Date::new(2026, 8, 1).unwrap()));
+    assert_eq!(s.db.switch_day(s.giro, SwitchStart::Continue), Some(day(31)));
+}
+
+/// Switching on from a source that never fetched a whole range leaves no
+/// days to no source: from the day it took over itself, or after its
+/// latest booking, whichever is earlier; never after today.
+#[test]
+fn switching_on_from_a_source_that_never_synced_starts_where_it_did() {
+    let mut s = setup();
+    s.db.switch_account_source(s.giro, s.second, &remote("x", Some(IBAN)), SwitchStart::Continue).unwrap();
+    assert_eq!(s.db.default_switch_start(s.giro, day(30)), SwitchStart::From(day(21)), "its first day");
+    assert_eq!(s.db.default_switch_start(s.giro, day(18)), SwitchStart::From(day(18)), "never after today");
+
+    // Without a first day of its own: after its latest booking.
+    s.db.account_links.iter_mut().for_each(|link| link.source_start = None);
+    let booking = Transaction {
+        id: 7,
+        account_id: s.giro,
+        booking_date: day(24),
+        provenance: crate::TransactionProvenance {
+            source: crate::TransactionSource::BankSync { connection_id: s.second },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    s.db.transactions.push(booking);
+    assert_eq!(s.db.default_switch_start(s.giro, day(30)), SwitchStart::From(day(25)));
+    s.db.account_links.iter_mut().for_each(|link| link.source_start = Some(day(21)));
+    assert_eq!(s.db.default_switch_start(s.giro, day(30)), SwitchStart::From(day(21)), "whichever is earlier");
+}
