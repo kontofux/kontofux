@@ -369,8 +369,9 @@ pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Writes `bytes` as the new file `name` in the owner-only directory `dir`
-/// (created if missing; its parent must exist), atomically and durably as
-/// [`write_new_atomically`] does: never replacing anything at that name
+/// (created if missing; its parent must exist), atomically and durably
+/// (temp file, fsync, a rename that never replaces, directory fsync):
+/// never replacing anything at that name
 /// ([`io::ErrorKind::AlreadyExists`]), and never through a symlink, neither
 /// `dir` nor the file. `name` must be a plain file name. For files the app
 /// takes in from elsewhere, e.g. an installed plugin bundle.

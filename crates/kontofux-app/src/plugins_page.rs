@@ -355,7 +355,14 @@ pub fn plugin_list(database: &Database, listed: &[Listed], user_dir: &Path) -> P
         let mut subtitle = vec![version.map(|version| version.to_string()).unwrap_or_default(), kind_label(kind)];
         subtitle.extend(shown.map(|plugin| trust_label(&plugin.trust)));
         subtitle.retain(|part| !part.is_empty());
+        // Its bundle is there, but its developer's trust was taken back.
+        let distrusted = approval.is_some_and(|approval| {
+            listed.iter().any(|listed| matches!(listed, Listed::Untrusted { signer, .. } if *signer == approval.signer))
+        });
         let status = match (approval, shown, &state) {
+            (Some(_), None, _) if distrusted => Some(gettext(
+                "Its developer is no longer trusted, so it doesn't run. Add them again under Trusted Developers to use it.",
+            )),
             (Some(_), None, _) => Some(gettext("Not installed. Its connections stay; install it again to use them.")),
             (Some(approval), Some(_), _) if !approval.enabled => Some(gettext("Turned off.")),
             (_, _, Some(state)) => state_text(state),

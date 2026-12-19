@@ -10,7 +10,7 @@
 //!
 //! The chosen file is untrusted. It is opened only if it is a regular file
 //! (never through a symlink), read bounded, and checked exactly as the
-//! catalog checks an installed bundle ([`classify`]): its layout and
+//! catalog checks an installed bundle ([`read_bundle`](super::read_bundle)): its layout and
 //! bounds, its signature with the key it carries, and only for a trusted
 //! signer (or, in dev mode, unsigned) its manifest; a parsed one's code
 //! must have the hash its manifest names. Nothing of it runs. A bundle

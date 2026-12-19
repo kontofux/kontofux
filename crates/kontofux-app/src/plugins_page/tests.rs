@@ -114,6 +114,26 @@ fn an_approved_plugin_without_its_bundle_is_not_installed_and_keeps_its_connecti
     assert_eq!((item.enabled, item.forgettable, item.connections.len()), (Some(true), true, 1));
 }
 
+/// An approved plugin whose developer is no longer trusted says so, not
+/// that it is missing.
+#[test]
+fn an_approved_plugin_of_a_distrusted_developer_says_so() {
+    let mut database = Database::default();
+    let plugin = verified("example-card", "1.0.0", signer(1), developer());
+    approve(&mut database, &plugin, false).unwrap();
+    let listed = vec![Listed::Untrusted {
+        path: plugin.path.clone(),
+        file_name: plugin.file_name.clone(),
+        signer: plugin.signer.id(),
+        key_id: [1; 8],
+    }];
+
+    let list = plugin_list(&database, &listed, &user_dir());
+
+    assert!(list.plugins[0].status.as_deref().unwrap().starts_with("Its developer is no longer trusted"));
+    assert_eq!(list.files.len(), 1);
+}
+
 /// One entry per plugin: the approved bundle; another version of it is
 /// listed as a file, approvable where its state allows.
 #[test]

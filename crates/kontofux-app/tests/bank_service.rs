@@ -1937,6 +1937,25 @@ impl HelperLauncher for InProcessPluginHost {
     }
 }
 
+/// The bytes of an unsigned bundle of the aggregator `test-card` of
+/// `version`, holding `code` (its manifest names [`PLUGIN_CODE`]'s hash).
+fn test_card_bundle(version: &str, code: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(PLUGIN_CODE).iter().map(|byte| format!("{byte:02x}")).collect();
+    let manifest = format!(
+        "id = \"test-card\"\nname = \"Test Card\"\nversion = \"{version}\"\nkind = \"aggregator\"\napi = \"0.1\"\n\
+         code = \"{digest}\"\ncredentials = \"credential-bundle\"\naccount_types = [\"credit-card\"]\n\
+         hosts = [\"api.example.org\"]\n\n[links]\nrenew = \"https://app.example.org/renew\"\n\n\
+         [about]\nlicense = \"MIT\"\nsource = \"https://github.com/example/test\"\n"
+    );
+    let mut bundle = b"KFXPLUG1\x01".to_vec();
+    for part in [&b""[..], manifest.as_bytes(), b"", code] {
+        bundle.extend_from_slice(&(part.len() as u32).to_le_bytes());
+        bundle.extend_from_slice(part);
+    }
+    bundle
+}
+
 /// An unsigned bundle (dev mode only, as under test) of the aggregator
 /// `test-card`, installed in the user's plugin directory and approved;
 /// with "Allow Plugins" on and a connection through it. Its connection.
@@ -1949,20 +1968,8 @@ fn install_test_plugin(banking: &Banking) -> ConnectionRef {
 fn install_test_plugin_with(banking: &Banking, code: &[u8]) -> ConnectionRef {
     use kontofux_app::plugins::{approve, read_bundle, Listed, ReadContext, TrustRoots};
     use kontofux_core::plugin::{PluginId, PluginLogin, PluginSettings};
-    use sha2::{Digest, Sha256};
 
-    let digest: String = Sha256::digest(PLUGIN_CODE).iter().map(|byte| format!("{byte:02x}")).collect();
-    let manifest = format!(
-        "id = \"test-card\"\nname = \"Test Card\"\nversion = \"1.0.0\"\nkind = \"aggregator\"\napi = \"0.1\"\n\
-         code = \"{digest}\"\ncredentials = \"credential-bundle\"\naccount_types = [\"credit-card\"]\n\
-         hosts = [\"api.example.org\"]\n\n[links]\nrenew = \"https://app.example.org/renew\"\n\n\
-         [about]\nlicense = \"MIT\"\nsource = \"https://github.com/example/test\"\n"
-    );
-    let mut bundle = b"KFXPLUG1\x01".to_vec();
-    for part in [&b""[..], manifest.as_bytes(), b"", code] {
-        bundle.extend_from_slice(&(part.len() as u32).to_le_bytes());
-        bundle.extend_from_slice(part);
-    }
+    let bundle = test_card_bundle("1.0.0", code);
     let directory = banking.fixture.app.dirs().user_plugins_dir();
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("test-card.kfxplugin");
@@ -2235,4 +2242,36 @@ fn a_plugin_s_page_is_opened_at_the_approval_s_address() {
     let failure = banking.run(request).unwrap_err();
     assert!(matches!(failure, BankFailure::Interrupted(ref detail) if detail.contains("may not ask")), "{failure:?}");
     assert!(banking.shell.asked().is_empty(), "nothing asked");
+}
+
+/// A newer version asking for nothing more is approved by itself when the
+/// bundles are read again (after unlocking or an install); with nothing to
+/// update, the database isn't changed at all.
+#[test]
+fn an_update_that_asks_for_nothing_more_is_approved_by_itself() {
+    let (banking, _host) = banking_with_plugin_host("bank-plugin-refresh", PluginBehaviour::Answers);
+    let connection = install_test_plugin(&banking);
+    let plugin = connection.kind.plugin().unwrap().plugin.clone();
+    let app = banking.fixture.app.clone();
+    let approved = |app: &kontofux_app::application::App| {
+        app.with_database(|database| database.plugins().approval(&plugin).unwrap().highest_version.to_string()).unwrap()
+    };
+    banking.fixture.host.wait(app.flush());
+
+    let refreshed = banking.fixture.host.wait({
+        let app = app.clone();
+        async move { kontofux_app::plugins::refresh(&app).await }
+    });
+    assert_eq!(refreshed.map(|(_, updated)| updated.len()), Some(0));
+    assert!(!app.has_unsaved_changes(), "nothing to update: nothing changed");
+
+    let directory = app.dirs().user_plugins_dir();
+    std::fs::write(directory.join("test-card-1.1.0.kfxplugin"), test_card_bundle("1.1.0", PLUGIN_CODE)).unwrap();
+    let refreshed = banking.fixture.host.wait({
+        let app = app.clone();
+        async move { kontofux_app::plugins::refresh(&app).await }
+    });
+    let updated = refreshed.unwrap().1;
+    assert_eq!(updated.iter().map(|id| id.as_str()).collect::<Vec<_>>(), ["test-card"]);
+    assert_eq!(approved(&app), "1.1.0");
 }
