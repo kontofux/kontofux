@@ -102,6 +102,7 @@ impl KontofuxSettingsDialog {
         let imp = self.imp();
         imp.app.set(Some(app));
         crate::backups_page::add_page(self, app);
+        crate::plugins_page::add_page(self, app);
         let settings = app.settings();
 
         let system = gettext("System Default");

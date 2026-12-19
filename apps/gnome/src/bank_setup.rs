@@ -67,6 +67,8 @@ use kontofux_app::bank_setup::{
 use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
 
+mod plugin;
+
 // ---------------------------------------------------------------------------
 // Small building blocks
 // ---------------------------------------------------------------------------
@@ -482,6 +484,10 @@ pub(crate) struct Assistant {
     app: glib::WeakRef<KontofuxApplication>,
     dialog: adw::Dialog,
     navigation: adw::NavigationView,
+    /// The choice between FinTS and the plugins, if offered.
+    choice_page: RefCell<Option<adw::NavigationPage>>,
+    /// The connection being set up through a plugin, if it is one.
+    plugin: RefCell<Option<plugin::PluginSetup>>,
     backend: RefCell<Option<BackendId>>,
     bank_code: RefCell<String>,
     bank: RefCell<Option<BankDirectoryEntry>>,
@@ -520,6 +526,8 @@ pub(crate) fn present(app: &KontofuxApplication, parent: &impl IsA<gtk::Widget>)
         app: app.downgrade(),
         dialog: dialog.clone(),
         navigation,
+        choice_page: RefCell::default(),
+        plugin: RefCell::default(),
         backend: RefCell::default(),
         bank_code: RefCell::default(),
         bank: RefCell::default(),
@@ -534,9 +542,16 @@ pub(crate) fn present(app: &KontofuxApplication, parent: &impl IsA<gtk::Widget>)
         finished: Cell::new(false),
         abandoned: Cell::new(false),
     });
-    let first = assistant.bank_code_page();
-    assistant.navigation.add(&first);
-    assistant.bank_page.replace(Some(first));
+    if plugin::offers_plugins(app) {
+        // FinTS or one of the plugins (listed once their bundles are read).
+        let choice = assistant.choice_page();
+        assistant.navigation.add(&choice);
+        assistant.choice_page.replace(Some(choice));
+    } else {
+        let first = assistant.bank_code_page();
+        assistant.navigation.add(&first);
+        assistant.bank_page.replace(Some(first));
+    }
 
     let weak = Rc::downgrade(&assistant);
     // The closure keeps the assistant alive as long as the dialog exists.
@@ -567,6 +582,8 @@ impl Assistant {
         // A step of several requests (see `look_up`) stays busy throughout.
         let was_busy = self.busy.replace(true);
         let creates = matches!(request, SetupRequest::CreateLogin { .. });
+        // A plugin's secret in memory goes once its approval changed.
+        self.keep_plugin_secret(&app);
         let result = match (&request, pin_login(&request)) {
             // Looked up once per app run.
             (SetupRequest::LookupBank { country, bank_code }, _) => {
@@ -574,16 +591,17 @@ impl Assistant {
             }
             (_, Some(_)) => {
                 // The name the user gave the connection, for the PIN dialog.
-                let name = self.login_data.borrow().as_ref().map(|data| data.name.clone());
+                let name = Some(self.connection_name()).filter(|name| !name.is_empty());
                 let (result, storage) = app.bank_service().setup_with_pin(request, self.pin.take(), name).await;
                 self.pin.replace(storage);
                 result
             }
             (_, None) => app.bank_service().setup(request).await,
         };
-        if creates && result.is_ok() {
+        if creates && result.is_ok() && self.plugin.borrow().is_none() {
             // A PIN accepted for an earlier login is not this one's; the
-            // wish to remember stays.
+            // wish to remember stays. (A plugin's credentials were entered
+            // for exactly this login.)
             let mut pin = self.pin.borrow_mut();
             if pin.stored().is_some() {
                 *pin = PinStorage::Pending;
@@ -811,26 +829,32 @@ impl Assistant {
         connecting.page.set_can_pop(true);
         match result {
             Ok(next) => {
-                let pages: Vec<adw::NavigationPage> =
-                    [self.bank_page.borrow().clone(), self.login_page.borrow().clone()]
-                        .into_iter()
-                        .flatten()
-                        .chain([next])
-                        .collect();
+                let pages: Vec<adw::NavigationPage> = [
+                    self.choice_page.borrow().clone(),
+                    self.bank_page.borrow().clone(),
+                    self.login_page.borrow().clone(),
+                ]
+                .into_iter()
+                .flatten()
+                .chain([next])
+                .collect();
                 self.navigation.replace(&pages);
             }
-            Err((step, failure)) => self.show_connect_failure(&connecting, step, &failure, data),
+            Err((step, failure)) => self.show_connect_failure(&connecting, step, &failure, move |assistant| {
+                let data = data.clone();
+                glib::spawn_future_local(async move { assistant.connect(data).await });
+            }),
         }
     }
 
     /// Turns the connecting page into the failure of `step`, with a way to
-    /// try again with `data`.
+    /// try again (`retry`, after the page is gone).
     fn show_connect_failure(
         self: &Rc<Self>,
         connecting: &Connecting,
         step: SetupStep,
         failure: &BankFailure,
-        data: LoginData,
+        retry: impl Fn(Rc<Self>) + 'static,
     ) {
         let status = &connecting.status;
         // The Cancel button usually has the focus; it is freed when the
@@ -845,21 +869,21 @@ impl Assistant {
         if let Some(message) = failure.bank_message() {
             content.append(&bank_message_label(message));
         }
-        let retry = gtk::Button::with_mnemonic(&gettext("_Try Again"));
-        retry.add_css_class("pill");
-        retry.add_css_class("suggested-action");
-        retry.set_halign(gtk::Align::Center);
+        let retry_button = gtk::Button::with_mnemonic(&gettext("_Try Again"));
+        retry_button.add_css_class("pill");
+        retry_button.add_css_class("suggested-action");
+        retry_button.set_halign(gtk::Align::Center);
         let weak = Rc::downgrade(self);
-        retry.connect_clicked(move |_| {
+        let try_again = retry;
+        retry_button.connect_clicked(move |_| {
             if let Some(assistant) = weak.upgrade() {
                 assistant.navigation.pop();
-                let data = data.clone();
-                glib::spawn_future_local(async move { assistant.connect(data).await });
+                try_again(assistant);
             }
         });
-        content.append(&retry);
+        content.append(&retry_button);
         status.set_child(Some(&content));
-        retry.grab_focus();
+        retry_button.grab_focus();
     }
 
     /// Creates the backend's login for `data` (replacing one created for
@@ -1024,6 +1048,9 @@ impl Assistant {
     // -- Step 5: accounts ----------------------------------------------------
 
     fn connection_name(&self) -> String {
+        if let Some(setup) = self.plugin.borrow().as_ref() {
+            return setup.name.clone();
+        }
         self.login_data.borrow().as_ref().map(|data| data.name.clone()).unwrap_or_default()
     }
 
@@ -1071,7 +1098,10 @@ impl Assistant {
                 connection_group.add(&plain_row(&gettext("TAN Medium"), Some(medium)));
             }
         }
-        connection_group.add(&plain_row(&gettext("PIN"), Some(&pin_summary(&self.pin.borrow()))));
+        match self.plugin.borrow().as_ref() {
+            Some(setup) => setup.add_summary_rows(&connection_group, &self.pin.borrow()),
+            None => connection_group.add(&plain_row(&gettext("PIN"), Some(&pin_summary(&self.pin.borrow())))),
+        }
         content.add(&connection_group);
 
         let accounts_group = adw::PreferencesGroup::new();
@@ -1132,7 +1162,19 @@ impl Assistant {
             settings.bic = self.bank.borrow().as_ref().and_then(|bank| bank.bic.clone());
         }
         let backend_ref = login.backend_ref.clone();
+        self.keep_plugin_secret(&app);
         let pin = self.pin.borrow().clone();
+        let credentials = self.plugin.borrow().as_ref().map(|setup| setup.credentials);
+        if let Some(credentials) = credentials {
+            let finishable = app.core().with_database(|database| {
+                kontofux_app::plugin_setup::may_finish(database, &kind, &backend_ref, credentials)
+            });
+            if finishable != Some(true) {
+                self.finished.set(false);
+                alert(&self.dialog, &gettext("Could Not Add the Connection"), &plugin::changed_text());
+                return;
+            }
+        }
         let result = app.core().try_mutate(Change::Ledger, |database| {
             let id = database.add_bank_connection(name, kind, backend, Some(backend_ref));
             if let Some(connection) = database.bank_connection_mut(id) {
@@ -1173,9 +1215,13 @@ struct Connecting {
 
 impl Connecting {
     fn new() -> Self {
+        Self::with_texts(&gettext("Connecting to Your Bank…"), &gettext("Your bank may ask for your PIN and a TAN."))
+    }
+
+    fn with_texts(title: &str, description: &str) -> Self {
         let status = adw::StatusPage::new();
-        status.set_title(&gettext("Connecting to Your Bank…"));
-        status.set_plain_description(&gettext("Your bank may ask for your PIN and a TAN."));
+        status.set_title(title);
+        status.set_plain_description(description);
         status.set_paintable(Some(&adw::SpinnerPaintable::new(Some(&status))));
         let detail = gtk::Label::new(None);
         detail.set_use_markup(false);

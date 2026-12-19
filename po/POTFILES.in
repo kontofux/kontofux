@@ -84,6 +84,9 @@ apps/gnome/src/payment_form.rs
 crates/kontofux-app/src/payment_form.rs
 apps/gnome/src/payment_orders_view.rs
 crates/kontofux-app/src/payment_orders_view.rs
+apps/gnome/src/bank_setup/plugin.rs
+crates/kontofux-app/src/plugin_setup.rs
+crates/kontofux-app/src/plugins_page.rs
 apps/gnome/src/recipient_picker.rs
 crates/kontofux-app/src/recipient_picker.rs
 apps/gnome/src/recurring_dialog.rs

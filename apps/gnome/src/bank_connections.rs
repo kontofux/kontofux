@@ -18,7 +18,8 @@
 // What the dialog shows of a connection and its texts are
 // `kontofux_app::bank_connections`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -37,12 +38,16 @@ use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::alert;
 use crate::KontofuxWindow;
 use kontofux_app::bank_connections::{
-    connection_ref, connection_subtitle, pin_status_text, removal_text, unsettled_orders, ConnectionInfo, PinStatus,
+    connection_ref, connection_subtitle, removal_text, secret_group_texts, secret_status_text, unsettled_orders,
+    ConnectionInfo, PinStatus,
 };
 use kontofux_app::bank_service::BankFailure;
 use kontofux_app::bank_setup::{accounts_not_linked_text, connection_of};
 use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
+use kontofux_app::plugins::{self, VerifiedPlugin};
+use kontofux_app::plugins_page::{connection_status, connection_status_text};
+use kontofux_core::plugin::PluginCredentials;
 
 /// How far back "Fetch Older Transactions" suggests to go, in days.
 const HISTORY_PRESELECTION_DAYS: i64 = 365;
@@ -53,6 +58,9 @@ struct Connections {
     dialog: adw::Dialog,
     navigation: adw::NavigationView,
     busy: Cell<bool>,
+    /// The installed plugins, once read (only if there are plugin
+    /// connections): what their connections need is told from them.
+    installed: RefCell<Option<Vec<VerifiedPlugin>>>,
 }
 
 /// Opens the dialog on `parent`. Needs the unlocked database.
@@ -66,9 +74,15 @@ pub(crate) fn present(app: &KontofuxApplication, parent: &impl IsA<gtk::Widget>)
     dialog.set_content_height(640);
     let navigation = adw::NavigationView::new();
     dialog.set_child(Some(&navigation));
-    let connections =
-        Rc::new(Connections { app: app.downgrade(), dialog: dialog.clone(), navigation, busy: Cell::new(false) });
+    let connections = Rc::new(Connections {
+        app: app.downgrade(),
+        dialog: dialog.clone(),
+        navigation,
+        busy: Cell::new(false),
+        installed: RefCell::default(),
+    });
     connections.navigation.add(&connections.list_page());
+    connections.read_plugins();
     // The dialog keeps the state alive while it is open.
     let keep = std::cell::RefCell::new(Some(Rc::clone(&connections)));
     dialog.connect_closed(move |_| {
@@ -86,6 +100,44 @@ pub(crate) fn present(app: &KontofuxApplication, parent: &impl IsA<gtk::Widget>)
 impl Connections {
     fn app(&self) -> Option<KontofuxApplication> {
         self.app.upgrade()
+    }
+
+    /// Reads the installed plugins on a worker if a connection uses one,
+    /// then shows the list again with what each such connection needs.
+    fn read_plugins(self: &Rc<Self>) {
+        let Some(app) = self.app() else { return };
+        let uses_plugins = app
+            .core()
+            .with_database(|database| database.bank_connections.iter().any(|c| c.kind.plugin().is_some()))
+            .unwrap_or(false);
+        if !uses_plugins {
+            return;
+        }
+        let core = app.core().clone();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let listed = plugins::installed(&core).await;
+            let Some(connections) = weak.upgrade() else { return };
+            connections.installed.replace(listed.map(|listed| plugins::verified(&listed)));
+            // Only while the list shows: never pulls the details away.
+            if connections.navigation.navigation_stack().n_items() == 1 {
+                connections.rebuild(None);
+            }
+        });
+    }
+
+    /// What the plugin connection `id` needs before it updates, if anything
+    /// (`None` for FinTS, or while the plugins aren't read yet).
+    fn plugin_status(&self, id: u64) -> Option<Result<(), BankFailure>> {
+        let app = self.app()?;
+        let installed = self.installed.borrow();
+        let installed = installed.as_ref()?;
+        let host = app.core().dirs().plugin_host().map(Path::to_path_buf);
+        let dev_mode = kontofux_app::dev_mode::is_dev_mode();
+        app.core().with_database(|database| {
+            let connection = database.bank_connection(id).filter(|connection| connection.kind.plugin().is_some())?;
+            Some(connection_status(database, connection, installed, host.as_deref(), dev_mode))
+        })?
     }
 
     fn connection(&self, id: u64) -> Option<ConnectionInfo> {
@@ -158,7 +210,11 @@ impl Connections {
         } else {
             let group = adw::PreferencesGroup::new();
             for connection in &connections {
-                let row = plain_row(&connection.name, Some(&connection_subtitle(connection)));
+                let mut subtitle = connection_subtitle(connection);
+                if let Some(status) = self.plugin_status(connection.id).as_ref().and_then(connection_status_text) {
+                    subtitle = format!("{subtitle} · {status}");
+                }
+                let row = plain_row(&connection.name, Some(&subtitle));
                 row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
                 row.set_activatable(true);
                 let (weak, id) = (Rc::downgrade(self), connection.id);
@@ -218,6 +274,15 @@ impl Connections {
                 login_group.add(&plain_row(&gettext("Customer ID"), Some(customer_id)));
             }
         }
+        if let Some(login) = connection.kind.plugin() {
+            login_group.add(&plain_row(&gettext("Plugin"), Some(login.plugin.as_str())));
+            for setting in login.settings.iter() {
+                login_group.add(&plain_row(&setting.key, Some(&setting.value)));
+            }
+            if let Some(Err(failure)) = self.plugin_status(id) {
+                login_group.add(&plain_row(&gettext("Status"), Some(&failure.user_message())));
+            }
+        }
         let last_sync = connection.last_sync.map_or_else(|| gettext("Never"), kontofux_app::dates::format_timestamp);
         login_group.add(&plain_row(&gettext("Last Synchronized"), Some(&last_sync)));
         if let Some(settings) = fints {
@@ -231,7 +296,23 @@ impl Connections {
             }
         }
         content.add(&login_group);
-        content.add(&self.pin_group(id, connection.pin));
+        // A plugin's connection remembers a password only if its plugin
+        // keeps one the user types (an account service's credentials are
+        // entered in its setup).
+        let remembers = match connection.kind.plugin() {
+            None => Some(false),
+            Some(login) => app
+                .core()
+                .with_database(|database| {
+                    database.plugins().approval(&login.plugin).map(|approval| approval.permissions.credentials)
+                })
+                .flatten()
+                .filter(|credentials| *credentials == PluginCredentials::Password)
+                .map(|_| true),
+        };
+        if let Some(plugin) = remembers {
+            content.add(&self.pin_group(id, connection.pin, plugin));
+        }
 
         let accounts_group = adw::PreferencesGroup::new();
         accounts_group.set_plain_title(&gettext("Linked Accounts"));
@@ -294,6 +375,7 @@ impl Connections {
         for row in [&tan_row, &refresh_row, &remove_row] {
             actions.add(row);
         }
+        tan_row.set_visible(fints.is_some());
         content.add(&actions);
 
         let weak = Rc::downgrade(self);
@@ -320,15 +402,14 @@ impl Connections {
 
     /// "Remember PIN": on remembers the next PIN the bank accepts, off
     /// deletes a stored PIN right away.
-    fn pin_group(self: &Rc<Self>, id: u64, status: PinStatus) -> adw::PreferencesGroup {
+    fn pin_group(self: &Rc<Self>, id: u64, status: PinStatus, plugin: bool) -> adw::PreferencesGroup {
+        let texts = secret_group_texts(plugin);
         let group = adw::PreferencesGroup::new();
-        group.set_plain_title(&gettext("PIN"));
-        group.set_plain_description(&gettext(
-            "A remembered PIN is only as safe as your database password. TANs are never stored.",
-        ));
-        let row = plain_text::switch_row(&gettext("_Remember PIN"));
+        group.set_plain_title(&texts.title);
+        group.set_plain_description(&texts.description);
+        let row = plain_text::switch_row(&texts.remember);
         row.set_use_underline(true);
-        row.set_subtitle(&pin_status_text(status));
+        row.set_subtitle(&secret_status_text(status, plugin));
         row.set_active(status != PinStatus::Off);
         group.add(&row);
         let weak = Rc::downgrade(self);
@@ -338,7 +419,8 @@ impl Connections {
             // Saved only if it changed something.
             let outcome = app.core().try_mutate(Change::Hidden, |database| {
                 let changed = database.change_pin_storage(id, change) == Some(true);
-                let text = database.bank_connection(id).map(|connection| pin_status_text((&connection.pin).into()));
+                let text =
+                    database.bank_connection(id).map(|connection| secret_status_text((&connection.pin).into(), plugin));
                 if changed {
                     Ok(text)
                 } else {

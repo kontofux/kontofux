@@ -67,6 +67,46 @@ pub fn pin_status_text(status: PinStatus) -> String {
     }
 }
 
+/// What the details say about a connection's remembered secret: a FinTS
+/// login's PIN, or a plugin login's password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretGroupTexts {
+    pub title: String,
+    pub description: String,
+    /// The switch (with a mnemonic).
+    pub remember: String,
+}
+
+/// The texts of the "Remember PIN" group, for a plugin's connection
+/// (`plugin`) its password's.
+pub fn secret_group_texts(plugin: bool) -> SecretGroupTexts {
+    if plugin {
+        SecretGroupTexts {
+            title: gettext("Password"),
+            description: gettext("A remembered password is only as safe as your database password."),
+            remember: gettext("_Remember Password"),
+        }
+    } else {
+        SecretGroupTexts {
+            title: gettext("PIN"),
+            description: gettext("A remembered PIN is only as safe as your database password. TANs are never stored."),
+            remember: gettext("_Remember PIN"),
+        }
+    }
+}
+
+/// [`pin_status_text`] for a plugin's connection (`plugin`): its password.
+pub fn secret_status_text(status: PinStatus, plugin: bool) -> String {
+    if !plugin {
+        return pin_status_text(status);
+    }
+    match status {
+        PinStatus::Off => gettext("The password is asked for every time."),
+        PinStatus::Pending => gettext("The next password that works is stored."),
+        PinStatus::Stored => gettext("The password is stored in the encrypted database. Turn off to forget it."),
+    }
+}
+
 /// "Bank code · login name" for a connection; a plugin's id for a plugin
 /// connection.
 pub fn connection_subtitle(connection: &ConnectionInfo) -> String {
@@ -111,6 +151,19 @@ mod tests {
     use kontofux_core::{BackendId, FinTsPinTan, LoginSecret, Timestamp, TrackedOrder, TrackedStatus};
 
     use super::*;
+
+    /// A plugin connection's secret is its password, never a PIN.
+    #[test]
+    fn a_plugin_connection_s_secret_is_a_password() {
+        let plugin = secret_group_texts(true);
+        assert_eq!((plugin.title.as_str(), plugin.remember.as_str()), ("Password", "_Remember Password"));
+        assert!(!plugin.description.contains("PIN") && !plugin.description.contains("TAN"));
+        for status in [PinStatus::Off, PinStatus::Pending, PinStatus::Stored] {
+            assert!(!secret_status_text(status, true).contains("PIN"));
+            assert_eq!(secret_status_text(status, false), pin_status_text(status));
+        }
+        assert_eq!(secret_group_texts(false).remember, "_Remember PIN");
+    }
 
     /// Regression: removing a connection dropped its tracked orders
     /// (orders in doubt, bank orders Kontofux doesn't know) without a word.

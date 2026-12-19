@@ -55,6 +55,13 @@ pub struct PluginsPageTexts {
     /// The file chooser's title and filter name.
     pub choose_file: String,
     pub bundle_filter: String,
+    /// The tooltip of a file's remove button.
+    pub remove_tooltip: String,
+    /// The detail row listing a plugin's connections.
+    pub connections: String,
+    pub approved: String,
+    pub forgotten: String,
+    pub only_local_files: String,
 }
 
 impl PluginsPageTexts {
@@ -79,6 +86,11 @@ impl PluginsPageTexts {
             enabled: gettext("Turned On"),
             choose_file: gettext("Install Plugin"),
             bundle_filter: gettext("Kontofux Plugins"),
+            remove_tooltip: gettext("Remove"),
+            connections: gettext("Connections"),
+            approved: gettext("Plugin approved"),
+            forgotten: gettext("Plugin forgotten"),
+            only_local_files: gettext("Only local files can be installed."),
         }
     }
 }

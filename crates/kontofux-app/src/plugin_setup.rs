@@ -193,6 +193,9 @@ pub struct PluginSetupTexts {
     pub connecting_description: String,
     pub plugin: String,
     pub credentials_bad: String,
+    /// The plugin was forgotten or changed during the setup.
+    pub changed: String,
+    pub connect: String,
 }
 
 impl PluginSetupTexts {
@@ -217,6 +220,10 @@ impl PluginSetupTexts {
             connecting_description: gettext("The service may ask you to confirm."),
             plugin: gettext("Plugin"),
             credentials_bad: gettext("Not credentials Kontofux can keep (empty, too long, or not text)."),
+            changed: gettext(
+                "The plugin was changed or forgotten while the connection was set up. Set up the connection again.",
+            ),
+            connect: gettext("_Connect"),
         }
     }
 }
