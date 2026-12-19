@@ -78,13 +78,14 @@ interface types {
   /// field for, so a plugin can say it, and a later Kontofux read it,
   /// without a new version of this interface.
   ///
-  /// At most 16 per account, account data or transaction. A key is
-  /// lowercase letters, digits and `-`, at most 64 bytes; a value one line
-  /// of plain text, at most 512 bytes, in the form its key documents.
-  /// Kontofux ignores a key it doesn't know (a later one may read it), and
-  /// one its records have a field for (the field counts); a key twice, a
-  /// key that is Kontofux's own, a malformed key or an invalid value of a
-  /// known key fails the answer like an invalid field.
+  /// At most 16 per account, account data or transaction; a key is
+  /// lowercase letters, digits and `-`, at most 64 bytes, each once; a
+  /// value at most 512 bytes. Breaking these fails the answer. A value is
+  /// one line of plain text in the form its key documents. Kontofux ignores
+  /// an extra it doesn't know or can't use: a key it doesn't know (a later
+  /// one may read it), one its records have a field for (the field counts),
+  /// one that is Kontofux's own, and a value not in its key's form. Never
+  /// rely on an extra being refused.
   record extra {
     key: string,
     value: string,

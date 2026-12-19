@@ -140,15 +140,20 @@ an account's details. The SDK has them as `extras::keys` and writes values
 with `extras::text`, `extras::amount` and `extras::day`.
 
 - At most 16 per record; a key is lowercase letters, digits and `-` (a
-  letter first), at most 64 bytes, each once; a value one line of plain
-  text, at most 512 bytes.
-- A key Kontofux doesn't know (here) is ignored: a later Kontofux may read
-  it, without a new version of the interface. So is a key the records have
-  a field for (`card-holder`, `original-amount`, …): the field counts.
-- A key Kontofux sets only itself (such as `possible-duplicate`), a
-  malformed key, a key twice, more than 16, or a value of a known key not
-  in its form fails the answer, like an invalid field. A blank text or an
-  amount of zero says nothing.
+  letter first), at most 64 bytes, each once; a value at most 512 bytes.
+  Breaking one of these fails the answer, like an invalid field: these
+  rules are 1.0's and stay.
+- A value is one line of plain text in the form its key documents (below).
+- Anything else Kontofux can't use is **ignored**, never an error: a key it
+  doesn't know (here: a later Kontofux may read it, without a new version
+  of the interface), a key the records have a field for (`card-holder`,
+  `original-amount`, …: the field counts), a key only Kontofux sets (such
+  as `possible-duplicate`), and a value of a known key not in its form. The
+  plugin host logs the key of what it leaves out (never the value). So a
+  plugin keeps working when a later Kontofux reads a key it already sends,
+  or makes a key its own; never rely on an extra being refused. The test
+  kit and `kontofux-plugin-dev` report a left-out extra as an error, so you
+  see it while testing. A blank text or an amount of zero says nothing.
 - Amounts are `<decimal> <ISO 4217>` with `.` and exactly the currency's
   decimals at most (`-12.50 EUR`); days `YYYY-MM-DD`.
 - A key, once listed here, never changes its meaning or form; keys are

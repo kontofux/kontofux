@@ -21,9 +21,10 @@
 //! ```
 //!
 //! At most [`MAX_EXTRAS`] per record, each key once, a value one line of
-//! at most [`MAX_VALUE_LEN`] bytes. Kontofux ignores keys it doesn't know
-//! (a later version may read them) and refuses its own keys and invalid
-//! values of the keys it knows.
+//! at most [`MAX_VALUE_LEN`] bytes: breaking these fails the answer.
+//! Kontofux ignores what it can't use: keys it doesn't know (a later
+//! version may read them), its own keys and values not in their key's form
+//! (the test kit reports these two, so a test finds them).
 
 pub use crate::types::Extra;
 use crate::types::{Date, Money};

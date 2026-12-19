@@ -96,6 +96,9 @@ pub struct HostConfig {
     /// The developer's runner's replay or recording ([`egress::Tap`]);
     /// always `None` in the plugin host.
     pub tap: Option<Arc<dyn egress::Tap>>,
+    /// What becomes of an extra left out ([`crate::extras`]): logged in the
+    /// plugin host, an error in the developer's runner.
+    pub extras: crate::extras::LeftOut,
 }
 
 /// Who the loaded plugin is.
@@ -225,6 +228,11 @@ impl PluginRuntime {
 
     pub fn info(&self) -> &PluginInfo {
         &self.info
+    }
+
+    /// What becomes of the plugin's extras that are left out.
+    pub fn extras_left_out(&self) -> crate::extras::LeftOut {
+        self.config.extras
     }
 
     /// The released world the plugin is built for, and the optional

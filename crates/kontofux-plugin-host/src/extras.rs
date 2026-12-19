@@ -15,14 +15,20 @@
 //! - at most [`MAX_EXTRAS`] per account, account data or transaction; a key
 //!   is lowercase ASCII letters, digits and `-` (a letter first), at most
 //!   [`MAX_KEY_LEN`] bytes, each once; a value at most [`MAX_VALUE_LEN`]
-//!   bytes;
-//! - a key Kontofux adds itself (a key of its extras the helper may never
-//!   send, such as `possible-duplicate`) fails the answer;
+//!   bytes: anything else fails the answer (these rules are 1.0's and stay);
+//! - an extra under a key Kontofux adds itself (a key of its extras the
+//!   helper may never send, such as `possible-duplicate`) is left out and
+//!   logged;
 //! - a known key's value must have its form (one line of plain text, a
-//!   masked card number, an amount, a day): an invalid one fails the answer
-//!   like an invalid field; a blank text or a zero amount says nothing;
+//!   masked card number, an amount, a day): one that hasn't is left out and
+//!   logged; a blank text or a zero amount says nothing;
 //! - any other key is ignored: one a later Kontofux knows, or a field the
 //!   records have (`card-holder`: the field counts).
+//!
+//! Leaving out instead of failing keeps a plugin working when a later
+//! Kontofux reads a key the plugin already sends in another form, or makes
+//! a key its own; nothing left out reaches the app either way. The
+//! developer's runner and the test kit report them as errors.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -143,13 +149,92 @@ fn amount(text: &str) -> Option<Money> {
     Money::parse_decimal(number, currency).ok()
 }
 
-/// Puts what `extras` of `of` say into `into`, or says what is wrong with
-/// them (see the module docs).
-pub fn apply(of: Of, extras: &[Extra], into: &mut ExtrasBuilder) -> Result<(), &'static str> {
+/// An extra left out though its structure is right: its key (checked to
+/// be one, so safe to log) and why. Never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dropped {
+    pub key: String,
+    pub why: &'static str,
+}
+
+/// Puts the value of a known key of `form` into `into`, or says why it is
+/// left out; checked before anything is written.
+fn read_value(form: Form, value: &str, into: &mut ExtrasBuilder) -> Result<(), &'static str> {
+    let text = plain(value).ok_or("its value isn't one line of plain text")?;
+    if text.is_empty() {
+        return Ok(());
+    }
+    match form {
+        Form::Text(target) => {
+            into.text(target, text);
+        }
+        Form::CardNumber(target) => {
+            if !card_number(text) {
+                return Err("an unmasked or invalid card number");
+            }
+            into.text(target, text);
+        }
+        Form::Uuid(target) => {
+            if !uuid(text) {
+                return Err("not a UUID");
+            }
+            into.text(target, text);
+        }
+        Form::Magnitude(target) | Form::Amount(target) => {
+            let money = amount(text).ok_or("not an amount in its currency")?;
+            if matches!(form, Form::Magnitude(_)) && money.is_negative() {
+                return Err("a negative amount where it has no sign");
+            }
+            if money.minor() != 0 {
+                into.put(target, ExactAmount::of(money));
+            }
+        }
+        Form::Day(target) => {
+            into.put(target, Some(Date::parse_iso(text).ok_or("not a day")?));
+        }
+    }
+    Ok(())
+}
+
+/// What becomes of an extra [`apply`] leaves out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LeftOut {
+    /// Logged (its key and why, never its value); the answer stands. The
+    /// plugin host's way.
+    #[default]
+    Logged,
+    /// The answer fails: the developer's runner, so the author sees it.
+    Fails,
+}
+
+/// [`apply`], with what it leaves out handled as `left_out` says; the
+/// problem if the answer fails.
+pub fn keep(of: Of, extras: &[Extra], into: &mut ExtrasBuilder, left_out: LeftOut) -> Result<(), String> {
+    let dropped = apply(of, extras, into)?;
+    match (left_out, dropped.first()) {
+        (_, None) => Ok(()),
+        (LeftOut::Fails, Some(Dropped { key, why })) => Err(format!("the extra {key}: {why}")),
+        (LeftOut::Logged, Some(_)) => {
+            for Dropped { key, why } in dropped {
+                log::warn!("A plugin's extra {key} was left out: {why}");
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Puts what `extras` of `of` say into `into`. Fails only on the structure
+/// 1.0 fixed (more than [`MAX_EXTRAS`], a malformed key, a key twice, a
+/// value over [`MAX_VALUE_LEN`] bytes); an extra under a key only Kontofux
+/// sets, or a known key's value not in its form, is left out and returned,
+/// so that a plugin never breaks when a later Kontofux reads a key it
+/// already sends, or adds a key of its own (see the module docs).
+pub fn apply(of: Of, extras: &[Extra], into: &mut ExtrasBuilder) -> Result<Vec<Dropped>, &'static str> {
     if extras.len() > MAX_EXTRAS {
         return Err("more than 16 extras");
     }
     let mut seen: Vec<&str> = Vec::with_capacity(extras.len());
+    let mut dropped = Vec::new();
     for Extra { key, value } in extras {
         if !is_key(key) {
             return Err("an extra with a malformed key");
@@ -162,47 +247,18 @@ pub fn apply(of: Of, extras: &[Extra], into: &mut ExtrasBuilder) -> Result<(), &
             return Err("an extra's value longer than 512 bytes");
         }
         if kontofux_s_own().contains(key.as_str()) {
-            return Err("an extra under a key only Kontofux sets");
+            dropped.push(Dropped { key: key.clone(), why: "a key only Kontofux sets" });
+            continue;
         }
         let Some(&(_, _, form)) = KNOWN.iter().find(|(name, about, _)| *name == key.as_str() && *about == of) else {
             // Unknown here: a later Kontofux's key, or a field's.
             continue;
         };
-        let text = plain(value).ok_or("an extra's value that isn't one line of plain text")?;
-        if text.is_empty() {
-            continue;
-        }
-        match form {
-            Form::Text(target) => {
-                into.text(target, text);
-            }
-            Form::CardNumber(target) => {
-                if !card_number(text) {
-                    return Err("an unmasked or invalid card number");
-                }
-                into.text(target, text);
-            }
-            Form::Uuid(target) => {
-                if !uuid(text) {
-                    return Err("an invalid UETR");
-                }
-                into.text(target, text);
-            }
-            Form::Magnitude(target) | Form::Amount(target) => {
-                let money = amount(text).ok_or("an invalid amount in an extra")?;
-                if matches!(form, Form::Magnitude(_)) && money.is_negative() {
-                    return Err("a negative amount in an extra that has none");
-                }
-                if money.minor() != 0 {
-                    into.put(target, ExactAmount::of(money));
-                }
-            }
-            Form::Day(target) => {
-                into.put(target, Some(Date::parse_iso(text).ok_or("an invalid day in an extra")?));
-            }
+        if let Err(why) = read_value(form, value, into) {
+            dropped.push(Dropped { key: key.clone(), why });
         }
     }
-    Ok(())
+    Ok(dropped)
 }
 
 #[cfg(test)]
@@ -215,10 +271,35 @@ mod tests {
         Extra { key: key.into(), value: value.into() }
     }
 
+    /// What `extras` say, if nothing was left out.
     fn read(of: Of, extras: &[Extra]) -> Result<BankExtras, &'static str> {
+        let (read, dropped) = read_dropping(of, extras)?;
+        assert_eq!(dropped, [], "nothing left out");
+        Ok(read)
+    }
+
+    fn read_dropping(of: Of, extras: &[Extra]) -> Result<(BankExtras, Vec<Dropped>), &'static str> {
         let mut builder = BankExtras::builder();
-        apply(of, extras, &mut builder)?;
-        Ok(builder.build())
+        let dropped = apply(of, extras, &mut builder)?;
+        Ok((builder.build(), dropped))
+    }
+
+    /// The plugin host logs what it leaves out and keeps the answer; the
+    /// developer's runner fails it, naming the extra.
+    #[test]
+    fn what_is_left_out_is_logged_or_fails_the_answer() {
+        let extras = [extra("charges", "free"), extra("possible-duplicate", "yes"), extra("card-brand", "Visa")];
+        let mut builder = BankExtras::builder();
+        assert_eq!(keep(Of::Transaction, &extras, &mut builder, LeftOut::Logged), Ok(()));
+        assert_eq!(builder.build().text(keys::CARD_BRAND), Some("Visa"));
+        let error = keep(Of::Transaction, &extras, &mut BankExtras::builder(), LeftOut::Fails).unwrap_err();
+        assert_eq!(error, "the extra charges: not an amount in its currency");
+        let malformed = [extra("Bad", "x")];
+        for left_out in [LeftOut::Logged, LeftOut::Fails] {
+            let error = keep(Of::Transaction, &malformed, &mut BankExtras::builder(), left_out).unwrap_err();
+            assert_eq!(error, "an extra with a malformed key", "the structure always fails");
+        }
+        assert_eq!(LeftOut::default(), LeftOut::Logged);
     }
 
     #[test]
@@ -305,6 +386,28 @@ mod tests {
             assert!(sdk.contains(&format!("= \"{name}\";")), "the SDK lacks {name}");
             assert!(docs.contains(&format!("| `{name}` |")), "docs/plugins.md lacks {name}");
         }
+        // The test kit reports what the host leaves out: the same keys,
+        // forms and own keys.
+        let kit = include_str!("../../../plugins/testkit/src/checks.rs");
+        for (name, of, form) in KNOWN {
+            let form = match form {
+                Form::Text(_) => "Text",
+                Form::CardNumber(_) => "CardNumber",
+                Form::Uuid(_) => "Uuid",
+                Form::Magnitude(_) => "Magnitude",
+                Form::Amount(_) => "Amount",
+                Form::Day(_) => "Day",
+            };
+            let line = format!("(\"{name}\", ExtrasOf::{of:?}, Form::{form}),");
+            assert!(kit.contains(&line), "the test kit lacks {line}");
+        }
+        let start = kit.find("const KONTOFUX_ONLY").unwrap();
+        let block = &kit[start..start + kit[start..].find("];").unwrap()];
+        let mut listed: Vec<&str> = block.split('"').skip(1).step_by(2).collect();
+        let mut own: Vec<&str> = kontofux_s_own().iter().map(String::as_str).collect();
+        listed.sort_unstable();
+        own.sort_unstable();
+        assert_eq!(listed, own, "the test kit's KONTOFUX_ONLY");
         for bound in [
             format!("MAX_EXTRAS: usize = {MAX_EXTRAS};"),
             format!("MAX_KEY_LEN: usize = {MAX_KEY_LEN};"),
@@ -314,33 +417,52 @@ mod tests {
         }
     }
 
+    /// An extra under a key only Kontofux sets is left out, and the answer
+    /// stands: a later Kontofux may make a key its own that a plugin sends.
     #[test]
-    fn kontofux_s_own_keys_are_refused() {
+    fn kontofux_s_own_keys_are_left_out() {
         for key in ["possible-duplicate", "learned-iban", "consent-valid-until", "plugin-version"] {
-            assert_eq!(
-                read(Of::Transaction, &[extra(key, "x")]).unwrap_err(),
-                "an extra under a key only Kontofux sets",
-                "{key}"
-            );
+            let (read, dropped) =
+                read_dropping(Of::Transaction, &[extra(key, "x"), extra("terminal-name", "Kept")]).unwrap();
+            assert_eq!(dropped, [Dropped { key: key.into(), why: "a key only Kontofux sets" }], "{key}");
+            assert_eq!(read.text(keys::TERMINAL_NAME), Some("Kept"), "{key}: the rest is kept");
         }
     }
 
+    /// A known key's value not in its form is left out (and named), the
+    /// rest of the answer stands: a later Kontofux may read a key a plugin
+    /// sends in another form.
     #[test]
-    fn a_known_key_s_value_has_its_form() {
-        let invalid = |of, key: &str, value: &str| read(of, &[extra(key, value)]).is_err();
-        assert!(invalid(Of::Transaction, "ultimate-party", "two\nlines"));
-        assert!(invalid(Of::Transaction, "ultimate-party", "invisible\u{202e}"));
+    fn a_known_key_s_value_not_in_its_form_is_left_out() {
+        let left_out = |of, key: &str, value: &str| {
+            let (read, dropped) = read_dropping(of, &[extra(key, value), extra("later-key", "x")]).unwrap();
+            assert!(read.is_empty(), "{key} {value:?}: nothing of it kept");
+            matches!(&dropped[..], [Dropped { key: dropped, .. }] if dropped == key)
+        };
+        assert!(left_out(Of::Transaction, "ultimate-party", "two\nlines"));
+        assert!(left_out(Of::Transaction, "ultimate-party", "invisible\u{202e}"));
         for card in ["4111111111111111", "4111 11ab **** 1111", "**** ****"] {
-            assert!(invalid(Of::Transaction, "card-number", card), "{card}");
+            assert!(left_out(Of::Transaction, "card-number", card), "{card}");
         }
-        assert!(invalid(Of::Transaction, "uetr", "123e4567-e89b-12d3-a456-42661417400"));
-        assert!(invalid(Of::Transaction, "uetr", "123e4567e89b12d3a456426614174000"));
-        assert!(invalid(Of::Transaction, "uetr", "123e4567-e89b-12d3-a456-426614174000-0000"));
+        assert!(left_out(Of::Transaction, "uetr", "123e4567-e89b-12d3-a456-42661417400"));
+        assert!(left_out(Of::Transaction, "uetr", "123e4567e89b12d3a456426614174000"));
+        assert!(left_out(Of::Transaction, "uetr", "123e4567-e89b-12d3-a456-426614174000-0000"));
         for amount in ["1.50", "1,50 EUR", "1.505 EUR", "1.50 eur", "1.50 XYZ1", "-1.50 EUR", "1.50  EUR", "EUR 1.50"] {
-            assert!(invalid(Of::Transaction, "charges", amount), "{amount}");
+            assert!(left_out(Of::Transaction, "charges", amount), "{amount}");
         }
-        assert!(invalid(Of::AccountData, "due-date", "15.01.2027"));
-        assert!(invalid(Of::AccountData, "due-date", "2027-02-30"));
-        assert!(!invalid(Of::AccountData, "pending-balance", "-0.01 EUR"), "a balance has a sign");
+        assert!(left_out(Of::AccountData, "due-date", "15.01.2027"));
+        assert!(left_out(Of::AccountData, "due-date", "2027-02-30"));
+        let (read, dropped) = read_dropping(Of::AccountData, &[extra("pending-balance", "-0.01 EUR")]).unwrap();
+        assert!(dropped.is_empty() && !read.is_empty(), "a balance has a sign");
+        // One left out, the others kept.
+        let (read, dropped) = read_dropping(
+            Of::Transaction,
+            &[extra("charges", "free"), extra("card-brand", "Visa"), extra("uetr", "nope")],
+        )
+        .unwrap();
+        assert_eq!(read.text(keys::CARD_BRAND), Some("Visa"));
+        assert!(read.get(keys::CHARGES).is_none() && read.text(keys::UETR).is_none());
+        let why: Vec<&str> = dropped.iter().map(|d| d.why).collect();
+        assert_eq!(why, ["not an amount in its currency", "not a UUID"]);
     }
 }

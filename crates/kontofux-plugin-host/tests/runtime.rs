@@ -45,7 +45,7 @@ impl log::Log for Capture {
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        if record.target().starts_with("plugin::") {
+        if record.target().starts_with("plugin::") || record.target() == "kontofux_plugin_host::extras" {
             RECORDS.get_or_init(Mutex::default).lock().unwrap().push(record.args().to_string());
         }
     }
@@ -107,6 +107,7 @@ impl Setup {
             locale: "de-DE".into(),
             log_filter: LogFilter::from_spec(self.log).0,
             tap: None,
+            extras: kontofux_plugin_host::extras::LeftOut::Logged,
         };
         PluginRuntime::load(code(self.kind, wasm), config).map(PluginBackend::new)
     }
@@ -489,6 +490,36 @@ fn account_data_answers_each_account_in_order() {
     let depot = FetchRequest { accounts: vec![AccountFetch { holdings: true, ..account("card-1", false) }], ..fetch };
     let error = backend.fetch_account_data(&op(&script, None), &connection(&[]), &depot).unwrap_err();
     assert_eq!(error.kind, BankErrorKind::InvalidRequest);
+}
+
+/// An extra a later Kontofux might read otherwise (a known key's value in
+/// another form, a key only Kontofux sets) never fails the answer: it is
+/// left out, its key and why logged, never its value, and the rest kept.
+#[test]
+fn an_extra_kontofux_can_t_use_is_left_out_and_logged() {
+    let mut backend = Setup::default().backend();
+    let fetch = FetchRequest {
+        accounts: vec![AccountFetch {
+            account: AccountRef { backend_ref: Some("card-1".into()), ..AccountRef::default() },
+            balances: false,
+            transactions: Some(DateRange { from: Date::new(2026, 12, 1).unwrap(), to: None }),
+            holdings: false,
+            depot_movements: None,
+        }],
+        statements: vec![],
+        movements_without_tan: false,
+    };
+    let script = ScriptedInteraction::new();
+    let connection = connection(&[("scenario", "odd-extras")]);
+    let data = backend.fetch_account_data(&op(&script, None), &connection, &fetch).unwrap();
+    let entry = &data.accounts[0].outcome.as_ref().unwrap().transactions.as_ref().unwrap()[0];
+    assert_eq!(entry.extras.text(kontofux_model::extras::keys::CARD_BRAND), Some("Visa"));
+    assert!(entry.extras.get(kontofux_model::extras::keys::CHARGES).is_none());
+    assert!(!entry.extras.has(kontofux_model::extras::keys::POSSIBLE_DUPLICATE));
+    let logged: Vec<String> = records().into_iter().filter(|line| line.starts_with("A plugin's extra")).collect();
+    assert!(logged.iter().any(|line| line.contains("charges") && line.contains("not an amount")), "{logged:?}");
+    assert!(logged.iter().any(|line| line.contains("possible-duplicate")), "{logged:?}");
+    assert!(logged.iter().all(|line| !line.contains("4711") && !line.contains("4712")), "never a value: {logged:?}");
 }
 
 /// The test plugin's HTTP, through the loopback server.

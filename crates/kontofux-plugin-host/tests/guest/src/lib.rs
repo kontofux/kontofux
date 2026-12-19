@@ -17,11 +17,22 @@ use kontofux::plugin::host::{self, LogLevel, State, Step};
 use kontofux::plugin::http::{self, Header, Method, Request};
 use kontofux::plugin::prompts::{self, SecretKind};
 use kontofux::plugin::types::{
-    Account, AccountData, AccountRequest, AccountType, Balance, BookingStatus, Capabilities, Date, Money, PluginError,
-    PluginKind, Setting, Transaction,
+    Account, AccountData, AccountRequest, AccountType, Balance, BookingStatus, Capabilities, Date, Extra, Money,
+    PluginError, PluginKind, Setting, Transaction,
 };
 
 struct TestPlugin;
+
+/// For the scenario `odd-extras`: extras a later Kontofux might read
+/// otherwise (a known key in another form, a key only Kontofux sets), and
+/// one Kontofux reads now.
+fn odd_extras(settings: &[Setting]) -> Vec<Extra> {
+    if setting(settings, "scenario") != "odd-extras" {
+        return Vec::new();
+    }
+    let extra = |key: &str, value: &str| Extra { key: key.into(), value: value.into() };
+    vec![extra("charges", "free-of-charge-4711"), extra("possible-duplicate", "yes-4712"), extra("card-brand", "Visa")]
+}
 
 fn setting<'a>(settings: &'a [Setting], key: &str) -> &'a str {
     settings.iter().find(|s| s.key == key).map(|s| s.value.as_str()).unwrap_or("")
@@ -259,7 +270,7 @@ impl Guest for TestPlugin {
                             original_amount: None,
                             card_holder: None,
                             bank_reference: Some(format!("{}-1", asked.reference)),
-                            extras: Vec::new(),
+                            extras: odd_extras(&settings),
                         }]
                     }),
                     range_read: asked.transactions.clone(),

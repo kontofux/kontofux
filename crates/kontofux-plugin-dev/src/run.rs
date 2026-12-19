@@ -330,6 +330,7 @@ fn work(work: Work, to_main: Sender<ToMain>, answers: Receiver<Answer>) {
         locale: work.locale,
         log_filter: work.log_filter,
         tap: work.tap,
+        extras: kontofux_plugin_host::extras::LeftOut::Fails,
     };
     let runtime = match PluginRuntime::load(work.code, config) {
         Ok(runtime) => runtime,

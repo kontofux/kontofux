@@ -128,6 +128,7 @@ fn main() -> ExitCode {
             log_filter,
             // Only a developer's runner replays or records.
             tap: None,
+            extras: kontofux_plugin_host::extras::LeftOut::Logged,
         };
         log::info!("running plugin {} {}", code.plugin, code.version);
         PluginRuntime::load(code, config).map(PluginBackend::new)

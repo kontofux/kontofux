@@ -61,10 +61,107 @@ fn money(amount: &Money) -> bool {
     currency(&amount.currency)
 }
 
-/// What the plugin host would refuse in `extras` (its count, keys and
-/// values; it also refuses Kontofux's own keys and invalid values of the
-/// keys it reads, docs/plugins.md, "Extras").
-pub fn extras(extras: &[Extra]) -> Option<String> {
+/// What a set of extras is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtrasOf {
+    /// An account as `refresh-accounts` lists it: no key is read yet.
+    Account,
+    /// What `fetch` read of an account with its balances.
+    AccountData,
+    Transaction,
+}
+
+/// How a known key's value is written (docs/plugins.md, "Extras").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Text,
+    CardNumber,
+    Uuid,
+    /// An amount without a sign.
+    Magnitude,
+    /// An amount with its sign.
+    Amount,
+    Day,
+}
+
+/// The keys Kontofux reads, as the plugin host has them.
+const KNOWN: &[(&str, ExtrasOf, Form)] = &[
+    ("ultimate-party", ExtrasOf::Transaction, Form::Text),
+    ("own-ultimate-party", ExtrasOf::Transaction, Form::Text),
+    ("initiating-party", ExtrasOf::Transaction, Form::Text),
+    ("address", ExtrasOf::Transaction, Form::Text),
+    ("creditor-reference", ExtrasOf::Transaction, Form::Text),
+    ("bank-name", ExtrasOf::Transaction, Form::Text),
+    ("card-number", ExtrasOf::Transaction, Form::CardNumber),
+    ("card-brand", ExtrasOf::Transaction, Form::Text),
+    ("terminal-name", ExtrasOf::Transaction, Form::Text),
+    ("terminal-id", ExtrasOf::Transaction, Form::Text),
+    ("uetr", ExtrasOf::Transaction, Form::Uuid),
+    ("charges", ExtrasOf::Transaction, Form::Magnitude),
+    ("product-name", ExtrasOf::AccountData, Form::Text),
+    ("credit-line", ExtrasOf::AccountData, Form::Magnitude),
+    ("pending-balance", ExtrasOf::AccountData, Form::Amount),
+    ("due-date", ExtrasOf::AccountData, Form::Day),
+];
+
+/// The keys only Kontofux sets: the plugin host leaves them out.
+const KONTOFUX_ONLY: &[&str] = &[
+    "learned-iban",
+    "order-payee-name",
+    "order-payee-iban",
+    "order-payee-bic",
+    "learned-purpose",
+    "read-earlier-through",
+    "movements-need-tan",
+    "consent-valid-until",
+    "plugin-version",
+    "possible-duplicate",
+];
+
+fn is_amount(text: &str, signed: bool) -> bool {
+    let Some((number, code)) = text.split_once(' ') else { return false };
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let unsigned = if signed { number.strip_prefix('-').unwrap_or(number) } else { number };
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let places = kontofux_plugin_sdk::minor_digits(code) as usize;
+    let fraction_ok = (fraction.is_empty() && !unsigned.ends_with('.'))
+        || (digits(fraction) && fraction.trim_end_matches('0').len() <= places);
+    currency(code) && digits(whole) && fraction_ok
+}
+
+fn is_card_number(text: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_digit() || matches!(c, '*' | 'x' | 'X' | '•' | ' ' | '-');
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    text.chars().all(allowed) && (1..=10).contains(&digits)
+}
+
+fn is_uuid(text: &str) -> bool {
+    let groups: Vec<&str> = text.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn is_day(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    let [year, month, day] = parts[..] else { return false };
+    let number = |part: &str, len: usize| {
+        (part.len() == len && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse().ok()).flatten()
+    };
+    match (number(year, 4), number(month, 2), number(day, 2)) {
+        (Some(year), Some(month), Some(day)) => Date::new(year, month as u8, day as u8).is_some(),
+        _ => false,
+    }
+}
+
+/// What is wrong with `extras` of `of`: what the plugin host refuses (more
+/// than 16, a malformed key, a key twice, a value over 512 bytes) and what
+/// it leaves out (a key only Kontofux sets, a known key's value not in its
+/// form, docs/plugins.md, "Extras"), both reported so a test finds them.
+/// Every value should be one plain line.
+pub fn extras(of: ExtrasOf, extras: &[Extra]) -> Option<String> {
     if extras.len() > MAX_EXTRAS {
         return Some(format!("more than {MAX_EXTRAS} extras"));
     }
@@ -83,6 +180,27 @@ pub fn extras(extras: &[Extra]) -> Option<String> {
         }
         if value.len() > MAX_VALUE_LEN || value.chars().any(char::is_control) {
             return Some(format!("the extra {key:?} is not one line of at most {MAX_VALUE_LEN} bytes"));
+        }
+        if KONTOFUX_ONLY.contains(&key.as_str()) {
+            return Some(format!("the extra {key:?} is Kontofux's own: it is left out"));
+        }
+        let Some(&(_, _, form)) = KNOWN.iter().find(|(name, about, _)| name == key && *about == of) else {
+            continue;
+        };
+        let text = value.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let fits = match form {
+            Form::Text => true,
+            Form::CardNumber => is_card_number(text),
+            Form::Uuid => is_uuid(text),
+            Form::Magnitude => is_amount(text, false),
+            Form::Amount => is_amount(text, true),
+            Form::Day => is_day(text),
+        };
+        if !fits {
+            return Some(format!("the extra {key:?} is not in its key's form: it is left out"));
         }
     }
     None
@@ -110,7 +228,7 @@ pub fn accounts(accounts: &[Account]) -> Vec<String> {
         if account.iban.as_deref().is_some_and(|iban| !crate::scrub::is_iban(iban)) {
             problems.push(format!("account {reference:?}: no valid IBAN (without spaces)"));
         }
-        if let Some(problem) = extras(&account.extras) {
+        if let Some(problem) = extras(ExtrasOf::Account, &account.extras) {
             problems.push(format!("account {reference:?}: {problem}"));
         }
     }
@@ -140,11 +258,11 @@ pub fn fetched(asked: &[AccountRequest], results: &[Result<AccountData, PluginEr
                 problems.push(format!("account {reference:?}: an invalid balance"));
             }
         }
-        if let Some(problem) = extras(&data.extras) {
+        if let Some(problem) = extras(ExtrasOf::AccountData, &data.extras) {
             problems.push(format!("account {reference:?}: {problem}"));
         }
         for transaction in data.transactions.iter().flatten() {
-            if let Some(problem) = extras(&transaction.extras) {
+            if let Some(problem) = extras(ExtrasOf::Transaction, &transaction.extras) {
                 problems.push(format!("account {reference:?}: a transaction ({}): {problem}", transaction.purpose));
             }
             let dates_ok = date(&transaction.booking_date) && transaction.value_date.as_ref().is_none_or(date);
@@ -220,17 +338,45 @@ mod tests {
     #[test]
     fn extras_are_bounded() {
         let extra = |key: &str, value: &str| Extra { key: key.into(), value: value.into() };
-        assert_eq!(extras(&[extra("card-number", "4111 11** **** 1111"), extra("later-key", "x")]), None);
+        let of = ExtrasOf::Transaction;
+        assert_eq!(extras(of, &[extra("card-number", "4111 11** **** 1111"), extra("later-key", "x")]), None);
         let many: Vec<Extra> = (0..=MAX_EXTRAS).map(|n| extra(&format!("k{n}"), "x")).collect();
-        assert!(extras(&many).is_some());
-        assert!(extras(&many[..MAX_EXTRAS]).is_none());
+        assert!(extras(of, &many).is_some());
+        assert!(extras(of, &many[..MAX_EXTRAS]).is_none());
         for key in ["", "Key", "1key", "a_b", &"k".repeat(MAX_KEY_LEN + 1)] {
-            assert!(extras(&[extra(key, "x")]).is_some(), "{key:?}");
+            assert!(extras(of, &[extra(key, "x")]).is_some(), "{key:?}");
         }
-        assert!(extras(&[extra("a", "x"), extra("a", "y")]).is_some());
-        assert!(extras(&[extra("a", "two\nlines")]).is_some());
-        assert!(extras(&[extra("a", &"x".repeat(MAX_VALUE_LEN + 1))]).is_some());
+        assert!(extras(of, &[extra("a", "x"), extra("a", "y")]).is_some());
+        assert!(extras(of, &[extra("a", "two\nlines")]).is_some());
+        assert!(extras(of, &[extra("a", &"x".repeat(MAX_VALUE_LEN + 1))]).is_some());
         let account = Account { extras: vec![extra("A", "x")], ..account("a") };
         assert_eq!(accounts(&[account]).len(), 1);
+    }
+
+    /// What the plugin host leaves out is reported too.
+    #[test]
+    fn extras_the_host_leaves_out_are_reported() {
+        let extra = |key: &str, value: &str| Extra { key: key.into(), value: value.into() };
+        let left_out = |of, key: &str, value: &str| extras(of, &[extra(key, value)]).is_some();
+        let tx = ExtrasOf::Transaction;
+        assert!(left_out(tx, "possible-duplicate", "yes"));
+        for card in ["4111111111111111", "4111 11ab **** 1111", "**** ****"] {
+            assert!(left_out(tx, "card-number", card), "{card}");
+        }
+        assert!(left_out(tx, "uetr", "123e4567e89b12d3a456426614174000"));
+        assert!(!left_out(tx, "uetr", "123e4567-e89b-12d3-a456-426614174000"));
+        for amount in ["1.50", "1,50 EUR", "1.505 EUR", "1.50 eur", "-1.50 EUR", "1.50  EUR", "EUR 1.50", "1. EUR"] {
+            assert!(left_out(tx, "charges", amount), "{amount}");
+        }
+        for amount in ["1.50 EUR", "1.500 EUR", "150 JPY", "5000 EUR"] {
+            assert!(!left_out(tx, "charges", amount), "{amount}");
+        }
+        let data = ExtrasOf::AccountData;
+        assert!(!left_out(data, "pending-balance", "-12.34 EUR"));
+        assert!(left_out(data, "credit-line", "-1.00 EUR"));
+        assert!(left_out(data, "due-date", "15.01.2027"));
+        assert!(left_out(data, "due-date", "2027-02-30"));
+        assert!(!left_out(data, "due-date", "2027-01-15"));
+        assert!(!left_out(data, "card-number", "1234567890123456"), "not read of account data");
     }
 }

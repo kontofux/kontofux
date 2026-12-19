@@ -41,7 +41,7 @@ use common::{code, plugin_id, signer, TestServer};
 /// "Changing the plugin interface"). Until Kontofux 0.0.8 is released, 1.0
 /// may still change: then its pin changes and its plugin is built again.
 const RELEASED: &[(&str, &str)] =
-    &[("1.0/plugin.wit", "44ff0a60248e75361a9e6f7ed50190044c4f1ef32b0c2b61e7546dc1c409b55b")];
+    &[("1.0/plugin.wit", "2cbe848902912cfb0948d1d760996381c3f70fe72f3e1627dae74237d2c67458")];
 
 /// Each released world's compatibility plugin, with its SHA-256: built once
 /// and never again (`tests/worlds/README.md`), so a plugin that changed is
@@ -169,6 +169,7 @@ fn load_to(wasm: Vec<u8>, kind: PluginKind, api: PluginApi, destination: Destina
         locale: "de-DE".into(),
         log_filter: LogFilter::from_spec(None).0,
         tap: None,
+        extras: kontofux_plugin_host::extras::LeftOut::Logged,
     };
     let code = kontofux_banking::plugin::PluginCode { api, ..code(kind, wasm) };
     PluginRuntime::load(code, config).map(PluginBackend::new)

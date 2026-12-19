@@ -2680,10 +2680,14 @@ change the interface: [development](development.md#changing-the-plugin-interface
 line ≤ 512 bytes. The host (`extras.rs`) keeps the documented keys as the
 Kontofux extras keys they name (a transaction's `card-number` as
 `CARD_NUMBER`, account data's `credit-line` as `CREDIT_LINE` in
-`balance_details`), each value checked in its form; it ignores unknown
-keys and those of the records' fields, and refuses a key only the app sets
-(one the helper may never send), a key twice and an invalid value. The app
-checks the result like any helper's extras (`BankExtras::check`).
+`balance_details`), each value checked in its form. Only 1.0's structure
+fails an answer (more than 16, a malformed key, a key twice, a value over
+512 bytes); it ignores unknown keys and those of the records' fields, and
+leaves out (and logs by key) a key only the app sets (one the helper may
+never send) and a value not in its key's form, so a 1.0 plugin keeps
+working when a later Kontofux adopts a key; the developer's runner fails
+on those instead (`LeftOut::Fails`). The app checks the result like any
+helper's extras (`BankExtras::check`).
 
 ### Login setup (FinTS PIN/TAN)
 
