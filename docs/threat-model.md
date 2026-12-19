@@ -118,7 +118,7 @@ on the toolkit.
 | Crafted depot statements (MT 535 holdings, MT 536 movements) | Read like every other bank answer: over the TLS connection of the sync, by the library's formats crate, in the sandboxed helper, so no new arguments, files or network and no change to the sandbox; the app only ever gets validated neutral values (exact decimals of at most 18 places, ISIN with its check digit and WKN checked when decoded, names ≤ 256 bytes, texts ≤ 1 KiB, ≤ 5 000 positions per depot and 10 000 per response, ≤ 20 000 movements per response, in frames of their own), and the database checks them once more (positive quantities, known securities' quantity kinds, its own caps on securities, entries and snapshot positions). What else the bank says travels as bounded `BankExtras` like a booking's, and is only shown, as plain text: no figure is computed from it. What can't be represented is counted and kept as a record, never rounded; an incomplete answer never advances the sync (movements left out as unusable don't hold it back: they would be left out again every time), and an automatic sync never asks for movements from further back than a first sync, nor for movements the bank wants a TAN for. ISINs, quantities and amounts are not logged. Mutation-tested (§7): the statements a mock bank sends in a sync, mutated, read by the library and mapped by the adapter (`kontofux-banking-fints/tests/robustness.rs`). |
 | Huge or numerous e-statements | ≤ 16 MiB each (one frame each), ≤ 256 MiB and ≤ 4096 per checkpoint, ≤ 1 GiB per request (sizes with what the bank says about each, which goes into the database), ≤ 256 checkpoints per request, checked by the helper and again by the app while collecting them, whether they were asked for by hand or come along with a sync; blobs encrypted on arrival; what is left out is reported to the user. |
 | Statements fetched with a sync (automatic fetching) causing a TAN or an approval the user doesn't expect, or costing the sync its data | Every sync is started by the user with its window open, which names each step ("Fetching statements for Giro"); a TAN or approval for statements is asked there like any other, for the step it names, and nothing is approved without the user. The user may skip it: the challenge is cancelled, which for an account's statements sends nothing (skipping the login's TAN of a sync that came only for statements ends that dialog), and the statements are asked again on another day; an approval that runs out of checks or a prompt nobody answers in time counts the same, never as a cancel. Only a request that fetches statements along with a sync may offer to skip (`Request::may_skip`, checked by the client), so a helper can't offer it for an order's TAN. The account data of all accounts is read first, so a skip, failure, cancellation or refusal over statements leaves it intact; if the helper dies over statements, they count as failed for that day so the next sync gets the data without them. Documents go through the same limits and checkpoints as those fetched by hand (row below). |
-| TLS downgrade or certificate problems | rustls (TLS 1.2 and 1.3 only) with the platform verifier and the system's trusted certificates, read from the system's PEM files; the hybrid post-quantum key exchange X25519MLKEM768 is offered first and used where the bank's server supports it (against recording traffic now to decrypt it once quantum computers can); a trust-store override (`SSL_CERT_FILE`, `SSL_CERT_DIR`) makes the helper refuse to run, and the app never passes one. Kontofux never offers "accept anyway". Dev mode trusts only the local demo bank's certificate authority and only loopback servers. |
+| TLS downgrade or certificate problems | rustls (TLS 1.2 and 1.3 only) with the platform verifier and the system's trusted certificates, read from the system's PEM files; the hybrid post-quantum key exchange X25519MLKEM768 is offered first and used where the bank's server supports it (against recording traffic now to decrypt it once quantum computers can); a trust-store override (`SSL_CERT_FILE`, `SSL_CERT_DIR`) makes the helper refuse to run, and the app never passes one. Kontofux never offers "accept anyway". Dev mode trusts only the local demo bank's certificate authority and only loopback servers. The one exception to rustls: a website plugin's sign-in window uses WebKit's own TLS (GnuTLS, the system's trust store), with the same "no accept anyway" (§6, "The sign-in window"). |
 
 ### Statement files (attacker 2)
 
@@ -336,6 +336,67 @@ review and the developer's confirmation. Its hook between a request's
 checks and the network (`egress::Tap`, replay and recording) exists only in
 the library; the plugin host binary never sets one.
 
+**The sign-in window.** A website plugin signs in only in
+`kontofux-login-window`, a process of its own with WebKitGTK (the app's
+process links no WebKit; a test checks the crate graph). It gets nothing of
+the app but one request on its standard input, built by the app from the
+**approved, signed manifest** and the connection, never from the plugin:
+the login's addresses, its form's field selectors, the hosts, the user
+name and, only if the user chose to remember it, the password. It answers
+once, with the cookies of the declared hosts, which the app checks again
+before the plugin gets them; the plugin never gets the password.
+
+- Natively the app starts it inside **bubblewrap**
+  (`kontofux_sandbox::login_window`): new user, PID, IPC, UTS and cgroup
+  namespaces; `/usr`, the parts of `/etc` GTK, fontconfig, Mesa, glibc's
+  resolver and GnuTLS's trust store need, and the GPU's parts of `/sys`
+  read-only; the GPU's device nodes; the display's socket in use (and the
+  X authority file) only; a fresh `/tmp` holding its private home, cache
+  and runtime directory, gone when it ends however it ends; no home
+  directory, no Kontofux data, no session bus, no `/run`; an environment
+  allow list (locale, time zone, `KONTOFUX_LOG`, the display); it dies with
+  the app. WebKit's own bubblewrap for its web processes runs nested
+  inside, with WebKit's seccomp filter.
+- Before GTK starts it restricts itself with **network-only Landlock**:
+  TCP only to its own proxy's loopback port, no TCP bind. WebKit's network
+  and web processes inherit it, so they can't reach the network around the
+  proxy. File-system Landlock isn't possible here: a domain that handles
+  file access may not set up the mount and user namespaces WebKit's
+  bubblewrap needs (measured); disabling WebKit's sandbox instead
+  (`WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`) is never done.
+- The **proxy** (threads started before that, in a Landlock domain of
+  their own: system files readable, nothing writable, TCP only to 443 and
+  53; seccomp, which lets them accept on their socket but never bind or
+  listen) allows only `CONNECT` to a declared host on port 443, resolves
+  the name itself and connects only if every address it got is public
+  (the plugin host's `is_public_address`). WebKit's network session is
+  ephemeral (nothing on disk) and uses that proxy for everything.
+- The **page**: navigations only to https on port 443 of a declared host,
+  and a content filter that blocks every other load; no other windows,
+  downloads, permissions, file choosers, context menus, WebRTC or media
+  capture; its address is always shown. Certificate errors end the
+  sign-in; there is no "proceed anyway".
+- The **fill function** is the one script Kontofux runs in a page: a fixed
+  function in an isolated script world, with the selectors and values as
+  its arguments, never as code, so nothing in them can become script. It
+  runs only on the declared fill page of the top frame, sets the fields
+  only if each selector names exactly one `input` (the password one of
+  type `password`), fires `input` and `change`, and returns only "filled",
+  "missing" or "moved". Kontofux never submits the form and reads nothing
+  of the page; at the success address it reads the cookies.
+- **TLS** is WebKit's own (GnuTLS through glib-networking, the system's
+  trust store): a documented exception to "rustls only" (§5). Dev mode
+  reaches only the window's own demo page (on loopback, its certificate
+  made per run and pinned) or the loopback test server, whose certificate
+  authority the window then trusts alone (the system's certificates are
+  left out of its view).
+- **In the Flatpak** there is no bubblewrap inside the sandbox: the window
+  starts directly, with a private directory and the session bus, through
+  which WebKit asks the Flatpak portal to sandbox its web processes; the
+  Flatpak's own sandbox hides the home directory, but the window can see
+  Kontofux's data directory (the encrypted database and attachments, never
+  their key; see §9).
+
 **The app.** The GTK app only disables core dumps. It stays dumpable: a
 non-dumpable process's `/proc/<pid>` entries belong to root, and the desktop
 portals identify Flatpak apps through `/proc/<pid>/root` (file chooser,
@@ -393,6 +454,11 @@ Wiped when no longer needed (`zeroize`):
   plaintext before decoding; decrypted attachments.
 - PINs held for one operation in the helper (`Secret`, and the library's own
   wiped credentials).
+- A website's remembered password on its way to the sign-in window: in
+  the request's wiped frame, and in the window's memory (wiped) until the
+  form was filled once, the window ended or was killed. The cookies the
+  window hands over are wiped in the app and the plugin host once passed
+  on (the plugin's copies are its own).
 - A remembered PIN (`LoginSecret`): every copy (the connection in the
   database model, the setup assistant's, the answer sent to the helper)
   lives in wiped memory; `Debug` prints `<redacted>`; it is never logged
@@ -409,6 +475,11 @@ Not wiped, by design or out of reach (residual):
 - Copies inside GTK and accessibility (input methods, AT-SPI), and TLS
   buffers with the PIN inside rustls: the helper exits after each
   operation, which returns its memory to the kernel.
+- In the sign-in window, the password's copies inside GLib (the fill
+  function's arguments), WebKit and the page (that is where it goes, as if
+  typed), and the cookies' copies in WebKit's session and in the plugin's
+  memory: the window exits after each sign-in, and the plugin's state keeps
+  the cookies (encrypted in the database).
 - Swap: memory isn't locked (`mlock`); use encrypted swap.
 - A secret that fails to decode half-way (a malformed frame) is dropped by
   the decoder without wiping.
@@ -470,6 +541,25 @@ Not wiped, by design or out of reach (residual):
   the bank's result codes); a compromised helper could make the app delete
   a stored PIN (harmless) or keep one the bank rejected (it is still sent
   at most once per operation).
+
+- The sign-in window runs WebKit, a large engine, with the website's
+  scripts. Web content is sandboxed by WebKit; a compromised UI or network
+  process natively sees only what the outer bubblewrap shows (system files,
+  the GPU, the display) and reaches only the window's proxy, but it can
+  read the password being filled in and the session's cookies, and draw on
+  the display (X11: read other windows' contents, as any X client can).
+  In the Flatpak, file-system Landlock isn't applied (untested there), so
+  it could also read Kontofux's data directory (the encrypted database and
+  attachments, not their key or anything decrypted).
+- A website plugin gets the session's cookies, with which it can do on the
+  site whatever the user could while the session lasts; it never gets the
+  password. The site receives the remembered password through the fill
+  function exactly as if the user typed it; a sign-in page its owner
+  changed to send it elsewhere can't be told apart (as with any browser's
+  password manager).
+- The sign-in window has no accessibility bus: it would let a compromised
+  window read every other application's accessible contents, Kontofux's
+  main window included. Screen readers can't read the sign-in page.
 
 ## 10. What users should know
 

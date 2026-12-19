@@ -57,12 +57,49 @@ range, its own secret (as the answer to its prompt), and what it fetches.
   signs in, answering any 2FA or CAPTCHA. The plugin gets the session
   cookies of its declared hosts, never the password (`prompts.secret` is
   refused for website plugins). One-time codes the site asks for outside
-  the login are `prompts.code`.
+  the login are `prompts.code`. See "The sign-in window" below.
 - **aggregator**: uses an account-information service (open banking) with
   the user's own access: a credential bundle (`prompts.secret(credential-
   bundle)`, at most 8 KiB) or a password. Consent is managed at the
   provider; the plugin reports when it ends (`host.consent-expires`, from
   about two weeks before; `consent-expired` once it has).
+
+### The sign-in window
+
+`prompts.interactive-login(login-id)` names one of the manifest's
+`[[logins]]`; the plugin passes nothing else. Kontofux takes the rest from
+the **approved, signed manifest**, never from the plugin, and runs the
+window (`kontofux-login-window`, a WebKitGTK process of its own with no
+Kontofux data, inside bubblewrap natively):
+
+- it opens `start` and follows only `https://` addresses on port 443 of
+  the declared `hosts` and `login_hosts`; every other navigation, scheme,
+  port or host is stopped (also for images and scripts, by a content
+  filter and its own proxy, which connects only to public addresses); no
+  other windows, downloads, permissions, file choosers or context menus;
+- on a page whose address starts with `fill.page` (top frame, after it
+  loaded) it fills in `fill.username` with the connection's user name and
+  `fill.password` with the remembered password, if the user chose to
+  remember it, once. The selectors must name exactly one `input` each, the
+  password one of `type="password"`; Kontofux sets the values the way
+  typing would (`input` and `change` events) and never submits the form:
+  the user presses the site's button;
+- once the top frame's address starts with `success`, it hands the plugin
+  the cookies sent to the declared `hosts` (domain cookies of a domain
+  above one of them included; cookies only of `login_hosts` never): at most
+  256 and 64 KiB;
+- a certificate error ends it (`refused`), as does Cancel (`cancelled`) and
+  15 minutes (`timed-out`). If the fill page lacks a declared field, the
+  user can still sign in by hand: the plugin gets the cookies and the user
+  is told afterwards that the plugin's website changed; a sign-in that
+  ends unfinished then answers `page-changed`. `unavailable`: no window
+  here (a build without one, no display).
+
+At most one sign-in per operation. Keep the cookies in the state
+(`host.store-state`) and sign in again only when the session ended. If the
+site says the password was wrong, call `prompts.secret-checked(false)`:
+Kontofux deletes the remembered one. Declare in `login_hosts` every host
+the login page loads from (its scripts, a CAPTCHA's).
 
 ### Errors
 
@@ -288,9 +325,16 @@ holds them. The plugin runs only where its thread can be sandboxed
 (Landlock or seccomp); `--no-sandbox-i-understand` runs it unprotected
 elsewhere. The state is written only with `--keep-state`,
 owner-only and **not encrypted**, and removed by a run without it. A replay
-fails when a request has no fixture or a fixture was not used. The
-sign-in window comes with a later version of Kontofux; until then
-`interactive-login` answers `unavailable`.
+fails when a request has no fixture or a fixture was not used.
+
+**Sign-in**: `interactive-login` opens the real sign-in window
+(`kontofux-login-window`, which must be built next to the runner: `cargo
+build -p kontofux-login-window`; it needs a display and bubblewrap) with
+the manifest's login, against the live site or the `--test-server` (which
+it then trusts alone). Nothing is filled in (the runner keeps no
+passwords): sign in by hand. Afterwards the runner says whether the
+declared fields were found, so a changed site shows before a release. A
+replay opens no window and signs in without cookies.
 
 **Recording**: `--record <dir>` (with `--live` or `--test-server`) keeps
 the run's exchanges, scrubs them (the secrets typed in the run, in every
@@ -416,13 +460,17 @@ Before a release, and for plugins submitted to the official repository:
 In dev mode (`kontofux --dev`) Kontofux reaches no real service: the plugin
 host gets `--demo` and reaches only the loopback test server dev mode names
 (`KONTOFUX_PLUGIN_TEST_SERVER`, trusting only `KONTOFUX_PLUGIN_TEST_CA`),
-or nothing. Unsigned bundles are read, and the demo plugins run:
+or nothing. The sign-in window shows only a demo plugin's demo page, or
+sends every declared host to that test server (which must be at
+`127.0.0.1`; natively only, the window then trusts nothing but its
+authority), or doesn't open. Unsigned bundles are read, and the demo plugins run:
 
 - `demo-website` ("Demo Card"): signs in through the sign-in window (any
-  user name and password on the demo login page the window shows in dev
-  mode; until Kontofux has the window, it goes on without), and has a
-  made-up credit card in two holders' names, with card payments, some in
-  dollars, some pending.
+  user name and password on the demo login page the window serves itself
+  in dev mode, on loopback, with a certificate made for that one run; a
+  build without the window goes on without), and has a made-up credit
+  card in two holders' names, with card payments, some in dollars, some
+  pending.
 - `demo-aggregator` ("Demo Open Banking"): takes any credential bundle, has
   a made-up current and savings account, and a consent that ends after the
   days its setting `consent_days` says (90; `0`: already ended), which it

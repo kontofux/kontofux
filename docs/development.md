@@ -24,6 +24,7 @@ app's crate is `kontofux-gnome`.
 | `crates/kontofux-banking-demo` | dev mode's offline demo backend: answers like a bank, sends nothing (see [Dev mode](#dev-mode)) |
 | `crates/kontofux-bank-helper` | the bank helper executable (runs the backend in its own sandboxed process) |
 | `crates/kontofux-plugin-host` | the plugin host executable and library: runs one plugin, a WebAssembly component, in its own sandboxed process ([plugins](plugins.md)) |
+| `crates/kontofux-login-window` | the sign-in window of website plugins (`kontofux-login-window`): WebKitGTK in a process of its own, started inside bubblewrap, with its checking proxy ([architecture](architecture.md), "The sign-in window") |
 | `crates/kontofux-plugin-dev` | the plugin developer's runner (`kontofux-plugin-dev`): runs a plugin live, against a test server or replayed, records scrubbed fixtures, packs bundles; never installed with the app |
 | `crates/kontofux-sandbox` | Linux process hardening (Landlock, seccomp) |
 | `crates/kontofux-fuzz` | mutation-test harness for the parsers (tests only) |
@@ -139,7 +140,7 @@ checks before submitting a change:
 ```sh
 cargo fmt --check         # the workspace only: --all would also format the sibling library
 cargo clippy --workspace --all-targets --locked -- -D warnings
-KONTOFUX_TEST_REQUIRE_SANDBOX=1 cargo test --workspace --locked   # see below
+KONTOFUX_TEST_REQUIRE_SANDBOX=1 KONTOFUX_TEST_REQUIRE_LOGIN_WINDOW=1 cargo test --workspace --locked   # see below
 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
   cargo test --release --workspace --locked   # the shipped profile: no debug assertions, overflow checks on
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
@@ -182,6 +183,24 @@ run them in the host binary (refused without `--demo`). The runner's tests
 fixtures, record from a loopback server of its made-up API (scrubbed,
 reviewed, replayed again), all in throwaway directories with a made-up
 home.
+
+The sign-in window's tests (`crates/kontofux-login-window`): its policies
+(navigation, content filter, fill page, success address), the fill
+function's arguments, the proxy (CONNECT parsing, declared hosts on 443,
+public addresses only, with a loopback echo server) and the demo page are
+unit tests without a display. `tests/window.rs` runs the real window,
+started inside bubblewrap as the app starts it, against a loopback test
+server with a certificate authority made for each run: the test pages
+submit the form by themselves once the window filled it (no input is
+simulated, nothing is looked at, the window isn't shown), and the test
+checks the window's answer and what the server received: values filled in
+literally, only the declared host's cookies, a missing field reported, a
+page that can't leave the declared hosts, a certificate error ending the
+sign-in, the demo page, the window ending with the app. They need a
+display and unprivileged bubblewrap and skip with a note without them (as
+in CI's containers); `KONTOFUX_TEST_REQUIRE_LOGIN_WINDOW=1` makes them
+fail instead. Run them locally with it. They start one window at a time
+(WebKit's processes take a few hundred MB).
 
 A few tests of `kontofux-gnome` build real widgets (`display_test.rs`), for
 what depends on how GTK and libadwaita behave; they show no window, simulate

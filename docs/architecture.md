@@ -64,7 +64,8 @@ kontofux-gnome                              composition root: serve(adapter)
 | `kontofux-import-readers` | The readers of imported files, linked only by the bank helper (§9 "File import"): `WithFileReaders`, which wraps the helper's backend and answers `ImportFile` itself (passing camt and MT94x on to it), the text encodings (`text`), tables (`table`: CSV dialects, rows as plain text cells), QIF, OFX and ZIP bundles of statement files (`bundle`). Bounded on every axis; no file access, no network. |
 | `kontofux-bank-helper` | The bank helper executable (installed to libexecdir): parses its arguments, takes over its standard descriptors, sandboxes itself, runs the service loop with the kontofux-fints adapter (with `--demo-offline`: the offline demo backend). The only place that picks a backend. |
 | `kontofux-plugin-host` | The plugin host executable (installed to libexecdir, Linux only, Rust ≥ 1.95): runs one plugin, a WebAssembly component of the WIT world `kontofux:plugin@0.1.0` (`plugin-api/wit`), in wasmtime with its own small WASI subset, as a banking backend behind the service loop; does the plugin's HTTPS to the hosts its approval grants (public addresses only, rustls); bounds its memory, time, prompts and requests; drops its log unless named. Sandboxes itself like the helper (`PLUGIN_HOST`). Links no storage, database cryptography or banking library. |
-| `kontofux-sandbox` | Linux process hardening shared by both programs: no core dumps (app and helper); for the helper also non-dumpable, no new privileges, resource limits, closing inherited descriptors, Landlock and a seccomp deny list (raw system calls through `libc`). `policy`: what each kind of restricted process may do (resource limits, readable files, TCP ports, socket families, environment), one constant per kind (`BANK_HELPER`, `PLUGIN_HOST`), and applying it; `address`: which addresses a plugin may reach; `stdio`: the protocol and log channels off descriptors 0 to 2; also the network-only Landlock policies of the coming sign-in window. |
+| `kontofux-login-window` | The sign-in window of website plugins (installed to libexecdir, Linux only, meson option `login_window`): GTK 4, libadwaita and WebKitGTK 6 in a process of its own, started inside bubblewrap; its checking CONNECT proxy, the navigation and content policy, the fill function, the cookie filter and dev mode's demo login page (§9 "The sign-in window"). Links no storage, database cryptography, banking library or plugin runtime; nothing else links WebKit (tested). |
+| `kontofux-sandbox` | Linux process hardening shared by both programs: no core dumps (app and helper); for the helper also non-dumpable, no new privileges, resource limits, closing inherited descriptors, Landlock and a seccomp deny list (raw system calls through `libc`). `policy`: what each kind of restricted process may do (resource limits, readable files, TCP ports, socket families, environment), one constant per kind (`BANK_HELPER`, `PLUGIN_HOST`), and applying it; `address`: which addresses a plugin may reach; `stdio`: the protocol and log channels off descriptors 0 to 2; `login_window`: how the sign-in window is started (bubblewrap's arguments, its environment allow list) and its network-only Landlock and its proxy's policies. |
 | `kontofux-fuzz` | Test-only: deterministic mutation harness (seeded mutator, XML value generator, allocation-tracking global allocator) for the `robustness` tests of every untrusted-input parser. No dependencies. |
 
 Dependency direction always points towards `kontofux-model`. GTK,
@@ -2585,6 +2586,44 @@ a bundle of another.
   "Allow Plugins" on, the installed unsigned demo plugins (`demo-…`)
   approved and the connection "Demo Card (plugin)"; nothing outside dev
   mode.
+
+### The sign-in window
+
+A website plugin signs in only through the sign-in window, every time
+(like a browser the user signs in with, prefilled). The plugin's prompt
+(`Prompt::SignIn`, protocol 39) names one of its approved logins; the
+driver (`bank_service/driver/sign_in.rs`) builds the window's request
+(`kontofux_banking::sign_in::WindowRequest`) with
+`kontofux-app::sign_in_window` from the **approved bundle's manifest**
+(start page, success address, the form's field selectors, `hosts` and
+`login_hosts`, checked to be the approval's), the connection (its user name
+setting) and the PIN keeper (`SignInPassword`: the remembered password,
+once per operation; with "Remember Password" on and nothing stored, asked
+in Kontofux's own password dialog first and stored once the window reached
+the success address; nothing without remembering). The shell says how the
+window starts (`BankShell::sign_in_window`: natively bubblewrap around
+`kontofux-login-window`, `kontofux_sandbox::login_window`; in the Flatpak
+the window itself, with a private directory); the driver starts it like a
+helper (`kontofux_platform::helper`: exactly that environment, three
+pipes), sends the request, reads the one answer (≤ 80 KiB), kills the
+window when the prompt or operation ends, and answers the plugin with
+the cookies of its declared `hosts` (filtered again) or why it ended
+(`SignInAnswer`). A sign-in page that lacked a declared field is told after
+the operation (`BankNotice::SignInPageChanged`). Dev mode reaches only a
+demo plugin's demo page (`WindowNetwork::Demo`) or the loopback test server
+(`TestServer`, trusted alone), never a real site.
+
+The window (`crates/kontofux-login-window`): before GTK starts it reads
+the request, starts its proxy (and in dev mode its demo page) in threads
+that restrict themselves (`policy::login_proxy_restrictions`,
+`login_demo_restrictions`), then restricts itself to TCP to that proxy only
+(`login_window_landlock`), which WebKit's processes inherit. WebKit runs an
+ephemeral network session with the proxy for everything, a content filter
+and a navigation policy for the declared hosts (`policy`), fills the form
+once with the fixed function in an isolated world (`fill`), and at the
+success address reads the cookies (`Cookies::for_hosts`). The plugin host
+checks the cookies once more and adds them to the log's redaction. See
+[the threat model](threat-model.md) §6.
 
 The plugin side is the plugin interface (`plugin-api/wit`, MIT OR
 Apache-2.0) and the plugin kit, `plugins/`, a cargo workspace of its own

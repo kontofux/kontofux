@@ -23,6 +23,8 @@ compile from source.
 | GTK | ≥ 4.16 |
 | libadwaita | ≥ 1.7 (GNOME 48) |
 | Pango | ≥ 1.56 (GNOME 48; comes with GTK) |
+| WebKitGTK 6.0 | ≥ 2.42, development files (`webkitgtk-6.0`), for the sign-in window of website plugins (`-Dlogin_window=disabled` builds without it) |
+| bubblewrap | `/usr/bin/bwrap`, at run time: the app starts the sign-in window inside it (WebKitGTK needs it anyway) |
 | A C compiler (gcc or clang) | any recent version (aws-lc, the TLS cryptography, compiles C sources) |
 | kontofux-fints | checked out next to this repository, see [below](#the-kontofux-fints-library) |
 | gettext, desktop-file-utils, AppStream | for translations and the metadata checks |
@@ -39,7 +41,7 @@ Debian 13 / Ubuntu (tested in CI on Debian 13):
 ```sh
 sudo apt install build-essential pkg-config meson ninja-build gettext \
     desktop-file-utils appstream libglib2.0-dev libglib2.0-bin \
-    libgtk-4-dev libadwaita-1-dev
+    libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev bubblewrap
 # Debian's Rust is older than some dependencies need: use rustup
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
@@ -48,25 +50,28 @@ Arch Linux (not tested in CI):
 
 ```sh
 sudo pacman -S --needed base-devel rust pkgconf meson ninja gettext \
-    desktop-file-utils appstream gtk4 libadwaita
+    desktop-file-utils appstream gtk4 libadwaita webkitgtk-6.0 bubblewrap
 ```
 
 Fedora (not tested in CI):
 
 ```sh
 sudo dnf install gcc rust cargo pkgconf meson ninja-build gettext \
-    desktop-file-utils appstream gtk4-devel libadwaita-devel
+    desktop-file-utils appstream gtk4-devel libadwaita-devel webkitgtk6.0-devel bubblewrap
 ```
 
 openSUSE Tumbleweed (not tested in CI):
 
 ```sh
 sudo zypper install gcc rust cargo pkg-config meson ninja \
-    gettext-tools desktop-file-utils AppStream gtk4-devel libadwaita-devel
+    gettext-tools desktop-file-utils AppStream gtk4-devel libadwaita-devel webkit2gtk4-devel bubblewrap
 ```
 
-`meson setup` checks for the C compiler; missing GTK or libadwaita
-development files show up when cargo builds (pkg-config names them).
+`meson setup` checks for the C compiler and, for the sign-in window, the
+WebKitGTK 6.0 development files; missing GTK or libadwaita development
+files show up when cargo builds (pkg-config names them). Plain `cargo build
+--workspace` builds the sign-in window too, so it needs WebKitGTK's
+development files as well (or `--exclude kontofux-login-window`).
 
 ### Building and running
 
@@ -85,18 +90,23 @@ profile for development. Every other build type — `release`,
 the optimised release profile of `Cargo.toml` (overflow checks stay on,
 debug information is line tables only). Packagers need nothing special.
 
-Meson installs three programs: the app, `bin/kontofux`, the bank helper,
-`libexec/kontofux-bank-helper`, and the plugin host,
-`libexec/kontofux-plugin-host`. The app starts the helper for every online
+Meson installs four programs: the app, `bin/kontofux`, the bank helper,
+`libexec/kontofux-bank-helper`, the plugin host,
+`libexec/kontofux-plugin-host`, and the sign-in window,
+`libexec/kontofux-login-window`. The app starts the helper for every online
 banking operation; the banking library runs only there, never in the app
 (see [architecture](architecture.md), "Bank helper process"). It starts the
 plugin host for every operation of a connection through a plugin, which
-runs only there. Neither is meant to be run by hand.
+runs only there, and the sign-in window (inside bubblewrap) whenever a
+website plugin signs in; WebKit runs only there. None is meant to be run
+by hand.
 
 The plugin host can be left out: `meson setup _build -Dplugin_host=disabled`
 builds Kontofux without it (cargo then skips `kontofux-plugin-host` and its
 WebAssembly runtime). Such a build runs no plugin; connections through one
-keep their accounts and transactions but don't sync. The plugin kit and the
+keep their accounts and transactions but don't sync. `-Dlogin_window=disabled`
+(also implied by `-Dplugin_host=disabled`) builds without the sign-in
+window and WebKitGTK: website plugins then can't sign in. The plugin kit and the
 in-tree plugins (`plugins/`, a cargo workspace of its own) are never part
 of the app's build, and neither is the plugin developer's runner
 (`kontofux-plugin-dev`, which Meson leaves out).
