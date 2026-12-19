@@ -45,6 +45,7 @@ pub mod import;
 pub mod log_forward;
 pub mod operation;
 pub mod orders;
+pub mod plugin;
 pub mod prompt;
 pub mod protocol;
 pub mod sandbox;

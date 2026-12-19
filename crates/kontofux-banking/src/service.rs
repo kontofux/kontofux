@@ -39,6 +39,7 @@ use crate::error::{BankError, BankErrorKind};
 use crate::framing::{self, FrameError};
 use crate::import::{FileContent, TableRow};
 use crate::operation::{Interaction, Interrupted, Operation};
+use crate::plugin::{LoadedPlugin, PluginCode};
 use crate::prompt::{Answer, Event, Prompt};
 use crate::protocol::{
     CheckpointId, ClientMessage, Handshake, HandshakeReply, PromptId, Request, RequestId, Response, ServiceMessage,
@@ -96,6 +97,8 @@ pub enum ServiceError {
     Protocol(String),
     /// Writing to the client failed.
     Io(String),
+    /// The plugin the client sent couldn't be loaded ([`serve_plugin`]).
+    Load(String),
 }
 
 impl fmt::Display for ServiceError {
@@ -109,6 +112,7 @@ impl fmt::Display for ServiceError {
             }
             ServiceError::Protocol(problem) => write!(f, "protocol violation: {problem}"),
             ServiceError::Io(problem) => write!(f, "I/O error: {problem}"),
+            ServiceError::Load(problem) => write!(f, "can't load the plugin: {problem}"),
         }
     }
 }
@@ -120,9 +124,50 @@ impl std::error::Error for ServiceError {}
 /// Returns `Ok` after [`ClientMessage::Shutdown`] or when the client closes
 /// its end. The reader thread is not joined: it ends when `input` reaches
 /// its end (in the helper process, at exit at the latest).
-pub fn serve<B, R, W>(mut backend: B, input: R, output: W, config: ServiceConfig) -> Result<(), ServiceError>
+pub fn serve<B, R, W>(backend: B, input: R, output: W, config: ServiceConfig) -> Result<(), ServiceError>
 where
     B: BankBackend,
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+{
+    let link = connect(input, output, &config)?;
+    run_session(backend, None, link, config)
+}
+
+/// Runs a plugin host's service: like [`serve`], except that the backend
+/// is made by `load` from the plugin the client sends right after the
+/// handshake ([`ClientMessage::LoadPlugin`]), and `Ready` names the plugin
+/// it runs. If `load` fails, the service stops before it is ready.
+pub fn serve_plugin<B, L, R, W>(load: L, input: R, output: W, config: ServiceConfig) -> Result<(), ServiceError>
+where
+    B: BankBackend,
+    L: FnOnce(PluginCode) -> Result<B, String>,
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+{
+    let link = connect(input, output, &config)?;
+    let code = match link.rx.recv_timeout(config.handshake_timeout) {
+        Ok(Incoming::LoadPlugin(code)) => code,
+        Ok(Incoming::Closed | Incoming::Shutdown) => return Ok(()),
+        Ok(Incoming::Violation(problem)) => return Err(ServiceError::Protocol(problem)),
+        Ok(_) => return Err(ServiceError::Protocol("a message before the plugin to run".into())),
+        Err(_) => return Err(ServiceError::Protocol("no plugin to run arrived".into())),
+    };
+    let loaded = code.loaded();
+    let backend = load(*code).map_err(ServiceError::Load)?;
+    run_session(backend, Some(loaded), link, config)
+}
+
+/// A session past its handshake.
+struct Link<W> {
+    rx: Receiver<Incoming>,
+    outbox: Arc<Mutex<Outbox<W>>>,
+    cancel: Arc<CancelState>,
+}
+
+/// Starts the reader thread and answers the client's handshake.
+fn connect<R, W>(input: R, output: W, config: &ServiceConfig) -> Result<Link<W>, ServiceError>
+where
     R: Read + Send + 'static,
     W: Write + Send + 'static,
 {
@@ -149,8 +194,20 @@ where
     if !accepted {
         return Err(ServiceError::Handshake(HandshakeFailure::VersionMismatch { client: handshake.version }));
     }
+    Ok(Link { rx, outbox, cancel })
+}
+
+/// Announces `backend` (and the plugin it runs) and serves requests until
+/// the session ends.
+fn run_session<B: BankBackend, W: Write + Send + 'static>(
+    mut backend: B,
+    plugin: Option<LoadedPlugin>,
+    link: Link<W>,
+    config: ServiceConfig,
+) -> Result<(), ServiceError> {
+    let Link { rx, outbox, cancel } = link;
     lock(&outbox)
-        .send(&ServiceMessage::Ready { backend: backend.id(), sandbox: config.sandbox.clone() })
+        .send(&ServiceMessage::Ready { backend: backend.id(), sandbox: config.sandbox.clone(), plugin })
         .map_err(|e| ServiceError::Io(e.to_string()))?;
     log::debug!("bank service ready (protocol {PROTOCOL_VERSION})");
 
@@ -194,6 +251,7 @@ where
             Ok(Incoming::Closed) | Err(_) => session.end_with(SessionEnd::Closed),
             Ok(Incoming::Violation(problem)) => session.end_with(SessionEnd::Violation(problem)),
             Ok(Incoming::Handshake(_)) => session.end_with(SessionEnd::Violation("second handshake".into())),
+            Ok(Incoming::LoadPlugin(_)) => session.end_with(SessionEnd::Violation("a plugin to load now".into())),
         }
         if let Some(end) = session.end.borrow_mut().take() {
             return match end {
@@ -239,6 +297,8 @@ enum Incoming {
     Shutdown,
     Closed,
     Violation(String),
+    /// The plugin to run ([`serve_plugin`]); anywhere else a violation.
+    LoadPlugin(Box<PluginCode>),
 }
 
 /// A running operation's cancellation hook ([`Operation::on_cancel`]).
@@ -371,6 +431,7 @@ fn read_loop<R: Read, W: Write>(mut input: R, tx: &Sender<Incoming>, outbox: &Mu
                 }
             }
             Ok(ClientMessage::Shutdown) => Incoming::Shutdown,
+            Ok(ClientMessage::LoadPlugin(code)) => Incoming::LoadPlugin(Box::new(code)),
             Err(FrameError::Closed) => Incoming::Closed,
             Err(e) => Incoming::Violation(e.to_string()),
         };
@@ -716,8 +777,9 @@ impl<W: Write> Session<W> {
                     self.end_with(SessionEnd::Violation(problem));
                     return Err(Interrupted::Disconnected);
                 }
-                Ok(Incoming::Request { .. } | Incoming::Handshake(_)) => {
-                    // The reader never forwards these during an operation.
+                Ok(Incoming::Request { .. } | Incoming::Handshake(_) | Incoming::LoadPlugin(_)) => {
+                    // The reader never forwards the first two during an
+                    // operation; a plugin to load comes only first.
                     self.end_with(SessionEnd::Violation("unexpected message during an operation".into()));
                     return Err(Interrupted::Disconnected);
                 }

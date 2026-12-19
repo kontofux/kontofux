@@ -119,6 +119,37 @@ pub const BANK_HELPER: ProcessPolicy = ProcessPolicy {
     },
 };
 
+/// The variables through which dev mode gives the plugin host its loopback
+/// test server (`host:port`) and the certificate authority (DER) it trusts
+/// there. The app passes them only in dev mode, and the host honours them
+/// only when started for dev mode.
+pub const PLUGIN_TEST_SERVER_VARS: [&str; 2] = ["KONTOFUX_PLUGIN_TEST_SERVER", "KONTOFUX_PLUGIN_TEST_CA"];
+
+/// The plugin host (`kontofux-plugin-host`): runs one plugin, a
+/// WebAssembly component, and does its HTTPS requests to the hosts the
+/// plugin declared (TLS with the platform verifier, glibc's resolver).
+///
+/// The same limits as the bank helper: wasmtime runs under them with its
+/// default memory reservations and a guest memory limit of its own (spike
+/// a, `docs/threat-model.md`). It reads what a resolving TLS client reads,
+/// writes nothing, and reaches HTTPS and DNS only. It has no switch to turn
+/// its sandbox off: it runs code nobody reviewed for this machine, so where
+/// neither Landlock nor seccomp applies the app refuses to use it, as it
+/// does for the bank helper.
+pub const PLUGIN_HOST: ProcessPolicy = ProcessPolicy {
+    limits: BANK_HELPER.limits,
+    readable: SYSTEM_READABLE,
+    service_ports: &[443, 53],
+    environment: Environment {
+        // Its log filter, locale and time zone; in dev mode its test
+        // server.
+        passed: &["KONTOFUX_LOG", "LANG", "LANGUAGE", "TZ", PLUGIN_TEST_SERVER_VARS[0], PLUGIN_TEST_SERVER_VARS[1]],
+        passed_prefixes: &["LC_"],
+        refused: TRUST_STORE_OVERRIDES,
+        sandbox_switch: None,
+    },
+};
+
 /// What every process of one kind may do once restricted (see the module
 /// docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -380,6 +411,26 @@ mod tests {
         assert!(!environment.sandbox_turned_off(with("")));
         let without_switch = Environment { sandbox_switch: None, ..environment };
         assert!(!without_switch.sandbox_turned_off(|_| Some("off".to_owned())), "a kind without a switch");
+    }
+
+    #[test]
+    fn the_plugin_host_reaches_https_and_dns_only_and_can_t_be_unsandboxed() {
+        let online = PLUGIN_HOST.restrictions(&Reach::Services(vec![]), false);
+        assert_eq!(online, Restrictions { landlock: allow_list_with(&[443, 53]), sockets: Sockets::Ip });
+        let offline = PLUGIN_HOST.restrictions(&Reach::Offline, true);
+        assert_eq!(offline, Restrictions { landlock: allow_list_with(&[]), sockets: Sockets::None });
+        let environment = PLUGIN_HOST.environment;
+        assert_eq!(environment.sandbox_switch, None);
+        assert!(!environment.sandbox_turned_off(|_| Some("off".to_owned())));
+        for passed in ["KONTOFUX_LOG", "LANG", "TZ", "LC_ALL", "KONTOFUX_PLUGIN_TEST_SERVER", "KONTOFUX_PLUGIN_TEST_CA"]
+        {
+            assert!(environment.passes(passed), "{passed}");
+        }
+        for kept in ["KONTOFUX_BANK_HELPER_SANDBOX", "HOME", "SSL_CERT_FILE", "HTTPS_PROXY", "https_proxy", "ALL_PROXY"]
+        {
+            assert!(!environment.passes(kept), "{kept}");
+        }
+        assert_eq!(environment.refused_variable(|name| name == "SSL_CERT_FILE"), Some("SSL_CERT_FILE"));
     }
 
     #[test]

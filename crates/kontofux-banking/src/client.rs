@@ -30,6 +30,13 @@
 //! connection (likewise the bank's verdict on a PIN). So a helper taken over
 //! e.g. by an imported file can't put a PIN dialog in front of the user
 //! during an offline request or stack dialogs.
+//!
+//! A plugin host's session ([`ClientSession::for_plugin`]) gets the plugin
+//! the app approved right after the handshake
+//! ([`ClientSession::load_plugin`]), must name exactly it in its `Ready`,
+//! serves only requests of that plugin, and may ask each request at most
+//! what a [`PromptBudget`] allows. A bank helper's session refuses plugin
+//! requests.
 
 use std::fmt;
 
@@ -37,6 +44,7 @@ use kontofux_model::{BackendId, BackendState};
 
 use crate::error::BankError;
 use crate::import::{FileContent, TableRow, TableSize};
+use crate::plugin::{LoadedPlugin, PluginCode, PromptBudget, PromptClass};
 use crate::prompt::{Answer, DecoupledPrompt, Event, Prompt, TanPrompt};
 use crate::protocol::{
     CheckpointId, ClientMessage, ExpectedLogin, ExpectedResponse, Handshake, HandshakeReply, PromptId, Request,
@@ -62,6 +70,9 @@ pub enum ClientError {
     WrongBackend,
     /// The state given for the request is not the state of its login.
     WrongLogin,
+    /// The request is for another plugin than the session's (or for a
+    /// plugin, in a bank helper's session, or the other way round).
+    WrongPlugin,
 }
 
 impl fmt::Display for ClientError {
@@ -75,6 +86,7 @@ impl fmt::Display for ClientError {
             ClientError::NotReady => f.write_str("the bank helper session can't take a request now"),
             ClientError::WrongBackend => f.write_str("the backend state belongs to another backend"),
             ClientError::WrongLogin => f.write_str("the backend state belongs to another login"),
+            ClientError::WrongPlugin => f.write_str("the request is not for the plugin the session runs"),
         }
     }
 }
@@ -384,6 +396,13 @@ pub struct ClientSession {
     last_checkpoint: u32,
     /// The checkpoint waiting for the app's answer, if any.
     open_checkpoint: Option<CheckpointId>,
+    /// The plugin a plugin host's session runs ([`Self::for_plugin`]);
+    /// `None` for the bank helper.
+    plugin: Option<LoadedPlugin>,
+    /// Whether the plugin was sent ([`Self::load_plugin`]).
+    plugin_sent: bool,
+    /// What the running request of a plugin may still ask.
+    budget: PromptBudget,
 }
 
 impl Default for ClientSession {
@@ -412,6 +431,40 @@ impl ClientSession {
             report: None,
             last_checkpoint: 0,
             open_checkpoint: None,
+            plugin: None,
+            plugin_sent: false,
+            budget: PromptBudget::default(),
+        }
+    }
+
+    /// A session with a plugin host that is to run `plugin` (see the module
+    /// documentation).
+    pub fn for_plugin(plugin: LoadedPlugin) -> Self {
+        Self { plugin: Some(plugin), ..Self::new() }
+    }
+
+    /// The message sending the plugin host its plugin, once, after the
+    /// handshake: only `code` of exactly the session's plugin.
+    pub fn load_plugin(&mut self, code: PluginCode) -> Result<ClientMessage, ClientError> {
+        if self.phase != Phase::AwaitingReady || self.plugin_sent {
+            return Err(ClientError::NotReady);
+        }
+        if self.plugin.as_ref() != Some(&code.loaded()) {
+            return Err(ClientError::WrongPlugin);
+        }
+        self.plugin_sent = true;
+        Ok(ClientMessage::LoadPlugin(code))
+    }
+
+    /// Whether `request` may run in this session: in a plugin host's only
+    /// its plugin's (or its capabilities), in the bank helper's none of a
+    /// plugin.
+    fn serves(&self, request: &Request) -> bool {
+        let login = request.connection_kind().and_then(|kind| kind.plugin());
+        match (&self.plugin, login) {
+            (None, login) => login.is_none(),
+            (Some(_), None) => matches!(request, Request::Capabilities),
+            (Some(plugin), Some(login)) => login.plugin == plugin.plugin && login.signer == plugin.signer,
         }
     }
 
@@ -519,7 +572,16 @@ impl ClientSession {
     /// Checks a (decoded, validated) service message against the session.
     pub fn receive(&mut self, message: ServiceMessage) -> Result<ClientEvent, ClientError> {
         let handled = match (self.phase, message) {
-            (Phase::AwaitingReady, ServiceMessage::Ready { backend, sandbox }) => {
+            (Phase::AwaitingReady, ServiceMessage::Ready { backend, sandbox, plugin }) => {
+                let expected = match &self.plugin {
+                    None => plugin.is_none(),
+                    Some(expected) => {
+                        self.plugin_sent && plugin.as_ref() == Some(expected) && backend == expected.plugin.backend_id()
+                    }
+                };
+                if !expected {
+                    return self.fail(ClientError::Protocol("the service runs another plugin than it was sent"));
+                }
                 self.backend = Some(backend.clone());
                 self.sandbox = Some(sandbox);
                 self.phase = Phase::Idle;
@@ -578,6 +640,9 @@ impl ClientSession {
         }
         if let Some(problem) = self.refuse_prompt(&body, &running) {
             return Err(ClientError::Protocol(problem));
+        }
+        if self.plugin.is_some() && !PromptClass::of(&body).is_some_and(|class| self.budget.admit(class)) {
+            return Err(ClientError::Protocol("more prompts than a plugin may ask in one operation"));
         }
         self.last_prompt = prompt.0;
         self.open_prompt = Some(prompt);
@@ -671,6 +736,9 @@ impl ClientSession {
         if self.phase != Phase::Idle {
             return Err(ClientError::NotReady);
         }
+        if !self.serves(&request) {
+            return Err(ClientError::WrongPlugin);
+        }
         if let Some(state) = &state {
             if Some(&state.backend) != self.backend.as_ref() {
                 return Err(ClientError::WrongBackend);
@@ -698,6 +766,7 @@ impl ClientSession {
         self.login = request.login_ref().map(str::to_owned);
         self.plugin_login = request.expected_plugin_login();
         self.payee_warning_approved = false;
+        self.budget = PromptBudget::default();
         Ok(ClientMessage::Request { id, state, settled, client, request })
     }
 
@@ -777,7 +846,7 @@ mod tests {
         let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
         session.receive_handshake(&reply).unwrap();
         assert_eq!(session.sandbox(), None);
-        let ready = ServiceMessage::Ready { backend: backend(), sandbox: SandboxReport::TurnedOff };
+        let ready = ServiceMessage::Ready { backend: backend(), sandbox: SandboxReport::TurnedOff, plugin: None };
         assert_eq!(session.receive(ready), Ok(ClientEvent::Ready(backend())));
         assert_eq!(session.sandbox(), Some(&SandboxReport::TurnedOff));
         session
@@ -798,7 +867,11 @@ mod tests {
     }
 
     fn running_request(request: Request) -> (ClientSession, RequestId) {
-        let mut session = ready();
+        let login = request.connection_kind().and_then(|kind| kind.plugin());
+        let mut session = match login {
+            Some(login) => ready_plugin(loaded(login.signer.as_bytes()[0])),
+            None => ready(),
+        };
         let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap()
         else {
             panic!("not a request")
@@ -977,7 +1050,11 @@ mod tests {
         };
         assert!(matches!(session.receive(event), Err(ClientError::Protocol(_))));
         assert_eq!(
-            session.receive(ServiceMessage::Ready { backend: backend(), sandbox: SandboxReport::TurnedOff }),
+            session.receive(ServiceMessage::Ready {
+                backend: backend(),
+                sandbox: SandboxReport::TurnedOff,
+                plugin: None
+            }),
             Err(ClientError::NotReady)
         );
     }
@@ -1882,6 +1959,146 @@ mod tests {
         Prompt::Credential(crate::prompt::CredentialPrompt { message: String::new(), login: login.into() })
     }
 
+    fn loaded(signer: u8) -> LoadedPlugin {
+        LoadedPlugin {
+            plugin: kontofux_model::PluginId::new("demo").unwrap(),
+            signer: kontofux_model::SignerId::from_bytes([signer; 32]),
+            version: kontofux_model::PluginVersion { major: 1, minor: 2, patch: 3 },
+            api: crate::plugin::PLUGIN_API,
+        }
+    }
+
+    fn code(plugin: &LoadedPlugin) -> PluginCode {
+        PluginCode {
+            plugin: plugin.plugin.clone(),
+            signer: plugin.signer,
+            version: plugin.version,
+            grant: crate::plugin::PluginGrant {
+                kind: kontofux_model::PluginKind::Aggregator,
+                hosts: vec!["api.example.com".into()],
+                credentials: kontofux_model::PluginCredentials::CredentialBundle,
+                logins: vec![],
+                links: vec![],
+            },
+            code: vec![0, 0x61, 0x73, 0x6d],
+        }
+    }
+
+    /// A plugin host's session after the handshake, before `Ready`.
+    fn handshaken_plugin(plugin: LoadedPlugin) -> ClientSession {
+        let mut session = ClientSession::for_plugin(plugin);
+        let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
+        session.receive_handshake(&reply).unwrap();
+        session
+    }
+
+    fn plugin_ready(plugin: &LoadedPlugin) -> ServiceMessage {
+        ServiceMessage::Ready {
+            backend: plugin.plugin.backend_id(),
+            sandbox: SandboxReport::TurnedOff,
+            plugin: Some(plugin.clone()),
+        }
+    }
+
+    fn ready_plugin(plugin: LoadedPlugin) -> ClientSession {
+        let mut session = handshaken_plugin(plugin.clone());
+        assert!(matches!(session.load_plugin(code(&plugin)), Ok(ClientMessage::LoadPlugin(_))));
+        assert_eq!(session.receive(plugin_ready(&plugin)), Ok(ClientEvent::Ready(plugin.plugin.backend_id())));
+        session
+    }
+
+    /// A plugin host gets its plugin once, only the session's own, and must
+    /// name exactly it when ready.
+    #[test]
+    fn a_plugin_host_runs_exactly_the_plugin_it_was_sent() {
+        let plugin = loaded(1);
+        let mut session = handshaken_plugin(plugin.clone());
+        assert_eq!(session.load_plugin(code(&loaded(2))), Err(ClientError::WrongPlugin), "another signer");
+        let newer =
+            LoadedPlugin { version: kontofux_model::PluginVersion { major: 9, minor: 0, patch: 0 }, ..loaded(1) };
+        assert_eq!(session.load_plugin(code(&newer)), Err(ClientError::WrongPlugin), "another version");
+        assert!(session.load_plugin(code(&plugin)).is_ok());
+        assert_eq!(session.load_plugin(code(&plugin)), Err(ClientError::NotReady), "only once");
+
+        let not_loaded = |ready: ServiceMessage| {
+            let mut session = handshaken_plugin(plugin.clone());
+            session.load_plugin(code(&plugin)).unwrap();
+            session.receive(ready)
+        };
+        let ServiceMessage::Ready { backend, sandbox, .. } = plugin_ready(&plugin) else { unreachable!() };
+        let wrong = [
+            ServiceMessage::Ready { backend: backend.clone(), sandbox: sandbox.clone(), plugin: None },
+            ServiceMessage::Ready { backend: backend.clone(), sandbox: sandbox.clone(), plugin: Some(loaded(2)) },
+            ServiceMessage::Ready {
+                backend: BackendId::new("plugin-other").unwrap(),
+                sandbox,
+                plugin: Some(plugin.clone()),
+            },
+        ];
+        for ready in wrong {
+            assert!(matches!(not_loaded(ready), Err(ClientError::Protocol(_))));
+        }
+        // Ready before the plugin was sent.
+        let mut early = handshaken_plugin(plugin.clone());
+        assert!(matches!(early.receive(plugin_ready(&plugin)), Err(ClientError::Protocol(_))));
+        // A bank helper that claims a plugin.
+        let mut bank = ClientSession::new();
+        bank.receive_handshake(&HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode()).unwrap();
+        assert_eq!(bank.load_plugin(code(&plugin)), Err(ClientError::WrongPlugin));
+        assert!(matches!(bank.receive(plugin_ready(&plugin)), Err(ClientError::Protocol(_))));
+    }
+
+    /// A plugin host serves only its plugin's requests; the bank helper
+    /// none of a plugin.
+    #[test]
+    fn requests_go_only_to_their_own_kind_of_service() {
+        let start = |session: &mut ClientSession, request| session.start(request, None, vec![], ClientInfo::default());
+        let mut plugin = ready_plugin(loaded(1));
+        let other_signer = crate::types::ConnectionRef { kind: plugin_kind(2), backend_ref: Some(PLUGIN_LOGIN.into()) };
+        let refresh = |connection| Request::Setup(SetupRequest::RefreshAccounts { connection });
+        assert_eq!(start(&mut plugin, refresh(other_signer)), Err(ClientError::WrongPlugin));
+        assert_eq!(start(&mut plugin, refresh(connection())), Err(ClientError::WrongPlugin), "a FinTS request");
+        assert!(start(&mut plugin, Request::Capabilities).is_ok());
+
+        let mut bank = ready();
+        assert_eq!(start(&mut bank, refresh(plugin_connection())), Err(ClientError::WrongPlugin));
+        assert_eq!(start(&mut bank, create_plugin_login()), Err(ClientError::WrongPlugin));
+    }
+
+    /// A plugin's operation may ask only so much: the fourth secret ask ends
+    /// the session, and a fresh request starts with a fresh budget.
+    #[test]
+    fn a_plugin_asks_at_most_its_budget_per_operation() {
+        let ask = |session: &mut ClientSession, id, prompt: u64, body: Prompt| {
+            let result = session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(prompt), body });
+            if result.is_ok() {
+                session.answer(PromptId(prompt), Answer::Cancel).unwrap();
+            }
+            result
+        };
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection: plugin_connection() });
+        let (mut session, id) = running_request(refresh.clone());
+        for prompt in 1..=3 {
+            assert!(ask(&mut session, id, prompt, credential_prompt(PLUGIN_LOGIN)).is_ok(), "{prompt}");
+        }
+        assert_eq!(
+            ask(&mut session, id, 4, credential_prompt(PLUGIN_LOGIN)),
+            Err(ClientError::Protocol("more prompts than a plugin may ask in one operation"))
+        );
+
+        let (mut session, id) = running_request(refresh.clone());
+        for prompt in 1..=3 {
+            assert!(ask(&mut session, id, prompt, Prompt::Decoupled(decoupled_prompt())).is_ok());
+        }
+        assert!(ask(&mut session, id, 4, Prompt::Decoupled(decoupled_prompt())).is_err());
+
+        // The bank helper's requests count nothing.
+        let (mut bank, id) = running();
+        for prompt in 1..=8 {
+            assert!(ask(&mut bank, id, prompt, Prompt::Decoupled(decoupled_prompt())).is_ok(), "{prompt}");
+        }
+    }
+
     fn create_plugin_login() -> Request {
         Request::Setup(SetupRequest::CreateLogin {
             name: "Card".into(),
@@ -1946,10 +2163,12 @@ mod tests {
         }
         // The state of a new plugin login is the chosen one's from the start.
         let (mut session, id) = running_request(create_plugin_login());
-        let stray = ServiceMessage::State { request: id, state: login_state("p1.BBECAwQFBgcICQoLDA0ODw", &[1]) };
+        let plugin_state =
+            |login: &str| BackendState { backend: loaded(1).plugin.backend_id(), ..login_state(login, &[1]) };
+        let stray = ServiceMessage::State { request: id, state: plugin_state("p1.BBECAwQFBgcICQoLDA0ODw") };
         assert!(matches!(session.receive(stray), Err(ClientError::Protocol(_))));
         let (mut session, id) = running_request(create_plugin_login());
-        let own = ServiceMessage::State { request: id, state: login_state(PLUGIN_LOGIN, &[1]) };
+        let own = ServiceMessage::State { request: id, state: plugin_state(PLUGIN_LOGIN) };
         assert_eq!(session.receive(own), Ok(ClientEvent::Received));
     }
 

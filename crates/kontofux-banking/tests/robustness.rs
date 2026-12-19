@@ -518,7 +518,11 @@ fn service_messages() -> Vec<ServiceMessage> {
             transactions: vec![transaction(-4_200, "A1"), transaction(1, "A2")],
         },
         ServiceMessage::DepotMovements { request: RequestId(1), account: 1, movements: vec![movement(false)] },
-        ServiceMessage::Ready { backend: BackendId::new("fake").unwrap(), sandbox: SandboxReport::TurnedOff },
+        ServiceMessage::Ready {
+            backend: BackendId::new("fake").unwrap(),
+            sandbox: SandboxReport::TurnedOff,
+            plugin: None,
+        },
         ServiceMessage::Event {
             request: RequestId(1),
             event: Event::LeftOut(kontofux_banking::LeftOut::UnreadableOrders { count: 4 }),
@@ -739,7 +743,11 @@ fn running_session(request: Request) -> ClientSession {
     let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
     session.receive_handshake(&reply).unwrap();
     session
-        .receive(ServiceMessage::Ready { backend: BackendId::new("fake").unwrap(), sandbox: SandboxReport::TurnedOff })
+        .receive(ServiceMessage::Ready {
+            backend: BackendId::new("fake").unwrap(),
+            sandbox: SandboxReport::TurnedOff,
+            plugin: None,
+        })
         .unwrap();
     session.start(request, None, vec![], ClientInfo::default()).unwrap();
     session

@@ -657,7 +657,9 @@ fn the_offline_demo_answers_like_a_bank_without_network() {
     let mut child = spawn_offline_demo();
     let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     handshake(&mut stdin, &mut stdout, PROTOCOL_VERSION);
-    let ServiceMessage::Ready { backend, sandbox } = read_message(&mut stdout).unwrap() else { panic!("not ready") };
+    let ServiceMessage::Ready { backend, sandbox, .. } = read_message(&mut stdout).unwrap() else {
+        panic!("not ready")
+    };
     assert_eq!(backend.as_str(), offline_demo::BACKEND_ID);
     if let SandboxReport::Applied { seccomp: Some(seccomp), .. } = &sandbox {
         assert!(seccomp.unix_sockets_for.is_empty(), "offline: no sockets at all");

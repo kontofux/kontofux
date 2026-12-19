@@ -534,7 +534,21 @@ mod tests {
             client: crate::types::ClientInfo::default(),
             request: Request::Capabilities,
         };
-        assert_eq!([variant(&postcard::to_stdvec(&request).unwrap())], ClientMessage::LARGE_VARIANTS);
+        let plugin = ClientMessage::LoadPlugin(crate::plugin::PluginCode {
+            plugin: kontofux_model::PluginId::new("demo").unwrap(),
+            signer: kontofux_model::SignerId::from_bytes([1; 32]),
+            version: kontofux_model::PluginVersion { major: 1, minor: 0, patch: 0 },
+            grant: crate::plugin::PluginGrant {
+                kind: kontofux_model::PluginKind::Aggregator,
+                hosts: vec![],
+                credentials: kontofux_model::PluginCredentials::None,
+                logins: vec![],
+                links: vec![],
+            },
+            code: vec![1],
+        });
+        let variants = [&request, &plugin].map(|message| variant(&postcard::to_stdvec(message).unwrap()));
+        assert_eq!(variants, ClientMessage::LARGE_VARIANTS);
     }
 
     #[test]

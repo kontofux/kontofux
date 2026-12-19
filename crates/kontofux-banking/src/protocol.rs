@@ -25,6 +25,7 @@ use crate::error::BankError;
 use crate::held::{ScheduledTransfer, StandingOrder};
 use crate::import::{FileContent, ImportFileKind, TableRow};
 use crate::orders::{OrderRequest, OrderResult, PreparedOrder, MAX_SETTLED_ORDERS};
+use crate::plugin::{LoadedPlugin, PluginCode};
 use crate::prompt::{Answer, Event, Prompt};
 use crate::sandbox::SandboxReport;
 use crate::types::{
@@ -38,7 +39,7 @@ use crate::validate::{self, ensure, Validate};
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 36;
+pub const PROTOCOL_VERSION: u32 = 37;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -644,6 +645,10 @@ pub enum ClientMessage {
         id: CheckpointId,
         stored: bool,
     },
+    /// The plugin a plugin host is to run: sent once, right after the
+    /// handshake, before the host is ready (only to a plugin host; the bank
+    /// helper refuses it). A frame of its own: the code may be large.
+    LoadPlugin(PluginCode),
 }
 
 /// Service → client.
@@ -657,6 +662,9 @@ pub enum ServiceMessage {
         backend: BackendId,
         /// What the helper's sandbox enforces.
         sandbox: SandboxReport,
+        /// The plugin it runs, if it is a plugin host (which gets it in
+        /// [`ClientMessage::LoadPlugin`]); `None` from the bank helper.
+        plugin: Option<LoadedPlugin>,
     },
     Event {
         request: RequestId,
@@ -757,8 +765,8 @@ pub enum ServiceMessage {
 
 impl crate::framing::Message for ClientMessage {
     /// [`ClientMessage::Request`], which carries the backend state or a
-    /// file to import.
-    const LARGE_VARIANTS: &'static [u32] = &[0];
+    /// file to import, and [`ClientMessage::LoadPlugin`], a plugin's code.
+    const LARGE_VARIANTS: &'static [u32] = &[0, 5];
 }
 
 impl crate::framing::Message for ServiceMessage {
@@ -911,6 +919,7 @@ impl Validate for ClientMessage {
                 ensure(request.0 > 0, "checkpoint_done.request", "must be positive")?;
                 checkpoint_id("checkpoint_done.id", *id)
             }
+            ClientMessage::LoadPlugin(code) => code.validate(),
         }
     }
 }
@@ -918,7 +927,10 @@ impl Validate for ClientMessage {
 impl Validate for ServiceMessage {
     fn validate(&self) -> validate::Result {
         match self {
-            ServiceMessage::Ready { sandbox, .. } => sandbox.validate(),
+            ServiceMessage::Ready { sandbox, plugin, .. } => {
+                sandbox.validate()?;
+                plugin.as_ref().map_or(Ok(()), Validate::validate)
+            }
             ServiceMessage::Event { event, .. } => event.validate(),
             ServiceMessage::Prompt { prompt, body, .. } => {
                 ensure(prompt.0 > 0, "prompt.id", "must be positive")?;
@@ -1217,7 +1229,11 @@ mod tests {
     #[test]
     fn the_sandbox_report_travels_with_ready() {
         use crate::sandbox::{LandlockReport, SandboxReport, SeccompReport, UnixSocketNeed};
-        let ready = |sandbox| ServiceMessage::Ready { backend: BackendId::new("kontofux-fints").unwrap(), sandbox };
+        let ready = |sandbox| ServiceMessage::Ready {
+            backend: BackendId::new("kontofux-fints").unwrap(),
+            sandbox,
+            plugin: None,
+        };
         let report = SandboxReport::Applied {
             landlock: Some(LandlockReport { abi: 6, network: true, scoped: true }),
             seccomp: Some(SeccompReport { unix_sockets_for: vec![UnixSocketNeed::NameResolution] }),

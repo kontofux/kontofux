@@ -20,6 +20,8 @@
 //!   needs.
 //! - [`policy`]: what each kind of process may do once restricted (limits,
 //!   readable files, TCP ports, sockets, environment), and applying it.
+//! - [`address`]: which IP addresses a process connecting for a plugin may
+//!   reach (only globally routable ones).
 //!
 //! Landlock and seccomp restrictions apply to the calling thread and the
 //! threads it starts afterwards, so a process applies them before it starts
@@ -30,6 +32,7 @@
 
 #![cfg(target_os = "linux")]
 
+pub mod address;
 pub mod landlock;
 pub mod policy;
 pub mod seccomp;
