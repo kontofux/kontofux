@@ -702,6 +702,62 @@ the encrypted database, so it is only as safe as your database password,
 and stored only once your bank has accepted it. If your bank rejects a
 remembered PIN, Kontofux deletes it and asks again; TANs are never stored.
 
+## Which banks work
+
+Kontofux reaches an account in one of three ways:
+
+- **FinTS**: Kontofux talks to your bank directly. It works with the banks in
+  the FinTS list of the German banking industry that name a PIN/TAN server
+  there (Kontofux looks it up when you add a bank). What each bank offers over
+  FinTS differs: most offer checking and savings accounts, many their credit
+  cards and securities accounts.
+- **open-banking.io** (a plugin, optional): reaches banks through PSD2, the
+  EU's account-access rules, through the service open-banking.io. You need
+  your own open-banking.io account (a paid service, from €3 a month), and
+  your bank's approval usually has to be renewed every 180 days on
+  open-banking.io's website. By law PSD2 covers only payment accounts
+  (checking accounts and most credit cards), not savings accounts,
+  securities accounts, loans or building-society accounts.
+- **Import from file**: any account whose online banking exports CAMT, MT940,
+  CSV, QIF or OFX files. For the CSV files of the banks marked below
+  Kontofux knows the format; for others you map the columns once and
+  Kontofux remembers it.
+
+The list shows common banks as of December 2026. Banks change what they
+offer; if something here is out of date, please
+[open an issue](https://github.com/kontofux/kontofux/issues).
+
+| Bank or card | FinTS | open-banking.io | Notes |
+|---|---|---|---|
+| Sparkassen | yes | yes | Credit cards: not over open-banking.io; over FinTS depending on the Sparkasse. CSV format known. |
+| Volksbanken and Raiffeisenbanken | yes | yes | |
+| Deutsche Bank | yes | yes | Also the Miles & More credit card (FinTS, bank code 50070439). CSV format known. |
+| Postbank | yes | yes | Credit cards over FinTS. |
+| Commerzbank | yes | yes | Credit cards over FinTS. |
+| comdirect | yes | yes | |
+| HypoVereinsbank | yes | yes | FinTS must be switched on in online banking first. |
+| DKB | yes | yes | Including credit cards. CSV format known. |
+| ING | yes | yes | FinTS reads accounts and the securities account, but sends no transfers. CSV format known. |
+| Consorsbank | yes | yes | CSV format known. |
+| Targobank | yes | yes | |
+| norisbank | yes | yes | |
+| 1822direkt | yes | – | FinTS reads accounts only (no transfers). |
+| Sparda-Banken, PSD Banken, BBBank, GLS Bank | yes | yes | Sparda-Bank Baden-Württemberg may no longer offer FinTS. |
+| Santander, Openbank | no | yes | |
+| N26 | no | yes | CSV format known. |
+| Revolut, Wise | no | yes | CSV format known. |
+| bunq, Vivid, Tomorrow, C24 | no | yes | |
+| Klarna | no | yes | |
+| PayPal | no | yes | CSV format known. |
+| Trade Republic | no | not yet | Not yet offered by open-banking.io (cash account only, with little detail); the securities account not at all. |
+| Scalable Capital | no | no | |
+| American Express (Germany) | no | no | Amex offers PSD2 access only for French cards. Import its CSV export. |
+| Hanseatic Bank (GenialCard), Advanzia (Gebührfrei Mastercard), TF Bank, easybank (formerly Barclays), Amazon Visa | no | no | Import their file exports. |
+
+"–" means: not confirmed. Accounts that neither FinTS nor open-banking.io
+reach can still be kept up to date by importing their statements; for some
+of them a plugin may come later.
+
 ## FinTS product registration
 
 Since August 2019 banks only admit FinTS software that is registered with
