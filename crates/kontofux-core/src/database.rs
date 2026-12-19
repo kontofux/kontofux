@@ -934,6 +934,9 @@ impl Database {
             if let Some(imported) = &mut transaction.provenance.import_batch {
                 imported.edited = true;
             }
+            // The user looked at it and changed it: it is theirs to judge,
+            // no longer a possible duplicate to point out.
+            forget_possible_duplicate(&mut transaction);
         }
         self.transactions.replace(index, transaction);
         self.commit_balances(staged);
@@ -970,12 +973,17 @@ impl Database {
     }
 
     /// Marks the transactions with `ids` as reviewed or not (a batch edit
-    /// of the Transactions tab). Unknown ids are ignored. Returns how many
+    /// of the Transactions tab, or one row's mark). Unknown ids are ignored.
+    /// Marking one reviewed confirms it: it is no longer a possible
+    /// duplicate (`keys::POSSIBLE_DUPLICATE`). Returns how many
     /// transactions changed.
     pub fn set_transactions_reviewed(&mut self, ids: &HashSet<u64>, reviewed: bool) -> usize {
         let mut changed = 0;
         for tx in self.transactions.filter_mut(|tx| ids.contains(&tx.id) && tx.checkmark != reviewed) {
             tx.checkmark = reviewed;
+            if reviewed {
+                forget_possible_duplicate(tx);
+            }
             changed += 1;
         }
         changed
@@ -1206,6 +1214,17 @@ pub(crate) fn period_start(key: i64, period: BalancePeriod) -> Date {
 /// `account_id`: another account that isn't a securities account.
 fn is_valid_reference(account_id: u64, candidate: &Account) -> bool {
     candidate.id != account_id && candidate.account_type != AccountType::Depot
+}
+
+/// Takes the mark of a possible duplicate (`keys::POSSIBLE_DUPLICATE`) off
+/// `tx`, once the user confirmed or changed it.
+fn forget_possible_duplicate(tx: &mut Transaction) {
+    use kontofux_model::extras::keys;
+    if tx.extras.has(keys::POSSIBLE_DUPLICATE) {
+        let mut extras = tx.extras.edit();
+        extras.remove(keys::POSSIBLE_DUPLICATE.number());
+        tx.extras = extras.build();
+    }
 }
 
 #[cfg(test)]
@@ -2303,6 +2322,41 @@ mod tests {
         let reviewed: Vec<bool> = ids.iter().map(|id| database.transaction(*id).unwrap().checkmark).collect();
         assert_eq!(reviewed, [true, true, false]);
         assert_eq!(database.set_transactions_reviewed(&[ids[0]].into(), false), 1);
+    }
+
+    /// A possible duplicate an import marked stays marked until the user
+    /// confirms it (marks it reviewed) or changes it; marking it unreviewed
+    /// again doesn't bring the mark back, and other edits aren't touched.
+    #[test]
+    fn reviewing_or_editing_a_possible_duplicate_takes_its_mark_off() {
+        use kontofux_model::extras::keys;
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(0));
+        let marked = |mut tx: Transaction| {
+            let mut extras = tx.extras.edit();
+            extras.mark(keys::POSSIBLE_DUPLICATE, true).text(keys::CARD_HOLDER, "Erika Mustermann");
+            tx.extras = extras.build();
+            tx
+        };
+        let ids: Vec<u64> = (1..=3)
+            .map(|day| database.add_transaction(account_id, marked(tx(eur(100), (2026, 5, day)))).unwrap())
+            .collect();
+        let flagged = |db: &Database, id| db.transaction(id).unwrap().extras.has(keys::POSSIBLE_DUPLICATE);
+
+        database.transaction_mut(ids[0]).unwrap().checkmark = true;
+        database.set_transactions_reviewed(&[ids[0]].into(), false);
+        assert!(flagged(&database, ids[0]), "unreviewed is no confirmation");
+        database.set_transactions_reviewed(&[ids[0]].into(), true);
+        assert!(!flagged(&database, ids[0]));
+        let holder = database.transaction(ids[0]).unwrap().extras.text(keys::CARD_HOLDER);
+        assert_eq!(holder, Some("Erika Mustermann"), "the rest of the extras stays");
+
+        let same = (*database.transaction(ids[1]).unwrap()).clone();
+        database.update_transaction(ids[1], account_id, same.clone()).unwrap();
+        assert!(flagged(&database, ids[1]), "saved unchanged: still to be looked at");
+        database.update_transaction(ids[1], account_id, Transaction { purpose: "Rent".into(), ..same }).unwrap();
+        assert!(!flagged(&database, ids[1]));
+        assert!(flagged(&database, ids[2]));
     }
 
     #[test]

@@ -658,10 +658,10 @@ impl KontofuxWindow {
         let weak = self.downgrade();
         let on_reviewed_changed = Box::new(move |id, reviewed| {
             if let Some(win) = weak.upgrade() {
+                // Also confirms a possible duplicate (see
+                // `Database::set_transactions_reviewed`).
                 win.app().core().mutate(Change::TransactionMarks.on([id]), |db| {
-                    if let Some(tx) = db.transaction_mut(id) {
-                        tx.checkmark = reviewed;
-                    }
+                    db.set_transactions_reviewed(&std::iter::once(id).collect(), reviewed);
                 });
             }
         });

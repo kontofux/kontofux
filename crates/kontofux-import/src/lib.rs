@@ -43,5 +43,7 @@ pub mod values;
 pub use builtin::{builtin_candidates, builtin_profile, builtin_profiles, BuiltinProfile};
 pub use detect::{detect, ColumnGuess, Detection, PreambleRow, ProfileMatch};
 pub use export::{export, ExportError};
-pub use mapping::{FileMetadata, MappedTable, Mapping, MappingProblem, RowError, RowOutcome, RowProblem, PREVIEW_ROWS};
+pub use mapping::{
+    same_status, FileMetadata, MappedTable, Mapping, MappingProblem, RowError, RowOutcome, RowProblem, PREVIEW_ROWS,
+};
 pub use matching::{ProfileCandidate, ProfileOrigin};

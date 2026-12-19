@@ -452,13 +452,15 @@ impl Mapping {
         }
     }
 
-    /// What the row says beyond the fields: the original amount and the
-    /// fee, where they say something.
+    /// What the row says beyond the fields: the card holder, the original
+    /// amount and the fee, where they say something.
     fn extras(&self, row: &TableRow, amount: Money) -> BankExtras {
         let mut extras = BankExtras::builder();
-        let Some(format) = self.number_format else { return extras.build() };
         let cell =
             |role: ColumnRole| self.column_of(role).and_then(|c| row.cell(c)).map(str::trim).filter(|t| !t.is_empty());
+        // Cut to the key's limit by the builder.
+        extras.text(keys::CARD_HOLDER, cell(ColumnRole::CardHolder));
+        let Some(format) = self.number_format else { return extras.build() };
         let original_currency = cell(ColumnRole::OriginalCurrency).and_then(parse_currency);
         if let Some(text) = cell(ColumnRole::OriginalAmount) {
             let original = original_currency
@@ -598,7 +600,7 @@ impl Mapping {
 /// Whether two status texts are the same: their words compared as
 /// [`token`]s, or, for texts without any (an empty cell, a dash), the
 /// texts themselves.
-pub(crate) fn same_status(a: &str, b: &str) -> bool {
+pub fn same_status(a: &str, b: &str) -> bool {
     match (token(a), token(b)) {
         (a_words, b_words) if !a_words.is_empty() || !b_words.is_empty() => a_words == b_words,
         _ => a.trim() == b.trim(),
@@ -742,6 +744,27 @@ mod tests {
         assert_eq!(mapped.errors.len(), 8);
         assert_eq!(mapped.errors[0], RowError { row: 2, column: Some(0), problem: MissingDate });
         assert_eq!(mapped.account.data.transactions.unwrap().len(), 2);
+    }
+
+    /// An account with cards in several names: each booking keeps whose
+    /// card paid it, within the protocol's limits.
+    #[test]
+    fn the_card_holder_is_kept_with_the_booking() {
+        let long = "Erika Mustermann ".repeat(80);
+        let t = table(&[
+            &["Datum", "Betrag", "Karteninhaber"],
+            &["01.12.2026", "-1,50", " Erika Mustermann "],
+            &["01.12.2026", "-2,50", ""],
+            &["01.12.2026", "-3,50", &long],
+        ]);
+        let m = mapping(&[BookingDate, Amount, ColumnRole::CardHolder], t.rows.len());
+        let mapped = m.map_table(&t).unwrap().account.data.transactions.unwrap();
+        let holders: Vec<Option<&str>> = mapped.iter().map(|tx| tx.extras.text(keys::CARD_HOLDER)).collect();
+        assert_eq!(&holders[..2], [Some("Erika Mustermann"), None]);
+        assert_eq!(holders[2].map(str::len), Some(MAX_SHORT_TEXT));
+        for tx in &mapped {
+            assert_eq!(kontofux_banking::validate::Validate::validate(tx), Ok(()), "{tx:?}");
+        }
     }
 
     #[test]

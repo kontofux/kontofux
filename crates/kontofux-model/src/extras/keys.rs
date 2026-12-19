@@ -696,4 +696,8 @@ keys! {
     /// over and no booking of the old source matched it. Added by the app
     /// only.
     POSSIBLE_DUPLICATE = 243: Flag in [];
+    /// Of a transaction: the name of the card holder it was paid by, where
+    /// an account has cards in several names (an import file's card holder
+    /// column).
+    CARD_HOLDER = 244: Text in [Transaction];
 }

@@ -1986,10 +1986,10 @@ impl ItemWidgets {
                         self.record_section.append(Some(&record_label(record)), Some("row.record-depot"));
                     }
                 }
-                let provisional = texts.provisional.as_deref();
-                self.pending.set_visible(provisional.is_some());
-                self.pending.set_label(provisional.unwrap_or_default());
-                set_class(&self.transaction, "kontofux-pending-transaction", provisional.is_some());
+                let caption = texts.caption.as_deref();
+                self.pending.set_visible(caption.is_some());
+                self.pending.set_label(caption.unwrap_or_default());
+                set_class(&self.transaction, "kontofux-pending-transaction", texts.provisional.is_some());
                 self.unreviewed.set_visible(!tx.checkmark);
                 self.reviewed_action.set_state(&tx.checkmark.to_variant());
                 self.transaction.update_property(&[gtk::accessible::Property::Description(&texts.states)]);

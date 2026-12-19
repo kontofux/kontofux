@@ -38,6 +38,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::i18n::{gettext, pgettext};
+use kontofux_core::extras::keys;
 use kontofux_core::reports::{Analysis, AssignmentSource, Transfer, TransferCounterpart, TransferFound, TransferMark};
 use kontofux_core::{BookingStatus, Category, Database, Date, Money, NumberFormat, Settings, Transaction};
 
@@ -286,6 +287,10 @@ pub struct RowTexts {
     pub category: Option<CategoryText>,
     /// "Pending" or "Future"; `None` for a booked one.
     pub provisional: Option<String>,
+    /// The small text below the amount: `provisional`, and "Possible
+    /// duplicate" for an imported entry that may be a booking the account
+    /// has from another source (`keys::POSSIBLE_DUPLICATE`).
+    pub caption: Option<String>,
     /// The row's states for screen readers ("Unreviewed, Pending").
     pub states: String,
     /// The accessible label of its check box ("Select “REWE”").
@@ -294,11 +299,19 @@ pub struct RowTexts {
 
 impl RowTexts {
     pub(crate) fn of(tx: &Transaction, labels: &RowLabels, settings: Settings) -> Self {
+        let provisional = provisional_label(tx.status);
+        let possible_duplicate = tx.extras.has(keys::POSSIBLE_DUPLICATE).then(possible_duplicate_label);
+        let mut states = state_list(tx.checkmark, tx.status);
+        states.extend(possible_duplicate.clone());
         RowTexts {
             amount: amount_text(tx.amount, settings),
             category: CategoryText::of(labels),
-            provisional: provisional_label(tx.status),
-            states: row_states(tx.checkmark, tx.status),
+            caption: [provisional.clone(), possible_duplicate]
+                .into_iter()
+                .flatten()
+                .reduce(|a, b| format!("{a} · {b}")),
+            provisional,
+            states: join_states(states),
             // Translators: the check box selecting a transaction, e.g.
             // "Select “REWE Markt”".
             select: gettext("Select “{name}”").replace("{name}", row_title(tx)),
@@ -375,14 +388,28 @@ pub fn source_text(source: CategorySource) -> Option<String> {
 /// What a transaction row says beyond its texts, for screen readers (the
 /// dot and the stripes are only seen).
 pub fn row_states(reviewed: bool, status: BookingStatus) -> String {
+    join_states(state_list(reviewed, status))
+}
+
+fn state_list(reviewed: bool, status: BookingStatus) -> Vec<String> {
     let mut states = Vec::new();
     if !reviewed {
         states.push(gettext("Unreviewed"));
     }
     states.extend(provisional_label(status));
+    states
+}
+
+fn join_states(states: Vec<String>) -> String {
     // Translators: separates states of a transaction, e.g. "Unreviewed,
     // Pending".
     states.join(&gettext(", "))
+}
+
+/// What a row says about an imported entry that may be a booking its
+/// account has from another source, until the user confirms or changes it.
+pub fn possible_duplicate_label() -> String {
+    gettext("Possible duplicate")
 }
 
 /// What a row says about an entry the bank hasn't booked yet; `None` for a
@@ -1173,6 +1200,29 @@ mod tests {
         renamed.forget_search_text();
         assert!(!renamed.has_search_text());
         assert!(search(&renamed, "rewe"), "built again when needed");
+    }
+
+    /// An imported entry that may be a booking from another source says so
+    /// below its amount and to screen readers, beside "Pending".
+    #[test]
+    fn a_possible_duplicate_says_so() {
+        let mut marked = tx(1, (2026, 5, 3), "a");
+        let mut extras = marked.extras.edit();
+        extras.mark(keys::POSSIBLE_DUPLICATE, true);
+        marked.extras = extras.build();
+        let labels = RowLabels { category: None, transfer: None, recurring: None };
+        let texts = |tx: &Transaction| RowTexts::of(tx, &labels, Settings::default());
+
+        let shown = texts(&marked);
+        assert_eq!((shown.caption.as_deref(), shown.provisional), (Some("Possible duplicate"), None));
+        assert_eq!(shown.states, "Unreviewed, Possible duplicate");
+        marked.status = BookingStatus::Pending;
+        marked.checkmark = true;
+        let shown = texts(&marked);
+        assert_eq!(shown.caption.as_deref(), Some("Pending · Possible duplicate"));
+        assert_eq!(shown.states, "Pending, Possible duplicate");
+        let plain = texts(&tx(2, (2026, 5, 3), "b"));
+        assert_eq!((plain.caption, plain.states.as_str()), (None, "Unreviewed"));
     }
 
     #[test]
