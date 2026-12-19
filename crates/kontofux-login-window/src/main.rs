@@ -78,7 +78,7 @@ fn main() -> ExitCode {
     }
     let is_window = args.first().map(String::as_str) == Some(WINDOW);
     // The window's network namespace first, while it has one thread only.
-    let isolated = if is_window && Mode::here() == Mode::Native { isolation::enter_own_network() } else { Ok(()) };
+    let isolated = if is_window { isolation::enter(Mode::here()) } else { Ok(()) };
     if let Err(e) = kontofux_sandbox::disable_core_dumps().and_then(|()| kontofux_sandbox::close_inherited_fds(&[])) {
         eprintln!("kontofux-login-window: {e}");
         return ExitCode::from(EXIT_SETUP);
@@ -301,8 +301,8 @@ mod probe {
             "flatpak" => Some(Mode::Flatpak),
             _ => None,
         };
-        if mode == Some(Mode::Native) {
-            if let Err(e) = isolation::enter_own_network() {
+        if let Some(mode) = mode {
+            if let Err(e) = isolation::enter(mode) {
                 println!("setup={e}");
                 return ExitCode::from(3);
             }

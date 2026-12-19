@@ -65,6 +65,16 @@ pub fn require_landlock() -> Result<u32, String> {
     }
 }
 
+/// The window process's first step in `mode`, while it has one thread
+/// only: natively its own network ([`enter_own_network`]); nothing in the
+/// Flatpak, which allows no user namespaces.
+pub fn enter(mode: Mode) -> Result<(), String> {
+    match mode {
+        Mode::Native => enter_own_network(),
+        Mode::Flatpak => Ok(()),
+    }
+}
+
 /// The process's own uid and gid map lines.
 fn map_line(id: u32) -> String {
     format!("{id} {id} 1")
