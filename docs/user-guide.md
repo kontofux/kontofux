@@ -702,6 +702,15 @@ the encrypted database, so it is only as safe as your database password,
 and stored only once your bank has accepted it. If your bank rejects a
 remembered PIN, Kontofux deletes it and asks again; TANs are never stored.
 
+**Through a plugin.** Once you allowed plugins and turned one on (see
+[Plugins](#plugins)), **New Bank Connection…** first asks how Kontofux
+reaches your accounts: **Online Banking (FinTS)** or one of your plugins. A
+plugin's connection asks only for what the plugin needs, such as your user
+name for a website, or the access credentials an account service gave you
+(paste them, or **Read From File…**), and then lists the accounts like a
+bank does. Plugin connections only read balances and transactions:
+transfers, standing orders, statements and securities need FinTS.
+
 ## Which banks work
 
 Kontofux reaches an account in one of three ways:
@@ -711,17 +720,23 @@ Kontofux reaches an account in one of three ways:
   there (Kontofux looks it up when you add a bank). What each bank offers over
   FinTS differs: most offer checking and savings accounts, many their credit
   cards and securities accounts.
-- **open-banking.io** (a plugin, optional): reaches banks through PSD2, the
-  EU's account-access rules, through the service open-banking.io. You need
-  your own open-banking.io account (a paid service, from €3 a month), and
-  your bank's approval usually has to be renewed every 180 days on
-  open-banking.io's website. By law PSD2 covers only payment accounts
-  (checking accounts and most credit cards), not savings accounts,
-  securities accounts, loans or building-society accounts.
+- **open-banking.io** (an optional plugin, not part of Kontofux): reaches
+  banks through PSD2, the EU's account-access rules, through the service
+  open-banking.io. Kontofux offers only the plugin, not the service: you
+  need your own open-banking.io account (a paid service, from €3 a month;
+  its terms and fees are between you and open-banking.io), and your bank's
+  approval usually has to be renewed every 180 days on open-banking.io's
+  website (Kontofux reminds you from 14 days before). The plugin is
+  published, signed by the Kontofux project, in the
+  [Kontofux plugins](https://github.com/kontofux/kontofux-plugins/releases)
+  repository; install it as [Plugins](#plugins) describes. By law PSD2
+  covers only payment accounts (checking accounts and most credit cards),
+  not savings accounts, securities accounts, loans or building-society
+  accounts.
 - **Import from file**: any account whose online banking exports CAMT, MT940,
   CSV, QIF or OFX files. For the CSV files of the banks marked below
-  Kontofux knows the format; for others you map the columns once and
-  Kontofux remembers it.
+  Kontofux knows the format; for others you map the columns once and save
+  them as a profile ([Importing transactions from files](#importing-transactions-from-files)).
 
 The list shows common banks as of December 2026. Banks change what they
 offer; if something here is out of date, please
@@ -751,12 +766,100 @@ offer; if something here is out of date, please
 | PayPal | no | yes | CSV format known. |
 | Trade Republic | no | not yet | Not yet offered by open-banking.io (cash account only, with little detail); the securities account not at all. |
 | Scalable Capital | no | no | |
-| American Express (Germany) | no | no | Amex offers PSD2 access only for French cards. Import its CSV export. |
+| American Express (Germany) | no | no | Amex offers PSD2 access only for French cards. Import its CSV export: Kontofux doesn't know its format yet, so map the columns once and save them as a profile. |
 | Hanseatic Bank (GenialCard), Advanzia (Gebührfrei Mastercard), TF Bank, easybank (formerly Barclays), Amazon Visa | no | no | Import their file exports. |
 
 "–" means: not confirmed. Accounts that neither FinTS nor open-banking.io
 reach can still be kept up to date by importing their statements; for some
-of them a plugin may come later.
+of them a plugin may come later. An account that both reach is kept up to
+date by one of them at a time ([One source per account](#one-source-per-account)).
+
+## Plugins
+
+Plugins let Kontofux read accounts it has no built-in support for: a
+website, such as a card issuer's online account, or an account service
+(open banking) you have your own access to. They are optional and off until
+you allow them; Kontofux works without any.
+
+**Allowing and installing.** Preferences → **Plugins** → **Allow Plugins**.
+Off, no plugin runs and nothing is sent to any; plugin connections keep
+their accounts and transactions but aren't updated. **Install from File…**
+installs a plugin file (`.kfxplugin`) you downloaded: Kontofux checks it,
+copies it into its own plugin folder (`plugins/` in
+[your data folder](#where-your-data-is); a file of the same name there is
+never replaced) and lists it under **Installed Plugins**. In the Flatpak a
+plugin can also come as a Flatpak extension, which updates with the app.
+Kontofux never downloads plugins or looks for updates itself.
+
+**Who signed it.** Every plugin file is signed by its developer. Plugins
+signed by the Kontofux project are trusted. A plugin by another developer is
+installed, but used only once you add that developer under **Trusted
+Developers…**: compare the fingerprint Kontofux shows with the one the
+developer published (on their website, not in the file or a message), then
+enter the fingerprint or the developer's minisign public key. The "key id"
+next to it proves nothing. Removing a developer there stops their plugins;
+their approvals and connections stay until you trust the key again. A
+plugin of the same name by another developer is never taken as an update of
+the one you approved: forget that one first.
+
+**Approving.** Before a plugin runs for the first time, **Review…** shows
+what it may do: the hosts it sends its connections' data to, the sign-in
+pages it shows, the kinds of accounts it reads and what it keeps (nothing
+secret, your password, or access credentials); **Approve** allows exactly
+that. A later version by the same developer that asks for nothing more is
+approved by itself; one that asks for more, an older version, or the same
+version with other content asks again and shows what changed. Each plugin
+has its own switch (**Turned On**). **Forget Plugin…** removes its approval
+and what its connections keep for it (sign-in data and remembered
+secrets); the connections, their accounts and transactions stay, and can be
+set up again. **Remove** deletes a plugin file you installed.
+
+A plugin runs in a separate, locked-down process for each operation (see
+the [threat model](threat-model.md)): it reaches only the hosts it was
+approved for and gets only its own connection's data. Its problems are
+worded by Kontofux, e.g. "The website has changed and the plugin can't read
+it any more": update the plugin, or import a file from the website
+meanwhile.
+
+**Signing in to a website.** A website plugin signs in through Kontofux's
+sign-in window, every time, like a browser you sign in with: the window
+shows the site's own login page and its address, with your user name filled
+in; you press the site's button and answer any second step or CAPTCHA. The
+window shows only the hosts the plugin declared and stops anything else
+("Kontofux stopped a page outside this sign-in."), keeps nothing on disk,
+and closes once you are signed in, handing the plugin only the session
+cookies of its hosts: the plugin never gets your password. **Cancel**
+cancels the operation. The window needs Linux 6.7 or later; where it can't
+start locked down, it doesn't start. Screen readers can't read its page yet.
+
+With **Remember Password** (in the setup or the connection's details)
+Kontofux asks for the password once in its own dialog, the window fills it
+in, and it is stored in the encrypted database once the sign-in worked;
+from then on it is filled in for you. It is stored only if the site didn't
+show its login form again and you didn't change the filled-in password.
+One case remains: a site that shows its error without loading the form
+again and then accepts a password you typed into a field of its own can
+still get a mistyped password stored. It is deleted as soon as the plugin
+reports it wrong, and Kontofux asks again. If a site changed so that
+Kontofux can't fill in its form, you can still sign in by hand, and
+Kontofux tells you afterwards that the plugin needs an update.
+
+**Account services and their consent.** An account service's plugin, such
+as open-banking.io's, uses the access you set up at that service, with your
+own account there: Kontofux offers only the plugin, not the service. The
+access credentials (the service's file, pasted or read with **Read From
+File…**) are kept in the encrypted database and given only to that plugin;
+**Forget Credentials…** in **Bank Connections** deletes them (set the
+connection up again to enter new ones). Your bank's consent at the service
+ends after a while (with PSD2 usually 180 days): from 14 days before,
+**Bank Connections** shows "Access ends on …" and the synchronization says
+so; **Renew Access** opens the service's page where you renew it. After the
+end, that bank's accounts aren't updated until you renew it. The service
+asks your bank with every synchronization, and banks allow only a few such
+requests a day (about four): synchronizing more often ends in "The provider
+is receiving too many requests right now", and Kontofux never tries again by
+itself. Turning a plugin off or forgetting it doesn't end your consent or
+your subscription at the service: revoke them there.
 
 ## FinTS product registration
 
@@ -824,6 +927,33 @@ synchronizing the account on its own gets them. An account linked earlier
 that has no transactions and that your bank reports as a securities
 account becomes one with its next synchronization, and Kontofux tells you
 so; an account with transactions is never changed.
+
+## One source per account
+
+An account is kept up to date by one connection at a time. When a
+connection you set up (or whose accounts you fetch again) lists an account
+another connection already keeps up to date, such as your checking account
+through FinTS and through open-banking.io (the same IBAN), Kontofux asks
+instead of adding it twice: **Keep** the connection that has it (the
+default), **Switch** it to the new one, or **Keep as a Separate Account**
+(its bookings then appear twice in totals and reports). A card without an
+IBAN that may be one you have offers **This Is Another Card** as well.
+
+**Switch** asks first and lists what the account loses, e.g. from FinTS to
+a plugin: transfers and instant transfers, standing orders and scheduled
+transfers, fetching its electronic statements, and its bank's other
+services such as payee verification. A backup is made first, **Undo** in
+the message takes the switch back, and you can switch back later the same
+way. Bookings up to the switch stay as the earlier connection fetched them;
+the new one adds those from then on. Around the switch both may report the
+same booking: Kontofux leaves out what it recognises and marks the rest as
+**Possible duplicate** (see [Importing transactions from files](#importing-transactions-from-files)),
+and the synchronization's summary says how many. If the earlier connection
+never fetched the account's transactions, you choose the first day the new
+one adds bookings for. Older history can't be fetched through the new
+connection later, so the earlier connection's days never come in twice. A
+securities account keeps its connection, and an account with a payment
+whose outcome is still open can switch only once you checked it.
 
 ## TAN procedures
 
@@ -902,13 +1032,16 @@ the next day.
 
 ## Importing transactions from files
 
-Main menu → **Import Transactions from File…** (Ctrl+I) reads CAMT (XML: camt.052 account
-reports, camt.053 statements and camt.054 notifications, such as the
-itemisation of a direct debit collection), MT940 and MT942 files. Kontofux
-recognises the format (asking only when it can't) and the account (asking when that
+Main menu → **Import Transactions from File…** (Ctrl+I) reads statement
+files, CAMT (XML: camt.052 account reports, camt.053 statements and
+camt.054 notifications, such as the itemisation of a direct debit
+collection), MT940, MT942, OFX and QIF, also several packed in a ZIP
+archive, and table files (CSV and other text tables). Kontofux recognises
+the format (asking only when it can't) and the account (asking when that
 isn't clear), shows what is new, and skips entries it already has — also
 those that came in through a bank sync. Several statements of the same
-account in one file (e.g. one per day) take one choice.
+account in one file (e.g. one per day) take one choice. Spreadsheets
+(XLSX, ODS) and PDF files can't be read: export CSV instead.
 
 **Import Into** decides for each account in the file where its entries go:
 **Do Not Import**, **Create New Account**, or one of your accounts
@@ -921,11 +1054,84 @@ group of an account you have at the same bank, else a new one named after
 the bank, or **New Group…**) can be changed; **Taken from the File** shows
 what the account gets from the file: IBAN, BIC, bank code and account
 number, holder and currency. A file without a balance (MT942, some CAMT
-files) offers **Current Balance (Optional)**: without it the new account
-starts at 0, and its balance and history are off by the difference until you
-enter it, also later in **Edit Account**. Nothing is created before you
-press **Import**, and **Undo** in its message removes the new accounts and
-groups together with the entries.
+files, tables) offers **Current Balance (Optional)**: without it the new
+account starts at 0, and its balance and history are off by the difference
+until you enter it, also later in **Edit Account**. A file that names no
+currency (QIF, most tables) is read in the account's currency; a new
+account asks for it (**Currency**). Entries in another currency than the
+account's are left out and counted. Nothing is created before you press
+**Import**, and **Undo** in its message removes the new accounts and groups
+together with the entries. A QIF file whose dates could be day-first or
+month-first asks which (**Order of Day and Month**).
+
+### Table files (CSV)
+
+For a table Kontofux shows **Columns**: what it found, to check before
+anything is imported. A banner says whether it **recognised** the file's
+format (the settings of a built-in or your own profile are applied), found
+a **similar** one (check the columns), or doesn't know it.
+
+- **File**: the **Encoding** and **Delimiter** (changing them reads the file
+  again), the **Header Row** (0 if there is none) and the **First Booking
+  Row**. **Read as a Statement File…** reads it as another format.
+- **Values**: the **Date Format**, how amounts are written (decimal comma
+  or point) and **Money Out and In**: minus means money out (or, as on
+  most credit card statements, money in), separate columns for out and in,
+  a column that says out or in, or S and H after the amount. Where the file
+  doesn't tell, Kontofux asks (**Choose…**).
+- **Status Texts** and **Direction Texts**: what each text of the status
+  column means (booked, pending, or not a booking: left out) and which way
+  each text of a direction column says the money went.
+- **Columns**: what each column holds (booking date, amount, payer or
+  payee, IBAN, purpose, …; **Not Imported** for the rest), with a value of
+  the file and how sure Kontofux is (**Certain**, **Likely**,
+  **Uncertain**).
+
+The preview below shows the first rows as they will be imported, every row
+that can't be read with its row, column and value, and the rows left out at
+the end (totals, closing lines). **Save as Profile** with a name keeps these
+settings: the next file of this format is then read without these steps
+(**Update the Profile** if you changed one). Kontofux knows the CSV files of
+several banks and services (marked in [Which banks work](#which-banks-work));
+their profiles are listed in
+[docs/import-profiles.md](import-profiles.md), with the format of profile
+files.
+
+**Import Profiles** on the dialog's first page lists your profiles: the
+account each was last used for, **Export…** (shows exactly what the file
+will contain first: how the format is read — column names, formats, status
+words — and never values from a file; a profile whose names look like data
+from a bank file isn't exported), **Delete** (with **Undo**) and **Add a
+Profile File…** to use one someone shared.
+
+### Possible duplicates
+
+An entry of a file that looks like a booking the account already has from
+another source (a bank synchronization, another file format, or entered by
+hand) — the same amount, booked within a few days — but isn't certainly
+the same, is a **possible duplicate**. **Possible
+Duplicates** in the import lists them for each account, each beside the
+booking it looks like, with a switch: off, the entry is left out as the
+same booking; on, it is imported. Those Kontofux is sure about start off.
+An entry imported without your choice is marked **Possible duplicate**: the
+mark is shown in the transaction list and its details, and goes once you
+mark the transaction reviewed or edit it. If it is the same booking, delete
+one of the two. A left-out entry is asked about again if you import the file
+once more.
+
+### Import History
+
+Main menu → **Import History** lists the files you imported, newest first,
+with their format, account and what each import did ("12 new · 3 already
+there · …", and how many of its entries are still there). **Remove Import**
+removes the entries an import added, after a question that says how many go
+and what stays: entries you changed (edited, categorised, commented,
+reviewed, given an attachment, moved), entries your bank has reported since
+(the next synchronization would bring them back), and entries a later import
+holds too (they stay with that import). Details the import added to other
+entries and an account balance it took over stay; pending entries its
+bookings replaced don't come back. A backup is made first, and **Undo**
+takes the removal back. A removed file can be imported again.
 
 ## Transfers and standing orders
 
@@ -1040,8 +1246,9 @@ next to it (see [Where your data is](#where-your-data-is)):
 - **Automatically** when you first change something each day (or each week,
   see below): the database as it was before that change, so the backup is
   how your data looked at the start of the day.
-- **Before risky changes**: an import, deleting an account or a category,
-  a password change, and a restore. The five newest of these are kept.
+- **Before risky changes**: an import, removing an import, switching an
+  account to another connection, deleting an account or a category, a
+  password change, and a restore. The five newest of these are kept.
 - **Back Up Now** in Preferences → **Backups** makes one you keep until you
   delete it.
 
@@ -1095,9 +1302,10 @@ any more, so check their outcome with your bank.
 
 `database.kfxdb` (the encrypted database), `database.kfxdb.bak` (the
 version from before your last session, as protection against damage),
-`database.kfxdb.v1.bak`, `database.kfxdb.v2.bak`, `database.kfxdb.v3.bak`
-(see below), `backups/` (see [Backups](#backups)), `attachments/`
-(encrypted statements) and `settings.xml` (preferences, not secret). Back up
+`database.kfxdb.v1.bak` to `database.kfxdb.v4.bak` (see below), `backups/`
+(see [Backups](#backups)), `attachments/` (encrypted statements),
+`plugins/` (the plugins you installed, see [Plugins](#plugins)) and
+`settings.xml` (preferences, not secret). Back up
 the directory to back up Kontofux; the backup is as safe as your password.
 Copies Kontofux keeps open with the password they were made with and hold
 the PINs remembered then, also after you change your password: delete them
@@ -1105,11 +1313,11 @@ if you think an old password became known.
 
 When a newer version of Kontofux first opens a database in an older format,
 it converts it once and tells you so. The file as the older version left it
-is kept as `database.kfxdb.v<N>.bak` (Kontofux 0.0.7, for example, keeps a
-database of 0.0.6 as `database.kfxdb.v3.bak`): the older version can still
+is kept as `database.kfxdb.v<N>.bak` (Kontofux 0.0.8, for example, keeps a
+database of 0.0.7 as `database.kfxdb.v4.bak`): the older version can still
 open that copy, but not the converted file. If a copy of that name exists
 already with other contents, the new one is called
-`database.kfxdb.v3-2.bak` and so on, and the message names it.
+`database.kfxdb.v4-2.bak` and so on, and the message names it.
 
 If `database.kfxdb` is ever damaged, the password page offers **Restore
 Backup…**: choose a backup; the damaged file is kept in `backups/` and the

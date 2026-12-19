@@ -2,8 +2,10 @@
 
 For users:
 
-- [User guide](user-guide.md) — setting up bank connections, synchronizing,
-  TAN procedures, statements, imports, transfers, where your data is.
+- [User guide](user-guide.md) — setting up bank connections, which banks
+  work, plugins, synchronizing, TAN procedures, statements, imports (table
+  files, profiles, possible duplicates, Import History), transfers, where
+  your data is.
 - [Building](building.md) — native build with Meson, the kontofux-fints
   library checkout, building and installing the Flatpak.
 - [Releasing](releasing.md) — how a release is made and published in

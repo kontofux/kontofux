@@ -30,9 +30,10 @@ between that sees your data.
 
 Kontofux is in early development; **0.0.7** is its current release. Everything below
 works against the library's mock bank and a local demo bank, but **online
-banking has never talked to a real bank**: the first runs against real banks
-are still ahead, and bank-specific behaviour, TAN devices and error handling
-will need fixes. Don't rely on it for your real banking yet. Reports about
+banking has never talked to a real bank**, and the open-banking.io plugin
+never to the live service: the first runs against real banks are still
+ahead, and bank-specific behaviour, TAN devices and error handling will
+need fixes. Don't rely on it for your real banking yet. Reports about
 how your bank behaves are welcome (see
 [Contributing](CONTRIBUTING.md#reporting-bugs-and-ideas)).
 
@@ -76,11 +77,33 @@ how your bank behaves are welcome (see
   database and only after the bank accepted it; a rejected PIN is deleted,
   never retried. TANs are never stored.
 
-**Statement files**
-- Import CAMT (XML: camt.052, camt.053, camt.054), MT940 and MT942 files,
-  read by the same code as synchronized statements: format and account are
-  recognised, new entries previewed, duplicates — also of synchronized
-  transactions — skipped.
+**Statement and table files**
+- Import CAMT (XML: camt.052, camt.053, camt.054), MT940, MT942, OFX and
+  QIF files, and CSV tables: format and account are recognised, new
+  entries previewed, duplicates — also of synchronized transactions —
+  skipped, and entries that only look like a booking from another source
+  are shown side by side for you to decide.
+- CSV files of a dozen banks and services are recognised by built-in
+  profiles (Sparkasse, ING, DKB, N26, Deutsche Bank, Consorsbank, Revolut,
+  Wise, PayPal); any other table is mapped once, column by column, and
+  saved as a profile of your own, which you can export and share (it holds
+  how the file is read, never values from it).
+- An import history: every import can be removed again, keeping what you
+  changed since.
+
+**Plugins (optional)**
+- Accounts Kontofux has no built-in support for, through signed plugins
+  you install and approve: each runs in a sandboxed WebAssembly host per
+  operation, reaches only the hosts you approved, and only reads balances
+  and transactions. Off by default.
+- An optional plugin for [open-banking.io](https://open-banking.io), an
+  account service (PSD2) for many European banks, with your own account
+  there (published separately).
+- Website plugins sign in through a locked-down sign-in window, where you
+  sign in yourself (second step and CAPTCHA included); the plugin gets the
+  session, never your password.
+- An account reachable through two connections is kept up to date by one
+  of them at a time, and can switch between them.
 
 See the [user guide](docs/user-guide.md) for how to use them.
 
@@ -94,9 +117,17 @@ Be aware of what Kontofux does *not* do (yet):
   source without it can't connect to banks and says so (everything else
   works). See
   [FinTS product registration](docs/user-guide.md#fints-product-registration).
-- **Banks only via FinTS PIN/TAN.** No EBICS, no HBCI with chip card or key
-  file, no PSD2/XS2A APIs, no OFX or PayPal. In practice this means banks in
-  Germany; the app is focused on German online banking.
+- **Banks directly only via FinTS PIN/TAN.** No EBICS, no HBCI with chip
+  card or key file, and no PSD2/XS2A interfaces of banks: PSD2 accounts are
+  reachable only through an account service's plugin, such as the optional
+  open-banking.io plugin, which needs your own (paid) account there. Plugin
+  connections only read: no transfers, standing orders or statements
+  through them. Online banking itself is focused on German banks; other
+  accounts (PayPal, Amex, cards without FinTS) can be imported from their
+  CSV, OFX or QIF exports. See
+  [Which banks work](docs/user-guide.md#which-banks-work).
+- **No spreadsheets or PDF statements** for import (XLSX, ODS, PDF): export
+  CSV instead.
 - **No chipTAN USB** (TAN generators connected by cable).
 - **Not yet tested against real banks** (see [Status](#status)).
 - No data export and no currency conversion yet; one user per database.
@@ -118,6 +149,12 @@ it handles:
   Kontofux's parsers of untrusted input are covered by mutation tests, and
   the bank's data and statement files are parsed only inside the sandboxed
   helper.
+- Plugins are WebAssembly components that run in a sandboxed host process
+  of their own for each operation: signed by a developer you trust and
+  approved by you for exactly the hosts they list, given only their own
+  connection's data, never your database. A website's sign-in window runs
+  WebKit in a process of its own, locked down to the plugin's hosts, with
+  no Kontofux data.
 - Secrets are wiped from memory after use and never logged.
 
 The [threat model](docs/threat-model.md) explains what Kontofux protects
