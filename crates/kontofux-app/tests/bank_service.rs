@@ -1901,9 +1901,10 @@ enum PluginBehaviour {
     AsksForAPasswordAndAccepts,
     /// Asks to open its page `0` first.
     OpensLink(kontofux_banking::plugin::PluginLink),
-    /// Signs in through the sign-in window (its login `main`), and reports
-    /// the password accepted if `accepted` says so.
-    SignsIn { verdict: Option<bool> },
+    /// Signs in through the sign-in window (its login `main`), reports the
+    /// password accepted or rejected if `verdict` says so, then fails if
+    /// `then_fails`.
+    SignsIn { verdict: Option<bool>, then_fails: bool },
 }
 
 /// A plugin backend in this process, as the plugin host would run it.
@@ -1971,7 +1972,7 @@ impl BankBackend for InProcessPlugin {
         if let PluginBehaviour::OpensLink(link) = self.behaviour {
             op.open_link(kontofux_banking::LinkPrompt { link }).map_err(|_| BankError::cancelled())?;
         }
-        if let PluginBehaviour::SignsIn { verdict } = self.behaviour {
+        if let PluginBehaviour::SignsIn { verdict, then_fails } = self.behaviour {
             let answer = op.sign_in(SignInPrompt { login: "main".into() }).map_err(|_| BankError::cancelled())?;
             let seen = match &answer {
                 SignInAnswer::SignedIn(cookies) => {
@@ -1984,6 +1985,9 @@ impl BankBackend for InProcessPlugin {
             if let Some(accepted) = verdict {
                 let login = connection.backend_ref.clone().unwrap_or_default();
                 op.emit(kontofux_banking::Event::PinChecked { login, accepted });
+            }
+            if then_fails {
+                return Err(BankError::unsupported("reading the accounts after the sign-in"));
             }
         }
         Ok(kontofux_banking::SetupResponse::Accounts(vec![]))
@@ -2730,7 +2734,8 @@ fn stored_password(secret: &str) -> kontofux_core::PinStorage {
 /// no byte of it reaches the plugin host.
 #[test]
 fn a_website_plugin_signs_in_through_the_window_with_its_approved_login() {
-    let (banking, host) = banking_with_plugin_host("bank-sign-in", PluginBehaviour::SignsIn { verdict: None });
+    let (banking, host) =
+        banking_with_plugin_host("bank-sign-in", PluginBehaviour::SignsIn { verdict: None, then_fails: false });
     let (connection, _) = install_test_site(&banking, stored_password(SITE_PASSWORD));
     banking.shell.windows.borrow_mut().push_back(signed_in_reply(false));
 
@@ -2764,7 +2769,8 @@ fn a_website_plugin_signs_in_through_the_window_with_its_approved_login() {
 /// cancelled sign-in stores nothing.
 #[test]
 fn a_remembered_website_password_is_stored_once_signed_in() {
-    let (banking, _host) = banking_with_plugin_host("bank-sign-in-store", PluginBehaviour::SignsIn { verdict: None });
+    let (banking, _host) =
+        banking_with_plugin_host("bank-sign-in-store", PluginBehaviour::SignsIn { verdict: None, then_fails: false });
     let (connection, id) = install_test_site(&banking, kontofux_core::PinStorage::Pending);
     let storage = |banking: &Banking| banking.read(|database| database.bank_connection(id).unwrap().pin.clone());
 
@@ -2783,10 +2789,25 @@ fn a_remembered_website_password_is_stored_once_signed_in() {
     assert_eq!(storage(&banking), stored_password("typed-password-2"));
 }
 
+/// The password is stored once the sign-in worked, even if the operation
+/// fails afterwards (reading the accounts, say).
+#[test]
+fn a_remembered_website_password_is_stored_even_if_reading_fails_later() {
+    let behaviour = PluginBehaviour::SignsIn { verdict: None, then_fails: true };
+    let (banking, _host) = banking_with_plugin_host("bank-sign-in-then-fails", behaviour);
+    let (connection, id) = install_test_site(&banking, kontofux_core::PinStorage::Pending);
+    banking.shell.answers([Scripted::Types("typed-password-3", true)]);
+    banking.shell.windows.borrow_mut().push_back(signed_in_reply(false));
+    assert!(banking.run(refresh(connection)).is_err());
+    let storage = banking.read(|database| database.bank_connection(id).unwrap().pin.clone());
+    assert_eq!(storage, stored_password("typed-password-3"));
+}
+
 /// Remembering off: nothing is asked and the window fills in no password.
 #[test]
 fn without_remembering_the_window_fills_in_no_password() {
-    let (banking, host) = banking_with_plugin_host("bank-sign-in-off", PluginBehaviour::SignsIn { verdict: None });
+    let (banking, host) =
+        banking_with_plugin_host("bank-sign-in-off", PluginBehaviour::SignsIn { verdict: None, then_fails: false });
     let (connection, _) = install_test_site(&banking, kontofux_core::PinStorage::Off);
     banking.shell.windows.borrow_mut().push_back(signed_in_reply(false));
     banking.run(refresh(connection)).unwrap();
@@ -2799,7 +2820,7 @@ fn without_remembering_the_window_fills_in_no_password() {
 /// password; the user is told.
 #[test]
 fn a_rejected_website_password_is_deleted() {
-    let behaviour = PluginBehaviour::SignsIn { verdict: Some(false) };
+    let behaviour = PluginBehaviour::SignsIn { verdict: Some(false), then_fails: false };
     let (banking, _host) = banking_with_plugin_host("bank-sign-in-rejected", behaviour);
     let (connection, id) = install_test_site(&banking, stored_password(SITE_PASSWORD));
     banking.shell.windows.borrow_mut().push_back(signed_in_reply(false));
@@ -2813,7 +2834,8 @@ fn a_rejected_website_password_is_deleted() {
 /// user is told afterwards that the plugin's website changed.
 #[test]
 fn a_changed_sign_in_page_is_told_after_the_operation() {
-    let (banking, host) = banking_with_plugin_host("bank-sign-in-changed", PluginBehaviour::SignsIn { verdict: None });
+    let (banking, host) =
+        banking_with_plugin_host("bank-sign-in-changed", PluginBehaviour::SignsIn { verdict: None, then_fails: false });
     let (connection, _) = install_test_site(&banking, kontofux_core::PinStorage::Off);
     banking.shell.windows.borrow_mut().push_back(signed_in_reply(true));
     banking.run(refresh(connection)).unwrap();
@@ -2824,7 +2846,8 @@ fn a_changed_sign_in_page_is_told_after_the_operation() {
 /// How the window ended reaches the plugin; without a window it says so.
 #[test]
 fn a_sign_in_that_ended_tells_the_plugin_why() {
-    let (banking, host) = banking_with_plugin_host("bank-sign-in-ended", PluginBehaviour::SignsIn { verdict: None });
+    let (banking, host) =
+        banking_with_plugin_host("bank-sign-in-ended", PluginBehaviour::SignsIn { verdict: None, then_fails: false });
     let (connection, _) = install_test_site(&banking, kontofux_core::PinStorage::Off);
     for (end, fields_missing) in
         [(WindowEnd::TimedOut, false), (WindowEnd::Refused, false), (WindowEnd::TimedOut, true)]
@@ -2841,7 +2864,8 @@ fn a_sign_in_that_ended_tells_the_plugin_why() {
 /// The window is closed when the operation is cancelled.
 #[test]
 fn the_sign_in_window_closes_with_the_operation() {
-    let (banking, host) = banking_with_plugin_host("bank-sign-in-close", PluginBehaviour::SignsIn { verdict: None });
+    let (banking, host) =
+        banking_with_plugin_host("bank-sign-in-close", PluginBehaviour::SignsIn { verdict: None, then_fails: false });
     let (connection, _) = install_test_site(&banking, kontofux_core::PinStorage::Off);
     banking.shell.windows.borrow_mut().push_back(WindowScript::StaysOpen);
     let result = banking.start(refresh(connection));
