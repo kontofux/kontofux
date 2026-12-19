@@ -91,6 +91,7 @@ use kontofux_banking::log_forward::{parse_record, sanitize_line, Admission, Line
 use kontofux_banking::plugin::PluginCode;
 use kontofux_banking::protocol::{ClientMessage, PromptId, ServiceMessage};
 use kontofux_banking::sandbox::{Protection, SandboxReport};
+use kontofux_banking::validate::Validate;
 use kontofux_banking::{
     Answer, BankDirectoryEntry, BankError, BankErrorKind, Capabilities, ClientInfo, ComponentVersion, Event,
     LoginReport, Prompt, Request, Response, SetupRequest, SetupResponse, StateLogin, Statement,
@@ -664,6 +665,13 @@ async fn run_with_pin(
     if request.sends_order() && hooks.outcome.is_none() {
         log::error!("An order must be sent with its outcome recorder; it was not sent");
         return (Err(BankFailure::UnrecordedOrder), setup_pin);
+    }
+    // A request the protocol refuses never reaches a helper (its frame
+    // can't be encoded), so no answer would ever come: fail at once,
+    // before anything starts.
+    if let Err(problem) = request.validate() {
+        log::error!("A bank request that breaks the protocol was not sent: {problem}");
+        return (Err(BankFailure::InvalidRequest(problem.to_string())), setup_pin);
     }
     let app = &service.app;
     // A quick local query ends soon (at the latest when it is stopped as
@@ -1463,7 +1471,10 @@ async fn drive(
         ClientError::WrongBackend | ClientError::WrongLogin => BankFailure::StateMismatch(e.to_string()),
         e => BankFailure::Interrupted(e.to_string()),
     })?;
-    active.send(&start);
+    // Checked like the request above, with its state: a request that
+    // can't be sent fails now instead of waiting for an answer.
+    let frame = framing::encode_message(&start).map_err(|e| BankFailure::InvalidRequest(e.to_string()))?;
+    active.stdin.send(frame);
     serve(service, active, &context, hooks).await
 }
 

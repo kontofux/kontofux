@@ -33,7 +33,7 @@ use kontofux_core::{Date, Pause, StatementOutcome, SyncError, Timestamp};
 use crate::accounts::new_statements_text;
 use crate::application::App;
 use crate::bank_progress::{bank_statements_step, securities_step, statements_step, transactions_step, StepNames};
-use crate::bank_service::{BankFailure, BankService, DocumentStore};
+use crate::bank_service::{BankFailure, BankService, Counterpart, DocumentStore};
 use crate::change::Change;
 use crate::dates::{format_date, format_timestamp};
 use crate::i18n::{gettext, ngettext};
@@ -80,13 +80,14 @@ impl App {
         });
         let expired_consent = |error: &kontofux_banking::BankError| error.kind == BankErrorKind::ConsentExpired;
         let mut expired = false;
+        let counterpart = Counterpart::of(&plan.connection.kind);
         match applied {
             Ok(outcomes) if outcomes.is_empty() => {}
             Ok(outcomes) => {
                 let accounts = self.mutate(Change::Ledger, |db| sync::apply(db, outcomes)).unwrap_or_default();
                 for account in &accounts {
                     expired |= matches!(&account.result, Err(AccountFailure::Bank(error)) if expired_consent(error));
-                    report.add_account(self.account_name(account.account_id), account);
+                    report.add_account(self.account_name(account.account_id), account, counterpart);
                 }
             }
             // Only statements were due, and the user declined the PIN: not
@@ -110,7 +111,7 @@ impl App {
                     self.record_statement_attempts(today, failed);
                 }
                 expired |= matches!(&failure, BankFailure::Bank(error) if expired_consent(error));
-                report.add_connection_failure(self.connection_name(plan.connection_id), &failure);
+                report.add_connection_failure(self.connection_name(plan.connection_id), &failure, counterpart);
             }
         }
         self.note_consent(plan.connection_id, expired, today, report);
@@ -267,7 +268,8 @@ pub struct RenewAccess {
 }
 
 impl SyncReport {
-    pub fn add_account(&mut self, name: String, account: &AccountReport) {
+    /// What became of the account `name` of a connection to `counterpart`.
+    pub fn add_account(&mut self, name: String, account: &AccountReport, counterpart: Counterpart) {
         match &account.result {
             Ok(summary) => {
                 self.new_transactions += summary.new_transactions;
@@ -294,7 +296,7 @@ impl SyncReport {
                 let failure = BankFailure::Bank(error.clone());
                 self.failures.push(Failure {
                     subject: name.clone(),
-                    message: failure.user_message(),
+                    message: failure.user_message_for(counterpart),
                     bank_message: failure.bank_message().map(str::to_owned),
                 });
             }
@@ -315,8 +317,8 @@ impl SyncReport {
             if summary.other_currency > 0 {
                 let left_out = summary.other_currency;
                 let message = ngettext(
-                    "{} booking in another currency than the account's was not imported.",
-                    "{} bookings in another currency than the account's were not imported.",
+                    "{} transaction (booked or pending) in another currency than the account's was not imported.",
+                    "{} transactions (booked or pending) in another currency than the account's were not imported.",
                     count(left_out),
                 )
                 .replace("{}", &left_out.to_string());
@@ -375,13 +377,14 @@ impl SyncReport {
         self.stopped = true;
     }
 
-    pub fn add_connection_failure(&mut self, name: String, failure: &BankFailure) {
+    /// Why the connection `name` to `counterpart` failed as a whole.
+    pub fn add_connection_failure(&mut self, name: String, failure: &BankFailure, counterpart: Counterpart) {
         if failure.is_cancelled() {
             self.cancelled = true;
         } else {
             self.failures.push(Failure {
                 subject: name,
-                message: failure.user_message(),
+                message: failure.user_message_for(counterpart),
                 bank_message: failure.bank_message().map(str::to_owned),
             });
         }
@@ -604,8 +607,8 @@ mod tests {
     #[test]
     fn successful_accounts_are_counted() {
         let mut report = SyncReport::default();
-        report.add_account("Giro".into(), &ok(12));
-        report.add_account("Savings".into(), &ok(0));
+        report.add_account("Giro".into(), &ok(12), Counterpart::Bank);
+        report.add_account("Savings".into(), &ok(0), Counterpart::Bank);
         assert_eq!((report.new_transactions, report.updated_accounts), (12, 2));
         assert!(report.failures.is_empty() && !report.stopped);
         assert_eq!(report.summary(), "12 new transactions, 2 accounts updated");
@@ -618,8 +621,8 @@ mod tests {
         if let Ok(summary) = &mut account.result {
             summary.payments_executed_despite = 2;
         }
-        report.add_account("Giro".into(), &account);
-        report.add_account("Savings".into(), &ok(0));
+        report.add_account("Giro".into(), &account, Counterpart::Bank);
+        report.add_account("Savings".into(), &ok(0), Counterpart::Bank);
         assert_eq!(report.payments_executed_despite, 2);
     }
 
@@ -630,11 +633,15 @@ mod tests {
         if let Ok(summary) = &mut account.result {
             summary.other_currency = 2;
         }
-        report.add_account("Giro".into(), &account);
+        report.add_account("Giro".into(), &account, Counterpart::Bank);
         let [failure] = &report.failures[..] else { panic!("{:?}", report.failures) };
         assert_eq!(failure.subject, "Giro");
-        assert!(failure.message.starts_with("2 bookings in another currency"), "{}", failure.message);
-        report.add_account("Savings".into(), &ok(0));
+        assert!(
+            failure.message.starts_with("2 transactions (booked or pending) in another currency"),
+            "{}",
+            failure.message
+        );
+        report.add_account("Savings".into(), &ok(0), Counterpart::Bank);
         assert_eq!(report.failures.len(), 1, "only where some were");
     }
 
@@ -667,7 +674,7 @@ mod tests {
     #[test]
     fn failed_accounts_are_listed_with_the_banks_words() {
         let mut report = SyncReport::default();
-        report.add_account("Giro".into(), &failed(BankErrorKind::Rejected));
+        report.add_account("Giro".into(), &failed(BankErrorKind::Rejected), Counterpart::Bank);
         assert_eq!(report.failures.len(), 1);
         assert_eq!(report.failures[0].subject, "Giro");
         assert_eq!(report.failures[0].bank_message.as_deref(), Some("9010 abgelehnt"));
@@ -678,7 +685,7 @@ mod tests {
             result: Err(AccountFailure::Database(SyncError::UnknownAccount(3))),
             notes: SyncNotes::default(),
         };
-        report.add_account("Old".into(), &removed);
+        report.add_account("Old".into(), &removed, Counterpart::Bank);
         assert_eq!(report.failures.len(), 2);
     }
 
@@ -686,7 +693,7 @@ mod tests {
     fn unreadable_entries_are_reported() {
         let mut report = SyncReport::default();
         let notes = SyncNotes { skipped_entries: 2, ..SyncNotes::default() };
-        report.add_account("Giro".into(), &AccountReport { notes, ..ok(1) });
+        report.add_account("Giro".into(), &AccountReport { notes, ..ok(1) }, Counterpart::Bank);
         assert_eq!(report.updated_accounts, 1);
         assert_eq!(report.failures.len(), 1);
         assert!(report.failures[0].message.starts_with("2 entries"));
@@ -697,7 +704,7 @@ mod tests {
         let mut report = SyncReport::default();
         let since = Date::new(2026, 3, 1).unwrap();
         let notes = SyncNotes { incomplete: true, kept_since: Some(since), ..SyncNotes::default() };
-        report.add_account("Giro".into(), &AccountReport { notes, ..ok(1) });
+        report.add_account("Giro".into(), &AccountReport { notes, ..ok(1) }, Counterpart::Bank);
         assert_eq!(report.updated_accounts, 1, "what was read counts");
         assert_eq!(report.failures.len(), 2);
         assert!(report.failures[0].message.contains("did not send all transactions"));
@@ -707,30 +714,54 @@ mod tests {
     #[test]
     fn cancelling_stops_without_counting_as_failure() {
         let mut report = SyncReport::default();
-        report.add_account("Giro".into(), &ok(3));
-        report.add_account("Savings".into(), &failed(BankErrorKind::Cancelled));
+        report.add_account("Giro".into(), &ok(3), Counterpart::Bank);
+        report.add_account("Savings".into(), &failed(BankErrorKind::Cancelled), Counterpart::Bank);
         assert!(report.cancelled && report.stopped && report.failures.is_empty());
 
         let mut report = SyncReport::default();
-        report.add_connection_failure("Bank".into(), &BankFailure::Bank(BankError::cancelled()));
+        report.add_connection_failure("Bank".into(), &BankFailure::Bank(BankError::cancelled()), Counterpart::Bank);
         assert!(report.cancelled && report.stopped && report.failures.is_empty());
 
         let mut report = SyncReport::default();
-        report.add_connection_failure("Bank".into(), &BankFailure::CancelledBeforeStart);
+        report.add_connection_failure("Bank".into(), &BankFailure::CancelledBeforeStart, Counterpart::Bank);
         assert!(report.cancelled && report.stopped && report.failures.is_empty(), "the series was cancelled");
+    }
+
+    /// A plugin connection's refused login or blocked access names the
+    /// provider, a bank's the bank.
+    #[test]
+    fn a_refusal_is_worded_for_who_refused() {
+        let mut report = SyncReport::default();
+        let refused = BankFailure::Bank(BankError::new(BankErrorKind::BadCredentials, "401"));
+        report.add_connection_failure("Card".into(), &refused, Counterpart::Provider);
+        report.add_account("Card".into(), &failed(BankErrorKind::AccessBlocked), Counterpart::Provider);
+        report.add_connection_failure("Bank".into(), &refused, Counterpart::Bank);
+        let messages: Vec<&str> = report.failures.iter().map(|failure| failure.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "The provider did not accept the login or the credentials.",
+                "The provider has blocked access for this login. Only the provider can unblock it.",
+                "The bank did not accept the login name or PIN.",
+            ]
+        );
     }
 
     #[test]
     fn a_failed_login_only_stops_its_connection() {
         let mut report = SyncReport::default();
         let wrong_pin = BankError::new(BankErrorKind::BadCredentials, "9942").with_bank_message("9942 PIN falsch");
-        report.add_connection_failure("Bank A".into(), &BankFailure::Bank(wrong_pin));
+        report.add_connection_failure("Bank A".into(), &BankFailure::Bank(wrong_pin), Counterpart::Bank);
         assert!(!report.stopped);
         assert_eq!(report.failures[0].bank_message.as_deref(), Some("9942 PIN falsch"));
 
-        report.add_connection_failure("Bank B".into(), &BankFailure::Unavailable("no helper".into()));
+        report.add_connection_failure(
+            "Bank B".into(),
+            &BankFailure::Unavailable("no helper".into()),
+            Counterpart::Bank,
+        );
         assert!(report.stopped, "the bank service itself can't run");
-        report.add_connection_failure("Bank C".into(), &BankFailure::Busy);
+        report.add_connection_failure("Bank C".into(), &BankFailure::Busy, Counterpart::Bank);
         assert_eq!(report.failures.len(), 3);
     }
 
@@ -741,8 +772,8 @@ mod tests {
         if let Ok(summary) = &mut depot.result {
             summary.new_security_entries = 3;
         }
-        report.add_account("Giro".into(), &ok(2));
-        report.add_account("Depot".into(), &depot);
+        report.add_account("Giro".into(), &ok(2), Counterpart::Bank);
+        report.add_account("Depot".into(), &depot, Counterpart::Bank);
         assert_eq!(report.summary(), "2 new transactions, 3 new securities transactions, 2 accounts updated");
         assert!(report.failures.is_empty() && report.notices.is_empty());
     }
@@ -754,7 +785,7 @@ mod tests {
         if let Ok(summary) = &mut more.result {
             summary.completed = 40;
         }
-        report.add_account("Giro".into(), &more);
+        report.add_account("Giro".into(), &more, Counterpart::Bank);
         assert_eq!(report.summary(), "0 new transactions, 40 completed with more details, 1 account updated");
     }
 
@@ -772,6 +803,7 @@ mod tests {
         report.add_account(
             "Giro".into(),
             &AccountReport { account_id: 1, result: Ok(summary), notes: SyncNotes::default() },
+            Counterpart::Bank,
         );
 
         assert!(report.failures.is_empty());
@@ -785,6 +817,7 @@ mod tests {
         report.add_account(
             "Giro".into(),
             &AccountReport { account_id: 1, result: Ok(quiet), notes: SyncNotes::default() },
+            Counterpart::Bank,
         );
         assert!(report.notices.is_empty());
     }
@@ -796,7 +829,7 @@ mod tests {
         if let Ok(summary) = &mut converted.result {
             summary.converted_to_depot = true;
         }
-        report.add_account("Depot".into(), &converted);
+        report.add_account("Depot".into(), &converted, Counterpart::Bank);
         assert!(report.failures.is_empty());
         assert_eq!(report.notices.len(), 1);
         assert_eq!(report.notices[0].subject, "Depot");
@@ -811,7 +844,7 @@ mod tests {
             summary.skipped_security_movements = 2;
         }
         depot.notes.skipped_entries = 1;
-        report.add_account("Depot".into(), &depot);
+        report.add_account("Depot".into(), &depot, Counterpart::Bank);
         assert_eq!(report.failures.len(), 1);
         assert!(report.failures[0].message.starts_with("3 entries"));
     }
@@ -840,7 +873,7 @@ mod tests {
     fn movements_left_out_for_a_tan_are_named_in_the_summary() {
         let mut report = SyncReport::default();
         let notes = SyncNotes { movements_left_out: true, ..SyncNotes::default() };
-        report.add_account("Depot".into(), &AccountReport { notes, ..ok(0) });
+        report.add_account("Depot".into(), &AccountReport { notes, ..ok(0) }, Counterpart::Bank);
         assert!(report.failures.is_empty(), "nothing went wrong");
         let movements = "The movements of 1 securities account were left out: its bank asks for a TAN every time. Synchronize it on its own.";
         assert_eq!(report.summary(), format!("0 new transactions, 1 account updated. {movements}"));
@@ -854,7 +887,7 @@ mod tests {
     #[test]
     fn what_goes_wrong_with_statements_is_said_in_the_summary_and_never_a_failure() {
         let mut report = SyncReport::default();
-        report.add_account("Giro".into(), &ok(2));
+        report.add_account("Giro".into(), &ok(2), Counterpart::Bank);
         let rejected = BankError::new(BankErrorKind::Rejected, "x").with_bank_message("9010 abgelehnt");
         report.add_statements("Giro".into(), &SyncStatements::Failed(rejected.clone()), false);
         report.add_statements("Card".into(), &SyncStatements::Failed(rejected.clone()), false);

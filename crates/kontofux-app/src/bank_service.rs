@@ -70,6 +70,10 @@ pub enum BankFailure {
     /// An order was to be sent without the recorder of its outcome (only
     /// `BankService::run_recording` sends one): nothing was started.
     UnrecordedOrder,
+    /// The request breaks the bank service protocol's rules (e.g. a fetch
+    /// of no account), so no helper would take it: nothing was started.
+    /// The detail is for the log.
+    InvalidRequest(String),
     /// The request's connection was set up with another banking backend
     /// than the helper runs: only that one can read its login, so it was
     /// not sent (docs/architecture.md §10). Set the connection up again.
@@ -121,6 +125,7 @@ impl fmt::Display for BankFailure {
             }
             BankFailure::CancelledBeforeStart => f.write_str("cancelled before the request was sent"),
             BankFailure::UnrecordedOrder => f.write_str("an order is sent only with its outcome recorder; not sent"),
+            BankFailure::InvalidRequest(detail) => write!(f, "the request breaks the protocol, not sent: {detail}"),
             BankFailure::OtherBackend => f.write_str("the connection belongs to another banking backend"),
             BankFailure::StateMismatch(detail) => write!(f, "the login state doesn't fit the request: {detail}"),
             BankFailure::NoPluginHost => f.write_str("the connection uses a plugin, and this build runs no plugins"),
@@ -139,9 +144,37 @@ impl fmt::Display for BankFailure {
     }
 }
 
+/// Who refused a connection's login, for the wording of its failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counterpart {
+    /// The user's bank (FinTS, the demo banks).
+    Bank,
+    /// The website or account-information service a plugin reads.
+    Provider,
+}
+
+impl Counterpart {
+    /// Who a connection of `kind` talks to.
+    pub fn of(kind: &ConnectionKind) -> Self {
+        if kind.plugin().is_some() {
+            Counterpart::Provider
+        } else {
+            Counterpart::Bank
+        }
+    }
+}
+
 impl BankFailure {
-    /// A message for the user (translated, without technical details).
+    /// A message for the user (translated, without technical details),
+    /// worded for a bank's connection: for a failure that may come from a
+    /// plugin's connection, see [`Self::user_message_for`].
     pub fn user_message(&self) -> String {
+        self.user_message_for(Counterpart::Bank)
+    }
+
+    /// A message for the user about a connection to `counterpart`: a
+    /// refused login or a blocked access names the bank or the provider.
+    pub fn user_message_for(&self, counterpart: Counterpart) -> String {
         match self {
             BankFailure::Busy => gettext("Another bank operation is still running."),
             BankFailure::Locked => gettext("Unlock your database first."),
@@ -159,6 +192,7 @@ impl BankFailure {
             ),
             BankFailure::CancelledBeforeStart => gettext("The operation was cancelled."),
             BankFailure::UnrecordedOrder => gettext("The order could not be stored, so it was not sent."),
+            BankFailure::InvalidRequest(_) => gettext("Kontofux could not make this request, so nothing was sent."),
             BankFailure::OtherBackend => gettext(
                 "This bank connection was set up with another online banking component than Kontofux uses now. Remove the connection and set it up again; your accounts and transactions stay.",
             ),
@@ -203,14 +237,18 @@ impl BankFailure {
                 BankErrorKind::Security => {
                     gettext("The bank's server could not be verified, so no connection was made.")
                 }
-                // Also a plugin's service: its credentials, its block (e.g.
-                // an account suspended there).
-                BankErrorKind::BadCredentials => gettext(
-                    "The bank did not accept the login name or PIN, or the service the connection uses did not accept its credentials.",
-                ),
-                BankErrorKind::AccessBlocked => gettext(
-                    "Access for this login is blocked. Only your bank, or the service the connection uses, can unblock it.",
-                ),
+                BankErrorKind::BadCredentials => match counterpart {
+                    Counterpart::Bank => gettext("The bank did not accept the login name or PIN."),
+                    Counterpart::Provider => gettext("The provider did not accept the login or the credentials."),
+                },
+                BankErrorKind::AccessBlocked => match counterpart {
+                    Counterpart::Bank => {
+                        gettext("The bank has blocked access for this login. Only your bank can unblock it.")
+                    }
+                    Counterpart::Provider => {
+                        gettext("The provider has blocked access for this login. Only the provider can unblock it.")
+                    }
+                },
                 BankErrorKind::ProductNotRegistered => gettext(
                     "This build of Kontofux has no FinTS registration, so it does not connect to banks: they only admit finance software registered with the German banking industry. The builds the Kontofux project publishes are registered.",
                 ),
@@ -351,6 +389,7 @@ impl BankFailure {
             | BankFailure::NoSandbox
             | BankFailure::CancelledBeforeStart
             | BankFailure::UnrecordedOrder
+            | BankFailure::InvalidRequest(_)
             | BankFailure::OtherBackend
             | BankFailure::StateMismatch(_)
             | BankFailure::NoPluginHost
@@ -686,6 +725,7 @@ mod tests {
             BankFailure::NoSandbox,
             BankFailure::CancelledBeforeStart,
             BankFailure::UnrecordedOrder,
+            BankFailure::InvalidRequest("detail".into()),
             BankFailure::OtherBackend,
             BankFailure::StateMismatch("detail".into()),
             BankFailure::NoPluginHost,
@@ -699,6 +739,43 @@ mod tests {
             BankFailure::NotResponding,
         ] {
             assert!(!failure.user_message().contains("detail"));
+        }
+    }
+
+    /// A refused login or a blocked access names who refused it: the bank
+    /// of a FinTS connection (its words unchanged), the provider of a
+    /// plugin's; every other failure reads the same for both.
+    #[test]
+    fn a_refused_login_names_the_bank_or_the_provider_by_the_connection_s_kind() {
+        let fints = ConnectionKind::FinTsPinTan(login("https://bank.example/fints"));
+        let plugin = ConnectionKind::Plugin(kontofux_core::plugin::PluginLogin {
+            plugin: kontofux_core::plugin::PluginId::new("card").unwrap(),
+            signer: kontofux_core::plugin::SignerId::from_bytes([1; 32]),
+            settings: kontofux_core::plugin::PluginSettings::default(),
+        });
+        assert_eq!(Counterpart::of(&fints), Counterpart::Bank);
+        assert_eq!(Counterpart::of(&plugin), Counterpart::Provider);
+        let text = |kind, counterpart| BankFailure::Bank(BankError::new(kind, "x")).user_message_for(counterpart);
+        assert_eq!(
+            text(BankErrorKind::BadCredentials, Counterpart::Bank),
+            "The bank did not accept the login name or PIN."
+        );
+        assert_eq!(
+            text(BankErrorKind::AccessBlocked, Counterpart::Bank),
+            "The bank has blocked access for this login. Only your bank can unblock it."
+        );
+        assert_eq!(
+            text(BankErrorKind::BadCredentials, Counterpart::Provider),
+            "The provider did not accept the login or the credentials."
+        );
+        assert_eq!(
+            text(BankErrorKind::AccessBlocked, Counterpart::Provider),
+            "The provider has blocked access for this login. Only the provider can unblock it."
+        );
+        let failure = BankFailure::Bank(BankError::new(BankErrorKind::BadCredentials, "x"));
+        assert_eq!(failure.user_message(), failure.user_message_for(Counterpart::Bank), "a bank's by default");
+        for kind in [BankErrorKind::Network, BankErrorKind::ConsentExpired, BankErrorKind::NotFound] {
+            assert_eq!(text(kind, Counterpart::Bank), text(kind, Counterpart::Provider), "{kind:?}");
         }
     }
 

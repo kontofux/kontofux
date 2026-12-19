@@ -58,8 +58,8 @@ use crate::application::KontofuxApplication;
 use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::{alert, close_alert, mark_invalid, release_focus_within};
-use kontofux_app::bank_service::BankFailure;
 use kontofux_app::bank_service::ProgressScope;
+use kontofux_app::bank_service::{BankFailure, Counterpart};
 use kontofux_app::bank_setup::{
     account_title, accounts_not_linked_text, bank_code_of, bank_input_problem_text, connection_of, decisions,
     input_problem_text, is_depot, link_candidates, pin_login, pin_summary, preselected_medium, preselected_method,
@@ -201,7 +201,17 @@ impl InputProblems {
 /// Tells the user why a bank operation failed: the translated reason and,
 /// if the bank said something, its words (plain text).
 pub(crate) fn show_failure(parent: &impl IsA<gtk::Widget>, heading: &str, failure: &BankFailure) {
-    let dialog = close_alert(heading, &failure.user_message());
+    show_failure_for(parent, heading, failure, Counterpart::Bank);
+}
+
+/// The same for an operation of a connection to `counterpart`.
+pub(crate) fn show_failure_for(
+    parent: &impl IsA<gtk::Widget>,
+    heading: &str,
+    failure: &BankFailure,
+    counterpart: Counterpart,
+) {
+    let dialog = close_alert(heading, &failure.user_message_for(counterpart));
     if let Some(message) = failure.bank_message() {
         dialog.set_extra_child(Some(&bank_message_label(message)));
     }
@@ -947,7 +957,8 @@ impl Assistant {
         status.set_paintable(gtk::gdk::Paintable::NONE);
         status.set_icon_name(Some("dialog-warning-symbolic"));
         status.set_title(&step.failure_heading());
-        status.set_plain_description(&failure.user_message());
+        let counterpart = if self.plugin.borrow().is_some() { Counterpart::Provider } else { Counterpart::Bank };
+        status.set_plain_description(&failure.user_message_for(counterpart));
         let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
         if let Some(message) = failure.bank_message() {
             content.append(&bank_message_label(message));

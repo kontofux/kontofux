@@ -1248,6 +1248,35 @@ fn an_order_is_not_sent_without_its_outcome_recorder() {
     assert_eq!(banking.order_state(order_id), PaymentOrderState::Sending, "left to its caller");
 }
 
+/// A request the protocol refuses (here a fetch of no account) fails at
+/// once and starts nothing: no helper would take it, so no answer would
+/// ever come.
+#[test]
+fn a_request_the_protocol_refuses_fails_at_once_and_starts_nothing() {
+    let banking = Banking::new("bank-invalid-request", full_sandbox());
+    let Request::FetchAccountData { connection, mut fetch } = banking.sync_request() else {
+        panic!("a sync fetches account data")
+    };
+    fetch.accounts.clear();
+    fetch.statements.clear();
+    let started = banking.launcher.started.borrow().len();
+    let requests = banking.bank().requests;
+
+    let failure = banking.run(Request::FetchAccountData { connection, fetch }).unwrap_err();
+
+    assert!(matches!(failure, BankFailure::InvalidRequest(_)), "{failure:?}");
+    assert!(failure.sent_nothing());
+    assert_eq!(banking.launcher.started.borrow().len(), started, "no helper started for it");
+    assert_eq!(banking.bank().requests, requests);
+
+    let (banking, host) = banking_with_plugin_host("bank-plugin-invalid-request", PluginBehaviour::Answers);
+    let connection = install_test_plugin(&banking);
+    let fetch = FetchRequest { accounts: vec![], statements: vec![], movements_without_tan: false };
+    let failure = banking.run(Request::FetchAccountData { connection, fetch }).unwrap_err();
+    assert!(matches!(failure, BankFailure::InvalidRequest(_)), "{failure:?}");
+    assert!(host.started.borrow().is_empty() && lock(&host.loaded).is_empty(), "no plugin host started");
+}
+
 #[test]
 fn a_helper_that_never_answers_the_handshake_is_given_up_and_killed() {
     let banking = Banking::new("bank-handshake", full_sandbox());

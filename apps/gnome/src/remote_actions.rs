@@ -18,8 +18,8 @@
 // call only for those), every action is disabled, and a disabled
 // `GSimpleAction` ignores its activation; a stateful action's state, which
 // a remote `SetState` would change even so, is put back afterwards (no
-// action of Kontofux acts on a state change: its state only mirrors what
-// its activation chose). `app.quit` stays enabled: it only closes the
+// exported action of Kontofux acts on a state change: its state only
+// mirrors what its activation chose). `app.quit` stays enabled: it only closes the
 // windows, each asking about unsaved changes as usual, and GNOME Shell's
 // "Quit" uses it. Activating the application itself (presenting its
 // window) still works.

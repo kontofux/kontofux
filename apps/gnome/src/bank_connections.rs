@@ -31,7 +31,7 @@ use kontofux_core::{Date, PinChange};
 
 use crate::application::KontofuxApplication;
 use crate::bank_setup::{
-    self, action_button, page, plain_row, show_failure, AccountLinkForm, TanMediumForm, TanMethodForm,
+    self, action_button, page, plain_row, show_failure, show_failure_for, AccountLinkForm, TanMediumForm, TanMethodForm,
 };
 use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
@@ -41,7 +41,7 @@ use kontofux_app::bank_connections::{
     connection_ref, connection_subtitle, credentials_texts, removal_text, secret_control, secret_group_texts,
     secret_status_text, unsettled_orders, ConnectionInfo, PinStatus, SecretControl,
 };
-use kontofux_app::bank_service::BankFailure;
+use kontofux_app::bank_service::{BankFailure, Counterpart};
 use kontofux_app::bank_setup::{accounts_not_linked_text, connection_of};
 use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
@@ -303,7 +303,8 @@ impl Connections {
                 login_group.add(&plain_row(&setting.key, Some(&setting.value)));
             }
             if let Some(Err(failure)) = self.plugin_status(id) {
-                login_group.add(&plain_row(&gettext("Status"), Some(&failure.user_message())));
+                let text = failure.user_message_for(Counterpart::Provider);
+                login_group.add(&plain_row(&gettext("Status"), Some(&text)));
             }
             if let Some((note, link)) = self.consent(id) {
                 let row = plain_row(&gettext("Access"), Some(&kontofux_app::consent::note_text(note)));
@@ -665,7 +666,8 @@ impl Connections {
             Ok(SetupResponse::Accounts(accounts)) => accounts,
             Ok(_) => return,
             Err(failure) => {
-                show_failure(&self.dialog, &gettext("Could Not Fetch the Accounts"), &failure);
+                let counterpart = Counterpart::of(&connection.kind);
+                show_failure_for(&self.dialog, &gettext("Could Not Fetch the Accounts"), &failure, counterpart);
                 return;
             }
         };
