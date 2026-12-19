@@ -12,7 +12,7 @@
 //! Both secrets are held in buffers wiped on drop ([`Zeroizing`], and
 //! p256's own [`SecretKey`]), are never shown by `Debug`, and never go into
 //! an error, a log line or the state. The API key goes only into the
-//! `X-Api-Key` header of requests to [`crate::api::BASE`]; the private key
+//! `X-Api-Key` header of requests to `https://open-banking.io`; the private key
 //! never leaves the plugin.
 //!
 //! The bundle's `apiBaseUrl` is not followed: the plugin reaches only the

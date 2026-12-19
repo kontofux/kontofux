@@ -144,7 +144,7 @@ pub enum Listed {
 
 /// The bank's entry reference in `record`, if it names a booking: not
 /// empty, not a placeholder (or only zeros and dashes), one plain line of
-/// at most [`MAX_REFERENCE`] bytes.
+/// at most 256 bytes.
 pub fn entry_reference(record: &Map<String, Value>) -> Option<String> {
     let text = record.get("entry_reference").or_else(|| record.get("entryReference"))?.as_str()?.trim();
     let placeholder = PLACEHOLDERS.iter().any(|p| text.eq_ignore_ascii_case(p))
