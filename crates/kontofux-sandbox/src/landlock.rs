@@ -183,8 +183,7 @@ impl Policy {
     /// [`Self::restrict_tcp`] is called: for a process that can only work
     /// inside a domain that handles no file access (it sets up namespaces,
     /// e.g. with bubblewrap, which such a domain refuses), so another layer
-    /// restricts its files. Not scoped either: nothing has shown yet that
-    /// such a process works with scoped abstract Unix sockets and signals.
+    /// restricts its files. Not scoped unless [`Self::scoped`] says so.
     pub fn network_only() -> Self {
         Self { readable: None, extra: Vec::new(), tcp_connect: None, scoped: false }
     }

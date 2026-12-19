@@ -198,8 +198,13 @@ literally, only the declared host's cookies, a missing field reported, a
 page that can't leave the declared hosts, a certificate error ending the
 sign-in, the demo page, the window ending with the app. They need a
 display and unprivileged bubblewrap and skip with a note without them (as
-in CI's containers); `KONTOFUX_TEST_REQUIRE_LOGIN_WINDOW=1` makes them
-fail instead. Run them locally with it. They start one window at a time
+in CI's containers, and in release builds, whose window refuses to run
+unshown); `KONTOFUX_TEST_REQUIRE_LOGIN_WINDOW=1` makes them fail instead.
+`tests/isolation.rs` needs no display: the window program's probe (debug
+builds only) isolates itself as the window does in each mode (the
+Flatpak's, natively without and inside bubblewrap) and tries to read its
+parent's memory, reach TCP, UDP, an abstract socket and a file in the home
+directory. Run them locally with it. They start one window at a time
 (WebKit's processes take a few hundred MB).
 
 A few tests of `kontofux-gnome` build real widgets (`display_test.rs`), for

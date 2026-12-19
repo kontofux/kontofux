@@ -70,7 +70,8 @@ range, its own secret (as the answer to its prompt), and what it fetches.
 `[[logins]]`; the plugin passes nothing else. Kontofux takes the rest from
 the **approved, signed manifest**, never from the plugin, and runs the
 window (`kontofux-login-window`, a WebKitGTK process of its own with no
-Kontofux data, inside bubblewrap natively):
+Kontofux data, inside bubblewrap and a network namespace of its own
+natively; it needs Linux 6.7 or later):
 
 - it opens `start` and follows only `https://` addresses on port 443 of
   the declared `hosts` and `login_hosts`; every other navigation, scheme,

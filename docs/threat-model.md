@@ -337,7 +337,7 @@ checks and the network (`egress::Tap`, replay and recording) exists only in
 the library; the plugin host binary never sets one.
 
 **The sign-in window.** A website plugin signs in only in
-`kontofux-login-window`, a process of its own with WebKitGTK (the app's
+`kontofux-login-window`, a program of its own with WebKitGTK (the app's
 process links no WebKit; a test checks the crate graph). It gets nothing of
 the app but one request on its standard input, built by the app from the
 **approved, signed manifest** and the connection, never from the plugin:
@@ -346,36 +346,35 @@ name and, only if the user chose to remember it, the password. It answers
 once, with the cookies of the declared hosts, which the app checks again
 before the plugin gets them; the plugin never gets the password.
 
-- Natively the app starts it inside **bubblewrap**
-  (`kontofux_sandbox::login_window`): new user, PID, IPC, UTS and cgroup
-  namespaces; `/usr`, the parts of `/etc` GTK, fontconfig, Mesa, glibc's
-  resolver and GnuTLS's trust store need, and the GPU's parts of `/sys`
-  read-only; the GPU's device nodes; the display's socket in use (and the
-  X authority file) only; a fresh `/tmp` holding its private home, cache
-  and runtime directory, gone when it ends however it ends; no home
-  directory, no Kontofux data, no session bus, no `/run`; an environment
-  allow list (locale, time zone, `KONTOFUX_LOG`, the display); it dies with
-  the app. WebKit's own bubblewrap for its web processes runs nested
-  inside, with WebKit's seccomp filter.
-- Before GTK starts it restricts itself with **network-only Landlock**:
-  TCP only to its own proxy's loopback port, no TCP bind. WebKit's network
-  and web processes inherit it, so they can't reach the network around the
-  proxy. File-system Landlock isn't possible here: a domain that handles
-  file access may not set up the mount and user namespaces WebKit's
-  bubblewrap needs (measured); disabling WebKit's sandbox instead
-  (`WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`) is never done.
-- The **proxy** (threads started before that, in a Landlock domain of
-  their own: system files readable, nothing writable, TCP only to 443 and
-  53; seccomp, which lets them accept on their socket but never bind or
-  listen) allows only `CONNECT` to a declared host on port 443, resolves
-  the name itself and connects only if every address it got is public
-  (the plugin host's `is_public_address`). WebKit's network session is
-  ephemeral (nothing on disk) and uses that proxy for everything.
-- The **page**: navigations only to https on port 443 of a declared host,
+It is two processes: the **launcher**, which the app starts, and the
+**window** (GTK and WebKit), which the launcher starts. Both fail closed:
+without Landlock with network rules (Linux 6.7 or later) nothing runs, and
+the sign-in is "unavailable" ("needs Linux 6.7 or later" in the log),
+natively and in the Flatpak alike.
+
+- The **launcher** runs the checking proxy and, in dev mode, the demo
+  page, each in threads with their own Landlock domain and seccomp filter
+  (the proxy: system files readable, nothing writable, TCP only to 443
+  and 53 or dev mode's port; seccomp lets it accept on its socket, never
+  bind or listen). The proxy listens on a Unix socket in the window's
+  private directory, allows only `CONNECT` to a declared host on port
+  443, resolves the name itself and connects only if every address it got
+  is public (`is_public_address`). Once it started the window, the
+  launcher restricts its own main thread (no file, no network, no
+  socket); it ends with the window, and the window with it.
+- The **window**'s Landlock domain (scoped from ABI 6: no signals to, and
+  no abstract Unix sockets of, processes outside it) lets it connect by
+  TCP only to its forwarder's port and bind nowhere, and keeps it from
+  tracing or reading the memory (`/proc/<pid>/mem`, `ptrace`) of any
+  process outside it, the app's included (tested in each mode). WebKit's
+  network and web processes inherit it. The forwarder (a thread with its
+  own stricter domain and seccomp filter) hands WebKit's proxy connections,
+  unread, to the proxy's socket.
+- **The page**: navigations only to https on port 443 of a declared host,
   and a content filter that blocks every other load; no other windows,
-  downloads, permissions, file choosers, context menus, WebRTC or media
-  capture; its address is always shown. Certificate errors end the
-  sign-in; there is no "proceed anyway".
+  downloads, permissions, file choosers, context menus, full screen,
+  WebRTC or media capture; its address is always shown. Certificate errors
+  end the sign-in; there is no "proceed anyway".
 - The **fill function** is the one script Kontofux runs in a page: a fixed
   function in an isolated script world, with the selectors and values as
   its arguments, never as code, so nothing in them can become script. It
@@ -383,19 +382,24 @@ before the plugin gets them; the plugin never gets the password.
   only if each selector names exactly one `input` (the password one of
   type `password`), fires `input` and `change`, and returns only "filled",
   "missing" or "moved". Kontofux never submits the form and reads nothing
-  of the page; at the success address it reads the cookies.
+  of the page; at the success address it reads the cookies. The window
+  says whether the form page loaded again after the fill (the site refused
+  what was filled in): a password the user typed is stored only if not.
 - **TLS** is WebKit's own (GnuTLS through glib-networking, the system's
   trust store): a documented exception to "rustls only" (§5). Dev mode
   reaches only the window's own demo page (on loopback, its certificate
   made per run and pinned) or the loopback test server, whose certificate
-  authority the window then trusts alone (the system's certificates are
-  left out of its view).
-- **In the Flatpak** there is no bubblewrap inside the sandbox: the window
-  starts directly, with a private directory and the session bus, through
-  which WebKit asks the Flatpak portal to sandbox its web processes; the
-  Flatpak's own sandbox hides the home directory, but the window can see
-  Kontofux's data directory (the encrypted database and attachments, never
-  their key; see §9).
+  authority the window then trusts alone (natively only).
+
+What the window can reach, per mode:
+
+| | Natively (inside bubblewrap) | In the Flatpak |
+|---|---|---|
+| Files | what bubblewrap shows: `/usr`, the allow-listed parts of `/etc` and `/sys`, the GPU, the display's socket, its private `/tmp`; no home directory, no Kontofux data, no `/run` | Landlock's allow list: `/usr` and `/app` (with their programs), `/etc`, `/sys`, `/proc`, `/run` (the display's and bus sockets, the host's fonts), `/tmp`, `/dev/shm`, its private directory, the GPU; nothing of the home directory, where Kontofux's data is (not tested in a Flatpak build yet: O5) |
+| Network | a network namespace of its own: only its own loopback, so no address, no UDP, none of the host's abstract Unix sockets; the proxy only over its Unix socket | the app's network: TCP only to its forwarder's port, but to **any address** on that port number, and **UDP unrestricted** (Landlock has no UDP rules) |
+| Unix sockets | pathname sockets it can see: the display's, the proxy's | pathname sockets it can see, **the session bus among them** (WebKit needs it for the Flatpak portal that sandboxes its web processes): it can talk to the portals and to the app's own bus name as the app; actions activated over the bus do nothing in Kontofux |
+| Other processes | none outside its PID namespace; Landlock: no ptrace, no memory reading, no signals (ABI 6) | the app and its other processes are visible; Landlock: no ptrace, no memory reading, no signals (ABI 6) |
+| Display | the display's socket: on **X11** any client can read other windows' contents and every keystroke and inject input (an X11 property, not Kontofux's), on **Wayland** only its own window | the same |
 
 **The app.** The GTK app only disables core dumps. It stays dumpable: a
 non-dumpable process's `/proc/<pid>` entries belong to root, and the desktop
@@ -544,13 +548,17 @@ Not wiped, by design or out of reach (residual):
 
 - The sign-in window runs WebKit, a large engine, with the website's
   scripts. Web content is sandboxed by WebKit; a compromised UI or network
-  process natively sees only what the outer bubblewrap shows (system files,
-  the GPU, the display) and reaches only the window's proxy, but it can
-  read the password being filled in and the session's cookies, and draw on
-  the display (X11: read other windows' contents, as any X client can).
-  In the Flatpak, file-system Landlock isn't applied (untested there), so
-  it could also read Kontofux's data directory (the encrypted database and
-  attachments, not their key or anything decrypted).
+  process can read the password being filled in and the session's cookies,
+  and reaches what the table in §6 lists. On X11 that includes reading
+  other windows, logging keystrokes and injecting input (any X client
+  can); on Wayland only its own window. In the Flatpak it can also send
+  data to any address on its forwarder's port number and by UDP, and use
+  the session bus as the app (the portals; Kontofux's own actions ignore
+  remote activation). The file-system allow list there is untested in a
+  Flatpak build (O5).
+- In the Flatpak the window is not yet started in a sandbox of its own
+  (`flatpak-spawn --sandbox --no-network`): whether WebKit's own portal
+  sandbox still works inside one is untested (O5).
 - A website plugin gets the session's cookies, with which it can do on the
   site whatever the user could while the session lasts; it never gets the
   password. The site receives the remembered password through the fill
@@ -559,7 +567,10 @@ Not wiped, by design or out of reach (residual):
   password manager).
 - The sign-in window has no accessibility bus: it would let a compromised
   window read every other application's accessible contents, Kontofux's
-  main window included. Screen readers can't read the sign-in page.
+  main window included. Screen readers can't read the sign-in page (a
+  later option: only while the screen reader is on).
+- Copies of the password in GLib (the fill function's arguments, a
+  `GVariant`), in JavaScriptCore and in the page are not wiped (§8).
 
 ## 10. What users should know
 

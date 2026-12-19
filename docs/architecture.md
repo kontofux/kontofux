@@ -2613,17 +2613,29 @@ the operation (`BankNotice::SignInPageChanged`). Dev mode reaches only a
 demo plugin's demo page (`WindowNetwork::Demo`) or the loopback test server
 (`TestServer`, trusted alone), never a real site.
 
-The window (`crates/kontofux-login-window`): before GTK starts it reads
-the request, starts its proxy (and in dev mode its demo page) in threads
-that restrict themselves (`policy::login_proxy_restrictions`,
-`login_demo_restrictions`), then restricts itself to TCP to that proxy only
-(`login_window_landlock`), which WebKit's processes inherit. WebKit runs an
-ephemeral network session with the proxy for everything, a content filter
-and a navigation policy for the declared hosts (`policy`), fills the form
-once with the fixed function in an isolated world (`fill`), and at the
-success address reads the cookies (`Cookies::for_hosts`). The plugin host
-checks the cookies once more and adds them to the log's redaction. See
-[the threat model](threat-model.md) §6.
+The window (`crates/kontofux-login-window`) is two processes of one
+program. The **launcher**, which the app starts, reads the request,
+refuses to run without Landlock network rules (`isolation::require_landlock`,
+Linux 6.7), serves the checking proxy on a Unix socket in the private
+directory (and in dev mode the demo page), in threads that restrict
+themselves (`policy::login_proxy_restrictions`, `login_demo_restrictions`),
+starts the **window** (`--window`), hands it the request
+(`WindowJob`), and restricts itself (`login_launcher_restrictions`). The
+window, natively, first moves into a user and network namespace of its
+own (`isolation::enter_own_network`: only its loopback, capabilities
+dropped), starts its forwarder (`forward`, loopback TCP to the proxy's Unix
+socket, `login_forwarder_restrictions`) and restricts itself
+(`isolation::restrict_window`: `login_window_landlock`, scoped, TCP only
+to the forwarder; in the Flatpak `login_window_flatpak_landlock`, which
+restricts its files too); it doesn't run if that isn't enforced. WebKit
+runs an ephemeral network session with the forwarder as its proxy for
+everything, a content filter and a navigation policy for the declared
+hosts (`policy`), fills the form once with the fixed function in an
+isolated world (`fill`), notes whether the form page loads again, and at
+the success address reads the cookies (`Cookies::for_hosts`) and answers
+the app itself. The plugin host checks the cookies once more and adds them
+to the log's redaction. What the window can reach in each mode: [the
+threat model](threat-model.md) §6.
 
 The plugin side is the plugin interface (`plugin-api/wit`, MIT OR
 Apache-2.0) and the plugin kit, `plugins/`, a cargo workspace of its own
