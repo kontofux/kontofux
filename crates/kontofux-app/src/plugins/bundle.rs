@@ -134,6 +134,12 @@ impl BundleHead {
         Sha256::digest(&self.manifest).into()
     }
 
+    /// The manifest's bytes, as signed (parse them only once the
+    /// signature held, `super::signature::verify`).
+    pub fn manifest(&self) -> &[u8] {
+        &self.manifest
+    }
+
     /// The code's length in bytes.
     pub fn code_len(&self) -> usize {
         self.code_len as usize
@@ -236,19 +242,37 @@ pub fn read_code(
     Ok(code)
 }
 
-/// The bytes of a bundle made of these parts: the inverse of
-/// [`read_head`], for tests.
-#[cfg(test)]
-pub(crate) fn pack(
+/// The bytes of a bundle of these parts, each within its bounds (what
+/// [`read_head`] reads): a developer's `kontofux-plugin-dev pack`. An
+/// unsigned bundle has neither a key nor a signature.
+pub fn bundle_bytes(
     public_key: Option<&[u8; PUBLIC_KEY_LEN]>,
     manifest: &[u8],
     signature: Option<&str>,
     code: &[u8],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, BundleError> {
+    if public_key.is_some() != signature.is_some() {
+        return Err(BundleError::HalfSigned);
+    }
+    if manifest.is_empty() || manifest.len() > MAX_MANIFEST_LEN {
+        return Err(BundleError::BadLength(Part::Manifest));
+    }
+    if signature.is_some_and(|signature| signature.is_empty() || signature.len() > MAX_SIGNATURE_LEN) {
+        return Err(BundleError::BadLength(Part::Signature));
+    }
+    if code.is_empty() || code.len() > MAX_CODE_LEN {
+        return Err(BundleError::BadLength(Part::Code));
+    }
+    Ok(encode(public_key, manifest, signature, code))
+}
+
+/// The bytes of a bundle of these parts, unchecked.
+fn encode(public_key: Option<&[u8; PUBLIC_KEY_LEN]>, manifest: &[u8], signature: Option<&str>, code: &[u8]) -> Vec<u8> {
     let mut bytes = MAGIC.to_vec();
     bytes.push(FORMAT);
     let mut part = |data: &[u8]| {
-        bytes.extend_from_slice(&u32::try_from(data.len()).expect("a test part fits a u32").to_le_bytes());
+        // Every part is bounded far below 4 GiB (the callers check).
+        bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
         bytes.extend_from_slice(data);
     };
     part(public_key.map_or(&[][..], |key| &key[..]));
@@ -256,6 +280,18 @@ pub(crate) fn pack(
     part(signature.map_or(&[][..], str::as_bytes));
     part(code);
     bytes
+}
+
+/// The bytes of a bundle made of these parts, also out of bounds: the
+/// inverse of [`read_head`], for tests.
+#[cfg(test)]
+pub(crate) fn pack(
+    public_key: Option<&[u8; PUBLIC_KEY_LEN]>,
+    manifest: &[u8],
+    signature: Option<&str>,
+    code: &[u8],
+) -> Vec<u8> {
+    encode(public_key, manifest, signature, code)
 }
 
 #[cfg(test)]
@@ -393,5 +429,24 @@ mod tests {
     fn the_debug_form_shows_no_content() {
         let debug = format!("{:?}", read(&signed()).unwrap());
         assert!(!debug.contains("id =") && debug.contains("signed: true"), "{debug}");
+    }
+
+    #[test]
+    fn a_developer_s_bundle_is_packed_within_the_bounds() {
+        let bytes = bundle_bytes(Some(&KEY), b"m", Some(SIGNATURE), b"c").unwrap();
+        assert_eq!(bytes, pack(Some(&KEY), b"m", Some(SIGNATURE), b"c"));
+        assert!(read(&bytes).is_ok());
+        assert!(read(&bundle_bytes(None, b"m", None, b"c").unwrap()).is_ok());
+        assert_eq!(bundle_bytes(Some(&KEY), b"m", None, b"c"), Err(BundleError::HalfSigned));
+        assert_eq!(bundle_bytes(None, b"m", Some(SIGNATURE), b"c"), Err(BundleError::HalfSigned));
+        assert_eq!(bundle_bytes(None, b"", None, b"c"), Err(BundleError::BadLength(Part::Manifest)));
+        let manifest = vec![b'm'; MAX_MANIFEST_LEN + 1];
+        assert_eq!(bundle_bytes(None, &manifest, None, b"c"), Err(BundleError::BadLength(Part::Manifest)));
+        let signature = "s".repeat(MAX_SIGNATURE_LEN + 1);
+        assert_eq!(
+            bundle_bytes(Some(&KEY), b"m", Some(&signature), b"c"),
+            Err(BundleError::BadLength(Part::Signature))
+        );
+        assert_eq!(bundle_bytes(None, b"m", None, b""), Err(BundleError::BadLength(Part::Code)));
     }
 }

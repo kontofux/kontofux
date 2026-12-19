@@ -1,0 +1,39 @@
+[package]
+name = "kontofux-plugin-dev"
+description = "A plugin developer's runner: runs a Kontofux plugin in the plugin host's library, live, against a loopback test server or replayed, records scrubbed fixtures, packs bundles"
+version.workspace = true
+edition.workspace = true
+# The plugin host's library (wasmtime 48) needs Rust 1.95.
+rust-version = "1.95"
+license.workspace = true
+publish.workspace = true
+
+# For plugin developers only (docs/plugins.md): never installed with the
+# app, never run by it, and it uses no database and no account data of
+# Kontofux. Linux only, not a default member. Meson leaves it out of the
+# app's build; with `-Dplugins=…` it packs the in-tree plugins.
+[[bin]]
+name = "kontofux-plugin-dev"
+path = "src/main.rs"
+
+[dependencies]
+kontofux-app = { path = "../kontofux-app" }
+kontofux-banking = { path = "../kontofux-banking" }
+kontofux-model = { path = "../kontofux-model" }
+kontofux-plugin-host = { path = "../kontofux-plugin-host" }
+kontofux-sandbox = { path = "../kontofux-sandbox" }
+# The fixtures' format, their replay and scrubbing (MIT OR Apache-2.0).
+kontofux-plugin-testkit = { path = "../../plugins/testkit" }
+base64ct = { version = "1.8.3", features = ["alloc"] }
+libc.workspace = true
+log.workspace = true
+serde = { workspace = true, features = ["derive"] }
+sha2 = "0.10.9"
+toml = "1.1.2"
+zeroize.workspace = true
+
+[dev-dependencies]
+# The loopback test server's certificates, made per run (already in the
+# lockfile through the plugin host's tests).
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

@@ -212,22 +212,27 @@ pub fn still_approved(database: &Database, launch: &PluginLaunch, roots: &TrustR
 /// user's approval grants, taken from the approval, never from the bundle
 /// or the plugin.
 pub fn plugin_code(launch: &PluginLaunch, code: Vec<u8>) -> PluginCode {
-    let permissions = &launch.approval.permissions;
-    let links = &permissions.links;
-    let declared =
-        [(PluginLink::Renew, &links.renew), (PluginLink::Revoke, &links.revoke), (PluginLink::Help, &links.help)];
     PluginCode {
         plugin: launch.approval.plugin.clone(),
         signer: launch.approval.signer,
         version: launch.bundle.manifest.version,
-        grant: PluginGrant {
-            kind: permissions.kind,
-            hosts: permissions.hosts.clone(),
-            credentials: permissions.credentials,
-            logins: permissions.logins.iter().map(|login| login.id.clone()).collect(),
-            links: declared.into_iter().filter(|(_, url)| url.is_some()).map(|(link, _)| link).collect(),
-        },
+        grant: grant(&launch.approval.permissions),
         code,
+    }
+}
+
+/// What `permissions` grant a plugin in its host: its kind, hosts and
+/// secret, its logins' ids and the links it declares.
+pub fn grant(permissions: &PluginPermissions) -> PluginGrant {
+    let links = &permissions.links;
+    let declared =
+        [(PluginLink::Renew, &links.renew), (PluginLink::Revoke, &links.revoke), (PluginLink::Help, &links.help)];
+    PluginGrant {
+        kind: permissions.kind,
+        hosts: permissions.hosts.clone(),
+        credentials: permissions.credentials,
+        logins: permissions.logins.iter().map(|login| login.id.clone()).collect(),
+        links: declared.into_iter().filter(|(_, url)| url.is_some()).map(|(link, _)| link).collect(),
     }
 }
 

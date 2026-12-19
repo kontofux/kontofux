@@ -13,9 +13,14 @@ members = [
     "crates/kontofux-import-readers",
     "crates/kontofux-bank-helper",
     "crates/kontofux-plugin-host",
+    "crates/kontofux-plugin-dev",
     "crates/kontofux-fuzz",
     "crates/kontofux-sandbox",
 ]
+# The plugin kit and the in-tree plugins (plugins/) are a workspace of their
+# own, never part of this one: Kontofux builds without them. Only the
+# plugin developer's runner, kontofux-plugin-dev, uses the kit's test kit.
+exclude = ["plugins"]
 # The portable set: the crates that build and pass their tests on Linux,
 # macOS and Windows (CI job `portable`; docs/development.md, "Portability").
 # A plain `cargo build`/`cargo test` builds only these, on every system; the
