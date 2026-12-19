@@ -19,7 +19,8 @@
       <li>Send SEPA transfers and manage standing orders, with the bank’s payee verification</li>
       <li>Approve with the TAN procedure your bank offers: app, text message, photoTAN or chipTAN</li>
       <li>Download electronic statements and keep them encrypted with your data</li>
-      <li>Import CAMT and MT940 statement files without creating duplicates</li>
+      <li>Import CAMT, MT940, OFX, QIF and CSV files without creating duplicates, with profiles for the files of many banks</li>
+      <li>Reach more accounts with optional, signed plugins, each running in its own sandbox</li>
       <li>See income, spending and the development of your balance at a glance</li>
     </ul>
     <p>

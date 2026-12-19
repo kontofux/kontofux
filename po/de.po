@@ -13276,15 +13276,27 @@ msgstr ""
 "aufbewahren"
 
 #: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:22
-msgid "Import CAMT and MT940 statement files without creating duplicates"
-msgstr "CAMT- und MT940-Kontoauszugsdateien ohne doppelte Einträge importieren"
+msgid ""
+"Import CAMT, MT940, OFX, QIF and CSV files without creating duplicates, with "
+"profiles for the files of many banks"
+msgstr ""
+"CAMT-, MT940-, OFX-, QIF- und CSV-Dateien ohne doppelte Einträge "
+"importieren, mit Profilen für die Dateien vieler Banken"
 
 #: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:23
+msgid ""
+"Reach more accounts with optional, signed plugins, each running in its own "
+"sandbox"
+msgstr ""
+"Weitere Konten mit optionalen, signierten Plugins erreichen, jedes in seiner "
+"eigenen Sandbox"
+
+#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:24
 msgid "See income, spending and the development of your balance at a glance"
 msgstr ""
 "Einnahmen, Ausgaben und die Entwicklung Ihres Kontostands auf einen Blick"
 
-#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:25
+#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:26
 msgid ""
 "Your PIN is only stored if you ask for it, then inside the encrypted "
 "database, and the online banking runs in a separate, restricted helper "
@@ -13294,30 +13306,30 @@ msgstr ""
 "verschlüsselten Datenbank; das Onlinebanking läuft in einem eigenen, "
 "eingeschränkten Hilfsprozess."
 
-#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:55
+#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:56
 msgid "bank"
 msgstr "Bank"
 
-#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:56
+#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:57
 msgid "banking"
 msgstr "Banking"
 
-#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:57
+#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:58
 msgid "finance"
 msgstr "Finanzen"
 
-#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:58
+#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:59
 msgid "money"
 msgstr "Geld"
 
-#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:59
+#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:60
 msgid "FinTS"
 msgstr "FinTS"
 
-#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:60
+#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:61
 msgid "HBCI"
 msgstr "HBCI"
 
-#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:61
+#: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:62
 msgid "SEPA"
 msgstr "SEPA"
