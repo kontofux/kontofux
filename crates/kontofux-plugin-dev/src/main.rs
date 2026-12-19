@@ -61,15 +61,22 @@ fn execute(command: Command) -> Result<bool, String> {
             Ok(true)
         }
         Command::Manifest { manifest, code } => {
-            let hash = bundle::code_hash(&bundle::read_code(&code)?);
-            let text = bundle::with_code(&bundle::read_manifest(&manifest)?, &hash)?;
-            bundle::parse_manifest(&text)?;
+            let code = bundle::read_code(&code)?;
+            let text = bundle::with_code(&bundle::read_manifest(&manifest)?, &bundle::code_hash(&code))?;
+            bundle::check_api(&bundle::parse_manifest(&text)?, &code)?;
+            for warning in bundle::warnings(&text) {
+                eprintln!("{warning}");
+            }
             print!("{text}");
             Ok(true)
         }
         Command::Pack { manifest, code, output, signing } => {
-            let (bytes, manifest) =
-                bundle::pack(&bundle::read_manifest(&manifest)?, &bundle::read_code(&code)?, &signing)?;
+            let manifest = bundle::read_manifest(&manifest)?;
+            let (bytes, parsed) = bundle::pack(&manifest, &bundle::read_code(&code)?, &signing)?;
+            for warning in bundle::warnings(&manifest) {
+                eprintln!("{warning}");
+            }
+            let manifest = parsed;
             write_new(&output, &bytes)?;
             println!("packed {} {} into {}", manifest.id, manifest.version, output.display());
             Ok(true)
@@ -77,6 +84,9 @@ fn execute(command: Command) -> Result<bool, String> {
         Command::Check { bundle: path } => {
             let bytes = bundle::read_bounded(&path, kontofux_app::plugins::bundle::MAX_CODE_LEN + (1 << 20))?;
             let checked = bundle::check_bytes(&bytes)?;
+            for warning in &checked.warnings {
+                eprintln!("{warning}");
+            }
             println!("{}", bundle::describe(&checked));
             Ok(true)
         }

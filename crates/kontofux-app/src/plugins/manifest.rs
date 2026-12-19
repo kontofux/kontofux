@@ -301,6 +301,95 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, ManifestError> {
     }
 }
 
+/// The first Kontofux that runs plugins, which every manifest key so far
+/// came with.
+const FIRST: PluginVersion = PluginVersion { major: 0, minor: 0, patch: 8 };
+
+/// The Kontofux version that first reads each manifest key, by its path
+/// (`about.min_kontofux`; a key of `[[logins]]` as `logins.id`). A key added
+/// later gets its version here and in docs/plugins.md, so that the
+/// developer's runner can warn a manifest that uses it without a
+/// `min_kontofux` that high (older versions refuse unknown keys).
+pub const KEYS_SINCE: &[(&str, PluginVersion)] = &[
+    ("id", FIRST),
+    ("name", FIRST),
+    ("version", FIRST),
+    ("kind", FIRST),
+    ("api", FIRST),
+    ("code", FIRST),
+    ("credentials", FIRST),
+    ("account_types", FIRST),
+    ("hosts", FIRST),
+    ("login_hosts", FIRST),
+    ("links", FIRST),
+    ("links.renew", FIRST),
+    ("links.revoke", FIRST),
+    ("links.help", FIRST),
+    ("logins", FIRST),
+    ("logins.id", FIRST),
+    ("logins.start", FIRST),
+    ("logins.success", FIRST),
+    ("logins.fill", FIRST),
+    ("logins.fill.page", FIRST),
+    ("logins.fill.username", FIRST),
+    ("logins.fill.password", FIRST),
+    ("settings", FIRST),
+    ("settings.key", FIRST),
+    ("settings.label", FIRST),
+    ("settings.kind", FIRST),
+    ("settings.required", FIRST),
+    ("about", FIRST),
+    ("about.license", FIRST),
+    ("about.source", FIRST),
+    ("about.maintainers", FIRST),
+    ("about.min_kontofux", FIRST),
+    ("about.tested", FIRST),
+];
+
+/// The keys the manifest `text` uses that a Kontofux older than its
+/// `min_kontofux` (or than the first one with plugins, without one) doesn't
+/// read, by `since` (normally [`KEYS_SINCE`]), with the version that reads
+/// each first; empty for a manifest that isn't TOML.
+pub fn newer_keys(text: &str, since: &[(&str, PluginVersion)]) -> Vec<(String, PluginVersion)> {
+    let Ok(table) = toml::from_str::<toml::Table>(text) else { return Vec::new() };
+    let min = table
+        .get("about")
+        .and_then(|about| about.get("min_kontofux"))
+        .and_then(toml::Value::as_str)
+        .and_then(|version| PluginVersion::parse(version).ok())
+        .unwrap_or(FIRST);
+    let mut used = Vec::new();
+    key_paths(&table, "", &mut used);
+    used.sort();
+    used.dedup();
+    used.into_iter()
+        .filter_map(|path| {
+            let (_, version) = since.iter().find(|(key, _)| *key == path)?;
+            (*version > min).then_some((path, *version))
+        })
+        .collect()
+}
+
+/// Every key of `table` and of the tables in it (also in lists), as
+/// `prefix.key`.
+fn key_paths(table: &toml::Table, prefix: &str, into: &mut Vec<String>) {
+    for (key, value) in table {
+        let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
+        match value {
+            toml::Value::Table(inner) => key_paths(inner, &path, into),
+            toml::Value::Array(items) => {
+                for item in items {
+                    if let toml::Value::Table(inner) = item {
+                        key_paths(inner, &path, into);
+                    }
+                }
+            }
+            _ => {}
+        }
+        into.push(path);
+    }
+}
+
 /// This version of Kontofux, as a manifest's `min_kontofux` is compared
 /// with it.
 pub(crate) fn this_version() -> PluginVersion {
@@ -692,6 +781,29 @@ source = "https://github.com/example/service"
             assert_eq!(api(malformed), Err(invalid("api", "not major.minor")), "{malformed}");
         }
         assert_eq!(website_with("api = \"1.0\"\n", "api = 1.0\n"), Err(ManifestError::Syntax), "not a string");
+    }
+
+    /// Every key a manifest may have is in the table of when it came, and a
+    /// key newer than the manifest's `min_kontofux` is named.
+    #[test]
+    fn keys_newer_than_min_kontofux_are_named() {
+        for text in [website("example-card", "1.2.0", CODE), aggregator("example-service", "0.3.1", CODE)] {
+            let mut used = Vec::new();
+            key_paths(&toml::from_str(&text).unwrap(), "", &mut used);
+            for path in used {
+                assert!(KEYS_SINCE.iter().any(|(key, _)| *key == path), "{path} isn't in KEYS_SINCE");
+            }
+            assert!(newer_keys(&text, KEYS_SINCE).is_empty());
+        }
+        let later = PluginVersion { major: 0, minor: 0, patch: 9 };
+        let since = [("logins.fill.page", later), ("about.tested", FIRST)];
+        let text = website("example-card", "1.2.0", CODE);
+        assert_eq!(newer_keys(&text, &since), [("logins.fill.page".to_owned(), later)]);
+        let raised = text.replace("min_kontofux = \"0.0.8\"", "min_kontofux = \"0.0.9\"");
+        assert!(newer_keys(&raised, &since).is_empty(), "min_kontofux says it");
+        let without = text.replace("min_kontofux = \"0.0.8\"\n", "");
+        assert_eq!(newer_keys(&without, &since).len(), 1, "without min_kontofux: the first Kontofux with plugins");
+        assert!(newer_keys("not toml [", &since).is_empty());
     }
 
     /// A manifest of a later interface or a later Kontofux may use keys this

@@ -79,6 +79,33 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
     manifest::parse(text.as_bytes()).map_err(|e| format!("the manifest: {e}"))
 }
 
+/// Whether `code` is built for the plugin interface `manifest` names (the
+/// SDK's `API` it was built with): Kontofux runs it only as exactly that.
+pub fn check_api(manifest: &Manifest, code: &[u8]) -> Result<(), String> {
+    let built = kontofux_plugin_host::runtime::built_for(code)?;
+    if built != manifest.api {
+        return Err(format!(
+            "the manifest says api = \"{}\", but the code is built for {built} (the SDK's API): set api = \"{built}\"",
+            manifest.api
+        ));
+    }
+    Ok(())
+}
+
+/// What a Kontofux older than the manifest `text` says it needs wouldn't
+/// read: one line for each key newer than its `min_kontofux`.
+pub fn warnings(text: &str) -> Vec<String> {
+    manifest::newer_keys(text, manifest::KEYS_SINCE)
+        .into_iter()
+        .map(|(key, since)| {
+            format!(
+                "warning: the manifest uses {key}, which Kontofux {since} reads first: set about.min_kontofux = \"{since}\" \
+                 (older versions refuse the manifest)"
+            )
+        })
+        .collect()
+}
+
 /// The bundle of `manifest` and `code`, signed as `signing` says: checked
 /// the way Kontofux reads it (its parts, the signature with the carried
 /// key and the plugin's id and version, the manifest, the code's hash).
@@ -109,6 +136,8 @@ pub fn pack(manifest: &str, code: &[u8], signing: &Signing) -> Result<(Vec<u8>, 
 pub struct Checked {
     pub manifest: Manifest,
     pub signer: Signer,
+    /// Keys an older Kontofux than the manifest says doesn't read.
+    pub warnings: Vec<String>,
 }
 
 /// Reads `bytes` as Kontofux reads a bundle (but for trusting its key).
@@ -123,9 +152,11 @@ pub fn check_bytes(bytes: &[u8]) -> Result<Checked, String> {
             signature::purpose(&manifest.id, manifest.version)
         ));
     }
-    bundle::read_code(&mut reader, &head, &manifest.code_sha256)
+    let code = bundle::read_code(&mut reader, &head, &manifest.code_sha256)
         .map_err(|e| format!("the code: {e} (set the manifest's code with `kontofux-plugin-dev manifest`)"))?;
-    Ok(Checked { manifest, signer: verified.signer })
+    check_api(&manifest, &code)?;
+    let warnings = warnings(&String::from_utf8_lossy(head.manifest()));
+    Ok(Checked { manifest, signer: verified.signer, warnings })
 }
 
 /// A summary of a checked bundle for the developer.
@@ -169,9 +200,13 @@ mod tests {
         assert!(with_code("id = \"x\"\n", &hash).is_err());
     }
 
+    /// A plugin built for the plugin interface 1.0 (the host's
+    /// compatibility plugin).
+    const CODE_1_0: &[u8] = include_bytes!("../../kontofux-plugin-host/tests/worlds/1.0/plugin.wasm");
+
     #[test]
     fn an_unsigned_bundle_is_packed_and_reads_back() {
-        let code = b"\0asm\x0d\0\x01\0";
+        let code = CODE_1_0;
         let (bytes, manifest) = pack(MANIFEST, code, &Signing::Unsigned).unwrap();
         assert_eq!(manifest.id.as_str(), "example-api");
         let checked = check_bytes(&bytes).unwrap();
@@ -181,5 +216,23 @@ mod tests {
         *tampered.last_mut().unwrap() ^= 1;
         assert!(check_bytes(&tampered).unwrap_err().starts_with("the code"));
         assert!(pack("id = \"bad id\"\ncode = \"0\"\n", code, &Signing::Unsigned).is_err());
+    }
+
+    /// The manifest names the interface the code is built for: the SDK's.
+    #[test]
+    fn the_manifest_s_api_is_the_code_s() {
+        let manifest = parse_manifest(&with_code(MANIFEST, &code_hash(CODE_1_0)).unwrap()).unwrap();
+        assert_eq!(check_api(&manifest, CODE_1_0), Ok(()));
+        let other = Manifest { api: kontofux_banking::plugin::PluginApi { major: 1, minor: 1 }, ..manifest.clone() };
+        let error = check_api(&other, CODE_1_0).unwrap_err();
+        assert!(error.contains("built for 1.0") && error.contains("set api = \"1.0\""), "{error}");
+        let packed = pack(&MANIFEST.replace("api = \"1.0\"", "api = \"1.1\""), CODE_1_0, &Signing::Unsigned);
+        assert!(packed.is_err(), "a later api needs a newer Kontofux anyway");
+        assert!(check_api(&manifest, b"\0asm\x0d\0\x01\0").is_err(), "not a component");
+    }
+
+    #[test]
+    fn keys_a_kontofux_older_than_min_kontofux_doesn_t_read_are_warned_of() {
+        assert!(warnings(MANIFEST).is_empty(), "every key so far came with the first Kontofux with plugins");
     }
 }
