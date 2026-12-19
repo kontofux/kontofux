@@ -68,8 +68,8 @@ pub use orders::{
     PaymentOutcome, PaymentRequest, PreparedOrder, StandingOrderRequest,
 };
 pub use prompt::{
-    Answer, DecoupledPrompt, Event, LeftOut, PayeeCheck, PayeeVerificationPrompt, Progress, Prompt, SecretPrompt,
-    Severity, TanChallenge, TanPrompt,
+    Answer, CredentialPrompt, DecoupledPrompt, Event, LeftOut, PayeeCheck, PayeeVerificationPrompt, Progress, Prompt,
+    SecretPrompt, Severity, TanChallenge, TanPrompt,
 };
 pub use protocol::{Request, Response, SetupRequest, SetupResponse, StateLogin, PROTOCOL_VERSION};
 pub use secret::Secret;

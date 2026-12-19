@@ -153,7 +153,16 @@ pub(crate) fn dispatch<B: BankBackend + ?Sized>(
 ) -> Result<Response, BankError> {
     match request {
         Request::Capabilities => backend.capabilities().map(Response::Capabilities),
-        Request::Setup(setup) => backend.setup(op, setup).map(Response::Setup),
+        Request::Setup(setup) => {
+            let response = backend.setup(op, setup).map(Response::Setup)?;
+            if !crate::protocol::ExpectedLogin::fits(request.expected_plugin_login().as_ref(), &response) {
+                return Err(BankError::new(
+                    crate::BankErrorKind::Backend,
+                    "the backend's login is not the one the request named",
+                ));
+            }
+            Ok(response)
+        }
         Request::FetchAccountData { connection, fetch } => {
             let data = backend.fetch_account_data(op, connection, fetch)?;
             if !data.answers(fetch) {
@@ -307,6 +316,53 @@ mod tests {
                 ..AccountData::default()
             }),
         }
+    }
+
+    /// Answers a setup with a login of this reference and the request's
+    /// own kind.
+    struct NamingLogin(&'static str);
+
+    impl BankBackend for NamingLogin {
+        fn id(&self) -> BackendId {
+            BackendId::new("plugin-demo").unwrap()
+        }
+
+        fn capabilities(&mut self) -> Result<Capabilities, BankError> {
+            Answering(|_| vec![]).capabilities()
+        }
+
+        fn setup(&mut self, _op: &Operation, request: &SetupRequest) -> Result<crate::SetupResponse, BankError> {
+            let SetupRequest::CreateLogin { kind, .. } = request else { unreachable!() };
+            Ok(crate::SetupResponse::Login(crate::LoginInfo {
+                backend_ref: self.0.into(),
+                kind: kind.clone(),
+                tan_methods: vec![],
+                status: crate::LoginStatus::Ready,
+            }))
+        }
+    }
+
+    /// The service side never sends a plugin login other than the one the
+    /// app chose: the client's check has a backstop.
+    #[test]
+    fn a_new_plugin_login_must_be_the_one_the_request_chose() {
+        let chosen = "p1.AAECAwQFBgcICQoLDA0ODw";
+        let request = Request::Setup(SetupRequest::CreateLogin {
+            name: "Card".into(),
+            kind: ConnectionKind::Plugin(kontofux_model::PluginLogin {
+                plugin: kontofux_model::PluginId::new("demo").unwrap(),
+                signer: kontofux_model::SignerId::from_bytes([1; 32]),
+                settings: kontofux_model::PluginSettings::default(),
+            }),
+            login: Some(chosen.into()),
+        });
+        let run = |backend: &mut NamingLogin| {
+            let op = Operation::new(backend.id(), Box::new(ScriptedInteraction::new()), None);
+            dispatch(backend, &op, &request)
+        };
+        assert!(run(&mut NamingLogin(chosen)).is_ok());
+        let error = run(&mut NamingLogin("p1.BBECAwQFBgcICQoLDA0ODw")).unwrap_err();
+        assert_eq!(error.kind, crate::BankErrorKind::Backend);
     }
 
     #[test]

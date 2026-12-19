@@ -71,6 +71,7 @@ pub mod paths;
 pub mod payment_dialog;
 pub mod payment_form;
 pub mod payment_orders_view;
+pub mod plugins;
 pub mod purpose_text;
 pub mod recipient_picker;
 pub mod recurring_dialog;

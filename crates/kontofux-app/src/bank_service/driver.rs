@@ -114,6 +114,7 @@ use crate::bank_progress::{step_subtitle, CancelWarning, StepNames, UserTurn};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::change::Change;
 use crate::host::{Host, KeepAlive};
+use crate::plugins::{gate, GateContext, PluginTarget, TrustRoots};
 
 /// How long the helper may take to start and answer the handshake.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -602,6 +603,11 @@ async fn run_with_pin(
     if request.uses_backend_state() && app.session().is_none() {
         return (Err(BankFailure::Locked), setup_pin);
     }
+    // A plugin's request goes through the plugin gate, never to the bank
+    // helper.
+    if let Some(target) = PluginTarget::of_request(&request) {
+        return (Err(refuse_plugin_request(app, &request, &target)), setup_pin);
+    }
     let ca = demo_bank_ca(std::env::var_os(DEMO_BANK_CA_ENV_VAR));
     let backend = request.connection().and_then(|connection| {
         let session = app.session();
@@ -646,6 +652,24 @@ async fn run_with_pin(
         log::warn!("Bank operation failed: {failure}");
     }
     (result, pin)
+}
+
+/// Why the plugin request `request` doesn't run: the gate's reason (see
+/// [`crate::plugins::gate()`]). This build has no plugin host, so the gate
+/// lets none start; all its other checks still decide what the user is told.
+fn refuse_plugin_request(app: &App, request: &Request, target: &PluginTarget) -> BankFailure {
+    let session = app.session();
+    let Some(session) = session.as_ref() else {
+        return BankFailure::Locked;
+    };
+    let context = GateContext {
+        host: None,
+        dev_mode: crate::dev_mode::is_dev_mode(),
+        database: &session.database,
+        installed: &[],
+        roots: &TrustRoots::built_in(),
+    };
+    gate(request, target, &context).err().unwrap_or(BankFailure::NoPluginHost)
 }
 
 /// The running operation, from the start of its helper to the end of

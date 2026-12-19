@@ -475,7 +475,8 @@ pub(crate) mod tests {
         assert_eq!((login.status, login.tan_methods[0].function), (LoginStatus::Ready, offline_demo::TAN_METHOD));
         let other = SetupRequest::SelectTanMethod { connection: connection(), method: 921, medium: None };
         assert!(backend.setup(&operation(&ScriptedInteraction::new()), &other).is_err());
-        let create = SetupRequest::CreateLogin { name: "Demo".into(), kind: offline_demo::connection_kind() };
+        let create =
+            SetupRequest::CreateLogin { name: "Demo".into(), kind: offline_demo::connection_kind(), login: None };
         let error = backend.setup(&operation(&ScriptedInteraction::new()), &create).unwrap_err();
         assert_eq!(error.kind, BankErrorKind::Unsupported);
     }

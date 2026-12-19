@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+use kontofux_core::plugin::{PluginCredentials, PluginKind};
 use kontofux_core::{FinTsPinTan, FinTsTanMethod};
 
 use super::*;
@@ -439,4 +440,196 @@ fn a_payment_not_sent_for_a_refused_login_counts_as_a_failed_login() {
     keeper.finish(login_outcome(&payment(PaymentOutcome::Unknown)));
     assert!(keeper.take_changes().is_empty());
     assert_eq!(keeper.storage().stored(), None);
+}
+
+// ---------------------------------------------------------------------------
+// A plugin login's secret
+// ---------------------------------------------------------------------------
+
+const PLUGIN_LOGIN: &str = "p1.AAECAwQFBgcICQoLDA0ODw";
+
+fn permissions(kind: kontofux_core::plugin::PluginKind, credentials: PluginCredentials) -> PluginPermissions {
+    PluginPermissions {
+        kind,
+        hosts: vec!["api.example.org".into()],
+        login_hosts: vec![],
+        logins: vec![],
+        links: kontofux_core::PluginLinks::default(),
+        account_types: vec![],
+        credentials,
+    }
+}
+
+fn aggregator(credentials: PluginCredentials) -> PluginPermissions {
+    permissions(PluginKind::Aggregator, credentials)
+}
+
+fn bundle_prompt(login: &str) -> Prompt {
+    Prompt::Credential(kontofux_banking::prompt::CredentialPrompt { message: String::new(), login: login.into() })
+}
+
+fn plugin_keeper(secret: &str, permissions: &PluginPermissions) -> PinKeeper {
+    PinKeeper::for_plugin(PLUGIN_LOGIN.into(), PinStorage::Stored(pin(secret)), Some(permissions))
+}
+
+fn plugin_verdict(accepted: bool) -> Event {
+    Event::PinChecked { login: PLUGIN_LOGIN.into(), accepted }
+}
+
+fn bundle_answered_with(action: PinPrompt) -> String {
+    match action {
+        PinPrompt::Answer(Answer::Credential(bundle)) => bundle.expose().to_owned(),
+        other => panic!("expected the stored bundle, got {other:?}"),
+    }
+}
+
+/// A credential bundle answers its own login's credential prompt, once,
+/// and may be larger than any PIN.
+#[test]
+fn a_stored_bundle_answers_its_logins_credential_prompt_once() {
+    let bundle = "k".repeat(kontofux_banking::validate::MAX_CREDENTIAL_LEN);
+    let mut keeper = plugin_keeper(&bundle, &aggregator(PluginCredentials::CredentialBundle));
+    assert_eq!(keeper.on_prompt(&bundle_prompt("p1.BBECAwQFBgcICQoLDA0ODw")), PinPrompt::NotThisLogin);
+    assert_eq!(keeper.on_prompt(&pin_prompt(Some(PLUGIN_LOGIN))), PinPrompt::NotThisLogin, "not as a password");
+    assert_eq!(bundle_answered_with(keeper.on_prompt(&bundle_prompt(PLUGIN_LOGIN))), bundle);
+
+    // Asked again in the same operation: the user is asked, the bundle stays.
+    assert_eq!(
+        keeper.on_prompt(&bundle_prompt(PLUGIN_LOGIN)),
+        PinPrompt::Ask { remember: true, stored_rejected: false }
+    );
+    keeper.finish(Err(BankErrorKind::BadCredentials));
+    assert!(keeper.take_changes().is_empty());
+    assert_eq!(keeper.storage().stored(), Some(&pin(&bundle)));
+    assert!(!keeper.rejection_untold());
+}
+
+/// Only the plugin's explicit verdict deletes its stored secret: no second
+/// ask, no failed operation, no blocked login.
+#[test]
+fn a_plugin_secret_is_deleted_only_when_the_plugin_rejects_it() {
+    for failure in [BankErrorKind::BadCredentials, BankErrorKind::AccessBlocked, BankErrorKind::Network] {
+        let mut keeper = plugin_keeper("api-key", &aggregator(PluginCredentials::CredentialBundle));
+        bundle_answered_with(keeper.on_prompt(&bundle_prompt(PLUGIN_LOGIN)));
+        keeper.finish(Err(failure));
+        assert!(keeper.take_changes().is_empty(), "{failure:?}");
+        assert!(keeper.storage().stored().is_some(), "{failure:?}");
+    }
+
+    let mut keeper = plugin_keeper("api-key", &aggregator(PluginCredentials::CredentialBundle));
+    bundle_answered_with(keeper.on_prompt(&bundle_prompt(PLUGIN_LOGIN)));
+    keeper.on_event(&plugin_verdict(false));
+    assert_eq!(keeper.take_changes(), [PinChange::StoredRejected]);
+    assert_eq!(keeper.storage().stored(), None);
+    assert!(keeper.rejection_untold());
+
+    // A verdict on another login, or before the stored one was sent, deletes nothing.
+    let mut keeper = plugin_keeper("api-key", &aggregator(PluginCredentials::CredentialBundle));
+    keeper.on_event(&Event::PinChecked { login: "p1.BBECAwQFBgcICQoLDA0ODw".into(), accepted: false });
+    keeper.on_event(&plugin_verdict(false));
+    assert!(keeper.take_changes().is_empty());
+}
+
+/// A plugin's password follows the same rules: sent once, a second ask
+/// asks the user and keeps it, one that doesn't fit isn't sent nor dropped.
+#[test]
+fn a_plugin_password_is_kept_when_asked_again_or_not_fitting() {
+    let password = |min_len, max_len| {
+        Prompt::Secret(SecretPrompt {
+            text: String::new(),
+            min_len,
+            max_len,
+            numeric: false,
+            login: Some(PLUGIN_LOGIN.into()),
+        })
+    };
+    let mut keeper = plugin_keeper("hunter22", &aggregator(PluginCredentials::Password));
+    assert_eq!(keeper.on_prompt(&bundle_prompt(PLUGIN_LOGIN)), PinPrompt::NotThisLogin, "not as a bundle");
+    assert_eq!(answered_with(keeper.on_prompt(&password(0, 64))), "hunter22");
+    assert_eq!(keeper.on_prompt(&password(0, 64)), PinPrompt::Ask { remember: true, stored_rejected: false });
+    assert!(keeper.take_changes().is_empty());
+
+    let mut keeper = plugin_keeper("hunter22", &aggregator(PluginCredentials::Password));
+    assert_eq!(keeper.on_prompt(&password(0, 4)), PinPrompt::Ask { remember: true, stored_rejected: false });
+    assert!(keeper.take_changes().is_empty());
+    assert!(keeper.storage().stored().is_some());
+}
+
+/// A website plugin never gets its stored password (only the sign-in
+/// window fills it in); a plugin without an approval, or one that declared
+/// no secret, gets nothing either.
+#[test]
+fn a_plugin_gets_no_stored_secret_it_did_not_declare() {
+    let website = permissions(PluginKind::Website, PluginCredentials::Password);
+    let none = aggregator(PluginCredentials::None);
+    for permissions in [Some(&website), Some(&none), None] {
+        let mut keeper = PinKeeper::for_plugin(PLUGIN_LOGIN.into(), PinStorage::Stored(pin("hunter22")), permissions);
+        for prompt in [pin_prompt(Some(PLUGIN_LOGIN)), bundle_prompt(PLUGIN_LOGIN)] {
+            assert_eq!(keeper.on_prompt(&prompt), PinPrompt::NotThisLogin, "{permissions:?} {prompt:?}");
+        }
+    }
+}
+
+/// A bank's PIN keeper never answers a credential prompt.
+#[test]
+fn a_fints_keeper_answers_no_credential_prompt() {
+    let mut keeper = stored("12345");
+    assert_eq!(keeper.on_prompt(&bundle_prompt(LOGIN)), PinPrompt::NotThisLogin);
+    assert_eq!(answered_with(keeper.on_prompt(&ours())), "12345");
+}
+
+/// A bundle the user gives and wants remembered is stored once the plugin
+/// accepted it, as a PIN is.
+#[test]
+fn a_typed_bundle_is_stored_once_accepted() {
+    let mut keeper = PinKeeper::for_plugin(
+        PLUGIN_LOGIN.into(),
+        PinStorage::Pending,
+        Some(&aggregator(PluginCredentials::CredentialBundle)),
+    );
+    assert_eq!(
+        keeper.on_prompt(&bundle_prompt(PLUGIN_LOGIN)),
+        PinPrompt::Ask { remember: true, stored_rejected: false }
+    );
+    keeper.on_answer(&bundle_prompt(PLUGIN_LOGIN), &Answer::Credential(Secret::new("new-key".into())), true);
+    keeper.on_event(&plugin_verdict(true));
+    assert_eq!(keeper.take_changes(), [PinChange::Accepted(pin("new-key"))]);
+}
+
+/// The keeper of a plugin connection follows what its approved plugin
+/// declared, and nothing if the approval is another signer's.
+#[test]
+fn a_plugin_connections_keeper_follows_its_approval() {
+    use kontofux_core::plugin::{PluginId, PluginVersion, SignerId};
+    let mut db = Database::default();
+    let backend = BackendId::new("plugin-demo").unwrap();
+    let id = db.add_bank_connection("Card".into(), plugin(1, "erika"), backend.clone(), Some(PLUGIN_LOGIN.into()));
+    db.change_pin_storage(id, PinChange::Remember);
+    db.change_pin_storage(id, PinChange::Accepted(pin("api-key")));
+    let request = fetch(ConnectionRef { kind: plugin(1, "erika"), backend_ref: Some(PLUGIN_LOGIN.into()) });
+    let approve = |db: &mut Database, signer: u8| {
+        db.forget_plugin(&PluginId::new("demo").unwrap());
+        db.change_pin_storage(id, PinChange::Remember);
+        db.change_pin_storage(id, PinChange::Accepted(pin("api-key")));
+        db.record_plugin_approval(kontofux_core::PluginApproval {
+            plugin: PluginId::new("demo").unwrap(),
+            signer: SignerId::from_bytes([signer; 32]),
+            enabled: true,
+            bundle_hash: [0; 32],
+            permissions: aggregator(PluginCredentials::CredentialBundle),
+            highest_version: PluginVersion { major: 1, minor: 0, patch: 0 },
+        })
+        .unwrap();
+    };
+
+    let (_, mut keeper) = PinKeeper::for_request(&db, &backend, &request).unwrap();
+    assert_eq!(keeper.on_prompt(&bundle_prompt(PLUGIN_LOGIN)), PinPrompt::NotThisLogin, "not approved");
+
+    approve(&mut db, 1);
+    let (_, mut keeper) = PinKeeper::for_request(&db, &backend, &request).unwrap();
+    assert_eq!(bundle_answered_with(keeper.on_prompt(&bundle_prompt(PLUGIN_LOGIN))), "api-key");
+
+    approve(&mut db, 2);
+    let (_, mut keeper) = PinKeeper::for_request(&db, &backend, &request).unwrap();
+    assert_eq!(keeper.on_prompt(&bundle_prompt(PLUGIN_LOGIN)), PinPrompt::NotThisLogin, "another signer's approval");
 }

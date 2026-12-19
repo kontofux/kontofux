@@ -80,6 +80,21 @@ pub enum BankFailure {
     /// The connection is a plugin's, and this build runs no plugins:
     /// nothing was started. Its accounts and transactions stay.
     NoPluginHost,
+    /// Plugins only read accounts: the request (an order, statements,
+    /// securities) was refused before anything started.
+    NotForPlugins,
+    /// "Allow Plugins" is off: nothing was started.
+    PluginsOff,
+    /// The connection's plugin is switched off: nothing was started.
+    PluginOff,
+    /// The connection's plugin is not installed: nothing was started.
+    PluginMissing,
+    /// The connection's plugin isn't approved, changed since it was, or its
+    /// signer is no longer trusted: nothing was started.
+    PluginNeedsApproval,
+    /// The connection was set up with a plugin of another signer than the
+    /// approved one: nothing was started; it must be set up again.
+    PluginSignerChanged,
     /// The helper stopped or broke the protocol during the operation; its
     /// outcome is unknown.
     Interrupted(String),
@@ -109,6 +124,14 @@ impl fmt::Display for BankFailure {
             BankFailure::OtherBackend => f.write_str("the connection belongs to another banking backend"),
             BankFailure::StateMismatch(detail) => write!(f, "the login state doesn't fit the request: {detail}"),
             BankFailure::NoPluginHost => f.write_str("the connection uses a plugin, and this build runs no plugins"),
+            BankFailure::NotForPlugins => f.write_str("plugins only read accounts; the request was refused"),
+            BankFailure::PluginsOff => f.write_str("plugins are not allowed"),
+            BankFailure::PluginOff => f.write_str("the connection's plugin is switched off"),
+            BankFailure::PluginMissing => f.write_str("the connection's plugin is not installed"),
+            BankFailure::PluginNeedsApproval => f.write_str("the connection's plugin is not the approved one"),
+            BankFailure::PluginSignerChanged => {
+                f.write_str("the connection was set up with a plugin of another signer than the approved one")
+            }
             BankFailure::Interrupted(detail) => write!(f, "bank operation interrupted: {detail}"),
             BankFailure::NotResponding => f.write_str("the bank helper stopped responding"),
             BankFailure::Bank(error) => write!(f, "{error}"),
@@ -144,6 +167,24 @@ impl BankFailure {
             }
             BankFailure::NoPluginHost => gettext(
                 "This bank connection uses a plugin, and this version of Kontofux can't run plugins. Its accounts and transactions stay.",
+            ),
+            BankFailure::NotForPlugins => {
+                gettext("Plugin connections only read accounts and transactions. This can't be done with them.")
+            }
+            BankFailure::PluginsOff => gettext(
+                "Plugins are turned off. Turn on “Allow Plugins” in Preferences → Plugins to use this connection. Its accounts and transactions stay.",
+            ),
+            BankFailure::PluginOff => gettext(
+                "The plugin of this connection is turned off. Turn it on in Preferences → Plugins to use the connection. Its accounts and transactions stay.",
+            ),
+            BankFailure::PluginMissing => gettext(
+                "The plugin of this connection is not installed. Install it again to use the connection. Its accounts and transactions stay.",
+            ),
+            BankFailure::PluginNeedsApproval => gettext(
+                "The plugin of this connection has changed or is not approved. Check it in Preferences → Plugins.",
+            ),
+            BankFailure::PluginSignerChanged => gettext(
+                "This connection was set up with a plugin from another author than the approved one. Set up the connection again; its accounts and transactions stay.",
             ),
             BankFailure::Interrupted(_) => gettext("The connection to the bank helper was lost unexpectedly."),
             BankFailure::NotResponding => {
@@ -293,7 +334,13 @@ impl BankFailure {
             | BankFailure::UnrecordedOrder
             | BankFailure::OtherBackend
             | BankFailure::StateMismatch(_)
-            | BankFailure::NoPluginHost => true,
+            | BankFailure::NoPluginHost
+            | BankFailure::NotForPlugins
+            | BankFailure::PluginsOff
+            | BankFailure::PluginOff
+            | BankFailure::PluginMissing
+            | BankFailure::PluginNeedsApproval
+            | BankFailure::PluginSignerChanged => true,
             BankFailure::Interrupted(_) | BankFailure::NotResponding | BankFailure::Bank(_) => false,
         }
     }
@@ -326,7 +373,7 @@ pub fn connection_name(database: &Database, connection: &ConnectionRef) -> Optio
 /// The stored bank connections `connection` names: its login (backend
 /// reference, bank code and user id; for a plugin's, the plugin, its signer
 /// and the login's settings).
-fn stored_connections<'a>(
+pub(crate) fn stored_connections<'a>(
     database: &'a Database,
     connection: &'a ConnectionRef,
 ) -> impl Iterator<Item = &'a BankConnection> + Clone {
@@ -601,6 +648,12 @@ mod tests {
             BankFailure::OtherBackend,
             BankFailure::StateMismatch("detail".into()),
             BankFailure::NoPluginHost,
+            BankFailure::NotForPlugins,
+            BankFailure::PluginsOff,
+            BankFailure::PluginOff,
+            BankFailure::PluginMissing,
+            BankFailure::PluginNeedsApproval,
+            BankFailure::PluginSignerChanged,
             BankFailure::Interrupted("detail".into()),
             BankFailure::NotResponding,
         ] {
@@ -677,6 +730,7 @@ mod tests {
         let create = kontofux_banking::Request::Setup(kontofux_banking::SetupRequest::CreateLogin {
             name: "Bank".into(),
             kind: kontofux_core::ConnectionKind::FinTsPinTan(login("https://fints.example:8443/")),
+            login: None,
         });
         assert_eq!(
             helper_arguments(&create, &HelperMode::Banks),
@@ -791,7 +845,11 @@ mod tests {
         let demo = BackendId::new(offline_demo::BACKEND_ID).unwrap();
         let connection = ConnectionRef { kind: plugin_login(), backend_ref: Some("p1.x".into()) };
         let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection });
-        let create = Request::Setup(SetupRequest::CreateLogin { name: "Card".into(), kind: plugin_login() });
+        let create = Request::Setup(SetupRequest::CreateLogin {
+            name: "Card".into(),
+            kind: plugin_login(),
+            login: Some("p1.AAECAwQFBgcICQoLDA0ODw".into()),
+        });
         for request in [refresh, create] {
             for backend in [None, Some(&plugin), Some(&fints), Some(&demo)] {
                 for dev_mode in [false, true] {

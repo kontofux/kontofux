@@ -46,6 +46,32 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
    here before the next release.
 3. Recommended: a tag ruleset (Settings → Rules) that lets only
    maintainers create, update or delete tags `v*`.
+4. **The plugin signing key** (once plugins are published). Kontofux
+   trusts plugins signed by the project's key without asking; until it is
+   set, `PROJECT_PUBLIC_KEY` in
+   [`crates/kontofux-app/src/plugins/signature.rs`](../crates/kontofux-app/src/plugins/signature.rs)
+   is `None` (a placeholder) and no plugin is trusted by default. On a
+   machine of the maintainer's, not in this repository:
+   1. `minisign -G -p kontofux-plugins.pub -s kontofux-plugins.key` makes the
+      key pair. Protect the secret key with a strong password and keep it
+      (and a backup) offline; it never enters a repository, CI or the
+      Flatpak build.
+   2. Put the second line of `kontofux-plugins.pub` (the base64 line
+      starting with `RW`) into the constant as `Some("RW…")`.
+      `cargo test -p kontofux-app plugins::signature` checks that it is a
+      valid minisign public key.
+   3. Compare the fingerprint Settings → Plugins shows for a plugin signed
+      with it (the SHA-256 of the public key, in groups of four) with
+      `sha256sum` of the key's 42 decoded bytes
+      (`sed -n 2p kontofux-plugins.pub | base64 -d | sha256sum`), and publish
+      it with the release notes.
+   4. Sign each plugin's manifest with `minisign -S -s kontofux-plugins.key
+      -m manifest.toml` (pre-hashed, minisign's default; legacy signatures
+      are refused) and pack the bundle with its `.minisig`.
+
+   Changing the key later makes every plugin signed with the old one a
+   plugin of another signer: users must forget it and set its connections
+   up again (docs/architecture.md, "Plugins").
 
 ## Preparing a release
 

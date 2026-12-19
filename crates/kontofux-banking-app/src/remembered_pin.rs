@@ -32,15 +32,34 @@
 //!   its place, and the user is told. A stored PIN that doesn't fit the
 //!   prompt's limits is dropped the same way instead of being sent.
 //!
+//! **A plugin login's secret** (its password or credential bundle) follows
+//! other rules, because a plugin's service, not a bank, judges it and a
+//! wrong one costs nothing but a failed sync, while asking again is how
+//! many services refresh a session ([`PinKeeper::for_plugin`]):
+//!
+//! - It answers only the prompt of the kind the approved plugin declared
+//!   ([`PluginCredentials`]): a password prompt or the credential prompt
+//!   ([`Prompt::Credential`], with its own, larger limit). A website
+//!   plugin's stored password answers nothing: only Kontofux's sign-in
+//!   window gets it.
+//! - It is sent at most once per operation, like a PIN; a second ask goes
+//!   to the user and leaves it stored, also if it doesn't fit the prompt.
+//! - It is deleted only when the plugin reports it rejected
+//!   ([`Event::PinChecked`] with `accepted: false`, the plugin's
+//!   `secret-checked(rejected)`), never for a failed operation.
+//!
+//! FinTS's rules above stay as they are.
+//!
 //! The keeper is free of I/O: it records the [`PinChange`]s to apply to the
 //! connection (taken with [`PinKeeper::take_changes`]) and keeps its own
 //! copy of the storage up to date, which is all the setup assistant needs
 //! for a login that has no connection yet.
 
-use kontofux_core::{BackendId, ConnectionKind, Database, LoginSecret, PinChange, PinStorage};
+use kontofux_core::plugin::{PluginCredentials, PluginKind};
+use kontofux_core::{BackendId, ConnectionKind, Database, LoginSecret, PinChange, PinStorage, PluginPermissions};
 
 use kontofux_banking::error::{BankError, BankErrorKind};
-use kontofux_banking::prompt::{text_fits, Answer, Event, Prompt, SecretPrompt};
+use kontofux_banking::prompt::{credential_fits, text_fits, Answer, Event, Prompt, SecretPrompt};
 use kontofux_banking::protocol::{Request, Response};
 use kontofux_banking::secret::Secret;
 use kontofux_banking::PaymentOutcome;
@@ -58,11 +77,50 @@ pub enum PinPrompt {
     Ask { remember: bool, stored_rejected: bool },
 }
 
+/// Whose rules a [`PinKeeper`] follows (see the module documentation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rules {
+    /// A bank's PIN.
+    FinTs,
+    /// A plugin login's secret, which answers only prompts of this kind;
+    /// `None`: none at all.
+    Plugin(Option<SecretKind>),
+}
+
+/// The kind of prompt a plugin login's stored secret may answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecretKind {
+    Password,
+    CredentialBundle,
+}
+
+impl Rules {
+    /// The rules of a login through the plugin approved with
+    /// `permissions` (`None`: no approval, so its stored secret answers
+    /// nothing).
+    fn of_plugin(permissions: Option<&PluginPermissions>) -> Self {
+        let kind = permissions.and_then(|permissions| match (permissions.kind, permissions.credentials) {
+            // Only the sign-in window fills in a website's password.
+            (PluginKind::Website, _) | (_, PluginCredentials::None) => None,
+            (PluginKind::Aggregator, PluginCredentials::Password) => Some(SecretKind::Password),
+            (PluginKind::Aggregator, PluginCredentials::CredentialBundle) => Some(SecretKind::CredentialBundle),
+        });
+        Rules::Plugin(kind)
+    }
+}
+
+/// A prompt for this login's secret, as a [`PinKeeper`] sees it.
+enum Asked<'a> {
+    Pin(&'a SecretPrompt),
+    Credential,
+}
+
 /// Follows the PIN of one login through one bank operation.
 #[derive(Debug)]
 pub struct PinKeeper {
     /// The backend's reference to the login.
     login: String,
+    rules: Rules,
     storage: PinStorage,
     /// The stored PIN was sent in this operation.
     sent_stored: bool,
@@ -81,11 +139,23 @@ pub struct PinKeeper {
 }
 
 impl PinKeeper {
-    /// A keeper for the login `login` (its backend reference) whose PIN
-    /// storage is `storage`.
+    /// A keeper for the FinTS login `login` (its backend reference) whose
+    /// PIN storage is `storage`.
     pub fn new(login: String, storage: PinStorage) -> Self {
+        Self::with_rules(login, storage, Rules::FinTs)
+    }
+
+    /// A keeper for the plugin login `login` whose secret's storage is
+    /// `storage`, through the plugin approved with `permissions` (`None`
+    /// if it isn't approved: then the stored secret answers nothing).
+    pub fn for_plugin(login: String, storage: PinStorage, permissions: Option<&PluginPermissions>) -> Self {
+        Self::with_rules(login, storage, Rules::of_plugin(permissions))
+    }
+
+    fn with_rules(login: String, storage: PinStorage, rules: Rules) -> Self {
         Self {
             login,
+            rules,
             storage,
             sent_stored: false,
             stored_accepted: false,
@@ -100,19 +170,25 @@ impl PinKeeper {
     /// The keeper for `request` if it is an operation of a bank connection
     /// recorded in `database` (served by `backend`), with that connection's
     /// id; `None` for requests without a connection or for logins no
-    /// connection has (yet).
+    /// connection has (yet). A plugin connection's follows the plugin
+    /// rules, with what its approved plugin declared.
     pub fn for_request(database: &Database, backend: &BackendId, request: &Request) -> Option<(u64, Self)> {
         let connection = request.connection()?;
         let login = connection.backend_ref.as_deref().filter(|login| !login.is_empty())?;
-        database
-            .bank_connections
-            .iter()
-            .find(|stored| {
-                stored.backend == *backend
-                    && stored.backend_ref.as_deref() == Some(login)
-                    && same_login(&stored.kind, &connection.kind)
-            })
-            .map(|stored| (stored.id, Self::new(login.to_owned(), stored.pin.clone())))
+        let stored = database.bank_connections.iter().find(|stored| {
+            stored.backend == *backend
+                && stored.backend_ref.as_deref() == Some(login)
+                && same_login(&stored.kind, &connection.kind)
+        })?;
+        let rules = match stored.kind.plugin() {
+            None => Rules::FinTs,
+            Some(plugin) => {
+                let approval =
+                    database.plugins().approval(&plugin.plugin).filter(|approval| approval.signer == plugin.signer);
+                Rules::of_plugin(approval.map(|approval| &approval.permissions))
+            }
+        };
+        Some((stored.id, Self::with_rules(login.to_owned(), stored.pin.clone(), rules)))
     }
 
     /// The backend's reference to the login.
@@ -171,32 +247,58 @@ impl PinKeeper {
         }
     }
 
-    fn is_this_login(&self, prompt: &SecretPrompt) -> bool {
-        prompt.login.as_deref() == Some(self.login.as_str())
+    /// What of `prompt` is this login's secret, if anything: its PIN
+    /// prompt, or (for a plugin that declared a credential bundle) its
+    /// credential prompt. A plugin login's prompt of a kind its plugin
+    /// didn't declare is not its secret's.
+    fn asked<'a>(&self, prompt: &'a Prompt) -> Option<Asked<'a>> {
+        match (prompt, self.rules) {
+            (Prompt::Secret(secret), Rules::FinTs | Rules::Plugin(Some(SecretKind::Password)))
+                if secret.login.as_deref() == Some(self.login.as_str()) =>
+            {
+                Some(Asked::Pin(secret))
+            }
+            (Prompt::Credential(credential), Rules::Plugin(Some(SecretKind::CredentialBundle)))
+                if credential.login == self.login =>
+            {
+                Some(Asked::Credential)
+            }
+            _ => None,
+        }
+    }
+
+    /// The stored secret as the answer to `asked`, if it fits.
+    fn stored_answer(&self, asked: &Asked<'_>) -> Option<Answer> {
+        let stored = self.storage.stored()?.expose();
+        match asked {
+            Asked::Pin(prompt) => text_fits(stored, prompt.min_len, prompt.max_len, prompt.numeric)
+                .then(|| Answer::Secret(Secret::new(stored.to_owned()))),
+            Asked::Credential => credential_fits(stored).then(|| Answer::Credential(Secret::new(stored.to_owned()))),
+        }
     }
 
     /// Decides how to handle `prompt`.
     pub fn on_prompt(&mut self, prompt: &Prompt) -> PinPrompt {
-        let Prompt::Secret(prompt) = prompt else {
+        let Some(asked) = self.asked(prompt) else {
             return PinPrompt::NotThisLogin;
         };
-        if !self.is_this_login(prompt) {
-            return PinPrompt::NotThisLogin;
-        }
         // Asked again: the PIN given last wasn't taken (or isn't known to
-        // be). A typed one is not stored; the stored one is deleted and
-        // never sent a second time.
-        if self.typed.take().is_none() {
+        // be). A typed one is not stored; a bank's stored PIN is deleted
+        // and never sent a second time. A plugin's stored secret stays: a
+        // service asks again for other reasons than a wrong one, and only
+        // its explicit verdict deletes it.
+        if self.typed.take().is_none() && self.rules == Rules::FinTs {
             self.reject_stored();
         }
-        if !self.sent_stored {
-            if let Some(pin) = self.storage.stored() {
-                if text_fits(pin.expose(), prompt.min_len, prompt.max_len, prompt.numeric) {
-                    self.sent_stored = true;
-                    return PinPrompt::Answer(Answer::Secret(Secret::new(pin.expose().to_owned())));
-                }
-                // The bank's rules changed since it was stored: sending it
-                // would end the operation, again and again. Ask instead.
+        if !self.sent_stored && self.storage.stored().is_some() {
+            if let Some(answer) = self.stored_answer(&asked) {
+                self.sent_stored = true;
+                return PinPrompt::Answer(answer);
+            }
+            // The bank's rules changed since it was stored: sending it
+            // would end the operation, again and again. Ask instead. (A
+            // plugin's is only not sent.)
+            if self.rules == Rules::FinTs {
                 self.drop_stored();
             }
         }
@@ -208,11 +310,12 @@ impl PinKeeper {
     /// Records the user's answer to a prompt that was
     /// [`PinPrompt::Ask`]ed, with their "Remember PIN" choice.
     pub fn on_answer(&mut self, prompt: &Prompt, answer: &Answer, remember: bool) {
-        let Prompt::Secret(prompt) = prompt else { return };
-        let Answer::Secret(secret) = answer else { return };
-        if !self.is_this_login(prompt) {
-            return;
-        }
+        let secret = match (self.asked(prompt), answer) {
+            (Some(Asked::Pin(_)), Answer::Secret(secret)) | (Some(Asked::Credential), Answer::Credential(secret)) => {
+                secret
+            }
+            _ => return,
+        };
         if remember {
             self.change(PinChange::Remember);
             self.typed = LoginSecret::new(secret.expose().to_owned()).ok();
@@ -245,6 +348,11 @@ impl PinKeeper {
     /// wrong PIN (unless the bank had accepted it) or a blocked login.
     pub fn finish(&mut self, outcome: Result<(), BankErrorKind>) {
         let typed = self.typed.take();
+        // A plugin's stored secret goes only by its explicit verdict.
+        let outcome = match (self.rules, outcome) {
+            (Rules::Plugin(_), Err(_)) => Err(BankErrorKind::Backend),
+            (_, outcome) => outcome,
+        };
         match outcome {
             Ok(()) => {
                 if let Some(typed) = typed {

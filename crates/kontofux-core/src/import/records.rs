@@ -79,10 +79,10 @@ pub struct SavedImportProfile {
     pub last_account: Option<u64>,
 }
 
-/// `name` as an import record keeps it: control characters and invisible
-/// formatting replaced, cut to [`MAX_IMPORT_FILE_NAME_LEN`] bytes at a
-/// character boundary.
-fn displayable_file_name(name: &str) -> String {
+/// `name` as an import record keeps it, and as a list shows a file of
+/// unknown origin: control characters and invisible formatting replaced,
+/// cut to [`MAX_IMPORT_FILE_NAME_LEN`] bytes at a character boundary.
+pub fn displayable_file_name(name: &str) -> String {
     let invisible = |c: char| c.is_control() || is_invisible_format(c) || matches!(c, '\u{00AD}' | '\u{180E}');
     let mut kept = String::new();
     for c in name.chars().map(|c| if invisible(c) { char::REPLACEMENT_CHARACTER } else { c }) {

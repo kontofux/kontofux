@@ -660,6 +660,7 @@ impl Shell {
             Prompt::Tan(_) => "tan",
             Prompt::Decoupled(_) => "decoupled",
             Prompt::PayeeVerification(_) => "payee",
+            Prompt::Credential(_) => "credential",
         };
         self.asked.borrow().iter().map(|question| (kind(&question.prompt), question.remember.is_some())).collect()
     }
@@ -1652,4 +1653,154 @@ fn a_failed_login_is_no_attempt_to_fetch_statements() {
     assert_eq!(report.take().unwrap().failures.len(), 1);
     assert_eq!(banking.statements_of(accounts[0]), (None, 0));
     assert!(banking.statements_are_due(), "the next sync tries again");
+}
+
+// ---------------------------------------------------------------------------
+// Plugin connections
+// ---------------------------------------------------------------------------
+
+const PLUGIN_LOGIN: &str = "p1.AAECAwQFBgcICQoLDA0ODw";
+
+fn plugin_login() -> kontofux_core::plugin::PluginLogin {
+    use kontofux_core::plugin::{PluginId, PluginLogin, PluginSettings, SignerId};
+    PluginLogin {
+        plugin: PluginId::new("example-card").unwrap(),
+        signer: SignerId::from_bytes([1; 32]),
+        settings: PluginSettings::default(),
+    }
+}
+
+impl Banking {
+    /// Adds a connection through the plugin "example-card", approved as
+    /// `enabled`, with "Allow Plugins" `allowed`, a stored state and a
+    /// remembered secret; its id.
+    fn add_plugin_connection(&self, allowed: bool, enabled: bool) -> u64 {
+        use kontofux_core::plugin::{PluginCredentials, PluginKind, PluginVersion};
+        use kontofux_core::{BackendState, ConnectionKind, PluginApproval, PluginLinks, PluginPermissions};
+        let login = plugin_login();
+        let backend = login.plugin.backend_id();
+        self.fixture
+            .app
+            .mutate(Change::Hidden, |database| {
+                database
+                    .record_plugin_approval(PluginApproval {
+                        plugin: login.plugin.clone(),
+                        signer: login.signer,
+                        enabled,
+                        bundle_hash: [9; 32],
+                        permissions: PluginPermissions {
+                            kind: PluginKind::Aggregator,
+                            hosts: vec!["api.example.org".into()],
+                            login_hosts: vec![],
+                            logins: vec![],
+                            links: PluginLinks::default(),
+                            account_types: vec![kontofux_core::AccountType::Checking],
+                            credentials: PluginCredentials::CredentialBundle,
+                        },
+                        highest_version: PluginVersion { major: 1, minor: 0, patch: 0 },
+                    })
+                    .unwrap();
+                database.set_plugins_allowed(allowed);
+                let kind = ConnectionKind::Plugin(login.clone());
+                let id = database.add_bank_connection("Card".into(), kind, backend.clone(), Some(PLUGIN_LOGIN.into()));
+                database.set_backend_state(BackendState {
+                    backend: backend.clone(),
+                    login: PLUGIN_LOGIN.into(),
+                    format: 1,
+                    data: vec![1, 2, 3],
+                    captured_at: Timestamp(0),
+                });
+                database.change_pin_storage(id, PinChange::Remember);
+                database.change_pin_storage(id, PinChange::Accepted(LoginSecret::new("api-key".into()).unwrap()));
+                id
+            })
+            .unwrap()
+    }
+}
+
+/// No request of a plugin connection or a new plugin login starts a
+/// helper, whatever its plugin's switches say: a disabled plugin's setup
+/// starts nothing, and nothing of a plugin connection ever goes to the bank
+/// helper.
+#[test]
+fn no_plugin_request_starts_anything() {
+    use kontofux_banking::SetupRequest;
+    let banking = Banking::new("bank-plugin-gate", full_sandbox());
+    let connection = ConnectionRef {
+        kind: kontofux_core::ConnectionKind::Plugin(plugin_login()),
+        backend_ref: Some(PLUGIN_LOGIN.into()),
+    };
+    let requests = || {
+        [
+            Request::Setup(SetupRequest::CreateLogin {
+                name: "Card".into(),
+                kind: kontofux_core::ConnectionKind::Plugin(plugin_login()),
+                login: Some("p1.BBECAwQFBgcICQoLDA0ODw".into()),
+            }),
+            Request::Setup(SetupRequest::RefreshAccounts { connection: connection.clone() }),
+            Request::FetchAccountData {
+                connection: connection.clone(),
+                fetch: FetchRequest { accounts: vec![], statements: vec![], movements_without_tan: false },
+            },
+            Request::FetchStatements {
+                connection: connection.clone(),
+                request: StatementsRequest { accounts: vec![] },
+            },
+        ]
+    };
+    let mut first = true;
+    for (allowed, enabled) in [(false, false), (true, false), (false, true), (true, true)] {
+        if first {
+            first = false;
+        } else {
+            banking.fixture.app.mutate(Change::Hidden, |database| {
+                database.forget_plugin(&plugin_login().plugin);
+                database.bank_connections.retain(|stored| stored.backend_ref.as_deref() != Some(PLUGIN_LOGIN));
+            });
+        }
+        banking.add_plugin_connection(allowed, enabled);
+        for request in requests() {
+            let failure = banking.run(request.clone()).unwrap_err();
+            assert!(failure.sent_nothing(), "{failure:?} for {request:?}");
+        }
+    }
+    assert!(banking.launcher.started.borrow().is_empty(), "no helper started");
+    assert_eq!(banking.bank().requests, 0);
+}
+
+/// "Forget" waits for the running operation: it would write the plugin's
+/// state back. Once forgotten, nothing of the old signer comes back, not
+/// even through an earlier undo point.
+#[test]
+fn a_plugin_is_forgotten_only_while_no_operation_runs() {
+    let banking = Banking::new("bank-plugin-forget", full_sandbox());
+    let (host, app) = (&banking.fixture.host, &banking.fixture.app);
+    let card = banking.add_plugin_connection(true, true);
+    let plugin = plugin_login().plugin;
+    let (_, undo) = app.mutate_with_undo(Change::Hidden, |_| Ok::<_, ()>(())).unwrap().unwrap();
+
+    banking.shell.answers([Scripted::Types(PIN, false), Scripted::LeavesOpen]);
+    let result = banking.start(banking.sync_request());
+    host.run_until(|| !banking.shell.open.borrow().is_empty());
+    assert_eq!(
+        kontofux_app::plugins::forget(app, &banking.service, &plugin),
+        Err(kontofux_app::plugins::ForgetError::Running)
+    );
+    assert!(banking.read(|database| database.plugins().approval(&plugin).is_some()));
+    let tan = banking.open_question();
+    banking.type_into(tan, TAN);
+    host.run_until(|| result.borrow().is_some());
+    assert!(result.take().unwrap().is_ok());
+
+    let forgotten = kontofux_app::plugins::forget(app, &banking.service, &plugin).unwrap();
+
+    assert_eq!(forgotten.map(|approval| approval.signer), Some(plugin_login().signer));
+    banking.read(|database| {
+        assert!(database.plugins().approval(&plugin).is_none());
+        assert!(database.backend_state(&plugin.backend_id(), PLUGIN_LOGIN).is_none());
+        let connection = database.bank_connections.iter().find(|stored| stored.id == card).unwrap();
+        assert_eq!(connection.pin, kontofux_core::PinStorage::Off);
+    });
+    assert_eq!(app.undo(undo), kontofux_app::undo::UndoOutcome::Outdated);
+    assert!(banking.read(|database| database.backend_state(&plugin.backend_id(), PLUGIN_LOGIN).is_none()));
 }

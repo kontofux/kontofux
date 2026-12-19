@@ -85,7 +85,11 @@ impl App {
     }
 
     fn create(&mut self) -> LoginInfo {
-        let request = SetupRequest::CreateLogin { name: "Bank".into(), kind: ConnectionKind::FinTsPinTan(settings()) };
+        let request = SetupRequest::CreateLogin {
+            name: "Bank".into(),
+            kind: ConnectionKind::FinTsPinTan(settings()),
+            login: None,
+        };
         self.login(&[], request).unwrap()
     }
 
@@ -355,7 +359,8 @@ fn a_refused_system_id_is_replaced_once_and_the_sync_goes_on() {
 fn without_a_product_registration_nothing_is_created_and_nothing_sent() {
     let mock = MockBank::new(bank());
     let mut backend = FintsBackend::new(UnregisteredConnector(mock.clone()));
-    let create = SetupRequest::CreateLogin { name: "Bank".into(), kind: ConnectionKind::FinTsPinTan(settings()) };
+    let create =
+        SetupRequest::CreateLogin { name: "Bank".into(), kind: ConnectionKind::FinTsPinTan(settings()), login: None };
     let op = Operation::for_client(backend.id(), Box::new(ScriptedInteraction::new()), None, client());
 
     let refused = backend.setup(&op, &create).unwrap_err();

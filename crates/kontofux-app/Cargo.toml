@@ -13,6 +13,11 @@ publish.workspace = true
 [dependencies]
 # Answers from worker threads (asked_once.rs).
 futures-channel.workspace = true
+# Plugin bundles (plugins/): the base64 of a bundle's public key for the
+# signature check, and of the random reference of a new plugin login.
+base64ct = { version = "1.8.3", features = ["alloc"] }
+# The random reference of a new plugin login (plugins/login_ref.rs).
+getrandom = { workspace = true, features = ["std"] }
 # Online banking's neutral layers (requests, prompts, failures; banking on
 # the database), never a backend: the texts and decisions of bank
 # operations (bank_service.rs, bank_prompts.rs, bank_sync.rs).
@@ -24,11 +29,27 @@ kontofux-core = { path = "../kontofux-core" }
 kontofux-import = { path = "../kontofux-import" }
 kontofux-platform = { path = "../kontofux-platform" }
 log.workspace = true
+# A plugin bundle's signature (plugins/signature.rs): Ed25519 (or SLH-DSA)
+# by minisign, checked over the manifest's raw bytes before it is parsed.
+# No dependencies of its own.
+minisign-verify = "0.3.2"
+# A plugin's manifest, parsed only after its signature was checked
+# (plugins/manifest.rs).
+serde = { workspace = true, features = ["derive"] }
+toml = { version = "1.1.2", default-features = false, features = ["std", "serde", "parse"] }
+# The identity of a plugin's signer (the SHA-256 of its public key), the
+# hashes of a bundle's manifest and code (plugins/).
+sha2 = "0.10.9"
 # Passwords arrive, stay and are checked in wiped memory
 # (application/password.rs, unlock_page.rs).
 zeroize.workspace = true
 
 [dev-dependencies]
+# Signing test plugin bundles the way minisign does (BLAKE2b-512 of the
+# manifest, then Ed25519), with a key made for each test run in memory:
+# no signing key exists anywhere else (plugins/test_bundles.rs).
+blake2 = "0.10.6"
+ed25519-compact = { version = "2.1", default-features = false }
 # Dev mode always on in the tests of tests/ too (src/dev_mode.rs).
 kontofux-app = { path = ".", features = ["test-support"] }
 # The bank operation driver's tests (tests/bank_service.rs) run the offline

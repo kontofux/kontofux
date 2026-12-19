@@ -74,9 +74,10 @@ use std::path::Path;
 // helper uses without this crate's storage and cryptography; re-exported so
 // the app sees one crate.
 pub use kontofux_model::{
-    exact_bytes, extras, fints, import_profile, offline_demo, plugin, sepa, BankAccount, BankExtras, BookingStatus,
-    Currency, CurrencyError, DateInputError, Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin, Money,
-    MoneyError, ParseMoneyError, PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
+    exact_bytes, extras, fints, import_profile, offline_demo, plugin, sepa, text, BankAccount, BankExtras,
+    BookingStatus, Currency, CurrencyError, DateInputError, Decimal, DecimalError, InvalidDate, InvalidIdentifier,
+    Isin, Money, MoneyError, ParseMoneyError, PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn,
+    MAX_SUSPENDED_EXECUTIONS,
 };
 
 pub use attachments::{
@@ -93,10 +94,10 @@ pub use database::{
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
 pub use import::{
-    DuplicateConfidence, DuplicateDecision, DuplicateDecisions, ImportAccountMatch, ImportBatch, ImportCounts,
-    ImportOutcome, ImportPart, ImportRecord, ImportRemoval, ImportSummary, ParsedStatement, PossibleDuplicate,
-    ProfileUsed, SavedImportProfile, MAX_IMPORT_BATCHES, MAX_IMPORT_FILE_LEN, MAX_IMPORT_FILE_NAME_LEN,
-    POSSIBLE_DUPLICATE_DAYS,
+    displayable_file_name, DuplicateConfidence, DuplicateDecision, DuplicateDecisions, ImportAccountMatch, ImportBatch,
+    ImportCounts, ImportOutcome, ImportPart, ImportRecord, ImportRemoval, ImportSummary, ParsedStatement,
+    PossibleDuplicate, ProfileUsed, SavedImportProfile, MAX_IMPORT_BATCHES, MAX_IMPORT_FILE_LEN,
+    MAX_IMPORT_FILE_NAME_LEN, POSSIBLE_DUPLICATE_DAYS,
 };
 pub use leftovers::Leftovers;
 pub use login_pin::{LoginSecret, LoginSecretError, PinChange, PinStorage};

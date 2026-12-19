@@ -66,7 +66,9 @@ pub use payment::{
     HeldPayment, HeldStandingOrder, HeldTransfer, InstantStatus, PayeeVerification, StandingOrderChangeRules,
     StandingOrderPart, StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension, MAX_SUSPENDED_EXECUTIONS,
 };
-pub use plugin::{PluginId, PluginKind, PluginLogin, PluginSettings, PluginVersion, SignerId};
+pub use plugin::{
+    is_plugin_login_ref, PluginCredentials, PluginId, PluginKind, PluginLogin, PluginSettings, PluginVersion, SignerId,
+};
 pub use securities::{
     Decimal, DecimalError, InvalidIdentifier, Isin, PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn,
 };

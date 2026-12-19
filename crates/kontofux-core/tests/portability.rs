@@ -42,6 +42,8 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("crates/kontofux-core/src/attachments.rs", "std::os", "test that symlinks are never followed"),
     ("crates/kontofux-core/src/leftovers.rs", "cfg(unix)", "test that symlinks are moved, never followed"),
     ("crates/kontofux-core/src/leftovers.rs", "std::os", "test that symlinks are moved, never followed"),
+    ("crates/kontofux-app/src/plugins/catalog.rs", "cfg(unix)", "test that symlinked plugins are never read"),
+    ("crates/kontofux-app/src/plugins/catalog.rs", "std::os", "test that symlinked plugins are never read"),
     ("crates/kontofux-platform/src/time.rs", "libc", "the C library's local time (std knows no time zones)"),
     ("crates/kontofux-platform/src/time.rs", "cfg(unix)", "localtime_r on Unix, the time zone test"),
     ("crates/kontofux-platform/src/time.rs", "cfg(windows)", "localtime_s on Windows"),

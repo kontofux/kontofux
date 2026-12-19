@@ -28,7 +28,8 @@ pub use duplicates::{
 };
 pub use kontofux_model::MAX_IMPORT_FILE_LEN;
 pub use records::{
-    ImportBatch, ImportCounts, ProfileUsed, SavedImportProfile, MAX_IMPORT_BATCHES, MAX_IMPORT_FILE_NAME_LEN,
+    displayable_file_name, ImportBatch, ImportCounts, ProfileUsed, SavedImportProfile, MAX_IMPORT_BATCHES,
+    MAX_IMPORT_FILE_NAME_LEN,
 };
 pub use removal::ImportRemoval;
 pub use statement::{ImportOutcome, ImportPart, ImportRecord, ImportSummary, ParsedStatement};

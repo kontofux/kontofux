@@ -256,6 +256,7 @@ fn answer(reply: Reply, prompt: &Prompt) -> Option<Answer> {
         Prompt::Secret(_) => "pin",
         Prompt::Tan(_) => "tan",
         Prompt::PayeeVerification(_) => "payee",
+        Prompt::Credential(_) => "credential",
         Prompt::Decoupled(_) => "decoupled",
     };
     match (reply, kind) {

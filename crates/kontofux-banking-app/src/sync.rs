@@ -257,7 +257,8 @@ fn becomes_depot(database: &Database, link: &AccountLink) -> bool {
         && !database.transactions.iter().any(|transaction| transaction.account_id == link.account_id)
 }
 
-pub(crate) fn account_ref(connection: &BankConnection, link: &AccountLink) -> AccountRef {
+/// How a request names the account of `link`, a link of `connection`.
+pub fn account_ref(connection: &BankConnection, link: &AccountLink) -> AccountRef {
     AccountRef {
         backend_ref: link.backend_ref.clone(),
         iban: link.iban.clone(),

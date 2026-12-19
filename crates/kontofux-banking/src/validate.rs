@@ -76,6 +76,14 @@ pub const MAX_SHORT_TEXT: usize = 1024;
 pub const MAX_LONG_TEXT: usize = 64 << 10;
 /// Longest secret (PIN, password, TAN), in bytes.
 pub const MAX_SECRET_LEN: usize = 1024;
+/// Longest credential bundle a plugin may be given
+/// ([`crate::Prompt::Credential`]: an API key and private key), in bytes.
+/// Only that prompt's answer may be this long; every other secret is held
+/// to [`MAX_SECRET_LEN`].
+pub const MAX_CREDENTIAL_LEN: usize = 8 << 10;
+/// Longest message a plugin adds to one of its prompts, in bytes: one
+/// plain line, shown below Kontofux's own words.
+pub const MAX_PLUGIN_MESSAGE_LEN: usize = 512;
 /// Most entries in one list of a message (e.g. the transactions of one
 /// account in one fetch).
 pub const MAX_ITEMS: usize = 100_000;

@@ -135,6 +135,12 @@ pub(crate) async fn ask(
         Prompt::Tan(prompt) => ask_tan(parent, prompt, order, step, register).await,
         Prompt::Decoupled(prompt) => ask_decoupled(parent, prompt, order, step, register).await,
         Prompt::PayeeVerification(prompt) => ask_payee(parent, prompt, order, register).await,
+        // A plugin connection's credential bundle (an API key and private
+        // key) is entered in the connection's settings, where it can be
+        // read from its file, never typed into a question during an
+        // operation: one the app couldn't answer from what is stored ends
+        // the operation, and the stored one stays.
+        Prompt::Credential(_) => Answer::Cancel,
     }
 }
 

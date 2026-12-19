@@ -39,8 +39,8 @@ use crate::error::BankError;
 use crate::import::{FileContent, TableRow, TableSize};
 use crate::prompt::{Answer, DecoupledPrompt, Event, Prompt, TanPrompt};
 use crate::protocol::{
-    CheckpointId, ClientMessage, ExpectedResponse, Handshake, HandshakeReply, PromptId, Request, RequestId, Response,
-    ServiceMessage, StateGuard, StateLogin, PROTOCOL_VERSION,
+    CheckpointId, ClientMessage, ExpectedLogin, ExpectedResponse, Handshake, HandshakeReply, PromptId, Request,
+    RequestId, Response, ServiceMessage, StateGuard, StateLogin, PROTOCOL_VERSION,
 };
 use crate::sandbox::SandboxReport;
 use crate::types::{ClientInfo, LoginReport, RemoteSecurityMovement, RemoteTransaction, Statement};
@@ -150,6 +150,9 @@ struct Running {
     /// Whether it reads a file, the only request whose response may be a
     /// table ([`ServiceMessage::TableRows`]).
     reads_file: bool,
+    /// Whether it is a plugin login's, the only requests that may ask for a
+    /// credential bundle ([`Prompt::Credential`]).
+    plugin: bool,
 }
 
 /// The request a service message belongs to (`None` for `Ready`).
@@ -361,9 +364,13 @@ pub struct ClientSession {
     /// The user answered a payee warning of the running request with
     /// "send anyway".
     payee_warning_approved: bool,
-    /// The running request's connection's login (its backend reference),
-    /// the only one a PIN prompt or verdict may name.
+    /// The running request's login (its backend reference, see
+    /// [`Request::login_ref`]), the only one a PIN or credential prompt or
+    /// a verdict may name.
     login: Option<String>,
+    /// The login a plugin request's answer must name, if it may answer
+    /// with one ([`Request::expected_plugin_login`]).
+    plugin_login: Option<ExpectedLogin>,
     documents: Documents,
     ahead: Ahead,
     /// Which login's states the running request may return.
@@ -397,6 +404,7 @@ impl ClientSession {
             payee_prompt_open: false,
             payee_warning_approved: false,
             login: None,
+            plugin_login: None,
             documents: Documents::default(),
             ahead: Ahead::default(),
             state_guard: StateGuard::for_request(&Request::Capabilities),
@@ -441,6 +449,7 @@ impl ClientSession {
     fn end_request(&mut self) {
         self.close_prompt();
         self.login = None;
+        self.plugin_login = None;
         self.documents = Documents::default();
         self.ahead = Ahead::default();
         self.state_guard = StateGuard::for_request(&Request::Capabilities);
@@ -481,6 +490,10 @@ impl ClientSession {
                 Some(login) if Some(login) != self.login.as_ref() => Some("a PIN prompt for another login"),
                 _ => None,
             },
+            Prompt::Credential(_) if !running.plugin => Some("a credential prompt during a request of no plugin"),
+            Prompt::Credential(credential) if Some(&credential.login) != self.login.as_ref() => {
+                Some("a credential prompt for another login")
+            }
             _ => None,
         }
     }
@@ -630,6 +643,9 @@ impl ClientSession {
         if outcome.as_ref().is_ok_and(|response| !running.expects.accepts(response)) {
             return Err(ClientError::Protocol("a response that doesn't answer the request"));
         }
+        if outcome.as_ref().is_ok_and(|response| !ExpectedLogin::fits(self.plugin_login.as_ref(), response)) {
+            return Err(ClientError::Protocol("a plugin login other than the request's"));
+        }
         if !self.documents.received.is_empty() {
             return Err(ClientError::Protocol("statement documents no checkpoint stored"));
         }
@@ -674,11 +690,13 @@ impl ClientSession {
             may_skip: request.may_skip(),
             may_report: matches!(request.state_login(), StateLogin::Existing(_)),
             reads_file: matches!(request, Request::ImportFile(_)),
+            plugin: request.connection_kind().is_some_and(|kind| kind.plugin().is_some()),
         });
         self.end_request();
         self.state_guard = StateGuard::for_request(&request);
         self.documents = Documents::for_request(&request);
-        self.login = request.connection().and_then(|connection| connection.backend_ref.clone());
+        self.login = request.login_ref().map(str::to_owned);
+        self.plugin_login = request.expected_plugin_login();
         self.payee_warning_approved = false;
         Ok(ClientMessage::Request { id, state, settled, client, request })
     }
@@ -1230,7 +1248,8 @@ mod tests {
         assert_eq!(session.receive(foreign), Err(ClientError::Protocol("the backend state of another login")));
 
         // A new login: whichever it is, but always the same one.
-        let create = Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind });
+        let create =
+            Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind, login: None });
         let (mut session, id) = running_request(create);
         session.receive(ServiceMessage::State { request: id, state: login_state("9", &[1]) }).unwrap();
         session.receive(ServiceMessage::State { request: id, state: login_state("9", &[2]) }).unwrap();
@@ -1272,7 +1291,8 @@ mod tests {
     #[test]
     fn a_login_report_is_refused_without_a_login_and_twice() {
         let lookup = Request::Setup(SetupRequest::LookupBank { country: "de".into(), bank_code: "12030000".into() });
-        let create = Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind });
+        let create =
+            Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind, login: None });
         for request in [lookup, create] {
             let (mut session, id) = running_request(request);
             let message = ServiceMessage::LoginReport { request: id, report: report() };
@@ -1841,5 +1861,112 @@ mod tests {
         assert!(!profile_file.accepts(&table) && !profile_file.accepts(&statements));
         assert!(statement_file.accepts(&table) && statement_file.accepts(&statements));
         assert!(!statement_file.accepts(&profile));
+    }
+
+    /// A reference of a new plugin login, as the app makes one.
+    const PLUGIN_LOGIN: &str = "p1.AAECAwQFBgcICQoLDA0ODw";
+
+    fn plugin_kind(signer: u8) -> kontofux_model::ConnectionKind {
+        kontofux_model::ConnectionKind::Plugin(kontofux_model::PluginLogin {
+            plugin: kontofux_model::PluginId::new("demo").unwrap(),
+            signer: kontofux_model::SignerId::from_bytes([signer; 32]),
+            settings: kontofux_model::PluginSettings::default(),
+        })
+    }
+
+    fn plugin_connection() -> crate::types::ConnectionRef {
+        crate::types::ConnectionRef { kind: plugin_kind(1), backend_ref: Some(PLUGIN_LOGIN.into()) }
+    }
+
+    fn credential_prompt(login: &str) -> Prompt {
+        Prompt::Credential(crate::prompt::CredentialPrompt { message: String::new(), login: login.into() })
+    }
+
+    fn create_plugin_login() -> Request {
+        Request::Setup(SetupRequest::CreateLogin {
+            name: "Card".into(),
+            kind: plugin_kind(1),
+            login: Some(PLUGIN_LOGIN.into()),
+        })
+    }
+
+    /// Only a plugin's request may ask for a credential bundle, and only for
+    /// its own login: a bank helper can never ask for one, and a plugin
+    /// never for another connection's.
+    #[test]
+    fn a_credential_prompt_comes_only_from_a_plugin_for_its_own_login() {
+        let fetch = |connection| Request::FetchAccountData {
+            connection,
+            fetch: crate::types::FetchRequest { accounts: vec![], statements: vec![], movements_without_tan: false },
+        };
+        for request in [fetch(plugin_connection()), create_plugin_login()] {
+            let (mut session, id) = running_request(request.clone());
+            let asked =
+                ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: credential_prompt(PLUGIN_LOGIN) };
+            assert!(matches!(session.receive(asked), Ok(ClientEvent::Prompt { .. })), "{request:?}");
+
+            let (mut session, id) = running_request(request);
+            let other = credential_prompt("p1.BBECAwQFBgcICQoLDA0ODw");
+            let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: other };
+            assert_eq!(session.receive(asked), Err(ClientError::Protocol("a credential prompt for another login")));
+        }
+        let (mut session, id) = running_request(fetch(connection()));
+        let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: credential_prompt("1") };
+        assert_eq!(
+            session.receive(asked),
+            Err(ClientError::Protocol("a credential prompt during a request of no plugin"))
+        );
+    }
+
+    /// The answer to a plugin's setup names exactly the login the app chose
+    /// and asked for; anything else is a protocol violation, so the app
+    /// never stores it.
+    #[test]
+    fn a_plugin_login_other_than_the_requests_is_refused() {
+        let login = |kind, backend_ref: &str| {
+            Ok(Response::Setup(SetupResponse::Login(crate::types::LoginInfo {
+                backend_ref: backend_ref.into(),
+                kind,
+                tan_methods: vec![],
+                status: crate::types::LoginStatus::Ready,
+            })))
+        };
+        let (mut session, id) = running_request(create_plugin_login());
+        let answer = ServiceMessage::Response { request: id, outcome: login(plugin_kind(1), PLUGIN_LOGIN) };
+        assert!(matches!(session.receive(answer), Ok(ClientEvent::Finished { outcome: Ok(_), .. })));
+
+        for (kind, backend_ref) in [
+            (plugin_kind(1), "p1.BBECAwQFBgcICQoLDA0ODw"),
+            (plugin_kind(2), PLUGIN_LOGIN),
+            (connection().kind, PLUGIN_LOGIN),
+        ] {
+            let (mut session, id) = running_request(create_plugin_login());
+            let answer = ServiceMessage::Response { request: id, outcome: login(kind.clone(), backend_ref) };
+            assert!(matches!(session.receive(answer), Err(ClientError::Protocol(_))), "{kind:?} {backend_ref}");
+        }
+        // The state of a new plugin login is the chosen one's from the start.
+        let (mut session, id) = running_request(create_plugin_login());
+        let stray = ServiceMessage::State { request: id, state: login_state("p1.BBECAwQFBgcICQoLDA0ODw", &[1]) };
+        assert!(matches!(session.receive(stray), Err(ClientError::Protocol(_))));
+        let (mut session, id) = running_request(create_plugin_login());
+        let own = ServiceMessage::State { request: id, state: login_state(PLUGIN_LOGIN, &[1]) };
+        assert_eq!(session.receive(own), Ok(ClientEvent::Received));
+    }
+
+    /// A bank helper can't answer a FinTS request with a plugin's login,
+    /// which the app would then store as a plugin connection.
+    #[test]
+    fn a_bank_helper_returning_a_plugin_login_is_refused() {
+        let (mut session, id) = running_request(Request::Setup(SetupRequest::ReadLogin { connection: connection() }));
+        let answer = ServiceMessage::Response {
+            request: id,
+            outcome: Ok(Response::Setup(SetupResponse::Login(crate::types::LoginInfo {
+                backend_ref: "1".into(),
+                kind: plugin_kind(1),
+                tan_methods: vec![],
+                status: crate::types::LoginStatus::Ready,
+            }))),
+        };
+        assert!(matches!(session.receive(answer), Err(ClientError::Protocol(_))));
     }
 }

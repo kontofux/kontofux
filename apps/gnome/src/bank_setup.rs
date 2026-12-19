@@ -877,6 +877,7 @@ impl Assistant {
             let create = SetupRequest::CreateLogin {
                 name: data.name.clone(),
                 kind: ConnectionKind::FinTsPinTan(data.settings.clone()),
+                login: None,
             };
             match self.request(create).await? {
                 Ok(SetupResponse::Login(login)) => {

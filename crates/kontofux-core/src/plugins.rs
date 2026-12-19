@@ -26,7 +26,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{AccountType, Database, PinStorage};
-use kontofux_model::{PluginId, PluginKind, PluginVersion, SignerId};
+use kontofux_model::{PluginCredentials, PluginId, PluginKind, PluginVersion, SignerId};
 
 /// The plugins the user allowed. All off in a new database and in one
 /// converted from an older version.
@@ -72,6 +72,8 @@ pub struct PluginPermissions {
     pub links: PluginLinks,
     /// The kinds of account it reads.
     pub account_types: Vec<AccountType>,
+    /// The secret its connections keep.
+    pub credentials: PluginCredentials,
 }
 
 /// One way of a website plugin to sign in: where the sign-in window starts
@@ -282,6 +284,7 @@ mod tests {
                 logins: vec![],
                 links: PluginLinks::default(),
                 account_types: vec![AccountType::CreditCard],
+                credentials: PluginCredentials::Password,
             },
             highest_version: highest,
         }

@@ -421,6 +421,7 @@ fn new_login() -> SetupRequest {
             tan_method: None,
             tan_medium: None,
         }),
+        login: None,
     }
 }
 

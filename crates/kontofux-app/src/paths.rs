@@ -26,8 +26,8 @@
 //
 // - `kontofux` (or `kontofux_dev` for a `--dev` run, see `dev_mode`, which
 //   keeps development and testing entirely separate from a real user's
-//   data) in the data directory, holding `database.kfxdb`, `settings.xml`
-//   and `attachments/`;
+//   data) in the data directory, holding `database.kfxdb`, `settings.xml`,
+//   `attachments/` and the user's own plugins, `plugins/`;
 // - `kontofux` (`kontofux_dev`) in the runtime directory, holding
 //   `documents/`.
 //
@@ -80,6 +80,12 @@ impl AppDirs {
     /// The (plain XML) settings file.
     pub fn settings_path(&self) -> PathBuf {
         self.data.join("settings.xml")
+    }
+
+    /// Where the plugins the user installs are kept (plugin bundles, signed:
+    /// nothing in them is trusted for being there).
+    pub fn user_plugins_dir(&self) -> PathBuf {
+        self.data.join("plugins")
     }
 
     /// The encrypted attachment blobs, next to the database.
@@ -135,6 +141,7 @@ mod tests {
         assert_eq!(dirs.app_data_dir(), dev_dir);
         assert_eq!(dirs.database_path(), dev_dir.join("database.kfxdb"));
         assert_eq!(dirs.settings_path(), dev_dir.join("settings.xml"));
+        assert_eq!(dirs.user_plugins_dir(), dev_dir.join("plugins"));
         assert_eq!(dirs.runtime_dir(), Some(base("runtime").join("kontofux_dev").as_path()));
         assert_eq!(dirs.opened_documents_dir(), Some(base("runtime").join("kontofux_dev").join("documents")));
         assert_eq!(dirs.bank_helper(), base("helper"));

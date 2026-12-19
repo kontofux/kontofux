@@ -17,7 +17,9 @@ use std::time::Duration;
 use kontofux_model::{BackendId, BackendState, Timestamp};
 
 use crate::error::{BankError, BankErrorKind};
-use crate::prompt::{Answer, DecoupledPrompt, Event, PayeeVerificationPrompt, Prompt, SecretPrompt, TanPrompt};
+use crate::prompt::{
+    Answer, CredentialPrompt, DecoupledPrompt, Event, PayeeVerificationPrompt, Prompt, SecretPrompt, TanPrompt,
+};
 use crate::secret::Secret;
 use crate::types::{ClientInfo, LoginReport, Statement};
 use crate::validate::Validate;
@@ -429,6 +431,15 @@ impl Operation {
         match self.ask(Prompt::Secret(prompt))? {
             Answer::Secret(secret) => Ok(secret),
             _ => unreachable!("accepts() only lets secrets through for secret prompts"),
+        }
+    }
+
+    /// Asks for a plugin login's credential bundle; like a PIN, it is never
+    /// kept beyond what the backend needs it for.
+    pub fn ask_credential(&self, prompt: CredentialPrompt) -> Result<Secret, Interrupted> {
+        match self.ask(Prompt::Credential(prompt))? {
+            Answer::Credential(bundle) => Ok(bundle),
+            _ => unreachable!("accepts() only lets bundles through for credential prompts"),
         }
     }
 

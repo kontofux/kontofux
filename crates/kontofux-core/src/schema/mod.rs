@@ -111,7 +111,7 @@ pub(crate) mod tests {
     };
     use crate::*;
     use kontofux_model::plugin::{
-        PluginId, PluginKind, PluginLogin, PluginSetting, PluginSettings, PluginVersion, SignerId,
+        PluginCredentials, PluginId, PluginKind, PluginLogin, PluginSetting, PluginSettings, PluginVersion, SignerId,
     };
     use kontofux_model::ImportProfile;
     use std::num::NonZeroU64;
@@ -1013,6 +1013,7 @@ pub(crate) mod tests {
                                 help: some("https://www.example.com/help"),
                             },
                             account_types: vec![AccountType::CreditCard],
+                            credentials: PluginCredentials::Password,
                         },
                         highest_version: PluginVersion { major: 1, minor: 2, patch: 3 },
                     },
@@ -1032,6 +1033,7 @@ pub(crate) mod tests {
                                 help: None,
                             },
                             account_types: vec![AccountType::Checking, AccountType::Savings],
+                            credentials: PluginCredentials::CredentialBundle,
                         },
                         highest_version: PluginVersion { major: 0, minor: 10, patch: 0 },
                     },
@@ -1427,6 +1429,15 @@ pub(crate) mod tests {
         ];
         let encoded: Vec<Vec<u8>> = kinds.iter().map(|kind| postcard::to_allocvec(kind).unwrap()).collect();
         assert_eq!(encoded, [[0], [1], [2], [3], [4], [5], [6], [7], [8]]);
+    }
+
+    /// The sample holds two of a plugin's secret kinds: the encoding of
+    /// all of them.
+    #[test]
+    fn plugin_credentials_keep_their_encoding() {
+        let kinds = [PluginCredentials::None, PluginCredentials::Password, PluginCredentials::CredentialBundle];
+        let encoded: Vec<Vec<u8>> = kinds.iter().map(|kind| postcard::to_allocvec(kind).unwrap()).collect();
+        assert_eq!(encoded, [[0], [1], [2]]);
     }
 
     /// The sample holds one weekday: the encoding of all of them.

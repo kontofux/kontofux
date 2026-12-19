@@ -135,10 +135,68 @@ pub struct PluginVersion {
     pub patch: u32,
 }
 
+impl PluginVersion {
+    /// The version `text` names: exactly `major.minor.patch`, each a
+    /// decimal number without a leading zero (or `0`) that fits in a
+    /// `u32`. Nothing else: no `v`, pre-release or build part, so two
+    /// texts never name the same version.
+    pub fn parse(text: &str) -> Result<Self, PluginVersionError> {
+        let mut parts = text.split('.').map(|part| {
+            let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            let canonical = part.len() == 1 || !part.starts_with('0');
+            if digits && canonical {
+                part.parse::<u32>().map_err(|_| PluginVersionError)
+            } else {
+                Err(PluginVersionError)
+            }
+        });
+        let (Some(major), Some(minor), Some(patch), None) = (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(PluginVersionError);
+        };
+        Ok(PluginVersion { major: major?, minor: minor?, patch: patch? })
+    }
+}
+
 impl fmt::Display for PluginVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
     }
+}
+
+/// A text that is not a plugin version ([`PluginVersion::parse`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PluginVersionError;
+
+impl fmt::Display for PluginVersionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a plugin version must be major.minor.patch, three decimal numbers")
+    }
+}
+
+impl std::error::Error for PluginVersionError {}
+
+/// What a plugin login's reference starts with ([`is_plugin_login_ref`]).
+pub const PLUGIN_LOGIN_REF_PREFIX: &str = "p1.";
+
+/// How many random bytes a plugin login's reference holds.
+pub const PLUGIN_LOGIN_REF_RANDOM_BYTES: usize = 16;
+
+/// Whether `text` has the form of a plugin login's reference (the
+/// connection's `backend_ref`): [`PLUGIN_LOGIN_REF_PREFIX`], then
+/// [`PLUGIN_LOGIN_REF_RANDOM_BYTES`] random bytes in unpadded URL-safe
+/// base64 (22 characters).
+///
+/// The app chooses the reference of every new plugin login, never the
+/// plugin: so a plugin can't name another connection's login and reach its
+/// stored state. The app checks that the answer names exactly the
+/// reference it chose; this checks only the form.
+pub fn is_plugin_login_ref(text: &str) -> bool {
+    /// Characters of base64 that carry 16 bytes, unpadded.
+    const ENCODED_LEN: usize = (PLUGIN_LOGIN_REF_RANDOM_BYTES * 8).div_ceil(6);
+    text.strip_prefix(PLUGIN_LOGIN_REF_PREFIX).is_some_and(|random| {
+        random.len() == ENCODED_LEN && random.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
 }
 
 /// What a plugin is. New kinds are added at the end.
@@ -150,6 +208,21 @@ pub enum PluginKind {
     /// Uses an account-information service (open banking) with the user's
     /// own access to it.
     Aggregator,
+}
+
+/// The secret a plugin's connections keep, as its manifest declares it.
+/// New kinds are added at the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PluginCredentials {
+    /// None.
+    None,
+    /// A password (at most the PIN limit). A website plugin never receives
+    /// it: only Kontofux's sign-in window fills it into the site's form.
+    Password,
+    /// A bundle of credentials for an account-information service (an API
+    /// key and private key, at most 8 KiB), sent only as the answer to its
+    /// connection's own credential prompt.
+    CredentialBundle,
 }
 
 /// A login through a plugin: which plugin, signed by whom, and the login's
@@ -311,6 +384,59 @@ mod tests {
         assert!(version(2, 0, 0) > version(1, 99, 99));
         assert!(version(1, 0, 1) > version(1, 0, 0));
         assert_eq!(version(1, 10, 0).to_string(), "1.10.0");
+    }
+
+    #[test]
+    fn versions_are_read_only_in_their_one_form() {
+        let version = |major, minor, patch| PluginVersion { major, minor, patch };
+        assert_eq!(PluginVersion::parse("1.10.0"), Ok(version(1, 10, 0)));
+        assert_eq!(PluginVersion::parse("0.0.0"), Ok(version(0, 0, 0)));
+        assert_eq!(PluginVersion::parse("4294967295.0.7"), Ok(version(u32::MAX, 0, 7)));
+        for text in [
+            "",
+            "1",
+            "1.2",
+            "1.2.3.4",
+            "v1.2.3",
+            "01.2.3",
+            "1.02.3",
+            "1.2.03",
+            "1.2.3-rc1",
+            "1.2.3+git",
+            " 1.2.3",
+            "1.2.3 ",
+            "1..3",
+            "1.-2.3",
+            "+1.2.3",
+            "4294967296.0.0",
+            "1.2.٣",
+        ] {
+            assert_eq!(PluginVersion::parse(text), Err(PluginVersionError), "{text:?}");
+        }
+        assert_eq!(PluginVersion::parse(&version(7, 0, 12).to_string()), Ok(version(7, 0, 12)));
+    }
+
+    #[test]
+    fn plugin_login_refs_are_the_prefix_and_22_url_safe_characters() {
+        assert!(is_plugin_login_ref("p1.AAAAAAAAAAAAAAAAAAAAAA"));
+        assert!(is_plugin_login_ref("p1.Az09-_zZaa0123456789-_"));
+        for text in [
+            "",
+            "p1.",
+            "p1.AAAAAAAAAAAAAAAAAAAAA",
+            "p1.AAAAAAAAAAAAAAAAAAAAAAA",
+            "p2.AAAAAAAAAAAAAAAAAAAAAA",
+            "P1.AAAAAAAAAAAAAAAAAAAAAA",
+            "p1.AAAAAAAAAAAAAAAAAAAAA=",
+            "p1.AAAAAAAAAAAAAAAAAAAAA+",
+            "p1.AAAAAAAAAAAAAAAAAAAAA/",
+            "p1.AAAAAAAAAAAAAAAAAAAAA.",
+            "p1.AAAAAAAAAAAAAAAAAAAAAä",
+            "x.p1.AAAAAAAAAAAAAAAAAAAAAA",
+            "login",
+        ] {
+            assert!(!is_plugin_login_ref(text), "{text:?}");
+        }
     }
 
     #[test]

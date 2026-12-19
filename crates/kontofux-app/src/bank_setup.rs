@@ -348,7 +348,7 @@ mod tests {
             SetupRequest::LookupBank { country: "de".into(), bank_code: "12030000".into() },
             SetupRequest::ReadLogin { connection: connection() },
             SetupRequest::SelectTanMethod { connection: connection(), method: 942, medium: None },
-            SetupRequest::CreateLogin { name: "Bank".into(), kind: login.kind.clone() },
+            SetupRequest::CreateLogin { name: "Bank".into(), kind: login.kind.clone(), login: None },
         ];
         for request in offline {
             assert_eq!(pin_login(&request), None, "{request:?}");
