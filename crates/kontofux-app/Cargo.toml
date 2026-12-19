@@ -19,6 +19,9 @@ futures-channel.workspace = true
 kontofux-banking = { path = "../kontofux-banking" }
 kontofux-banking-app = { path = "../kontofux-banking-app" }
 kontofux-core = { path = "../kontofux-core" }
+# Reading the cells of a table file the bank helper decoded: detection,
+# mapping, the live preview, profiles (import_table.rs, import_profiles.rs).
+kontofux-import = { path = "../kontofux-import" }
 kontofux-platform = { path = "../kontofux-platform" }
 log.workspace = true
 # Passwords arrive, stay and are checked in wiped memory

@@ -15,12 +15,110 @@
 // (`kontofux_core::ImportRemoval`). The dialog asks first, with
 // `removal_question`, if any stay.
 
-use kontofux_core::{BackupReason, ImportRemoval, MoneyError};
+use std::collections::HashMap;
+
+use kontofux_core::{BackupReason, Database, ImportBatch, ImportFormat, ImportRemoval, MoneyError};
 
 use crate::application::App;
 use crate::change::Change;
-use crate::i18n::ngettext;
+use crate::dates::format_timestamp;
+use crate::i18n::{gettext, ngettext};
 use crate::undo::UndoToken;
+
+/// One import, as the Import History lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub id: u64,
+    /// The file's name.
+    pub title: String,
+    /// When, which format, into which accounts.
+    pub subtitle: String,
+    /// What it did, and how many of its entries are still there.
+    pub counts: String,
+    /// Whether some of its entries are still there to remove.
+    pub removable: bool,
+}
+
+/// The imports `database` has records of, newest first.
+pub fn history_entries(database: &Database) -> Vec<HistoryEntry> {
+    // One pass over the transactions, not one per record: up to 1 000
+    // records of up to 200 000 transactions.
+    let mut left: HashMap<u64, usize> = HashMap::new();
+    for tx in database.transactions.iter() {
+        if let Some(imported) = &tx.provenance.import_batch {
+            *left.entry(imported.batch).or_default() += 1;
+        }
+    }
+    let account_name = |id: &u64| database.account(*id).map(|account| account.name.clone());
+    database
+        .import_batches()
+        .iter()
+        .rev()
+        .map(|batch| {
+            let left = left.get(&batch.id).copied().unwrap_or(0);
+            let accounts: Vec<String> = batch.accounts.iter().filter_map(account_name).collect();
+            let subtitle = [format_timestamp(batch.imported_at), import_format_name(batch.format).to_owned()]
+                .into_iter()
+                .chain((!accounts.is_empty()).then(|| accounts.join(", ")))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            HistoryEntry {
+                id: batch.id,
+                title: match batch.file_name.trim() {
+                    "" => gettext("Unnamed File"),
+                    name => name.to_owned(),
+                },
+                subtitle,
+                counts: counts_text(batch, left),
+                removable: left > 0,
+            }
+        })
+        .collect()
+}
+
+/// What an import did, and what of it is left.
+fn counts_text(batch: &ImportBatch, left: usize) -> String {
+    let counts = batch.counts;
+    let mut parts = vec![ngettext("{n} new", "{n} new", counts.added).replace("{n}", &counts.added.to_string())];
+    let mut add = |n: u32, one: &str, several: &str| {
+        if n > 0 {
+            parts.push(ngettext(one, several, n).replace("{n}", &n.to_string()));
+        }
+    };
+    // Translators: what an import did, e.g. "12 new · 3 already there".
+    add(counts.known, "{n} already there", "{n} already there");
+    add(counts.skipped, "{n} duplicate left out", "{n} duplicates left out");
+    add(counts.unreadable, "{n} unreadable", "{n} unreadable");
+    // Translators: how many entries of an import are still in Kontofux.
+    add(count(left), "{n} still there", "{n} still there");
+    if left == 0 {
+        parts.push(gettext("none left"));
+    }
+    parts.join(" · ")
+}
+
+/// A file format as the Import History names it.
+pub fn import_format_name(format: ImportFormat) -> &'static str {
+    match format {
+        ImportFormat::Camt => "camt",
+        ImportFormat::Mt940 => "MT940",
+        ImportFormat::Csv => "CSV",
+        ImportFormat::Qif => "QIF",
+        ImportFormat::Ofx => "OFX",
+        ImportFormat::Spreadsheet => "XLSX",
+    }
+}
+
+/// The heading of the question before an import is removed.
+pub fn removal_heading() -> String {
+    gettext("Remove Import?")
+}
+
+/// What the dialog says when an import can't be removed (a balance would
+/// overflow): nothing was changed.
+pub fn removal_failed_text() -> String {
+    gettext("The import can’t be removed: an account’s balance would be out of range. Nothing was changed.")
+}
 
 impl App {
     /// Removes the import `batch` (see the module documentation). What it
@@ -120,6 +218,38 @@ pub fn removal_result_text(removal: &ImportRemoval) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kontofux_core::{AccountType, Currency, Date, ImportCounts, Money, Timestamp, Transaction};
+
+    #[test]
+    fn the_history_lists_imports_newest_first_with_what_is_left() {
+        let mut db = Database::default();
+        let giro = db.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        let counts = ImportCounts { added: 2, known: 1, skipped: 0, unreadable: 3 };
+        let older = db.record_import_batch(Timestamp(0), "umsaetze.csv", ImportFormat::Csv, None, vec![giro], counts);
+        let newer =
+            db.record_import_batch(Timestamp(60), " ", ImportFormat::Camt, None, vec![giro], ImportCounts::default());
+        let entry = Transaction {
+            amount: Money::from_minor(-100, Currency::EUR),
+            booking_date: Date::new(2026, 5, 1).unwrap(),
+            provenance: kontofux_core::TransactionProvenance {
+                import_batch: Some(kontofux_core::ImportedIn::new(older)),
+                ..Default::default()
+            },
+            ..Transaction::default()
+        };
+        db.add_transaction(giro, entry).unwrap();
+
+        let entries = history_entries(&db);
+        assert_eq!(entries.iter().map(|e| e.id).collect::<Vec<_>>(), [newer, older]);
+        assert_eq!(entries[0].title, "Unnamed File");
+        assert!(!entries[0].removable);
+        assert!(entries[0].counts.ends_with("none left"), "{}", entries[0].counts);
+        let older = &entries[1];
+        assert_eq!(older.title, "umsaetze.csv");
+        assert!(older.subtitle.ends_with("CSV · Giro"), "{}", older.subtitle);
+        assert_eq!(older.counts, "2 new · 1 already there · 3 unreadable · 1 still there");
+        assert!(older.removable);
+    }
 
     fn removal(removed: usize, changed: usize, reported: usize) -> ImportRemoval {
         let ids = |n: usize, from: u64| (from..).take(n).collect();

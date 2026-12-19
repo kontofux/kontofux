@@ -926,6 +926,7 @@ dependencies = [
  "kontofux-banking-app",
  "kontofux-banking-demo",
  "kontofux-core",
+ "kontofux-import",
  "kontofux-platform",
  "log",
  "zeroize",

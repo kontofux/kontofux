@@ -82,7 +82,10 @@ old one; raise `version` when a profile itself is corrected.
 
 ## The user's own profiles
 
-Saved from the import dialog, they are kept in the encrypted database. An
+Saved from the import dialog ("Save as Profile" on its Columns page, saved
+with the import, together with the account the file went into, which is
+preselected for the next one), they are kept in the encrypted database. The
+dialog's "Import Profiles" page exports, deletes and adds them. An
 export (`kontofux_import::export`) writes only structure: the header's
 names, the roles and formats, status and direction texts, and the labels of
 preamble rows Kontofux knows. It refuses a profile with a text that looks

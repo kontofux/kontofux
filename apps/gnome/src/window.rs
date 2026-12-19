@@ -93,6 +93,7 @@ fn switcher_condition(pages: usize) -> adw::BreakpointCondition {
 /// Window actions that need the unlocked database.
 const SESSION_ACTIONS: &[&str] = &[
     "import-statements",
+    "import-history",
     "bank-connections",
     "add-bank-connection",
     "synchronize",
@@ -506,6 +507,9 @@ impl KontofuxWindow {
         let import_action = gio::ActionEntry::builder("import-statements")
             .activate(move |win: &Self, _, _| crate::import_dialog::present(win))
             .build();
+        let import_history_action = gio::ActionEntry::builder("import-history")
+            .activate(move |win: &Self, _, _| crate::import_history::present(win))
+            .build();
         let bank_connections_action = gio::ActionEntry::builder("bank-connections")
             .activate(move |win: &Self, _, _| crate::bank_connections::present(&win.app(), win))
             .build();
@@ -574,6 +578,7 @@ impl KontofuxWindow {
             .build();
         self.add_action_entries([
             import_action,
+            import_history_action,
             bank_connections_action,
             add_bank_connection_action,
             synchronize_action,

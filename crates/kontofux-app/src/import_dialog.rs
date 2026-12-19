@@ -16,15 +16,22 @@
 // (`App::import_statements`), recorded for the import history
 // (`kontofux_core::ImportBatch`). Possible duplicates of bookings from other
 // sources are imported or left out as the user decided
-// (`ImportPlan::decisions`); one the user wasn't asked about is imported.
-// Also the texts of the preview, the statements and the result.
+// (`ImportPlan::decisions`, from `DuplicateChoices`); one the user didn't
+// decide about is imported and marked. A table file's columns are mapped
+// first (`crate::import_table`); its mapping can be saved as a profile
+// with the import (`ImportPlan::profile`). Also the texts of the preview,
+// the statements, the possible duplicates and the result.
 
 use std::io::Read;
 
-use kontofux_banking::{BankErrorKind, FileContent, FileFormat, ImportedFile, RequestProblem, Response};
+use std::collections::HashMap;
+
+use kontofux_banking::{BankErrorKind, FileContent, FileFormat, ImportedFile, RequestProblem, Response, TableRead};
+use kontofux_core::import_profile::ImportProfile;
 use kontofux_core::{
-    sepa, AccountType, BackupReason, Currency, Database, Date, DuplicateDecisions, ImportAccountMatch, ImportPart,
-    ImportRecord, ImportSummary, Money, ParsedStatement, PossibleDuplicate, Timestamp, MAX_IMPORT_FILE_LEN,
+    sepa, AccountType, BackupReason, Currency, Database, Date, DuplicateDecision, DuplicateDecisions,
+    ImportAccountMatch, ImportPart, ImportRecord, ImportSummary, Money, ParsedStatement, PossibleDuplicate,
+    ProfileUsed, Settings, Timestamp, Transaction, TransactionSource, MAX_IMPORT_FILE_LEN,
 };
 
 use crate::application::App;
@@ -271,13 +278,20 @@ pub fn currency_hint(members: &[&ParsedStatement], account: Currency) -> Option<
 }
 
 /// What the dialog does with the bank helper's answer to reading a file.
+// Built once per reading and moved on.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadOutcome {
     /// Statements to import.
     Statements(ImportedFile),
+    /// A table, whose columns the user checks (`crate::import_table`).
+    Table(TableRead),
     /// The format isn't recognised: the user may name it (camt, MT940,
     /// MT942).
     AskFormat,
+    /// A QIF file whose dates leave the order of day and month open: the
+    /// user chooses it, and the helper reads the file again.
+    AskDateOrder,
     /// Nothing to import: this is what to tell the user.
     Failed(String),
 }
@@ -290,18 +304,14 @@ pub fn read_outcome(asked: Option<FileFormat>, read: Result<Response, BankFailur
             ReadOutcome::Failed(gettext("The file contains no statements."))
         }
         Ok(Response::Imported(FileContent::Statements(file))) => ReadOutcome::Statements(file),
-        // Until the columns of a table can be mapped, a text file that
-        // reads as one may still be a statement whose format wasn't
-        // recognised: the user may name it, as before.
-        Ok(Response::Imported(FileContent::Table(_))) => ReadOutcome::AskFormat,
+        Ok(Response::Imported(FileContent::Table(table))) if table.rows.is_empty() => {
+            ReadOutcome::Failed(gettext("The file contains no statements."))
+        }
+        Ok(Response::Imported(FileContent::Table(table))) => ReadOutcome::Table(table),
         Ok(_) => ReadOutcome::Failed(gettext("The bank helper did not respond correctly.")),
         Err(BankFailure::Bank(error)) => match (error.problem, error.kind) {
             (Some(RequestProblem::UnknownFormat), _) => ReadOutcome::AskFormat,
-            // Asking for the order of day and month comes with the columns
-            // page.
-            (Some(problem @ RequestProblem::AmbiguousDateOrder), _) => {
-                ReadOutcome::Failed(request_problem_text(problem))
-            }
+            (Some(RequestProblem::AmbiguousDateOrder), _) => ReadOutcome::AskDateOrder,
             (_, BankErrorKind::InvalidRequest) => {
                 log::warn!("Could not read a statement file: {error}");
                 ReadOutcome::Failed(match asked {
@@ -319,6 +329,56 @@ pub fn read_outcome(asked: Option<FileFormat>, read: Result<Response, BankFailur
         },
         Err(failure) => ReadOutcome::Failed(failure.user_message()),
     }
+}
+
+/// What the dialog asks about the order of day and month in a QIF file's
+/// dates.
+pub fn date_order_text() -> String {
+    request_problem_text(RequestProblem::AmbiguousDateOrder)
+}
+
+/// The orders of day and month offered, with how each reads 03/04/2026.
+pub fn date_order_choices() -> [(kontofux_banking::DateOrder, String); 2] {
+    use kontofux_banking::DateOrder;
+    let day = |date: Date| format_date(date);
+    [
+        // Translators: {date} is the 3rd of April 2026, as the user's
+        // dates look.
+        (
+            DateOrder::DayMonth,
+            gettext("Day First (03/04/2026 is {date})")
+                .replace("{date}", &day(Date::new(2026, 4, 3).unwrap_or(Date::MIN))),
+        ),
+        (
+            DateOrder::MonthDay,
+            gettext("Month First (03/04/2026 is {date})")
+                .replace("{date}", &day(Date::new(2026, 3, 4).unwrap_or(Date::MIN))),
+        ),
+    ]
+}
+
+/// The match a table file's statement starts from: what its IBAN matches,
+/// else the account the profile it was recognised by last went into
+/// (`last_account`), if offered.
+pub fn table_match(
+    found: ImportAccountMatch,
+    last_account: Option<u64>,
+    accounts: &[(u64, String)],
+) -> ImportAccountMatch {
+    match (found, last_account) {
+        (ImportAccountMatch::NoIdentifier, Some(last)) if accounts.iter().any(|(id, _)| *id == last) => {
+            ImportAccountMatch::Matched(last)
+        }
+        (found, _) => found,
+    }
+}
+
+/// The currency to read a file's amounts in again, now that its
+/// statements go into an account in `account`: `Some` only if the file
+/// names none (QIF, a table without a currency column) and they were read
+/// in another (`read_in`).
+pub fn currency_to_read(names_currency: bool, read_in: Currency, account: Option<Currency>) -> Option<Currency> {
+    account.filter(|account| !names_currency && *account != read_in)
 }
 
 /// The preselected choice for a match result: a unique match, else a new
@@ -426,10 +486,55 @@ impl ImportResult {
     }
 }
 
+/// What an import does with the user's import profiles: a table file's
+/// mapping saved as a new profile or as the recognised one's new settings,
+/// or only the account the recognised one's file went into noted. Applied
+/// with the import, as part of the same change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileSave {
+    New(ImportProfile),
+    Update { id: u64, profile: ImportProfile },
+    LastAccount(u64),
+}
+
+impl ProfileSave {
+    /// Saves it, with `account` as the account to preselect next time;
+    /// the profile's id, unless it is gone.
+    fn apply(&self, db: &mut Database, account: u64) -> Option<u64> {
+        match self {
+            ProfileSave::New(profile) => {
+                let name = distinct_profile_name(db, &profile.name, None);
+                Some(db.add_import_profile(ImportProfile { name, ..profile.clone() }, Some(account)))
+            }
+            ProfileSave::Update { id, profile } => {
+                let name = distinct_profile_name(db, &profile.name, Some(*id));
+                db.update_import_profile(*id, ImportProfile { name, ..profile.clone() }, Some(account)).then_some(*id)
+            }
+            ProfileSave::LastAccount(id) => {
+                let profile = db.import_profile(*id)?.profile.clone();
+                db.update_import_profile(*id, profile, Some(account)).then_some(*id)
+            }
+        }
+    }
+}
+
+/// `name`, or with " 2", " 3", … whichever no other of the user's profiles
+/// (than `own`) has.
+pub(crate) fn distinct_profile_name(db: &Database, name: &str, own: Option<u64>) -> String {
+    let taken: Vec<String> = db
+        .import_profiles()
+        .iter()
+        .filter(|saved| Some(saved.id) != own)
+        .map(|saved| saved.profile.name.clone())
+        .collect();
+    distinct(name.to_owned(), &taken)
+}
+
 /// Imports as `plan` says: the statements of each of its groups into the
 /// group's target (a new account is created once for its group, also for
 /// statements without entries), as one import of the file
-/// (`Database::import_file`).
+/// (`Database::import_file`), with what it says about the user's import
+/// profiles ([`ImportPlan::profile`]).
 pub fn apply_import(db: &mut Database, plan: &ImportPlan, today: Date, now: Timestamp) -> ImportResult {
     let mut result = ImportResult::default();
     let mut parts = Vec::new();
@@ -449,10 +554,14 @@ pub fn apply_import(db: &mut Database, plan: &ImportPlan, today: Date, now: Time
             }
         }
     }
-    if parts.is_empty() {
+    let Some(first) = parts.first() else {
         return result;
+    };
+    let mut file = plan.file.clone();
+    if let Some(saved) = plan.profile.as_ref().and_then(|save| save.apply(db, first.account_id)) {
+        file.profile = Some(ProfileUsed::Saved(saved));
     }
-    let outcome = db.import_file(&plan.file, &parts, &plan.decisions, today, now);
+    let outcome = db.import_file(&file, &parts, &plan.decisions, today, now);
     for summary in &outcome.summaries {
         add_summary(&mut result.summary, summary);
     }
@@ -496,6 +605,8 @@ pub struct ImportPlan {
     /// The user's decisions about possible duplicates, which name the
     /// statements by their index in `statements`.
     pub decisions: DuplicateDecisions,
+    /// What the import does with the user's import profiles.
+    pub profile: Option<ProfileSave>,
 }
 
 impl ImportPlan {
@@ -507,7 +618,7 @@ impl ImportPlan {
         targets: Vec<Target>,
         file: ImportRecord,
     ) -> Self {
-        ImportPlan { statements, groups, targets, file, decisions: DuplicateDecisions::default() }
+        ImportPlan { statements, groups, targets, file, decisions: DuplicateDecisions::default(), profile: None }
     }
 
     /// Whether Import can be pressed: something goes somewhere, and every
@@ -530,6 +641,152 @@ impl ImportPlan {
         });
         fits && self.is_ready()
     }
+}
+
+/// One side of a possible duplicate, as its row shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairSide {
+    /// The counterparty, else what the bank calls the booking, else its
+    /// purpose.
+    pub title: String,
+    /// The day, and where it comes from (of the stored booking).
+    pub subtitle: String,
+    pub amount: String,
+    pub negative: bool,
+}
+
+/// An entry of the file and the booking of another source it may be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicatePair {
+    pub candidate: PossibleDuplicate,
+    pub entry: PairSide,
+    pub existing: PairSide,
+}
+
+fn pair_side(tx: &Transaction, source: Option<String>, settings: Settings) -> PairSide {
+    let title = [tx.counterparty.as_str(), tx.booking_text.as_deref().unwrap_or_default(), tx.purpose.as_str()]
+        .into_iter()
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+        .unwrap_or_default();
+    PairSide {
+        title: crate::purpose_text::purpose_summary(title),
+        subtitle: [Some(format_date(tx.booking_date)), source].into_iter().flatten().collect::<Vec<_>>().join(" · "),
+        amount: crate::transaction_rows::amount_text(tx.amount, settings),
+        negative: tx.amount.is_negative(),
+    }
+}
+
+/// Where a stored booking came from, as the review of possible duplicates
+/// names it.
+fn source_text(source: TransactionSource) -> String {
+    match source {
+        TransactionSource::Manual => gettext("Entered by hand"),
+        TransactionSource::BankSync { .. } => gettext("From the bank"),
+        // Translators: {format} is a file format, e.g. "CSV" or "camt".
+        TransactionSource::FileImport(format) => {
+            gettext("From a {format} file").replace("{format}", crate::import_history::import_format_name(format))
+        }
+    }
+}
+
+/// The pairs of `found` (by the positions of `statements` in the file) and
+/// the stored bookings of `snapshot` they may be, as rows; a pair whose
+/// side is gone (the database changed) is left out.
+pub fn duplicate_pairs(
+    statements: &[(usize, ParsedStatement)],
+    snapshot: &Database,
+    found: &[PossibleDuplicate],
+    settings: Settings,
+) -> Vec<DuplicatePair> {
+    found
+        .iter()
+        .filter_map(|candidate| {
+            let (_, statement) = statements.iter().find(|(position, _)| *position == candidate.statement)?;
+            let entry = statement.transactions.get(candidate.entry)?;
+            let existing = snapshot.transaction(candidate.existing)?;
+            Some(DuplicatePair {
+                candidate: *candidate,
+                entry: pair_side(entry, None, settings),
+                existing: pair_side(existing, Some(source_text(existing.provenance.source)), settings),
+            })
+        })
+        .collect()
+}
+
+/// What the user chose about possible duplicates, by pair: switched on,
+/// the entry is imported; off, it is left out as the booking the account
+/// has. A strong pair starts off, a weak one on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DuplicateChoices {
+    chosen: HashMap<(usize, usize, u64), DuplicateDecision>,
+}
+
+fn pair_key(candidate: &PossibleDuplicate) -> (usize, usize, u64) {
+    (candidate.statement, candidate.entry, candidate.existing)
+}
+
+impl DuplicateChoices {
+    /// Whether `candidate`'s entry is imported.
+    pub fn imports(&self, candidate: &PossibleDuplicate) -> bool {
+        self.chosen.get(&pair_key(candidate)).copied().unwrap_or(candidate.preselected()) == DuplicateDecision::Import
+    }
+
+    pub fn set(&mut self, candidate: &PossibleDuplicate, import: bool) {
+        let decision = if import { DuplicateDecision::Import } else { DuplicateDecision::Skip };
+        self.chosen.insert(pair_key(candidate), decision);
+    }
+
+    /// The decisions for the import of `found`: every pair switched off is
+    /// left out, one the user switched on is imported; one left on without
+    /// the user's choice is undecided, so the import brings it and marks it
+    /// as a possible duplicate, to be checked later.
+    pub fn decisions(&self, found: &[PossibleDuplicate]) -> DuplicateDecisions {
+        let mut decisions = DuplicateDecisions::default();
+        for candidate in found {
+            match self.chosen.get(&pair_key(candidate)) {
+                Some(decision) => decisions.decide(candidate, *decision),
+                None if candidate.preselected() == DuplicateDecision::Skip => {
+                    decisions.decide(candidate, DuplicateDecision::Skip);
+                }
+                None => {}
+            }
+        }
+        decisions
+    }
+}
+
+/// What the row that opens the review of `found` says: how many there are
+/// and how many of them are left out.
+pub fn duplicates_text(found: &[PossibleDuplicate], choices: &DuplicateChoices) -> String {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let left_out = found.iter().filter(|candidate| !choices.imports(candidate)).count();
+    let imported = found.len() - left_out;
+    // Translators: possible duplicates of bookings Kontofux has, e.g. "3
+    // left out, 1 imported".
+    let left_out_text = ngettext("{n} left out", "{n} left out", count(left_out)).replace("{n}", &left_out.to_string());
+    let imported_text = ngettext("{n} imported", "{n} imported", count(imported)).replace("{n}", &imported.to_string());
+    gettext("{left_out}, {imported}").replace("{left_out}", &left_out_text).replace("{imported}", &imported_text)
+}
+
+/// What the review of possible duplicates explains above the pairs.
+pub fn duplicates_explanation() -> String {
+    gettext(
+        "The account has bookings from another source that look like these entries of the file. Switched off, an entry is left out as the same booking; switched on, it is imported. An entry imported without your choice is marked as a possible duplicate, to check later.",
+    )
+}
+
+/// The accessible description of a pair's switch.
+pub fn pair_description(pair: &DuplicatePair) -> String {
+    // Translators: describes an entry of an imported file and the stored
+    // booking it may be, for screen readers.
+    gettext("{entry}, {entry_amount}, {entry_day}. Looks like: {existing}, {existing_amount}, {existing_day}.")
+        .replace("{entry}", &pair.entry.title)
+        .replace("{entry_amount}", &pair.entry.amount)
+        .replace("{entry_day}", &pair.entry.subtitle)
+        .replace("{existing}", &pair.existing.title)
+        .replace("{existing_amount}", &pair.existing.amount)
+        .replace("{existing_day}", &pair.existing.subtitle)
 }
 
 impl App {
@@ -743,8 +1000,8 @@ pub fn statement_title(statement: &ParsedStatement, index: usize) -> String {
 }
 
 /// Format, entry count and date range of a statement.
-fn statement_description(statement: &ParsedStatement, format: FileFormat) -> String {
-    let mut parts = vec![format_name(format).to_owned()];
+fn statement_description(statement: &ParsedStatement, format: &str) -> String {
+    let mut parts = vec![format.to_owned()];
     if statement.account_name.is_some() {
         if let Some(iban) = &statement.iban {
             parts.push(iban.clone());
@@ -766,11 +1023,12 @@ fn statement_description(statement: &ParsedStatement, format: FileFormat) -> Str
     parts.join(" · ")
 }
 
-/// Format, statement count, entry count and date range of a group of
+/// Format (as [`format_name`] or [`crate::import_history::import_format_name`]
+/// names it), statement count, entry count and date range of a group of
 /// statements of one account.
-pub fn group_description(statements: &[&ParsedStatement], format: FileFormat) -> String {
+pub fn group_description(statements: &[&ParsedStatement], format: &str) -> String {
     let [single] = statements else {
-        let mut parts = vec![format_name(format).to_owned()];
+        let mut parts = vec![format.to_owned()];
         if let Some(first) = statements.first() {
             if first.account_name.is_some() {
                 if let Some(iban) = &first.iban {
@@ -800,10 +1058,15 @@ pub fn group_description(statements: &[&ParsedStatement], format: FileFormat) ->
 
 /// Reads a file of at most [`MAX_IMPORT_FILE_LEN`] bytes.
 pub fn read_limited(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    read_at_most(path, MAX_IMPORT_FILE_LEN)
+}
+
+/// Reads a file of at most `limit` bytes (never more into memory).
+pub fn read_at_most(path: &std::path::Path, limit: usize) -> Result<Vec<u8>, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut data = Vec::new();
-    file.take(MAX_IMPORT_FILE_LEN as u64 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-    if data.len() > MAX_IMPORT_FILE_LEN {
+    file.take(limit as u64 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    if data.len() > limit {
         return Err(gettext("The file is too large."));
     }
     Ok(data)
@@ -945,8 +1208,8 @@ mod tests {
         let empty = read_outcome(None, Ok(Response::Imported(FileContent::Statements(file))));
         assert_eq!(empty, ReadOutcome::Failed(gettext("The file contains no statements.")));
 
-        // A table still lets the user name a statement format.
-        let table = TableRead {
+        // A table goes to its columns; one without rows has nothing.
+        let empty = TableRead {
             encoding: TextEncoding::Utf8,
             encoding_source: EncodingSource::ValidUtf8,
             dialect: Dialect { delimiter: Delimiter::Semicolon, quoted: true },
@@ -954,16 +1217,23 @@ mod tests {
             candidates: vec![],
             rows: vec![],
         };
-        assert_eq!(read_outcome(None, Ok(Response::Imported(FileContent::Table(table)))), ReadOutcome::AskFormat);
+        let table =
+            TableRead { rows: vec![kontofux_banking::TableRow::from_cells(["Datum", "Betrag"])], ..empty.clone() };
+        let read = |table: TableRead| read_outcome(None, Ok(Response::Imported(FileContent::Table(table))));
+        assert_eq!(read(table.clone()), ReadOutcome::Table(table));
+        assert_eq!(read(empty), ReadOutcome::Failed(gettext("The file contains no statements.")));
         let unknown = BankError::invalid_request(RequestProblem::UnknownFormat, "unknown");
         assert_eq!(read_failed(unknown), ReadOutcome::AskFormat);
 
-        // The order of a QIF file's dates has its own text.
+        // The order of a QIF file's dates is asked.
         let ambiguous = BankError::invalid_request(RequestProblem::AmbiguousDateOrder, "dates");
+        assert_eq!(read_failed(ambiguous), ReadOutcome::AskDateOrder);
+        let [(day_first, day_text), (month_first, _)] = date_order_choices();
         assert_eq!(
-            read_failed(ambiguous),
-            ReadOutcome::Failed(request_problem_text(RequestProblem::AmbiguousDateOrder))
+            (day_first, month_first),
+            (kontofux_banking::DateOrder::DayMonth, kontofux_banking::DateOrder::MonthDay)
         );
+        assert!(day_text.contains(&format_date(Date::new(2026, 4, 3).unwrap())), "{day_text}");
 
         let invalid = BankError::new(BankErrorKind::InvalidRequest, "broken");
         assert_eq!(
@@ -991,6 +1261,127 @@ mod tests {
             ),
             ReadOutcome::Failed(gettext("The bank helper did not respond correctly."))
         );
+    }
+
+    #[test]
+    fn a_table_goes_where_its_profile_s_last_file_went_unless_its_iban_says() {
+        use ImportAccountMatch::{Matched, NoIdentifier, NoMatch};
+        assert_eq!(table_match(NoIdentifier, Some(9), &accounts()), Matched(9));
+        assert_eq!(table_match(NoIdentifier, Some(77), &accounts()), NoIdentifier, "not offered");
+        assert_eq!(table_match(NoMatch, Some(9), &accounts()), NoMatch, "the IBAN says another");
+        assert_eq!(table_match(Matched(4), Some(9), &accounts()), Matched(4));
+    }
+
+    #[test]
+    fn a_file_without_a_currency_is_read_again_in_the_account_s() {
+        let usd = Currency::new("USD").unwrap();
+        assert_eq!(currency_to_read(false, Currency::EUR, Some(usd)), Some(usd));
+        assert_eq!(currency_to_read(false, usd, Some(usd)), None, "read so already");
+        assert_eq!(currency_to_read(true, Currency::EUR, Some(usd)), None, "the file names its own");
+        assert_eq!(currency_to_read(false, Currency::EUR, None), None, "a new account");
+    }
+
+    /// A strong pair starts left out, a weak one imported; only what the
+    /// user switched is decided, so an untouched weak pair is imported and
+    /// marked.
+    #[test]
+    fn possible_duplicates_are_left_out_or_imported_as_the_switches_say() {
+        use kontofux_core::DuplicateConfidence::{Strong, Weak};
+        let pair =
+            |entry, confidence| PossibleDuplicate { statement: 0, entry, existing: 100 + entry as u64, confidence };
+        let found = [pair(0, Strong), pair(1, Weak), pair(2, Weak), pair(3, Strong)];
+        let mut choices = DuplicateChoices::default();
+        assert_eq!(duplicates_text(&found, &choices), "2 left out, 2 imported");
+        choices.set(&found[2], true);
+        choices.set(&found[3], true);
+        choices.set(&found[1], false);
+
+        let decisions = choices.decisions(&found);
+        assert_eq!(decisions.decision(&found[0]), Some(DuplicateDecision::Skip), "preselected");
+        assert_eq!(decisions.decision(&found[1]), Some(DuplicateDecision::Skip));
+        assert_eq!(decisions.decision(&found[2]), Some(DuplicateDecision::Import));
+        assert_eq!(decisions.decision(&found[3]), Some(DuplicateDecision::Import));
+        let untouched = DuplicateChoices::default().decisions(&found);
+        assert_eq!(untouched.decision(&found[1]), None, "imported and marked");
+        assert!(!choices.imports(&found[0]) && choices.imports(&found[3]));
+        assert_eq!(duplicates_text(&found, &choices), "2 left out, 2 imported");
+    }
+
+    #[test]
+    fn a_pair_shows_both_sides_and_where_the_stored_one_comes_from() {
+        let mut db = Database::default();
+        let zero = Money::zero(Currency::EUR);
+        let account = db.add_account("Bank", "Giro".into(), AccountType::Checking, zero);
+        let synced = Transaction {
+            counterparty: "REWE Markt".into(),
+            amount: Money::from_minor(-5_410, Currency::EUR),
+            booking_date: Date::new(2026, 5, 2).unwrap(),
+            provenance: kontofux_core::TransactionProvenance {
+                source: TransactionSource::BankSync { connection_id: 1 },
+                ..Default::default()
+            },
+            ..Transaction::default()
+        };
+        let existing = db.add_transaction(account, synced).unwrap();
+        let entry = statement(None, 1, "REWE SAGT DANKE");
+        let found = [PossibleDuplicate {
+            statement: 3,
+            entry: 0,
+            existing,
+            confidence: kontofux_core::DuplicateConfidence::Weak,
+        }];
+        let gone = PossibleDuplicate { existing: 999, ..found[0] };
+        let pairs = duplicate_pairs(&[(3, entry)], &db, &[found[0], gone], Settings::default());
+        assert_eq!(pairs.len(), 1, "a stored booking that is gone");
+        let pair = &pairs[0];
+        assert_eq!(pair.entry.title, "REWE SAGT DANKE");
+        assert_eq!(pair.existing.title, "REWE Markt");
+        assert!(pair.existing.subtitle.ends_with("From the bank"), "{}", pair.existing.subtitle);
+        assert!(pair.entry.negative && pair.existing.negative);
+        assert!(pair_description(pair).contains("Looks like: REWE Markt"));
+    }
+
+    /// A table's mapping saved with the import names the account it went
+    /// into, and the record names the profile; an undo of the import would
+    /// take both back.
+    #[test]
+    fn a_profile_saved_with_the_import_remembers_its_account() {
+        let mut db = Database::default();
+        let giro = db.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        let profile = ImportProfile {
+            name: "My Bank".into(),
+            header: vec!["Datum".into(), "Betrag".into()],
+            preamble_labels: vec![],
+            encoding: None,
+            delimiter: None,
+            date_format: kontofux_core::import_profile::DateFormat::YearMonthDay(
+                kontofux_core::import_profile::DateSeparator::Dash,
+            ),
+            number_format: kontofux_core::import_profile::NumberFormat::DecimalComma,
+            sign: kontofux_core::import_profile::SignRule::Signed,
+            columns: vec![
+                kontofux_core::import_profile::ColumnRole::BookingDate,
+                kontofux_core::import_profile::ColumnRole::Amount,
+            ],
+            status_values: vec![],
+            metadata: vec![],
+        };
+        db.add_import_profile(ImportProfile { name: "My Bank".into(), ..profile.clone() }, None);
+        let mut plan = plan(vec![statement(None, 1, "rent")], vec![vec![0]], vec![Target::Existing(giro)]);
+        plan.profile = Some(ProfileSave::New(profile));
+
+        let result = apply_import(&mut db, &plan, TODAY, Timestamp(0));
+
+        let saved = db.import_profiles().last().unwrap();
+        assert_eq!((saved.profile.name.as_str(), saved.last_account), ("My Bank 2", Some(giro)), "a name of its own");
+        let record = db.import_batch(result.batch.unwrap()).unwrap();
+        assert_eq!(record.profile, Some(ProfileUsed::Saved(saved.id)));
+
+        let id = saved.id;
+        plan.profile = Some(ProfileSave::LastAccount(id));
+        plan.targets = vec![Target::Skip];
+        apply_import(&mut db, &plan, TODAY, Timestamp(0));
+        assert_eq!(db.import_profile(id).unwrap().last_account, Some(giro), "nothing imported: nothing noted");
     }
 
     #[test]

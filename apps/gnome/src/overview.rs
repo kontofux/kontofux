@@ -161,7 +161,7 @@ fn link_button(text: &str) -> gtk::Button {
 }
 
 /// A row of a list with an amount at its end (red where `negative`).
-fn amount_row(title: &str, subtitle: &str, amount: &str, development: Development) -> adw::ActionRow {
+pub(crate) fn amount_row(title: &str, subtitle: &str, amount: &str, development: Development) -> adw::ActionRow {
     let row = plain_text::action_row(title, subtitle);
     let value = row_figure_label(amount);
     value.add_css_class("numeric");

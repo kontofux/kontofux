@@ -5,43 +5,62 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// "Import Transactions from File": one dialog for camt and MT940/MT942 files.
+// "Import Transactions from File": one dialog for every file format.
 //
 // 1. Choose a file. It is read on a worker thread (at most
-//    `MAX_IMPORT_FILE_LEN`).
-// 2. The bank helper process reads it (the file is untrusted, so it is
-//    never parsed in the app), in the format it recognises from the
-//    content; only if it can't does the user choose the format and the
-//    helper reads it again as that, see `kontofux_banking_app::import`.
+//    `MAX_IMPORT_FILE_LEN`), then by the bank helper process (the file is
+//    untrusted, so it is never parsed in the app), in the format it
+//    recognises from the content; only if it can't does the user choose
+//    the format and the helper reads it again as that, see
+//    `kontofux_banking_app::import`. "Reading…" can be cancelled (its
+//    answer is then dropped). A QIF file whose dates leave the order of day
+//    and month open is read again in the order the user chooses.
+// 2. A table file (CSV) goes to the "Columns" page first
+//    (`crate::import_columns`): how it was recognised, the user's changes,
+//    a live preview; then every row is mapped on a worker into one
+//    statement. A saved profile of the user is chosen again for its file.
 // 3. Per account the file's statements name (several statements of one
 //    account, e.g. one per day, take one choice), the account they go to:
 //    preselected only when exactly one account matches (IBAN, else bank
-//    code + account number), else "Create New Account" where the file names
-//    an account; several matches, or none named, are left to the user —
-//    never guessed. A new account's name, type and group are prefilled and
-//    can be changed; the bank's name, looked up offline by its bank code,
-//    arrives later and fills in only what the user hasn't typed. A preview
-//    counts new entries, duplicates and pending entries replaced, computed
-//    on a worker thread from a snapshot of the account.
-// 4. Import: the same merge as a bank sync (`Database::import_transactions`),
-//    the new accounts and their groups included, as one change with one
-//    backup (`App::import_statements`), then a summary toast that offers to
-//    undo it. Nothing is created before.
+//    code + account number; for a table without an IBAN the account its
+//    profile's last file went into), else "Create New Account" where the
+//    file names an account; several matches, or none named, are left to the
+//    user — never guessed. A new account's name, type and group are
+//    prefilled and can be changed; the bank's name, looked up offline by its
+//    bank code, arrives later and fills in only what the user hasn't typed.
+//    A file whose amounts name no currency (QIF, a table without a currency
+//    column) is read again in the chosen account's currency.
+// 4. A preview per account (every statement going into it together, as the
+//    import pairs them) counts new entries, those already there and
+//    possible duplicates of other sources' bookings, computed on a worker
+//    thread from a snapshot of the account; the possible duplicates are
+//    reviewed on a page of their own (`crate::import_duplicates`).
+// 5. Import: the same merge as a bank sync, the new accounts and their
+//    groups and a profile to save included, as one change with one backup
+//    (`App::import_statements`), then a summary toast that offers to undo
+//    it. Nothing is created before.
 //
-// The rules and texts of these steps are `kontofux_app::import_dialog`.
+// The rules and texts of these steps are `kontofux_app::import_dialog` and
+// `kontofux_app::import_table`.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
-use kontofux_banking::FileFormat;
+use kontofux_banking::{FileFormat, ReadHints};
 use kontofux_banking_app::import as file_import;
-use kontofux_core::{AccountType, Database, DuplicateDecisions, ImportAccountMatch, ImportRecord, ParsedStatement};
+use kontofux_core::{
+    AccountType, Currency, Database, ImportAccountMatch, ImportFormat, ImportRecord, ParsedStatement,
+    PossibleDuplicate, Settings,
+};
 
 use crate::application::KontofuxApplication;
 use crate::bank_setup::{action_button, page};
+use crate::import_columns::{ColumnsCallbacks, ColumnsPage};
+use crate::import_profiles::ProfilesPage;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::mark_invalid;
 use crate::KontofuxWindow;
@@ -49,11 +68,14 @@ use kontofux_app::account_dialog::ACCOUNT_TYPES;
 use kontofux_app::amount_entry::parse_amount_text;
 use kontofux_app::dates::{self};
 use kontofux_app::import_dialog::{
-    apply_import, choice_at, choice_position, currency_hint, draft_problem_text, format_name, group_description,
-    group_statements, hint, hint_text, import_accounts, initial_choice, offered_match, preview_import, preview_text,
-    read_limited, read_outcome, result_text, statement_title, Choice, FileAccount, ImportPlan, NewAccountDraft,
-    ReadOutcome, Target,
+    apply_import, choice_at, choice_position, currency_hint, currency_to_read, date_order_choices, date_order_text,
+    draft_problem_text, duplicate_pairs, duplicates_text, format_name, group_description, group_statements, hint,
+    hint_text, import_accounts, initial_choice, offered_match, preview_import, preview_text, read_limited,
+    read_outcome, result_text, statement_title, table_match, Choice, DuplicateChoices, DuplicatePair, FileAccount,
+    ImportPlan, NewAccountDraft, ProfileSave, ReadOutcome, Target,
 };
+use kontofux_app::import_history::import_format_name;
+use kontofux_app::import_table::{unreadable_text, TableImport};
 
 fn combo_items(accounts: &[(u64, String)]) -> gtk::StringList {
     let items = gtk::StringList::new(&[&gettext("Do Not Import"), &gettext("Create New Account")]);
@@ -89,9 +111,25 @@ struct StatementRows {
     combo: adw::ComboRow,
     new_account: NewAccountRows,
     preview: adw::ActionRow,
-    /// Increased on every selection change, so a late preview result for an
-    /// earlier selection is dropped.
-    generation: Rc<Cell<u64>>,
+    /// Opens the review of the possible duplicates of the account chosen.
+    duplicates: adw::ActionRow,
+}
+
+/// Where the file came from and how it was read, to read it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// A structured file that names its currency (camt, MT94x, OFX).
+    Statements,
+    /// A QIF file: its amounts are in the currency it was read with.
+    Qif,
+    /// A table file, mapped on the "Columns" page.
+    Table,
+}
+
+/// What a preview of the statements going into one account found.
+struct AccountPreview {
+    found: Vec<PossibleDuplicate>,
+    pairs: Vec<DuplicatePair>,
 }
 
 /// The fields of a new account, shown while "Create New Account" is chosen.
@@ -197,8 +235,11 @@ struct Import {
     app: glib::WeakRef<KontofuxApplication>,
     window: glib::WeakRef<KontofuxWindow>,
     dialog: adw::Dialog,
+    toasts: adw::ToastOverlay,
     navigation: adw::NavigationView,
     choose: gtk::Button,
+    profiles_button: gtk::Button,
+    cancel: gtk::Button,
     spinner: adw::Spinner,
     error: gtk::Label,
     /// Accounts offered, `(id, "Name (Group)")`.
@@ -206,9 +247,20 @@ struct Import {
     /// The groups a new account can go into.
     account_groups: Vec<String>,
     number_format: kontofux_core::NumberFormat,
+    settings: Settings,
     import_button: RefCell<Option<gtk::Button>>,
     /// The chosen file's name, for the record of the import.
     file_name: RefCell<String>,
+    /// The file's content, to read it again with other hints.
+    data: RefCell<Option<Rc<Vec<u8>>>>,
+    /// What the file was last read with.
+    hints: Cell<ReadHints>,
+    /// Increased when a reading starts or is cancelled: an answer to an
+    /// earlier one is dropped.
+    reading: Cell<u64>,
+    /// Detection's better hints were tried (only once per file).
+    reread_tried: Cell<bool>,
+    source: Cell<Source>,
     /// What the import of the file read is recorded as.
     record: RefCell<Option<ImportRecord>>,
     statements: RefCell<Vec<ParsedStatement>>,
@@ -216,6 +268,28 @@ struct Import {
     /// [`group_statements`]); `rows` has one entry per group.
     groups: RefCell<Vec<Vec<usize>>>,
     rows: RefCell<Vec<StatementRows>>,
+    /// A table file's mapping, to map it again in an account's currency.
+    table: RefCell<Option<TableImport>>,
+    /// What the import does with the user's import profiles.
+    profile_save: RefCell<Option<ProfileSave>>,
+    /// Rows of a table file that can't be read.
+    unreadable: Cell<usize>,
+    /// The file is being read or mapped again (in an account's currency, or
+    /// a table's rows after "Continue"): Import waits, Continue does
+    /// nothing.
+    rereading: Cell<bool>,
+    columns: RefCell<Option<Rc<ColumnsPage>>>,
+    profiles: RefCell<Option<Rc<ProfilesPage>>>,
+    /// The last preview of each existing account chosen.
+    previews: RefCell<HashMap<u64, AccountPreview>>,
+    choices: Rc<RefCell<DuplicateChoices>>,
+    /// Increased on every change of the choices, so a late preview result
+    /// for earlier ones is dropped.
+    generation: Rc<Cell<u64>>,
+    /// Previews of existing accounts not done yet: Import waits for them.
+    pending: Cell<usize>,
+    /// Increased on every switch of the review of possible duplicates.
+    toggles: Cell<u64>,
 }
 
 impl Import {
@@ -228,8 +302,14 @@ impl Import {
         choose.add_css_class("pill");
         choose.add_css_class("suggested-action");
         choose.set_halign(gtk::Align::Center);
+        let profiles_button = gtk::Button::with_mnemonic(&gettext("Import _Profiles"));
+        profiles_button.add_css_class("pill");
+        profiles_button.set_halign(gtk::Align::Center);
         let spinner = adw::Spinner::new();
         spinner.set_visible(false);
+        let cancel = gtk::Button::with_mnemonic(&gettext("_Cancel"));
+        cancel.set_halign(gtk::Align::Center);
+        cancel.set_visible(false);
         let error = gtk::Label::new(None);
         error.set_wrap(true);
         error.set_use_markup(false);
@@ -237,7 +317,9 @@ impl Import {
         error.set_visible(false);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         content.append(&choose);
+        content.append(&profiles_button);
         content.append(&spinner);
+        content.append(&cancel);
         content.append(&error);
         let status = adw::StatusPage::builder()
             .icon_name("document-open-symbolic")
@@ -245,34 +327,56 @@ impl Import {
             .child(&content)
             .build();
         status.set_plain_description(&gettext(
-            "Choose a file from your bank: CAMT (XML), MT940 or MT942. Entries already in Kontofux are skipped.",
+            "Choose a file from your bank: CSV, CAMT (XML), MT940, MT942, OFX or QIF. Entries already in Kontofux are skipped.",
         ));
         let navigation = adw::NavigationView::new();
         navigation.add(&page(&gettext("Import"), &status, None));
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&navigation));
         let dialog = adw::Dialog::builder()
             .title(gettext("Import Transactions from File"))
             .content_width(560)
-            .content_height(600)
-            .child(&navigation)
+            .content_height(640)
+            .child(&toasts)
             .build();
 
         Self {
             app: app.downgrade(),
             window: window.downgrade(),
             dialog,
+            toasts,
             navigation,
             choose,
+            profiles_button,
+            cancel,
             spinner,
             error,
             accounts,
             account_groups,
             number_format: app.settings().number_format(),
+            settings: app.settings(),
             import_button: RefCell::default(),
             file_name: RefCell::default(),
+            data: RefCell::default(),
+            hints: Cell::default(),
+            reading: Cell::new(0),
+            reread_tried: Cell::new(false),
+            source: Cell::new(Source::Statements),
             record: RefCell::default(),
             statements: RefCell::default(),
             groups: RefCell::default(),
             rows: RefCell::default(),
+            table: RefCell::default(),
+            profile_save: RefCell::default(),
+            unreadable: Cell::new(0),
+            rereading: Cell::new(false),
+            columns: RefCell::default(),
+            profiles: RefCell::default(),
+            previews: RefCell::default(),
+            choices: Rc::default(),
+            generation: Rc::default(),
+            pending: Cell::new(0),
+            toggles: Cell::new(0),
         }
     }
 
@@ -283,11 +387,27 @@ impl Import {
                 glib::spawn_future_local(async move { import.choose_file().await });
             }
         });
+        let weak = Rc::downgrade(self);
+        self.profiles_button.connect_clicked(move |_| {
+            if let Some(import) = weak.upgrade() {
+                import.show_profiles();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.cancel.connect_clicked(move |_| {
+            if let Some(import) = weak.upgrade() {
+                // The helper's answer, when it comes, is dropped.
+                import.reading.set(import.reading.get() + 1);
+                import.set_busy(false);
+            }
+        });
     }
 
     fn set_busy(&self, busy: bool) {
         self.choose.set_sensitive(!busy);
+        self.profiles_button.set_sensitive(!busy);
         self.spinner.set_visible(busy);
+        self.cancel.set_visible(busy);
         if busy {
             self.error.set_visible(false);
         }
@@ -299,11 +419,20 @@ impl Import {
         self.error.set_visible(true);
     }
 
+    fn show_profiles(self: &Rc<Self>) {
+        let (Some(app), Some(window)) = (self.app.upgrade(), self.window.upgrade()) else { return };
+        let profiles = ProfilesPage::new(&app, &window, &self.toasts);
+        self.navigation.push(&profiles.page);
+        self.profiles.replace(Some(profiles));
+    }
+
     async fn choose_file(self: Rc<Self>) {
         let filter = gtk::FileFilter::new();
         filter.set_name(Some(&gettext("Bank Statement Files")));
-        for pattern in ["*.xml", "*.XML", "*.sta", "*.STA", "*.mt940", "*.940", "*.942", "*.txt", "*.TXT"] {
-            filter.add_pattern(pattern);
+        let patterns = ["csv", "tsv", "txt", "xml", "sta", "mt940", "940", "942", "ofx", "qfx", "qif", "zip"];
+        for pattern in patterns {
+            filter.add_pattern(&format!("*.{pattern}"));
+            filter.add_pattern(&format!("*.{}", pattern.to_uppercase()));
         }
         let all = gtk::FileFilter::new();
         all.set_name(Some(&gettext("All Files")));
@@ -338,11 +467,15 @@ impl Import {
                 return;
             }
         };
-        self.read(None, data).await;
+        self.data.replace(Some(Rc::new(data)));
+        self.hints.set(ReadHints::default());
+        self.reread_tried.set(false);
+        self.read(None).await;
     }
 
-    /// The format couldn't be recognised: the user chooses.
-    fn ask_format(self: &Rc<Self>, data: Vec<u8>) {
+    /// The format couldn't be recognised, or the user says a table is a
+    /// statement file: the user chooses.
+    fn ask_format(self: &Rc<Self>) {
         let formats = [FileFormat::Camt, FileFormat::Mt940, FileFormat::Mt942];
         let combo = plain_text::combo_row(&gettext("File Format"));
         combo.set_model(Some(&gtk::StringList::new(&formats.map(format_name))));
@@ -356,24 +489,54 @@ impl Import {
         let next = action_button(&gettext("_Continue"));
         self.navigation.push(&page(&gettext("File Format"), &content, Some(&next)));
         let weak = Rc::downgrade(self);
-        let data = RefCell::new(Some(data));
         next.connect_clicked(move |_| {
-            let (Some(import), Some(data)) = (weak.upgrade(), data.take()) else {
+            let Some(import) = weak.upgrade() else {
                 return;
             };
             let format = formats[combo.selected() as usize % formats.len()];
-            import.navigation.pop();
-            import.set_busy(true);
-            glib::spawn_future_local(async move { import.read(Some(format), data).await });
+            import.navigation.pop_to_page(&import.start_page());
+            glib::spawn_future_local(async move { import.read(Some(format)).await });
         });
     }
 
-    /// Has the bank helper read `data`, as `format` or in the format it
-    /// recognises; asks the user for the format if it recognises none.
-    async fn read(self: Rc<Self>, format: Option<FileFormat>, data: Vec<u8>) {
+    /// A QIF file's dates leave the order of day and month open: the user
+    /// chooses it, and the file is read again so.
+    fn ask_date_order(self: &Rc<Self>) {
+        let choices = date_order_choices();
+        let combo = plain_text::combo_row(&gettext("Order of Day and Month"));
+        let labels: Vec<&str> = choices.iter().map(|(_, label)| label.as_str()).collect();
+        combo.set_model(Some(&gtk::StringList::new(&labels)));
+        let group = plain_text::preferences_group("", &date_order_text());
+        group.add(&combo);
+        let content = adw::PreferencesPage::new();
+        content.add(&group);
+        let next = action_button(&gettext("_Continue"));
+        self.navigation.push(&page(&gettext("Dates"), &content, Some(&next)));
+        let weak = Rc::downgrade(self);
+        next.connect_clicked(move |_| {
+            let Some(import) = weak.upgrade() else { return };
+            let order = choices.get(combo.selected() as usize).map(|(order, _)| *order);
+            import.hints.set(ReadHints { date_order: order, ..import.hints.get() });
+            import.navigation.pop_to_page(&import.start_page());
+            glib::spawn_future_local(async move { import.read(None).await });
+        });
+    }
+
+    fn start_page(&self) -> adw::NavigationPage {
+        self.navigation.navigation_stack().item(0).and_downcast::<adw::NavigationPage>().expect("the start page")
+    }
+
+    /// Has the bank helper read the file, as `format` or in the format it
+    /// recognises, with the hints so far; asks the user for the format if it
+    /// recognises none.
+    async fn read(self: Rc<Self>, format: Option<FileFormat>) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
+        let Some(data) = self.data.borrow().clone() else { return };
+        let reading = self.reading.get() + 1;
+        self.reading.set(reading);
+        self.set_busy(true);
         let capabilities = match app.bank_service().capabilities().await {
             Ok(capabilities) => capabilities,
             Err(failure) => return self.show_error(&failure.user_message()),
@@ -381,36 +544,121 @@ impl Import {
         if !capabilities.operations.import_files {
             return self.show_error(&gettext("Statement files can't be read on this system."));
         }
-        // The data is kept in case the user has to name the format.
-        let read = app.bank_service().run(file_import::request(format, data.clone())).await;
+        let hints = self.hints.get();
+        let read = app.bank_service().run(file_import::request_with_hints(format, hints, data.to_vec())).await;
+        if self.reading.get() != reading {
+            return;
+        }
         match read_outcome(format, read) {
             ReadOutcome::Statements(file) => {
                 let format = file.format;
                 let file_name = self.file_name.borrow().clone();
                 *self.record.borrow_mut() =
                     Some(ImportRecord { file_name, format: file_import::import_format(format), profile: None });
+                self.source.set(if format == FileFormat::Qif { Source::Qif } else { Source::Statements });
+                self.table.replace(None);
+                self.profile_save.replace(None);
+                self.unreadable.set(0);
                 self.set_busy(false);
-                self.show_statements(&app, format, file_import::to_parsed_statements(file));
+                self.show_statements(&app, format_name(format), file_import::to_parsed_statements(file));
+            }
+            ReadOutcome::Table(table) => {
+                let saved = app.with_database(|db| db.import_profiles().to_vec()).unwrap_or_default();
+                let import = TableImport::new(table, hints, &saved, None, dates::today());
+                if let Some(better) = import.better_hints().filter(|_| !self.reread_tried.replace(true)) {
+                    // Once: the encoding of the profile it matched, another
+                    // delimiter where nothing was found.
+                    self.hints.set(better);
+                    glib::spawn_future_local(async move { self.read(None).await });
+                    return;
+                }
+                self.set_busy(false);
+                self.show_columns(import);
             }
             ReadOutcome::AskFormat => {
                 self.set_busy(false);
-                self.ask_format(data);
+                self.ask_format();
+            }
+            ReadOutcome::AskDateOrder => {
+                self.set_busy(false);
+                self.ask_date_order();
             }
             ReadOutcome::Failed(text) => self.show_error(&text),
         }
     }
 
-    fn show_statements(
-        self: &Rc<Self>,
-        app: &KontofuxApplication,
-        format: FileFormat,
-        statements: Vec<ParsedStatement>,
-    ) {
+    fn show_columns(self: &Rc<Self>, import: TableImport) {
+        let callbacks = ColumnsCallbacks {
+            reread: Box::new({
+                let weak = Rc::downgrade(self);
+                move |hints| {
+                    let Some(import) = weak.upgrade() else { return };
+                    import.hints.set(hints);
+                    import.navigation.pop_to_page(&import.start_page());
+                    glib::spawn_future_local(async move { import.read(None).await });
+                }
+            }),
+            other_format: Box::new({
+                let weak = Rc::downgrade(self);
+                move || {
+                    if let Some(import) = weak.upgrade() {
+                        import.navigation.pop_to_page(&import.start_page());
+                        import.ask_format();
+                    }
+                }
+            }),
+            next: Box::new({
+                let weak = Rc::downgrade(self);
+                move |table, profile| {
+                    if let Some(import) = weak.upgrade() {
+                        glib::spawn_future_local(async move { import.map_table(table, profile).await });
+                    }
+                }
+            }),
+        };
+        let columns = ColumnsPage::new(import, self.settings, callbacks);
+        self.navigation.push(&columns.page);
+        self.columns.replace(Some(columns));
+    }
+
+    /// Maps every row of the table on a worker, then shows where its
+    /// statement goes.
+    async fn map_table(self: Rc<Self>, table: TableImport, profile: Option<ProfileSave>) {
+        let Some(app) = self.app.upgrade() else { return };
+        // A second click while the rows are being mapped does nothing.
+        if self.rereading.replace(true) {
+            return;
+        }
+        let job = table.job();
+        let mapped = gio::spawn_blocking(move || job.run()).await;
+        self.rereading.set(false);
+        let mapped = match mapped {
+            Ok(Ok(mapped)) => mapped,
+            Ok(Err(problem)) => {
+                let text = kontofux_app::import_table::mapping_problem_text(problem);
+                return crate::widgets::alert(&self.dialog, &gettext("Columns"), &text);
+            }
+            Err(_) => return,
+        };
+        let file_name = self.file_name.borrow().clone();
+        *self.record.borrow_mut() =
+            Some(ImportRecord { file_name, format: ImportFormat::Csv, profile: table.profile_used() });
+        self.source.set(Source::Table);
+        self.unreadable.set(mapped.unreadable.len());
+        self.table.replace(Some(table));
+        self.profile_save.replace(profile);
+        self.show_statements(&app, import_format_name(ImportFormat::Csv), vec![mapped.statement]);
+    }
+
+    fn show_statements(self: &Rc<Self>, app: &KontofuxApplication, format: &str, statements: Vec<ParsedStatement>) {
         let content = adw::PreferencesPage::new();
         let import_button = action_button(&gettext("_Import"));
         let groups = group_statements(&statements);
         let mut rows = Vec::with_capacity(groups.len());
         let mut names: Vec<String> = Vec::new();
+        let last_account = self.table.borrow().as_ref().and_then(TableImport::saved_profile).and_then(|id| {
+            app.with_database(|db| db.import_profile(id).and_then(|saved| saved.last_account)).flatten()
+        });
         {
             let session = app.session();
             let Some(session) = session.as_ref() else {
@@ -423,9 +671,16 @@ impl Import {
                     &statement_title(first, rows.len()),
                     &group_description(&members, format),
                 );
+                if let Some(text) = unreadable_text(self.unreadable.get()) {
+                    let unreadable = plain_text::action_row(&text, "");
+                    unreadable.add_css_class("warning");
+                    unreadable.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+                    group.add(&unreadable);
+                }
                 let combo = plain_text::combo_row(&gettext("Import Into"));
                 combo.set_model(Some(&combo_items(&self.accounts)));
                 let found = offered_match(session.database.match_import_account(first), &self.accounts);
+                let found = table_match(found, last_account, &self.accounts);
                 let choice = initial_choice(&found);
                 combo.set_selected(choice_position(choice, &self.accounts));
                 let details = FileAccount::of(&members);
@@ -434,29 +689,44 @@ impl Import {
                 let new_account = self.new_account_rows(details);
                 new_account.fill(&draft);
                 let preview = plain_text::action_row(&gettext("Preview"), "");
+                let duplicates = plain_text::action_row(&gettext("Possible Duplicates"), "");
+                duplicates.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+                duplicates.set_activatable(true);
+                duplicates.set_visible(false);
                 group.add(&combo);
                 for row in new_account.rows() {
                     group.add(&row);
                 }
                 group.add(&preview);
+                group.add(&duplicates);
                 content.add(&group);
-                rows.push(StatementRows { found, combo, new_account, preview, generation: Rc::new(Cell::new(0)) });
+                rows.push(StatementRows { found, combo, new_account, preview, duplicates });
             }
         }
         self.statements.replace(statements);
         self.groups.replace(groups);
         self.rows.replace(rows);
+        self.previews.replace(HashMap::new());
+        self.choices.replace(DuplicateChoices::default());
         self.import_button.replace(Some(import_button.clone()));
         for index in 0..self.rows.borrow().len() {
-            self.choice_changed(index);
+            self.show_choice(index);
             let weak = Rc::downgrade(self);
             self.rows.borrow()[index].combo.connect_selected_notify(move |_| {
                 if let Some(import) = weak.upgrade() {
                     import.choice_changed(index);
                 }
             });
+            let weak = Rc::downgrade(self);
+            self.rows.borrow()[index].duplicates.connect_activated(move |_| {
+                if let Some(import) = weak.upgrade() {
+                    import.review_duplicates(index);
+                }
+            });
             self.connect_new_account(index);
         }
+        self.update_previews();
+        self.update_button();
         let weak = Rc::downgrade(self);
         import_button.connect_clicked(move |_| {
             if let Some(import) = weak.upgrade() {
@@ -544,32 +814,6 @@ impl Import {
         });
     }
 
-    /// Shows what goes with the choice of group `index`: its hint, the fields
-    /// of a new account, the preview, the Import button.
-    fn choice_changed(self: &Rc<Self>, index: usize) {
-        {
-            let rows = self.rows.borrow();
-            let row = &rows[index];
-            let choice = choice_at(row.combo.selected(), &self.accounts);
-            let hint = hint(&row.found, choice).or_else(|| self.currency_hint(index, choice));
-            let hint = hint.map(|hint| hint_text(&hint, &self.accounts));
-            row.combo.set_subtitle(hint.as_deref().unwrap_or_default());
-            row.new_account.show(choice == Choice::NewAccount);
-            if choice == Choice::NewAccount && !row.new_account.looked_up.replace(true) {
-                if let Some(code) = row.new_account.details.bank_code() {
-                    let weak = Rc::downgrade(self);
-                    glib::spawn_future_local(async move {
-                        if let Some(import) = weak.upgrade() {
-                            import.look_up_bank(index, code).await;
-                        }
-                    });
-                }
-            }
-        }
-        self.update_preview(index);
-        self.update_button();
-    }
-
     /// Looks the bank of group `index` up by its bank code (offline) and
     /// names the new account and its group after it, where the user didn't.
     /// A lookup that fails changes nothing, and is tried again when "Create
@@ -607,9 +851,287 @@ impl Import {
         self.update_button();
     }
 
-    /// The import as the page stands; `None` if something isn't filled in
-    /// right.
-    fn plan(&self) -> Option<ImportPlan> {
+    /// Shows what goes with the choice of group `index`, then reads the
+    /// file again in the account's currency if need be, and previews.
+    fn choice_changed(self: &Rc<Self>, index: usize) {
+        self.show_choice(index);
+        self.read_in_account_currency();
+        self.update_previews();
+        self.update_button();
+    }
+
+    /// Shows what goes with the choice of group `index`: its hint and the
+    /// fields of a new account (looking its bank up).
+    fn show_choice(self: &Rc<Self>, index: usize) {
+        let rows = self.rows.borrow();
+        let row = &rows[index];
+        let choice = choice_at(row.combo.selected(), &self.accounts);
+        let hint = hint(&row.found, choice).or_else(|| self.currency_hint(index, choice));
+        let hint = hint.map(|hint| hint_text(&hint, &self.accounts));
+        row.combo.set_subtitle(hint.as_deref().unwrap_or_default());
+        row.new_account.show(choice == Choice::NewAccount);
+        if choice == Choice::NewAccount && !row.new_account.looked_up.replace(true) {
+            if let Some(code) = row.new_account.details.bank_code() {
+                let weak = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    if let Some(import) = weak.upgrade() {
+                        import.look_up_bank(index, code).await;
+                    }
+                });
+            }
+        }
+    }
+
+    /// A file whose amounts name no currency (QIF, a table without a
+    /// currency column) going into an account in another currency than it
+    /// was read in: reads (QIF) or maps (table) it again in that one.
+    fn read_in_account_currency(self: &Rc<Self>) {
+        let choice = match &self.rows.borrow()[..] {
+            [only] => choice_at(only.combo.selected(), &self.accounts),
+            _ => return,
+        };
+        let Choice::Existing(id) = choice else { return };
+        let account = self.app.upgrade().and_then(|app| app.with_database(|db| db.account(id).map(|a| a.currency())));
+        let account = account.flatten();
+        match self.source.get() {
+            Source::Statements => {}
+            Source::Qif => {
+                let read_in = self.hints.get().currency.unwrap_or(Currency::EUR);
+                if let Some(currency) = currency_to_read(false, read_in, account) {
+                    self.hints.set(ReadHints { currency: Some(currency), ..self.hints.get() });
+                    self.rereading.set(true);
+                    let import = Rc::clone(self);
+                    glib::spawn_future_local(async move { import.read_qif_again().await });
+                }
+            }
+            Source::Table => {
+                let job = {
+                    let mut table = self.table.borrow_mut();
+                    let Some(table) = table.as_mut() else { return };
+                    let Some(currency) = currency_to_read(table.names_currency(), table.currency(), account) else {
+                        return;
+                    };
+                    table.set_currency(currency);
+                    table.job()
+                };
+                self.rereading.set(true);
+                let import = Rc::clone(self);
+                glib::spawn_future_local(async move {
+                    let mapped = gio::spawn_blocking(move || job.run()).await;
+                    match mapped {
+                        Ok(Ok(mapped)) => import.replace_statements(vec![mapped.statement]),
+                        _ => import.rereading.set(false),
+                    }
+                    import.update_button();
+                });
+            }
+        }
+    }
+
+    async fn read_qif_again(self: Rc<Self>) {
+        let (Some(app), Some(data)) = (self.app.upgrade(), self.data.borrow().clone()) else { return };
+        let read = app.bank_service().run(file_import::request_with_hints(None, self.hints.get(), data.to_vec())).await;
+        match read_outcome(None, read) {
+            ReadOutcome::Statements(file) => self.replace_statements(file_import::to_parsed_statements(file)),
+            _ => {
+                self.rereading.set(false);
+                log::warn!("A QIF file could not be read again in another currency");
+            }
+        }
+        self.update_button();
+    }
+
+    /// The statements of the file read again: kept if they are as many.
+    fn replace_statements(self: &Rc<Self>, statements: Vec<ParsedStatement>) {
+        self.rereading.set(false);
+        if statements.len() == self.statements.borrow().len() {
+            self.statements.replace(statements);
+            for index in 0..self.rows.borrow().len() {
+                self.show_choice(index);
+            }
+            self.update_previews();
+        }
+    }
+
+    /// Previews every account chosen off the main thread: for an existing
+    /// one, the statements of every group going into it together (as the
+    /// import pairs them with its bookings), with the user's choices about
+    /// possible duplicates.
+    fn update_previews(self: &Rc<Self>) {
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        let (Some(app), Some(record)) = (self.app.upgrade(), self.record.borrow().clone()) else { return };
+        let rows = self.rows.borrow();
+        let all = self.statements.borrow();
+        let groups = self.groups.borrow();
+        let mut accounts: Vec<(u64, Vec<usize>)> = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            match choice_at(row.combo.selected(), &self.accounts) {
+                Choice::Skip => {
+                    row.preview.set_subtitle(&gettext("Will not be imported"));
+                    row.duplicates.set_visible(false);
+                }
+                Choice::NewAccount => {
+                    row.duplicates.set_visible(false);
+                    let statements: Vec<ParsedStatement> = groups[index].iter().map(|&i| all[i].clone()).collect();
+                    self.preview_new_account(row, statements, record.clone(), generation);
+                }
+                Choice::Existing(id) => match accounts.iter_mut().find(|(account, _)| *account == id) {
+                    Some((_, members)) => members.push(index),
+                    None => accounts.push((id, vec![index])),
+                },
+            }
+        }
+        self.previews.borrow_mut().retain(|id, _| accounts.iter().any(|(account, _)| account == id));
+        self.pending.set(accounts.len());
+        for (id, members) in accounts {
+            let Some(snapshot) = app.with_database(|db| db.account_snapshot(id)).flatten() else {
+                self.pending.set(self.pending.get() - 1);
+                continue;
+            };
+            let statements: Vec<(usize, ParsedStatement)> =
+                members.iter().flat_map(|&g| groups[g].iter().map(|&i| (i, all[i].clone()))).collect();
+            let shown: Vec<(glib::WeakRef<adw::ActionRow>, glib::WeakRef<adw::ActionRow>)> = members
+                .iter()
+                .map(|&g| {
+                    rows[g].preview.set_subtitle(&gettext("Checking for duplicates…"));
+                    (rows[g].preview.downgrade(), rows[g].duplicates.downgrade())
+                })
+                .collect();
+            let known = self.previews.borrow().get(&id).map(|preview| preview.found.clone()).unwrap_or_default();
+            let choices = self.choices.borrow().clone();
+            let settings = self.settings;
+            let weak = Rc::downgrade(self);
+            glib::spawn_future_local(async move {
+                let today = dates::today();
+                let worked = gio::spawn_blocking(move || {
+                    let now = kontofux_core::Timestamp::now();
+                    let decisions = choices.decisions(&known);
+                    let mut copy = snapshot.clone();
+                    let mut result = preview_import(&mut copy, &statements, id, &decisions, today, now);
+                    // The first preview of the account finds its pairs: once
+                    // more with what the choices say about them (a strong
+                    // one is left out unless switched on).
+                    let found = choices.decisions(&result.possible_duplicates);
+                    if found != decisions {
+                        let mut copy = snapshot.clone();
+                        result = preview_import(&mut copy, &statements, id, &found, today, now);
+                    }
+                    let pairs = duplicate_pairs(&statements, &snapshot, &result.possible_duplicates, settings);
+                    (result.summary, result.possible_duplicates, pairs)
+                })
+                .await;
+                let Some(import) = weak.upgrade() else { return };
+                if import.generation.get() != generation {
+                    return;
+                }
+                import.pending.set(import.pending.get().saturating_sub(1));
+                if let Ok((summary, found, pairs)) = worked {
+                    let text = preview_text(&summary);
+                    let duplicates = (!found.is_empty()).then(|| duplicates_text(&found, &import.choices.borrow()));
+                    for (preview, duplicates_row) in &shown {
+                        if let Some(preview) = preview.upgrade() {
+                            preview.set_subtitle(&text);
+                        }
+                        if let Some(row) = duplicates_row.upgrade() {
+                            row.set_visible(duplicates.is_some());
+                            row.set_subtitle(duplicates.as_deref().unwrap_or_default());
+                        }
+                    }
+                    import.previews.borrow_mut().insert(id, AccountPreview { found, pairs });
+                }
+                import.update_button();
+            });
+        }
+    }
+
+    /// Previews the statements of a group going into a new account, as the
+    /// import would create it.
+    fn preview_new_account(
+        &self,
+        row: &StatementRows,
+        statements: Vec<ParsedStatement>,
+        record: ImportRecord,
+        generation: u64,
+    ) {
+        row.preview.set_subtitle(&gettext("Checking for duplicates…"));
+        let details = row.new_account.details.clone();
+        let preview = row.preview.downgrade();
+        let current = Rc::clone(&self.generation);
+        glib::spawn_future_local(async move {
+            let today = dates::today();
+            let summary = gio::spawn_blocking(move || {
+                let now = kontofux_core::Timestamp::now();
+                let mut empty = Database::default();
+                let draft = NewAccountDraft::suggested(&empty, details, None, &[]);
+                let all = vec![(0..statements.len()).collect()];
+                let plan = ImportPlan::new(statements, all, vec![Target::New(draft)], record);
+                apply_import(&mut empty, &plan, today, now).summary
+            })
+            .await;
+            if let (Ok(summary), Some(preview)) = (summary, preview.upgrade()) {
+                if current.get() == generation {
+                    preview.set_subtitle(&preview_text(&summary));
+                }
+            }
+        });
+    }
+
+    /// Opens the review of the possible duplicates of the account group
+    /// `index` goes into.
+    fn review_duplicates(self: &Rc<Self>, index: usize) {
+        let Some(Choice::Existing(id)) =
+            self.rows.borrow().get(index).map(|row| choice_at(row.combo.selected(), &self.accounts))
+        else {
+            return;
+        };
+        let Some(pairs) = self.previews.borrow().get(&id).map(|preview| preview.pairs.clone()) else { return };
+        let name = self.accounts.iter().find(|(account, _)| *account == id).map(|(_, name)| name.clone());
+        let weak = Rc::downgrade(self);
+        let review = crate::import_duplicates::Review {
+            choices: Rc::clone(&self.choices),
+            changed: Rc::new(move || {
+                if let Some(import) = weak.upgrade() {
+                    import.duplicates_changed();
+                }
+            }),
+        };
+        let page = crate::import_duplicates::review_page(&name.unwrap_or_default(), pairs, review);
+        self.navigation.push(&page);
+    }
+
+    /// After a switch of the review: the counts now, the preview once the
+    /// switching pauses.
+    fn duplicates_changed(self: &Rc<Self>) {
+        {
+            let rows = self.rows.borrow();
+            let previews = self.previews.borrow();
+            for row in rows.iter() {
+                if let Choice::Existing(id) = choice_at(row.combo.selected(), &self.accounts) {
+                    if let Some(preview) = previews.get(&id).filter(|preview| !preview.found.is_empty()) {
+                        row.duplicates.set_subtitle(&duplicates_text(&preview.found, &self.choices.borrow()));
+                    }
+                }
+            }
+        }
+        let toggles = self.toggles.get() + 1;
+        self.toggles.set(toggles);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+            if let Some(import) = weak.upgrade().filter(|import| import.toggles.get() == toggles) {
+                import.update_previews();
+            }
+        });
+    }
+
+    /// Calls `f` with the import as the page stands; `None` if something
+    /// isn't filled in right, or a preview or a reading isn't done. The
+    /// statements (of up to 200 000 rows) are moved into the plan and back,
+    /// never copied.
+    fn with_plan<R>(&self, f: impl FnOnce(&ImportPlan) -> R) -> Option<R> {
+        if self.pending.get() > 0 || self.rereading.get() {
+            return None;
+        }
         let rows = self.rows.borrow();
         let mut complete = true;
         let targets = rows
@@ -626,10 +1148,17 @@ impl Import {
                 },
             })
             .collect();
+        drop(rows);
         let record = self.record.borrow().clone()?;
-        let plan = ImportPlan::new(self.statements.borrow().clone(), self.groups.borrow().clone(), targets, record);
+        let mut plan = ImportPlan::new(self.statements.take(), self.groups.borrow().clone(), targets, record);
+        let found: Vec<PossibleDuplicate> =
+            self.previews.borrow().values().flat_map(|preview| preview.found.iter().copied()).collect();
+        plan.decisions = self.choices.borrow().decisions(&found);
+        plan.profile = self.profile_save.borrow().clone();
         let ready = self.app.upgrade().and_then(|app| app.with_database(|db| plan.is_ready_in(db)));
-        (complete && ready == Some(true)).then_some(plan)
+        let result = (complete && ready == Some(true)).then(|| f(&plan));
+        self.statements.replace(plan.statements);
+        result
     }
 
     /// The hint that the account `choice` of group `index` is in another
@@ -644,80 +1173,18 @@ impl Import {
     }
 
     fn update_button(&self) {
-        let ready = self.plan().is_some();
+        let ready = self.with_plan(|_| ()).is_some();
         if let Some(button) = self.import_button.borrow().as_ref() {
             button.set_sensitive(ready);
         }
     }
 
-    /// Recomputes the preview of the statements of group `index` off the
-    /// main thread.
-    fn update_preview(self: &Rc<Self>, index: usize) {
-        let rows = self.rows.borrow();
-        let row = &rows[index];
-        let generation = row.generation.get() + 1;
-        row.generation.set(generation);
-        let statements: Vec<(usize, ParsedStatement)> = {
-            let all = self.statements.borrow();
-            self.groups.borrow()[index].iter().map(|&i| (i, all[i].clone())).collect()
-        };
-        let Some(record) = self.record.borrow().clone() else { return };
-        // What the statements are imported into: a copy of the chosen
-        // account, or a new account like the import would create.
-        let target = match choice_at(row.combo.selected(), &self.accounts) {
-            Choice::Skip => {
-                row.preview.set_subtitle(&gettext("Will not be imported"));
-                return;
-            }
-            Choice::NewAccount => None,
-            Choice::Existing(id) => {
-                let snapshot =
-                    self.app.upgrade().and_then(|app| app.with_database(|db| db.account_snapshot(id)).flatten());
-                let Some(snapshot) = snapshot else {
-                    return;
-                };
-                Some((snapshot, id))
-            }
-        };
-        let details = row.new_account.details.clone();
-        row.preview.set_subtitle(&gettext("Checking for duplicates…"));
-        let preview = row.preview.downgrade();
-        let current = Rc::clone(&row.generation);
-        glib::spawn_future_local(async move {
-            let today = dates::today();
-            let summary = gio::spawn_blocking(move || {
-                let now = kontofux_core::Timestamp::now();
-                // Until the user can decide about possible duplicates, every
-                // one is imported (and counted as such).
-                let decisions = DuplicateDecisions::default();
-                match target {
-                    Some((mut snapshot, account_id)) => {
-                        preview_import(&mut snapshot, &statements, account_id, &decisions, today, now).summary
-                    }
-                    None => {
-                        let mut empty = Database::default();
-                        let draft = NewAccountDraft::suggested(&empty, details, None, &[]);
-                        let all = vec![(0..statements.len()).collect()];
-                        let statements = statements.into_iter().map(|(_, statement)| statement).collect();
-                        let plan = ImportPlan::new(statements, all, vec![Target::New(draft)], record);
-                        apply_import(&mut empty, &plan, today, now).summary
-                    }
-                }
-            })
-            .await;
-            if let (Ok(summary), Some(preview)) = (summary, preview.upgrade()) {
-                if current.get() == generation {
-                    preview.set_subtitle(&preview_text(&summary));
-                }
-            }
-        });
-    }
-
     fn apply(&self) {
-        let (Some(app), Some(window), Some(plan)) = (self.app.upgrade(), self.window.upgrade(), self.plan()) else {
+        let (Some(app), Some(window)) = (self.app.upgrade(), self.window.upgrade()) else {
             return;
         };
-        let Some((result, undo)) = app.core().import_statements(&plan, dates::today()) else {
+        let Some(Some((result, undo))) = self.with_plan(|plan| app.core().import_statements(plan, dates::today()))
+        else {
             return;
         };
         match undo {

@@ -2860,9 +2860,9 @@ corrected a guess. The answer is a `FileContent`:
   plain single lines (≤ 4 KiB, cut with "…"); a table has ≤ 200 000 rows,
   ≤ 64 cells per row (padding beyond is dropped), ≤ 4 M cells and ≤ 32 MiB
   of text. The app detects the header and maps the columns (`kontofux-import`,
-  below); until the dialog's columns page exists it offers to name a
-  statement format, as for a file of no known format
-  (`kontofux_app::import_dialog::read_outcome`). The rows travel only ahead
+  below) on the dialog's "Columns" page (`kontofux_app::import_table`), which
+  also lets the user name a statement format instead, as for a file of no
+  known format (`kontofux_app::import_dialog::read_outcome`). The rows travel only ahead
   of the response; the app checks the whole table and that the run of the
   dialect it was read with lies within its rows (another candidate's run
   counts the rows of its own split).
@@ -3070,7 +3070,14 @@ and a decision counts only for the very pair it was made for. An entry the
 user skips is left out (`ImportCounts::skipped`), and the stored booking
 stays as it is: the bank-synced row stays the reference. One nobody decided
 about is imported, noted with `keys::POSSIBLE_DUPLICATE`: nothing is left
-out unseen.
+out unseen. The dialog (`kontofux_app::import_dialog::DuplicateChoices`)
+previews every statement going into one account together, as the import
+pairs them, and shows the pairs on a page of their own, each with a switch:
+off (strong pairs start so) leaves the entry out, on imports it; only a
+pair the user switched on counts as decided, so a weak one left as it was
+is imported and noted. The Transactions list shows the note below the
+amount and first in the details; marking the transaction reviewed or
+changing it takes the note off.
 
 Every import is recorded (`Database::import_file` → `ImportBatch`, also
 when it brought nothing new), and its new transactions name it

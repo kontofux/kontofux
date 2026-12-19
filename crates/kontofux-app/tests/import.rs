@@ -241,3 +241,54 @@ fn handing_an_import_s_entries_over_to_a_later_one_can_be_undone() {
     assert_eq!(fixture.app.undo(undo.expect("a change")), UndoOutcome::Restored);
     assert_eq!(named(&fixture), 0);
 }
+
+/// A table file's rows, mapped, imported with its mapping saved as a
+/// profile: one change, so one undo takes back the entries and the profile;
+/// deleting a profile is undone by itself.
+#[test]
+fn a_table_s_profile_is_saved_with_its_import_and_undone_with_it() {
+    use kontofux_app::import_dialog::ProfileSave;
+    use kontofux_app::import_table::TableImport;
+    use kontofux_banking::{Dialect, EncodingSource, ReadHints, TableRead, TableRow};
+    use kontofux_core::import_profile::{Delimiter, TextEncoding};
+
+    let fixture = Fixture::unlocked("import-table");
+    let rows =
+        [["Buchungstag", "Empfänger", "Betrag"], ["01.12.2026", "REWE", "-54,10"], ["02.12.2026", "Lohn", "2.500,00"]];
+    let table = TableRead {
+        encoding: TextEncoding::Utf8,
+        encoding_source: EncodingSource::ValidUtf8,
+        dialect: Dialect { delimiter: Delimiter::Semicolon, quoted: true },
+        delimiter_requested: false,
+        candidates: vec![],
+        rows: rows.iter().map(|cells| TableRow::from_cells(cells.iter())).collect(),
+    };
+    let import = TableImport::new(table, ReadHints::default(), &[], None, TODAY);
+    assert_eq!(import.problem(), None);
+    let mapped = import.job().run().unwrap();
+    assert_eq!(mapped.statement.transactions.len(), 2);
+    let mut plan = into_new_account(&fixture, mapped.statement);
+    plan.file = ImportRecord { file_name: "umsaetze.csv".into(), format: ImportFormat::Csv, profile: None };
+    plan.profile = import.profile_save(true, "My Bank").unwrap();
+    assert!(matches!(plan.profile, Some(ProfileSave::New(_))));
+
+    let (result, undo) = fixture.app.import_statements(&plan, TODAY).unwrap();
+
+    assert_eq!(result.summary.imported, 2);
+    let saved = fixture.app.with_database(|db| db.import_profiles().to_vec()).unwrap();
+    assert_eq!(saved.iter().map(|s| s.profile.name.as_str()).collect::<Vec<_>>(), ["My Bank"]);
+    assert_eq!(saved[0].last_account, Some(giro(&fixture)));
+    assert_eq!(fixture.app.undo(undo.unwrap()), UndoOutcome::Restored);
+    assert!(fixture.app.with_database(|db| db.import_profiles().is_empty()).unwrap());
+
+    // A profile added from a file, then deleted and the deletion undone.
+    let name = fixture.app.add_import_profile(saved[0].profile.clone()).unwrap();
+    let again = fixture.app.add_import_profile(saved[0].profile.clone()).unwrap();
+    assert_eq!((name.as_str(), again.as_str()), ("My Bank", "My Bank 2"));
+    let id = fixture.app.with_database(|db| db.import_profiles()[0].id).unwrap();
+    let token = fixture.app.delete_import_profile(id).expect("deleted");
+    assert_eq!(fixture.app.with_database(|db| db.import_profiles().len()).unwrap(), 1);
+    assert_eq!(fixture.app.undo(token), UndoOutcome::Restored);
+    assert_eq!(fixture.app.with_database(|db| db.import_profiles().len()).unwrap(), 2);
+    assert!(fixture.app.delete_import_profile(4242).is_none());
+}

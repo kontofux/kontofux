@@ -19,11 +19,24 @@ use kontofux_core::{ImportFormat, ParsedStatement, TransactionSource};
 use crate::sync::to_transaction;
 use kontofux_banking::protocol::Request;
 use kontofux_banking::types::{FileFormat, ImportFileRequest, ImportedAccount, ImportedFile};
+use kontofux_banking::ReadHints;
 
 /// The request to read `data`, as `format` or in the format the backend
 /// recognises (`None`).
 pub fn request(format: Option<FileFormat>, data: Vec<u8>) -> Request {
     Request::ImportFile(ImportFileRequest::statement(format, data))
+}
+
+/// [`request`], read with `hints` where the content leaves a choice (the
+/// user's encoding, delimiter, a QIF file's order of day and month and its
+/// currency).
+pub fn request_with_hints(format: Option<FileFormat>, hints: ReadHints, data: Vec<u8>) -> Request {
+    Request::ImportFile(ImportFileRequest { hints, ..ImportFileRequest::statement(format, data) })
+}
+
+/// The request to read `data` as an import profile someone exported.
+pub fn profile_request(data: Vec<u8>) -> Request {
+    Request::ImportFile(ImportFileRequest::profile(data))
 }
 
 /// What the backend read from a file, as statements to import. MT942

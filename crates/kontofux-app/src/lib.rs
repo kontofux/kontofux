@@ -59,6 +59,8 @@ pub mod iban_rows;
 pub mod iban_text;
 pub mod import_dialog;
 pub mod import_history;
+pub mod import_profiles;
+pub mod import_table;
 pub mod lifecycle;
 pub mod message;
 pub mod order_review;
